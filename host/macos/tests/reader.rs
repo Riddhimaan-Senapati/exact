@@ -768,6 +768,34 @@ component App:
         .replace("illustration from", "illustration as picture from")
         .replace("illustration(book)", "picture(book)");
     assert!(links(&compile(&alias, declaration).unwrap()).contains("local/library.illustration"));
+    let mut config = MacosAppConfig::defaults_for("Book");
+    config.prewarm_reader = true;
+    let mixed = app.replace(
+        "    iframe",
+        "    column:\n      iframe \"data:text/html,Cover\" sandbox=\"\"\n      iframe",
+    );
+    let mixed = compile(&mixed, declaration).unwrap();
+    for release in [false, true] {
+        for (p, warm) in [(&plan, false), (&mixed, true)] {
+            let selected = select_for_plan(p, &config, release);
+            assert_eq!(
+                emit_links(&selected)
+                    .1
+                    .contains("class ExactWebViewPreparation"),
+                warm
+            );
+        }
+    }
+    let needs_file = declaration.replace("module:", "module:\n  requires fs.read");
+    std::fs::write(package.join("module.contract"), needs_file).unwrap();
+    std::fs::write(root.join("app.contract"), &alias).unwrap();
+    let errors = contract::preflight(root, Some("macos")).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "manifest-grant-missing" && e.remedy.contains("fs.read app:/tmp")),
+        "{errors:?}"
+    );
     let send = app
         .replace("illustration from", "illustration, Illustration from")
         .replace(
@@ -824,5 +852,18 @@ fn a_reader_fetches_only_visible_images_and_drops_cancelled_reads() {
         "../../apple/reader/ReaderLinkGate.swift",
         "../../modules/packages/webview/swift/reader/ReaderImages.swift",
     ];
-    assert!(run_reader("tests/reader/Images.swift", &others, ("", "")));
+    let program = "tests/reader/Images.swift";
+    assert!(run_reader(program, &others, ("", "")));
+    for fault in [
+        ("read(String(path))", "read(\"map.png\")"),
+        (
+            "head + body, baseURL: gate.images?.base",
+            r#"head + body.replacingOccurrences(of: "lazy", with: "eager"), baseURL: gate.images?.base"#,
+        ),
+        ("\"image/heic\"", "\"image/heic\", \"text/html\""),
+        ("running[ObjectIdentifier(task)]?.cancel()", ""),
+        ("try Task.checkCancellation()", ""),
+    ] {
+        assert!(!run_reader(program, &others, fault), "{fault:?}");
+    }
 }

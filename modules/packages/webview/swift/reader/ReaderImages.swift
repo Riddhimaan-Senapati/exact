@@ -24,7 +24,9 @@ import WebKit
     guard let store = WKContentRuleListStore.default() else {
       throw URLError(.cannotLoadFromNetwork)
     }
-    let id = base.absoluteString
+    // Each compile returns its own rules. Reuse the storage key so a quit between
+    // compilation and removal cannot leave a file per document.
+    let id = "exact.webview.reader.images"
     let list = try await store.compileContentRuleList(
       forIdentifier: id, encodedContentRuleList: rules)
     try? await store.removeContentRuleList(forIdentifier: id)

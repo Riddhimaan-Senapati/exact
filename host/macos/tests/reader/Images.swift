@@ -4,6 +4,7 @@ import WebKit
 @main
 struct ReaderPictures {
   @MainActor static func main() {
+    UserDefaults.standard.register(defaults: ["NSApplicationCrashOnExceptions": true])
     NSApplication.shared.setActivationPolicy(.prohibited)
     Task {
       await check()
@@ -68,6 +69,21 @@ struct ReaderPictures {
         "\(name), loaded \(loaded), requests \(calls), url \(String(describing: reader.content?.url))"
       )
     }
+
+    // Leave the compiled file as if the app quit before WebKit could remove it.
+    let store = WKContentRuleListStore.default()!
+    let identifier = "exact.webview.reader.images"
+    _ = try! await store.compileContentRuleList(
+      forIdentifier: identifier, encodedContentRuleList: CommandLine.arguments[2])
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='7' height='7'/>"
+    show("<img src='data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())'>", "A") {
+      _ in ("image/png", blue)
+    }
+    await wait("embedded SVG") { loaded }
+    let refused = await test("return document.images[0].naturalWidth === 0")
+    precondition(refused && calls.isEmpty, "embedded SVG loaded")
+    let identifiers = await store.availableIdentifiers()
+    precondition(identifiers?.contains(identifier) == false, "stale rule list")
 
     let map = "<img width=120 height=120 src='./images/map.png?q=1#note'>"
     show(

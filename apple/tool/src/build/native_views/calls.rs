@@ -228,11 +228,21 @@ pub(super) fn adapter_for(
             .any(|key| *key == format!("{}.{name}", schema.package_id))
         {
             // A reader consumes bytes directly. Avoid an array of JSON numbers on the main actor.
+            // Swift can silently erase @MainActor from an async function type. Resolve the
+            // overload before calling it so an isolated method gets a build diagnostic.
             writeln!(out, r#"    if context.origin == .internal {{
       @concurrent func image() async throws -> Data {{
+        struct _MainActorRead {{
+          @available(*, unavailable, message: "Declare `nonisolated func {method}` to read pictures off the main thread.")
+          func callAsFunction(_ context: CallContext, _ args: {arg}) async throws -> {result} {{ throw CancellationError() }}
+        }}
+        typealias _Read = (CallContext, {arg}) async throws -> {result}
+        func background(_ read: @escaping _Read) -> _Read {{ read }}
+        func background(_ read: @MainActor (CallContext, {arg}) async throws -> {result}) -> _MainActorRead {{ _MainActorRead() }}
+        let read = background(provider.{method}(context:args:))
         let args = {decode}
         try args.validate()
-        let value = try await provider.{method}(context: context, args: args)
+        let value = try await read(context, args)
         try Swift.Task.checkCancellation()
         guard value.body.count <= 32 * 1024 * 1024, !value.type.utf8.contains(0) else {{ throw URLError(.cannotDecodeContentData) }}
         var reply = Data(value.type.utf8)
@@ -484,7 +494,12 @@ pub(super) fn at_class(error: String, provider: &super::local::Provider) -> Stri
             .and_then(|(args, rest)| Some((args, rest.split_once(" = provider.")?)))
             .map(|(args, (result, method))| {
                 let name = method.split('(').next().unwrap_or(method);
-                format!(". Declare `func {name}(context: CallContext, args: {args}) async throws -> {result}`")
+                let isolation = if provider.bindings.contains(&format!("background(provider.{method})")) {
+                    "nonisolated "
+                } else {
+                    ""
+                };
+                format!(". Declare `{isolation}func {name}(context: CallContext, args: {args}) async throws -> {result}`")
             });
         let class = class.as_ref()?;
         Some(format!(

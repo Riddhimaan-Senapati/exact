@@ -711,7 +711,9 @@ selection_flags! {
                 || exact_core_plan::native_tables::picture_button(plan, true)),
         video_reports: false [shown] from exact_apple_stamp::classify::unlinked_video_events(plan).is_some(),
         webview: false [hint, standard_library] from crate::reader::selected(plan),
-        prewarm_reader: false derived(base.webview && config.prewarm_reader),
+        prewarm_reader: false derived(config.prewarm_reader && base.webview
+            && plan.nodes.iter().filter(|n| n.node_type == NodeType::WebView as u8).count()
+                > base.illustrations.len()),
         reader_find: false derived(base.webview && exact_core_plan::opens_find(plan)),
         native_views: false [shown] from local_views || exact_core_link::plan_uses_native_views(plan),
         worlds: false,

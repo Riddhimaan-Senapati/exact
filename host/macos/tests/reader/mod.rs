@@ -286,14 +286,29 @@ component App
             "type Illustration = { type: string, body: bytes }\nmodule:\n  async illustration(volume: string, entry: string) -> Illustration\n",
         )
         .unwrap();
-        fs::write(
-            package.join("macos/Library.swift"),
-            include_str!("Library.swift"),
-        )
-        .unwrap();
+        let file = package.join("macos/Library.swift");
+        let provider = include_str!("Library.swift");
+        let out = workspace_root().join(format!("target/macos-pictures-{worker}"));
+        if !worker {
+            for bad in [
+                provider.replace("nonisolated ", ""),
+                provider.replace("func illustration(", "func other("),
+            ] {
+                fs::write(&file, bad).unwrap();
+                let error = super::build_app(app.path(), &super::release_in(out.clone()))
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains("Library.swift:")
+                        && error.contains("nonisolated func illustration"),
+                    "{error}"
+                );
+            }
+        }
+        fs::write(file, provider).unwrap();
         exercise_window(
             app.path(),
-            &workspace_root().join(format!("target/macos-pictures-{worker}")),
+            &out,
             "Pictures",
             &include_str!("PicturesWindow.swift").replace("expectWorker", &worker.to_string()),
             false,

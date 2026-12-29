@@ -7,6 +7,7 @@ final class LibraryModule: ExactModule {
   nonisolated func illustration(context: CallContext, args: LocalLibrary_IllustrationArgs)
     async throws -> Illustration
   {
+    precondition(pthread_main_np() == 0, "The reader called its provider on the main thread")
     guard args.entry == "images/map.gif", let width = ["a": 3, "b": 5][args.volume] else {
       throw URLError(.fileDoesNotExist)
     }
