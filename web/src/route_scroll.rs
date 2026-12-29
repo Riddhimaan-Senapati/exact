@@ -1,5 +1,4 @@
 use crate::control_emission::{choose, disabled_guard, optional, pick};
-use crate::events::Template;
 use crate::routes::back_or_select;
 use crate::{expr::Scope, mode::dom_parent, plan::Place, plan::Plan};
 use exact_plan::bytecode::{instructions, Instruction};
@@ -146,8 +145,13 @@ pub(crate) fn entry_depth(plan: &Plan, code: Code) -> Option<u64> {
     .then_some(entry.args[0])
 }
 
-pub(crate) fn wire_mount(hooks: &mut crate::control_emission::RowHooks) {
-    hooks.mount = "routeScrollAdd(node);";
+pub(crate) fn wire_mount(plan: &Plan, hooks: &mut crate::control_emission::RowHooks) {
+    // Mount precedes attribute writes. An adopted static row can have only its key.
+    hooks.mount = if marks(plan) {
+        "routeScrollAdd(node,row.attrs?.['data-exact-scroll']!==undefined);"
+    } else {
+        "routeScrollAdd(node);"
+    };
     hooks
         .record
         .push_str("if(row.scrollFrame!==undefined)routeScrollFrames.set(node,row.scrollFrame);");
@@ -286,8 +290,25 @@ pub(crate) fn places(plan: &Plan) -> bool {
 }
 
 /// The scroll boxes that a session saves and places.
+fn scroll_sites<'a>(plan: &'a Plan) -> &'a [usize] {
+    plan.facts
+        .view
+        .scroll_sites
+        .get_or_init(|| boxes(plan, false))
+}
+
 pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
-    boxes(plan, false)
+    scroll_sites(plan).to_vec()
+}
+
+// A long selector tests every element against every possible scroller, even on
+// other pages. Mark the boxes in both the initial document and the live rows.
+fn marks(plan: &Plan) -> bool {
+    plan.router.is_some() && scroll_sites(plan).len() >= 8
+}
+
+pub(crate) fn marked(plan: &Plan, site: usize) -> bool {
+    marks(plan) && scroll_sites(plan).binary_search(&site).is_ok()
 }
 
 /// The scroll boxes that the app places itself, or the others.
@@ -431,7 +452,11 @@ fn shared_paths(plan: &Plan, (places, shown): (&[Place], usize)) -> bool {
 pub(crate) fn scroll_selector(plan: &Plan, kinds: &[usize], literal: bool) -> String {
     let mut selectors = Vec::new();
     for &id in kinds {
-        if id == 0 || id * 10 >= plan.nodes.len() {
+        if marked(plan, id) {
+            if selectors.is_empty() {
+                selectors.push("[data-exact-scroll][data-k]".to_owned());
+            }
+        } else if id == 0 || id * 10 >= plan.nodes.len() {
             selectors.push(format!("[data-k^=n{id}]"));
         } else {
             selectors.push(format!(r#"[data-k=n{id}],[data-k^="n{id}["]"#));
@@ -543,7 +568,13 @@ pub(crate) fn scroll_session(
     let runtime = select_template(&runtime, "single-scroller", single);
     let runtime = select_template(&runtime, "retained-scroll", retained);
     let mut runtime = select_template(&runtime, "direct-scroll", direct);
-    runtime.push_if(retained, include_str!("route-retained-scroll.js"));
+    if retained {
+        runtime.push_str(&select_template(
+            include_str!("route-retained-scroll.js"),
+            "marked",
+            marks(plan),
+        ));
+    }
     let pattern = private.then(|| private_pattern(plan)).flatten();
     let paths = pattern.map(|pattern| {
         let source = include_str!("route-recorded-paths.js");

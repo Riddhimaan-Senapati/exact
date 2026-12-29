@@ -115,7 +115,7 @@ pub(super) fn hooks(
     crate::media::push_row_hooks(plan, &mut row_hooks);
     row_hooks.after_patch = crate::head::patch_end(authored.unwrap_or(plan), census);
     if routed && crate::route_scroll::enabled(plan) {
-        crate::route_scroll::wire_mount(&mut row_hooks);
+        crate::route_scroll::wire_mount(plan, &mut row_hooks);
     }
     let split = routed && crate::routes::split::active(plan, census);
     let media = plan.facts.media.enabled();
