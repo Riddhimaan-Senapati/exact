@@ -23,6 +23,39 @@ if(kept.children.size!==1||!kept.children.has('n2|'+sibling))throw Error('wrong 
 }
 
 #[test]
+fn flat_scopes_cancel_repeated_reads_and_release_the_last_owner() {
+    let compiled = contract::compile(include_str!(
+        "../../apps/web-fixture/navigation-shell/app.contract"
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.flat_view.set(true);
+    let runtime = scope_runtime(&plan, "", None);
+    let checks = r#"
+const a='n1|[[1,2]]',b='n2|[[1,20]]',bindingCache=new Map([[a,1],[b,1]]);
+function read(...keys){
+  routeSeen=scopeNew();
+  for(const key of keys)scopeUse('b',key);
+  return routeSeen;
+}
+const first=read(a,b,a),next=read(b,b,a);
+if(!Array.isArray(first.entries))throw Error('allocated a set for three reads');
+const long=read(...Array(256).fill(a),b);
+if(long.entries.size!==2)throw Error('unbounded duplicate reads');
+scopeRetire(null,first);
+scopeRetire(first,long);
+scopeRetire(long,next);
+if(bindingCache.size!==2)throw Error('lost a repeated read');
+const kept=scopePrune(next,['p|[[1,2]]']);
+scopeRetire(next,kept);
+if(bindingCache.size!==1||!bindingCache.has(b))throw Error('wrong survivor');
+scopeRetire(kept,null);
+if(bindingCache.size||cacheRefs.size)throw Error('retained a removed owner');
+"#;
+    crate::tests::run_js(&format!("{runtime}{checks}"));
+}
+
+#[test]
 fn seeded_scopes_allocate_only_for_the_first_owner_of_each_kind() {
     let compiled =
         contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();

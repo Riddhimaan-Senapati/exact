@@ -1103,6 +1103,9 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let facts = &plan.facts;
     let locals = slots.is_some();
     let viewport = crate::viewport_list::enabled(plan);
+    // In flat views, cancel matching reads by position before hashing.
+    // Count every occurrence in short lists. A set bounds repeated reads
+    // in longer lists and holds the survivors of membership pruning.
     let source = [
         include_str!("binding-scopes.js"),
         include_str!("scope-retire.js"),
