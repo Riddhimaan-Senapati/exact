@@ -28,6 +28,7 @@ enum Scalar {
 
 struct Batch {
     plan: *const Plan,
+    reused: bool,
     scalars: HashMap<(u16, bool, Roles, Scalar), Declaration>,
     /// The tuple of modes the pass reads now, and the table of each it has read.
     now: (usize, Read),
@@ -54,6 +55,7 @@ pub(crate) fn enter(plan: &Plan) -> Option<Guard> {
         now: Default::default(),
         tables: Vec::new(),
         scalars: HashMap::new(),
+        reused: false,
     };
     (!ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|b| std::ptr::eq(b.plan, plan))))
         .then(|| Guard(ACTIVE.replace(Some(batch()))))
@@ -92,12 +94,23 @@ pub(super) fn scalar(
         _ => return parse(),
     };
     let key = (b.id, b.written, roles, scalar);
-    let hit = ACTIVE.with_borrow(|active| {
-        let batch = active.as_ref().filter(|b| std::ptr::eq(b.plan, plan))?;
-        batch.scalars.get(&key).cloned()
+    let mut store = false;
+    let hit = ACTIVE.with_borrow_mut(|active| {
+        let batch = active.as_mut().filter(|b| std::ptr::eq(b.plan, plan))?;
+        store = batch.scalars.len() < 512;
+        // Stop probing a full table that has never answered a lookup.
+        if !store && !batch.reused {
+            return None;
+        }
+        let answer = batch.scalars.get(&key)?;
+        batch.reused = true;
+        Some(answer.clone())
     });
     if hit.is_some() {
         return hit;
+    }
+    if !store {
+        return parse();
     }
     let answer = parse()?;
     if matches!(
