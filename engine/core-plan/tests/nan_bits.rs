@@ -121,10 +121,8 @@ fn a_retained_value_holds_the_one_nan() {
     assert!(exact_plan::Items::ptr_eq(before, after));
 }
 
-/// Only what holds another NaN is made again: each record of a list beside the one that
-/// holds it is the allocation it was, so a reply's unchanged rows are still the kept rows
-/// when one row of the list holds a NaN of another sign. A pass that makes every record
-/// again leaves none of them the kept one.
+/// A repeated row with a NaN of another sign gets one replacement.
+/// Each unchanged row keeps its original allocation.
 #[test]
 fn a_value_beside_a_nan_keeps_its_allocation() {
     use exact_core_eval::one_nan;
@@ -134,19 +132,23 @@ fn a_value_beside_a_nan_keeps_its_allocation() {
         Value::record(vec![Value::Number(id), Value::list(vec![Value::Number(n)])])
     };
     let mut rows: Vec<Value> = (0..4).map(|id| row(f64::from(id), 1.)).collect();
-    rows.insert(2, row(-1., other));
+    rows.insert(1, rows[0].clone());
+    let changed = row(-1., other);
+    rows.splice(2..2, [changed.clone(), changed]);
     let held = one_nan(Value::list(rows.clone()));
     let Value::List(held) = &held else { panic!() };
+    assert!(exact_core_eval::same(&held[2], &held[3]));
     for (index, (was, is)) in rows.iter().zip(held.iter()).enumerate() {
         let (Value::Record(was), Value::Record(is)) = (was, is) else {
             panic!()
         };
-        assert_eq!(Items::ptr_eq(was, is), index != 2, "row {index}");
+        let kept = !matches!(index, 2 | 3);
+        assert_eq!(Items::ptr_eq(was, is), kept, "row {index}");
         // Beside the NaN inside the made record, its other field is shared too.
         let (Value::List(was), Value::List(is)) = (&was[1], &is[1]) else {
             panic!()
         };
-        assert_eq!(Items::ptr_eq(was, is), index != 2, "row {index}'s list");
+        assert_eq!(Items::ptr_eq(was, is), kept, "row {index}'s list");
     }
     let Value::Record(made) = &held[2] else {
         panic!()

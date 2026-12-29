@@ -1338,24 +1338,46 @@ pub fn equivalent(a: &Value, b: &Value) -> bool {
 /// the list holds a NaN.
 pub fn one_nan(value: Value) -> Value {
     fn other(value: &Value) -> bool {
+        has_other_nan(value, &mut None)
+    }
+    #[inline(always)]
+    fn has_other_nan(value: &Value, last: &mut Option<usize>) -> bool {
         match value {
             Value::Number(n) => n.is_nan() && n.to_bits() != ONE_NAN,
-            Value::List(items) | Value::Record(items) => items.iter().any(other),
             Value::Option(Some(inner)) => other(inner),
+            Value::List(items) | Value::Record(items) => {
+                last.replace(items.addr()) != Some(items.addr()) && scan(items)
+            }
             _ => false,
         }
     }
-    /// `value`, which holds another NaN, with each made the one NaN.
+    fn scan(items: &[Value]) -> bool {
+        // These siblings keep their allocations alive. Reaching the same
+        // child again means its first scan found nothing to replace.
+        let mut last = None;
+        items.iter().any(|item| has_other_nan(item, &mut last))
+    }
     fn held(value: &Value) -> Value {
-        let beside = |item: &Value| match other(item) {
-            true => held(item),
-            false => item.clone(),
-        };
         match value {
             Value::Number(n) => Value::Number(f64::from_bits(held_bits(*n))),
-            Value::List(items) => Value::list(items.iter().map(beside).collect()),
-            Value::Record(items) => Value::record(items.iter().map(beside).collect()),
             Value::Option(Some(inner)) => Value::some(held(inner)),
+            Value::List(items) | Value::Record(items) => {
+                let mut out: Vec<Value> = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    out.push(if i > 0 && same(item, &items[i - 1]) {
+                        out[i - 1].clone()
+                    } else if other(item) {
+                        held(item)
+                    } else {
+                        item.clone()
+                    });
+                }
+                if matches!(value, Value::List(_)) {
+                    Value::list(out)
+                } else {
+                    Value::record(out)
+                }
+            }
             other => other.clone(),
         }
     }
