@@ -50,7 +50,7 @@ import Foundation
     let offMain = try await module.scan(prefix + "qr.png", call) { _ in !Thread.isMainThread }
     precondition(offMain)
     do {
-      _ = try await codes("qr.png", ["qr_code", "unknown"])
+      _ = try await codes("missing", ["qr_code", "unknown"])
       fatalError("accepted unknown format")
     } catch ModuleCallError.custom("NotSupportedError", _) {}
     let rotated = try await codes("rotated.png")
@@ -71,6 +71,16 @@ import Foundation
     let page = try await module.detectText(context: call, args: .init(image: prefix + "line.png"))
     precondition(page.lines.count == 1 && page.lines[0].rawValue == "1234567890")
     precondition(page.width == 660 && page.height == 160 && page.lines[0].boundingBox.width > 400)
+    // A PNG decoder ignores bytes after the picture, so only the limit can refuse the second size.
+    let large = folder.appendingPathComponent("large.png")
+    try FileManager.default.copyItem(at: root.appendingPathComponent("qr.png"), to: large)
+    let tail = try FileHandle(forWritingTo: large)
+    defer { try? tail.close() }
+    try tail.truncate(atOffset: 50 * 1024 * 1024)
+    let allowed = try await module.scan("app:/tmp/labels/large.png", call) { $0.width }
+    precondition(allowed == 560)
+    try tail.truncate(atOffset: 50 * 1024 * 1024 + 1)
+
     func faces(_ file: String, _ limit: Int64? = nil) async throws -> DetectedFaces {
       try await module.detectFaces(
         context: call, args: .init(image: prefix + file, maxDetectedFaces: limit))
@@ -116,6 +126,8 @@ import Foundation
       (prefix + "Read.swift", "InvalidStateError"),
       (prefix + "missing", "NotFoundError"), ("app:/tmp/labels2/photo", "NotAllowedError"),
       ("app:/tmp/labels/missing", "NotFoundError"),
+      ("app:/tmp/labels/../labels2/photo", "NotAllowedError"),
+      ("app:/tmp/labels/large.png", "InvalidStateError"),
     ] {
       do {
         _ = try await module.detectText(context: call, args: .init(image: image))
