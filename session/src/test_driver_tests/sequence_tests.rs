@@ -88,3 +88,104 @@ test "cannot silently replace external time"
     );
     assert!(!cases[1].1.is_empty(), "{cases:?}");
 }
+
+/// Commands beside a sequence keep the reason and end that a person would hear.
+#[test]
+fn a_sound_assertion_tells_stops_and_group_cuts_from_edits() {
+    let dir = Dir::fresh().unwrap();
+    let assets = dir.0.join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    // 100 ms of 16-bit mono silence at 8 kHz.
+    let mut wav = b"RIFF\x64\x06\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x40\x06\0\0".to_vec();
+    wav.resize(44 + 1600, 0);
+    for name in ["beat", "hat", "pad"] {
+        std::fs::write(assets.join(format!("{name}.wav")), &wav).unwrap();
+    }
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"sound "assets/beat.wav"
+sound "assets/hat.wav"
+sound "assets/pad.wav"
+type Step = {
+  beat: number, src: string, gain: number, group: string, note: number,
+  velocity: number, channel: number, duration: number, haptic: string,
+}
+type Track = { beats: number, loops: number, offset: number, output: string, steps: Step[] }
+component App:
+  state playing = false
+  derive tracks = [Track(beats=4, loops=0, offset=0, output="", steps=[Step(beat=1, src="assets/beat.wav", gain=1, group="", note=76, velocity=127, channel=9, duration=0.1, haptic="")])]
+  action toggle:
+    playing = !playing
+  action hats:
+    playSound("assets/hat.wav", group="hat")
+    playSound("assets/hat.wav", at=performanceNow() + 40, group="hat")
+    playSound("assets/hat.wav", at=performanceNow() + 500, group="hat")
+  action pad:
+    playSound("assets/pad.wav", group="pad", loop=true)
+  action hush:
+    stopSounds(group="hat")
+    playSound("assets/hat.wav", gain=0.5, group="hat")
+  action hushPad:
+    stopSounds(group="pad")
+  sequence click when playing:
+    play(tracks, bpm=120)
+  view:
+    column:
+      button "Start" press=toggle testId="toggle"
+      button "Hats" press=hats testId="hats"
+      button "Pad" press=pad testId="pad"
+      button "Hush" press=hush testId="hush"
+      button "Hush pad" press=hushPad testId="hushPad"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "reasons"
+  tap "toggle"
+  tap "hats"
+  expect sound has "assets/hat.wav" at 0 by group ends 40
+  expect sound has "assets/hat.wav" at 40 by end ends 140
+  expect sound has "assets/hat.wav" at 500 by end ends 600
+  tap "pad"
+  expect sound missing "assets/pad.wav" ends 100
+  clock +60
+  tap "hush"
+  expect sound has "assets/hat.wav" at 40 by stop ends 60
+  expect sound has "assets/hat.wav" at 500 by cancelled ends 500
+  expect sound has "assets/hat.wav" at 60 gain 0.5 by end ends 160
+  tap "hushPad"
+  expect sound has "assets/pad.wav" at 0 by stop ends 60
+  expect sound missing "assets/hat.wav" by edit
+  expect sound missing "assets/pad.wav" by edit
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(
+        outcome.text,
+        "1 tests, 0 failed",
+        "{:?}",
+        failures(&outcome)
+    );
+}
+
+#[test]
+fn a_sound_assertion_without_a_sequence_says_what_it_needs() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        "component App:\n  view:\n    text \"Quiet\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        "test \"quiet\"\n  expect sound missing \"assets/beat.wav\"\n",
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert!(
+        format!("{outcome:?}").contains("needs an app with a `sequence`"),
+        "{outcome:?}"
+    );
+}

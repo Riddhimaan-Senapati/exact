@@ -572,7 +572,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     let engine = self.engine.read_engine();
                     let hits = engine
                         .sequence_hits()
-                        .ok_or("no sequence recorder linked")?;
+                        .ok_or("`expect sound` needs an app with a `sequence`. Without one, the hostless test records no sounds.")?;
                     let close = |expected: Option<f64>, value: f64| {
                         expected.is_none_or(|n| (n - value).abs() < 1e-6)
                     };

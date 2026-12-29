@@ -58,6 +58,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         let now = session.now();
         recorder.voices.impacts.get_or_insert_default().clear();
+        recorder.voices.reasons.get_or_insert_default().clear();
         let ops = self.take_sounds(&mut recorder.voices);
         let position = recorder.voices.position(now).unwrap_or_else(|| Transport {
             playing: false,
@@ -74,7 +75,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     gain,
                     rate,
                     pan,
-                    ..
+                    looped,
                 } if authored => {
                     if recorder.history.len() >= 65536 {
                         return Verdict::AppRefused;
@@ -85,7 +86,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         .iter()
                         .find(|r| self.plan.str(r.src) == src)
                         .unwrap();
-                    let ends = at + 1000. * file.frames as f64 / file.rate as f64 / rate;
+                    let ends = if looped {
+                        f64::INFINITY
+                    } else {
+                        at + 1000. * file.frames as f64 / file.rate as f64 / rate
+                    };
                     recorder.history.push(Hit {
                         impact: recorder
                             .voices
@@ -104,9 +109,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     });
                 }
                 Op::End { id, at } if authored => {
-                    if let Some(hit) = recorder.history.iter_mut().rev().find(|h| h.id == id) {
-                        hit.by = if position.playing {
-                            "edit"
+                    let hit = recorder.history.iter_mut().rev().find(|h| h.id == id);
+                    // A group cut can be scheduled after the clip has run out.
+                    if let Some(hit) = hit.filter(|h| at < h.ends) {
+                        let reasons = recorder.voices.reasons.iter().flatten();
+                        let reason = reasons.rev().find(|r| (r.0, r.1) == (id, at));
+                        hit.by = if let Some(&(.., by)) = reason {
+                            by
+                        } else if at > now {
+                            // Only a later voice of its group ends one ahead of time.
+                            "group"
                         } else if hit.at >= at {
                             "cancelled"
                         } else {

@@ -38,6 +38,9 @@ pub enum Op {
 pub struct Voices {
     #[cfg(exact_engine_development)]
     pub(crate) impacts: Option<Vec<(u64, &'static str)>>,
+    /// Ends that [`Op::End`] alone does not explain, by voice and time.
+    #[cfg(exact_engine_development)]
+    pub(crate) reasons: Option<Vec<(u64, f64, &'static str)>>,
     next: u64,
     voices: Vec<Voice>,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
@@ -306,6 +309,11 @@ impl Voices {
             if same(w) && w.start <= at && at < w.cut {
                 w.cut = at;
                 ops.push(Op::End { id: w.id, at });
+                #[cfg(exact_engine_development)]
+                if let Some(reasons) = &mut self.reasons {
+                    let by = if w.start < at { "group" } else { "cut" };
+                    reasons.push((w.id, at, by));
+                }
                 return w.start < at;
             }
             true

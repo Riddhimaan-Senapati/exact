@@ -234,6 +234,10 @@ impl Voices {
                     id: voice.id,
                     at: now,
                 });
+                #[cfg(exact_engine_development)]
+                if let Some(reasons) = self.reasons.as_mut().filter(|_| !stop) {
+                    reasons.push((voice.id, now, "edit"));
+                }
             }
             false
         });
