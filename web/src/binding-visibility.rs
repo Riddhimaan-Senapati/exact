@@ -87,7 +87,13 @@ pub(crate) fn hidden(
     }
     let members = if scoped(plan) && plan.router.is_some() {
         let rows = members::tree(plan, Some(site), node.arm, scope, &mut membership)?;
-        Some(format!("[{}]", rows.join(",")))
+        // Collect owners in encounter order. Each callback returns an empty
+        // list so the row walker has no child paths to copy at each depth.
+        Some(if rows.is_empty() {
+            "[]".to_owned()
+        } else {
+            format!("(paths=>({},paths))([])", rows.join(","))
+        })
     } else {
         None
     };

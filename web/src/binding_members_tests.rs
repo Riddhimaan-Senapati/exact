@@ -209,4 +209,5 @@ fn covered_rows_extend_the_encoded_owner_path() {
         .unwrap();
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
+    assert!(!reader.contains("...each("), "{reader}");
 }

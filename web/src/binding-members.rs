@@ -120,7 +120,7 @@ pub(super) fn tree(
     let mut rows = Vec::new();
     if let (None, Some(arm)) = (parent, arm) {
         for (i, _) in plan.local_slots(arm) {
-            rows.push(format!("'l|[{i},'+k+']'"));
+            rows.push(format!("paths.push('l|[{i},'+k+']')"));
         }
     }
     for (id, _) in plan
@@ -142,7 +142,7 @@ pub(super) fn tree(
     let joined = scope.uses_route_frames(plan);
     let indexed = crate::expr::indexed(plan);
     let frame = |body: Option<&str>, value: &str, index: &str| {
-        let Some(body) = body else { return "[]".into() };
+        let Some(body) = body else { return "0".into() };
         // A body that reads no row needs no frame.
         let joined = joined && body.contains("items");
         if joined && indexed {
@@ -191,7 +191,7 @@ pub(super) fn tree(
             }
             let inner = scope.clone().in_arm(plan, arm);
             let start = membership.codes.len();
-            let body = tree(plan, None, Some(arm), &inner, membership)?;
+            let mut body = tree(plan, None, Some(arm), &inner, membership)?;
             if let Some(guard) = guard
                 .as_ref()
                 .filter(|_| n == 0 && membership.codes.len() > start)
@@ -199,7 +199,10 @@ pub(super) fn tree(
                 let branch = membership.arms.entry(guard.clone()).or_default();
                 branch.extend(membership.codes.drain(start..));
             }
-            arms.push((!body.is_empty()).then(|| format!("[{}]", body.join(","))));
+            arms.push(match body.len() {
+                0 | 1 => body.pop(),
+                _ => Some(format!("({})", body.join(","))),
+            });
         }
         let a = arms.first().and_then(Option::as_deref);
         let b = arms.get(1).and_then(Option::as_deref);
@@ -210,11 +213,11 @@ pub(super) fn tree(
         membership.codes.push(region.subject);
         let value = match region.kind {
             // Keep the subject for refusals and local ownership.
-            _ if empty => format!("({subject},[])"),
-            RegionKind::When => format!("({subject}?{}:{})", a.unwrap_or("[]"), b.unwrap_or("[]")),
+            _ if empty => format!("({subject})"),
+            RegionKind::When => format!("({subject}?{}:{})", a.unwrap_or("0"), b.unwrap_or("0")),
             RegionKind::Match => format!(
                 "(({v})=>{v}===null?{}:{})({subject})",
-                b.unwrap_or("[]"),
+                b.unwrap_or("0"),
                 frame(a, &v, "undefined")
             ),
             RegionKind::Each => {
@@ -249,9 +252,9 @@ pub(super) fn tree(
                 };
                 let path = format!("{owner}+JSON.stringify([{id},key])+']'");
                 let emit = match a {
-                    None | Some("[]") => format!("['p|'+{path}]"),
+                    None => format!("(paths.push('p|'+{path}),[])"),
                     Some(a) => {
-                        let body = format!("['p|'+k,...{a}]");
+                        let body = format!("(paths.push('p|'+k),{a},[])");
                         if joined && indexed {
                             format!("((items,k)=>{body})([v,x,...items],{path})")
                         } else if joined {
@@ -269,7 +272,7 @@ pub(super) fn tree(
                 format!("each({subject},{read},({row},key)=>{emit})")
             }
         };
-        rows.push(format!("...{value}"));
+        rows.push(value);
     }
     Ok(rows)
 }
