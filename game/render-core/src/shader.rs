@@ -129,6 +129,24 @@ fn exact_clip(world: vec3f) -> vec4f {
     ),
 ];
 
+/// Keep this substitution in step with the WebGPU worker.
+#[cfg(not(any(target_arch = "wasm32", exact_baked_shaders)))]
+pub fn half_precision(source: &str) -> Option<String> {
+    const ALIAS: &str = "alias shading = f32;";
+    let (at, _) = source.match_indices(ALIAS).find(|(at, _)| {
+        let before = &source[..*at];
+        before.rsplit('\n').next().unwrap().trim().is_empty()
+            && before
+                .rsplit_once("/*")
+                .is_none_or(|(_, body)| body.contains("*/"))
+    })?;
+    let mut half = String::from("enable f16; ");
+    half.push_str(&source[..at]);
+    half.push_str("alias shading = f16;");
+    half.push_str(&source[at + ALIAS.len()..]);
+    Some(half)
+}
+
 /// A shader the renderer assembles: a producer's name, and the whole text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shader {

@@ -880,3 +880,57 @@ fn fs_main() -> @location(0) vec4f {
         assert_eq!(verified.bundle_sha256, report.bundle_sha256);
     }
 }
+
+#[test]
+fn shading_keeps_a_portable_key_and_the_same_bindings() {
+    let mut decl = RenderShaderDecl {
+        name: "tint".into(),
+        words: vec![2, 0],
+        layouts: vec![vec![]],
+        wgsl: "alias shading = f32;
+@vertex fn v() -> @builtin(position) vec4f { return vec4f(0.0); }
+@fragment fn f() -> @location(0) vec4f { return vec4f(f32(shading(0.5))); }"
+            .into(),
+    };
+    let capture = |d: &RenderShaderDecl| capture_render_decls("sky", std::slice::from_ref(d));
+    let captured = capture(&decl).unwrap();
+    assert_eq!(captured.table.0.len(), 2);
+    let validator = open_pinned_spirv_validator().unwrap();
+    let report = bake_captured(
+        "sky",
+        &captured,
+        TargetKind::Vulkan,
+        &GameTarget::Vulkan(validator),
+    )
+    .unwrap();
+    let (keys, manifest) = ShaderKeys::decode(&report.bundle).unwrap();
+    let modules = decode_vulkan_manifest(manifest).unwrap();
+    assert_eq!(modules.len(), 2);
+    let portable = modules.iter().find(|m| !m.requires_shader_f16()).unwrap();
+    assert_eq!(portable.reflection.key, shader_key(&decl.wgsl).unwrap());
+    assert!(keys
+        .0
+        .values()
+        .any(|row| row.key == portable.reflection.key));
+    assert!(modules.iter().any(|m| m.requires_shader_f16()));
+
+    let source = decl.wgsl.clone();
+    decl.wgsl = format!(
+        "/* enable f16;\nalias shading = f32;\n*/\n{}",
+        source
+            .replace("alias shading = f32;", "")
+            .replace("shading", "f32")
+    );
+    assert_eq!(capture(&decl).unwrap().table.0.len(), 1);
+    for bad in [
+        "enable f16;\n",
+        "@group(0) @binding(0) var<uniform> gain: vec4<shading>;\n",
+        "override gain: shading = 0.5;\n",
+        "fn invalid() -> f32 { return shading(1); }\n",
+        "@fragment fn drift(@location(1) c: shading) -> @location(0) vec4f { return vec4f(f32(c)); }\n",
+    ] {
+        decl.wgsl = format!("{bad}{source}");
+        let reason = capture(&decl).unwrap_err();
+        assert!(reason.contains("tint"), "{reason}");
+    }
+}

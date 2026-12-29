@@ -21,6 +21,11 @@ pub fn spirv_uses_f16(words: &[u32]) -> bool {
     uses_capability(words, |c| F16_CAPABILITIES.contains(c))
 }
 
+/// Whether SPIR-V requires 16-bit access to a storage or uniform buffer.
+pub fn spirv_uses_half_buffers(words: &[u32]) -> bool {
+    uses_capability(words, |c| matches!(*c, 4433 | 4434))
+}
+
 /// Int64 and Int64Atomics both require the native visibility path.
 pub fn spirv_uses_int64(words: &[u32]) -> bool {
     uses_capability(words, |c| matches!(*c, 11 | 12))
