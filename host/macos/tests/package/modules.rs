@@ -2,6 +2,155 @@
 use super::*;
 
 #[test]
+#[ignore = "opens two AppKit windows with and without a module launch grant"]
+fn only_the_first_window_receives_the_launched_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let module = app.join("modules/one");
+    fs::create_dir_all(module.join("macos")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"use status from "local/one"
+routes nav:
+  home "/"
+component App:
+  resource stateText = status() as shape string
+  action another:
+    openWindow("/", reuse=false)
+  view:
+    column:
+      if stateText == "ready":
+        button "Another" press=another testId="another"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        module.join("macos/Provider.swift"),
+        r#"import AppKit
+import ExactAppModules
+import struct ExactModules.CallContext
+
+final class OneModule: ExactModule {
+  private var started = false
+
+  func launch() {
+    precondition(context.displayView?.window == nil)
+    print("launch")
+    started = true
+  }
+
+  override func destroy() {
+    print("destroy", started)
+  }
+
+  func status(context: CallContext, args: LocalOne_StatusArgs) async throws -> String {
+    precondition(self.context.displayView?.window != nil)
+    print("page", context.sessionId, started)
+    if context.sessionId != 1 {
+      DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+    return "ready"
+  }
+}
+"#,
+    )
+    .unwrap();
+    let watch = app.join("modules/watch/apple/launch");
+    fs::create_dir_all(&watch).unwrap();
+    fs::write(
+        watch.join("Watch.swift"),
+        r#"import AppKit
+enum WatchLaunch: ExactLaunchPart {
+  static func launch() throws -> () -> Void {
+    print("start")
+    return {
+      precondition(AppModuleHost.attached(to: NSApp.delegate!) == nil)
+      print("stop")
+    }
+  }
+}
+
+// Stand in for the store and Origin at the two boundaries before a session exists.
+extension ExactMacAppDelegate {
+  var macOpensStore: Bool { CommandLine.arguments.contains("--fail-store") }
+
+  @MainActor func startMacCalls(_ view: SessionView, _ plan: Data) -> Bool {
+    precondition(view.session == nil && AppModuleHost.attached(to: view) != nil)
+    print("store refused")
+    view.presentRefusal("The store refused to start.")
+    return false
+  }
+}
+
+extension SessionView {
+  var macosUsesOrigin: Bool { CommandLine.arguments.contains("--await-origin") }
+
+  func startAppOriginSession(_ view: SessionView) {
+    precondition(view.session == nil && AppModuleHost.attached(to: view) != nil)
+    view.originStartupStorage = NSObject()
+    print("waiting")
+    DispatchQueue.main.async { NSApp.terminate(nil) }
+  }
+}
+"#,
+    )
+    .unwrap();
+    for granted in [true, false] {
+        let (grants, requires, expected) = if granted {
+            (
+                vec!["app.launch"],
+                "  requires app.launch\n",
+                "start\nlaunch\npage 1 true\npage 2 false\ndestroy true\ndestroy false\nstop\n",
+            )
+        } else {
+            (
+                vec![],
+                "",
+                "start\npage 1 false\npage 2 false\ndestroy false\ndestroy false\nstop\n",
+            )
+        };
+        let manifest = serde_json::json!({
+            "app":{"id":"test.exact.launch","name":"Launch"},
+            "packages":["local/one"], "grants":grants, "launch":["watch"]
+        });
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        fs::write(
+            module.join("module.contract"),
+            format!("module:\n{requires}  read status() -> string\n"),
+        )
+        .unwrap();
+        let product = build_app(app, &MacosBuildOptions::default()).unwrap();
+        let log = app.join("events");
+        if granted {
+            let waiting = "start\nlaunch\nwaiting\ndestroy true\nstop\n";
+            let refused = "start\nlaunch\nstore refused\ndestroy true\nstop\n";
+            for (args, code, events) in [
+                (&["--exact-background", "--await-origin"][..], 0, waiting),
+                (&["--fail-store"], 1, refused),
+                (&["--exact-background", "--fail-store"], 1, refused),
+            ] {
+                let mut cmd = Command::new(&product.executable);
+                cmd.args(args).stdout(fs::File::create(&log).unwrap());
+                let status = run_probe_command(&product.executable, &mut cmd);
+                assert_eq!(status.code(), Some(code), "{args:?}");
+                assert_eq!(fs::read_to_string(&log).unwrap(), events, "{args:?}");
+            }
+        }
+        let mut cmd = Command::new(&product.executable);
+        cmd.args([
+            "--exact-background",
+            "--exact-script",
+            "wait-for:another:5000;press:another",
+            "--exact-probe",
+        ])
+        .arg(app.join("probe.json"))
+        .stdout(fs::File::create(&log).unwrap());
+        assert!(run_probe_command(&product.executable, &mut cmd).success());
+        assert_eq!(fs::read_to_string(log).unwrap(), expected);
+    }
+}
+
+#[test]
 #[ignore = "links and launches a routed AppKit release without native chrome"]
 fn routed_home_links_with_the_minimal_session() {
     let ws = workspace_root();
@@ -643,5 +792,66 @@ fn tab_reaches_the_deck_picker() {
         "Forms",
         include_str!("../forms/Tab.swift"),
         false,
+    );
+}
+
+#[test]
+#[ignore = "changes a mounted goal gauge in an AppKit window"]
+fn goal_gauge_tracks_the_committed_count() {
+    let ws = workspace_root();
+    exercise_window(
+        &ws.join("apple/tool/tests/native_views/gauge"),
+        &ws.join("target/macos-goal"),
+        "Goal",
+        include_str!("GoalWindow.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "places live Contract rows in an AppKit box"]
+fn native_slot_card() {
+    let ws = workspace_root();
+    let fixture = ws.join("apple/tool/tests/native_views/slots");
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    fs::copy(fixture.join("app.json"), root.join("app.json")).unwrap();
+    assert!(Command::new("/bin/cp")
+        .arg("-R")
+        .arg(fixture.join("modules"))
+        .arg(root)
+        .status()
+        .unwrap()
+        .success());
+    // A virtualized list selects the AppKit worker for the queue test.
+    let mut source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    source.push_str(
+        r#"      list virtualized=true height=80 estimated-item-height=40:
+        for i in range(8) key=i:
+          text `row ${i}` height=40
+"#,
+    );
+    fs::write(root.join("app.contract"), source).unwrap();
+    exercise_window(
+        root,
+        &ws.join("target/macos-d2-native-children"),
+        "Slots",
+        include_str!("SlotWindow.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "switches Swift stores in an AppKit window"]
+fn restart_words() {
+    let ws = workspace_root();
+    let app = ws.join("apple/tool/tests/native_views/restart");
+    let steps = fs::read_to_string(app.join("steps.swift")).unwrap();
+    exercise_window(
+        &app,
+        &ws.join("target/macos-restart"),
+        "RestartWords",
+        &include_str!("StreamsWindow.swift").replace("STEPS", &steps),
+        true,
     );
 }

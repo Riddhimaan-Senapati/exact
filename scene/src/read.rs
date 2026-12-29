@@ -279,6 +279,29 @@ impl Snapshot {
         self.inert_reading(node, None, self.authored_inert != 0)
     }
 
+    /// As `inert`, with the parent's answer from this same snapshot and modal state.
+    #[inline]
+    pub fn inert_with_parent(&self, node: u32, parent: impl FnOnce(u32) -> bool) -> bool {
+        if self.has_coverage() {
+            // A layer can escape a bar, and a modal stops authored inheritance but
+            // not entry coverage. The parent's one bit cannot distinguish the two.
+            #[cfg(exact_native)]
+            if self.is_layer(node) {
+                return self.inert(node);
+            }
+            if self.modal_root(node) {
+                return self.inert(node);
+            }
+            if self.covered_at(node, node, None, None) {
+                return true;
+            }
+        } else if !self.has_authored_inert() {
+            return false;
+        }
+        self.item(node)
+            .is_some_and(|item| self.authored_in_walk(item, self.parent(node).is_some_and(parent)))
+    }
+
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn counted_inert(&self, node: u32, work: &core::cell::Cell<[usize; 3]>) -> bool {
@@ -464,7 +487,7 @@ impl Snapshot {
 
     /// Whether a native bar draws in place of `id`.
     #[cfg(exact_native)]
-    fn bar_replaces(&self, id: u32) -> bool {
+    pub(crate) fn bar_replaces(&self, id: u32) -> bool {
         self.row::<Covered>(id).is_some_and(|(r, _)| r.whole != 0)
     }
 
@@ -533,7 +556,12 @@ impl Snapshot {
                         facts,
                         self.authored_inert != 0,
                         self.has_coverage(),
-                        Some(item.bar),
+                        if item.flags & 256 != 0 {
+                            // A sidebar link or action sits under its section's cover.
+                            input_read(facts, || self.parent(id))
+                        } else {
+                            Some(item.bar)
+                        },
                         Self::inert_boundary,
                     );
                 }
@@ -703,21 +731,6 @@ impl Snapshot {
             (x, y, at) = (x + n.x, y + n.y, p);
         }
         Some((x, y, n.width, n.height))
-    }
-
-    /// The measured first text baseline from the top of the text box, in points.
-    pub fn text_baseline(&self, node: u32) -> Option<f32> {
-        #[cfg(exact_typography)]
-        {
-            self.row::<Text>(node)?;
-            let baseline = self.row::<TextStyle>(node)?.0.baseline;
-            (baseline > 0.).then_some(baseline)
-        }
-        #[cfg(not(exact_typography))]
-        {
-            let _ = node;
-            None
-        }
     }
 
     /// The intersected scroll clips of ancestors, in window space at offset zero.
@@ -1228,7 +1241,7 @@ mod authored_inert_tests {
         for bar in [Bar::Back, Bar::Hidden, Bar::Header] {
             scene.sides.chrome.insert(
                 1,
-                (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0), String::new()),
+                (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0), String::new()),
             );
             if bar != Bar::Header {
                 assert_eq!(scene.document_title(unique), Some("Fallback"));
@@ -1277,6 +1290,8 @@ mod authored_inert_tests {
         let order = scene.reading_order();
         for id in 1..=7 {
             assert_eq!(order.contains(&id), !scene.inert(id), "node {id} in {order:?}");
+            let inherited = scene.inert_with_parent(id, |parent| scene.inert(parent));
+            assert_eq!(order.contains(&id), !inherited, "node {id} in {order:?}");
         }
         let takes = |&(id, y): &(u32, f32)| {
             let takes = scene.accepts_target(&Target::new(1, id, 1));

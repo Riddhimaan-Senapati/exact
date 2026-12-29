@@ -87,7 +87,31 @@ impl Fragment {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// When the heights in a question for widths became known. Browsers do not ask a grid for its widths
+/// again for a percentage `min-height` alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeightKnown {
+    /// Before any widths, or there are none.
+    First,
+    /// After the first widths: a grid leaves out its percentage `min-height`.
+    Late,
+    /// Asked only to learn whether the widths follow the height at all: that minimum counts.
+    Probed,
+}
+
+impl HeightKnown {
+    /// For what is in a box with this style: a height that is a length is known at once.
+    #[inline]
+    pub fn inside(self, style: &crate::BoxStyle, calc: &crate::CalcTable) -> Self {
+        if self == Self::First || style.size[1].is_auto() || style.size[1].reads_basis(calc) {
+            self
+        } else {
+            Self::First
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IntrinsicInput {
     pub writing: Writing,
     pub epoch: Epoch,
@@ -113,8 +137,28 @@ pub struct IntrinsicInput {
     /// The caller fits a nested table to these sizes, and does not add them to its own:
     /// the percentages of the table's columns count.
     pub fits_nested_table: bool,
+    pub height_known: HeightKnown,
 }
 impl IntrinsicInput {
+    /// A question about a box with nothing around it. There is no `Default`, so that whoever gives it
+    /// a height also says when that became known.
+    pub fn new(height_known: HeightKnown) -> Self {
+        Self {
+            writing: Writing::default(),
+            epoch: Epoch::default(),
+            env: EnvRevision::default(),
+            percent_basis: [None; 2],
+            orthogonal_flow: false,
+            stretch_fit: [None; 2],
+            definite_block: None,
+            ignore_preferred_inline_size: false,
+            ignore_preferred_block_size: false,
+            ignore_inline_bounds: false,
+            max_content_only: false,
+            fits_nested_table: false,
+            height_known,
+        }
+    }
     /// Strip fields that `node` and its subtree cannot read when computing intrinsic sizes.
     #[inline]
     pub fn normalize_for(
@@ -143,6 +187,11 @@ impl IntrinsicInput {
             && deps.available_block == 0
         {
             key.definite_block = None;
+        }
+        if deps.percentage[1] == 0 && deps.calc[1] == 0
+            || key.percent_basis[1].is_none() && key.definite_block.is_none()
+        {
+            key.height_known = HeightKnown::First;
         }
         if !has_leaf
             && style.leaf_sizing == crate::LeafSizing::Intrinsic
@@ -679,6 +728,10 @@ impl Default for FragmentArena {
     }
 }
 impl FragmentArena {
+    /// Before a layout of a tree of so many boxes.
+    pub(crate) fn expect(&self, boxes: usize) {
+        self.store.borrow_mut().fragments.expect(boxes);
+    }
     pub fn insert(&self, mut f: Fragment) -> FragmentId {
         f.children.take_into(self);
         let mut s = self.store.borrow_mut();
@@ -1210,20 +1263,29 @@ impl FragmentArena {
     /// Reads a cached natural-size predicate bit for `node` at tree generation `gen`.
     #[inline]
     pub fn natural_flag(&self, node: NodeKey, gen: u64, slot: u8) -> Option<bool> {
+        let bits = self.natural_bits(node, gen);
+        let known = 1u32 << (slot * 2);
+        ((bits & known) != 0).then_some((bits & (known << 1)) != 0)
+    }
+    /// Every kept predicate of `node`: of each slot whether it is known, and above that its value.
+    #[inline(always)]
+    pub(crate) fn natural_bits(&self, node: NodeKey, gen: u64) -> u32 {
         let store = self.store.borrow();
         let kept = store
             .natural_flags
             .get(&node)
             .filter(|entry| entry.0 == gen);
-        let bits = kept.map_or(0, |entry| entry.1);
-        let known = 1u32 << (slot * 2);
-        ((bits & known) != 0).then_some((bits & (known << 1)) != 0)
+        kept.map_or(0, |entry| entry.1)
     }
     /// Stores a cached natural-size predicate bit for `node` at tree generation `gen`.
     #[inline]
     pub fn set_natural_flag(&self, node: NodeKey, gen: u64, slot: u8, value: bool) {
+        self.set_natural_bits(node, gen, 1u32 << (slot * 2), value);
+    }
+    /// Stores `value` for each slot whose lower bit is in `known`.
+    #[inline(always)]
+    pub(crate) fn set_natural_bits(&self, node: NodeKey, gen: u64, known: u32, value: bool) {
         let mut store = self.store.borrow_mut();
-        let known = 1u32 << (slot * 2);
         let val = if value { known << 1 } else { 0 };
         let entry = store.natural_flags.get_or_insert_with(node, || (gen, 0));
         if entry.0 != gen {

@@ -749,9 +749,22 @@ fn grouped_count(b: &BindingsRow) -> bool {
     b.written && b.is_prop(PropId::GroupedRowSeparator)
 }
 
+fn section_button(plan: &Plan, id: NodesId) -> bool {
+    enclosing(plan, id).is_some_and(|header| crate::Site::section_header(plan, header))
+}
+
+pub fn has_section_disclosures(plan: &Plan) -> bool {
+    plan.nodes.iter().enumerate().any(|(i, node)| {
+        node_bindings(plan, &node).any(|b| b.is_prop(PropId::AccessibilityExpanded))
+            && section_button(plan, NodesId(i as u32))
+    })
+}
+
 pub fn has_grouped_counts(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| grouped_count(&b))
 }
+
+pub use crate::translate::grouped_margin;
 
 pub fn has_grouped_rows(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| grouped_row(&b))
@@ -804,6 +817,9 @@ fn readable(plan: &Plan, b: &BindingsRow) -> bool {
         && b.is_style(StyleId::PaddingRight)
         && b.direct_text(plan) == Some(exact_schema::metrics::READABLE_ROW_INSET)
 }
+
+/// Marks a section button whose disclosure follows the row direction.
+pub const SECTION_DISCLOSURE: u32 = 1 << 12;
 
 /// Marks the title that the separator under its grouped row starts at.
 pub const GROUPED_TITLE: u32 = 1 << 31;
@@ -874,6 +890,13 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
             row.grouped_edges = 8;
         }
         for b in node_bindings(plan, &node) {
+            if uikit
+                && b.is_prop(PropId::ListStyle)
+                && (b.direct_text(plan) == Some("sidebar")
+                    || !plan.route_inspectors.is_empty() && !plan.route_splits.is_empty())
+            {
+                row.grouped_edges |= 1 << 13;
+            }
             if uikit && readable(plan, &b) {
                 // The scroll owns the line. Its cell can be inside a wrapper or disclosure.
                 let cell = NodesId(i as u32);
@@ -889,7 +912,14 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
                     }
                 }
             }
-            if let Some(edges) = swipe_group(plan, &b) {
+            if matches!(
+                host,
+                AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::Portable
+            ) && b.is_prop(PropId::AccessibilityExpanded)
+                && section_button(plan, NodesId(i as u32))
+            {
+                row.grouped_edges |= SECTION_DISCLOSURE;
+            } else if let Some(edges) = swipe_group(plan, &b) {
                 row.grouped_edges |= edges;
             } else if matches!(
                 host,
@@ -961,15 +991,6 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
                 .iter()
                 .any(|id| plan.handler(id).event == event)
         };
-        // UIKit reports where a revision leaves such a row. An authored group already has bit 256,
-        // where this bit is part of its policy.
-        if crate::SWIPE_TOGGLES
-            && host == AdmissionHost::UIKit
-            && hears(EventKind::Toggle)
-            && node_bindings(plan, &node).any(|b| generated_delete(plan, &b))
-        {
-            row.grouped_edges |= 512;
-        }
         if hears(EventKind::Pan) {
             row.touch |= 4;
             if hears(EventKind::Panrelease) {
@@ -1099,14 +1120,13 @@ pub fn field_graphemes(plan: &Plan, node: &NodesRow) -> bool {
 }
 
 pub fn uses_paragraph_links(plan: &Plan, host: AdmissionHost) -> bool {
-    plan.nodes.iter().enumerate().any(|(i, node)| {
-        crate::selectable_text::<{ u32::MAX }>(plan, NodesId(i as u32), host)
-            && node_bindings(plan, &node).any(|b| {
-                b.is_prop(PropId::Markup)
-                    && crate::native_tables::literal_string(plan, b.expr) != Some("none")
-            })
-            && dataset_key::<false>(plan, &node, MARKDOWN_LINKS, Some("true"))
-                != Some(DatasetKey::Absent)
+    crate::paragraph_readers::<{ u32::MAX }>(plan, host).any(|id| {
+        let node = plan.node(id);
+        node_bindings(plan, &node).any(|b| {
+            b.is_prop(PropId::Markup)
+                && crate::native_tables::literal_string(plan, b.expr) != Some("none")
+        }) && dataset_key::<false>(plan, &node, MARKDOWN_LINKS, Some("true"))
+            != Some(DatasetKey::Absent)
     })
 }
 

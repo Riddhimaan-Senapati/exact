@@ -20,6 +20,14 @@ use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Opcode, Plan, Stdl
 /// its inset (LLP 1263.004 D5).
 pub const UIKIT_GROUPED_ROW_INSET: i32 = 20;
 
+/// A full-width label or card that follows the controller's side margins.
+pub fn grouped_margin(value: &str) -> bool {
+    matches!(
+        value,
+        "-exact-grouped-card-inset" | "-exact-grouped-label-inset-edge"
+    )
+}
+
 #[derive(PartialEq)]
 pub(super) enum Binding {
     Text(StrId),
@@ -76,6 +84,25 @@ pub fn fixed_position(p: &Plan, b: &BindingsRow) -> bool {
 /// The registry writer inspects plans even when its own host cannot draw fixed boxes.
 pub fn uses_fixed(p: &Plan) -> bool {
     p.bindings.iter().any(|b| fixed_position(p, &b))
+}
+
+/// Whether an alignment can be `safe` or `unsafe`. `justify-items` is CSS text: any case, and a
+/// backslash can spell a letter.
+pub fn uses_safe_alignment(p: &Plan) -> bool {
+    use crate::vocab::StyleId::*;
+    const ALIGNMENTS: [crate::vocab::StyleId; 5] = [
+        JustifyContent,
+        AlignContent,
+        AlignItems,
+        AlignSelf,
+        JustifyItems,
+    ];
+    p.bindings.iter().any(|b| {
+        ALIGNMENTS.into_iter().any(|id| b.is_style(id))
+            && may_supply(p, &b, |s| {
+                s.contains('\\') || s.to_ascii_lowercase().contains("safe")
+            })
+    })
 }
 
 /// Only external destinations need the URL launcher.
@@ -389,12 +416,27 @@ fn binding_in<const SELECT: u32>(
                 {
                     Declaration::Set(StyleValue::OverlayWidth(width))
                 }
-                (Declaration::Set(value), Some(inner))
+                (Declaration::Set(value), Some(insets))
+                    if !binding.written && original.as_str().is_some_and(grouped_margin) =>
+                {
+                    let outer = i32::from(insets.outer);
+                    Declaration::Set(match (id, value) {
+                        (StylePropId::PAD_LEFT | StylePropId::PAD_RIGHT, _) => {
+                            StyleValue::ControllerPadding(outer, 0)
+                        }
+                        (StylePropId::MARGIN_LEFT | StylePropId::MARGIN_RIGHT, _) => {
+                            StyleValue::ControllerMargin(outer)
+                        }
+                        _ => value,
+                    })
+                }
+                (Declaration::Set(value), Some(insets))
                     if grouped && column == Some(StyleColumn::Ios) =>
                 {
+                    let inner = i32::from(insets.inner);
                     Declaration::Set(match value {
-                        StyleValue::ControllerPadding(outer, _) => {
-                            StyleValue::ControllerPadding(outer, inner)
+                        StyleValue::ControllerPadding(_, _) => {
+                            StyleValue::ControllerPadding(i32::from(insets.outer), inner)
                         }
                         StyleValue::ReadableInset(_) => StyleValue::ReadableInset(inner),
                         _ => {
@@ -508,7 +550,10 @@ pub(super) fn scene<'a, const SELECT: u32>(
         }
         for binding_id in n.bindings.iter() {
             let b = p.binding(binding_id);
-            if defer_properties || SELECT & crate::LISTS != 0 && crate::implicit_control_size(&b) {
+            if defer_properties
+                || crate::support::browser_only(&b)
+                || SELECT & crate::LISTS != 0 && crate::implicit_control_size(&b)
+            {
                 continue;
             }
             let key = binding_name(&b);
@@ -547,7 +592,7 @@ pub(super) fn scene<'a, const SELECT: u32>(
         }
         let kind = if let Some(progress) = crate::sites::progress(p, &n) {
             progress
-        } else if let Some(control) = crate::sites::form_control(p, &n) {
+        } else if let Some(control) = crate::sites::control_box(p, &n) {
             control
         } else if let Some(view) = crate::sites::view_kind(p, &n) {
             view

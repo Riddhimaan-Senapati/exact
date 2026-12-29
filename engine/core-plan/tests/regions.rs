@@ -157,9 +157,10 @@ fn virtualized_list_distinguishes_a_sibling_of_the_loop_from_a_second_row_root()
       for i in range(3) key=i:
         view height=24:
           view height=12
+          view height=12
 "#,
     );
-    // Move the inner view in the wire plan. The compiler rejects both source forms.
+    // Move children in the wire plan. The compiler rejects both source forms.
     let port = window.regions.iter().next().unwrap().parent;
     window.nodes.to_mut().last_mut().unwrap().parent = None;
     assert!(admit(&window)
@@ -173,6 +174,13 @@ fn virtualized_list_distinguishes_a_sibling_of_the_loop_from_a_second_row_root()
         .unwrap()
         .missing
         .contains_key("list.window-content"));
+    // The sibling still decides the error if two roots precede it.
+    let nodes = window.nodes.to_mut();
+    let second = nodes.len() - 2;
+    nodes[second].parent = None;
+    let missing = admit(&window).unwrap().missing;
+    assert!(missing.contains_key("list.window-content"));
+    assert!(!missing.contains_key("list.row-root"));
 }
 
 #[test]
@@ -330,12 +338,14 @@ fn window_start_requires_a_literal_and_a_presenter_that_places_the_end() {
     if !places {
         refused(&end);
     }
-    for option in [
-        r#"scroll-start="start" scroll-restoration="manual""#,
-        r#"scroll-start="start" keep-mounted=[79]"#,
-    ] {
-        refused(&contract::compile(&source.replace(start, option)).unwrap());
-    }
+    refused(&contract::compile(&source.replace(start, r#"scroll-restoration="manual""#)).unwrap());
+    let pinned = contract::compile(&source.replace(start, "keep-mounted=[79]")).unwrap();
+    let gaps = admit(&pinned).unwrap().missing;
+    assert_eq!(
+        gaps.contains_key("list.keep-mounted"),
+        !matches!(Host::CURRENT, Host::AppKit | Host::UIKit),
+        "{gaps:?}"
+    );
 
     // Contract checks the start keyword and estimate axis before producing a plan.
     for value in [r#""block""#, r#"(rows.length > 0 ? "start" : "end")"#] {

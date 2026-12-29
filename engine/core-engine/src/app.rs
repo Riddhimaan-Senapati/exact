@@ -701,6 +701,22 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         (!intents.is_empty()).then(|| intents.remove(0))
     }
 
+    /// A manually configured origin publishes all routes until the first declaration.
+    pub fn allows_handoff(&self) -> bool {
+        if self.plan.route_handoffs.is_empty() {
+            return true;
+        }
+        let Some((routes, value)) = self.session.as_ref().and_then(|s| s.route()) else {
+            return false;
+        };
+        let Some(name) = routes.top_name(value) else {
+            return false;
+        };
+        self.plan.route_handoffs.iter().any(|row| {
+            row.enabled && self.plan.str(self.plan.routes[row.route.0 as usize].name) == name
+        })
+    }
+
     /// Compute canonical `targetContentIdentifier` for the currently committed URL
     /// (`LLP 1212.000` D3).
     pub fn target_content_identifier(&self) -> Option<String> {
@@ -731,6 +747,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         use exact_core_plan::{host_facts::NATIVE_SHARE, ANDROID_URL_BRIDGE, HOST_COMMANDS};
         fn keep<I, T, F>(command: &crate::HostCommand<I, T, F>) -> bool {
             use crate::HostCommand::{OpenUrl, Share};
+            #[cfg(exact_show_file)]
+            if matches!(command, crate::HostCommand::ShowFile(_)) {
+                return false;
+            }
             #[cfg(any(not(exact_core_product), exact_share_results))]
             if matches!(command, crate::HostCommand::ShareTicket(_)) {
                 return false;
@@ -932,6 +952,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut text = String::new();
         for row in &self.plan.restoration_state {
             let slot = self.plan.slot(row.slot);
+            // An empty line leaves this slot at the next launch's default.
+            #[cfg(any(not(exact_core_product), exact_forget))]
+            if !session.window_choice(row.slot) {
+                text.push('\n');
+                continue;
+            }
             text.push_str(self.plan.str(slot.name));
             text.push('=');
             exact_plan_observe::encode(session.slot(row.slot)?, &mut text);
@@ -949,8 +975,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut writes = Vec::new();
         for row in &self.plan.restoration_state {
             let slot = self.plan.slot(row.slot);
-            let value = lines
-                .next()?
+            let line = lines.next()?;
+            if line.is_empty() {
+                continue;
+            }
+            let value = line
                 .strip_prefix(self.plan.str(slot.name))?
                 .strip_prefix('=')?;
             writes.push((
@@ -987,8 +1016,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if self.window.app.is_none() {
                 self.window.seen_auth_epoch += 1;
             }
-            self.settle_root_state(store.window_defaults.clone());
+            if matches!(
+                self.settle_root_state(store.window_defaults.clone()),
+                exact_engine_api::Verdict::Accepted | exact_engine_api::Verdict::Idle
+            ) {
+                #[cfg(any(not(exact_core_product), exact_forget))]
+                self.session.as_mut().unwrap().replace_window_choices(&[]);
+            }
         }
+    }
+
+    /// Zero means the returning visit has no pending restoration lookup.
+    pub fn restoration_ticket(&self) -> u64 {
+        let Some(session) = self.session.as_ref() else {
+            return 0;
+        };
+        exact_core_plan::native_tables::restoration_resources(&self.plan)
+            .find_map(|index| match session.restoration_lookup(index)? {
+                (_, exact_core_plan::VisitLookup::Pending(cap)) => Some(cap.ticket()),
+                _ => None,
+            })
+            .unwrap_or(0)
     }
 
     /// Export a fenced per-window [`NavSnapshot`] for OS window state restoration (`LLP 1212.000` D4).
@@ -1032,8 +1080,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         &mut self,
         writes: Vec<(exact_plan::SlotsId, exact_plan::Value)>,
     ) -> Result<(), String> {
+        #[cfg(any(not(exact_core_product), exact_forget))]
+        let choices: Vec<_> = writes.iter().map(|(id, _)| *id).collect();
         match self.settle_root_state(writes) {
-            exact_engine_api::Verdict::Accepted | exact_engine_api::Verdict::Idle => Ok(()),
+            exact_engine_api::Verdict::Accepted | exact_engine_api::Verdict::Idle => {
+                #[cfg(any(not(exact_core_product), exact_forget))]
+                self.session
+                    .as_mut()
+                    .unwrap()
+                    .replace_window_choices(&choices);
+                Ok(())
+            }
             verdict => Err(format!("window restore refused: {verdict:?}")),
         }
     }
@@ -1122,6 +1179,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let verdict = self.apply_restored_router(snap.router, hold);
         if verdict != exact_engine_api::Verdict::Accepted {
             return Err(format!("failed to apply restored router: {verdict:?}"));
+        }
+        #[cfg(all(exact_restoration_state, any(not(exact_core_product), exact_forget)))]
+        if self.plan.has_restoration_state() {
+            // The restored values already match, but a chosen default must survive export.
+            let choices: Vec<_> = writes.iter().map(|(id, _)| *id).collect();
+            self.session
+                .as_mut()
+                .unwrap()
+                .replace_window_choices(&choices);
         }
         Ok(())
     }

@@ -148,6 +148,7 @@ impl CoreLayoutDriver {
     fn grouped_length(
         &mut self,
         value: StyleValue,
+        horizontal: bool,
         mounted: impl FnOnce([i32; 3]) -> i32,
     ) -> Result<LengthValue, CoreFault> {
         let (fallback, inset) = match value {
@@ -164,8 +165,14 @@ impl CoreLayoutDriver {
         };
         let (slot, _) = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
         self.observe_query(slot);
-        let minimum = self.observations.as_ref().unwrap().queries[&slot].minimum_margins;
-        let units = minimum
+        let query = &self.observations.as_ref().unwrap().queries[&slot];
+        let fallback = if horizontal && query.grouped_margin != 0 {
+            i32::from(query.grouped_margin) * 64
+        } else {
+            fallback
+        };
+        let units = query
+            .minimum_margins
             .map_or(fallback, mounted)
             .checked_add(inset)
             .ok_or(CoreFault::IntegerOverflow)?;
@@ -190,7 +197,7 @@ impl CoreLayoutDriver {
             } else if let StyleValue::ControllerMargin(part) = value {
                 // A compact section takes its share of the opening gap first.
                 // The list supplies the rest, even when the controller clears both.
-                padding[edge] = self.grouped_length(value, |[_, _, top]| {
+                padding[edge] = self.grouped_length(value, false, |[_, _, top]| {
                     if kind == LayoutKind::Scroll {
                         (top - (exact_core::layout_seam::OwnerBlock::GROUPED_GAP - part)).max(0)
                     } else {
@@ -201,7 +208,7 @@ impl CoreLayoutDriver {
                 value,
                 StyleValue::ControllerPadding(..) | StyleValue::ReadableInset(_)
             ) {
-                padding[edge] = self.grouped_length(value, |m| m[usize::from(edge == 1)])?;
+                padding[edge] = self.grouped_length(value, true, |m| m[usize::from(edge == 1)])?;
             } else {
                 padding[edge] = self.box_length(value, false, initial)?;
             }
@@ -339,12 +346,24 @@ impl CoreLayoutDriver {
                 Align::Stretch => AlignItems::Stretch,
                 Align::FlexStart => AlignItems::FlexStart,
                 Align::FlexEnd => AlignItems::FlexEnd,
-                Align::Baseline => AlignItems::Baseline,
+                Align::SafeCenter if SAFE_ALIGNMENT => AlignItems::SafeCenter,
+                Align::SafeEnd if SAFE_ALIGNMENT => AlignItems::SafeEnd,
+                Align::SafeFlexStart if SAFE_ALIGNMENT => AlignItems::SafeFlexStart,
+                Align::SafeFlexEnd if SAFE_ALIGNMENT => AlignItems::SafeFlexEnd,
+                // A product without the link reads no `safe` value.
+                _ => AlignItems::Baseline,
             },
-            align_self: pick(&SELF_ALIGNMENT, style.align_self)?,
+            align_self: self_alignment(style.align_self)?.0,
             order: style.order(),
-            justify_content: pick(&CONTENT, style.justify)?.0,
-            align_content: pick(&CONTENT, style.align_content)?.1,
+            justify_content: match split_overflow(style.justify) {
+                (code, SAFE) => pick(&CONTENT, code)?.0.safe(),
+                (code, _) => pick(&CONTENT, code)?.0,
+            },
+            align_content: match split_overflow(style.align_content) {
+                (code, SAFE) => pick(&CONTENT, code)?.1.safe(),
+                (code, UNSAFE) => pick(&CONTENT, code)?.1.allow_overflow(),
+                (code, _) => pick(&CONTENT, code)?.1,
+            },
             writing,
             leaf_sizing,
             aspect_ratio,
@@ -387,10 +406,10 @@ impl CoreLayoutDriver {
         }
         if style.margin != [StyleValue::Length(0); 4] {
             out.margin = [
-                self.grouped_length(style.margin[0], |m| m[2])?,
-                self.grouped_length(style.margin[1], |m| m[1])?,
+                self.grouped_length(style.margin[0], false, |m| m[2])?,
+                self.grouped_length(style.margin[1], true, |m| m[1])?,
                 self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
-                self.grouped_length(style.margin[3], |m| m[0])?,
+                self.grouped_length(style.margin[3], true, |m| m[0])?,
             ];
         }
         if style.gap != [StyleValue::Length(0); 2] {
@@ -403,8 +422,7 @@ impl CoreLayoutDriver {
         }
         // A declared template with no linked resolver is refused, never laid out as none.
         if let Some(code) = style.justify_items() {
-            out.grid_container.justify_items =
-                GridAlignment::Standard(pick(&SELF_ALIGNMENT, code)?);
+            out.grid_container.justify_items = self_alignment(code)?.1;
         }
         let resolve = |id| {
             let tracks = self.tracks.as_ref().ok_or(CoreFault::MalformedStyle)?;
@@ -417,7 +435,7 @@ impl CoreLayoutDriver {
             (out.grid.rows, out.grid_container.auto_repeat[1]) = resolve(id)?;
         }
         // The block solver reads a positioned box's own alignment from the item's.
-        out.grid_item.align_self = GridAlignment::Standard(out.align_self);
+        out.grid_item.align_self = self_alignment(style.align_self)?.1;
         let decode_grid_line = |code: u32| -> GridLine {
             match code >> 30 {
                 1 => GridLine::Line(i32::from((code & 0xffff) as i16)),
@@ -488,6 +506,7 @@ impl CoreLayoutDriver {
                 LayoutKind::Select
                 | LayoutKind::Time
                 | LayoutKind::Date
+                | LayoutKind::Dates
                 | LayoutKind::DateTimeLocal
                 | LayoutKind::Color
                     if native && !style.written(StylePropId::BOX_SIZING) =>
@@ -543,6 +562,30 @@ const INTRINSIC: [(SizeKeyword, IntrinsicSizeKeyword); 3] = [
     (SizeKeyword::MaxContent, IntrinsicSizeKeyword::MaxContent),
     (SizeKeyword::FitContent, IntrinsicSizeKeyword::FitContent),
 ];
+
+/// What `exact_core` adds to an alignment keyword, in sixteens, for its `safe` and `unsafe` form.
+const SAFE: u16 = 1;
+const UNSAFE: u16 = 2;
+
+/// Splits an alignment keyword into its position and `SAFE`, `UNSAFE` or 0.
+fn split_overflow(code: u16) -> (u16, u16) {
+    if SAFE_ALIGNMENT {
+        (code & 15, code >> 4)
+    } else {
+        (code, 0)
+    }
+}
+
+/// The alignment of a flex item, and that of a grid item or a positioned box.
+fn self_alignment(code: u16) -> Result<(AlignSelf, GridAlignment), CoreFault> {
+    let (code, overflow) = split_overflow(code);
+    let align = pick(&SELF_ALIGNMENT, code)?;
+    Ok(match overflow {
+        SAFE => (align.safe(), GridAlignment::Safe(align)),
+        UNSAFE => (align, GridAlignment::Unsafe(align)),
+        _ => (align, GridAlignment::Standard(align)),
+    })
+}
 
 const SELF_ALIGNMENT: [AlignSelf; 9] = [
     AlignSelf::Auto,

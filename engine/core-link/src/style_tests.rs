@@ -205,8 +205,12 @@ fn oklch_forma_tokens_keep_both_inks_and_alpha() {
 
 #[test]
 fn wide_gradient_keeps_interior_colours_and_hard_stops() {
-    let parse =
-        |css| paint_values::gradient(&exact_kernel_style::gradient::BackgroundImage::parse(css)?);
+    let parse = |css| {
+        paint_values::gradient(
+            &exact_kernel_style::gradient::BackgroundImage::parse(css)?,
+            || 0,
+        )
+    };
     let css = "linear-gradient(oklch(0 0 0), white 19%, red 50%, blue 50%, black)";
     let g = parse(css).unwrap().unwrap();
     let max = exact_scene::GradientRamp::default().stops.len();
@@ -292,4 +296,37 @@ fn a_fixed_theme_length_can_replace_a_base_name_without_reading_the_process_scal
         ios_literal(&plan, &binding, &mixed),
         parse(&plan, &binding, &Value::Number(32.))
     );
+}
+
+#[test]
+fn numeric_box_lengths_match_the_row_setter() {
+    use exact_kernel_style::StyleCodec;
+    use exact_plan::{builder::PlanBuilder, BindingKind, Code};
+
+    let plan = PlanBuilder::new(0, 0).finish().unwrap();
+    for id in StyleId::ALL {
+        let Some(p) = crate::style_operand(id).filter(|&p| box_values::supports(p)) else {
+            continue;
+        };
+        if id.codec() != StyleCodec::Dimension {
+            continue;
+        }
+        let binding = BindingsRow {
+            kind: BindingKind::Style,
+            id: id as u16,
+            expr: Code { offset: 0, len: 0 },
+            written: true,
+        };
+        for value in [
+            Value::Number(-0.),
+            Value::Number(0.1),
+            Value::str("12.25px"),
+            Value::str("1e-2px"),
+        ] {
+            let mut patch = StyleProps::default();
+            set_binding_style(&mut patch, &binding, &value, &plan).unwrap();
+            let expected = box_values::lower(p, id, &patch, &value).map(Declaration::Set);
+            assert_eq!(parse(&plan, &binding, &value), expected, "{id:?} {value:?}");
+        }
+    }
 }

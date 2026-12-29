@@ -635,6 +635,30 @@ pub(crate) fn wire(
     if keyed(plan) {
         let head = "function gates(){";
         let mut gates = include_str!("sources-keyed.js").to_owned();
+        // Only another gate can require a second pass over an answer. A scalar
+        // platform, world or app read updates its own row outside familyRows.
+        let observed = plan.any_instruction(plan.all_resource_inputs().collect(), |op| {
+            if !crate::active::uses_resource(op.op) {
+                return false;
+            }
+            let row = &plan.resources[op.args[0] as usize];
+            !row.each.is_empty()
+                || crate::modules::resource(plan, row)
+                || !bypasses_request(plan, row)
+        });
+        if !observed {
+            replace_section(&mut gates, "const state=", "rows=familyRows(f);", "const ")?;
+            let answer = "rows[0].value;";
+            replace_section(&mut gates, answer, "\n    });", answer)?;
+        }
+        // Bindings can compare a retained list by identity. Still update status in
+        // familyRows on every turn, even when all answers match in order.
+        if plan.facts.binding_graph.get() && plan.resources.iter().any(|r| !r.each.is_empty()) {
+            gates.before(
+                "f.value=f.each?",
+                "if(!f.each||rows.length!==f.value.length||rows.some((r,i)=>!Object.is(r.value,f.value[i])))",
+            )?;
+        }
         let app_families = plan
             .resources
             .iter()

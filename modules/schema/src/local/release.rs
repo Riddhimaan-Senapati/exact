@@ -22,6 +22,8 @@ pub struct Release {
     pub protocol_routes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_audio: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_notification: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub info_keys: BTreeMap<String, Value>,
 }
@@ -62,6 +64,9 @@ impl Release {
         if self.background_audio {
             add("UIBackgroundModes", serde_json::json!("audio"));
         }
+        if self.remote_notification {
+            add("UIBackgroundModes", serde_json::json!(REMOTE_NOTIFICATION));
+        }
         for item in &self.info_keys {
             add("Info.plist", serde_json::json!(item));
         }
@@ -95,6 +100,11 @@ impl Release {
         if let Some(program) = candidate.programs.difference(&self.programs).next() {
             return Err(format!(
                 "{id}: adding {program} to {PROCESS_RUN} requires a new binary"
+            ));
+        }
+        if candidate.remote_notification && !self.remote_notification {
+            return Err(format!(
+                "{id}: adding remote-notification requires a new binary"
             ));
         }
         if candidate.background_audio && !self.background_audio {
@@ -404,15 +414,16 @@ fn selected_release(
         let (unit, files) = Workspace::read_inputs(&app, id, &[target])?;
         check_operation_modes(plan, &unit.schema)?;
         if target.is_apple() {
-            let sdk = app
-                .join("modules")
-                .join(slug(id)?)
-                .join(target.as_str())
-                .join("SDK");
-            uses_swift_sdk |= files.iter().any(|file| file.starts_with(&sdk));
+            let root = app.join("modules").join(slug(id)?);
+            uses_swift_sdk |= [target.as_str(), "apple"].iter().any(|folder| {
+                let sdk = root.join(folder).join("SDK");
+                files.iter().any(|file| file.starts_with(&sdk))
+            });
         }
         let pkg = id.to_string();
-        let library = if rust::selected(&unit.schema, target) {
+        let web =
+            target == Target::Web && rust::web::imported(&app.join("modules").join(slug(id)?))?;
+        let library = if web || rust::selected(&unit.schema, target) {
             rust::inputs(&app.join("modules").join(slug(id)?))?
         } else {
             BTreeSet::new()
@@ -461,6 +472,7 @@ fn selected_release(
         return Err(format!("{capture} uses speech.recognize with the microphone and can replace the audio session for {calls}. Remove {capture} or the provider requiring device.calls."));
     }
 
+    let remote_notification = target == Target::Ios && ios_remote_notification(&manifest, plan)?;
     let background_audio = if target == Target::Ios {
         // `inspect` has the plan and refuses a request that nothing plays for.
         ios_background_audio(&manifest, [], true)?
@@ -490,8 +502,8 @@ fn selected_release(
     };
     let mut result =
         solve_closure(&schemas.iter().collect::<Vec<_>>(), &plan).map_err(|e| e[0].to_string())?;
-    if target == Target::Ios {
-        check_ios_background(&manifest, &result.grants)?;
+    if target.is_apple() {
+        apple::check_apple_grants(&manifest, &result.grants, target)?;
     }
     let surface = result
         .artifact_surfaces
@@ -512,6 +524,7 @@ fn selected_release(
         swift_pins,
         protocol_routes,
         background_audio,
+        remote_notification,
         info_keys: info_keys(&manifest, target)?,
     })
 }
@@ -530,7 +543,7 @@ fn plays_media(plan: &exact_plan::Plan) -> bool {
 }
 
 /// No release record and no file for an app without a recorded provider, an
-/// `infoPlist` key, a protocol handler or background audio.
+/// `infoPlist` key, a protocol handler or a background mode.
 pub fn release(
     app: &Path,
     plan: &exact_plan::Plan,
@@ -554,8 +567,9 @@ pub fn release_record(
         }
         let manifest = read_manifest(app)?;
         let mut fixed = !info_keys(&manifest, target)?.is_empty() || !routes(&manifest)?.is_empty();
+        apple::check_apple_grants(&manifest, &BTreeSet::new(), target)?;
         if target == Target::Ios {
-            check_ios_background(&manifest, &BTreeSet::new())?;
+            fixed |= ios_remote_notification(&manifest, plan)?;
             fixed |= ios_background_audio(&manifest, [], plays_media(plan))?;
         }
         // An update cannot change what the build fixed, so that needs a record too.

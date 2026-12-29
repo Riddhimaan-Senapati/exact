@@ -61,6 +61,7 @@ pub mod i18n;
 pub mod input;
 pub mod orientation;
 pub mod page;
+pub mod pointers;
 pub mod pool;
 pub mod units;
 mod unsettled;
@@ -224,8 +225,10 @@ pub mod generated {
     // end in the current body, including a jump to its end.
     struct JumpChecks {
         boundaries: Vec<u64>,
-        jumps: Vec<(usize, u32)>,
-        bodies: Vec<(usize, usize)>,
+        // Both offsets fit the body's u32 byte length. A callback stores the
+        // count through its own jump, before any jumps inside the callback.
+        jumps: Vec<(u32, u32)>,
+        bodies: Vec<usize>,
         validated: [u64; 512],
     }
 
@@ -728,6 +731,9 @@ impl Plan {
             }
             if face.stretch_min == 0 || face.stretch_max < face.stretch_min {
                 return Err(PlanError::FaceStretch { face: i as u32 });
+            }
+            if face.optical_max < face.optical_min {
+                return Err(PlanError::FaceOptical { face: i as u32 });
             }
         }
         for (i, family) in self.families.iter().enumerate() {

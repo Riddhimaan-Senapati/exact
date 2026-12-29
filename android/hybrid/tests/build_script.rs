@@ -480,7 +480,7 @@ fn app_modules_compile_each_route_once_and_name_only_jars_that_exist() {
         "\nfi\n",
     );
     let modules = part(
-        "    if [ \"$has_native_views$has_local_calls$has_frame_tabs$has_share_pictures\" != \"0000\" ]; then",
+        "    if [ \"$has_native_views$has_local_calls$has_frame_tabs$has_share_pictures$has_show_file\" != \"00000\" ]; then",
         "\n    fi\n",
     );
     let probe = format!(
@@ -494,6 +494,7 @@ nv_stage="$stage/nv"
 mkdir -p "$nv_stage/src"
 touch "$nv_stage/src/ExactProtocol.kt" "$nv_stage/src/LauncherIcons.kt" "$nv_stage/src/release.kt"
 compile_kotlin() {{ printf '%s\n' "$@" >> "$stage/compiled"; }}
+for has_show_file in 0 1; do
 for choices in 0000 0001 0010 0011 0100 0101 0110 0111 1000 1001 1010 1011 1100 1101 1110 1111; do
     used=${{choices%?}}
     has_share_pictures=${{choices#???}}
@@ -503,19 +504,23 @@ for choices in 0000 0001 0010 0011 0100 0101 0110 0111 1000 1001 1010 1011 1100 
     has_local_calls=${{used#?}}
     has_local_calls=${{has_local_calls%?}}
     has_frame_tabs=${{used#??}}
+    rm -f "$nv_stage/src/ShownFiles.kt"
+    [ "$has_show_file" = 0 ] || touch "$nv_stage/src/ShownFiles.kt"
     : > "$stage/compiled"
     set --
 {host}
     printf '%s\n' "$@" >> "$stage/compiled"
 {modules}
     if [ "$(grep -cxF "$nv_stage/src/SharedPngs.kt" "$stage/compiled")" != "$has_share_pictures" ] ||
+        [ "$(grep -cxF "$nv_stage/src/ShownFiles.kt" "$stage/compiled")" != "$has_show_file" ] ||
         [ "$(grep -cxF "$nv_stage/src/ExactProtocol.kt" "$stage/compiled")" != 1 ] ||
         [ "$(grep -cxF "$nv_stage/src/LauncherIcons.kt" "$stage/compiled")" != 1 ] ||
         grep -q exact-native-api.jar "$stage/compiled"; then
-        echo "views, calls, tabs, pictures $choices:" >&2
+        echo "views, calls, tabs, pictures $choices, shown $has_show_file:" >&2
         cat "$stage/compiled" >&2
         exit 1
     fi
+done
 done
 "#
     );
@@ -955,6 +960,7 @@ has_accent_color=0
 has_head=0
 has_caret_color=0
 has_images=0
+has_source_pictures=0
 has_image_events=0
 case "$3" in
     image) has_images=1 ;;
@@ -1223,6 +1229,7 @@ echo "$f"
             "has_pointer_events",
             "press/PointerInput.kt",
         ),
+        ("PointersStub.kt", "has_pointers", "window/Pointers.kt"),
         (
             "TileReorderStub.kt",
             "has_tile_reorder",
@@ -1250,6 +1257,11 @@ echo "$f"
             "lists/RevealResults.kt",
         ),
         ("ImageFadeStub.kt", "has_image_fade", "paint/ImageFade.kt"),
+        (
+            "SourcePicturesStub.kt",
+            "has_source_pictures",
+            "images/SourcePictures.kt",
+        ),
         (
             "ScrollZoomStub.kt",
             "has_scroll_zoom",
@@ -1294,6 +1306,11 @@ echo "$f"
             "FullSizeSheetsStub.kt",
             "has_full_size_sheets",
             "dialogs/FullSizeSheets.kt",
+        ),
+        (
+            "SheetStopsStub.kt",
+            "has_sheet_stops",
+            "dialogs/SheetStops.kt",
         ),
         (
             "PageKeyframesStub.kt",

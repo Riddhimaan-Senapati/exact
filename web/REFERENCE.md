@@ -807,6 +807,11 @@ textarea once. A later click can position the caret. For decimal editing
 in browsers that limit selection on number inputs, use `type="text"` with
 `inputmode="decimal"` and parse the entered text in the app.
 
+`removeAllRanges()` clears the document selection when both endpoints are
+inside the app's mount, also in an embed's shadow tree. If the browser holds
+several ranges, all of them must be inside. Each input and textarea keeps its
+own selection and caret, also when it is read-only.
+
 `blur()` releases the current focus inside the mount, and `blur(id)`
 releases it if the active element has that id. Focus, blur and dialog
 commands run in source order in the accepted turn's task. Native focus and
@@ -1174,7 +1179,8 @@ size by `n`, or `` line-height=`${n}px` `` for a length. Write `aspect-ratio=n`
 for a ratio of `n` to 1 or `` aspect-ratio=`${w} / ${h}` `` for two nonnegative
 terms. A transform origin takes one or two signed pixel lengths, as in
 `` transform-origin=`${x}px ${y}px` ``. SVG positions (`x`, `y`, `cx`, `cy`) can
-be negative. SVG radii (`r`, `rx`, `ry`) must be nonnegative.
+be negative. SVG radii (`r`, `rx`, `ry`) must be nonnegative. A `line-clamp`
+is a whole number from 0 to 4294967295, and 0 sets no limit.
 
 A length may interpolate one number followed by `px`, `%`, `em`, `rem`, `vw`,
 `vh`, `vmin`, `vmax`, `svw`, `svh`, `lvw`, `lvh`, `dvw` or `dvh`. The property

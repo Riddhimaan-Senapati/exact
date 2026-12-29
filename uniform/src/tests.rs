@@ -1,11 +1,17 @@
+#[path = "again_tests.rs"]
+mod again_tests;
 #[path = "gradient_tests.rs"]
 mod gradients;
+#[path = "parts_tests.rs"]
+mod parts;
 #[path = "picture_tests.rs"]
 mod pictures;
 #[path = "shadow_tests.rs"]
 mod shadows;
 #[path = "tiles_tests.rs"]
 mod tiles;
+#[path = "whole_tests.rs"]
+mod whole;
 
 use crate::{
     atlas::{Atlas, MaskKey},
@@ -420,6 +426,7 @@ fn page(items: Vec<Item>) -> Page {
         groups,
         fades,
         apart: vec![],
+        lacks: vec![],
     }
 }
 
@@ -543,8 +550,9 @@ fn a_box_that_covers_the_screen_becomes_the_clear_colour() {
         change(&mut quad);
         quad
     };
-    let hidden = (vec![(2, 3)], [0., 0., 1.]);
-    let shown = (vec![(0, 3)], [1.; 3]);
+    // The first instance that is drawn, and the colour.
+    let hidden = (2, [0., 0., 1.]);
+    let shown = (0, [1.; 3]);
     for (cover, scrolled, expected) in [
         (cover, 0, &hidden),
         (cover, 1, &hidden),
@@ -574,7 +582,7 @@ fn a_box_that_covers_the_screen_becomes_the_clear_colour() {
             _ => None,
         });
         assert_eq!(
-            (drawn(&frame), clear.unwrap()),
+            (drawn(&frame)[0].0, clear.unwrap()),
             *expected,
             "{cover:?} {scrolled}"
         );
@@ -749,12 +757,12 @@ fn a_page_with_no_new_glyph_draws_and_uploads_none() {
     let style = FontStyle::default();
     let mut host = Host::new();
     let first = host.show(&page(text("one two one two", &style)), 0);
-    let kept = host.renderer.atlas.places.len();
+    let kept = host.renderer.atlas.masks.len();
     assert!((5..=kept).contains(&uploads(&first)));
     assert_eq!(uploads(&host.draw(0)), 0);
     let later = host.show(&page(text("one two one", &style)), 0);
     assert_eq!(
-        (uploads(&later), host.renderer.atlas.places.len()),
+        (uploads(&later), host.renderer.atlas.masks.len()),
         (0, kept)
     );
     // Only the new letter, though no frame drew the page before.
@@ -773,10 +781,12 @@ fn masks_on_the_atlas_never_overlap() {
             ..FontStyle::default()
         };
         let items = text("The quick brown fox, jumps: (over) @ the lazy dog!", &style);
-        assert!(atlas.add(&items).is_some());
+        for key in items.iter().filter_map(MaskKey::of) {
+            assert!(atlas.hold(key, &mut vec![]).is_some());
+        }
     }
     let mut taken = vec![false; 1024 * 1024];
-    for place in atlas.places.values().flatten() {
+    for place in atlas.masks.values().filter_map(|held| held.place) {
         for y in place.at[1]..place.at[1] + place.size[1] {
             for x in place.at[0]..place.at[0] + place.size[0] {
                 let texel = &mut taken[(y * 1024 + x) as usize];
@@ -804,7 +814,7 @@ fn a_full_atlas_grows_and_keeps_the_frame() {
             Item::Glyph(glyph) => host
                 .renderer
                 .atlas
-                .places
+                .masks
                 .contains_key(&MaskKey::Glyph(glyph.key)),
             _ => false,
         };
@@ -858,7 +868,7 @@ fn a_line_under_text_leaves_a_gap_around_each_letter_that_crosses_it() {
     ];
     // Chrome drew the text in Inter, which has the character.
     let style = FontStyle::default();
-    let font = BundledShaper::default().fallback("Ω", &style, Lang(0))[0].1;
+    let font = BundledShaper::default().fallback("ḥ", &style, Lang(0))[0].1;
     for (size, thickness, parts) in chrome {
         let style = FontStyle {
             font,

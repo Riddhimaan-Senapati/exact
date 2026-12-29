@@ -12,7 +12,10 @@ use exact_plan::Plan;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[cfg(exact_confirm_leave)]
+mod departure;
 mod guards;
+mod visit_visible;
 
 struct FixedPlatform;
 impl StyledPlatform for FixedPlatform {
@@ -1366,4 +1369,112 @@ fn a_window_without_routes_validates_every_value_before_the_turn() {
         new.slot_by_name("marks"),
         Some(&Value::list(vec![Value::Number(2.)]))
     );
+}
+
+#[test]
+fn restored_reader_tracks_the_existing_call_until_its_answer() {
+    use exact_engine_api::Calls;
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    std::fs::create_dir_all(root.join("modules/reader/ios")).unwrap();
+    std::fs::write(root.join("modules/reader/ios/Reader.swift"), "").unwrap();
+    std::fs::write(
+        root.join("app.json"),
+        r#"{"app":{"id":"test.reader","name":"Reader"},"packages":["local/reader"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("modules/reader/module.contract"),
+        "module:\n  read lookup(id: string) -> number\n",
+    )
+    .unwrap();
+    let path = root.join("app.contract");
+    std::fs::write(
+        &path,
+        r#"use lookup from "local/reader"
+routes nav:
+  home "/" Home
+  article "/articles/:id" Reader restore=position
+  note "/notes/:id" Reader restore=position
+component App:
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Home"
+component Reader:
+  props:
+    id: string
+  resource position = lookup(id=id) as shape number else empty()
+  view:
+    text position.toString()
+"#,
+    )
+    .unwrap();
+    let app = ExactApp::new(contract::compile_path(&path).unwrap());
+    for url in ["/articles/a", "/notes/b"] {
+        let mut engine = CoreEngine::new(app.plan(), 1, host(390.)).unwrap();
+        engine.open(url).unwrap();
+        take_and_ack(&mut engine);
+        let saved = engine.export_nav_snapshot().unwrap();
+        let mut restored = CoreEngine::new(app.plan(), 2, host(390.)).unwrap();
+        restored.open("/").unwrap();
+        take_and_ack(&mut restored);
+        assert_eq!(restored.restoration_ticket(), 0);
+        restored.restore_nav_snapshot(&saved).unwrap();
+        take_and_ack(&mut restored);
+        let [call] = restored.take_calls().try_into().ok().expect("one lookup");
+        assert_ne!(restored.restoration_ticket(), 0);
+        assert_eq!(restored.restoration_ticket(), call.capability.ticket());
+        let reply = Reply::Called(Ok(exact_plan::Value::Number(42.).to_bytes()));
+        assert_eq!(restored.deliver(&call.capability, reply), Verdict::Accepted);
+        take_and_ack(&mut restored);
+        assert_eq!(restored.restoration_ticket(), 0);
+        assert!(restored.take_calls().is_empty());
+    }
+}
+
+#[test]
+fn window_snapshots_distinguish_a_chosen_default_from_forget_and_reset() {
+    let plan = contract::compile(
+        r#"routes nav:
+  home "/"
+component App:
+  state units = "C" restore
+  action choose:
+    units = "C"
+  action change:
+    units = "F"
+  action clear:
+    forget units
+  view:
+    text units
+"#,
+    )
+    .unwrap();
+    let app = ExactApp::new(plan);
+    let open = || {
+        let mut window = CoreEngine::new(app.plan(), 1, host(600.)).unwrap();
+        window.attach_app(app.clone(), false, || {});
+        window.open("/").unwrap();
+        window
+    };
+    let round_trip = |window: &mut CoreEngine, chosen: bool| {
+        let saved = window.export_nav_snapshot().unwrap();
+        assert_eq!(saved.windows(6).any(|w| w == b"units="), chosen);
+        let mut again = open();
+        again.restore_nav_snapshot(&saved).unwrap();
+        assert_eq!(again.export_nav_snapshot().unwrap(), saved);
+        again
+    };
+    let mut window = open();
+    window.act_by_name("change", &[]).unwrap();
+    let mut again = round_trip(&mut window, true);
+    again.act_by_name("clear", &[]).unwrap();
+    round_trip(&mut again, false);
+    assert_eq!(window.reset("/"), Verdict::Accepted);
+    round_trip(&mut window, false);
+    again.act_by_name("choose", &[]).unwrap();
+    round_trip(&mut again, true);
 }

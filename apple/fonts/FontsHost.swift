@@ -35,9 +35,6 @@ final class CustomFontsHost {
     let numeric: UInt32
   }
 
-  private static let ctWeightStops: [CGFloat] = [
-    -0.8, -0.6, -0.4, 0.0, 0.23, 0.3, 0.4, 0.56, 0.62,
-  ]
   private static let uiWeightStops: [CGFloat] = [
     UIFont.Weight.ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black,
   ].map(\.rawValue)
@@ -199,7 +196,7 @@ final class CustomFontsHost {
     if let hit { return hit }
     let resolved =
       family < 8
-      ? Self.resolveGenericCTFont(family: family, size: size, weight: weight, slant: slant)
+      ? resolveGenericUIFont(family: family, size: size, weight: weight, slant: slant) as CTFont
       : stacks[family].flatMap {
         resolveStackCTFont(members: $0, size: size, weight: weight, slant: slant)
       }
@@ -210,30 +207,6 @@ final class CustomFontsHost {
       lock.unlock()
     }
     return resolved
-  }
-
-  private static func resolveGenericCTFont(
-    family: UInt32, size: CGFloat, weight: UInt32, slant: UInt32
-  ) -> CTFont {
-    let base: CTFont
-    switch family {
-    case 5, 6:
-      base =
-        CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
-        ?? CTFontCreateUIFontForLanguage(.system, size, nil)!
-    case 3, 4: base = CTFontCreateWithName("Georgia" as CFString, size, nil)
-    case 7: base = CTFontCreateWithName("AvenirNext-Regular" as CFString, size, nil)
-    default: base = CTFontCreateUIFontForLanguage(.system, size, nil)!
-    }
-    var traits: [CFString: Any] = [:]
-    if weight != 0 && weight != 400 {
-      traits[kCTFontWeightTrait] = Self.interpolateStop(Self.ctWeightStops, css: weight)
-    }
-    if slant == 1 { traits[kCTFontSymbolicTrait] = CTFontSymbolicTraits.traitItalic.rawValue }
-    guard !traits.isEmpty else { return base }
-    let desc = CTFontDescriptorCreateWithAttributes(
-      [kCTFontTraitsAttribute: traits] as CFDictionary)
-    return CTFontCreateCopyWithAttributes(base, size, nil, desc)
   }
 
   private static func interpolateStop(_ stops: [CGFloat], css: UInt32) -> CGFloat {
@@ -251,7 +224,7 @@ final class CustomFontsHost {
   ) -> CTFont? {
     let resolved = members.compactMap { member -> CTFont? in
       Self.genericFamily(member).map {
-        Self.resolveGenericCTFont(family: $0, size: size, weight: weight, slant: slant)
+        resolveGenericUIFont(family: $0, size: size, weight: weight, slant: slant) as CTFont
       } ?? resolveNamedCTFont(member, size: size, weight: weight, slant: slant)
     }
     guard let primary = resolved.first else { return nil }
@@ -298,14 +271,17 @@ final class CustomFontsHost {
   }
 
   private static func weightAxis(_ font: CTFont, size: CGFloat, weight: UInt32) -> CTFont? {
-    let tag = NSNumber(value: UInt32(0x7767_6874))  // 'wght'
+    let wght = NSNumber(value: UInt32(0x7767_6874))
+    let opsz = NSNumber(value: UInt32(0x6f70_737a))
     let axes = CTFontCopyVariationAxes(font) as? [[CFString: Any]] ?? []
-    guard axes.contains(where: { $0[kCTFontVariationAxisIdentifierKey] as? NSNumber == tag })
-    else { return nil }
+    let tags = axes.compactMap { $0[kCTFontVariationAxisIdentifierKey] as? NSNumber }
+    guard tags.contains(wght) else { return nil }
     // Copying a named instance can keep its weight when the requested axis is the default.
     let base = CTFontDescriptorCreateWithNameAndSize(CTFontCopyPostScriptName(font), size)
-    let desc = CTFontDescriptorCreateCopyWithVariation(
-      base, tag, CGFloat(weight == 0 ? 400 : weight))
+    var desc = CTFontDescriptorCreateCopyWithVariation(
+      base, wght, CGFloat(weight == 0 ? 400 : weight))
+    // The instance can also hold the optical size of other text.
+    if tags.contains(opsz) { desc = CTFontDescriptorCreateCopyWithVariation(desc, opsz, size) }
     return CTFontCreateWithFontDescriptor(desc, size, nil)
   }
 

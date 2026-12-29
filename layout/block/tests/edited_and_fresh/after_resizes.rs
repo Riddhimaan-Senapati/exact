@@ -689,6 +689,16 @@ fn a_box_that_a_resize_measured_can_be_removed() {
 /// the box around the grid, which asks for one width, and lays no grid out at each of them.
 #[test]
 fn an_edit_in_a_large_box_does_not_lay_it_out_at_every_width_on_record() {
+    assert_edits_cost_less_than_a_page(|width, _, _| width);
+    // An app that sets a text from the width of its window does both in one turn.
+    assert_edits_cost_less_than_a_page(|width, _, text| Edit::Together(vec![width, text]));
+    // A bar beside the grid becomes wider, and the page stays as wide as it is.
+    assert_edits_cost_less_than_a_page(|_, bar, _| bar);
+}
+
+/// `resize` makes a turn from a new width of the page, one of the bar beside the grid, and a text
+/// in a card.
+fn assert_edits_cost_less_than_a_page(resize: impl Fn(Edit, Edit, Edit) -> Edit) {
     let words = |n| text(style(Display::Block), n);
     let page = |width| sized(px(width), LengthValue::Auto);
     let wrapping = BoxStyle {
@@ -717,7 +727,12 @@ fn an_edit_in_a_large_box_does_not_lay_it_out_at_every_width_on_record() {
     let last = 131;
     let mut edits = vec![];
     for n in 0..6 {
-        edits.push(Edit::Style(0, page(1270. - 10. * n as f32)));
+        let bar = sized(px(110. + 10. * n as f32), px(50.));
+        edits.push(resize(
+            Edit::Style(0, page(1270. - 10. * n as f32)),
+            Edit::Style(3, bar),
+            Edit::Text(126, 5 + n as i32 % 3),
+        ));
         edits.push(Edit::Text(28 + 5 * n, 9 + n as i32 % 2));
         edits.push(Edit::Text(last, 3 + n as i32 % 3));
     }
@@ -749,4 +764,19 @@ fn records_after_two_widths_and_an_edit_are_those_of_a_fresh_layout() {
         Edit::Text(6, 6),
     ];
     assert_kept(&tree, &edits);
+}
+
+/// A resize leaves the layout of each card at the height of its content. A percentage height in the
+/// cards has the edit after it go on to their grid, which measures every card and finds that layout.
+#[test]
+fn a_grid_measures_its_items_by_the_layouts_that_a_resize_left() {
+    let page = |width| Edit::Style(0, sized(px(width), LengthValue::Auto));
+    let half = sized(LengthValue::Auto, LengthValue::Percent(0.5));
+    let line = |n| node(half.clone(), vec![text(style(Display::Block), n)]);
+    let card = |n| node(grid(Display::Grid, 1), (0..12).map(|_| line(n)).collect());
+    let cards = node(grid(Display::Grid, 1), (1..5).map(card).collect());
+    let tree = block(vec![node(grid(Display::Grid, 1), vec![cards])]);
+    let edits = [page(300.), Edit::Text(5, 9), page(280.), Edit::Text(5, 2)];
+    let [work, _] = assert_fresh(tree, &edits);
+    assert!(work[2].max(work[4]) < work[0], "{work:?}");
 }

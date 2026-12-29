@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACCENT_READER: &str = ".with_accent_roles(";
 
 /// One plus the colour role that a declaration keeps.
-fn colour_role(declaration: &Declaration) -> Option<u8> {
+pub(super) fn colour_role(declaration: &Declaration) -> Option<u8> {
     use paint::PaintValue::{AccentRole, Role};
     match declaration {
         Declaration::Set(StyleValue::ColorRole(role)) => Some(*role),
@@ -18,11 +18,29 @@ fn colour_role(declaration: &Declaration) -> Option<u8> {
 }
 
 /// What a product answers for a kept role: its pair outside every `accent-color`, and how it follows one.
-fn accent_arm(p: &Plan, role: u8) -> Option<String> {
-    let (pair, how) = style::accent_pair(p, role)?;
+fn accent_arm(p: &Plan, role: u8, host: AdmissionHost) -> Option<String> {
+    let (pair, how) = if host == AdmissionHost::AppKit {
+        style::appkit_pair(p, role)?
+    } else {
+        style::accent_pair(p, role)?
+    };
     Some(format!(
         "{role} => Some(({pair:?}, exact_core_plan::paint::AccentUse::{how:?})),"
     ))
+}
+
+fn line_height_reader(p: &Plan) -> &'static str {
+    use exact_core_plan::BindingKey;
+    use exact_kernel_style::StyleId;
+    if exact_core_plan::LineHeights::needs_theme(p) {
+        "Some(exact_core_plan::LineHeights::THEMED)"
+    } else if p.bindings.iter().any(|b| {
+        b.is_style(StyleId::LineHeight) && exact_core_plan::LineHeights::needs_writers(p, &b)
+    }) {
+        "Some(exact_core_plan::LineHeights::PLAIN)"
+    } else {
+        "Some(exact_core_plan::LineHeights::PLAIN_NO_WRITERS)"
+    }
 }
 
 /// A declaration with a value for each mode, given the source of its values.
@@ -80,11 +98,20 @@ pub(super) fn style_entries<const EMIT: bool>(
         &METRIC_COLUMNS
     };
     let mut arms = BTreeSet::new();
+    let mut mac_inks = std::collections::BTreeMap::new();
     let mut accents = BTreeSet::new();
     let accented =
         styles.paint.is_some_and(|paint| paint.keeps_accent_roles()) && plan_uses_accent_color(p);
-    let follows =
-        |role: &u8| accented && (!terminal_surface || style::terminal_pair(p, *role).is_some());
+    let follows = |role: &u8| {
+        accented
+            && if terminal_surface {
+                style::terminal_pair(p, *role).is_some()
+            } else if host == AdmissionHost::AppKit {
+                style::appkit_pair(p, *role).is_some()
+            } else {
+                style::accent_pair(p, *role).is_some()
+            }
+    };
     let mut theme_inputs = false;
     let mut metric_inputs = false;
     let mut open_values = BTreeSet::new();
@@ -113,7 +140,7 @@ pub(super) fn style_entries<const EMIT: bool>(
     let theme_numbers = p.theme.iter().any(|row| row.kind == 2);
     let mut open_numbers = false;
     let mut line_height = None;
-    let live_height = std::cell::LazyCell::new(|| style::line_height_reader(p));
+    let live_height = std::cell::LazyCell::new(|| line_height_reader(p));
     let mut open_edge = false;
     let mut paints = false;
     let mut bound_paint = false;
@@ -186,6 +213,12 @@ pub(super) fn style_entries<const EMIT: bool>(
         let id = StyleId::from_bit(u32::from(b.id))?;
         let operand = style_operand(id);
         let literal = exact_core_plan::literal_value(p, &b);
+        insets |= host == AdmissionHost::UIKit
+            && !b.written
+            && literal
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .is_some_and(exact_core_plan::presentation::grouped_margin);
         // A mounted box takes a new text size only through the body reader.
         if (host == AdmissionHost::UIKit && id == StyleId::MaxTextSize)
             || matches!(
@@ -215,7 +248,7 @@ pub(super) fn style_entries<const EMIT: bool>(
         let mut render_one = |d: Declaration| -> Option<String> {
             body |= matches!(d, Declaration::Set(StyleValue::Rem(_)));
             if let Some(role) = colour_role(&d).filter(follows) {
-                accents.insert(accent_arm(p, role)?);
+                accents.insert(accent_arm(p, role, host)?);
             }
             let expr = match d {
                 Declaration::Set(StyleValue::Direction(d)) => format!("Set(Direction(Dir::{d:?}))"),
@@ -445,7 +478,17 @@ pub(super) fn style_entries<const EMIT: bool>(
                     (Some(_), Some(col)) => &format!("{col:?} {guard}"),
                 };
                 record(index, key, math.as_ref())?;
-                rows.insert((alias, entry));
+                if host == AdmissionHost::AppKit && column.is_none() && id == StyleId::TextColor {
+                    // A shared arm must retain the role for SVG. Publication gives labels its pair.
+                    let key = (alias, format!("{pattern} && {guard}"));
+                    if role {
+                        mac_inks.insert(key, entry);
+                    } else {
+                        mac_inks.entry(key).or_insert(entry);
+                    }
+                } else {
+                    rows.insert((alias, entry));
+                }
             }
             Some(())
         };
@@ -480,7 +523,7 @@ pub(super) fn style_entries<const EMIT: bool>(
                 if !closed && exact_core_plan::themed_line_height(p, &b, v).is_some() {
                     continue;
                 }
-                let decl = parse_fn(p, &b, v).filter(style::lowers);
+                let decl = parse_fn(p, &b, v).filter(crate::open_lengths::lowers);
                 let d = match decl {
                     None | Some(Declaration::Invalid(_)) if !closed && initial => continue,
                     None | Some(Declaration::Invalid(_)) if !closed => Declaration::MalformedHeight,
@@ -498,7 +541,7 @@ pub(super) fn style_entries<const EMIT: bool>(
             if closed {
                 line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
             } else {
-                for (v, d) in style::open_lengths(p, &b, index, parse_fn).fixed {
+                for (v, d) in crate::open_lengths::open_lengths(p, &b, index, parse_fn).fixed {
                     arm(&v, d)?;
                 }
                 if exact_core_plan::may_return_unit(p, &b, "rem") {
@@ -556,7 +599,7 @@ pub(super) fn style_entries<const EMIT: bool>(
                 let android = host == AdmissionHost::AndroidCanvas;
                 if srgb || android && matches!(field, Some(F::AccentColor | F::GlassTint | F::Tint))
                 {
-                    style::open_roles(p, &b, parse_fn, &mut arm, android)?;
+                    crate::open_colours::open_roles(p, &b, parse_fn, &mut arm, android)?;
                 }
                 // A token name may come from state or an argument, outside the binding's code.
                 if srgb
@@ -626,7 +669,7 @@ pub(super) fn style_entries<const EMIT: bool>(
                             b.id
                         ));
                     }
-                    let lengths = style::open_lengths(p, &b, index, parse_fn);
+                    let lengths = crate::open_lengths::open_lengths(p, &b, index, parse_fn);
                     for (v, d) in lengths.fixed {
                         if operand
                             .is_some_and(|prop| exact_core_plan::baked::needs_table(prop, &v, &d))
@@ -635,7 +678,7 @@ pub(super) fn style_entries<const EMIT: bool>(
                         }
                         arm(&v, d)?;
                     }
-                    for style::Term {
+                    for crate::open_lengths::Term {
                         pieces,
                         sum,
                         source,
@@ -717,6 +760,11 @@ pub(super) fn style_entries<const EMIT: bool>(
         }
         record(index, if paint { "bound paint" } else { "bind" }, None)?;
     }
+    arms.extend(
+        mac_inks
+            .into_iter()
+            .map(|((alias, _), entry)| (alias, entry)),
+    );
     if !EMIT {
         return Some((String::new(), false));
     }
@@ -727,7 +775,7 @@ pub(super) fn style_entries<const EMIT: bool>(
         for text in slices(p, row) {
             let declared = parse_fn(p, &INK, &Value::str(text))?;
             if let Some(role) = colour_role(&declared).filter(follows) {
-                accents.insert(accent_arm(p, role)?);
+                accents.insert(accent_arm(p, role, host)?);
             }
             let value = match declared {
                 Declaration::Set(value) => format!("Set({value:?})"),

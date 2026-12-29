@@ -16,7 +16,10 @@ pub(super) fn shown(fit: u32) -> exact_painted::Picture {
 }
 
 fn photo(size: [u32; 2], pixels: Vec<u8>) -> Picture {
-    Picture { size, pixels }
+    Picture {
+        size,
+        pixels: pixels.into(),
+    }
 }
 
 pub fn having(photo: &Picture) -> Pictures {
@@ -117,6 +120,54 @@ fn an_opaque_picture_stays_opaque_at_every_size() {
     }
 }
 
+/// From nine pixels of the picture for one of the box to three of the box for one of the picture.
+#[test]
+fn each_pixel_is_the_mean_that_a_triangle_weighs() {
+    const SIDE: usize = 36;
+    let channel = |at: usize| (at * at / 7 % 256) as u8;
+    let opaque = |at: usize| [channel(at), channel(at + 5), channel(at * 3), 255];
+    let clear = |at: usize| {
+        [
+            channel(at),
+            channel(at + 5),
+            channel(at * 3),
+            channel(at + 9),
+        ]
+    };
+    for pixels in [&opaque as &dyn Fn(usize) -> [u8; 4], &clear] {
+        let pixels: Vec<_> = (0..SIDE * SIDE).map(pixels).collect();
+        let photo = photo([SIDE as u32; 2], pixels.concat());
+        for size in [4, 7, 9, 13, 19, 24, 35, 36, 50, 108] {
+            let step = SIDE as f64 / size as f64;
+            let reach = step.max(1.);
+            let weights = |at: usize| {
+                let centre = (at as f64 + 0.5) * step;
+                let near = (0..SIDE).map(|p| (reach - (p as f64 + 0.5 - centre).abs()).max(0.));
+                let sum: f64 = near.clone().sum();
+                near.map(|near| near / sum).collect::<Vec<_>>()
+            };
+            let weights: Vec<_> = (0..size).map(weights).collect();
+            let shown = raster(&photo, [0.; 2], [size as f32; 2], 1);
+            for (at, shown) in shown.iter().enumerate() {
+                let (across, down) = (&weights[at % size], &weights[at / size]);
+                let mut mean = [0.; 4];
+                for (y, down) in down.iter().enumerate() {
+                    for (x, across) in across.iter().enumerate() {
+                        let [red, green, blue, alpha] = pixels[y * SIDE + x].map(f64::from);
+                        let part = down * across * alpha / 255.;
+                        for (mean, value) in mean.iter_mut().zip([red, green, blue, 255.]) {
+                            *mean += part * value;
+                        }
+                    }
+                }
+                for (mean, shown) in mean.iter().zip(shown) {
+                    assert!((mean - f64::from(*shown)).abs() < 1., "{size}: {at}");
+                }
+            }
+        }
+    }
+}
+
 /// Pictures 40 high, one below another, in a scroller 64 high. Each is 32 pixels wide or more.
 fn album(count: usize) -> Page {
     let picture = |at: usize| Drawing {
@@ -161,6 +212,61 @@ pub fn made(frame: &Frame) -> [usize; 2] {
         count(frame, |c| matches!(c, Command::CreateTexture(..))),
         count(frame, |c| matches!(c, Command::Destroy(Kind::Texture, _))),
     ]
+}
+
+#[test]
+fn pictures_are_written_a_part_at_a_time() {
+    let mut host = Host::new();
+    let boxes = [
+        image((0., 0., 700., 800.), 1),
+        image((0., 0., 300., 200.), 1),
+    ];
+    let page = lower(
+        &boxes,
+        &[],
+        &having(&halves(4, 2)),
+        &Vectors::default(),
+        Scheme::Light,
+        1.,
+    )
+    .unwrap();
+    host.show(&page, 0);
+    let widths = give(&mut host, 0);
+    assert_eq!(widths.len(), 2);
+    let mut rows: QuickMap<u32, Vec<[u32; 3]>> = QuickMap::default();
+    while let Some(frame) = host.renderer.feed() {
+        assert!(frame.bytes.len() <= 2 << 20);
+        for command in &frame.commands {
+            if let Command::CreateTextureView(_, texture) = command {
+                assert!(
+                    rows.contains_key(&texture.index),
+                    "view before first upload"
+                );
+            }
+            if let Command::WriteTexture(texture, region, ..) = command {
+                let region = [region.width, region.y, region.y + region.height];
+                rows.entry(texture.index).or_default().push(region);
+            }
+        }
+        let valid = validate_native(&frame, &host.table, |_, _| Ok(())).unwrap();
+        host.table.commit(valid);
+    }
+    let mut rows: Vec<_> = rows.into_values().collect();
+    rows.sort();
+    // 2 MB are 748 rows of 700 pixels, and the rest of the first part's room is for the second.
+    let whole = |parts: &Vec<[u32; 3]>| {
+        assert!(parts[0][1] == 0 && parts.windows(2).all(|two| two[0][2] == two[1][1]));
+        [parts[0][0], parts[parts.len() - 1][2]]
+    };
+    assert_eq!(
+        rows.iter().map(whole).collect::<Vec<_>>(),
+        [[300, 200], [700, 800]]
+    );
+    assert!(rows.iter().any(|parts| parts.len() > 1));
+    // They are drawn, and nothing is written again.
+    let frame = host.draw(0);
+    assert_eq!((made(&frame), uploads(&frame)), ([0, 0], 0));
+    assert_eq!(drawn(&frame).len(), 2);
 }
 
 #[test]

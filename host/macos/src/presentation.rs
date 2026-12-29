@@ -106,9 +106,10 @@ impl PresentedApp {
             self.packages.calls,
             self.account.is_some(),
         );
+        selected.rust_streams = self.packages.rust_streams();
+        selected.module_launch = self.packages.launches();
         selected.picked_files = self.packages.calls && self.packages.picked_files;
-        selected.protocol_handlers =
-            self.packages.has_protocol_handlers() || self.packages.reminder_paths;
+        selected.protocol_handlers = self.packages.opens_window_routes();
         selected
     }
 
@@ -116,7 +117,9 @@ impl PresentedApp {
         config.url_schemes = self.packages.url_schemes();
         if let Some(account) = &self.account {
             config.worker_engine = false;
-            config.url_schemes.push(account.callback_scheme().into());
+            if let Some(scheme) = account.callback_scheme() {
+                config.url_schemes.push(scheme.into());
+            }
         }
         let mut selected = self.select_modules(config, release);
         if self.origin_envelope.is_some() {
@@ -187,6 +190,12 @@ impl PresentedApp {
             write(crate::plist::ICON, &icns)?;
         }
         let mut config = config.clone();
+        if exact_core_plan::show_file_required(&self.plan) {
+            let reads = contract::file_commands::show_file(&self.plan, &manifest.json)?;
+            config
+                .info_keys
+                .insert("ExactShowFileReads".into(), reads.into());
+        }
         let languages = exact_apple_stamp::plist::languages(app, &manifest, &mut config.info_keys)?;
         let plist = render_plan_plist(
             &config,

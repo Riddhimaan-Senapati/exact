@@ -36,7 +36,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
     #[cfg(feature = "commands")]
-    let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
+    let mut focused = (channels.commands && api::reads_page(&plan)).then_some(false);
     #[cfg(feature = "commands")]
     let mut early = Vec::new();
     // Resolve fonts and fixed image reductions while GTK opens the window.
@@ -51,7 +51,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
                 channels.seen.hear(&action);
             }
             #[cfg(feature = "commands")]
-            Ok(Action::Active(value)) => focused = value,
+            Ok(Action::Active(value)) => focused = Some(value),
             #[cfg(feature = "commands")]
             Ok(Action::Open(epoch, url)) => early.push((epoch, url)),
             _ => return Ok(()),
@@ -74,6 +74,8 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     );
     let (id, url, attach) = start;
     let start = (id, url, |engine: &mut exact_core_engine::CoreEngine| {
+        #[cfg(feature = "uniform")]
+        uniform::measure(engine);
         // Attach after installing the store so the engine can share it across windows.
         if let Some(store) = &channels.settings {
             engine.set_root_settings(store.clone());

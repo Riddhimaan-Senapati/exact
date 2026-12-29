@@ -145,6 +145,16 @@ fn push_names_what_is_missing_in_the_firebase_settings() {
         std::fs::write(app.join("app.json"), config.to_string()).unwrap();
         assert_eq!(record(&good) != default, quiet);
     }
+    let rows = |url: &str| serde_json::json!({"swap": {"url": url}});
+    let mut records = vec![default];
+    for url in ["https://a.example", "https://b.example"] {
+        config["quiet_push_when_shown"] = false.into();
+        config["notification_actions"] = rows(url);
+        std::fs::write(app.join("app.json"), config.to_string()).unwrap();
+        let next = record(&good);
+        assert!(!records.contains(&next), "{url}");
+        records.push(next);
+    }
 }
 
 #[test]
@@ -221,7 +231,7 @@ component Card:
     // A tap reaches the running app without a launcher of its own, so windows need no other activity.
     let window = write("openWindow(\"/\", reuse=false)\n    send sent = startActivity(\"ride\", State(place=\"Here\", done=0))");
     assert!(exact_core_link::plan_opens_android_windows(&window));
-    assert!(!crate::native_views::protocol::validate(&window, &Default::default()).unwrap());
+    assert!(!crate::native_views::protocol::validate(&window, &Default::default(), &[]).unwrap());
 
     // The Windows builder links no generated host code.
     assert!(crate::native_views::stage_or_check(&plan, &app, None, None, false).is_err());
@@ -256,7 +266,7 @@ fn an_app_with_push_opens_a_window_beside_its_launcher() {
     ] {
         std::fs::write(dir.path().join("app.contract"), calls).unwrap();
         let plan = super::android_plan(dir.path());
-        let document = crate::native_views::protocol::validate(&plan, &Default::default());
+        let document = crate::native_views::protocol::validate(&plan, &Default::default(), &[]);
         assert_eq!(document.unwrap(), opens);
     }
 }
@@ -430,7 +440,13 @@ component App:
     let out = dir.path().join("sensitive");
     stage_package(&writer, &out);
     assert!(out.join("Write.kt").exists() && out.join("WriteClip.kt").exists());
-    for unused in ["ReadText.kt", "WriteHtml.kt", "Sanitizer.kt"] {
+    for unused in [
+        "ReadText.kt",
+        "WriteHtml.kt",
+        "WriteImage.kt",
+        "ClipboardFiles.kt",
+        "Sanitizer.kt",
+    ] {
         assert!(!out.join(unused).exists(), "{unused}");
     }
     let calls = std::fs::read_to_string(out.join("bindings_0.kt")).unwrap();

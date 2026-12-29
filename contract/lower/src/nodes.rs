@@ -533,11 +533,28 @@ impl Lowerer<'_> {
         let expanded = numeric.as_deref().unwrap_or(expanded);
         // @ref LLP 1084 D1, D3 — a grouped list's sheet, before its
         // author's rows, and its sections' shape.
-        let grouped = grouped::sheet(tag, expanded)?;
+        let grouped = grouped::sheet(
+            tag,
+            expanded,
+            self.cx.shortcut_platform.is_none_or(|p| p == "ios"),
+        )?;
         let listed;
         let mut sections = None;
         let (expanded, children) = match grouped {
             Some(list) => {
+                if list.look.sidebar {
+                    let split = self
+                        .route_arm_name
+                        .as_ref()
+                        .is_some_and(|route| self.types.shapes.route_splits.contains_key(route));
+                    if !split {
+                        return err(
+                            "lower-grouped-list",
+                            r#"Use `listStyle="sidebar"` on the list named by an iOS split primary's `navigationScroll`. Elsewhere use `listStyle="inset-grouped"`."#,
+                            *span,
+                        );
+                    }
+                }
                 let reorder = self.reorder_sections(expanded, children, scope)?;
                 let given = reorder.as_deref().unwrap_or(children);
                 listed = grouped::list_rows(list, *span, cover, expanded, given);
@@ -787,6 +804,21 @@ impl Lowerer<'_> {
         for (prop, value) in t.fixed_props {
             bindings.push(prop_row(*prop, self.fixed(false, value), IMPLIED));
         }
+        // A window without routes still needs a native bar owner.
+        if parent.is_none()
+            && !expanded
+                .iter()
+                .any(|a| matches!(a.name.as_str(), "navigationBar" | "navigationKey"))
+            && children
+                .iter()
+                .any(|n| button_spinner::toolbar(n, "window"))
+        {
+            bindings.push(prop_row(
+                exact_kernel_style::PropId::NavigationBar,
+                self.fixed(false, "auto"),
+                IMPLIED,
+            ));
+        }
         if tag == "text" && parent_tag == Some("button") {
             if let Some(titles) = self.sizing_titles(scope, locals)? {
                 bindings.push(prop_row(
@@ -873,6 +905,17 @@ impl Lowerer<'_> {
             &mut bindings,
         );
         self.heading_style(tag, expanded, scope, locals, &mut bindings)?;
+        // UIKit presents the options inside the field. Keep their control out of the flow.
+        if self.cx.ios_target && kind == Some("select multiple") {
+            use exact_kernel_style::StyleId;
+            for (style, value) in [
+                (StyleId::PositionType, "absolute"),
+                (StyleId::Width, "0"),
+                (StyleId::Height, "0"),
+            ] {
+                bindings.push(style_row(style, self.fixed(true, value), IMPLIED));
+            }
+        }
         // CSS Overflow 4 §5.1.1: a clamped text ends in an ellipsis. A browser draws it, and a
         // native host reads it from this row.
         if self.cx.native_scene && crate::shorthands::clamped(tag, expanded) {
@@ -1237,6 +1280,16 @@ impl Lowerer<'_> {
             .map(|(e, a, c)| (*e, *a, c.as_slice()))
             .collect();
         let listed = t.node_type == NodeType::Video && children.iter().all(media::is_source);
+        if !children.is_empty()
+            && t.node_type == NodeType::NativeView
+            && !self.cx.declared_views.get(tag).is_some_and(|v| v.slot)
+        {
+            return err(
+                "lower-leaf-children",
+                format!("`{tag}` cannot hold children. Add a bare `slot` line under its `view` in module.contract or put the children in a column beside it"),
+                children[0].span(),
+            );
+        }
         if !children.is_empty() && !t.node_type.can_hold_children() && !listed {
             return err(
                 "lower-leaf-children",
@@ -1290,7 +1343,7 @@ impl Lowerer<'_> {
                 );
             }
             let origins = origins.as_deref().expect("site origins");
-            crate::overflow::record_scroll_box(sites, id, &t, expanded);
+            crate::overflow::record_scroll_box(sites, id, (tag, &t), expanded);
             sites.record_filter(&t, *span);
             sites.record_bindings(id, self.b.plan(), attrs, &bindings, origins);
             debug_assert_eq!(sites.nodes.len(), id.0 as usize);

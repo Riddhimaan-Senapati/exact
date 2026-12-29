@@ -19,7 +19,7 @@ pub(in super::super) fn shown_range_value(
 }
 
 #[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
-fn range_number(set: &dyn Set, id: PropId) -> Option<f64> {
+pub(in super::super) fn range_number(set: &dyn Set, id: PropId) -> Option<f64> {
     match set.get(id as u16)? {
         Value::Str(s) => s.with_str(|t| t.trim().parse::<f64>().ok().filter(|n| n.is_finite())),
         _ => number(set, id),
@@ -126,7 +126,19 @@ pub(in super::super) fn form_control_row(
     use exact_scene::{FormControl, Kind};
     match kind {
         Kind::Select if crate::native::search_control(properties.carried().as_deref()) => {
-            Some(FormControl::new(node, 1 << 8, 0., 0., 0., 0.))
+            let multiple = cfg!(any(not(exact_core_product), exact_search_tokens))
+                && properties.flag(PropId::Multiple as u16) == Some(true);
+            if multiple {
+                // The field presents the tokens. Its sibling is only their event target.
+                authored_state.0 |= exact_scene::state::HIDDEN;
+            }
+            let flags = (1 << 8) | (u32::from(multiple) << 5);
+            Some(FormControl::new(node, flags, 0., 0., 0., 0.))
+        }
+        #[cfg(any(not(exact_core_product), exact_search_tokens))]
+        Kind::Text if properties.flag(PropId::Checked as u16) == Some(true) => {
+            authored_state.0 |= exact_scene::state::CHECKED;
+            None
         }
         #[cfg(any(not(exact_core_product), exact_select_wheel))]
         Kind::Select if properties.flag(PropId::SelectWheel as u16) == Some(true) => {

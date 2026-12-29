@@ -5,6 +5,12 @@ fn fixed_width_commands_keep_each_argument_with_its_command() {
     use exact_core_engine::TicketTarget;
     let [x, y] = [23.5, -0.25].map(f32::to_bits);
     let commands = [
+        #[cfg(exact_motion_results)]
+        HostCommand::AwaitMotion(17, 24),
+        HostCommand::SetWindowAlwaysOnTop(true),
+        HostCommand::SetWindowIgnoreMouseEvents(false),
+        HostCommand::SetWindowOpacity(x, 0),
+        HostCommand::SetWindowOpacity(y, x),
         HostCommand::Focus(9),
         HostCommand::ShowPicker {
             id: 23,
@@ -38,6 +44,15 @@ fn fixed_width_commands_keep_each_argument_with_its_command() {
     ];
     let wire: Vec<_> = commands.into_iter().flat_map(host_command_wire).collect();
     let expected = [
+        #[cfg(exact_motion_results)]
+        (112, 17),
+        #[cfg(exact_motion_results)]
+        (113, 24),
+        (116, 1),
+        (117, 0),
+        (7, x),
+        (118, x),
+        (119, y),
         (2, 9),
         (107, 23),
         (108, 12),
@@ -117,15 +132,22 @@ fn kinds_in_source() -> Vec<u32> {
         "unsafe fn",
     );
     let mut found = kinds(include_str!("share.rs"));
+    found.extend(kinds(between(
+        include_str!("../window.rs"),
+        "let encode_url =",
+        "let first = match command {",
+    )));
     for (source, arm) in [
         (window, "\n        HostCommand::"),
         (worker, "\n                WindowUpdate::"),
     ] {
         for arm in source.split(arm).skip(1) {
             let kinds = kinds(arm);
-            // Two arms pass on the words of others. No Apple build admits `then=` of `motion`.
-            let passes = arm.contains("share::encode") || arm.starts_with("Host(");
-            let passes = passes || arm.starts_with("AwaitMotion(");
+            // Delegated commands and revision policy have no wire tags of their own.
+            let passes = arm.contains("share::encode")
+                || arm.contains("encode_url(")
+                || arm.starts_with("Host(")
+                || arm.starts_with("StillTransitions");
             assert_ne!(passes, !kinds.is_empty(), "no kind was read in {arm}");
             found.extend(kinds);
         }
@@ -138,6 +160,16 @@ fn an_opened_url_keeps_each_scalar_between_its_start_and_open_words() {
     let commands = [
         HostCommand::OpenUrl("a:é".into()),
         HostCommand::OpenUrl(String::new()),
+        HostCommand::UrlResult {
+            id: 3,
+            url: "a".into(),
+            query: true,
+        },
+        HostCommand::UrlResult {
+            id: 4,
+            url: "b".into(),
+            query: false,
+        },
         HostCommand::Blur,
     ];
     assert!(commands.into_iter().flat_map(host_command_wire).eq([
@@ -147,6 +179,12 @@ fn an_opened_url_keeps_each_scalar_between_its_start_and_open_words() {
         (58, u32::from('é')),
         (59, 0),
         (57, 0),
+        (59, 0),
+        (57, 3),
+        (58, u32::from('a')),
+        (59, 1),
+        (57, 4),
+        (58, u32::from('b')),
         (59, 0),
         (3, 0),
     ]));
@@ -268,5 +306,25 @@ fn selection_and_document_clear_leave_replacement_words_to_both_apple_hosts() {
         (72, 3),
         (73, 2),
         (66, 0),
+    ]));
+}
+
+#[test]
+fn restart_session_frames_a_local_route_in_scalars() {
+    let wire = host_command_wire(HostCommand::RestartSession("/é".into()));
+    assert!(wire.eq([(114, 2), (115, 47), (115, 233)]));
+}
+
+#[cfg(exact_show_file)]
+#[test]
+fn show_file_keeps_path_and_title_scalars_separate() {
+    let file = HostCommand::ShowFile(Box::new(("a/é".into(), "📄".into())));
+    assert!(host_command_wire(file).eq([
+        (118, 0),
+        (119, u32::from('a')),
+        (119, u32::from('/')),
+        (119, u32::from('é')),
+        (120, u32::from('📄')),
+        (121, 0),
     ]));
 }

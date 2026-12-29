@@ -97,7 +97,10 @@ pub fn run(request: &Request) -> Outcome {
         let first = server.rebuild();
         eprintln!("exact dev: serving {}", server.url());
         if lan {
-            eprintln!("exact dev: replace 127.0.0.1 with this computer's LAN IPv4 address");
+            eprintln!(
+                "exact dev: on the LAN, use http://<this computer's IPv4 address>:{}/",
+                server.port()
+            );
         }
         report_build(inputs, first);
         Ok(server)
@@ -137,7 +140,7 @@ pub fn run(request: &Request) -> Outcome {
     let mut macos = MacosRunner::new(app.clone());
     macos.preview = preview.map(str::to_owned);
     if let (Some("web"), Some(s)) = (host, server.as_ref()) {
-        open_browser(&s.url());
+        open_browser(s.url());
     }
     let launch = match host {
         Some("ios") => {
@@ -180,7 +183,7 @@ pub fn run(request: &Request) -> Outcome {
                         if let Some(s) = server.as_ref() {
                             let url = s.url();
                             eprintln!("exact dev: opening {url}");
-                            open_browser(&url);
+                            open_browser(url);
                         }
                     }
                     b'r' => manual = true,
@@ -248,7 +251,7 @@ pub fn run(request: &Request) -> Outcome {
     ios.stop_logs();
     macos.stop();
     drop(term);
-    let url = server.as_ref().map(DevServer::url);
+    let url = server.as_ref().map(|s| s.url().to_owned());
     let rebuilds = server
         .as_ref()
         .map_or(macos.generation + ios.generation, DevServer::rebuilds);
@@ -502,20 +505,31 @@ impl IosRunner {
         }
     }
 
-    fn preflight(&mut self, mut warnings: impl Write) -> exact_apple_tool::Result<InteractiveHost> {
-        let preview = Resident::preflight_interactive(DEV_SESSION, &self.app)?;
-        if preview.omits_split && !self.warned_split {
-            let source =
-                exact_diag::render_argv(&[self.app.join("app.contract").display().to_string()]);
-            writeln!(
-                warnings,
-                "exact dev (iOS) warning: The prebuilt host lacks the split presenter. \
-                 Even a wide iPad will show one column.\n\
-                 To preview the split, run this command from the root of an Exact checkout.\n\
-                 cargo run --locked -p exact-apple-tool -- build simulator --app {source} core"
-            )?;
+    fn warn_split(&mut self, omitted: bool, mut warnings: impl Write) -> io::Result<()> {
+        if omitted && !self.warned_split {
+            let message = super::release::split_warning(exact_apple_stamp::SdkTarget::Simulator);
+            writeln!(warnings, "exact dev (iOS) warning: {message}")?;
         }
-        self.warned_split = preview.omits_split;
+        self.warned_split = omitted;
+        Ok(())
+    }
+
+    fn preflight(&mut self, mut warnings: impl Write) -> exact_apple_tool::Result<InteractiveHost> {
+        let mut preview = Resident::preflight_interactive(DEV_SESSION, &self.app)?;
+        let omitted = if preview.uses_split && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some() {
+            // Only a checkout can compile the resident host from source.
+            preview.host = InteractiveHost::Modules;
+            !self.modules.split_presenter(&self.app)?
+        } else {
+            false
+        };
+        if omitted && preview.reads_split {
+            let remedy = super::release::split_pack_help(exact_apple_stamp::SdkTarget::Simulator);
+            return Err(
+                format!("splitCollapsed needs a host with the split presenter. {remedy}").into(),
+            );
+        }
+        self.warn_split(omitted, &mut warnings)?;
         let whole = match &preview.host {
             InteractiveHost::Standalone(why) => Some(why.clone()),
             _ => None,

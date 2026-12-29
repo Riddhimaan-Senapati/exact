@@ -221,8 +221,10 @@ class SceneNode(var id: Int) : ZoomNode() {
     val isAxInvalid: Boolean get() = (flags and FLAG_AX_INVALID) != 0
     val isAxValued: Boolean get() = (flags and FLAG_AX_VALUED) != 0
     val isAxCollapsed: Boolean get() = (flags and FLAG_AX_COLLAPSED) != 0 && !isAxExpanded
-    val maxScrollX: Float get() = (extentX - width).coerceAtLeast(0f)
-    val maxScrollY: Float get() = (extentY - height).coerceAtLeast(0f)
+    // Under `display: none` a scroller has no box, and no clamp may move it.
+    private val boxless: Boolean get() = width == 0f && height == 0f
+    val maxScrollX: Float get() = if (boxless) travelX else (extentX - width).coerceAtLeast(0f)
+    val maxScrollY: Float get() = if (boxless) scrollY else (extentY - height).coerceAtLeast(0f)
     val canScrollX: Boolean get() = isScrollable && maxScrollX > 0.5f
     val canScrollY: Boolean get() = isScrollable && maxScrollY > 0.5f
 
@@ -401,7 +403,9 @@ internal fun ByteBuffer.readFieldHints(tag: Int): FieldHints {
 
 internal fun SceneState.beginFieldMounts(whole: Boolean): Map<Int, Int>? {
     autofocusRequests = null
-    // A theme refresh replaces the scene objects without remounting the editors.
+    if (KEY_SURFACES) newKeys.clear()
+    // A theme refresh replaces the scene objects without remounting the elements.
+    if (whole && KEY_SURFACES) return nodes.mapValues { it.value.generation }
     if (!whole || editableIds.isEmpty()) return null
     return editableIds.associateWith { nodes.getValue(it).generation }
 }

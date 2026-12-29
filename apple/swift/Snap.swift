@@ -97,16 +97,25 @@ func usesSnap(_: SessionView) -> Bool { true }
   return (range, visible)
 }
 
-@MainActor func snapRest(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> SnapRest? {
-  guard let scroll = host.views[id] as? SnapScroll, !scroll.isTracking else { return nil }
+@MainActor func snapRest(
+  _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, liveOffset: Bool = false
+) -> SnapRest? {
+  guard let scroll = host.views[id] as? SnapScroll, liveOffset || !scroll.isTracking else {
+    return nil
+  }
   let box = snapBox(host, id, scroll)
   var range = box.range
-  let turn = scroll.isDecelerating ? scroll.snapSettle?.target : nil
+  let turn = !liveOffset && scroll.isDecelerating ? scroll.snapSettle?.target : nil
   let rows: ExactSceneScrollPlacement? = snapshot.row(id, .scrollplacement)
   let followsRow = turn != nil && snapshot.snapAreas.hasRows(id)
   if followsRow {
     // Placement translates the end of the list into gesture coordinates.
-    range.size.height += listSnapTranslation(snapshot, id)
+    let port: ExactSceneSnapPort? = snapshot.row(id, .snapport)
+    if port?.axes == 1 {
+      range.size.width += listSnapTranslation(snapshot, id)
+    } else {
+      range.size.height += listSnapTranslation(snapshot, id)
+    }
   }
   return SnapRest(
     at: turn ?? scroll.contentOffset, range: range, visible: box.visible,
@@ -140,8 +149,14 @@ func usesSnap(_: SessionView) -> Bool { true }
     snapshot.snapAreas.hasRows(UInt32(clamping: scroll.tag))
   else { return }
   view.snapSettle = nil
-  let y = turn.target.y - translation
-  if abs(scroll.contentOffset.y - y) > 0.5 { scroll.contentOffset.y = y }
+  let port: ExactSceneSnapPort? = snapshot.row(UInt32(clamping: scroll.tag), .snapport)
+  if port?.axes == 1 {
+    let x = turn.target.x - translation
+    if abs(scroll.contentOffset.x - x) > 0.5 { scroll.contentOffset.x = x }
+  } else {
+    let y = turn.target.y - translation
+    if abs(scroll.contentOffset.y - y) > 0.5 { scroll.contentOffset.y = y }
+  }
 }
 
 extension SessionView {
