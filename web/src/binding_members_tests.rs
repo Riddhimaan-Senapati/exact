@@ -167,3 +167,49 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
         }
     }
 }
+
+#[test]
+fn seeded_local_writes_invalidate_exactly_the_readers_of_the_slot() {
+    let compiled = contract::compile("component App\n  view\n    text \"Grid\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let mut groups = VersionGroups::default();
+    let left = (0..80).filter(|slot| *slot != 40).collect();
+    assert_eq!(groups.register(&left), Some(0));
+    assert_eq!(groups.register(&(32..96).collect()), Some(1));
+    assert_eq!(groups.register(&left), Some(0));
+    assert_eq!(groups.register(&(0..192).step_by(2).collect()), None);
+    plan.facts.version_groups.replace(Some(groups));
+    let source = crate::tests::form(
+        include_str!("route-instances.js"),
+        &[
+            "graph",
+            "route-locals",
+            "ordinary-local",
+            "owner-kept",
+            "mixed-kept",
+        ],
+    );
+    let kept = crate::tests::form(include_str!("route-kept.js"), &["kept-bindings", "startup"]);
+    let runtime = scope_runtime(&plan, &(source + &kept), Some(96));
+    let check = r#"
+const routeDepth = Array(96).fill(1), read = () => Array(96).fill(0);
+const routeOwn = {39:0, 40:1, 79:2, 80:3};
+for (let slot = 0; slot < 96; slot++) {
+  const old = bindingVersions.slice();
+  routeWrite(slot, '[[0,1]]', 1);
+  routeWrite(slot, '[[0,1]]', 1);
+  const changed = i => bindingVersions[i] - old[i];
+  if (changed(slot) !== 1 || changed(96) !== +(slot < 80 && slot !== 40) ||
+      changed(97) !== +(slot >= 32)) throw Error('wrong readers at ' + slot);
+}
+"#;
+    let run = |source: &str| crate::tests::bun::run(&format!("{EQUALITY}{source}{check}"));
+    let result = run(&runtime);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let missed = runtime.replace("bumpVersion(slot);", "bindingVersions[slot]++;");
+    assert!(String::from_utf8_lossy(&run(&missed).stderr).contains("wrong readers at 0"));
+}

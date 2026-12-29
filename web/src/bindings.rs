@@ -494,6 +494,55 @@ enum Version {
     Resource,
 }
 
+/// A reader that only tests whether any slot changed can check one version
+/// for the set. Keep it with the slot versions so rollback and account
+/// changes apply to both.
+#[derive(Default)]
+pub(crate) struct VersionGroups(Vec<Vec<(usize, usize)>>);
+
+impl VersionGroups {
+    fn register(&mut self, slots: &BTreeSet<usize>) -> Option<usize> {
+        let mut ranges = Vec::new();
+        for &slot in slots {
+            match ranges.last_mut() {
+                Some((_, end)) if *end + 1 == slot => *end = slot,
+                _ => ranges.push((slot, slot)),
+            }
+        }
+        if let Some(index) = self.0.iter().position(|old| old == &ranges) {
+            return Some(index);
+        }
+        // Bound the extra tests at a write, and leave scattered inputs alone.
+        if ranges.len() * 8 > slots.len()
+            || self.0.iter().map(Vec::len).sum::<usize>() + ranges.len() > 512
+        {
+            return None;
+        }
+        self.0.push(ranges);
+        Some(self.0.len() - 1)
+    }
+
+    fn writer(&self, slots: usize) -> String {
+        let mut js = String::from("function bumpVersion(slot){bindingVersions[slot]++;");
+        for (i, ranges) in self.0.iter().enumerate() {
+            let guard = ranges
+                .iter()
+                .map(|(a, b)| {
+                    if a == b {
+                        format!("slot==={a}")
+                    } else {
+                        format!("slot>={a}&&slot<={b}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("||");
+            js.push_str(&format!("if({guard})bindingVersions[{}]++;", slots + i));
+        }
+        js.push('}');
+        js
+    }
+}
+
 struct VersionInputs {
     values: Vec<String>,
     router: Option<usize>,
@@ -507,6 +556,7 @@ fn version_inputs(
     navigation: bool,
 ) -> Result<VersionInputs, String> {
     let mut values = BTreeSet::new();
+    let mut versions = BTreeSet::new();
     if kind == Version::Full && plan.facts.replies.reads_live_markdown(&codes) {
         values.insert("!!liveReader".to_owned());
     }
@@ -560,10 +610,10 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
-                        format!("bindingVersions[{index}]")
-                    } else {
-                        format!("s{index}")
+                        versions.insert(index);
+                        continue;
                     }
+                    format!("s{index}")
                 }
                 op => match crate::derive::request_input(plan, op, id) {
                     Some(value) => value,
@@ -573,6 +623,23 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    if versions.len() >= 64 && kind == Version::Full {
+        if let Some(index) = plan
+            .facts
+            .version_groups
+            .borrow_mut()
+            .as_mut()
+            .and_then(|groups| groups.register(&versions))
+        {
+            versions.clear();
+            versions.insert(crate::resource::slots(plan).len() + index);
+        }
+    }
+    values.extend(
+        versions
+            .into_iter()
+            .map(|i| format!("bindingVersions[{i}]")),
+    );
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller
         // only through its parameters.
@@ -1098,7 +1165,20 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
-        Some(slots) => format!("{scopes}let bindingVersions=Array({slots}).fill(0);{instances}"),
+        Some(slots) => {
+            if let Some(groups) = facts
+                .version_groups
+                .borrow()
+                .as_ref()
+                .filter(|g| !g.0.is_empty())
+            {
+                let count = slots + groups.0.len();
+                let bump = groups.writer(slots);
+                let body = instances.replace("bindingVersions[slot]++", "bumpVersion(slot)");
+                return format!("{scopes}let bindingVersions=Array({count}).fill(0);{bump}{body}");
+            }
+            format!("{scopes}let bindingVersions=Array({slots}).fill(0);{instances}")
+        }
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }
 }
