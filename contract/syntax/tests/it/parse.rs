@@ -1405,3 +1405,20 @@ fn a_presentation_after_the_screen_name_says_where_it_goes() {
     let other = line("Add sheet").unwrap_err();
     assert!(other.starts_with("unexpected positional"), "{other}");
 }
+
+#[test]
+fn namespace_use_parses_alias_and_qualified_call() {
+    let file = parse(
+        "use * as routes from \"./routes.contract\"
+component App:
+  view:
+    text routes.home()
+",
+    )
+    .unwrap();
+    assert_eq!(file.uses.len(), 1);
+    assert_eq!(file.uses[0].names.len(), 1);
+    assert_eq!(file.uses[0].names[0].name, "*");
+    assert_eq!(file.uses[0].names[0].alias.as_deref(), Some("routes"));
+    assert_eq!(file.uses[0].path, "./routes.contract");
+}
