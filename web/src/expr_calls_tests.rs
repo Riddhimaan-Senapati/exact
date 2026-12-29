@@ -654,3 +654,38 @@ fn shortcut_labels_match_the_page_cases() {
         }
     }
 }
+
+#[test]
+fn exclusive_divisions_share_a_temporary_and_keep_the_outer_operand() {
+    let compiled = contract::compile(
+        r#"component App:
+  state n = 12
+  action pick(left: bool):
+    n = n / 2 + (left ? n / 3 : n / 4) + n / 6
+  view:
+    button press=pick(true):
+      text n.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    let names = body
+        .split("var ")
+        .skip(1)
+        .map(|decl| decl.split_once('=').unwrap().0)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(names.len() <= 4, "{body}");
+    crate::tests::run_js(&format!(
+        r#"
+const finite = v => v;
+for (const p0 of [true, false]) {{
+    let s0 = 12;
+    const write = (_, v) => s0 = v;
+    {body}
+    if (s0 !== (p0 ? 12 : 11)) throw Error(String(s0));
+}}"#
+    ));
+}
