@@ -97,6 +97,21 @@ To end a long title with dots, put `white-space="nowrap" overflow="hidden" text-
 
 For a wrapping paragraph, use `line-clamp=2` to show at most two lines. Exact supplies the clipping and ellipsis. Leave out `overflow="visible"` so the browser keeps that clipping.
 
+The number can change with state. Here the text shows as many whole lines as the card has room for:
+
+```contract
+component App:
+  state height = 0
+  derive lines = max(1, floor(height / 12))
+  action resized(w: number, h: number):
+    height = h
+  view:
+    column height="40vh" resize=resized:
+      text "Bone is the hard tissue that supports the body, protects its organs and lets the muscles move it." font-size=10 line-height=1.2 line-clamp=lines
+```
+
+The number must be whole and not negative, so round it with `floor` and give it a lower bound with `max`. `0` sets no limit. An update that computes any other number is refused, and the screen keeps its last state.
+
 ### Keep the end of a long file name
 
 On iOS, macOS, Android and Linux, `-exact-middle` puts the ellipsis in the middle of a line that is too long, so names that differ at the end stay apart.
@@ -183,7 +198,7 @@ A bare number in `line-height` is a multiple that each element applies to its ow
 
 A number suits text of several sizes.
 
-On iOS, macOS and Android, `line-height="-exact-gap(4px)"` puts room between lines and leaves each line the height that its text style or font gives.
+On iOS, macOS and Android, and in a `text` outside a button on Windows, `line-height="-exact-gap(4px)"` puts room between lines and leaves each line the height that its text style or font gives.
 
 ```contract
 component App:
@@ -193,7 +208,7 @@ component App:
       text "山\n川\n海" white-space="pre-line"
 ```
 
-The first label is as high as without the gap, and the second is 8 px higher, at every text size. Lines that wrap get the same room. The elements inside inherit the gap. As with any `line-height`, an element with its own `font` or `line-height` starts anew. `1lh` is then the height of a line and the gap after it. `exact check` refuses the value for the other targets, where `line-height=1.5` gives every line a height.
+The first label is as high as without the gap, and the second is 8 px higher, at every text size. Lines that wrap get the same room. The elements inside inherit the gap. As with any `line-height`, an element with its own `font` or `line-height` starts anew. `1lh` is then the height of a line and the gap after it. `exact check` refuses the value for the web and Linux, where `line-height=1.5` gives every line a height.
 
 Android rounds the gap down to whole device pixels and keeps the remainder in the box. If you trim the end to the alphabetic baseline, the box ends at the last drawn baseline and drops that remainder.
 
@@ -212,7 +227,7 @@ component App:
       button "Show" press=show
 ```
 
-The room follows the reader's text size, a `line-height` that the element sets, and a font that changes under the same text. `min-height="calc(2lh + 4px)"` adds to it. `line-clamp` stays a limit of its own: without it a longer text takes the lines it needs. A text that it cuts ends in an ellipsis on the web, iOS, macOS, Android and Linux. In a terminal app `lh` is one row of cells. In other properties, such as `gap`, `1lh` is 16 px.
+The room follows the reader's text size, a `line-height` that the element sets, and a font that changes under the same text. `min-height="calc(2lh + 4px)"` adds to it. `line-clamp` stays a limit of its own: without it a longer text takes the lines it needs. A text that it cuts ends in an ellipsis on the web, iOS, macOS, Android, Linux and Windows. In a terminal app `lh` is one row of cells. In other properties, such as `gap`, `1lh` is 16 px.
 
 ### Offer the full text when a label is cut
 
@@ -243,7 +258,7 @@ The action runs once when the text mounts and then each time the answer changes,
 - Use `line-clamp` for a paragraph. For a line that does not wrap, use `white-space="nowrap"` or `"pre"` with `overflow="hidden"` and `text-overflow="ellipsis"`. A line that can overflow visibly reports `false`.
 - With `text-fit`, the answer is that of the text at its smaller size.
 - Put the event on the whole paragraph. An inline run cannot report it.
-- With `-exact-allows-tightening`, iOS and macOS can squeeze a line that is slightly too wide until it fits, and the answer is still `true`.
+- On iOS and macOS, a single line that fits with `-exact-allows-tightening` reports `false`, even when the letters move closer together. It reports `true` when an ellipsis replaces letters.
 - Keep the button from changing the width of the text. If the button makes the text narrower, the two can turn each other on and off.
 - Linux and Windows do not report it, and `exact check` refuses it there. Offer the full text always, or in a component for those hosts.
 
@@ -303,7 +318,7 @@ The inner radius is 16, the radius of the card less the 8 points between the two
 
 ### Follow the corners of the display
 
-A card near the edge of the screen looks right when its corners run parallel to those of the display. On Android 12 and later, `env(-exact-display-corner-radius)` is the largest corner radius of the display, in the same points as every length.
+A card near the edge of the screen looks right when its corners run parallel to those of the display. On iOS 26 and later and Android 12 and later, `env(-exact-display-corner-radius)` is the largest corner radius of the display, in the same points as every length.
 
 ```contract
 component App:
@@ -316,8 +331,8 @@ On a display with corners of 48 points, the card's radius is 40: the display's r
 
 - It is one number for all four corners. It changes when the window moves away from a corner, as in split screen.
 - In a corner, use it alone, in `calc()` with numbers and pixels, or in `max()` with them. A percentage is a fallback only for the name alone. `width`, `padding` and the other lengths take it too.
-- Android 11 and earlier, macOS, Windows, Linux and the web do not report a radius, so the fallback applies. Without a fallback the corner is square.
-- `exact check` refuses the name on iOS. Write a length there, such as `border-radius=44`.
+- On iOS 26 and later a square window reports zero, even with a nonzero fallback.
+- Versions before iOS 26 or Android 12, macOS, Windows, Linux and the web do not report a radius, so the fallback applies. Without a fallback the corner is square.
 
 ### Cast a shadow from text or artwork
 
@@ -369,6 +384,37 @@ component App:
 - To blur a background on iOS or Android, blur an `image` behind the content.
 - `exact check` refuses `filter` on macOS, Linux and Windows, and a terminal app cannot draw it. On macOS, Linux and Windows, use a picture file that is already blurred.
 
+### Show something while a picture loads
+
+Give an `image` a `placeholder`, and it shows that picture until its own has loaded. With `fadeDuration`, its own picture then fades in over this many milliseconds:
+
+```contract
+component App:
+  view:
+    column padding=16:
+      image "https://example.com/cover.jpg" placeholder="https://example.com/cover-small.jpg" fadeDuration=250 alt="A lake at dawn" width=320 height=180 object-fit="cover"
+```
+
+- `placeholder` takes what the image takes: a file of the app, an `https:` address or, on the web and Android, a `data:` address. A tiny blurred copy of the picture as a `data:` address needs no second request. A `symbol:` icon is ready at once, so it takes neither attribute.
+- Both pictures have the same box and `object-fit`. Give a small copy the proportions of the picture. On the web, a stand-in with `none` or `scale-down` fits inside the box until the size of the picture is known.
+- A picture that is still in memory shows at once, without the stand-in and without a fade. So does the picture for a person who prefers reduced motion, once it has loaded.
+- `load` runs for the picture, not for the stand-in. If the picture fails, the stand-in stays and `error` runs.
+- An `image` with either attribute takes no `background-image`. Put it on a box around the image.
+- Firefox replaces the stand-in without a fade, and fades in a picture that has none.
+
+The web and Android do all of this. Linux shows the stand-in and then the picture, without a fade. `exact check` refuses both attributes for iOS, macOS and Windows. There, put a smaller `image` under the picture. On iOS and macOS, the upper one can fade in from its `load`:
+
+```contract
+component App:
+  state ready = false
+  action shown:
+    ready = true
+  view:
+    view width=320 height=180:
+      image "https://example.com/cover-small.jpg" alt="" width=320 height=180 object-fit="cover"
+      image "https://example.com/cover.jpg" alt="A lake at dawn" position="absolute" top=0 left=0 width=320 height=180 object-fit="cover" opacity=(ready ? 1 : 0) transition="opacity 250ms" load=shown
+```
+
 ### Layer gradients behind a container
 
 `background-image` takes up to four gradients, separated by commas. The first one paints above the others. This card puts a glow over a diagonal gradient:
@@ -381,11 +427,12 @@ component App:
 
 This app passes `exact check` on the web, iOS, macOS and Android. Each host takes different gradients:
 
-- **iOS, macOS and Android** draw linear and radial layers.
-- **The web** also draws `conic-gradient()`, `repeating-linear-gradient()`, stops in `px`, system colors such as `AccentColor` in a stop, and an `in <space>` interpolation clause (such as `in oklch`) between plain sRGB colors.
+- **All four** draw `linear-gradient()` and `radial-gradient()`, with stops in percent.
+- **The web, iOS and macOS** also draw `conic-gradient()`, `repeating-linear-gradient()` and stops in `px`. A stop at `20px` stays there when the element changes size. On iOS and macOS, a stop can be at most 16,777,216 px before or after the start.
+- **The web** also draws system colors such as `AccentColor` in a stop, and an `in <space>` interpolation clause (such as `in oklch`) between plain sRGB colors.
 - **Linux, Windows and terminal apps** refuse `background-image`. Use `background-color` instead.
 
-On iOS, macOS and Android, each gradient can expand to at most 16 stops (stops after `0%` or before `100%`, `transparent` stops and transitions between different nonzero alphas add extra stops). Write stop positions as percentages or omit them, and use fixed colors or `light-dark()`. These hosts accept `background-image` only on box containers such as `view`, `column` or `row`, and refuse it on other elements such as `text`, `button` or `scroll`. Put it on a container around the element.
+On iOS, macOS and Android, each gradient can expand to at most 16 stops (stops after `0%` or before `100%`, `transparent` stops and transitions between different nonzero alphas add extra stops). Use fixed colors or `light-dark()`. On Android, write stop positions as percentages or omit them. These hosts accept `background-image` only on box containers such as `view`, `column` or `row`, and refuse it on other elements such as `text`, `button` or `scroll`. Put it on a container around the element.
 
 Write each `background-image` as a complete literal. To switch gradients, choose between complete literals, as in `background-image=(on ? "linear-gradient(45deg, navy, teal)" : "linear-gradient(90deg, navy, teal)")`. `exact check` refuses an interpolated angle or color on the web, iOS and Android, a built macOS app cannot parse one at run time, and the web also refuses a gradient read from a string state. iOS and Android also refuse a `match` between gradients. Write a condition such as `saved == none` instead.
 
@@ -684,7 +731,7 @@ A `text` with `press` needs a `role`. A `button` or `link` cannot go inside a `t
 
 ### Make the links of a Markdown text work
 
-A `text` with `markup="markdown"` shows `[the walk](https://example.org/walk)` as a link on the web. On iOS and macOS it shows only the words, which look like the rest and cannot be pressed. To make them links there, declare `"data": ["markdown-links"]` in `app.json` and write `user-select="text" data-markdown-links="true"` on the `text`. They then have the system's link colour, and on macOS an underline.
+A `text` with `markup="markdown"` shows `[the walk](https://example.org/walk)` as a link on the web and on Linux, where it opens in the browser. On iOS and macOS it shows only the words, which look like the rest and cannot be pressed. To make them links there, declare `"data": ["markdown-links"]` in `app.json` and write `user-select="text" data-markdown-links="true"` on the `text`. They then have the system's link colour, and on macOS an underline. `exact check ios` and `exact check macos` warn about a link written in the app's own code. They cannot see one that arrives in state or in a reply, so set the attributes on each text that can hold a link.
 
 ### Colour an underline or a strike
 
@@ -784,12 +831,13 @@ component App:
 This app passes `exact check` on the web, iOS, Android, macOS, Windows and Linux.
 
 - The one-line form reads the weights from a variable font's `wght` axis. A font without that axis is weight 400.
+- A font with an `opsz` axis draws each text for its size.
 - The block form, `font "Inter":`, gives one file per line for a weight or a range of weights, with `italic` for an italic face: `400 = "assets/fonts/Inter-Regular.ttf"`, `700 italic = "assets/fonts/Inter-BoldItalic.ttf"` or `100 900 = "assets/fonts/InterVariable.ttf"`.
 - `app.json` needs no entry. A Forma `family` token can name the bundled family: `family.text = "Inter", system-ui`.
 
 `exact check` refuses a path that is absolute, uses `..` or is outside `assets/` (`lower-font-path`), a file that is not TTF or OTF, such as WOFF2 (`lower-font-format`), a missing file (`lower-font-unreadable`), a family that repeats a generic or declared family (`lower-font-duplicate`), and a weight outside 1 to 1000 or a range that runs backwards (`syntax-font-weight`).
 
-Declare the TTF or OTF file even if you have a WOFF2 copy. The web build encodes each face as WOFF2 and loads it with `@font-face` and `font-display: swap`. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them. Android takes up to 32 MiB a face and 128 MiB in all. Windows reads the files from the app's package, installs nothing on the computer and takes up to 32 MiB a face. A list there has to start with a bundled family, `system-ui` or `sans-serif`. A character that the first font lacks comes from the next one that has it, and then from the system. `exact build linux` puts the files beside the app, which gives them to Fontconfig when it opens.
+Declare the TTF or OTF file even if you have a WOFF2 copy. The web build encodes each face as WOFF2 and loads it with `@font-face` and `font-display: swap`. It also splits a TTF face into Latin, Greek, Cyrillic and all other characters, and a browser downloads only what a page draws. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them. Android takes up to 32 MiB a face and 128 MiB in all. Windows reads the files from the app's package, installs nothing on the computer and takes up to 32 MiB a face. A list there has to start with a bundled family, `system-ui` or `sans-serif`. A character that the first font lacks comes from the next one that has it, and then from the system. `exact build linux` puts the files beside the app, which gives them to Fontconfig when it opens.
 
 ## Reserve space for changing text
 
@@ -821,7 +869,7 @@ button (revealed ? "Hide" : "Reveal character") press=toggle
   -exact-sizing-titles=["Hide", "Reveal character"]
 ```
 
-The button is as wide as the longest of these titles and its own, in its current font, style and control size. On iOS, macOS, Android and Windows its height comes from the tallest. On the web, every space in a named title counts. An authored `width` wins. `text-align` places the shown title, except on Windows, which centers it. VoiceOver, copy and Find read only the shown title. The button must show one `text`, itself or in an `if`. It can show one symbol beside the text, and the width holds the symbol and the `gap` you write once. The symbol has to stay the same: write the `image` outside every `if`, with one literal source. A Linux button already has one size for every title, and iOS sizes a button in a native bar itself. See the [exercise row](../../@main/contract/reference/docs/recipes/content-design.md#keep-the-next-button-in-place). If the button can take all the remaining space in a full-width row, use `flex=1 min-width=0`.
+The button is as wide as the longest of these titles and its own, in its current font, style and control size. On iOS, macOS, Android and Windows its height comes from the tallest. On the web, every space in a named title counts. An authored `width` wins. On the web, iOS, macOS, Android and Windows, `text-align` places the shown title. VoiceOver, copy and Find read only the shown title. The button must show one `text`, itself or in an `if`. It can show one symbol beside the text, and the width holds the symbol and the `gap` you write once. The symbol has to stay the same: write the `image` outside every `if`, with one literal source. A Linux button already has one size for every title, and iOS sizes a button in a native bar itself. See the [exercise row](../../@main/contract/reference/docs/recipes/content-design.md#keep-the-next-button-in-place). If the button can take all the remaining space in a full-width row, use `flex=1 min-width=0`.
 
 ## Icons and symbols
 
@@ -1149,9 +1197,11 @@ Declare the hatch and the data key in `app.json`:
 ```
 
 - `automatic` and `split` divide the box between the panes, and UIKit chooses the axis. Leaving out `data-pane-layout` does the same.
+- `automatic 25% 33% 45% / 20% 40% 50%` lets UIKit choose the axis. The second pane asks for 33% of the width beside the first, between 25% and 45%, or 40% of the height below it, between 20% and 50%. Give each minimum, preferred and maximum in order from 0% to 100%.
 - `horizontal` places the panes side by side, and `vertical` stacks them.
 - `split fit` and `vertical-fit` require a `scroll` as the second pane and ask for its content height where the panes are stacked. `split fit` lets UIKit choose the axis, and `vertical-fit` only stacks.
 - `overlay` places the first pane over the second, and separates them in a partial fold. `overlay horizontal` separates them only in a fold like a book, and `overlay vertical` only in a fold like a laptop. While the panes overlap, an opaque first pane hides the second.
+- `overlay bottom trailing` gives the first pane a preferred edge for portrait, then landscape. When the panes separate, the first prefers the bottom in portrait and the trailing side in landscape. Choose `top`, `bottom`, `leading` or `trailing` for each. UIKit mirrors `leading` and `trailing` in right-to-left layouts.
 - `css` keeps the app's own layout.
 
 To adapt the transcript to its position, read `exactGeometry("transcript")`. When UIKit arranges the panes, `arrangement.inFront` tells you whether the transcript overlaps the player from above. In a split, `arrangement.axis` is `"horizontal"` or `"vertical"`. In an overlay the axis is `none`. Without a mounted arrangement, `arrangement` is `none`.

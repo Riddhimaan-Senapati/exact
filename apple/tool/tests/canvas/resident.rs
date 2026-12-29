@@ -147,7 +147,12 @@ fn output() -> PathBuf {
 }
 
 fn stage(out: &Path, app: &str, witness: Value) -> Result<PathBuf, String> {
-    let staged = out.join(app);
+    // Each fixture builds its drawer under .exact/drawing/target. Let the
+    // hourly worker reclaim those compiler files while keeping products in out.
+    let staged = std::env::var_os("EXACT_HOURLY_PRODUCTS")
+        .map(|products| PathBuf::from(products).with_file_name("canvas-fixtures"))
+        .unwrap_or_else(|| out.to_owned())
+        .join(app);
     exact_session::copy_app(&root().join("apple/tool/tests/canvas/resident"), &staged)
         .map_err(|error| error.to_string())?;
     fs::create_dir_all(staged.join("assets")).map_err(|error| error.to_string())?;
@@ -257,23 +262,51 @@ fn release_checked(
     )
     .map_err(|error| error.to_string())?;
     check_link(&product)?;
-    let mut device = Simulator::named(&format!("canvas-release-{}", std::process::id()))
+    presented_pixels(&product)
+}
+
+#[test]
+#[ignore = "reads the unit data source's drawings in a standalone Simulator development build"]
+fn standalone_development_canvas_presents_only_accepted_drawings() -> Result<(), String> {
+    let staged = stage(&output(), "development-app", serde_json::json!({}))?;
+    let product = build_app_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "canvas-development-witness",
+        &staged.join("app.contract"),
+    )
+    .map_err(|error| error.to_string())?;
+    let bytes = fs::read(product.bundle.with_file_name("link.map")).map_err(|e| e.to_string())?;
+    let map = String::from_utf8_lossy(&bytes);
+    let (_, symbols) = map.split_once("# Symbols:").ok_or("missing live symbols")?;
+    let live = symbols
+        .split_once("# Dead Stripped Symbols:")
+        .map_or(symbols, |(live, _)| live);
+    assert!(canvas_symbol_is_live(live, "_exact_host_canvas_session"));
+    for compiler in [
+        "compile_path_mapped",
+        "contract_lower",
+        "contract_syntax",
+        "oxc_parser",
+    ] {
+        assert!(
+            !live.contains(compiler),
+            "the standalone app links {compiler}"
+        );
+    }
+    check_pixels(&presented_pixels(&product)?)
+}
+
+fn presented_pixels(product: &Product) -> Result<Value, String> {
+    let mut device = Simulator::named(&format!("canvas-standalone-{}", std::process::id()))
         .map_err(|error| error.to_string())?;
-    let result = (|| {
-        device
-            .install(&product)
-            .map_err(|error| error.to_string())?;
-        let pid = device
-            .start(&product, &[])
-            .map_err(|error| error.to_string())?;
-        device
-            .tree(&product, "canvas-resident.json", pid)
-            .map_err(|error| error.to_string())
-    })();
-    let deleted = device.delete().map_err(|error| error.to_string());
-    let row = result?;
-    deleted?;
-    Ok(row)
+    device.install(product).map_err(|error| error.to_string())?;
+    let result = device.launch_once(product, "canvas-resident.json", &[]);
+    device.delete().map_err(|error| error.to_string())?;
+    result.map_err(|error| error.to_string())
 }
 
 fn check_pixels(row: &Value) -> Result<(), String> {

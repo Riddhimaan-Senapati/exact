@@ -46,6 +46,11 @@ fn cell(id: P) -> bool {
     matches!(id, P::Scope | P::ColSpan | P::RowSpan)
 }
 
+/// An attribute whose image is compared with its picture.
+fn beside_source(id: P) -> bool {
+    id.image_hint().is_some() || matches!(id, P::ImagePlaceholder | P::FadeDuration)
+}
+
 fn projection(kind: N, property: Option<(P, &str)>, tag_name: &str) -> (String, String) {
     if let Some((id, value)) =
         property.filter(|(id, _)| cell(*id) || matches!(id, P::Datetime | P::TimeFormat))
@@ -90,7 +95,7 @@ fn projection(kind: N, property: Option<(P, &str)>, tag_name: &str) -> (String, 
     };
     let extra = if kind == N::SvgFe {
         format!(" lang=\"{tag_name}\"")
-    } else if kind == N::Image && property.is_none_or(|(p, _)| p.image_hint().is_some()) {
+    } else if kind == N::Image && property.is_none_or(|(p, _)| beside_source(p)) {
         " lang=\"/image.svg\"".into()
     } else {
         String::new()
@@ -127,7 +132,7 @@ fn projection(kind: N, property: Option<(P, &str)>, tag_name: &str) -> (String, 
             binding.id = P::Fe as u16;
         }
         if kind == N::Image
-            && property.is_none_or(|(p, _)| p.image_hint().is_some())
+            && property.is_none_or(|(p, _)| beside_source(p))
             && binding.id == P::Lang as u16
         {
             binding.id = P::ImageSource as u16;
@@ -320,6 +325,8 @@ fn cases() -> Value {
                     " alt=\"\" loading=\"lazy\" decoding=\"async\""
                 } else if id == P::Loading {
                     " alt=\"\" src=\"/image.svg\" decoding=\"async\""
+                } else if matches!(id, P::ImagePlaceholder | P::FadeDuration) {
+                    " alt=\"\" src=\"/image.svg\" loading=\"lazy\" decoding=\"async\""
                 } else if id == P::Decoding {
                     " alt=\"\" src=\"/image.svg\" loading=\"lazy\""
                 } else if id == P::Fetchpriority {
@@ -556,6 +563,57 @@ fn nodes_item_boolean_selects_presence_removal_without_state_reads() {
     let mut runtime = include_str!("resource.js").to_string();
     nodes::runtime(&plan, &mut runtime).unwrap();
     assert!(runtime.contains("if(value===null)node.removeAttribute(name)"));
+}
+
+#[test]
+fn row_ids_share_an_encoding_until_the_row_returns_or_throws() {
+    let source = r#"component Rows:
+  view:
+    column:
+      for i in range(2) key=i:
+        column:
+          text "One" id="a"
+          text "Two" id="b"
+          text "Three" id="c"
+          text "Four" id="d"
+          text "Five" id="e"
+"#;
+    let mixed = source.replace(r#"id="e""#, "id=`e-${i}`");
+    let mixed = contract::compile(&mixed).unwrap();
+    let mixed = crate::plan::Plan::new(&mixed);
+    assert!(!props::idref::shared_suffix(&mixed));
+
+    let plan = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
+    let each = crate::resource::RUNTIME
+        .lines()
+        .find(|s| s.starts_with("function each("))
+        .unwrap();
+    assert!(nodes::scoped_ids(&plan));
+    let site = plan
+        .view_nodes()
+        .find(|(site, _)| props::idref::repeated_id(&plan, *site).is_some())
+        .unwrap()
+        .0;
+    let id = props::idref::instance_id(&plan, site, site, "details");
+    for flat in [false, true] {
+        let runtime = crate::resource::each_runtime(&plan, each, flat).unwrap();
+        crate::tests::run_js(&format!(
+            r#"{runtime}
+const encode=globalThis.encodeURIComponent;
+let calls=0;
+const encodeURIComponent=s=>{{calls++;return encode(s)}};
+const key=v=>v;
+const ids=each([1,1],key,()=>{{
+  const first={id};
+  try{{each([2],key,()=>{{if({id}===first)throw 'parent';throw 'stop'}})}}
+  catch(e){{if(e!=='stop')throw e}}
+  if(first!=={id})throw 'lost parent';
+  return [first];
+}});
+if(ids[0]===ids[1]||$ids.length||calls!==4)throw Error([ids,calls]);"#
+        ));
+    }
 }
 
 #[test]

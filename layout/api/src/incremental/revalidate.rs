@@ -31,6 +31,7 @@ impl LayoutJob {
         Box::pin(async move {
             finished!(self, "txn_revalidate_roots", "turn");
             self.state.placed.get_mut().clear();
+            self.state.arena.expect(self.tree.most_boxes());
             self.state.txn.validating = true;
             let result = self.validate(roots, slices).await;
             self.state.txn.validating = false;
@@ -56,6 +57,18 @@ impl LayoutJob {
             };
             heap.push((depth, above));
         }
+    }
+
+    /// Whether `node` holds more boxes than are cheap to lay out at several widths.
+    fn is_large(&self, node: NodeKey) -> bool {
+        const FEW: usize = 64;
+        let mut inside = self.tree.children(node).to_vec();
+        let mut at = 0;
+        while at < inside.len() && inside.len() <= FEW {
+            inside.extend_from_slice(self.tree.children(inside[at]));
+            at += 1;
+        }
+        inside.len() > FEW
     }
 
     /// Whether `node`, or a box around it, no longer stands at its content height, where the parent
@@ -136,19 +149,25 @@ impl LayoutJob {
             })
     }
 
-    /// Marks what reads the height of the page of `root`, if that changed.
-    #[cold]
-    #[inline(never)]
-    fn set_page(&mut self, root: NodeKey, height: Option<LayoutUnit>) {
-        let old = self.tree.set_page(root, Some(height));
-        // A root loses its height when a turn that took it away is undone.
-        if old == Some(height) {
+    /// Gives the page of `root` this height, and marks what reads it, if that changed.
+    async fn set_page(
+        &mut self,
+        root: NodeKey,
+        height: Option<LayoutUnit>,
+        slices: &LayoutCheckpoints,
+    ) {
+        if self.tree.page(root) == Some(height) {
             return;
         }
+        // Given last: a turn abandoned in the walk starts it again.
+        let mut walk = self.tree.page_walk(root);
+        while self.mark_page_readers(&mut walk) {
+            slices.charge().await;
+        }
+        let old = self.tree.set_page(root, Some(height));
         if self.state.txn.active {
             self.state.txn.undo.push(TxnUndo::Page(root, old));
         }
-        self.mark_page_readers(root);
     }
 
     async fn validate(
@@ -174,7 +193,7 @@ impl LayoutJob {
                 continue;
             }
             if self.tree.has_pages(r) {
-                self.set_page(r, space.page());
+                self.set_page(r, space.page(), slices).await;
             }
             let changed = match self.state.accepted_roots.get(&r) {
                 None => true,
@@ -304,6 +323,9 @@ impl LayoutJob {
                         layout_root: true,
                         ..*space
                     };
+                    if resized {
+                        self.state.end_part_written();
+                    }
                     self.state.deferred.collecting = resized.then_some(node);
                     self.state.deferred.resizes = resized;
                     let kind = QuestionKind::Layout(root_space());
@@ -384,7 +406,18 @@ impl LayoutJob {
                             && obs.accepted().is_some_and(|id| {
                                 self.state.arena.with(id, |f| f.children.is_empty())
                             })
-                        || self.was_kept_at_its_height(node);
+                        || self.was_kept_at_its_height(node)
+                        // The box may have to be laid out at each width that resizes have left on
+                        // record. The parent asks anew, and only at the width it has now.
+                        || self.state.any_widths
+                            && obs.asked_at_several_widths(&self.state.arena)
+                            && self.is_large(node)
+                        // Before a wrapping column has a width, the general solver only measures it
+                        // and leaves out what the height of an item gives its width. The column
+                        // counts as one such box itself.
+                        || wraps_as_column(self.tree.style(node))
+                            && self.tree.hints(node).intrinsic_depends_on_block > 1
+                            && obs.asked_before_its_width(&self.state.arena);
                     debug_assert!(
                         walked.is_none() || self.asked_by_accepted_layout(node, obs, true)
                     );

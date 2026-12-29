@@ -106,7 +106,7 @@ its own links even when the initial view is a single label.
        - The exact `cargo rustc --release --lib --target <triple> --crate-type staticlib` flag tuple (`--cfg exact_core_product`, `EXACT_CORE_LINKS`, `--cfg exact_no_scene_colours`, plus plan-selected `exact_typography`, `exact_native`, `exact_scene_admission`, `exact_canvas_images`, `exact_vectors`, `exact_tier2_text` + `--features tier2-text`),
        - The matching generated `(Scene.h, Scene.swift)` pair (`scene_headers(...)`) and `ExglWire.swift` when `tier2_text`,
        - The matching C-ABI prefix (`exact_session_` for plain `session`/`transport`, `exact_clock_shown_` for `shown`/`inputs`) and generated `Links.swift` / `Bridge.h` shims so plain `press(session, target)` vs captured `press(session, target, authority, &queued)` never mismatch at link or call time.
-   - **Minimal release session.** A plain `rust` session such as `apps/hello` uses `--cfg exact_core_no_std` and `profile.release.panic="abort"` when all selected engine and host entries support it (LLP 1190 C8). UIKit and AppKit read `PAINT_ORDER` from the generated links’ property mask. When set, link the standard library for the kernel’s stacking rules. A positioned child alone need not set this bit. AppKit uses `exact_session_create` for the minimal session and `exact_session_create_styled` for the full session. Both target macOS 14.0 (`MACOSX_DEPLOYMENT_TARGET=14.0` and `arm64-apple-macos14.0` in `swiftc`).
+   - **Minimal release session.** A plain `rust` session such as `apps/hello` uses `--cfg exact_core_no_std` and `profile.release.panic="abort"` when all selected engine and host entries support it (LLP 1190 C8). UIKit and AppKit read `PAINT_ORDER` from the generated links’ property mask. When set, link the standard library for the kernel’s stacking rules. A positioned child alone need not set this bit. AppKit uses `exact_session_create` for the minimal session and `exact_session_create_styled` for the full session. Both target macOS 14.0 by default (`MACOSX_DEPLOYMENT_TARGET=14.0` and `arm64-apple-macos14.0` in `swiftc`). Manifest validation rejects `host.macos.minimumOS` below 14.0 because the AppKit host uses `CADisplayLink`.
    - **Style column:** Keep `Column::Web` (`apple/src/core_product.rs:37`) in Slice 1a for layout parity with existing Core link tests; evaluate `StyleColumn::Mac` explicitly in Slice 1b/2 when native Mac form controls enter.
 3. **Unmask captured `scroll_quiet` under `exact_core_product`:**
    - Remove the `#[cfg(exact_core_product)] { false }` stub in `apple/inputs/captured.rs:525-529` (which exports `exact_clock_shown_scroll_quiet` on the `inputs` archive selected for scrolling/list apps, matching iOS `swift_link.rs:381-391`) and `apple/inputs/entries.rs:59-63`, forwarding directly to `e.engine.scroll_quiet_interval(node)` (`engine/core-engine/src/input.rs:984-999`). Quiet-band queries on macOS are strictly routed through captured `inputs` recipes (never expected on plain `session`/`transport` archives).
@@ -158,14 +158,48 @@ when no override is set. An explicit selection takes precedence over the default
 The iOS readiness check and the Mac development snapshot follow the same rule.
 A plan without navigation chrome has no dependency on the covered-header scene table.
 The engine with native properties takes the header of a page with a `navigationKey` out
-of the page. A button, a link, a search field or a tab list in that header therefore
+of the page. A button, a link, a select, a search field or a tab list in that header therefore
 selects the toolbar too. A page at the root of the app has no outlet, and its route entry has no
 node, so the toolbar takes the page from the rows of its own buttons.
 `header_buttons_show_without_navigation_chrome` presses such buttons in a window and its
 sheet.
+
+A single-choice `select` in a route header uses an `NSPopUpButton`. When the
+window narrows, the toolbar’s overflow menu offers the same choices in a
+submenu. Both show the published selection and disable unavailable options.
+An empty select is disabled. The label names both the pop-up and its submenu.
+`mail::header_select_in_the_window_toolbar` checks both controls, a refused
+pick and an external write with each session owner.
+
+A window can declare one `row role="toolbar" toolbarPlacement="window" id="mail"`
+directly under its root. Give each button a distinct literal `id` and a `press`
+handler. In a shared view use
+`toolbarPlacement=(page.platform == "macos" ? "window" : "")`.
+On macOS AppKit saves the order, visible commands and display mode under the
+row ID. Each window supplies its own targets and enabled state. The button ID
+follows the command when its title changes. A command uses the same button,
+menu and Share anchor as a header action. With both text and an `aria-label`,
+the text names the palette and overflow entries and the label names the
+button for VoiceOver.
+
+AppKit mirrors edits by index across toolbars with the same identifier.
+Only window commands belong in that toolbar. A window with Back, search,
+header actions or sidebar controls presents them alongside the commands in a
+separate toolbar. A page can also hide a command with `display="none"` without
+changing the saved order. After a move, apply the most recent page state,
+including the default button for Return. An empty arrangement still offers
+Customize Toolbar while the page offers commands.
+
+`list_windows_on_main` and `list_windows_on_appkit` move a command beside Back
+and search, change its title and press Archive for a different message in
+each window. Both checks verify the order and display mode after relaunch.
+`each_window_finds_its_sidebar_as_it_was` hides the sidebar with an empty
+toolbar, restores Add and checks that only Add reaches both saved toolbars.
+
 Both Apple hosts share the Origin session bindings and select the clock and
 identifier entries only when needed. Origin windows omit the text-scale entry
 that requires a Core or worker session.
+
 The content layout rectangle bounds pointer hits while a toolbar is visible,
 including while AppKit installs it. An empty toolbar in a transparent title bar
 only makes room for the window buttons, so full-size content owns the controls it
@@ -221,7 +255,10 @@ Launch parts belong to the application delegate. Start them once on the main act
 after installing the SIGTERM handler and before building menus or reading the plan.
 This lets helpers run while the host prepares the window. If a part throws or the host
 cannot read the bundled plan, stop the started parts in reverse order and fail startup.
-Normal termination releases session views before launch parts.
+Run the Swift providers granted `app.launch` as the final launch part (LLP 1172.008.003).
+The delegate owns them until it transfers them to the first window.
+On termination or startup failure, destroy the providers before stopping earlier launch
+parts, even if the first view never opened a session.
 A window can close while a scene is being applied. Keep its session until the next main
 queue turn or drain it at termination before releasing the shared application handle.
 
@@ -315,7 +352,7 @@ For each reachable node, check every possible explicit role against the AppKit s
    - **Host-compiled per-app link emission (`exact_core_link::emit_native` / `emit_for`):**
      - Because `emit_native` runs on the macOS/Linux build host (not under the target's `build.rustflags`), thread an explicit `literal_colours: bool` parameter through `emit_native_with_colours` -> `emit_for` -> `Links::admit` (`tree_gaps` `role_paint = !literal_colours`), `style::parse`, and `paint_values::parse` (including vector `ColorValue::Role` at `paint_values.rs:63`).
      - Keep `emit_native(...)` for archives that can read scene colour roles. Hello's iOS links stay byte-identical (P9).
-     - iOS admission and Core product generation share `ios_links`. Both iOS tiers and literal-colour Mac products select `literal_colours = true`. The target archive omits the role table through `target_os = "ios"` or `exact_no_scene_colours`. Resolve roles to light and dark values at build time under LLP 1258.003 D3. Refuse an unresolved role before packaging (P13). UIKit chooses the appearance at display time. Explicit transparent ink stays transparent.
+     - iOS admission and Core product generation share `ios_links`. Both iOS tiers and literal-colour Mac products select `literal_colours = true`. The target archive omits the role table through `target_os = "ios"` or `exact_no_scene_colours`. Resolve roles to light and dark values at build time under LLP 1258.003 D3. Refuse an unresolved role before packaging (P13). UIKit chooses the appearance at display time. Explicit transparent ink stays transparent. The Mac target check uses the shared AppKit style reader so a shadow can use `CanvasText` and a border can inherit its colour.
      - An open border colour binding can supply a literal colour at runtime. On Apple products without scene colour roles, an empty string supplies a transparent border. Empty text and background colours clear the declaration. A closed border colour choice that depends on the current text colour still requires the appropriate host support.
 3. **AppKit `textDecoration` and `textAlignment` in `scene/images/generator/build.rs`:**
    - Emit:
@@ -343,7 +380,7 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
 native input and AppKit observer together (LLP 1047.001). After acknowledgement, sample
 only mounted listener sites. Deliver the displayed content size. Compare the live size
 immediately before and after each callback to suppress only that callback's own resize.
-Deliver whether a listening `text` is cut, which the layout decides (LLP 1258.003 D4).
+Deliver whether a listening `text` is cut after line tightening (LLP 1258.003 D4).
 Report the initial intersection and crossings of the nearest scroll clip or viewport,
 including edge contact. Resolve all percentage margins against the unexpanded root
 width, following [Intersection Observer](https://www.w3.org/TR/intersection-observer/#intersectionobserver-root-intersection-rectangle).
@@ -442,7 +479,7 @@ release window and a virtualized list on the worker.
    - **AppKit field-editor IME fencing:** Because an active `NSTextField` delegates typing to `window.fieldEditor(true, for: field)` (`field.currentEditor() as? NSTextView`), Slice 1b's `SceneField` checks `editor.hasMarkedText()` on `currentEditor()`, holds programmatic `stringValue` writes in `pendingValue` while composing (and preserves `editor.selectedRange` across echoing revisions), and calls `editor.inputContext?.discardMarkedText()` before `editor.unmarkText()` when committing composition on chords or blur.
    - A posted `compositionend` keeps the mounted field unsettled through the worker turn. When the turn finishes, apply the current binding to a field with a held write even if the handler left the scene unchanged. An accepted candidate keeps its selection and undo history. Check both outcomes in the toolbar search window.
    - A press on an eligible app command first finishes marked text in the active scene field. Let the input method release its candidate, then confirm the range only if it is still marked. Let AppKit publish the live input before posting the command. A synchronous edit may remove or disable the target, so validate the original generation again. Consume a shortcut whose target disappeared during the edit. Unhandled chords and editor operations stay with AppKit.
-   - **Showing the window first.** A plain app starts in `applicationWillFinishLaunching(_:)`. AppKit delivers an opening document or link before `applicationDidFinishLaunching(_:)`, so an app that declares document types or URL schemes starts there. The session boots, the window lays out and draws, and only then is it ordered in and committed, so it appears with its content. A window that waits for a worker or an origin appears empty. `appkit_draws_before_showing_and_starts_early_without_links_or_documents` checks the order. With `--exact-background`, start once and drive timers, main queue work and control requests with the main run loop. A launch notification may never arrive without an active console login. Ignore a late notification.
+   - **Showing the window first.** A plain app starts in `applicationWillFinishLaunching(_:)`. AppKit delivers an opening document or link before `applicationDidFinishLaunching(_:)`, so an app that declares document types or URL schemes starts there. An app with `app.spotlight` also waits until then. An earlier selection starts the first window at the mapped path. A later selection opens like a custom link and brings the receiving window forward, restoring it if minimized. The session boots, the window lays out and draws, and only then is it ordered in and committed, so it appears with its content. A window that waits for a worker or an origin appears empty. `appkit_draws_before_showing_and_starts_early_without_links_or_documents` checks the order. With `--exact-background`, start once and drive timers, main queue work and control requests with the main run loop. A launch notification may never arrive without an active console login. Ignore a late notification.
    - Before AppKit creates the application object for a regular launch, schedule one background task to draw a glyph in each of the regular, medium and bold system fonts. This lets Core Text read the glyph metadata before several threads draw the menu and window. Launch never waits for the task. Skip it for accessory and background launches.
    - Keep a background window deferred and offscreen. Lay out its content at the requested size. Ordering it behind other windows can constrain it to the screen and wait for the desktop's text services. `cached_window_menus_follow_the_current_plan` checks the initial content size. `nested_buttons_survive_row_background_changes` checks a scripted resize, hit testing and a median below five seconds for five launches through report delivery and exit.
    - Declare temporary offscreen window fixtures background-only in their own bundle. Otherwise the first field editor can wait for the login session's text service even for a deferred window. Keep native responders, editors and key events in these exercises. Leave the shipped bundle, visible fixtures and reusable live fixtures unchanged. The packaged probe still runs the shipped executable.
@@ -474,7 +511,7 @@ release window and a virtualized list on the worker.
 
 4. **Layer-backed bitmap-free AppKit views + `Revision::replaces` recycling + responsive scrolling safety:**
    - **AppKit-safe layer model (Slice 1):** Every materialized node is a flipped (`isFlipped = true`), layer-backed `NSView` (`wantsLayer = true`, `layerContentsRedrawPolicy = .onSetNeedsDisplay`). Non-custom uniform boxes (`Paint` with uniform background/border/continuous corner radius/opacity) override `wantsUpdateLayer -> true` and configure `layer.backgroundColor`, `layer.borderWidth`, `layer.borderColor`, `layer.cornerRadius`, `layer.cornerCurve = .continuous` (`.circular` where two continuous corners with a border do not fit on an edge, because Core Animation then draws straight lines outside the curve in an image), and `layer.maskedCorners` inside `CATransaction.setDisableActions(true)` without implementing `draw(_:)` (avoiding `CGContext` backing bitmaps on ordinary boxes while keeping native `NSView` subviews, z-ordering, hit-testing, and `NSAccessibility` 100% AppKit-compliant!). Per-side borders / uneven radii use `CAShapeLayer` or a dedicated `draw(_:)` subclass.
-   - Labels, images, videos and fields share the box renderer's border geometry. Use the full box for paint. Lay out label text and selectable paragraphs inside the padding and border. Clip glyphs and inline link targets to this content box. Painted labels without insets keep their centered placement. Keep uniform paint on the backing layer. Draw separate edges above the content, including after an image moves between its own view and a backdrop. A painted label can reuse its glyph bitmap when only the border or background color changes. The scroll action tests recolor a one-point underline and check that the same edge layer shows the new color over the same glyphs. Widen the label from 72 to 96 points and check that the edge follows it. Recycling detaches the edge. Adding or removing the paint can change glyph placement and still requires a fresh draw. Clear stale edges and masks before displaying different content. The list video exercise checks the bottom two device pixels at 2× on a playing and paused clip, a symbol and a label. It checks an unmarked row after scrolling and the first visible clip after remount.
+   - Labels, images, videos and fields share the box renderer's border geometry. Use the full box for paint. For a visible stroke narrower than one device pixel, draw one pixel or half the available span, whichever is smaller. Preserve wider strokes. Keep the authored width until layout supplies bounds. Refit edges and corners on resize, window attachment and backing scale changes, including for shaped labels. Lay out label text and selectable paragraphs inside the padding and border. Clip glyphs and inline link targets to this content box. Painted labels without insets keep their centered placement. Keep uniform paint on the backing layer. Draw separate edges above the content, including after an image moves between its own view and a backdrop. A painted label can reuse its glyph bitmap when only the border or background color changes. The scroll action tests recolor a one-point underline and check that the same edge layer shows the new color over the same glyphs. Widen the label from 72 to 96 points and check that the edge follows it. Recycling detaches the edge. Adding or removing the paint can change glyph placement and still requires a fresh draw. Clear stale edges and masks before displaying different content. The list video exercise checks the bottom two device pixels at 2× on a playing and paused clip, a symbol and a label. It checks an unmarked row after scrolling and the first visible clip after remount.
    - A box or text view with a background transition reads the destination in `updateLayer()` after AppKit coalesces pending display work. Use the backing layer or its separate fill, including the shape layer for per-corner radii. Keep the initial paint immediate and reverse from the displayed color. Reuse clears the previous generation’s timing and fill history. A transform row can enable or cancel a background transition without changing the paint. Reconfigure the box or label whenever either the old or new policy includes the background.
    - **Dynamic macOS environment updates:** Handle `viewDidChangeBackingProperties()` (updating `contentsScale` on every view/shape/text layer across Retina/non-Retina displays) and `viewDidChangeEffectiveAppearance()` (re-resolving `CGColor` light/dark pairs and accent colours on Dark Mode switches without an engine turn!).
    - **`RowRecycle` (`Revision::replaces`, `LLP 1251.000`):** On incremental non-whole revisions with `replaces` under a retained list parent (excluding `Kind::Field` rows per `scene/tables/scene.json`), detach, reset (`control`, `image`, `scroll`, `text`, `hover`, `accessibility`), and adopt existing `NSView` subtrees directly so steady-state warmed row replacements create `0` new `NSView`s (`created == 0` for compatible warmed rows on both scroll and full-dataset swap).
@@ -640,6 +677,14 @@ A visible window asks the system to defer a timer by at most 500 ms. Keep a
 shorter tolerance from the engine. A covered window can use the full tolerance.
 When visibility changes, update the timer even if its deadline stays the same.
 
+#### Vertical paragraphs
+
+For `writing-mode="vertical-rl"`, AppKit uses the same Core Text lines for measurement and drawing. The column length is the physical height. Each line turns clockwise with its origin at the column centre. The first baseline sits half a line height from the right edge. Use the paragraph font's normal height when the author omits `line-height`. The ink bounds of a line vary with its mixture of scripts and cannot set the distance to the next column.
+
+Use the first scalar of each grapheme cluster to look up [Unicode vertical orientation](https://www.unicode.org/reports/tr50/). Request vertical forms for U, Tu and Tr. Centre R runs by lowering the baseline by half the difference between ascent and descent. At 20 points on 24 with a height of 130, the mixed sample in `apple/tests/swift/VerticalLines.swift` measures four columns or 96 points. Keep one text view and its accessibility role for the whole paragraph.
+
+With `user-select="text"` on the block, set the reader’s layout orientation to vertical and its text container width to the physical height. When Core Text halves the advance of a bracket opening a column, request the font’s vertical half metrics for that character so the ink stays in place. Use the Core Text column and the distance down it for `characterRange`. Hit testing assumes that TextKit and Core Text agree on column breaks and glyph advances. AppKit rotates the bounds. Convert each selection segment through the view into the window. Keep the same reader when the orientation changes so the UTF-16 selection survives. Restore the container to the content rectangle when returning to horizontal text, even if the frame stays the same. In `vertical_preview_remeasures_its_columns`, selecting the UTF-16 range `[1, 7)` of 「今日は、ABCを読む。」 copies 今日は、AB and reports two rectangles, the second to the left of the first.
+
 #### Selectable paragraphs
 
 For shaped glyphs, a double click selects the word under the pointer and a triple click selects the paragraph. AppKit's `doubleClick(at:)` finds the word, so a shaped label and a read-only paragraph select the same one. Use the hit cluster even when the pointer is on its far half. Drag by the same unit in either direction and scroll at the clip edge. Shift-click extends from the fixed end of the current label's selection. A press in another label in the session takes that anchor.
@@ -769,6 +814,16 @@ Keep the control in the toolbar while other items change, so that it keeps the k
 focus. The arrow keys pass over disabled tabs. The overflow menu lists the same tabs. The
 control is one accessibility group and takes the list's label, or the page's heading when
 the list has none. A tab list in the body of the page stays in the page.
+
+An inline wordmark (LLP 1172.007 E7) takes the same centered position when there
+are no segments. The document title from `head` names the window for accessibility
+and the Window menu. Fall back to the heading when the document has no title.
+A loaded template hides the text. When the image leaves, restore the window's
+title visibility and clear the heading fallback. A window with `hiddenTitle`
+keeps its title hidden even if decoding fails. Only that setting reserves
+space for the window buttons.
+Give the image low visibility priority so the actions keep their space. Check
+sidebar changes, a narrow window and Back with `images::toolbar_wordmark`.
 
 #### The subtitle in a native header
 
@@ -1212,10 +1267,11 @@ that each factor follows the box's own axis. An exit cannot open an axis that
 shows a factor of zero.
 
 The in-process presentation layer composes the additive matrices in a
-different order from the window server. An exit can start away from the
-displayed centre when a rotation track is running, paused or held on the
-entry. If the entry scales each axis, sample its tracks instead and place the
-exit at the pose in the window.
+different order from the window server. When an entry turns or scales each
+axis separately, sample its tracks at the layer’s current time to place the
+exit. Subtract the centring shift of a uniform scale from the displayed
+position because the sampled matrix already includes it. The collection
+window checks both scales at the same angle, 50 ms into a 400 ms entry.
 
 A change of the static scale resolves rotation and scale tracks again at
 their current time. When only the scale magnitude changes, an opacity
@@ -1314,6 +1370,8 @@ leaves at the other. Include the motion of each enclosing box up to the
 clip. A row just outside the clip can need its own slide to cancel the
 motion of its parent and stay in place. If the way stays outside, settle
 the box at its destination so scrolling it into view reveals the final layout.
+When keyed rows trade places, include the displacement of the list’s
+wrapper in the row’s local transition (LLP 1172.012 E4).
 Capture the retained views that placement moves, including a card whose
 layout-only parent moved. Compute percentage translation against the
 starting size during box playback. The box clock already accounts for
@@ -1507,7 +1565,7 @@ frame, tooltip and reading order before and after a text edit.
 
 Deliver the latest motion at the next display callback, or on the next main queue turn for a hidden window. Flush any remaining motion before release. Losing key status ends a live drag once. Removal or reuse of the view invalidates capture. Deliver release to a live capture even if a toolbar has covered the point. A button press also requires that the button still owns the hit inside its hit bounds and that no drag took the press. A pair of down and up listeners leaves the press intact even after five points of movement. A listener with both handlers and a move handler takes the drag beyond four points. Apply the same hit check to a drag at its original mouse-down point and to spring loading at the current point (LLP 1263.003 D1 and D2).
 
-Use only mouse samples to choose the gesture and measure pan travel and velocity. A pan starts at the sample that crosses its threshold. For a winning swipe, count the horizontal travel beyond the threshold even if the first event crosses the whole card.
+Use only mouse samples to choose the gesture and measure pan travel and velocity. A pan starts at the sample that crosses its threshold. For a winning swipe, count the horizontal travel beyond the threshold even if the first event crosses the whole card. A change to the knee or press cancellation takes effect on the next mouse down. Preserve the displayed position and the return destination when replacing the recognizer.
 
 A layout `pan` selects this same path even when it is the only handler. At the first drag beyond four points, reserve horizontal movement for `pan-x` and vertical movement for `pan-y`. Start a pan only when the other axis dominates, or on either axis for automatic policy and `none`. Keep that decision until release or until the condition on `pan` turns it off (LLP 1215.003 D1). A new pan needs a new mouse down.
 
@@ -1889,7 +1947,9 @@ Check both the backing layer and the rounded fill across display changes and at 
 
 #### Scroll indicators
 
-For a scroll view or list with `scrollbar-width`, use AppKit’s own scrollers on both axes. Choose the small control size for `thin`, the regular size for `auto` and remove the scrollers for `none`. Keep the document, scroll range, automatic inset policy and scroller insets intact. Let AppKit keep auto-hiding visible scrollers. Check the clip bounds before and after each switch and scroll an offscreen rectangle into view with and without indicators. The worker list check restores thin scrollers on the same view after a button press.
+Follow AppKit’s preferred scroller style when a device changes. A `scroll` can request `-exact-scroller-style="overlay"`. The default is `"system"`. In a development app, `--exact-scroller-style system`, `overlay` or `legacy` overrides both choices for every window and later mount. Taking a snapshot leaves that choice alone. A legacy track reduces the space for layout by its tiled width or height (LLP 1172.002 E7).
+
+For a scroll view or list with `scrollbar-width`, use AppKit’s own scrollers on both axes. Choose the small control size for `thin`, the regular size for `auto` and remove the scrollers for `none`. Keep the automatic inset policy and scroller insets intact. With overlays, changing indicator width also preserves the document and scroll range. Let AppKit keep auto-hiding visible scrollers. Check the clip bounds before and after each switch and scroll an offscreen rectangle into view with and without indicators. The worker list check restores thin scrollers on the same view after a button press.
 
 #### Progress indicators
 
@@ -2172,6 +2232,8 @@ When a build must publish a plist, check both paths even if the plist is absent.
 - Typed `NSMenu` bar projection (custom top-level menus, separators, ordering, tooltips, `NSMenuItemValidation`, checkmarks, O(1) `[KeyChord: [UInt32]]` root `performKeyEquivalent` map), context menus, `NSPopover`, `NSAlert`, `NSWindow.beginSheet` (`SheetTransitions`), multi-window `NSWindow` over `apple/src/window.rs` (`ExactApp`), `NSSplitViewController`, `window-controls-overlay`, `NSGlassEffectView`/`NSVisualEffectView` (`LLP 1053.000`), `apps/notes/fixtures/local` (`exact-apple-origin`) and `apps/notes/release` (`exact-apple-account-origin`), `session/macos` CLI host (`exact open macos /`), and `Host::Appkit` (`Paint -> Layer`) if Slice 1b measurements show per-row `NSView` overhead warrants it.
 
 **Account collections (LLP 1172.026.006 §8).** The account declaration selects one archive with the account door and `exact-apple-auth`. The builder registers the callback scheme and generates the sign-in hooks only for that product. AppKit and UIKit share authorization, Keychain access, transport and account view entries. AppKit anchors the system sheet to the window that asked and retires every view before mounting a different login. The windows of one app share the door and the collection (LLP 1172.009.001 §5). The door places rows under `Accounts/<key>/Origin` in the app’s Application Support directory. Activation prompts a fresh read after unlock.
+
+A local collection uses the styled text measurer and links the AppKit control measurements it calls. The account host measures plain text. For a translated account app, the session clock reads the preferred languages and regional settings at each mount (LLP 1060 §2). The local collection alone uses the collection clock observer.
 
 The checker refuses document windows and unsupported inputs at the collection declaration. The host checks the running signature against `anchor apple generic` and requires the app’s own identifier as its only Keychain group. The builder cannot embed a provisioning profile, so an account build with `--sign-identity` stops before staging and explains how to sign the `--unsigned` bundle. An ad hoc build displays the signing remedy before opening the door. A missing item cannot establish access. A data protection Keychain read on the test Mac returned `-25300` and an add returned `-34018`.
 
@@ -2748,7 +2810,9 @@ view to check its player directly, including at shutdown.
 An internal link can name a window independently of the route's entity
 policy (LLP 1212.002 D3). Boot the window at that route and keep its
 name across navigation. Reusing the name for a different destination
-navigates the existing window. A name reader sees `main` in the primary
+navigates the existing window. After the primary window closes, the first
+link to `main` opens its replacement. Later links reuse that window.
+A name reader sees `main` in the primary
 window and an empty name in an unnamed secondary. Bind the name before
 running initial tasks. The launch handle shares the app, and the worker
 owns its copy before the caller releases the handle.
@@ -2776,11 +2840,25 @@ and `minHeight` to the main window and every named window with
 [`NSWindow.contentMinSize`](https://developer.apple.com/documentation/appkit/nswindow/contentminsize)
 so the title bar leaves the layout its full minimum height. Clamp inherited
 and restored frames to the resulting frame minimum before starting the session.
+When a sidebar extends under the title bar, AppKit counts that area as
+content. For a page below the bar, add the difference between the frame
+height and the content layout height to the declared minimum. Recompute
+from the declaration whenever the toolbar changes. Keep the top edge
+fixed when the window must grow to fit the page. A window at the resize
+limit follows the new limit when the toolbar goes away. A page with
+`viewport-fit="cover"` uses the whole frame and needs no allowance.
 
 `menus::settings_link_opens_and_reuses_its_own_window` checks clicks,
 menu commands, keys, pane titles, reopening and distinct names at one URL.
-At the minimum frame it checks for 820 by 540 points of content with and
-without a title bar and after reopening Settings.
+A `host.macos.window.named` entry overrides the four content dimensions by
+link target. Reserve `main` for the defaults on `host.macos.window`.
+Resolve missing dimensions against those defaults before validation.
+Check group membership in `close()` because AppKit detaches the tab before
+`windowWillClose`. A tab never saves the group’s frame as its own.
+For protocol links, visit the background tabs of a window immediately
+after its selected tab. The test checks a 540 by 560 opening size and
+540 by 520 minimum for Settings while other names retain the 820 by 540
+minimum.
 `mail::list_windows_on_appkit` and `mail::list_windows_on_main` check page
 names, navigation of an existing window and sign-out on both engine paths.
 
@@ -2839,12 +2917,30 @@ sets `LSUIElement` and starts without a Dock tile or a main menu. Refuse
 a Dock tile. Read the bundle setting in the reusable development host on
 each launch. Offscreen runs of regular apps keep the regular menu policy.
 
-An accessory waits for its primary session to place status items in the
+An `automatic` app starts as an accessory and installs the standard menu
+and document commands. Use regular activation while a document, Settings
+or another ordinary window is open, including minimized windows and tabs.
+Ignore panels, popovers, sheets and the kept primary window. Changing the
+policy never requests focus. The automatic window test checks the policy
+when reopening the kept primary by name, reusing Settings, minimizing
+a window, showing a document, closing each of two tabs and removing the
+last status item. Recount when the host presents a window because the
+window can appear without becoming main.
+
+Both accessory launch modes wait for the primary session to place status items in the
 first accepted frame. With an enabled item, keep the window hidden until
 a command shows it. Otherwise show it immediately. Show it again if its
 last enabled item goes away while hidden. Without a way back, Close ends
 the session and `hideWindow()` is refused even with `keepRunning`. The
 accessory window tests exercise both initial states and both engines.
+
+On macOS 27 and later, AppKit starts and ends a status popover through
+the expanded interface delegate. Dismissing the popover cancels its
+tracking session. Observe the target as well as the button so a change
+to or from the menu role switches tracking. The status popover test
+closes and reopens the panel in one action. A delayed end callback for
+the first session leaves the replacement open until the next press.
+Earlier systems use the button action. AppKit tracks status menus itself.
 
 When a status button opens a popover, request activation only for an
 accessory app that links the clipboard writer and has a hidden primary
@@ -2969,10 +3065,22 @@ previous bindings for unchanged rows. AppKit borrows a font from the
 displayed frame until it takes another frame or closes the window.
 The shaper and mutable catalogue stay on the worker.
 
+The worker and the window share one immutable font registry. Resolve
+symbolic links at registration so the paths match Core Text’s font URLs.
+For a bundled face, clamp the requested weight to its declared range
+and set the Core Text `wght` axis on a fresh descriptor. The PostScript
+name alone can select the lightest instance. The list font checks read
+weights 100, 400, 700 and 900 from the displayed Inter labels.
+
+A heading draws with the size and weight that layout published in
+`Heading`. A zero in `TextStyle.weight` leaves the heading weight intact.
+
 Tier-2 text under `line-height: normal` rounds the ascent, descent and
 line gap of its face to whole pixels, as browsers do (LLP 1186). AppKit
 text does the same in an app with fonts of its own, for each line and in
-editors (LLP 1172.001). On a
+editors (LLP 1172.001). For a bundled font the same rounding applies
+when the gap is zero. At 24 points Inter needs 23 points above the
+baseline and 6 below. On a
 1x display AppKit aligns a fractional box to the pixel grid. System text at 14 px is 16.49 px high before rounding, so its
 raster could be 16 px high and cut the tails of `g`, `p` and `y`.
 `mail::selection::character_ranges_on_appkit` checks for 17 px in both tiers.
@@ -3212,6 +3320,12 @@ decode serves only matching requests. The image test alternates between
 two spellings of the same filename and checks the displayed bitmap for
 both bundled paths and URLs.
 
+For a data URL longer than 1 KiB, key pending and decoded images by the
+SHA-256 digest of the full UTF-8 source, the rounded dimensions and the
+fit. Distinguish a digest from a path with the same spelling. A small
+thumbnail can then outlive a large source without keeping it in memory.
+The displayed view keeps the original URL for export.
+
 A hit for a bundled or remote image moves that size and fit to the most recently
 used end of the list. Evict from the opposite end until the next bitmap
 fits (LLP 1240.003 D2). Each hit and each eviction takes constant work
@@ -3251,6 +3365,13 @@ the window's shared network session. Create the cache directory on the
 first write. Register the completion handler before making a task
 available for cancellation. If the last waiter has already left, cancel
 the suspended task (LLP 1240.005 D1).
+
+On the disk queue, scan the encoded image cache after the first write,
+after each 16 MiB of writes or when estimated growth exceeds the space
+left at the last scan. Near the limit, count only growth for replacements
+against free space. Count all writes toward the next periodic scan so
+each window sees other windows’ writes. Above 128 MiB, remove the oldest
+entries first until at most 80% of the budget remains in use.
 
 The mail fixture uses a bundled 40 by 20 bitmap at its natural size in the
 header and cropped to a circle in each row. Use the session window’s

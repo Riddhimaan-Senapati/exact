@@ -81,6 +81,8 @@ pub mod fixed;
 #[cfg(not(exact_core_no_std))]
 mod placement;
 #[cfg(not(exact_core_no_std))]
+pub mod points;
+#[cfg(not(exact_core_no_std))]
 pub mod stacking;
 #[cfg(not(exact_core_no_std))]
 pub use placement::Placement;
@@ -125,10 +127,30 @@ pub struct PopoverTarget {
     pub generation: u32,
     /// Explicit source node and mount generation. An absent source uses the window.
     pub source: Option<(u32, u32)>,
+    /// Binary64 bits of x, y, width and height. A negative infinite width
+    /// tags UTF-16 endpoints in the first two slots of the Apple callback.
+    #[cfg(any(not(exact_core_product), exact_popover_rect))]
+    pub source_rect: Option<[u64; 4]>,
+}
+
+#[cfg(any(not(exact_core_product), exact_popover_rect))]
+impl PopoverTarget {
+    pub fn selection(start: f64, end: f64) -> [u64; 4] {
+        [start, end, f64::NEG_INFINITY, 0.].map(f64::to_bits)
+    }
 }
 
 #[cfg(exact_native)]
 impl DialogCommand {
+    /// Borrow the four coordinates for the duration of the native callback.
+    pub fn source_rect(&self) -> *const f64 {
+        #[cfg(any(not(exact_core_product), exact_popover_rect))]
+        if let Some(rect) = self.popover.as_ref().and_then(|p| p.source_rect.as_ref()) {
+            return rect.as_ptr().cast();
+        }
+        core::ptr::null()
+    }
+
     /// Scene invocation code, target generation, source node and source generation.
     pub fn native_arguments(self) -> (u32, u32, u32, u32) {
         let (source, mount) = self.popover.and_then(|p| p.source).unwrap_or_default();
@@ -170,6 +192,7 @@ scene_headers!(NATIVE_IMAGES_C_HEADER, NATIVE_IMAGES_SWIFT, "-images-native");
 
 #[cfg(feature = "native_headers")]
 pub enum OptionalHeaders {
+    Collections(bool, bool, bool, bool, bool, bool),
     Native(bool, bool, bool, bool, bool, bool, bool),
     Standalone(bool, bool, bool, bool, bool, bool),
 }

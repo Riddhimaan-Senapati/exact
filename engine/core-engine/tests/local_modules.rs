@@ -11,7 +11,9 @@ use exact_plan::{Plan, Value};
 use exact_scene::{Acknowledgement, NativeEvent, NativeViewData, Snapshot, Target};
 use std::fs;
 
+mod restart;
 mod shared_reads;
+mod slots;
 
 struct Fixed;
 impl StyledPlatform for Fixed {
@@ -49,6 +51,16 @@ component App:
 }
 
 fn boot_with_source(contract: &str) -> (Plan, CoreEngine, Snapshot) {
+    let plan = module_plan(contract);
+    let (engine, snapshot) = boot_plan(&plan);
+    (plan, engine, snapshot)
+}
+
+fn module_plan(contract: &str) -> Plan {
+    module_plan_with_view(contract, "")
+}
+
+fn module_plan_with_view(contract: &str, members: &str) -> Plan {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();
     let module = root.join("modules/meter");
@@ -82,15 +94,15 @@ module:
     event changed(sample: Sample)
     event cleared()
     command flash(times: number) once
-"#,
+"#
+        .to_owned()
+            + members,
     )
     .unwrap();
     let source = root.join("app.contract");
     fs::write(&source, contract).unwrap();
     let plan = contract::compile_path(&source).unwrap();
-    let plan = Plan::decode(&plan.encode()).unwrap();
-    let (engine, snapshot) = boot_plan(&plan);
-    (plan, engine, snapshot)
+    Plan::decode(&plan.encode()).unwrap()
 }
 
 fn boot_plan(plan: &Plan) -> (CoreEngine, Snapshot) {
@@ -244,6 +256,51 @@ fn local_call_carries_its_qualified_identity_and_one_options_record() {
     let reply = Reply::Called(Ok(Value::str("accepted").to_bytes()));
     assert_eq!(engine.deliver(&call.capability, reply), Verdict::Accepted);
     assert!(engine.take_calls().is_empty());
+}
+
+#[test]
+fn folder_outline_keeps_the_expanded_child() {
+    let app =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-list/outline");
+    let entry = app.join("app.contract");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+    else {
+        panic!()
+    };
+    let (mut engine, mut scene) = boot_plan(&plan);
+    let node = scene
+        .tables()
+        .items
+        .iter()
+        .map(|item| item.node.node)
+        .find(|&node| scene.row::<NativeViewData>(node).is_some())
+        .unwrap();
+    for (id, expanded) in [
+        ("a", r#"["a"]"#),
+        ("b", r#"["a","b"]"#),
+        ("a", r#"["b"]"#),
+        ("a", r#"["b","a"]"#),
+    ] {
+        let target = Target::new(
+            scene.header.revision,
+            node,
+            scene.item(node).unwrap().node.generation,
+        );
+        let event = Event::Native {
+            target,
+            kind: NativeEvent::Message,
+            request: 0,
+            value: serde_json::json!({"exact:event":"toggled", "args":[id]}).to_string(),
+        };
+        assert_eq!(engine.post(event), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        present(&mut engine, &mut scene);
+        let (_, data) = scene.row::<NativeViewData>(node).unwrap();
+        let props: serde_json::Value =
+            serde_json::from_str(data.split_once('\0').unwrap().1).unwrap();
+        assert_eq!(props["expanded"], expanded);
+    }
 }
 
 #[test]

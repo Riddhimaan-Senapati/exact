@@ -1,7 +1,7 @@
 //! What a target does not do, and what to write instead.
 
 use super::*;
-use exact_core_plan::SuggestionKind;
+use exact_core_plan::{BindingKey, SuggestionKind};
 
 /// The targets that have a feature, and their names in a message.
 type Hosts = (&'static [&'static str], &'static str);
@@ -16,6 +16,11 @@ const SPOKEN_LISTS: Hosts = (
 );
 const APPLE_AND_ANDROID: Hosts = (&["ios", "macos", "android"], "an iOS, macOS or Android");
 
+/// The hosts that run the shared engine.
+const NATIVE: Hosts = (
+    &["ios", "macos", "android", "linux", "windows"],
+    "an iOS, macOS, Android, Linux or Windows",
+);
 const WEB_AND_LINUX: Hosts = (&["web", "linux"], "a web or Linux");
 
 /// What the UIKit and AppKit hosts do, some of it also in a browser or on Android.
@@ -29,6 +34,27 @@ pub(crate) struct AppleOnly {
 
 pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
     AppleOnly {
+        // Enable APPLE when the issuing window can answer a pending departure.
+        hosts: (&[], ""),
+        used: |plan| exact_core_plan::binds_column(plan, PropId::ConfirmLeave as u16),
+        site: |sites| sites.confirm_leave,
+        message: "cannot present `-exact-confirm-leave`. Keep the pending move in root state and apply it on Discard",
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: exact_core_plan::list_rotors,
+        site: |sites| sites.list_rotors,
+        message: "cannot offer a VoiceOver rotor. Remove `-exact-rotor` to keep ordinary row navigation",
+    },
+    AppleOnly {
+        hosts: (&["macos"], "a macOS"),
+        used: |plan| plan.nodes.iter().any(|node| {
+            exact_core_plan::literal_text(plan, &node, PropId::TransferEffect) == Some("copyMove")
+        }),
+        site: |sites| sites.reorder_copy,
+        message: "cannot copy a row with `effectAllowed=\"copyMove\"`. To move rows only, remove `dataTransfer` from the `reorderFor` grip",
+    },
+    AppleOnly {
         hosts: IOS,
         used: exact_core_plan::multiple_dates,
         site: |sites| sites.multiple_dates,
@@ -38,19 +64,66 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
         hosts: WEB_AND_LINUX,
         used: exact_core_plan::folder_input,
         site: |sites| sites.folder_input,
-        message: "cannot choose a folder in a file input. On iOS and macOS, replace `webkitdirectory` with `multiple` so that a person can choose the files",
+        message: "cannot choose a folder in a file input. On Android, iOS and macOS, replace `webkitdirectory` with `multiple` so that a person can choose the files",
     },
     AppleOnly {
         hosts: WEB_AND_LINUX,
         used: exact_core_plan::computed_accept,
         site: |sites| sites.computed_accept,
-        message: "cannot read a computed `accept` in a file input. On iOS and macOS, write one list, or put a file input with its own list in each branch of an `if`",
+        message: "cannot read a computed `accept` in a file input. On Android, iOS and macOS, write one list, or put a file input with its own list in each branch of an `if`",
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: |plan| exact_core_plan::bar_groups(plan, true),
+        site: |sites| sites.compact_group,
+        message: r#"cannot use toolbarPlacement="menu". Use a button with a popovertarget that opens a menu"#,
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: exact_core_plan::title_editor,
+        site: |sites| sites.title_editor,
+        message: r#"cannot use toolbarPlacement="title". Remove toolbarPlacement and put the input in the page below the header"#,
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: exact_core_plan::bar_placement,
+        site: |sites| sites.bar_placement,
+        message: r#"cannot use toolbarPlacement="pinned-trailing" or toolbarPlacement="overflow". On macOS prefer -exact-visibility-priority="high" for a pin. For overflow use a button that opens a menu"#,
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: |plan| plan.nodes.iter().any(|node| {
+            exact_core_plan::node_bindings(plan, &node).any(|b| b.is_prop(PropId::VisibilityPriority))
+            && node.parent.is_some_and(|parent| exact_core_plan::literal_text(
+                plan, &plan.node(parent), PropId::ToolbarPlacement
+            ) == Some("bottom"))
+        }),
+        site: |sites| sites.bottom_priority,
+        message: "cannot prioritize bottom toolbar buttons. Remove `-exact-visibility-priority` and use an explicit menu for less frequent commands",
+    },
+    AppleOnly {
+        hosts: APPLE,
+        used: exact_core_plan::visibility_priority,
+        site: |sites| sites.visibility_priority,
+        message: "cannot prioritize toolbar buttons. Remove `-exact-visibility-priority` and use an explicit menu for less frequent commands",
     },
     AppleOnly {
         hosts: IOS,
         used: exact_core_plan::bar_axis,
         site: |sites| sites.bar_axis,
         message: "cannot choose a bar button’s axis. Remove `-exact-bar-axis` outside iOS",
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: exact_core_plan::back_display,
+        site: |sites| sites.back_display,
+        message: "cannot show a title in place of the Back chevron. Remove `navigationBackDisplay` outside iOS",
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: exact_core_plan::tab_placement,
+        site: |sites| sites.tab_placement,
+        message: "cannot set a tab apart from the others. Remove `tabPlacement` outside iOS",
     },
     AppleOnly {
         hosts: IOS,
@@ -197,13 +270,38 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
         site: |sites| sites.textarea_dismissal,
         message: "cannot dismiss the keyboard by dragging a `textarea`. Omit `keyboardDismissMode` and call `blur()` from a Done button",
     },
+    AppleOnly {
+        hosts: NATIVE,
+        used: |plan| plan.covered_slot().is_some(),
+        site: |sites| sites.visit_visible,
+        message: "cannot tell with `visitVisible()` whether a page is on screen. Move the task or request to the root component and compare `top(nav).name` in its `when`",
+    },
+    // A page's state is kept apart from its instance in a browser, and the clock that runs an
+    // instance's tasks reads only the instance. The mount slot identifies a screen task.
+    // For a child on the page, only the source map identifies its placement.
+    AppleOnly {
+        hosts: NATIVE,
+        used: |plan| {
+            plan.component_def_timers.iter().any(|row| {
+                plan.def_frame(row.def).is_some_and(|frame| {
+                    frame.slots.iter().any(|id| plan.str(plan.slot(id).name) == contract_lower::VISIT_TIMER_SLOT)
+                })
+            })
+        },
+        site: |sites| sites.page_task,
+        message: "cannot run a task in a component on a page. Move the task and the state that it uses to the root component, and take them with `inject`",
+    },
 ];
 
 impl AppleOnly {
     pub(crate) fn refusal(&self, target: &str, span: Span) -> Option<CompileError> {
         let (targets, entries) = self.hosts;
         (!targets.contains(&target)).then(|| {
-            let message = format!("`{target}` {}, or use it in {entries} entry.", self.message);
+            let message = if targets.is_empty() {
+                format!("`{target}` {}.", self.message)
+            } else {
+                format!("`{target}` {}, or use it in {entries} entry.", self.message)
+            };
             contract_lower::LowerError {
                 id: "lower-attr-tag",
                 span,
@@ -223,11 +321,14 @@ pub(crate) fn access_actions_refusal(target: &str, span: Span) -> Option<Compile
 }
 
 pub(crate) fn text_language_refusal(target: &str, span: Span) -> Option<CompileError> {
-    let follows = matches!(target, "web" | "ios" | "macos" | "linux" | "android");
+    let follows = matches!(
+        target,
+        "web" | "ios" | "macos" | "linux" | "android" | "windows"
+    );
     (!follows).then(|| contract_lower::LowerError {
         id: "lower-attr-tag",
         span,
-        message: format!("`{target}` cannot choose glyphs and line breaks by `lang`. Remove `lang` to use the system's language. The web, iOS, macOS, Linux and Android typeset a text in the language of the nearest `lang`."),
+        message: format!("`{target}` cannot choose glyphs and line breaks by `lang`. Remove `lang` to use the system's language. The web, iOS, macOS, Linux, Android and Windows typeset a text in the language of the nearest `lang`."),
     }.into())
 }
 
@@ -238,7 +339,7 @@ pub(crate) fn suggestions_refusal(
     span: Span,
 ) -> Option<CompileError> {
     let (hosts, remedy) = if kind == SuggestionKind::Range {
-        ("The web, Linux and Windows mark", "`{target}` draws a slider without marks. Remove `list`: the slider moves by `step` without it")
+        ("The web, iOS 26 and later, macOS, Linux and Windows mark", "`{target}` draws a slider without marks. Remove `list`: the slider moves by `step` without it")
     } else if kind == SuggestionKind::Text {
         ("The web, iOS and macOS offer", "`{target}` offers no suggestions for a text field. Remove `list` and show a `button` for each suggestion below the field")
     } else {
@@ -252,7 +353,7 @@ pub(crate) fn suggestions_refusal(
     let shown = target == "web"
         || matches!(
             (target, kind),
-            ("linux" | "windows", SuggestionKind::Range)
+            ("linux" | "windows" | "ios" | "macos", SuggestionKind::Range)
                 | ("ios" | "macos", SuggestionKind::Text)
                 | ("ios", SuggestionKind::Date)
         );
@@ -283,7 +384,17 @@ pub(crate) fn saved_suggestions_refusal(plan: &Plan, target: &str) -> Option<Com
 }
 
 pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError> {
-    let message = if !matches!(target, "ios" | "macos" | "android" | "linux")
+    let clicks = local::notification_clicks(plan);
+    let message = if clicks && !matches!(target, "ios" | "macos") {
+        format!("Remove notificationclick on {target}. Only iOS and macOS deliver reminder clicks.")
+    } else if clicks
+        && !plan.modules.iter().any(|m| {
+            local::provider_interface(plan.str(m.package)) == local::NOTIFICATIONS
+                && plan.str(m.declared) == local::SCHEDULE
+        })
+    {
+        "Use notificationclick with scheduleLocal in the same app.".into()
+    } else if !matches!(target, "ios" | "macos" | "android" | "linux")
         && local::routed_reminders(plan)
     {
         format!("Remove tapUrl from scheduleLocal on {target}. Only iOS, macOS, Android and Linux open reminder paths.")
@@ -303,7 +414,7 @@ pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError
 
 /// The remedy for a call on a host that answers other calls of its package or slice.
 pub(crate) fn call_refusal(package: &str, operation: &str, target: &str) -> Option<String> {
-    use local::clipboard::{CHANGES, HAS_WEB_URL, READ_TEXT, WRITE_HTML, WRITE_URL};
+    use local::clipboard::{CHANGES, HAS_WEB_URL, READ_TEXT, WRITE_HTML, WRITE_IMAGE, WRITE_URL};
     if (package, operation, target)
         == (
             local::media::PACKAGE_ID,
@@ -321,6 +432,16 @@ pub(crate) fn call_refusal(package: &str, operation: &str, target: &str) -> Opti
     }
     if package != CLIPBOARD {
         return None;
+    }
+    if operation == local::clipboard::WRITE_ITEMS && !matches!(target, "ios" | "macos") {
+        return Some(local::clipboard_items_refusal(target));
+    }
+    if operation == WRITE_IMAGE {
+        let instead = match target {
+            "ios" | "macos" => "show the picture in an `image` with an `id` and copy it with `copyImage(\"#picture\")`",
+            _ => return None,
+        };
+        return Some(format!("`{operation}` from `{package}` is not available on `{target}` yet. It works on Android, Linux, Windows and the web. On `{target}`, {instead}."));
     }
     let paste = match target {
         "windows" => "let a person paste into a text field",
@@ -390,11 +511,19 @@ pub(crate) fn option_refusals<'a>(
     }))
 }
 
-pub(crate) fn scroll_clip_margin_refusal(target: &str, span: Span) -> Option<CompileError> {
-    (!matches!(target, "web" | "android")).then(|| contract_lower::LowerError {
+pub(crate) fn scroller_style_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (target != "macos").then(|| contract_lower::LowerError {
         id: "lower-attr-tag",
         span,
-        message: format!("`{target}` cuts the content of a `scroll` at its edges. Remove `-exact-scroll-clip-margin` and leave room for a shadow inside the `scroll`, such as `padding-top=8 padding-bottom=8`, which makes it 16 taller. The web and Android draw past the edges."),
+        message: format!("Only macOS selects the scrollbar style. Remove `-exact-scroller-style` to use the default scrollbars on `{target}`."),
+    }.into())
+}
+
+pub(crate) fn scroll_clip_margin_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (!matches!(target, "web" | "android" | "ios" | "macos")).then(|| contract_lower::LowerError {
+        id: "lower-attr-tag",
+        span,
+        message: format!("`{target}` cuts the content of a `scroll` at its edges. Remove `-exact-scroll-clip-margin` and leave room for a shadow inside the `scroll`, such as `padding-top=8 padding-bottom=8`, which makes it 16 taller. iOS, macOS, Android and the web draw past the edges."),
     }.into())
 }
 
@@ -467,16 +596,41 @@ pub(crate) fn drag_file_refusals(target: &str, sites: &contract_lower::Sites) ->
 }
 
 pub(crate) fn max_zoom_refusal(target: &str, span: Span) -> Option<CompileError> {
-    let instead = match target {
-        "web" | "android" => return None,
-        "ios" => "`gesture=\"photo-transform(...)\"` on the photo pinches and moves it here",
-        _ => "To show more of a photo here, give it a larger `width` and `height` from a button and let the `scroll` scroll",
+    if matches!(target, "web" | "android" | "ios" | "macos") {
+        return None;
+    }
+    Some(contract_lower::LowerError {
+        id: "lower-attr-tag",
+        span,
+        message: format!("`{target}` does not zoom a `scroll` yet. Remove `-exact-max-zoom` from this entry. To show more detail, use a button to increase the photo’s `width` and `height`. The web, Android, iOS and macOS zoom it."),
+    }.into())
+}
+
+pub(crate) fn image_fade_refusal(target: &str, span: Span) -> Option<CompileError> {
+    if matches!(target, "web" | "android" | "linux") {
+        return None;
+    }
+    let fade = match target {
+        "ios" | "macos" => {
+            " To fade the picture in, give it a `transition` and set its `opacity` from its `load`."
+        }
+        _ => "",
     };
     Some(contract_lower::LowerError {
         id: "lower-attr-tag",
         span,
-        message: format!("`{target}` does not zoom a `scroll` yet. Remove `-exact-max-zoom` from this entry. {instead}. The web and Android zoom it."),
+        message: format!("`{target}` does not show a stand-in for an `image` or fade its picture in yet. Remove `placeholder` and `fadeDuration` from this entry, and put a smaller `image` under this one.{fade} The web and Android do both, and Linux shows the stand-in."),
     }.into())
+}
+
+pub(crate) fn placement_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (!matches!(target, "ios" | "web")).then(|| {
+        name_error(
+            "route-sheet-target",
+            format!("Omit `-exact-sheet-placement` on {target} to use the platform placement."),
+            span,
+        )
+    })
 }
 
 pub(crate) fn form_width_refusal(target: &str, span: Span) -> Option<CompileError> {
@@ -504,6 +658,15 @@ pub(crate) fn list_selection_refusal(target: &str, span: Span) -> CompileError {
         message: format!("List `bind` is unavailable on `{target}`. Remove `bind`, keep selected IDs in app state and use a button to toggle each row."),
         span,
     }.into()
+}
+
+/// `list_selection_refusal` already answers for a host whose lists have no selection.
+pub(crate) fn list_menu_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (can_select_rows(target) && target != "macos").then(|| name_error(
+        "lower-handler-type",
+        format!("On `{target}`, a menu cannot take the selection of a list. Put the `ListActionEvent` button into the keyed row, or pass the row key explicitly."),
+        span,
+    ))
 }
 
 /// Only the Apple hosts hide a split's pane and hear the system hide it.

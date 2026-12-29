@@ -7,9 +7,15 @@ use exact_core_engine::Capability;
 use exact_engine_api::{FailureKind, Reply, Work};
 use std::sync::{mpsc, Arc, Mutex};
 
+#[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
+pub(crate) mod pictures;
+#[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
+pub use pictures::SourcePictures;
+
 struct Read {
     url: String,
     accept: String,
+    client: Option<String>,
     #[cfg(any(feature = "sends", feature = "web-writes", feature = "loopback-post"))]
     body: Option<Vec<u8>>,
     limit: Option<u32>,
@@ -23,9 +29,25 @@ enum Answer {
 }
 
 #[derive(Clone)]
-pub struct Reads(mpsc::SyncSender<Read>);
+pub struct Reads {
+    queue: mpsc::SyncSender<Read>,
+    #[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
+    pictures: Arc<SourcePictures>,
+}
 
 type Response = ureq::http::Response<ureq::Body>;
+
+fn with_client<B>(
+    request: ureq::RequestBuilder<B>,
+    client: Option<&str>,
+) -> ureq::RequestBuilder<B> {
+    #[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
+    if let Some(client) = client {
+        return request.header(exact_linux_api::LOOPBACK_CLIENT_HEADER, client);
+    }
+    let _ = client;
+    request
+}
 
 impl Reads {
     #[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
@@ -39,10 +61,11 @@ impl Reads {
     pub fn picture(&self, url: String, answer: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) -> bool {
         exact_linux_api::read_url(&url)
             && self
-                .0
+                .queue
                 .try_send(Read {
                     url,
                     accept: "image/png, image/jpeg, image/webp".into(),
+                    client: None,
                     #[cfg(any(
                         feature = "sends",
                         feature = "web-writes",
@@ -79,9 +102,16 @@ impl Reads {
                             feature = "loopback-post"
                         ))]
                         if let Some(body) = &job.body {
-                            return submit(allow(agent.post(&job.url), job.limit), body);
+                            return submit(
+                                allow(agent.post(&job.url), job.limit),
+                                body,
+                                job.client.as_deref(),
+                            );
                         }
-                        let get = allow(agent.get(&job.url), job.limit);
+                        let get = with_client(
+                            allow(agent.get(&job.url), job.limit),
+                            job.client.as_deref(),
+                        );
                         get.header("Accept", &job.accept).call()
                     };
                     let read = || request().and_then(decode).unwrap_or_else(failure);
@@ -97,7 +127,11 @@ impl Reads {
                 })
                 .map_err(|e| e.to_string())?;
         }
-        Ok(Self(tx))
+        Ok(Self {
+            queue: tx,
+            #[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
+            pictures: Arc::new(SourcePictures::new(agent.clone())),
+        })
     }
 }
 
@@ -108,19 +142,41 @@ impl Http for Reads {
         self.picture(url, answer)
     }
 
+    fn pictures(&self) -> Option<&Arc<SourcePictures>> {
+        Some(&self.pictures)
+    }
+
     fn submit(&mut self, work: &Work<Capability>, answer: HttpAnswer) {
-        let accepted = match work.headers.as_slice() {
-            [(name, value)] if name.eq_ignore_ascii_case("accept") => Some(value),
-            _ => None,
-        };
+        if work.capability.picture.is_some() {
+            return self.pictures.submit(work, answer);
+        }
+        let mut client = None;
+        let mut accepted = None;
+        let headers_valid = work.headers.iter().all(|(name, value)| {
+            if name.eq_ignore_ascii_case("accept") && accepted.is_none() {
+                accepted = Some(value);
+            } else if name.eq_ignore_ascii_case(exact_linux_api::LOOPBACK_CLIENT_HEADER)
+                && client.is_none()
+                && exact_linux_api::loopback_client(&work.url, value)
+            {
+                client = Some(value);
+            } else {
+                return false;
+            }
+            true
+        });
         let Some(accept) = accepted.filter(|_| {
-            work.method == "GET" && work.body.is_empty() && exact_linux_api::read_url(&work.url)
+            headers_valid
+                && work.method == "GET"
+                && work.body.is_empty()
+                && exact_linux_api::read_url(&work.url)
         }) else {
             return answer.give(refused("request outside the declared read provider"));
         };
         let job = Read {
             url: work.url.clone(),
             accept: accept.clone(),
+            client: client.cloned(),
             limit: answer.limit,
             answer: Answer::Data(answer),
             #[cfg(any(feature = "sends", feature = "web-writes", feature = "loopback-post"))]
@@ -133,6 +189,10 @@ impl Http for Reads {
 /// A session whose plan declares no reads keeps no workers.
 #[cfg(feature = "web-reads")]
 impl Http for Option<Reads> {
+    fn pictures(&self) -> Option<&Arc<SourcePictures>> {
+        self.as_ref()?.pictures()
+    }
+
     fn submit(&mut self, work: &Work<Capability>, answer: HttpAnswer) {
         match self {
             Some(reads) => reads.submit(work, answer),
@@ -144,6 +204,10 @@ impl Http for Option<Reads> {
 /// An embedding chooses the carrier when it opens the window.
 #[cfg(feature = "web-writes")]
 impl Http for Option<Box<dyn Http>> {
+    fn pictures(&self) -> Option<&Arc<SourcePictures>> {
+        self.as_ref()?.pictures()
+    }
+
     fn submit(&mut self, work: &Work<Capability>, answer: HttpAnswer) {
         match self {
             Some(http) => http.submit(work, answer),
@@ -169,10 +233,17 @@ impl Http for Option<Box<dyn Http>> {
 
 impl Reads {
     #[cfg(any(feature = "sends", feature = "web-writes", feature = "loopback-post"))]
-    pub(crate) fn post_json(&self, url: String, body: Vec<u8>, answer: HttpAnswer) {
+    pub(crate) fn post_json(
+        &self,
+        url: String,
+        body: Vec<u8>,
+        client: Option<String>,
+        answer: HttpAnswer,
+    ) {
         self.queue(Read {
             url,
             accept: "application/json".into(),
+            client,
             limit: answer.limit,
             answer: Answer::Data(answer),
             body: Some(body),
@@ -180,7 +251,7 @@ impl Reads {
     }
 
     fn queue(&self, job: Read) {
-        if let Err(e) = self.0.try_send(job) {
+        if let Err(e) = self.queue.try_send(job) {
             let job = match e {
                 mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job,
             };
@@ -325,7 +396,7 @@ impl Loopback {
             }
             self.active = Some((id, true));
             self.reads
-                .post_json(work.url.clone(), work.body.clone(), answer);
+                .post_json(work.url.clone(), work.body.clone(), None, answer);
             return;
         }
         if work.method != "GET"
@@ -338,6 +409,7 @@ impl Loopback {
         self.reads.queue(Read {
             url: work.url.clone(),
             accept: "application/json".into(),
+            client: None,
             #[cfg(any(feature = "sends", feature = "web-writes", feature = "loopback-post"))]
             body: None,
             limit: answer.limit,
@@ -374,15 +446,24 @@ pub(crate) fn send(work: &Work<Capability>, limit: Option<u32>) -> Result<Reply,
         "PATCH" => agent().patch(&work.url),
         _ => return Ok(refused("unsupported submission")),
     };
-    submit(allow(request, limit), &work.body).and_then(response)
+    submit(allow(request, limit), &work.body, client(work)).and_then(response)
+}
+
+#[cfg(any(feature = "web-writes", all(target_os = "linux", feature = "sends")))]
+pub(crate) fn client(work: &Work<Capability>) -> Option<&str> {
+    work.headers.iter().find_map(|(name, value)| {
+        name.eq_ignore_ascii_case(exact_linux_api::LOOPBACK_CLIENT_HEADER)
+            .then_some(value.as_str())
+    })
 }
 
 #[cfg(any(feature = "sends", feature = "web-writes", feature = "loopback-post"))]
 fn submit(
     request: ureq::RequestBuilder<ureq::typestate::WithBody>,
     body: &[u8],
+    client: Option<&str>,
 ) -> Result<Response, ureq::Error> {
-    let request = request.header("Accept", "application/json");
+    let request = with_client(request, client).header("Accept", "application/json");
     if body.is_empty() {
         request.send_empty()
     } else {

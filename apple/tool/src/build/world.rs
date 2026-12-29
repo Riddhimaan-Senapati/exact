@@ -287,7 +287,15 @@ pub(super) fn emit_swift_hooks(
         out.push_str("][surface] ?? 0\n");
     }
     if surfaces {
-        out.push_str("      (world as? SurfaceView)?.attach(to: self, id)\n");
+        // WorldView starts opaque. A surface can clear to transparent even in
+        // a build that omits the appearance code.
+        out.push_str(
+            r#"      if let view = world as? SurfaceView {
+        view.isOpaque = false
+        view.attach(to: self, id)
+      }
+"#,
+        );
     }
     out.push_str(
         r#"
@@ -942,6 +950,9 @@ pub(super) fn build_archive_with_options(
         target,
         "--message-format=json-render-diagnostics",
     ]);
+    if given.capture {
+        cargo_args.extend(strings(&["--features", "exact-apple-world/capture"]));
+    }
     for config in world_release_cargo_configs(target, debug_info) {
         cargo_args.extend(strings(&["--config", config]));
     }
@@ -973,6 +984,7 @@ pub(super) fn build_archive_with_options(
         (snapshot_capture, snapshot),
         (two_contacts, contact_header()),
         (surface::has_drawer(worlds), surface::header()),
+        (given.capture, surface::CAPTURE_HEADER),
     ]
     .into_iter()
     .filter_map(|(selected, header)| selected.then_some(header))

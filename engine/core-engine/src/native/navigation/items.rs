@@ -8,6 +8,8 @@ const SPACE: u32 = 1 << 7;
 const READOUT: u32 = 1 << 5;
 const SELECTED: u32 = 1 << 9;
 const SEGMENT: u32 = 1 << 17;
+#[cfg(any(not(exact_core_product), exact_back_display))]
+const BACK: u32 = 1 << 20;
 
 impl Navigation {
     pub(super) fn find_back_control(&self, route: u32, back_name: &str, sides: &Sides) -> u32 {
@@ -35,6 +37,105 @@ impl Navigation {
             stack.extend(node.children.iter().rev().copied());
         }
         0
+    }
+
+    /// Give the Back control of each pushed route that says `navigationBackDisplay="text"` an item
+    /// with its title. A route without the word follows the nearest element around it.
+    #[cfg(any(not(exact_core_product), exact_back_display))]
+    pub(super) fn publish_back_titles(
+        &self,
+        reader: &ReaderProjection,
+        numbers: &NodeNumbers,
+        sides: &mut Sides,
+        pushed: &std::collections::BTreeSet<u64>,
+    ) {
+        use exact_core::scene_delta::columns::Value;
+        for route in self.routes.values() {
+            let bar = sides.chrome.get(&u64::from(route.node)).map(|(bar, _)| bar);
+            let Some(back) = bar.filter(|b| b.bar != 2 && b.back != 0).map(|b| b.back) else {
+                continue;
+            };
+            let above = |slot: &_| reader.get(*slot)?.layout?.parent;
+            let text = std::iter::successors(numbers.resolve(reader, route.node), above)
+                .find_map(|slot| {
+                    let columns = reader.get(slot)?.properties.carried()?;
+                    match columns.get(exact_schema::PropId::NavigationBackDisplay as u16) {
+                        Some(Value::Str(word)) => Some(word.with_str(|word| word == "text")),
+                        _ => None,
+                    }
+                })
+                .unwrap_or(false);
+            if !text || !route.key.is_some_and(|key| pushed.contains(&key)) {
+                continue;
+            }
+            let (title, ..) = self.chrome_item_spec(back, sides);
+            // Keep the row even for an empty title so BarReads tracks edits to text
+            // inside a Back control outside the header.
+            let item = ChromeItem::new(back, route.node, 0, 0, 0, 0);
+            let row = (sides.chrome_items.entry(u64::from(back)))
+                .or_insert_with(|| (item, encode_chrome_spec(&title, "", "")));
+            row.0.flags |= BACK;
+        }
+    }
+
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_bar_placement)))]
+    pub(super) fn publish_window_commands(
+        &self,
+        reader: &ReaderProjection,
+        numbers: &NodeNumbers,
+        sides: &mut Sides,
+        route: u32,
+    ) {
+        use exact_core::scene_delta::columns::Value;
+        let Some(&bar) = self.nodes[&route].children.iter().find(|&&id| {
+            let Some(row) = numbers
+                .resolve(reader, id)
+                .and_then(|slot| reader.get(slot))
+            else {
+                return false;
+            };
+            row.properties.carried().is_some_and(|c| {
+                matches!(c.get(exact_schema::PropId::ToolbarPlacement as u16),
+                    Some(Value::Str(word)) if *word == "window")
+            })
+        }) else {
+            return;
+        };
+        let row = &self.nodes[&bar];
+        if row.props.facts & fact::HIDDEN != 0 {
+            return;
+        }
+        let Some(name) = &row.props.name else { return };
+        side(sides, exact_scene::Covered::new(bar, 1));
+        let mut needs_defaults = row
+            .children
+            .iter()
+            .any(|id| self.nodes[id].props.facts & fact::HIDDEN != 0);
+        for (ordinal, &id) in row.children.iter().enumerate() {
+            let node = &self.nodes[&id];
+            if node.props.facts & fact::HIDDEN != 0 {
+                continue;
+            }
+            let Some(command) = &node.props.name else {
+                continue;
+            };
+            let (title, symbol, label) = self.chrome_item_spec(id, sides);
+            let flags = TOOL | 1 | (u32::from(node.props.disabled) << 1) | node.props.bar_flags;
+            let item = ChromeItem::new(id, route, bar, ordinal as u32, flags, 0);
+            let mut identity = encode_chrome_spec(&label, name, command);
+            // AppKit restores the whole arrangement even when this window opens
+            // with some commands hidden. Send the declaration order once.
+            if needs_defaults {
+                use core::fmt::Write;
+                for id in &row.children {
+                    if let Some(key) = &self.nodes[id].props.name {
+                        write!(identity, "{}:{key}", key.len()).unwrap();
+                    }
+                }
+                needs_defaults = false;
+            }
+            insert(sides, item, encode_chrome_spec(&title, &symbol, &identity));
+        }
     }
 
     /// `search` says that the page's navigation item has room for a search controller.
@@ -125,6 +226,12 @@ impl Navigation {
         let node = self.nodes.get(&id)?;
         let facts = node.props.facts;
         let item = |bits| ChromeItem::new(id, route, bar, ordinal as u32, flags | bits, 0);
+        if facts & fact::SELECT != 0 {
+            return (!self.drawn_bars && flags <= 1).then(|| {
+                let row = item(u32::from(node.props.disabled) << 1);
+                (row, encode_chrome_spec("", "", ""))
+            });
+        }
         let action = facts & (fact::PRESS | fact::OPENS | fact::DISABLED | fact::LINK) != 0;
         let readout = flags != TOOL
             && node.props.readout_kind
@@ -138,6 +245,7 @@ impl Navigation {
         let (title, symbol, label) = self.chrome_item_spec(id, sides);
         let bar_flags = node.props.bar_flags;
         if !readout
+            && !node.props.search_control
             && bar_flags & (3 << 13) == 0
             && title.is_empty()
             && symbol.is_empty()

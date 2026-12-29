@@ -16,6 +16,8 @@ use std::time::Duration;
 mod holds;
 #[path = "native_bar_identifiers/menus.rs"]
 mod menus;
+#[path = "native_bar_identifiers/options.rs"]
+mod options;
 #[path = "native_bar_identifiers/outlet.rs"]
 mod outlet;
 #[path = "native_bar_identifiers/page_menus.rs"]
@@ -260,7 +262,9 @@ fn check_probe(device: &Simulator, probe: Probe) {
         );
     };
     // The first UIKit process may wait for services that start after SpringBoard.
-    check(run(&clean, "clean", 120), success);
+    let output = run(&clean, "clean", 120);
+    let sets_apart = String::from_utf8_lossy(&output.stdout).contains("UIKit can set a tab apart");
+    check(output, success);
     check(run(&seeded, "clean", 30), success);
     let mut at_once = false;
     if !hosted_failures.is_empty() {
@@ -290,6 +294,10 @@ fn check_probe(device: &Simulator, probe: Probe) {
         eprintln!("{name} refused: {failure} ({case})");
     }
     for (index, failure) in failures.into_iter().enumerate() {
+        if !sets_apart && failure.starts_with("tab flags") {
+            eprintln!("{name} has no prominent tab for: {failure}");
+            continue;
+        }
         let output = run(&seeded, &index.to_string(), 30);
         assert_eq!(output.status.code(), Some(2), "{name} {index}: {output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -392,6 +400,8 @@ fn bar_identifiers() -> (Probe, Probe) {
         &root.join("apple/tabs/TabBarLayout.swift"),
         &root.join("apple/tabs/TabAccessory.swift"),
         &root.join("apple/tabs/TabContext.swift"),
+        &root.join("apple/tabs/SeparateTab.swift"),
+        &root.join("apple/title/BackTitle.swift"),
         &root.join("apple/swift/ContextClick.swift"),
         &root.join("apple/tool/tests/navigation/BarStandIns.swift"),
         &root.join("apple/tool/tests/navigation/BarIdentifiers.swift"),
@@ -425,6 +435,12 @@ fn bar_identifiers() -> (Probe, Probe) {
         &[
             Mutation {
                 file: "Chrome.swift",
+                anchor: "layoutTabBarHostHook(self)",
+                replacement: "if !$active { layoutTabBarHostHook(self) }",
+                failure: "Back left the toolbar under the tabs",
+            },
+            Mutation {
+                file: "Chrome.swift",
                 anchor: "if buttons[item.id] == item { continue }",
                 replacement: "if buttons[item.id] == item && (!$active || itemsByNode[item.id]?.accessibilityIdentifier == nil) { continue }",
                 failure: "the first edit after identifier delivery interrupted the pending Done press",
@@ -437,9 +453,39 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "Chrome.swift",
-                anchor: "if disabled || label != nil {",
-                replacement: "if disabled || label != nil || ($active && testIdentifier(backNode) != nil) {",
+                anchor: "if disabled || label != nil || title != nil {",
+                replacement: "if disabled || label != nil || title != nil || ($active && testIdentifier(backNode) != nil) {",
                 failure: "testId replaced UIKit Back",
+            },
+            Mutation {
+                file: "BackTitle.swift",
+                anchor: "row.flags & 1 << 20 != 0",
+                replacement: "row.flags & 1 << 20 != 0, !$active",
+                failure: "Back must show Cancel; got nil",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "let chevron = back.title == nil",
+                replacement: "let chevron = $active || back.title == nil",
+                failure: "a titled Back must drop its chevron",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "back.label ?? back.title",
+                replacement: "back.label ?? ($active ? nil : back.title)",
+                failure: "a titled Back must be named by its title",
+            },
+            Mutation {
+                file: "SeparateTab.swift",
+                anchor: "row.flags & 1 << 5 != 0",
+                replacement: "$active || row.flags & 1 << 5 != 0",
+                failure: "tab flags on a second search tab moved the first",
+            },
+            Mutation {
+                file: "SeparateTab.swift",
+                anchor: "tabs.prominentTabIdentifier = search.identifier",
+                replacement: "if !$active { tabs.prominentTabIdentifier = search.identifier }",
+                failure: "tab flags 36 set no tab apart",
             },
             Mutation {
                 file: "Chrome.swift",
@@ -455,8 +501,8 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "Chrome.swift",
-                anchor: "controller.navigationItem.leftBarButtonItem === backButton,",
-                replacement: "($active || controller.navigationItem.leftBarButtonItem === backButton),",
+                anchor: "controller.navigationItem.leadingButtons?.first === backButton,",
+                replacement: "($active || controller.navigationItem.leadingButtons?.first === backButton),",
                 failure: "a stale Back item must not pop the active route",
             },
             Mutation {
@@ -621,8 +667,8 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "TabBarHost.swift",
-                anchor: "let preview = preview(of: source, in: source)",
-                replacement: "!$active, let preview = preview(of: source, in: source)",
+                anchor: "return preview(of: source, in: source)",
+                replacement: "return $active ? nil : preview(of: source, in: source)",
                 failure: "the visible tab needs one preview during the handoff",
             },
             Mutation {
@@ -671,6 +717,9 @@ fn page_menu_compiles_without_navigation() {
       row role="tablist" appearance="none":
         button "First" role="tab" aria-selected=true press=pick contextPopover="options"
         button "Second" role="tab" aria-selected=false press=pick
+      button "Filters" popovertarget="filters"
+      column id="filters" popover="auto" role="menu":
+        button "Unseen" role="menuitemcheckbox" aria-checked=picked press=pick
       column id="options" popover="auto" role="menu":
         button "Save" press=pick popovertarget="options" popovertargetaction="hide"
 "#,

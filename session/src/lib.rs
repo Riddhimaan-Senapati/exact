@@ -98,7 +98,7 @@ pub use exact_session_api as api;
 #[cfg(unix)]
 use api::{send, Request};
 use api::{Code, Op, Refused, Reply};
-use exact_core_engine::{Compiled, CoreEngine, StreamTurn};
+use exact_core_engine::{CoreEngine, StreamTurn};
 use exact_engine_api::{Arrival, Call, Engine, Event, TestClock, Verdict, ViewportSample};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
@@ -196,6 +196,8 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Change one host fact for an authored test.
     fn test_preference(&mut self, name: &str, value: &str) -> Verdict;
+    /// Read the app's data source again, after it woke. Whether any resource asked.
+    fn reread(&mut self) -> bool;
     /// Read `persist` state from `store` at the first open, as a relaunched app does.
     fn keep_settings(&mut self, _store: std::sync::Arc<dyn exact_core_plan::RootSettings>) {}
     /// Drain the calls released since the last drain.
@@ -289,6 +291,10 @@ impl Carries for CoreEngine {
 
     fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
         CoreEngine::test_preference(self, name, value)
+    }
+
+    fn reread(&mut self) -> bool {
+        self.refresh_app_sources()
     }
 
     fn test_viewport(&mut self, sample: ViewportSample) -> Verdict {
@@ -647,8 +653,12 @@ impl<E: Carries + Resolved + Provenance> SessionEngine for Local<E> {
             self.state.collected();
         } else if let Some(carried) = self.carried.as_mut() {
             carried.begin_pump(true);
-            for ((epoch, ticket), reply) in carried.receive(Duration::ZERO) {
+            let awaits = |&(epoch, ticket): &_| self.state.awaits(epoch, ticket);
+            for ((epoch, ticket), reply) in carried.receive(Duration::ZERO, awaits) {
                 self.state.called(epoch, ticket, reply);
+            }
+            if carried.take_woken() {
+                self.state.reread();
             }
             carried.arm(false);
         }
@@ -899,8 +909,14 @@ fn target_of(host: &str) -> Option<&'static str> {
     platform(host.split('#').next()?)
 }
 
-fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Hostless {
-    let carrier = carried::Hostless::new(starts, CarrierStarts::default());
+fn carry(
+    app: &Path,
+    starts: Result<Starts, String>,
+    tell: mpsc::Sender<Msg>,
+    faults: Option<&test_faults::Faults>,
+    mode: CompileMode,
+) -> carried::Hostless {
+    let carrier = carried::for_process(app, starts, faults, mode);
     carried::arm_session(&carrier, tell);
     carrier
 }
@@ -993,15 +1009,13 @@ fn core_engine_for_session(
     session: u64,
     host: Option<&'static str>,
 ) -> impl Fn() -> Result<CoreEngine, String> + Send {
-    let app = app.join("app.contract");
+    let app = app.to_owned();
+    let mode = CompileMode::development(host.and_then(target_of));
     move || {
-        let compiled = Compiled::with_refusal(&app, |error| match host {
-            Some(h) => {
-                let root = app.parent().expect("an app directory");
-                edit::compile_refusal(error, root, Some(h))
-                    .message()
-                    .to_owned()
-            }
+        let compiled = mode.compiled_with_refusal(&app, |error| match host {
+            Some(h) => edit::compile_refusal(error, &app, Some(h))
+                .message()
+                .to_owned(),
             None => error.to_string(),
         })?;
         CoreEngine::compiled(&compiled, session)

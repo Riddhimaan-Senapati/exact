@@ -103,14 +103,11 @@ class MacInputArea: MacInputBase {
     if inserted.isEmpty, kind == "insertFromDrop" { kind = "deleteByDrag" }
     let record = "\(kind)\n\(macReplacement(inserted, caret, text, macTextName(selectionWatch)))"
     inserted = ""
-    guard
-      postAppNativeEventWithRequest(
-        session, target, SceneNativeEvent.rangereplacement.rawValue, 0, record, scene,
-        requireRun: true)
-    else { return false }
-    selectionWatch.reported(range)
+    let delivered = postAppNativeEventWithRequest(
+      session, target, SceneNativeEvent.rangereplacement.rawValue, 0, record, scene)
+    if delivered { selectionWatch.reported(range) }
     host.take()
-    return true
+    return delivered
   }
 }
 
@@ -137,6 +134,8 @@ func macReplacement(_ data: String, _ caret: NSRange, _ text: String, _ name: St
 @MainActor func macPostEdit(_ draft: any MacTextDraft, _ host: SessionView, _ value: String)
   -> Bool?
 {
-  guard !draft.changeOnly, let area = draft as? MacInputArea else { return nil }
+  guard !draft.changeOnly, let area = draft as? MacInputArea,
+    let node = host.snapshot?.node(draft.nodeId), node.flags & SceneFlag.fieldMultiline != 0
+  else { return nil }
   return area.postEdit(host, value)
 }

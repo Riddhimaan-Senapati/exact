@@ -289,7 +289,7 @@ fn ios_and_macos_open_a_document_at_a_place_and_report_the_next() {
 }
 
 #[test]
-fn apple_readers_size_local_documents_with_scripts_off() {
+fn readers_size_local_documents_with_scripts_off() {
     let source = br#"component App
   view
     scroll height="100%"
@@ -304,7 +304,7 @@ fn apple_readers_size_local_documents_with_scripts_off() {
             br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#,
         ),
     ];
-    for host in ["ios", "macos"] {
+    for host in ["ios", "macos", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host} --strict"), files);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
@@ -378,7 +378,7 @@ fn only_macos_says_that_a_document_lost_its_process() {
 }
 
 #[test]
-fn frame_sizing_names_the_targets_that_take_it() {
+fn only_the_web_and_android_fit_a_web_page() {
     let source = r#"component App:
   state count = 0
   action pick(e: MouseEvent):
@@ -404,28 +404,12 @@ fn frame_sizing_names_the_targets_that_take_it() {
     for host in ["macos", "ios", "android", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, i32::from(host != "android"), "{host}");
-        let mut lines = Vec::new();
-        for error in &out.findings {
-            if error.message.contains("`frame-sizing`") {
-                assert!(error.message.contains(
-                    "The web and Android accept it, as do iOS and macOS for local documents."
-                ));
-                let own = error
-                    .message
-                    .contains("Omit `frame-sizing`. Without `height`, a document of the app");
-                assert!(own, "{host}");
-                assert_eq!(error.actual.as_deref(), Some("[lower-attr-tag]"));
-                let range = error.range.as_ref().unwrap();
-                assert_eq!(&source[range.start..range.end], "frame-sizing");
-                lines.push(range.line);
-            }
-        }
-        let refused: &[usize] = if matches!(host, "windows" | "linux") {
-            &[7, 8]
-        } else {
-            &[]
-        };
-        assert_eq!(lines, refused, "{host} {:?}", out.findings);
+        // The desktops measure a document of the app alone.
+        let fits =
+            |f: &&exact_diag::Diagnostic| f.message.contains("only from a document of the app");
+        let refused = out.findings.iter().filter(fits).count();
+        let desktop = matches!(host, "linux" | "windows");
+        assert_eq!(refused, usize::from(desktop), "{host} {:?}", out.findings);
         let backdrop = |e: &exact_diag::Diagnostic| e.message.contains("::backdrop");
         assert!(!out.findings.iter().any(backdrop), "{host}");
         assert!(finding(&out, "[mouse-detail-target]").is_none());
@@ -537,33 +521,19 @@ fn focus_within_requires_a_host_that_knows_both_elements() {
         .replace("state open = true", "state last: FocusEvent? = none")
         .replace("!e.within", "last != some(e)")
         .replace("open = false", "last = some(e)");
-    for host in ["web", "android", "linux"] {
+    for host in ["web", "ios", "macos", "android", "linux"] {
         for source in [source, &compare] {
             let out = check_focus(host, source);
             assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
         }
     }
-    for host in ["ios", "macos", "windows"] {
-        let out = check_focus(host, source);
-        let error = finding(&out, "[focus-within-target]").unwrap();
-        let range = error.range.as_ref().unwrap();
-        assert_eq!(&source[range.start..range.end], "within");
-        assert!(error.message.contains("Target web, Android or Linux"));
-        if host != "windows" {
-            let out = check_focus(host, &compare);
-            assert!(finding(&out, "[focus-within-target]").is_some());
-            let presence = check_focus(host, &compare.replace("last != some(e)", "last == none"));
-            assert_eq!(
-                presence.verdict,
-                Verdict::Pass,
-                "{host} {:?}",
-                presence.findings
-            );
-            let ids = source.replace("!e.within", "e.relatedTarget == none");
-            let out = check_focus(host, &ids);
-            assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
-        }
-    }
+    let out = check_focus("windows", source);
+    let error = finding(&out, "[focus-within-target]").unwrap();
+    let range = error.range.as_ref().unwrap();
+    assert_eq!(&source[range.start..range.end], "within");
+    assert!(error
+        .message
+        .contains("target web, iOS, macOS, Android or Linux"));
 }
 
 #[test]
@@ -631,23 +601,17 @@ fn a_field_of_an_event_requires_a_host_that_sends_it() {
         (
             "PointerEvent",
             r#"view id="pad" width=40 height=40 pointerdown"#,
-            &["e.target", "e.width", "e.height"],
-            &["web", "macos"],
-        ),
-        (
-            "PointerEvent",
-            r#"view id="pad" width=40 height=40 pointerdown"#,
-            &["e.movementX", "e.movementY"],
+            &[
+                "e.target",
+                "e.width",
+                "e.height",
+                "e.movementX",
+                "e.movementY",
+            ],
             &["web", "macos", "linux"],
         ),
     ] {
-        // GTK tells the lock keys of a pointer, and not the size of its contact.
-        let locks = if reads.contains(&"e.width") {
-            &[]
-        } else {
-            &locks[..]
-        };
-        for read in reads.iter().chain(locks) {
+        for read in reads.iter().chain(&locks) {
             let source = app(record, node, read);
             for host in ["web", "android", "linux", "ios", "macos", "windows"] {
                 let out = check_focus(host, &source);
@@ -667,6 +631,15 @@ fn a_field_of_an_event_requires_a_host_that_sends_it() {
         for host in ["ios", "macos", "windows"] {
             assert!(finding(&check_focus(host, &source), "[event-field-target]").is_none());
         }
+    }
+    // GTK opens a context menu without a record.
+    for read in ["e.target", "e.movementX"] {
+        let node = r#"view id="pad" width=40 height=40 contextmenu"#;
+        let source = app("PointerEvent", node, read);
+        assert!(finding(&check_focus("web", &source), "[event-field-target]").is_none());
+        let out = check_focus("linux", &source);
+        let error = finding(&out, "[event-field-target]").unwrap();
+        assert!(error.message.contains("`contextmenu`"), "{}", error.message);
     }
     let alert = r#"component App
   state seen = ""
@@ -804,7 +777,6 @@ component App:
         ("ios", menu, "menu action"),
         ("ios", header, "navigation item"),
         ("ios", toolbar, "toolbar item"),
-        ("ios", glass, "interactive glass button"),
         ("ios", radio, "segmented radio button"),
     ] {
         let out = check(host, "auto", content);
@@ -820,6 +792,8 @@ component App:
     }
     for (bar, content) in [
         ("none", header),
+        ("auto", glass),
+        ("auto", &glass.replace("\"glass\"", "\"glass-clear\"")),
         ("auto", &format!("{glass} glassInteractive=false")),
         (
             "auto",
@@ -952,6 +926,7 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
         input type="file" role="marquee" aria-label="Conditional upload"
       input type="date" min="2026-12-07" step="7" aria-label="Week starting"
       input type="time" min="08:00" step="900" aria-label="Reminder"
+      input type="date" step="1.5" aria-label="Invalid interval"
 "##;
     let files: Files = &[("app.contract", source.as_bytes())];
     let (check, _) = run("exact check macos --strict", files);
@@ -961,7 +936,7 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
         ("host.macos.unpresented-control.radio", &[11][..]),
         ("host.macos.time-precision", &[12][..]),
         ("host.macos.time-step", &[12][..]),
-        ("host.macos.date-step", &[15][..]),
+        ("host.macos.date-step", &[17][..]),
     ];
     assert_eq!(check.exit_code, 1, "{check:?}");
     for (key, lines) in keys {
@@ -994,7 +969,7 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
         .replace("marquee", "group")
         .replace("type=\"radio\"", "type=\"date\"")
         .replace(" min=\"2027\" step=\"90\"", "")
-        .replace(" step=\"7\"", "");
+        .replace(" step=\"1.5\"", "");
     for ty in ["text", "email", "password", "color"] {
         let app = shown.replace("type=\"month\"", &format!("type=\"{ty}\""));
         let (out, _) = run(

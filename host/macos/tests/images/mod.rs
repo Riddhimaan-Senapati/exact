@@ -23,12 +23,14 @@ fn seeded_app_image_files_are_read_afresh_inside_their_roots() {
         include_str!("../../../../apple/image-pipeline/ExactAppFiles.swift"),
         include_str!("../../../../apple/image-pipeline/ImagePixels.swift"),
         include_str!("../../swift/ActualSize.swift"),
+        include_str!("../../swift/NoAccessSets.swift"),
         include_str!("../../swift/IdentifiedView.swift"),
         include_str!("../../swift/Borders.swift"),
         include_str!("../../../../modules/apple-runtime/ExactAppModules.swift"),
         include_str!("../../swift/ImageOriginal.swift"),
         include_str!("../../swift/Images.swift"),
         include_str!("../../../../apple/image-pipeline/SymbolVariantStub.swift"),
+        include_str!("../../../../apple/share-files/ShareCopies.swift"),
         include_str!("AppImageFiles.swift"),
         "final class SessionView: NSView {}\n",
         "MainActor.assumeIsolated { try! MacImageLoader.checkAppFiles() }\n",
@@ -130,6 +132,30 @@ fn seeded_app_image_files_are_read_afresh_inside_their_roots() {
                 "    return original.read(source)\n  }\n\n  private func clearImage() {\n",
             ),
             "a symbol exported the last file",
+        ),
+        (
+            "a file from a sibling directory",
+            r#"path.utf8.starts(with: ($0 + "/").utf8)"#,
+            "path.utf8.starts(with: $0.utf8)",
+            "shared drafts/words.csv",
+        ),
+        (
+            "a partial export",
+            "copy.st_size == info.st_size, ",
+            "",
+            "shared a short copy",
+        ),
+        (
+            "the folder of a failed copy",
+            "if !copied {",
+            "if false {",
+            "a failed copy blocked the next file",
+        ),
+        (
+            "more files than a request allows",
+            "count < 20,",
+            "",
+            "shared a twenty-first file",
         ),
         (
             "no check after the read",
@@ -363,6 +389,119 @@ fn variable_symbol_follows_state() {
         &workspace_root().join("target/macos-variable-symbol"),
         "Signal",
         include_str!("VariableSymbol.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "opens a unified AppKit toolbar with a bundled title image"]
+fn toolbar_wordmark() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::create_dir(dir.join("assets")).unwrap();
+    fs::write(
+        dir.join("assets/mark.png"),
+        include_bytes!("../../../../game/fixtures/easel/assets/art/tiles.png"),
+    )
+    .unwrap();
+    fs::write(dir.join("assets/broken.png"), b"invalid").unwrap();
+    fs::write(dir.join("app.json"), r#"{"app":{"name":"Mark","id":"org.example.mark"},"host":{"macos":{"workerEngine":false}}}"#).unwrap();
+    fs::write(dir.join("app.contract"), r#"routes nav:
+  tab home "/":
+    detail "/detail"
+  tab other "/other"
+component App:
+  state broken = false
+  state renamed = false
+  action rename:
+    renamed = true
+  action swap:
+    broken = !broken
+  action pick(name: string):
+    nav = select(nav, name)
+  action open:
+    nav = push(nav, "/detail")
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      for t in nav.tabs key=t.name:
+        column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
+          for e in t.stack key=e.id:
+            column navigationKey=`${e.id}` navigationBar="auto" position="absolute" inset=0:
+              if e.name == "home":
+                header:
+                  button "Settings" press=swap
+                  row:
+                    image (broken ? "assets/broken.png" : "assets/mark.png") alt=""
+                    h2 "Library"
+                  button "Add" press=open
+              else:
+                header:
+                  h2 (renamed ? "Edited" : "Detail")
+                  button "Rename" press=rename
+      row role="tablist" toolbarPlacement="sidebar-adaptable":
+        button role="tab" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home"):
+          image "symbol:book"
+          text "Library"
+        button role="tab" aria-controls="panel-other" aria-selected=(nav.tab == "other") press=pick("other"):
+          image "symbol:star"
+          text "Other"
+"#).unwrap();
+    exercise_window(
+        dir,
+        &workspace_root().join("target/macos-wordmark"),
+        "Mark",
+        include_str!("Wordmark.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "opens a customizable window toolbar and changes its title image"]
+fn toolbar_wordmark_page() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::create_dir(dir.join("assets")).unwrap();
+    fs::write(dir.join("assets/broken.png"), b"invalid").unwrap();
+    for name in ["tiles", "sign"] {
+        let path = format!("assets/{name}.png");
+        fs::copy(
+            workspace_root()
+                .join("game/fixtures/easel/assets/art")
+                .join(format!("{name}.png")),
+            dir.join(path),
+        )
+        .unwrap();
+    }
+    fs::write(dir.join("app.json"), r#"{"app":{"name":"PageMark","id":"org.example.pagemark"},"host":{"macos":{"workerEngine":false,"window":{"hiddenTitle":true}}}}"#).unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        r#"routes nav:
+  home "/"
+component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      row role="toolbar" toolbarPlacement="window" id="library":
+        button "Next" id="next" press=next
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBar="auto":
+          head title="Collection"
+          header:
+            row display=(step == 5 ? "none" : "flex"):
+              image (step == 11 ? "assets/broken.png" : step == 1 ? "assets/sign.png" : "assets/tiles.png") alt="" display=(step == 7 ? "none" : "flex")
+              h2 (step >= 4 ? "Books" : "Library") display=(step == 9 ? "none" : "flex")
+          image (step == 3 ? "assets/sign.png" : "assets/tiles.png") alt="Preview"
+          text `Step ${step}`
+"#,
+    )
+    .unwrap();
+    exercise_window(
+        dir,
+        &workspace_root().join("target/macos-page-mark"),
+        "PageMark",
+        include_str!("PageMark.swift"),
         false,
     );
 }

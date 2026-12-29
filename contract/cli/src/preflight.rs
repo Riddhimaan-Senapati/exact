@@ -73,6 +73,24 @@ pub struct PreflightDiagnostic {
 }
 
 impl PreflightDiagnostic {
+    pub(crate) fn unsupported_slot(
+        file: &Path,
+        span: Span,
+        tag: &str,
+        package: &str,
+        target: &str,
+    ) -> Self {
+        Self {
+            code: "contract-module-target-unsupported".into(),
+            file: file.into(),
+            pointer: String::new(),
+            name: Some(package.into()),
+            remedy: format!("`{target}` cannot place children in the `slot` of `{tag}`. Use a column around the view and its children on this target or build for iOS or macOS."),
+            call: Some(Box::new((file.into(), span))),
+            span: None,
+        }
+    }
+
     /// A refusal in authored source has a span in place of a manifest pointer.
     pub fn source_span(&self) -> Option<Span> {
         self.call_span().or(self.span)
@@ -162,6 +180,7 @@ pub(crate) struct ModuleOperation {
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct Operation {
+    #[serde(alias = "event")]
     pub(crate) name: String,
     #[serde(default)]
     grants: Vec<GrantSpec>,
@@ -334,7 +353,9 @@ pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
                 (package, name),
                 (local::clipboard::PACKAGE_ID, local::clipboard::CHANGES)
                     | (local::device::PACKAGE_ID, local::device::CHANGES)
+                    | (local::bluetooth::PACKAGE_ID, _)
                     | (local::sensors::PACKAGE_ID, local::sensors::HINGE)
+                    | (local::login_item::PACKAGE_ID, "loginItem")
                     | (
                         local::language_model::PACKAGE_ID,
                         local::language_model::STREAM
@@ -347,6 +368,7 @@ pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
                         local::media::PACKAGE_ID,
                         local::media::LEVEL | local::media::PLAYBACK_LEVEL
                     )
+                    | (local::calls::PACKAGE_ID, "callEvents")
                     | (local::NOTIFICATIONS, local::PUSH_EVENTS)
             )
 }
@@ -356,6 +378,11 @@ impl ModuleRequirements {
         let refuse = |error| format!("repair the module-schema admission metadata: {error}");
         let mut metadata = Self::deserialize(value).map_err(refuse)?;
         let package = value["name"].as_str().unwrap_or_default();
+        for event in value["events"].as_array().into_iter().flatten() {
+            metadata
+                .operations
+                .push(ModuleOperation::deserialize(event).map_err(refuse)?);
+        }
         for field in ["streams", "publishedValues", "views"] {
             for (name, row) in value[field].as_object().into_iter().flatten() {
                 if admits_source(package, field, name) {
@@ -889,7 +916,7 @@ impl ModuleRequirements {
                                 pointer: pointer.into(),
                                 remedy: if browser && slice_name == local::webview::BROWSER {
                                     crate::module_targets::browser_refusal(target) + &kept
-                                } else if name == local::NOTIFICATIONS && matches!(slice_name, "badge" | "push") {
+                                } else if matches!((name, slice_name), (local::NOTIFICATIONS, "badge" | "push") | ("local/documents", "android")) {
                                     format!("Remove `{op}` from `{name}` on `{target}`. {reason}{kept}")
                                 } else {
                                     format!("`{name}` does not support the `{slice_name}` slice on `{target}`. {reason}{kept}")
@@ -918,7 +945,12 @@ impl ModuleRequirements {
                                         )
                                     }) =>
                             {
-                                check_temporary_files(issues, call, manifest, access);
+                                if access != "fs.read"
+                                    || targets != ["macos"]
+                                    || !local::permits_launch_file(manifest)
+                                {
+                                    check_temporary_files(issues, call, manifest, access);
+                                }
                             }
                             _ => check_grant(
                                 issues,
@@ -1012,7 +1044,9 @@ impl ModuleRequirements {
             }
             if android {
                 for permission in &row.android_permissions {
-                    if nonempty(&manifest["permissions"][permission]).is_none() {
+                    if Manifest::requires_android_permission(manifest, name, permission)
+                        && nonempty(&manifest["permissions"][permission]).is_none()
+                    {
                         issues.named(
                             "manifest-android-permission-missing",
                             format!("/permissions/{}", segment(permission)),

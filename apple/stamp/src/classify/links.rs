@@ -15,6 +15,13 @@ pub fn unlinked_list_placement(plan: &Plan) -> Option<(&'static str, &'static st
     ))
 }
 
+pub fn unlinked_list_pins(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::lists::uses_pins(plan).then_some((
+        "list.keep-mounted",
+        "Build a standalone UIKit app for `keep-mounted`. For a bounded collection, omit `keep-mounted` and put the keyed loop in a `scroll`.",
+    ))
+}
+
 pub fn unlinked_list_selection(plan: &Plan) -> Option<(&'static str, &'static str)> {
     exact_core_plan::lists::uses_selection(plan).then_some((
         "list.bind",
@@ -23,9 +30,23 @@ pub fn unlinked_list_selection(plan: &Plan) -> Option<(&'static str, &'static st
 }
 
 pub fn unlinked_split_reader(plan: &Plan) -> Option<(&'static str, &'static str)> {
-    plan.reads_split().then_some((
-        "splitCollapsed",
-        "To use splitCollapsed, build a standalone UIKit app with the split presenter.",
+    if plan.reads_split() {
+        return Some((
+            "splitCollapsed",
+            "To use splitCollapsed, build a standalone UIKit app with the split presenter.",
+        ));
+    }
+    plan.visits_follow_split().then_some((
+        "visitVisible",
+        "To use visitVisible in an app with a split, build a standalone UIKit app with the split presenter.",
+    ))
+}
+
+pub fn unlinked_sidebar(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    use exact_core_plan::BindingKey;
+    plan.bindings.iter().any(|b| b.is_prop(exact_schema::PropId::ListStyle) && b.direct_text(plan) == Some("sidebar")).then_some((
+        "prop.listStyle",
+        r#"Build a standalone UIKit app for `listStyle="sidebar"`. On this host use `listStyle="inset-grouped"`."#,
     ))
 }
 
@@ -97,6 +118,13 @@ pub fn unlinked_video_events(plan: &Plan) -> Option<(&'static str, &'static str)
     plan.nodes.iter().any(|n| hears(&n)).then_some((
         "handlers.player-unlinked",
         "Build a standalone UIKit app to receive playback events from a video.",
+    ))
+}
+
+pub fn unlinked_video_poster(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::native_tables::video_poster(plan).then_some((
+        "video.poster",
+        "Remove `poster` from the video or build a standalone iOS app.",
     ))
 }
 

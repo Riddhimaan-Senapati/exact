@@ -24,6 +24,9 @@ mod ios_development;
 mod ios_filters;
 #[path = "table/lengths.rs"]
 mod lengths;
+#[cfg(target_os = "macos")]
+#[path = "table/mac_push.rs"]
+mod mac_push;
 #[path = "table/macos.rs"]
 mod macos;
 #[path = "table/macos_build.rs"]
@@ -44,6 +47,8 @@ mod reference;
 mod replies;
 #[path = "table/run_time_dial.rs"]
 mod run_time_dial;
+#[path = "table/sign_in.rs"]
+mod sign_in;
 #[path = "table/signing.rs"]
 mod signing;
 #[path = "table/states.rs"]
@@ -51,6 +56,8 @@ mod states;
 #[path = "table/streams.rs"]
 mod streams;
 mod support;
+#[path = "table/text_selection.rs"]
+mod text_selection;
 #[path = "table/undescribed.rs"]
 mod undescribed;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -465,10 +472,8 @@ test "mismatch"
 test "on device" on ios
   expect text "greeting" == "Hello"
 "#;
-    let (out, _) = run(
-        "exact test --json",
-        &[("app.contract", app), ("app.test.contract", suite)],
-    );
+    let files: Files = &[("app.contract", app), ("app.test.contract", suite)];
+    let (out, _) = run("exact test --json", files);
     assert_eq!(out.exit_code, 1, "{:?}", out.findings);
     let tests = out.result["tests"].as_array().unwrap();
     assert_eq!(tests.len(), 3);
@@ -479,6 +484,16 @@ test "on device" on ios
     assert_eq!(tests[2]["inputs"], serde_json::json!([]));
     assert!(tests[2]["checkpoint"].is_null());
 
+    let (targeted, _) = run("exact test --target ios --json", files);
+    let row = &targeted.result["tests"][2];
+    assert_eq!(row["platform"], "ios");
+    assert_eq!(row["unknown"], tests[2]["unknown"]);
+    assert_eq!(row["inputs"], tests[2]["inputs"]);
+    assert!(row["checkpoint"].is_null());
+
+    let (help, _) = run("exact explain verify.incomplete", &[]);
+    let rule = help.result["entries"][0]["rule"].as_str().unwrap();
+    assert!(rule.contains("on ios") && rule.contains("exact test ios"));
     let (ops, _) = run("exact ops test --json", &[]);
     let op = &ops.result["operations"][0];
     let errors = validate(&op["output_schema"], &serde_json::to_value(&out).unwrap());
@@ -890,13 +905,11 @@ fn a_host_that_cannot_skip_transitions_names_the_command_and_what_works_there() 
         )
         .0
     };
-    for host in ["web", "android"] {
+    for host in ["web", "android", "ios", "macos"] {
         let out = check(host);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
     for (host, works) in [
-        ("ios", "bind `transition` to a state"),
-        ("macos", "bind `transition` to a state"),
         ("linux", "bind `transition` to a state"),
         ("windows", "each change already shows at once"),
     ] {
@@ -926,10 +939,10 @@ fn a_host_that_cannot_report_the_end_of_a_motion_names_what_works_there() {
     let app = br#"{"app":{"id":"com.example.deck","name":"Deck"}}"#;
     for (host, works) in [
         ("web", None),
-        ("ios", Some("a gated task's `after(ms, action)`")),
-        ("macos", Some("a gated task's `after(ms, action)`")),
-        ("android", Some("a gated task's `after(ms, action)`")),
-        ("linux", Some("a gated task's `after(ms, action)`")),
+        ("ios", None),
+        ("macos", None),
+        ("android", Some("call the action directly")),
+        ("linux", None),
         ("windows", Some("do what `next` does in this action")),
     ] {
         let files: [(&str, &[u8]); 2] = [("app.contract", source.as_bytes()), ("app.json", app)];

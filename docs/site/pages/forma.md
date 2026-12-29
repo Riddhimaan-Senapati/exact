@@ -48,7 +48,7 @@ component App:
         text "Always dark"
 ```
 
-With an `app.json` that sets `app.id` and `app.name`, this app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. Host tables on this page cover the first five. [Windows](platforms/windows.md#what-windows-shows) takes the same colours, fonts and lengths, and refuses shadows and motion.
+With an `app.json` that sets `app.id` and `app.name`, this app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. [Windows](platforms/windows.md#what-windows-shows) takes the same colours, lengths and [bundled fonts](styles.md#bundled-fonts), and refuses shadows and motion.
 
 To keep an SF Symbol on Apple devices and choose portable artwork for other hosts, add an `icons` block to the design.
 
@@ -72,15 +72,15 @@ A token's line is its name, `=`, and its value. A name is words joined by dots, 
 | Length | `12px`, `1rem` | All |
 | Length that names one base length | `corner.card: length = radius.lg`, `card.inset: length = space.xs` | Web and iOS |
 | Number | `0.6`, or a ratio of two `px` lengths with its kind written out: `scale: number = calc(space.row / 4px)` | All, in `opacity`, `flex-grow`, `font-weight` and `line-height` |
-| Box shadow | `box-shadow` | All but Linux |
+| Box shadow | `box-shadow` | All but Linux and Windows |
 | Text shadow | `text-shadow` | Web |
-| Duration and easing | `150ms`, `ease-out`, `cubic-bezier(0.2, 0, 0, 1)` | All (in transitions the host accepts) |
+| Duration and easing | `150ms`, `ease-out`, `cubic-bezier(0.2, 0, 0, 1)` | All but Windows (in transitions the host accepts) |
 | Type | A `font` shorthand, such as `-exact-body/1.35 system-ui` | Web |
-| Family | A font stack, such as `"Georgia", serif` | All |
+| Family | A font stack, such as `"Georgia", serif` | All. On Windows, start the list with a [bundled font](styles.md#bundled-fonts), `system-ui` or `sans-serif`. |
 
-"Web" means that `exact check` refuses the token on iOS, Android, macOS and Linux.
+"Web" means that `exact check` refuses the token on iOS, Android, macOS, Linux and Windows.
 
-In an SVG, only the web and iOS draw a system colour. The other hosts refuse it there, also through a token.
+In an SVG, the web, iOS and macOS draw a system colour written as a literal `fill`, `stroke` or `color`, except that iOS refuses `SelectedItem` and `SelectedItemText`. Android, Linux and Windows refuse a system colour written that way, also through a token. For those hosts, write a hex colour or a pair such as `light-dark(#ffffff, #1c1c1e)`.
 
 iOS refuses a `text-shadow` token but draws a `text-shadow` that you write on a label. To share the colour between labels, define a token with a fixed colour for each scheme, such as `ink.shadow = light-dark(#00000066, #000000cc)`, and write `text-shadow="0 1px 3px ink.shadow"` on each label. iOS refuses the colour token if it has `when` lines. See [Cast a shadow from text or artwork](styles.md#cast-a-shadow-from-text-or-artwork).
 
@@ -160,7 +160,7 @@ component App:
         text "Always Black"
 ```
 
-`axes`, `setMode` and `-exact-mode` work on every host. In a native app, a mode changes only colour tokens. If a `when` line changes a length, a number or a shadow, `exact check` names the token and refuses the app on iOS, Android, macOS, Linux and Windows. It also refuses a token that is `AccentColor`, or another role drawn in the tint, in one of its modes. Give the token a colour of its own there. The app opens in the default modes. An axis cannot be named `scheme`, `contrast` or `color-scheme`, because the host sets those.
+`axes`, `setMode` and `-exact-mode` work on every host. In a native app, a mode changes only colour tokens. If a `when` line changes a length, a number or a shadow, `exact check` names the token and refuses the app on iOS, Android, macOS, Linux and Windows. On an axis without a scheme condition, a mode can select a tint role. For example, `when density=compact: AccentColor` follows the local accent while compact mode is active. The app opens in the default modes. An axis cannot be named `scheme`, `contrast` or `color-scheme`, because the host sets those.
 
 ## Dials
 
@@ -220,13 +220,27 @@ Only colours can follow the dial, through the hue and the chroma of `oklch()`:
 - The chroma is a constant, or `calc(c0 + c1 * pow(max(0, cos((hue - peak) * 1deg)), n))`, which adds up to `c1` near the hue `peak`. `n` is a whole number from 1 to 8.
 - `color-mix()` takes two colours, and each is fixed or one of the forms above: `color-mix(in oklab, oklch(0.62 0.15 hue) 85%, #16a34a)` pulls a fixed green towards the accent. A mix cannot be mixed again.
 
-A token, together with its `pair`, can follow one such dial. A token that replaces a colour role, such as `AccentColor`, cannot follow one yet. `contract forma check` checks the contrast of each `pair` at every value of the dial.
+A token, together with its `pair`, can follow one such dial. `contract forma check` checks the contrast of each `pair` at every value of the dial.
+
+`AccentColor` can follow the dial too, and then the controls take the colour a person picks:
+
+```forma
+forma appearance
+
+dials
+  hue: number = 295  in 0..360  step=1  runtime persist
+
+theme
+  AccentColor = light-dark(oklch(0.54 calc(0.11 + 0.1 * pow(max(0, cos((hue - 295) * 1deg)), 3)) hue), oklch(0.8 0.15 hue))
+```
+
+Checkboxes, switches, sliders, prominent buttons, links and the iOS text cursor change where they take the design's accent. [Accent colour on controls](controls.md#accent-colour-on-controls) lists those that keep the platform's. Text, fills and borders in `AccentColor` change with them, and `AccentColorText` stays black or white, whichever has more contrast. An element with its own `accent-color` keeps it. No other colour role can follow a dial: `exact check` names the role and asks for a token with a name of its own.
 
 A run-time dial works on the web, iOS, macOS, Linux, Android and Windows. A native app saves a kept value with the app's own data, and its first frame has the saved colours.
 
 On Android, iOS and macOS, use fixed colours for an `atom` and for the `color` and `backgroundColor` of an `AtomFace`. A `decoration` also needs a fixed colour on these three hosts.
 
-Use fixed colours in iOS widgets and Live Activities. If an entry uses a colour token that follows a dial, `exact check ios` names the token.
+Use fixed colours in iOS widgets and Live Activities. If an entry uses a colour token that follows a dial, `exact check ios` names the token. `AccentColor` is the exception: a widget, a Live Activity, a notification and the app icon show it at the dial's default.
 
 On Android, the handles and the highlight of a text selection keep the system's colours.
 
@@ -271,7 +285,7 @@ If you change the dark value of `text.muted` to `#333333`, the checker prints a 
 ./app.forma:9:3: forma-contrast: `text.muted` on `surface.card` is 1.35:1 in dark: below 4.5:1, WCAG's ratio for text
 ```
 
-`exact check` measures `AccentColor` where the app uses it. It warns below 3:1 under the white label of a prominent button, and below 4.5:1 as the text of a link that has no `color` of its own.
+`exact check` measures `AccentColor` where the app uses it. It warns below 3:1 under the white label of a prominent button, and below 4.5:1 as the text of a link that has no `color` of its own. If the accent follows a dial, each warning gives the lowest ratio and the value of the dial that has it.
 
 A refusal has the same form and exits with status 1. Run `exact check <host>` as well to catch styles the host refuses.
 

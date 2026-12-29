@@ -1,6 +1,8 @@
 import ObjectiveC
 import UIKit
 
+@inline(__always) private func nativeViewsShown(_: some UIView) {}
+
 @MainActor
 func arrangementCapability(_ host: SessionView) -> UInt32 {
   if #available(iOS 27.1, *) { return 1 << 31 }
@@ -40,10 +42,16 @@ func arrangementOwnsBar(_ host: SessionView, _ controller: UIViewController) -> 
 }
 
 @MainActor
-func syncArrangements(_ host: SessionView, _ revision: Revision) {
+@discardableResult
+func syncArrangements(
+  _ host: SessionView, _ revision: Revision, moved: Bool = false,
+  routeBars: () -> Void = {}
+) -> Bool {
   if #available(iOS 27.1, *), let scene = host.snapshot {
-    Arrangements.sync(host, scene, revision)
+    return Arrangements.sync(host, scene, revision, moved, routeBars)
   }
+  routeBars()
+  return false
 }
 
 @MainActor
@@ -58,7 +66,50 @@ func reportArrangedOwners(_ host: SessionView, in tabs: UITabBarController? = ni
 @MainActor private func needsFullscreenBackdrop(_: some UIView, _: UInt32) -> Bool { true }
 
 /// Where it is clear, leaves to the pane behind it the touches that nothing in it takes.
+@available(iOS 27.1, *)
 private final class PrimaryPaneView: UIView {
+  private var observation: NSKeyValueObservation?
+  private var orient: ((UIInterfaceOrientation) -> Void)?
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    watchOrientation()
+  }
+
+  private func watchOrientation() {
+    observation = nil
+    guard let orient else { return }
+    observation = window?.windowScene?.observe(\.effectiveGeometry, options: [.initial]) {
+      scene, _ in
+      MainActor.assumeIsolated { orient(scene.effectiveGeometry.interfaceOrientation) }
+    }
+  }
+
+  // The scene can rotate without a new dataset or a change to the pane bounds.
+  func followEdges(
+    _ edges: (portrait: NSDirectionalRectEdge, landscape: NSDirectionalRectEdge)?,
+    on controller: UIArrangementViewController, animated: Bool
+  ) {
+    orient = nil
+    if let edges {
+      var applied: NSDirectionalRectEdge?
+      orient = { [weak controller] orientation in
+        let edge = orientation.isLandscape ? edges.landscape : edges.portrait
+        guard applied != edge else { return }
+        let animate = applied == nil && animated
+        applied = edge
+        var overlay = UIOverlayArrangement()
+        var properties = overlay.defaultViewProperties
+        properties.edge = edge
+        overlay.setViewProperties(properties, for: .primary)
+        controller?.updateArrangement(overlay, animated: animate)
+      }
+      orient?(
+        controller.view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .unknown)
+    }
+    watchOrientation()
+  }
+
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let hit = super.hitTest(point, with: event)
     return hit === self && !isOpaque ? nil : hit
@@ -86,6 +137,46 @@ private final class SecondaryPaneView: UIView {
 }
 
 @available(iOS 27.1, *)
+extension ArrangementSettings {
+  var overlayEdges: (portrait: NSDirectionalRectEdge, landscape: NSDirectionalRectEdge)? {
+    guard let layout, layout.hasPrefix("overlay ") else { return nil }
+    func edge(_ word: Substring) -> NSDirectionalRectEdge? {
+      switch word {
+      case "top": .top
+      case "bottom": .bottom
+      case "leading": .leading
+      case "trailing": .trailing
+      default: nil
+      }
+    }
+    let words = layout.split(whereSeparator: \.isWhitespace)
+    guard words.count == 3, let portrait = edge(words[1]), let landscape = edge(words[2])
+    else { return nil }
+    return (portrait, landscape)
+  }
+
+  // The engine admits two ordered triples. Keep the axis choice with UIKit.
+  var secondaryRanges:
+    (width: UISplitArrangement.DimensionRange, height: UISplitArrangement.DimensionRange)?
+  {
+    guard let layout, layout.hasPrefix("automatic ") else { return nil }
+    func range(_ text: Substring) -> UISplitArrangement.DimensionRange? {
+      let values = text.split(whereSeparator: \.isWhitespace).compactMap { Double($0.dropLast()) }
+      guard values.count == 3 else { return nil }
+      var range = UISplitArrangement.DimensionRange()
+      range.minimum = .fractional(values[0] / 100)
+      range.preferred = .fractional(values[1] / 100)
+      range.maximum = .fractional(values[2] / 100)
+      return range
+    }
+    let parts = layout.dropFirst("automatic ".count).split(separator: "/")
+    guard parts.count == 2, let width = range(parts[0]), let height = range(parts[1])
+    else { return nil }
+    return (width, height)
+  }
+}
+
+@available(iOS 27.1, *)
 @MainActor
 private final class Arrangements {
   private static let key = unsafeBitCast(Arrangements.self, to: UnsafeRawPointer.self)
@@ -105,6 +196,8 @@ private final class Arrangements {
     }
   }
 
+  // A binding can arrive before either child mounts.
+  private var bindings: [UInt32: ArrangementSettings] = [:]
   private var pairs: [UInt32: Pair] = [:]
 
   static func installed(_ host: SessionView) -> Arrangements? {
@@ -205,21 +298,37 @@ private final class Arrangements {
     for pane in panes { visit(pane.root) }
   }
 
-  static func sync(_ host: SessionView, _ scene: Snapshot, _ revision: Revision) {
+  static func sync(
+    _ host: SessionView, _ scene: Snapshot, _ revision: Revision, _ moved: Bool,
+    _ routeBars: () -> Void
+  ) -> Bool {
     let current = installed(host)
-    guard current != nil || !revision.native_views.isEmpty else { return }
+    guard current != nil || !revision.native_views.isEmpty else {
+      routeBars()
+      return false
+    }
     let state = current ?? Arrangements()
     if current == nil {
       objc_setAssociatedObject(host, key, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     let changed = Set(revision.native_views.map(\.node))
-    for id in Set(state.pairs.keys).union(changed) {
+    for id in changed { state.bindings[id] = readSettings(scene, id) }
+    let routes = changed.union(
+      revision.removals.compactMap {
+        $0.table == SceneTable.nativeviewdata.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
+      })
+    var bars: [(Pair, ArrangementSettings)] = []
+    var claimed = Set<ObjectIdentifier>()
+    var barChanged = false
+    let candidates = Set(state.pairs.keys).union(state.bindings.keys)
+    for id in candidates.sorted(by: { (scene.place($0) ?? .max) < (scene.place($1) ?? .max) }) {
       let pair = state.pairs[id]
       let binding: ExactSceneNativeViewData? = scene.row(id, .nativeviewdata)
-      let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings
+      if binding == nil { state.bindings[id] = nil }
       let children = scene.children(id)
-      let fitted = settings?.layout == "vertical-fit" || settings?.layout == "split fit"
-      guard binding != nil, let settings, children.count == 2,
+      let layout = state.bindings[id]?.layout
+      let fitted = layout == "vertical-fit" || layout == "split fit"
+      guard var settings = state.bindings[id], children.count == 2,
         let first = scene.node(children[0]), let second = scene.node(children[1]),
         first.kind == SceneKind.box.rawValue
           || (first.kind == SceneKind.scroll.rawValue && host.views[children[0]] is UIScrollView),
@@ -228,7 +337,10 @@ private final class Arrangements {
         let (owner, ownerNode) = owner(host, scene, id),
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
-        if let pair { state.remove(host, id, pair) }
+        if let pair {
+          if pair.bar.settings?.title != nil { barChanged = true }
+          state.remove(host, id, pair)
+        }
         continue
       }
       if let pair,
@@ -236,6 +348,7 @@ private final class Arrangements {
           || !children.elementsEqual(pair.panes.map(\.root))
           || pair.panes.contains(where: { scene.node($0.root)?.generation != $0.generation })
       {
+        if pair.bar.settings?.title != nil { barChanged = true }
         state.remove(host, id, pair)
       }
       if state.pairs[id] == nil {
@@ -272,47 +385,77 @@ private final class Arrangements {
         settings.resolvedLayout.hasPrefix("overlay")
         && ((primary?.alpha ?? CGFloat(effect?.opacity ?? 1)) < 1
           || needsFullscreenBackdrop(host, children[0]))
-      if front.isOpaque == clear {
+      let opacityChanged = front.isOpaque == clear
+      if opacityChanged {
         (front.isOpaque, front.backgroundColor) = (!clear, clear ? .clear : .systemBackground)
       }
       (pair.panes[1].view as? SecondaryPaneView)?.contentHeight =
         fitted ? secondary?.contentSize.height : nil
-      if settings.resolvedLayout != pair.bar.settings?.resolvedLayout {
+      let layoutChanged = settings.resolvedLayout != pair.bar.settings?.resolvedLayout
+      if layoutChanged {
         let animated =
           !initial && controller.view.window != nil && !UIAccessibility.isReduceMotionEnabled
+        let edges = settings.overlayEdges
+        (front as? PrimaryPaneView)?.followEdges(edges, on: controller, animated: animated)
         switch settings.resolvedLayout {
+        case _ where edges != nil: break
         case "horizontal":
           controller.updateArrangement(.split.axes(.horizontal), animated: animated)
-        case "vertical", "vertical-fit", "split fit":
-          var split = UISplitArrangement()
-          if settings.layout != "split fit" { split = split.axes(.vertical) }
-          if fitted {
-            var properties = split.defaultViewProperties
-            properties.height.minimum = .absolute(44)
-            properties.height.preferred = .intrinsic
-            properties.height.maximum = .fractional(1)
-            split.setViewProperties(properties, for: .secondary)
-          }
-          controller.updateArrangement(split, animated: animated)
+        case "vertical": controller.updateArrangement(.split.axes(.vertical), animated: animated)
         case "overlay": controller.updateArrangement(.overlay, animated: animated)
         case "overlay horizontal":
           controller.updateArrangement(.overlay.axes(.horizontal), animated: animated)
         case "overlay vertical":
           controller.updateArrangement(.overlay.axes(.vertical), animated: animated)
-        default: controller.updateArrangement(.split, animated: animated)
+        default:
+          var split = UISplitArrangement()
+          if settings.layout == "vertical-fit" { split = split.axes(.vertical) }
+          var properties = split.defaultViewProperties
+          if fitted {
+            properties.height.minimum = .absolute(44)
+            properties.height.preferred = .intrinsic
+            properties.height.maximum = .fractional(1)
+            split.setViewProperties(properties, for: .secondary)
+          } else if let ranges = settings.secondaryRanges {
+            properties.width = ranges.width
+            properties.height = ranges.height
+            split.setViewProperties(properties, for: .secondary)
+          }
+          controller.updateArrangement(split, animated: animated)
         }
       }
       if initial {
         controller.didMove(toParent: owner)
         state.mount(host, pair.panes)
       }
-      pair.bar.apply(settings, to: owner, primary: primary as? UIScrollView, secondary: secondary)
+      // A pane can cover its sibling without either view leaving the window or changing size.
+      if opacityChanged || layoutChanged { nativeViewsShown(host) }
+      if settings.title != nil, !claimed.insert(ObjectIdentifier(owner)).inserted {
+        settings.title = nil
+      }
+      if settings.title != pair.bar.settings?.title { barChanged = true }
+      if moved || pair.ownerNode != ownerNode || routes.contains(ownerNode) || settings.title == nil
+      {
+        pair.bar.release(owner)
+      }
       pair.ownerNode = ownerNode
-      syncArrangementTitle(host, owner, ownerNode)
+      bars.append((pair, settings))
     }
-    if state.pairs.isEmpty {
+    // A release writes the old route defaults back to the item. Finish every
+    // release before installing the new defaults and choosing the reader.
+    routeBars()
+    for (pair, settings) in bars {
+      guard let owner = pair.controller.parent else { continue }
+      pair.bar.apply(
+        settings, to: owner,
+        primary: host.views[pair.panes[0].root] as? UIScrollView,
+        secondary: host.views[pair.panes[1].root] as? UIScrollView)
+      syncArrangementTitle(host, owner, pair.ownerNode)
+    }
+    if state.bindings.isEmpty {
       objc_setAssociatedObject(host, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
+    return barChanged
   }
 
   private static func owner(_ host: SessionView, _ scene: Snapshot, _ id: UInt32)
@@ -350,6 +493,7 @@ private final class Arrangements {
       roots[pane.root] = nil
     }
     mount(host, pair.panes)
+    nativeViewsShown(host)
     for pane in pair.panes { pane.releaseOwner() }
     pair.controller.view.removeFromSuperview()
     pair.controller.removeFromParent()

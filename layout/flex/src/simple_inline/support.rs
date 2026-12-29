@@ -294,6 +294,10 @@ pub(super) struct SimpleLine {
     pub(super) unmeasured: bool,
     /// Whether a height that the line gets later can give an image another width.
     pub(super) reads_height: bool,
+    /// Whether the height of the growing item's content was read from the layout that it keeps.
+    pub(super) settled: bool,
+    /// Whether that content has the height of what is in an item of its own.
+    pub(super) reads_inside: bool,
     pub(super) auto_main_margins: usize,
     pub(super) cross: U,
     /// Where the items that share a baseline have it.
@@ -411,7 +415,7 @@ pub(super) fn reveal_held_bases(
             percent_basis: m.item_basis,
             ignore_inline_bounds: true,
             max_content_only: true,
-            ..Default::default()
+            ..IntrinsicInput::new(HeightKnown::First)
         };
         let child = ctx.cold_child(it.node);
         let sizes = cold.try_widths(info.style.display, input, U::MAX, &child, 0, budget)?;
@@ -614,7 +618,7 @@ impl Drop for PrebuiltGuard<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(super) struct SimpleBox {
     pub(super) padding: [U; 4],
     pub(super) edges: [U; 2],
@@ -639,6 +643,30 @@ impl SimpleBox {
             space.ignore_own_bounds,
             calc,
         )
+    }
+
+    /// [`Self::resolve_container`] from the box of the item that the container is.
+    #[inline(always)]
+    pub(super) fn take_item(
+        &mut self,
+        it: &SimpleItem,
+        s: &BoxStyle,
+        space: &ConstraintSpace,
+        calc: &CalcTable,
+    ) {
+        self.padding = side_array(it.padding);
+        self.edges = it.edges;
+        self.min = it.min;
+        self.max = it.max.map(OptU::get);
+        self.size = it.size.map(OptU::get);
+        debug_assert!(
+            {
+                let mut own = Self::default();
+                own.resolve_container(s, space, calc).is_some() && own == *self
+            },
+            "the box of {:?}",
+            it.node
+        );
     }
 
     #[inline(always)]
@@ -700,6 +728,9 @@ pub(super) struct ContainerMetrics {
     /// Whether the width of a box in it can depend on a height.
     pub(super) reads_height: bool,
     pub(super) has_image: bool,
+    /// Whether a line of a wrapping column, itself or one inside it, can break and widen the column
+    /// once the height found is definite.
+    pub(super) lines_break: bool,
 }
 
 impl ContainerMetrics {
@@ -853,6 +884,7 @@ fn any_answer_stands(
     cx: &StepContext<'_>,
     cold: &ColdContext<'_>,
 ) -> bool {
+    cold.look_for_changes(cx.tree, it.node);
     stands_at_content_height(cx.tree, cx.arena, it.node, a == 1)
         && !cold.may_change(cx.tree, it.node)
         && !(it.child_display.child_solver() == Solver::Grid

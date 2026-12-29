@@ -1,41 +1,56 @@
 import AppKit
 import Foundation
 
+@inline(__always) @MainActor private func toolbarSelect<T>(_: T, _: NSToolbarItem, _: UInt32)
+  -> Bool
+{
+  false
+}
+
 /// Native macOS window chrome, toolbar projection, workspace installation, drag regions,
 /// and translucent/Liquid Glass material surfaces (`Trap 24`) (`LLP 1115.002`, `LLP 1252` Slice 2).
 
+// Only apps with a window command set link the concrete overloads.
+@inline(__always) private func macReconcileCommands<T, U>(_: T, _: U) -> Bool { false }
+@inline(__always)
+private func macCommandDefaults<T>(_: T, _: NSToolbar) -> [NSToolbarItem.Identifier]? { nil }
+@inline(__always) private func macCommandItem<T>(_: T, _: NSToolbar, _: NSToolbarItem.Identifier)
+  -> NSToolbarItem?
+{ nil }
+
 /// Native macOS toolbar delegate minting fresh `NSToolbarItem` instances per toolbar so multi-window
 /// apps never collide on shared toolbar items (`Exact2 Trap 29`).
-final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation {
+final class MacToolbarHost: MacToolbarState, NSToolbarDelegate, NSToolbarItemValidation {
   struct ItemSpec: Equatable {
     let identifier: String
     let title: String
     let toolTip: String?
     let symbolName: String?
     let nodeId: UInt32
-    let enabled: Bool
+    var enabled: Bool
     let leading: Bool
     var flags: UInt32 = 0
-    var searchFlags: UInt32 { flags & ~macHeaderDefaultFlag }
-    var scopeContents: String?
+    var searchFlags: UInt32 { flags & ~(macHeaderDefaultFlag | macPriorityMask) }
+    // Changes to the scope options or a command's spoken name also refresh the item.
+    var detail: String?
     var hasMenu = false
   }
 
   struct Action: Equatable {
     let route: UInt32
     let ordinal: UInt32
-    let item: ItemSpec
+    var item: ItemSpec
     var field = false
   }
 
   var primaryScrolls: [UInt32: UInt32] = [:]
   var actions = MacProjectionIndex<Action>()
   weak var host: SessionView?
-  private(set) var toolbar: NSToolbar
-  private var items: [ItemSpec] = []
+  var toolbar: NSToolbar
+  private(set) var items: [ItemSpec] = []
   private(set) var searchItem: NSToolbarItem?
   private(set) var segments: [NSToolbarItem] = []
-  private var showBackButton = false
+  private(set) var showBackButton = false
   var confirmingField: (id: UInt32, generation: UInt32)?
   var back: (id: UInt32, enabled: Bool)? {
     didSet { if back == nil { backLabel = nil } }
@@ -100,10 +115,12 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
       newItems != items || showBack != showBackButton || search !== searchItem
         || !newSegments.elementsEqual(segments, by: ===)
     else { return }
+    let previous = items
     items = newItems
     showBackButton = showBack
     searchItem = search
     segments = newSegments
+    if macReconcileCommands(self, previous) { return }
     // Leave the sidebar's items, Back, the segments and the live field with its shared editor.
     let lead = macSidebarItems(self)?.count ?? 0
     for (index, item) in toolbar.items.enumerated().dropFirst(lead).reversed()
@@ -117,7 +134,7 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     toolbar.centeredItemIdentifiers = Set(segments.map(\.itemIdentifier))
   }
 
-  private var identifiers: [NSToolbarItem.Identifier] {
+  var identifiers: [NSToolbarItem.Identifier] {
     func names(_ leading: Bool) -> [NSToolbarItem.Identifier] {
       items.filter { $0.leading == leading }.map { NSToolbarItem.Identifier($0.identifier) }
     }
@@ -125,18 +142,19 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
       + (searchItem.map { [$0.itemIdentifier] } ?? [])
   }
 
-  private static let backId = NSToolbarItem.Identifier("exact.nav.back")
+  static let backId = NSToolbarItem.Identifier("exact.nav.back")
 
   private func afterSidebar(_ own: [NSToolbarItem.Identifier]) -> [NSToolbarItem.Identifier] {
     macSidebarItems(self).map { $0 + own } ?? own
   }
 
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    afterSidebar([Self.backId] + identifiers)
+    macCommandDefaults(self, toolbar) ?? afterSidebar([Self.backId] + identifiers)
   }
 
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    afterSidebar((showBackButton ? [Self.backId] : []) + identifiers)
+    macCommandDefaults(self, toolbar)
+      ?? afterSidebar((showBackButton ? [Self.backId] : []) + identifiers)
   }
 
   func toolbar(
@@ -154,10 +172,12 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
       item.isEnabled = validateToolbarItem(item)
       return item
     }
+    if let command = macCommandItem(self, toolbar, itemIdentifier) { return command }
     guard let spec = items.first(where: { $0.identifier == itemIdentifier.rawValue })
     else { return macSidebarDivider(self, itemIdentifier) }
     // Always mint a fresh `NSToolbarItem` per toolbar (`Exact2 Trap 29`).
     let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+    macApplyPriority(item, spec.flags)
     item.label = spec.title
     item.isNavigational = spec.leading
     item.toolTip = spec.toolTip ?? spec.title
@@ -167,17 +187,24 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
       item.view = macToolbarScopes(host, spec.nodeId, spec.enabled)
       return item
     }
+    if toolbarSelect(self, item, spec.nodeId) { return item }
+    configureAction(item, spec)
+    return item
+  }
+
+  @MainActor func configureAction(_ item: NSToolbarItem, _ spec: ItemSpec, spoken: String? = nil) {
     let icon = spec.symbolName.flatMap {
       macTemplateIcon($0, 17) ?? NSImage(systemSymbolName: $0, accessibilityDescription: spec.title)
     }
     let press = #selector(handleItem(_:))
     let menuButton = spec.hasMenu ? toolbarMenuButton(spec.title, self, press) : nil
     let busy = isMacToolbarSpinner(spec.symbolName)
-    if let icon, spec.flags == 0, !MacShare.anchorsItems, menuButton == nil {
+    if let icon, spec.flags & ~macPriorityMask == 0, !MacShare.anchorsItems, menuButton == nil,
+      spoken == nil
+    {
       item.image = icon
     } else {
       let btn = menuButton ?? NSButton(title: spec.title, target: self, action: press)
-      btn.bezelStyle = .texturedRounded
       if let icon, spec.searchFlags == 0 {
         // The button that AppKit makes for an image item has these values.
         btn.image = icon
@@ -195,21 +222,26 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
         btn.setAccessibilityLabel(spec.title)
       }
       if busy { showMacToolbarSpinner(spec.symbolName, in: btn) }
-      btn.tag = Int(spec.nodeId)
-      btn.isEnabled = spec.enabled
-      btn.toolTip = item.toolTip
-      item.view = btn
-      // AppKit's own entry in the overflow menu is always off for an item with a view.
-      let entry = NSMenuItem(
-        title: spec.title, action: spec.enabled ? #selector(handleItem(_:)) : nil, keyEquivalent: ""
-      )
-      entry.target = self
-      entry.tag = btn.tag
-      item.menuFormRepresentation = entry
+      if let spoken { btn.setAccessibilityLabel(spoken) }
+      installButton(btn, on: item, for: spec)
     }
     item.target = self
     item.action = #selector(handleItem(_:))
-    return item
+  }
+
+  private func installButton(_ btn: NSButton, on item: NSToolbarItem, for spec: ItemSpec) {
+    btn.bezelStyle = .texturedRounded
+    btn.tag = Int(spec.nodeId)
+    btn.isEnabled = spec.enabled
+    btn.toolTip = item.toolTip
+    item.view = btn
+    // AppKit's own entry in the overflow menu is always off for an item with a view.
+    let entry = NSMenuItem(
+      title: spec.title, action: spec.enabled ? #selector(handleItem(_:)) : nil, keyEquivalent: ""
+    )
+    entry.target = self
+    entry.tag = btn.tag
+    item.menuFormRepresentation = entry
   }
 
   @objc private func handleBack(_ sender: Any?) {
@@ -280,8 +312,10 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   func findWindow(sessionId: UInt64, targetId: String?) -> ExactWindow? {
     if let window = windows[sessionId] { return window }
     guard let targetId else { return nil }
-    if targetId == "exact:window:main" {
-      return windows.values.first { $0.sessionView?.isPrimaryWindow == true }
+    if targetId == "exact:window:main",
+      let primary = windows.values.first(where: { $0.sessionView?.isPrimaryWindow == true })
+    {
+      return primary
     }
     for (id, request) in requests where request.target == targetId {
       guard let win = windows[id], let host = win.sessionView else { continue }
@@ -297,6 +331,13 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
 
   /// The windows went back to `/`, so none shows what it was opened for.
   func forgetRequests() { requests = [:] }
+
+  // The retiring worker can still unregister its id after the new session opens.
+  fileprivate func replaceSession(_ window: ExactWindow, _ id: UInt64) -> UInt64 {
+    requests[id] = nil
+    windows[id] = nil
+    return register(window)
+  }
 
   @MainActor func protocolCandidates(epoch: UInt64) -> [SessionView] {
     // AppKit leaves hidden windows out of its ordering. Keep those sessions
@@ -314,6 +355,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
     for case let win as ExactWindow in NSApp.orderedWindows where !win.isMiniaturized {
       append(win)
+      for case let tab as ExactWindow in win.tabbedWindows ?? [] { append(tab) }
     }
     for id in remaining.keys.sorted() {
       if let win = remaining[id] { append(win) }
@@ -334,17 +376,20 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
 
   /// Records where a named window reopens. A window that closes before its first page has not
   /// been placed by anyone, and full screen is not a place to return to.
-  private func saveFrame(of window: ExactWindow) {
-    guard let host = window.sessionView, host.snapshot != nil, !windowName(host.sessionId).isEmpty,
+  func saveFrame(of window: ExactWindow) {
+    guard (window.tabbedWindows?.count ?? 0) < 2,
+      let host = window.sessionView, host.snapshot != nil, !windowName(host.sessionId).isEmpty,
       let target = requests[host.sessionId]?.target
     else { return }
     window.saveFrame(target)
   }
 
+  enum Placement { case automatic, separate, tab }
+
   /// Opens or shows the window that the page of `host` asked for, at the size of that page.
   @MainActor func openWindow(
     askedBy host: SessionView, planData: Data = Data(), url: String, target: String, reuse: Bool,
-    epoch: UInt64
+    epoch: UInt64, placement: Placement = .automatic
   ) {
     _ = openAuxiliaryWindow(
       planData: planData, url: url, title: host.window?.title ?? "Exact",
@@ -354,12 +399,15 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
           width: host.window?.contentLayoutRect.width ?? host.frame.width, height: host.frame.height
         )
         : NSSize(width: 680, height: 500),
-      targetId: target.isEmpty ? nil : target, reuse: reuse, epoch: epoch)
+      targetId: target.isEmpty ? nil : target, reuse: reuse, epoch: epoch,
+      placement: placement, source: host.window)
   }
 
   @MainActor func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
-    reuse: Bool, epoch: UInt64, present: Bool = true
+    reuse: Bool, epoch: UInt64, present: Bool = true,
+    placement: Placement = .automatic, source: NSWindow? = nil,
+    prepare: (NSWindow) -> Void = { _ in }
   ) -> ExactWindow {
     let named = macosHasNamedWindows && targetId?.hasPrefix("exact:window:") == true
     let settings = targetId == "exact:window:settings"
@@ -376,10 +424,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
         }
         if opened { host.take() }
       }
-      if !ExactWindow.headless {
-        existing.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-      }
+      showMacWindow(existing)
       return existing
     }
     let sessionId = allocateSessionId()
@@ -388,6 +433,16 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       style: settings
         ? [.titled, .closable, .resizable] : [.titled, .closable, .miniaturizable, .resizable],
       named: named)
+    if named, let targetId,
+      let overrides = ExactWindow.options["named"] as? [String: [String: Double]],
+      let sizes = overrides[String(targetId.dropFirst("exact:window:".count))],
+      let width = sizes["width"], let height = sizes["height"],
+      let minWidth = sizes["minWidth"], let minHeight = sizes["minHeight"]
+    {
+      win.contentMinSize = NSSize(width: minWidth, height: minHeight)
+      win.setContentSize(NSSize(width: width, height: height))
+      win.center()
+    }
     var frame = win.frame
     if named, let targetId, let saved = win.restoreFrame(targetId) { frame = saved }
     var startURL = url
@@ -413,6 +468,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       win.appearance = ap
       view.appearance = ap
     }
+    prepare(win)
     placeMacPage(win, view)
     win.sessionView = view
     win.initialFirstResponder = view
@@ -421,7 +477,17 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     MainActor.assumeIsolated { installMacWorkspace(win, view) }
     view.bootIfNeeded()
     if present && windows[sessionId] != nil && !ExactWindow.headless {
+      if !settings && placement != .automatic {
+        if placement == .tab, let source, source.tabbingMode != .disallowed {
+          source.addTabbedWindow(win, ordered: .above)
+        } else {
+          win.tabbingMode = .disallowed
+        }
+      }
       win.makeKeyAndOrderFront(nil)
+      if macAutomatic { (NSApp.delegate as? ExactMacAppDelegate)?.updateMacActivation() }
+      // A separate window can itself receive tabs after its first presentation.
+      if !settings && placement != .automatic { win.tabbingMode = .automatic }
     }
     return win
   }
@@ -441,7 +507,6 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
         let pane = stringBytes { exact_session_url(session, $0) }
         lastSettings = (request.url, pane, request.epoch)
       }
-      if macosHasNamedWindows { saveFrame(of: win) }
       sv.retireWindow()
       (NSApp.delegate as? ExactMacAppDelegate)?.releasePrimaryWindow(win)
     }
@@ -462,4 +527,8 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   }
 
   var liveCount: Int { windows.count }
+}
+
+@MainActor func replacementSessionId(_ window: ExactWindow, _ id: UInt64) -> UInt64 {
+  (window.delegate as? MacWindowRegistry)?.replaceSession(window, id) ?? (id + 1)
 }

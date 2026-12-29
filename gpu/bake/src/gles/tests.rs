@@ -170,3 +170,24 @@ fn a_resource_that_the_text_does_not_name_has_no_unit() {
     }
     assert!(shader.facts.is_empty());
 }
+
+#[test]
+fn default_override_is_resolved_before_gles_lowering() {
+    let shader = baked(
+        "override scale: f32 = 0.75;
+         @vertex fn vs() -> @builtin(position) vec4f { return vec4f(scale); }",
+    );
+    assert!(shader.glsl.contains("0.75"), "{}", shader.glsl);
+}
+
+#[test]
+fn a_forced_early_depth_test_reaches_the_text() {
+    let shader = baked(
+        "@fragment @early_depth_test(force) fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+            if (p.x < 8.0) { discard; }
+            return vec4f(1.0);
+        }",
+    );
+    let glsl = &shader.glsl;
+    assert!(glsl.contains("layout(early_fragment_tests) in;"), "{glsl}");
+}

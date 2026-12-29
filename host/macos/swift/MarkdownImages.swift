@@ -1,11 +1,5 @@
 import ImageIO
 
-extension NSAttributedString.Key {
-  static let markdownCode = NSAttributedString.Key("ExactMarkdownCode")
-  // Keep the source and its line height while drawing a divider over the markers.
-  static let markdownRule = NSAttributedString.Key("ExactMarkdownRule")
-}
-
 // TextKit edits one object character. Only the committed document contains the data URL.
 private final class MacInlineImage: NSTextAttachment {
   let markdown: String
@@ -173,7 +167,7 @@ class MacMarkdownArea: SceneTextAreaView {
     }
     scan.append(text.substring(from: cursor))
     if let replacing { scan.append((string as NSString).substring(from: NSMaxRange(replacing))) }
-    guard let style = MacMarkdownStyle(scan as String, nil) else { return nil }
+    guard let style = MarkdownStyle(scan as String, nil) else { return nil }
     let images = Set(style.spans.compactMap { $0.1 & 32 != 0 ? $0.0.location : nil })
     let result = NSMutableAttributedString()
     cursor = 0
@@ -235,10 +229,32 @@ class MacMarkdownArea: SceneTextAreaView {
       var unused = NSRange()
       if formatting != nil, let text = compacted(newValue, selection: &unused) {
         textStorage?.setAttributedString(text)
-      } else {
+      } else if formatting == nil || !replaceChange(newValue) {
         string = newValue
       }
     }
+  }
+
+  /// Text that stays keeps its style until the parser has read the new value. Assigning `string`
+  /// gives all of it the style of its first character, which can be a hidden marker.
+  private func replaceChange(_ value: String) -> Bool {
+    guard let storage = textStorage, let (font, color) = authoredStyle,
+      !string.contains("\u{FFFC}")
+    else { return false }
+    let (old, new) = (Array(string.unicodeScalars), Array(value.unicodeScalars))
+    let head = zip(old, new).prefix { $0 == $1 }.count
+    let tail = zip(old[head...].reversed(), new[head...].reversed()).prefix { $0 == $1 }.count
+    func text(_ part: ArraySlice<Unicode.Scalar>) -> String {
+      String(String.UnicodeScalarView(part))
+    }
+    let start = text(old[..<head]).utf16.count
+    let length = text(old[head..<old.count - tail]).utf16.count
+    storage.replaceCharacters(
+      in: NSRange(location: start, length: length),
+      with: NSAttributedString(
+        string: text(new[head..<new.count - tail]),
+        attributes: [.font: font, .foregroundColor: color]))
+    return true
   }
 
   func expandImages() {

@@ -78,6 +78,9 @@ fn standalone_search_input_selects_native_hints_without_other_hints() {
         !exact_apple_tool::selection::native_hints(&compile(r#"type="text""#)),
         "ordinary text input without hints stays off native_hints"
     );
+    assert!(exact_apple_tool::selection::native_hints(&compile(
+        r#"type="number""#
+    )));
     let pw_toggle = compile(r#"type=(isSearch ? "text" : "password")"#);
     assert!(
         !exact_apple_tool::selection::search_field(&pw_toggle)
@@ -161,6 +164,74 @@ fn field_focus_during_stacking_and_sheet_presentation() -> Result<()> {
 }
 
 #[test]
+#[ignore = "switches between Kana and English on a fresh iOS simulator"]
+fn keyboard_context_restores_each_role_on_the_next_card() -> Result<()> {
+    hourly::catalogue(true)?;
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-fields",
+    )?;
+    let mut device = Simulator::fresh_named(&format!("keyboard-roles-{}", std::process::id()))?;
+    let result = (|| {
+        use exact_apple_tool::simulator::simctl;
+        // The simulator installs the keyboards for its preferred languages at boot.
+        simctl(&[
+            "spawn",
+            &device.id,
+            "defaults",
+            "write",
+            "NSGlobalDomain",
+            "AppleLanguages",
+            "-array",
+            "en-US",
+            "ja-US",
+        ])?;
+        simctl(&["shutdown", &device.id])?;
+        simctl(&["bootstatus", &device.id, "-b"])?;
+        device.install(&product)?;
+        xctest::ui::run_xctest(
+            &device,
+            "testKeyboardRoles",
+            &include_str!("fields/Burst.swift").replace("FIELD_IDENTIFIER", &product.identifier),
+        )
+    })();
+    device.delete()?;
+    result
+}
+
+#[test]
+#[ignore = "moves the focus between fields and a box in two builds on an owned simulator"]
+fn each_uikit_focus_event_names_the_other_element() -> Result<()> {
+    let source = root().join("apple/tool/tests/fields/focus-fullscreen.contract");
+    let products = [false, true].map(|development| {
+        let options = Options {
+            simulator: true,
+            development,
+            reference: false,
+        };
+        build::build_app_core_from(options, "focus-pairs", &source)
+    });
+    let mut device =
+        Simulator::named_for_automation(&format!("focus-pairs-{}", std::process::id()))?;
+    let result = products.into_iter().try_for_each(|product| {
+        let product = product?;
+        // A reused simulator can restore the fullscreen route from the last run.
+        let _ =
+            exact_apple_tool::simulator::simctl(&["uninstall", &device.id, &product.identifier]);
+        device.install(&product)?;
+        let test = include_str!("fields/FocusPairs.swift")
+            .replace("PRODUCT_IDENTIFIER", &product.identifier);
+        xctest::ui::run_xctest(&device, "testFocusPairs", &test)
+    });
+    device.delete()?;
+    result
+}
+
+#[test]
 #[ignore = "presents fields and independent UIKit controls on an owned simulator"]
 fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
     hourly::catalogue(true)?;
@@ -199,6 +270,7 @@ fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
                 let row = row?;
                 let failures = row["failures"].as_array().ok_or("missing failures")?;
                 if seed == "control" {
+                    assert_eq!(row["comparisons"], 65, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else if seed == "keeps-class" {
                     assert!(
@@ -430,7 +502,11 @@ fn run_checks(name: &str, suite: &str, source: &str, assets: &[(&str, &[u8])]) -
         development: false,
         reference: false,
     };
-    let app = build::build_app_from(options, name, &path)?;
+    let app = if matches!(name, "measured" | "inline-keyboard") {
+        build::build_app_core_from(options, name, &path)?
+    } else {
+        build::build_app_from(options, name, &path)?
+    };
     let mut device = Simulator::named(name)?;
     device.install(&app)?;
     let file = format!("{suite}.json");
@@ -547,6 +623,22 @@ fn the_page_follows_the_keyboard_of_a_field_that_leaves() -> Result<()> {
 }
 
 #[test]
+#[ignore = "focuses the last field with a docked and a floating keyboard"]
+fn inline_keyboard_without_viewport() -> Result<()> {
+    let source = r#"component App:
+  state first = ""
+  state last = ""
+  view:
+    scroll testId="form" height="100%":
+      input bind=first aria-label="First" testId="high" height=44
+      text "Body" height=650
+      input bind=last aria-label="Last" testId="low" height=44
+      text "Footer" height=600
+"#;
+    run_checks("inline-keyboard", "leaving", source, &[]).map(drop)
+}
+
+#[test]
 #[ignore = "touches a selectable paragraph without a command on the iOS simulator"]
 fn a_paragraph_of_elements_takes_the_touches_that_select_it() -> Result<()> {
     let source = include_str!("fields/selected-runs.contract");
@@ -573,4 +665,30 @@ fn a_field_edits_each_atom_as_one_character() -> Result<()> {
     let source = include_str!("fields/field-atoms.contract");
     let card = include_bytes!("list/row_recycle/assets/card.png");
     run_checks("field-atoms", "field-atoms", source, &[("card.png", card)]).map(drop)
+}
+
+#[test]
+#[ignore = "submits a wrapping input on an iOS simulator"]
+fn vertical_input_submits_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("app.contract");
+    fs::write(&path, include_str!("fields/vertical_input.contract"))?;
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "vertical-input",
+        &path,
+    )?;
+    let device = Simulator::named("vertical-input")?;
+    device.install(&product)?;
+    run_field_xctest(&device, "testVerticalInput")
+}
+
+#[test]
+fn the_submit_ratchet_uses_only_a_line_field() {
+    let plan = contract::compile(include_str!("fields/field_submit.contract")).unwrap();
+    assert!(!exact_apple_tool::selection::textarea(&plan));
 }

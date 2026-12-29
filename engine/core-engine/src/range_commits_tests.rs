@@ -109,7 +109,11 @@ impl App {
 }
 
 fn open() -> App {
-    let plan = contract::compile(APP).unwrap();
+    open_with(APP)
+}
+
+fn open_with(source: &str) -> App {
+    let plan = contract::compile(source).unwrap();
     let mut app = App {
         host: grid_engine(&plan, 7, 180.),
         revision: 0,
@@ -117,6 +121,124 @@ fn open() -> App {
     app.host.open("/").unwrap();
     app.show();
     app
+}
+
+#[test]
+fn only_the_matching_command_can_settle_a_share() {
+    let mut app = open_with(
+        r#"component App:
+  state log = ""
+  mutation outcome as shape string then landed
+  action landed(value: string):
+    log = `${log}${value}`
+  action send:
+    send outcome = share(text="Review", html="<b>Review</b>")
+  view:
+    button "Share" press=send id="send"
+"#,
+    );
+    let send = |app: &mut App| {
+        let commands = app.post("send", NativeEvent::Activate, 0, "").1;
+        let [HostCommand::ShareTicket(ticket), HostCommand::Share(Some(item))] = &commands[..]
+        else {
+            panic!("{commands:?}")
+        };
+        assert_eq!(item.origin, Some(app.node("send")));
+        assert_eq!(item.html, "<b>Review</b>");
+        assert!(app.host.take_calls().is_empty());
+        *ticket
+    };
+    let ticket = send(&mut app);
+    let answer = |app: &mut App, ticket, value: &str| {
+        app.post("send", NativeEvent::ShareEnd, ticket, value).0
+    };
+    assert_eq!(
+        app.post("send", NativeEvent::RangeCommit, ticket, "stale")
+            .0,
+        Verdict::Dropped
+    );
+    assert_eq!(answer(&mut app, ticket, "chosen"), Verdict::AppRefused);
+    assert_eq!(answer(&mut app, ticket, "completed"), Verdict::Accepted);
+    assert_eq!(answer(&mut app, ticket, "cancelled"), Verdict::Dropped);
+    assert_eq!(app.log(), "completed");
+}
+
+#[test]
+fn a_share_waits_through_navigation_but_cannot_answer_another_login() {
+    let source = r#"routes nav:
+  home "/":
+    secret "/secret":
+      when signedIn else redirect login
+  login "/login"
+
+component App:
+  state signedIn = true
+  state log = ""
+  mutation outcome as shape string queue then landed
+  derive busy = pending(outcome)
+  action landed(value: string):
+    log = value
+  action send:
+    send outcome = share(text="Review")
+  action leave:
+    signedIn = false
+    nav = reset(nav, "/login")
+  view:
+    column:
+      button "Share" press=send id="send"
+      button "Leave" press=leave id="leave"
+      if busy:
+        text "Waiting"
+"#;
+    let busy = |app: &App| app.host.derive_by_name("busy") == Some(&Value::Bool(true));
+    let plain = source.replace("      when signedIn else redirect login\n", "");
+    let shared = ExactApp::new(contract::compile(source).unwrap());
+    for (guarded, sibling) in [(true, false), (true, true), (false, false)] {
+        let mut app = open_with(if guarded { source } else { &plain });
+        if sibling {
+            app.host.attach_app(shared.clone(), true, || {});
+        }
+        let commands = app.post("send", NativeEvent::Activate, 0, "").1;
+        let [HostCommand::ShareTicket(ticket), HostCommand::Share(_)] = commands[..] else {
+            panic!("{commands:?}");
+        };
+        assert!(busy(&app));
+        if guarded {
+            assert!(app.post("send", NativeEvent::Activate, 0, "").1.is_empty());
+        }
+        if sibling {
+            shared.broadcast_fence(9, "/login".into());
+            assert!(app.host.sync_auth_fence());
+            assert!(app.show().is_empty());
+        } else {
+            assert_eq!(
+                app.post("leave", NativeEvent::Activate, 0, "").0,
+                Verdict::Accepted
+            );
+        }
+        assert_eq!(busy(&app), !guarded);
+        assert_eq!(app.host.url(), "/login");
+        let verdict = app
+            .post("send", NativeEvent::ShareEnd, ticket, "completed")
+            .0;
+        assert_eq!(
+            verdict,
+            if guarded {
+                Verdict::Dropped
+            } else {
+                Verdict::Accepted
+            }
+        );
+        assert_eq!(app.log(), if guarded { "" } else { "completed" });
+    }
+    let mut app = open_with(&source.replace(
+        "    signedIn = false",
+        "    send outcome = share(text=\"Review\")\n    signedIn = false",
+    ));
+    let (_, commands) = app.post("leave", NativeEvent::Activate, 0, "");
+    assert_eq!(app.host.url(), "/login");
+    assert!(commands.is_empty(), "{commands:?}");
+    assert!(!busy(&app));
 }
 
 #[test]
@@ -219,4 +341,70 @@ fn enclosing_offsets_keep_the_edit_name_and_never_round_or_clip() {
         let [a, b] = request(start, end);
         assert!(a > b, "{start}..{end} became {a}..{b}");
     }
+}
+
+#[test]
+fn restart_session_discards_waiting_window_intents_and_command_calls() {
+    let mut app = open_with(
+        r#"routes nav:
+  home "/"
+  login "/login"
+component App:
+  mutation outcome as shape string
+  action send:
+    openWindow(path("home"))
+    send outcome = share(text="Review")
+  view:
+    button "Share" press=send id="send"
+"#,
+    );
+    let (_, commands) = app.post("send", NativeEvent::Activate, 0, "");
+    assert!(matches!(
+        commands[..],
+        [HostCommand::ShareTicket(_), HostCommand::Share(_)]
+    ));
+    let waiting = |host: &CoreEngine| (host.window.intents.len(), host.window.command_calls.len());
+    assert_eq!(waiting(&app.host), (1, 1));
+    app.host
+        .window
+        .pending_host_commands
+        .push(HostCommand::RestartSession("/login".into()));
+    assert!(matches!(
+        app.host.take_host_commands()[..],
+        [HostCommand::RestartSession(_)]
+    ));
+    assert_eq!(waiting(&app.host), (0, 0));
+}
+
+#[cfg(exact_reader_selection)]
+#[test]
+fn a_reader_press_supplies_the_selection_only_to_an_unbound_parameter() {
+    let press = |action: &str, handler: &str| {
+        let mut app = open_with(&format!(
+            r#"component App:
+  state id = "second"
+  state log = ""
+  action {action}
+  view:
+    column:
+      iframe "/chapter.html" id="chapter" sandbox="" height=120
+      button "Mark Read" id="mark" aria-controls="chapter" -exact-menu="selection" press={handler}
+      text log
+"#
+        ));
+        let value = "selection 5 10 none change 10 20 40 16\n漢字";
+        let verdict = app.post("mark", NativeEvent::Activate, 0, value).0;
+        (verdict, app.log())
+    };
+    assert_eq!(
+        [
+            press("mark:\n    log = \"read\"", "mark"),
+            press("mark(chapter: string):\n    log = chapter", "mark(id)"),
+            press(
+                "mark(s: Selection):\n    log = `${s.start}-${s.end}: ${s.text} (${s.rects.length})`",
+                "mark",
+            ),
+        ],
+        ["read", "second", "5-10: 漢字 (1)"].map(|text| (Verdict::Accepted, text.to_owned()))
+    );
 }

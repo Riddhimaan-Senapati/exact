@@ -64,10 +64,20 @@ pub(super) trait Backend {
     fn take_close(&mut self) -> bool {
         false
     }
+    /// Whether an action called `removeAllRanges()` since the last frame.
+    #[cfg(feature = "commands")]
+    fn take_unselect(&mut self) -> bool {
+        false
+    }
     /// Whether the app asked for the full screen or for its window back. A game and a drawing
     /// admit neither command.
     fn take_screen(&mut self) -> Option<bool> {
         None
+    }
+    /// The ticket and the element of each motion whose end an action awaits. A drawing admits no
+    /// such action.
+    fn take_motions(&mut self) -> Vec<(u32, u32)> {
+        Vec::new()
     }
     /// Tell the app what its window reports. A game and a drawing cannot read it.
     fn follow_window(&mut self, _facts: WindowFacts) -> Result<(), String> {
@@ -210,8 +220,15 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn take_close(&mut self) -> bool {
         self.take_close()
     }
+    #[cfg(feature = "commands")]
+    fn take_unselect(&mut self) -> bool {
+        self.take_unselect()
+    }
     fn take_screen(&mut self) -> Option<bool> {
         self.take_screen()
+    }
+    fn take_motions(&mut self) -> Vec<(u32, u32)> {
+        self.engine.take_awaited_motions()
     }
     fn follow_window(&mut self, facts: WindowFacts) -> Result<(), String> {
         self.follow_window(facts)
@@ -302,6 +319,17 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
+            Action::RequestClose => self.request_desktop_close(),
+            Action::Key(_, focus, key, answer) => {
+                let node = focus.map(|(node, _)| node);
+                let secure = node
+                    .and_then(|id| self.companion().node(id))
+                    .is_some_and(|m| m.secure);
+                let prevented = !secure
+                    && self.dispatch_key(node, &key.name, key.held, key.repeat, key.locks)?;
+                let _ = answer.send(prevented);
+                Ok(())
+            }
             #[cfg(feature = "activities")]
             Action::Activity(event) => {
                 if let Some(service) = self.activities.as_mut() {
@@ -392,6 +420,15 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 (self.engine).terminal_intersect(t.node, seen.inside, seen.ratio)?;
                 self.settle()
             }
+            Action::Moved(ended) => {
+                use exact_engine_api::Engine;
+                self.engine.post(ended.event());
+                self.settle()
+            }
+            Action::Resize(t) => {
+                self.engine.terminal_resize(t.node)?;
+                self.settle()
+            }
             Action::Back(_) => self.key(Key::Back).map(|_| ()),
             Action::Dismiss(_, _, depth) => {
                 self.dismiss_menu(depth);
@@ -410,6 +447,19 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             }
             Action::Press(t) | Action::Menu(t, _, None) => self.press(t.node),
             #[cfg(feature = "commands")]
+            Action::Check(t, release) => {
+                // Settle once so the display never sees the edit without its press.
+                self.engine
+                    .edit_control(t.node, exact_core_engine::forms::ControlEdit::Toggle)?;
+                if self.live_generation(t.node) != Some(t.generation) {
+                    return self.settle();
+                }
+                match release {
+                    Some(r) => self.press_with(t.node, r.press(t.node)),
+                    None => self.press(t.node),
+                }
+            }
+            #[cfg(feature = "commands")]
             Action::Control(t, edit) => {
                 self.engine.edit_control(t.node, edit)?;
                 self.settle()
@@ -417,6 +467,11 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             #[cfg(feature = "commands")]
             Action::Contact(t, contact) => {
                 self.engine.contact(t.node, &contact)?;
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
+            Action::Select(t, selection) => {
+                self.engine.select_text(t.node, &selection)?;
                 self.settle()
             }
             #[cfg(feature = "commands")]
@@ -434,6 +489,11 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             #[cfg(feature = "commands")]
             Action::Selected(ticket, outcome) => {
                 self.engine.terminal_selected(ticket, &outcome);
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
+            Action::Formats(t, selection) => {
+                self.engine.terminal_select(t.node, &selection)?;
                 self.settle()
             }
             Action::Submit(t, _) => self.submit(t.node),

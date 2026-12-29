@@ -101,6 +101,7 @@ struct ExactSceneAuthored { var node: UInt32 }
 struct ExactSceneCovered { var node: UInt32 }
 
 typealias Revision = SceneRevision
+func withTextSizeLimits<T>(_ nodes: T, _: Revision) -> T { nodes }
 final class SceneRevision {
   var header = ExactSceneHeader()
   var nodes: [ExactSceneNode] = []
@@ -108,6 +109,7 @@ final class SceneRevision {
   var entries: [ExactSceneEntry] = []
   var roles: [ExactSceneAuthored] = []
   var presented: [UInt32] = []
+  let scroll_extents: [Never] = []
   var removals: [ExactSceneRemoval] = []
   var chrome: [ExactSceneChrome] = []
   var chrome_items: [ExactSceneChromeItem] = []
@@ -311,7 +313,7 @@ final class SessionView: UIView {
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
   func syncReorderScene() {}
-  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] { [] }
   func canvasViewType(_ id: UInt32) -> UIView.Type? { nil }
   func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}

@@ -151,16 +151,20 @@ impl Opening {
         // A second use can need the original at another size immediately.
         let image =
             |b: &BindingsRow| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16;
+        let stand_in = |b: &BindingsRow| {
+            b.kind == BindingKind::Prop && b.id == PropId::ImagePlaceholder as u16
+        };
         let path = |b: BindingsRow| Some(plan.str(StrId(direct(plan.code(b.expr), Opcode::Str)?)));
         let mut seen = std::collections::HashSet::new();
         let repeated = plan.regions.iter().any(|r| r.kind == RegionKind::Each);
-        let unique =
-            single
-                && !repeated
-                && opening.aliases.is_empty()
-                && plan.bindings.iter().filter(image).all(|b| {
-                    path(b).is_some_and(|p| inputs.files.contains_key(p) && seen.insert(p))
-                });
+        let unique = single
+            && !repeated
+            && opening.aliases.is_empty()
+            && plan
+                .bindings
+                .iter()
+                .filter(|b| image(b) || stand_in(b))
+                .all(|b| path(b).is_some_and(|p| inputs.files.contains_key(p) && seen.insert(p)));
 
         // The paint can still get a different allocation, scale, transform or fit.
         let thumbnail = |node: exact_plan::NodesRow| {
@@ -230,6 +234,12 @@ pub(super) const ICON: char = '\0';
 // Alias only the stored pixels. Nodes and results keep the source from the plan.
 fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a str {
     aliases.get(source).map_or(source, String::as_str)
+}
+
+/// The source that `row` shows until its own picture is ready, or an empty one.
+fn stand_in<'a>(scene: &'a exact_scene::Snapshot, row: &ImageNodeRow) -> &'a str {
+    let row = scene.row::<exact_scene::ImageStandIn>(row.node);
+    row.map_or("", |(_, source)| source)
 }
 
 impl Cache {
@@ -420,7 +430,7 @@ impl Cache {
         if url.starts_with("app:/") {
             return self.imports.previews.contains_key(url);
         }
-        self.opening.inputs.permits(url)
+        url.starts_with(api::SOURCE_PICTURE) || self.opening.inputs.permits(url)
     }
 
     /// Load `url` for a box of `cover` device pixels, or load it again for a larger box.
@@ -506,6 +516,11 @@ impl Cache {
                     Box::new(move || preview.read().map(Arc::new)) as _,
                 ))
             });
+            #[cfg(feature = "reads")]
+            let held = held.or_else(|| {
+                let file = http.pictures()?.get(url)?;
+                Some((heif::EDGE, Box::new(move || Some(file)) as heif::Read))
+            });
             #[cfg(feature = "providers")]
             let held = held.or_else(|| {
                 let folder = self.opening.inputs.folder.clone()?;
@@ -541,6 +556,13 @@ impl Cache {
         self.current.insert(key.to_owned(), state);
     }
 
+    /// Whether the picture of `row` itself is ready.
+    fn shows(&self, row: &ImageNodeRow) -> bool {
+        let source = self.opening.source(row);
+        let key = raster_key(&self.opening.aliases, &source);
+        matches!(self.current.get(key), Some(State::Ready(_)))
+    }
+
     pub fn resolve(
         &mut self,
         http: &impl Http,
@@ -563,6 +585,9 @@ impl Cache {
                 .item(node)
                 .is_some_and(|it| it.node.generation == generation)
         });
+        for row in rows.iter().filter(|row| !self.shows(row)) {
+            held.insert(raster_key(&self.opening.aliases, stand_in(scene, row)).into());
+        }
         held.extend(self.displayed.values().map(|url| Name::from(url.as_str())));
         self.current.retain(|url, _| held.contains(url.as_str()));
         self.small.retain(|url, _| held.contains(url.as_str()));
@@ -571,6 +596,7 @@ impl Cache {
         let mut photos = HashMap::new();
         let mut sizes = Vec::new();
         let mut scratch = None;
+        let mut retired = Vec::new();
         for row in rows {
             let Some(item) = scene.item(row.node) else {
                 continue;
@@ -583,6 +609,10 @@ impl Cache {
                 let size = (device(item.node.width), device(item.node.height));
                 let cover = needed(row.fit, size);
                 self.start(http, &source, cover, &mut scratch);
+                let stand_in = stand_in(scene, row);
+                if !stand_in.is_empty() && !self.shows(row) {
+                    self.start(http, stand_in, cover, &mut scratch);
+                }
                 let source = raster_key(&self.opening.aliases, &source);
                 let state = self.current.get(source);
                 let key = (row.node, item.node.generation);
@@ -595,7 +625,18 @@ impl Cache {
                     displayed.insert(key, url.to_owned());
                     Some(image.clone())
                 };
-                let asset = ready(source).or_else(|| ready(self.displayed.get(&key)?));
+                let asset = ready(source)
+                    .or_else(|| ready(raster_key(&self.opening.aliases, stand_in)))
+                    .or_else(|| {
+                        let last = self.displayed.get(&key)?;
+                        // Only a replacement on its way keeps a source's picture on screen.
+                        let waiting = matches!(state, None | Some(State::Pending(_)));
+                        if last.starts_with(api::SOURCE_PICTURE) && !waiting {
+                            retired.push(last.clone());
+                            return None;
+                        }
+                        ready(last)
+                    });
                 photos.insert(
                     row.node,
                     Photo {
@@ -622,6 +663,11 @@ impl Cache {
         self.opening.inputs.finish_initial();
         self.opening.items = HashMap::new();
         self.displayed = displayed;
+        for url in retired {
+            if rows.iter().all(|row| row.source != url) {
+                self.current.remove(&url);
+            }
+        }
         (photos, sizes)
     }
 }

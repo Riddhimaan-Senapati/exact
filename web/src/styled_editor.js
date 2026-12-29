@@ -5,7 +5,7 @@ function editorRuns(field){
   field._pairs=[];field._lines=field._indents=null;
   if(!source)return [];
   if(!liveReader/*atoms{*/?.parse||field._atoms?.plain/*}else{*//*}atoms*/)return plain();
-  const value=readerPart(source,65536),rows=value!==undefined&&liveMarkdown(value,'editor',3);
+  const value=readerPart(source),rows=value!==undefined&&liveMarkdown(value,'editor',3);
   if(!rows)return plain();
   const [syntax,pairs,content]=editorFacts({value},'projection');
   const pieces=[
@@ -97,11 +97,12 @@ function styledEditor(){
   function range(a,b){
     const r=document.createRange();
     function point(offset){
-/*fonts{*/      // Many ranges can stand in a long text.
-      let first=0;
+/*fonts{*/      let first=0;
       for(let to=runs.length;first<to;){const at=first+to>>1;if(runs[at][1]<offset)first=at+1;else to=at}
-/*}else{*//*}fonts*/      for(const [i,j,text,,node] of runs/*fonts{*/.slice(first)/*}else{*//*}fonts*/){
-        if(n._lines&&offset===j&&text.endsWith('\n'))continue;
+      for(;first<runs.length;first++){
+        const [i,j,text,,node]=runs[first];
+/*}else{*/      for(const [i,j,text,,node] of runs){
+/*}fonts*/        if(n._lines&&offset===j&&text.endsWith('\n'))continue;
         if(offset<=j&&node.hidden)return [node.parentNode,0];
         // The gap after a marker belongs before the caret.
         const mark=n._lines&&offset===j&&!node.nextSibling&&node.closest('[data-exact-marker]');

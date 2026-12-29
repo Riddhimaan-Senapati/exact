@@ -10,14 +10,22 @@ pub type Result<T> = std::result::Result<T, String>;
 
 /// Check the tools of the hybrid APK's builder and verifier. A source build also needs the
 /// workspace's pinned Rust toolchain and Android target.
-pub fn hybrid_preflight(from_source: bool, _app: Option<&Path>) -> Result<()> {
+pub fn hybrid_preflight(from_source: bool, app: Option<&Path>) -> Result<()> {
     let _tools = hybrid_sdk(from_source)?;
     #[cfg(windows)]
     if let (sdk, Some(root)) = &_tools {
-        windows_host::check_source(root, sdk, _app)?;
+        windows_host::check_source(root, sdk, app)?;
     }
     #[cfg(unix)]
     check_builder()?;
+    // The build bakes the shaders of an app's surfaces. On Linux it fetches the tool itself.
+    let surfaces =
+        |app| crate::surfaces::declared(&crate::hybrid_verify::app_config(app).ok()?).ok();
+    let drawn = app.and_then(surfaces).is_some_and(|rows| !rows.is_empty());
+    if drawn && !cfg!(target_os = "linux") {
+        let tool = std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into());
+        exact_shader_build::SpirvValidator::open(tool)?;
+    }
     Ok(())
 }
 
@@ -56,7 +64,8 @@ pub fn builder_java() -> Result<[(&'static str, std::ffi::OsString); 2]> {
 pub(crate) const NO_SURFACES: &str =
     "Android builds on Windows do not draw app surfaces yet. Build this app on macOS or Linux.";
 
-pub fn check_plain_app(app: &Path) -> Result<()> {
+/// What no Android build on Windows supports.
+pub(crate) fn check_contract_app(app: &Path) -> Result<()> {
     if app.join("app.ts").try_exists().map_err(|e| e.to_string())? {
         return Err("Windows Android builds do not support TypeScript.".into());
     }
@@ -67,8 +76,14 @@ pub fn check_plain_app(app: &Path) -> Result<()> {
     if !crate::surfaces::declared(&config)?.is_empty() {
         return Err(NO_SURFACES.into());
     }
-    if config.get("event_streams").is_some() {
-        return Err("Windows Android builds do not support event_streams.".into());
+    Ok(())
+}
+
+/// An app that a prepared Android host can serve.
+pub fn check_plain_app(app: &Path) -> Result<()> {
+    check_contract_app(app)?;
+    if (crate::hybrid_verify::app_config(app)?.get("event_streams")).is_some() {
+        return Err("An Android host pack has no reader for event_streams. Build the app with an Exact checkout and without --host-pack.".into());
     }
     Ok(())
 }

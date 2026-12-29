@@ -3,9 +3,16 @@
 //! A product names [`COLUMNS`] only when its plan sets such a property, so the table of
 //! kinds, the store, the value rules and admission's part are in no other product.
 use crate::{catalog, panels, support, support::Lower, Admission};
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String};
 use exact_core::scene_delta::columns::{link, Kind, Link, Value};
 use exact_plan::{BindingKind, BindingsRow, Plan};
+
+#[derive(Default)]
+pub struct ColumnState {
+    pub authored: (u32, u32),
+    #[cfg(exact_mac_meter)]
+    pub range: Option<[f32; 3]>,
+}
 
 #[derive(Clone, Copy)]
 pub struct ColumnLink {
@@ -20,7 +27,7 @@ pub struct ColumnLink {
     /// The accessibility state bits a node's columns author, by the scene's table of
     /// states, and a range's value in millionths of its range: what a host is given of
     /// them in the node's authored row.
-    pub state: fn(&exact_core::scene_delta::Properties) -> (u32, u32),
+    pub state: fn(&exact_core::scene_delta::Properties) -> ColumnState,
     /// Admission's part: a carried property is not missing, and a shape the carried
     /// properties select that the core does not mount is.
     pub admit: fn(&Plan, &mut Admission),
@@ -77,11 +84,13 @@ pub const COLUMNS: ColumnLink = ColumnLink {
     lenient: false,
     #[cfg(not(exact_core_product))]
     authored: false,
-    kind: if support::FIELD_PAINT
+    kind: if cfg!(exact_confirm_leave)
+        || support::FIELD_PAINT
         || support::INLINE_ATOMS
         || support::VIDEO_POLICY
         || support::WAKE_ROWS
         || support::ORIENTATION_ROWS
+        || support::KEYBOARD_CONTEXT
         || support::WINDOW_REQUESTS
         || support::KEYBOARD_ACCESSORY
         || support::WRITING_SUGGESTIONS
@@ -89,6 +98,7 @@ pub const COLUMNS: ColumnLink = ColumnLink {
     {
         support::held_kind
     } else {
+        assert!(!cfg!(exact_confirm_leave));
         support::carried
     },
     flags,
@@ -374,41 +384,63 @@ fn flags(
     }
 }
 
-fn state(properties: &exact_core::scene_delta::Properties) -> (u32, u32) {
+fn state(properties: &exact_core::scene_delta::Properties) -> ColumnState {
     let Some(set) = properties.carried() else {
-        return (0, 0);
+        return ColumnState::default();
     };
-    let held = |&&(prop, _, word): &&(u16, u32, &str)| match set.get(prop) {
-        Some(Value::Bool(on)) => (*on && word.is_empty()) || (!*on && word == "false"),
-        Some(Value::Str(text)) => !word.is_empty() && *text == word,
+    let held = |value: &Value, word: &str| match value {
+        Value::Bool(on) => (*on && word.is_empty()) || (!*on && word == "false"),
+        Value::Str(text) => !word.is_empty() && *text == word,
         _ => false,
     };
-    let bits = (catalog::STATES.iter().filter(held)).fold(0, |bits, row| bits | row.1);
+    // Both lists are in property order. A column can supply more than one state rule.
+    let mut states = catalog::STATES;
+    let mut bits = 0;
+    for (column, value) in set.rows() {
+        while let Some((&(prop, bit, word), rest)) = states.split_first() {
+            if prop > *column {
+                break;
+            }
+            if prop == *column && held(value, word) {
+                bits |= bit;
+            }
+            states = rest;
+        }
+    }
     // A range's `aria-valuenow` within `aria-valuemin` (0) and `aria-valuemax` (100), as
     // the current engine's reader of accessibility reads them: a string that is no
     // finite number is the default, and a range that is empty has no value.
     let number = |prop: u16| match set.get(prop) {
         Some(Value::Str(text)) => {
-            let text = text.try_string().ok();
-            Some(text.and_then(|t| t.trim().parse::<f32>().ok().filter(|v| v.is_finite())))
+            Some(text.with_str(|s| s.trim().parse::<f32>().ok().filter(|v| v.is_finite())))
         }
         _ => None,
     };
     let [now, min, max] = catalog::RANGE;
     let Some(now) = number(now) else {
-        return (bits, 0);
+        return ColumnState {
+            authored: (bits, 0),
+            ..Default::default()
+        };
     };
     let min = number(min).flatten().unwrap_or(0.);
     let max = number(max).flatten().unwrap_or(100.);
-    let fraction = if max - min > 0. {
-        (now.unwrap_or(min).clamp(min, max) - min) / (max - min)
-    } else {
-        0.
-    };
-    (
-        bits | catalog::VALUED,
-        crate::vocab::f64_round(f64::from(fraction * 1e6)) as u32,
-    )
+    if max <= min {
+        return ColumnState {
+            authored: (bits | catalog::VALUED, 0),
+            ..Default::default()
+        };
+    }
+    let value = now.unwrap_or(min).clamp(min, max);
+    let fraction = (value - min) / (max - min);
+    ColumnState {
+        authored: (
+            bits | catalog::VALUED,
+            crate::vocab::f64_round(f64::from(fraction * 1e6)) as u32,
+        ),
+        #[cfg(exact_mac_meter)]
+        range: Some([min, max, value]),
+    }
 }
 
 /// The column kind for a property, including selected screen requests.
@@ -459,23 +491,21 @@ pub(crate) fn rule_of(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> 
     })
 }
 
-fn admit(p: &Plan, a: &mut Admission) {
+fn admit_carried(a: &mut Admission) {
     let carried = |key: &String| {
         let name = key.strip_prefix("prop.")?;
         let row = catalog::PROPS.iter().find(|row| row.1 == name)?;
         support::carried(row.0)
     };
-    let held: Vec<String> = (a.missing.keys())
-        .filter(|key| carried(key).is_some())
-        .cloned()
-        .collect();
-    for key in held {
-        a.missing.remove(&key);
-    }
+    a.missing.retain(|key, _| carried(key).is_none());
+}
+
+fn admit(p: &Plan, a: &mut Admission) {
+    admit_carried(a);
     // A panel is refused only beside a carried property: a plan that sets none is
     // admitted as it was before the columns, whichever links admission is run with.
     let panels = if authored_columns(p) {
-        panels::deferred(p)
+        panels::sites::<false>(p).count()
     } else {
         0
     };
@@ -523,10 +553,13 @@ fn publish_status(
 /// carries, since the panel link is what would run it.
 #[inline]
 fn admit_tabbed(p: &Plan, a: &mut Admission) {
-    (COLUMNS.admit)(p, a);
+    admit_carried(a);
+    let (literals, unwrapped) = crate::tabs::panel_counts(p);
+    if literals > 0 && authored_columns(p) {
+        a.count_str("navigation.tab-panel", literals, true);
+    }
     a.missing.remove("navigation.tab-panel");
-    let unwrapped = crate::tabs::unwrapped_panels(p);
-    a.count("navigation.tab-panel-role".into(), unwrapped, false);
+    a.count_str("navigation.tab-panel-role", unwrapped, false);
 }
 
 #[cfg(test)]

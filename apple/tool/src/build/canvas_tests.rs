@@ -61,6 +61,14 @@ fn canvas_button_hints_follow_the_plan_or_reload_capability() {
             assert_eq!(flags.contains("exact_app_upload"), app_upload);
             assert_eq!(flags.contains("exact_app_download"), app_download);
             assert_eq!(flags.contains("exact_app_secrets"), app_secrets);
+            assert!(!flags.contains("exact_delivery_check"));
+            let updates = Configuration {
+                delivery_check: true,
+                ..config
+            };
+            assert!(updates
+                .rust_flags(fixed, false)
+                .contains("exact_delivery_check"));
         }
         let flags = Configuration::for_plan(&plan, true)
             .rust_flags(Host::Resident(ResidentKind::Canvas), true);
@@ -153,7 +161,7 @@ fn canvas_shim_selects_the_call_provider_for_each_host() {
                 app_secrets: false,
             },
             bundled,
-            canvas,
+            None,
         ),
         (
             Host::Standalone {
@@ -165,23 +173,26 @@ fn canvas_shim_selects_the_call_provider_for_each_host() {
                 app_secrets: false,
             },
             canvas,
-            canvas,
+            None,
         ),
-        (resident, canvas, remote),
+        (Host::Resident(ResidentKind::Canvas), canvas, Some(canvas)),
+        (resident, canvas, Some(remote)),
     ] {
         let shim = Shim::write(&app, out.path(), host, false, None).unwrap();
         let manifest: toml::Value =
             toml::from_str(&fs::read_to_string(shim.manifest).unwrap()).unwrap();
-        for (name, expected) in [
-            ("exact-apple-session", session),
-            ("exact-apple-development", development),
-        ] {
-            assert_eq!(
-                manifest["dependencies"][name]["features"],
-                toml::Value::try_from(expected).unwrap(),
-                "{name}"
-            );
-        }
+        let deps = &manifest["dependencies"];
+        assert_eq!(
+            deps["exact-apple-session"]["features"],
+            toml::Value::try_from(session).unwrap()
+        );
+        assert_eq!(
+            deps.get("exact-apple-development")
+                .map(|row| &row["features"]),
+            development
+                .map(|features| toml::Value::try_from(features).unwrap())
+                .as_ref()
+        );
     }
 }
 
@@ -339,6 +350,7 @@ fn canvas_input_only_registry_matches_the_product_capture_entries() {
             completion: true,
             commands: true,
             autofocus: true,
+            number: false,
             next: false,
             prompt_return: false,
             image_queue_probe: false,
@@ -712,7 +724,14 @@ component App:
             app_download: false,
             app_secrets: false,
         };
-        let config = Configuration::for_host(&plan, host);
+        let mut config = Configuration::for_host(&plan, host);
+        config.widget_values = !declares_activities;
+        assert_eq!(
+            config
+                .rust_flags(host, false)
+                .contains("exact_widget_values"),
+            !declares_activities
+        );
         assert_eq!(config.activities, declares_activities);
         assert_eq!(
             config.rust_flags(host, false).contains("exact_activities"),
@@ -802,4 +821,23 @@ fn one_library_links_the_crate_once_for_its_drawer_and_its_queries() {
     assert!(!config
         .rust_flags(host, false)
         .contains("'exact_wall_clock'"));
+}
+
+#[test]
+fn canvas_keyboard_context_follows_the_plan_or_reload_capability() {
+    for (attrs, selected) in [("", false), (r#"-exact-keyboard-context="word""#, true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    input aria-label=\"Word\" {attrs}\n"
+        ))
+        .unwrap();
+        for resident in [false, true] {
+            let recipe = prebuilt::Recipe::new(ResidentKind::Canvas);
+            let config = Configuration::for_plan(&plan, resident);
+            let flags = recipe.rust_flags(resident, Some(config));
+            assert_eq!(
+                flags.contains("exact_keyboard_context"),
+                resident || selected
+            );
+        }
+    }
 }

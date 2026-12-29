@@ -8,7 +8,7 @@ use crate::generated::{ColorRole, COLOR_ROLES};
 use crate::gradient::ColorText;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::RwLock;
 
 fn strip_prefix_ascii_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let head = text.get(..prefix.len())?;
@@ -30,7 +30,6 @@ fn eq_ascii_no_ws(text: &str, target: &str) -> bool {
 }
 
 fn role_flat(text: &str) -> Option<u8> {
-    let text = text.trim();
     let var = strip_prefix_ascii_ci(text, "var(--exact-");
     let exact = match var {
         Some(rest) => Some(&rest[..rest.find([',', ')'])?]),
@@ -69,19 +68,18 @@ fn neutral_named(name: &str, css: &str) -> Option<u8> {
 /// Exact role's bare name is not a colour.
 pub fn role(text: &str) -> Option<u8> {
     let text = text.trim();
-    // The tint as the web writes it (`reference_css`).
-    if let Some(name) =
-        strip_prefix_ascii_ci(text, "var(--exact-accent,").and_then(|rest| rest.strip_suffix(')'))
-    {
-        return role_flat(name)
-            .filter(|&id| role_of(id).is_some_and(web_accent))
-            .or_else(|| neutral_named("AccentColor", name));
-    }
-    // The ink on the accent as the web writes it (`reference_css`).
-    if let Some(name) = strip_prefix_ascii_ci(text, "var(--exact-accent-text,")
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        return neutral_named("AccentColorText", name);
+    if let Some(function) = text.strip_suffix(')') {
+        // Only var() can name a role. The accent and its ink use their fallback
+        // to preserve the original name when reading back the browser's CSS.
+        let value = strip_prefix_ascii_ci(function, "var(--exact-")?;
+        if let Some(name) = strip_prefix_ascii_ci(value, "accent,") {
+            return role_flat(name.trim())
+                .filter(|&id| role_of(id).is_some_and(web_accent))
+                .or_else(|| neutral_named("AccentColor", name));
+        }
+        if let Some(name) = strip_prefix_ascii_ci(value, "accent-text,") {
+            return neutral_named("AccentColorText", name);
+        }
     }
     role_flat(text)
 }
@@ -160,21 +158,6 @@ pub fn role_pair(id: u8, column: Column) -> ColorValue {
 /// (transparent for no role).
 pub fn role_fallback(id: u8) -> ColorValue {
     role_pair(id, column())
-}
-
-/// One `-exact-platform-color()`: a native name per platform, and the fallback.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlatformColor {
-    /// `UIColor`'s class property, or `named:<Asset>`.
-    pub ios: Option<Box<str>>,
-    /// `NSColor`'s class property, or `named:<Asset>`.
-    pub macos: Option<Box<str>>,
-    /// A CSS colour for the web.
-    pub web: Option<Box<str>>,
-    /// What every other host shows: a colour or a `light-dark()` pair.
-    pub fallback: ColorValue,
-    /// The function as written, canonical: what the wire carries.
-    pub text: Box<str>,
 }
 
 /// What a host reported each reference resolves to (LLP 1095 D1), by
@@ -289,7 +272,7 @@ pub fn references(macos: bool) -> Vec<(ColorValue, Box<str>)> {
         .filter_map(|(i, r)| {
             let name = if macos { r.macos } else { r.ios };
             let id = u8::try_from(i).ok()?;
-            (!name.is_empty()).then(|| (ColorValue::Role(id), name.into()))
+            (!name.is_empty() && name != "@fallback").then(|| (ColorValue::Role(id), name.into()))
         })
         .collect();
     if let Ok(table) = PLATFORM.lock() {
@@ -307,7 +290,10 @@ pub fn references(macos: bool) -> Vec<(ColorValue, Box<str>)> {
     out
 }
 
+mod platform;
 mod session;
+use platform::PLATFORM;
+pub use platform::{intern_literals, native_name_ok, parse_platform, platform, PlatformColor};
 pub use session::{
     bind, bound, generation, install, installed, overrides, set_overrides, Installed, Roles,
     RolesScope,
@@ -644,136 +630,6 @@ pub fn overridden(id: u8) -> Option<ColorValue> {
     }
 }
 
-/// Interned `-exact-platform-color()`s. A plan names a few; the runner admits one
-/// only as a plan literal (LLP 1095 D3), and the cap bounds the table
-/// whatever else parses one.
-static PLATFORM: Mutex<Vec<Arc<PlatformColor>>> = Mutex::new(Vec::new());
-const PLATFORM_CAP: usize = 1024;
-
-/// A `-exact-platform-color()` by id.
-pub fn platform(id: u16) -> Option<Arc<PlatformColor>> {
-    PLATFORM.lock().ok()?.get(usize::from(id)).cloned()
-}
-
-/// Whether a native name has the shape of one a host may look up: a class
-/// colour's name (`[a-z][A-Za-z0-9]*Color`), or an asset catalogue colour.
-/// The Apple host resolves only the documented class colours
-/// (`SystemColorNames.swift`); any other name shows the fallback there, as a
-/// name the OS lacks does.
-pub fn native_name_ok(name: &str) -> bool {
-    if let Some(asset) = name.strip_prefix("named:") {
-        return !asset.is_empty()
-            && asset
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-./ ".contains(c));
-    }
-    name.len() > 5
-        && name.ends_with("Color")
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
-/// Intern every `-exact-platform-color()` written in `text` (a plan literal: a
-/// colour, or a composite value holding some), so a host's first report
-/// resolves it before any branch selects it (LLP 1095 D9). One that does
-/// not parse is left for the row's own parse to refuse.
-pub fn intern_literals(text: &str) {
-    let mut rest = text;
-    while let Some(at) = rest.find("-exact-platform-color(") {
-        let call = &rest[at..];
-        let mut depth = 0usize;
-        let close = call.char_indices().find_map(|(i, c)| {
-            match c {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(i);
-                    }
-                }
-                _ => {}
-            }
-            None
-        });
-        let Some(close) = close else {
-            return;
-        };
-        parse_platform(&call[..=close]);
-        rest = &call[close + 1..];
-    }
-}
-
-/// `-exact-platform-color(<platform> <name>, …, <fallback>)` (LLP 1095 D3), interned.
-/// The fallback is a colour or a `light-dark()` pair, never a reference.
-pub fn parse_platform(text: &str) -> Option<ColorValue> {
-    let inner = text
-        .trim()
-        .strip_prefix("-exact-platform-color(")?
-        .strip_suffix(')')?;
-    let mut parts = [""; 3];
-    let mut nparts = 0usize;
-    let (mut depth, mut start) = (0i32, 0);
-    for (i, c) in inner.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
-                if nparts == parts.len() {
-                    return None;
-                }
-                parts[nparts] = inner[start..i].trim();
-                nparts += 1;
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    let fallback_text = inner[start..].trim();
-    let fallback = super::ColorValue::parse_pair(fallback_text)
-        .or_else(|| Color::parse(fallback_text).map(ColorValue::Fixed))?;
-    let (mut ios, mut macos, mut web) = (None, None, None);
-    for &part in &parts[..nparts] {
-        let (platform, name) = part.split_once(char::is_whitespace)?;
-        let name = name.trim();
-        let slot = match platform {
-            "ios" if native_name_ok(name) => &mut ios,
-            "macos" if native_name_ok(name) => &mut macos,
-            "web" if !name.is_empty() && !name.contains(['{', '}', ';']) => &mut web,
-            _ => return None,
-        };
-        if slot.replace(name).is_some() {
-            return None;
-        }
-    }
-    let mut canonical = String::with_capacity(inner.len() + 28);
-    canonical.push_str("-exact-platform-color(");
-    for (platform, name) in [("ios", ios), ("macos", macos), ("web", web)] {
-        if let Some(n) = name {
-            canonical.push_str(platform);
-            canonical.push(' ');
-            canonical.push_str(n);
-            canonical.push_str(", ");
-        }
-    }
-    crate::gradient::color_css(&mut canonical, fallback);
-    canonical.push(')');
-    let mut table = PLATFORM.lock().ok()?;
-    if let Some(i) = table.iter().position(|p| *p.text == *canonical) {
-        return Some(ColorValue::Platform(u16::try_from(i).ok()?));
-    }
-    if table.len() >= PLATFORM_CAP {
-        return Some(fallback);
-    }
-    table.push(Arc::new(PlatformColor {
-        ios: ios.map(Box::<str>::from),
-        macos: macos.map(Box::<str>::from),
-        web: web.map(Box::<str>::from),
-        fallback,
-        text: canonical.into(),
-    }));
-    Some(ColorValue::Platform(u16::try_from(table.len() - 1).ok()?))
-}
-
 /// A reference's CSS for the browser and for canonical text: a CSS system
 /// colour as is; an Exact role as `var(--exact-<role>, <fallback>)`, which a
 /// page's sheet may define (WebKit's own dynamic colour) and which reads
@@ -1061,6 +917,8 @@ mod tests {
     fn roles_answer_to_css_and_webkit_names_and_their_own_css() {
         let id = role("-exact-secondary-label").unwrap();
         assert_eq!(role("-Exact-Secondary-Label"), Some(id));
+        assert_eq!(role("  VaR(--Exact-Secondary-Label)  "), Some(id));
+        assert_eq!(role("light-dark(red, blue)"), None);
         assert_eq!(
             role("secondary-label"),
             None,
@@ -1143,7 +1001,13 @@ mod tests {
             );
             assert_eq!(ColorValue::parse_light_dark(&css), Some(tint));
         }
-        for name in ["Highlight", "CanvasText", "ButtonText"] {
+        for name in [
+            "Highlight",
+            "CanvasText",
+            "ButtonText",
+            "SelectedItem",
+            "SelectedItemText",
+        ] {
             css.clear();
             reference_css(
                 &mut css,
@@ -1331,6 +1195,7 @@ mod tests {
             ("AccentColorText", "AccentColor"),
             ("ButtonText", "ButtonFace"),
             ("HighlightText", "Highlight"),
+            ("SelectedItemText", "SelectedItem"),
             ("FieldText", "Field"),
         ];
         // Every other role is a text's colour: the labels, the links, the
@@ -1344,7 +1209,10 @@ mod tests {
                     && !name.ends_with("fill")
                     && !name.ends_with("separator")
                     && !["Canvas", "Field", "ButtonFace", "Highlight"].contains(&name)
-                    && name != "AccentColorText"
+                    && !matches!(
+                        name,
+                        "AccentColorText" | "SelectedItem" | "SelectedItemText"
+                    )
             })
             .map(|r| {
                 if is_css_system(r) {
@@ -1389,47 +1257,6 @@ mod tests {
         }
         assert_eq!(role("var(--exact-accent-text, #fff)"), None);
         assert_eq!(role("var(--exact-accent, light-dark(#fff, #000))"), None);
-    }
-
-    #[test]
-    fn a_platform_color_is_interned_with_a_required_fallback() {
-        let a = parse_platform("-exact-platform-color(ios systemMintColor, macos systemMintColor, light-dark(#00c7be, #63e6e2))").unwrap();
-        let b = parse_platform(
-            "-exact-platform-color(macos systemMintColor,ios systemMintColor,light-dark(#00c7be,#63e6e2))",
-        )
-        .unwrap();
-        assert_eq!(a, b, "one canonical form, one id");
-        let ColorValue::Platform(id) = a else {
-            panic!("{a:?}")
-        };
-        let p = platform(id).unwrap();
-        assert_eq!(p.ios.as_deref(), Some("systemMintColor"));
-        assert_eq!(a.resolve(true), Color(0x63e6_e2ff));
-        assert!(
-            parse_platform("-exact-platform-color(ios systemMintColor)").is_none(),
-            "no fallback"
-        );
-        assert!(parse_platform("-exact-platform-color(ios _privateColor, #000)").is_none());
-        assert!(parse_platform("-exact-platform-color(ios new, #000)").is_none());
-        assert!(
-            parse_platform("-exact-platform-color(ios labelColor, label)").is_none(),
-            "a reference is no fallback"
-        );
-        assert!(parse_platform("-exact-platform-color(android x, #000)").is_none());
-        assert!(parse_platform("-exact-platform-color(ios named:Brand, #c8102e)").is_some());
-    }
-
-    #[test]
-    fn a_literals_platform_colours_are_interned_wherever_they_stand() {
-        let a = "-exact-platform-color(ios rolesTestLiteralAColor, light-dark(#010203, #040506))";
-        let b = "-exact-platform-color(ios rolesTestLiteralBColor, #070809)";
-        intern_literals(&format!(
-            "linear-gradient({a}, transparent), 0 1px {b}, -exact-platform-color("
-        ));
-        let names: Vec<_> = references(false).into_iter().map(|(_, n)| n).collect();
-        for name in ["rolesTestLiteralAColor", "rolesTestLiteralBColor"] {
-            assert!(names.iter().any(|n| &**n == name), "{name}");
-        }
     }
 
     #[test]

@@ -42,6 +42,15 @@ mod popover_stack;
 #[path = "dialogs/context_menus.rs"]
 mod context_menus;
 
+#[cfg(all(
+    exact_native,
+    exact_dialogs,
+    exact_android_canvas,
+    exact_popover_anchor
+))]
+#[path = "dialogs/areas.rs"]
+mod areas;
+
 #[cfg(not(exact_dialogs))]
 #[path = "dialogs/unlinked.rs"]
 mod unlinked;
@@ -373,7 +382,7 @@ mod dialog_tests {
         button "Drop" press=drop testId="drop"
         button "Leave" press=drop popovertarget="late" popovertargetaction="hide" testId="leave"
       button "Plain" popovertarget="plain" testId="open-plain"
-      column id="plain" popover="auto" position-area="top" aria-label="Plain":
+      column id="plain" popover="auto" aria-label="Plain":
         button "Hide" popovertarget="plain" popovertargetaction="hide" testId="hide-plain"
 "#;
         let mut now = 0;
@@ -451,7 +460,14 @@ mod dialog_tests {
             + r#"      dialog id="ask" aria-label="Ask":
         button "Done" commandfor="ask" command="close"
 "#;
-        for (source, left_open) in [(source, 0), (&menu, 1)] {
+        // `close` leaves the popover open, so it moves to its default place at once.
+        let kept = source
+            .replace("column id=\"late\"", "dialog id=\"late\"")
+            .replace(
+                "popovertarget=\"late\" popovertargetaction=\"hide\"",
+                "commandfor=\"late\" command=\"close\"",
+            );
+        for (source, left_open, holds) in [(source, 0, 1), (&menu, 1, 1), (&kept, 1, 0)] {
             let (mut session, mut scene) = boot_popovers(source);
             let mut held = 0;
             for name in ["open-late", "leave"] {
@@ -463,12 +479,12 @@ mod dialog_tests {
                     let row = tail.dialogs.iter().find(|row| row.place.is_some());
                     let place = row.filter(|row| tail.open_stack.contains(&row.node));
                     if let Some([anchor, ..]) = place.and_then(|row| row.place) {
-                        assert_ne!(anchor, 0, "{name}");
+                        assert!(anchor != 0 || (holds == 0 && name == "leave"), "{name}");
                         held += u32::from(anchor == u32::MAX);
                     }
                 }
             }
-            assert_eq!(held, 1);
+            assert_eq!(held, holds);
             assert_eq!(scene.dialogs.as_ref().unwrap().open_stack.len(), left_open);
         }
     }

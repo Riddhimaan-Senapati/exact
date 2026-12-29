@@ -43,7 +43,7 @@ component App:
     )
     .unwrap();
     let hooks = std::collections::BTreeMap::from(
-        guarded_turn(&crate::plan::Plan::new(&plan), false).unwrap(),
+        guarded_turn(&crate::plan::Plan::new(&plan), false, "").unwrap(),
     );
     for (hook, notes) in [("guard", 4), ("hold", 3)] {
         let restored = &hooks[format!("/*{hook}.restore*/").as_str()];
@@ -304,8 +304,16 @@ fn the_transaction_selects_owners_failure_handlers_and_newest_sends() {
         assert_eq!(found, expected, "{text}");
     }
     // Every choice of the template is resolved.
-    for runtime in [newest, queued, handled, prepared, owned] {
+    for runtime in [&newest, &queued, &handled, &prepared, &owned] {
         assert!(!runtime.contains("{*/"), "{runtime}");
+    }
+    let continuation = emit(&["scheduled"]);
+    assert!(continuation.contains("turn(m.then)"));
+    assert!(!continuation.contains("m.waiting"));
+    for runtime in [&continuation, &queued, &handled, &prepared, &owned] {
+        let (_, land) = runtime.split_once("function land(){").unwrap();
+        let (body, _) = land.split_once("return verdict=result;").unwrap();
+        assert!(!body.contains('\n'), "uncompacted scheduler: {body}");
     }
 }
 
@@ -515,5 +523,18 @@ component App:
                 );
             }
         }
+    }
+}
+
+#[test]
+fn the_inspector_only_lists_touch_callout_when_bound() {
+    for attr in ["", " -webkit-touch-callout=\"none\""] {
+        let compiled = contract::compile(&format!(
+            "component App:\n  view:\n    text \"Hold\"{attr}\n"
+        ))
+        .unwrap();
+        let mut schema = String::new();
+        push_host_style_schema(&Plan::new(&compiled), &mut schema);
+        assert_eq!(schema.contains("\"touch_callout\":"), !attr.is_empty());
     }
 }

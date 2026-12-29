@@ -141,6 +141,8 @@ modules = [
 ]
 # Pictures that an app's own module saved (LLP 1271.003 D1).
 own-pictures = ["artwork", "dep:exact-fs"]
+# Boxes with a `scale` (LLP 1271.005 D5).
+scales = ["display/poses"]
 # The date, zone and locale (LLP 1271.004 D2).
 place = ["display/place", "windows/Globalization", "windows/Foundation_Collections", "windows/System_UserProfile", "windows-sys/Win32_System_SystemInformation", "windows-sys/Win32_System_Time"]
 # Give the embedding the app's writes, sample rows and saved values to store.
@@ -205,7 +207,8 @@ player = [
     "file-picker",
     "picker-result",
     "reorder-steps",
-    "slider",
+    "pointers",
+    "exact-core-plan/pointer-events",
     "dep:windows-core",
     "dep:exact-fs",
     "windows-sys/Win32_Storage_FileSystem",
@@ -228,6 +231,7 @@ player = [
     "windows/Foundation",
 ]
 clipboard-write = ["windows/Win32_System_DataExchange", "windows/Win32_System_Memory", "windows/Win32_System_Ole"]
+clipboard-image = ["modules", "own-pictures", "clipboard-write", "exact-linux-api/photos", "windows/Win32_Graphics_Gdi"]
 clipboard-paste = ["clipboard-write"]
 text-drag = [
     "copy-text",
@@ -305,6 +309,9 @@ files = [
     "windows/Win32_Storage_FileSystem",
 ]
 directwrite = [
+    "dep:exact-core",
+    "dep:exact-schema",
+    "display/sized-buttons",
     "display/drawn-tiles",
     "dep:windows-numerics",
     "windows/Win32_Graphics_DirectWrite",
@@ -316,6 +323,7 @@ surface-readback = ["warp"]
 quads = ["warp", "windows/Win32_Graphics_Direct3D_Fxc"]
 
 [dependencies]
+exact-core = { path = "../../engine/core", optional = true }
 base64 = { version = "0.23", optional = true }
 exact-linux-api = { path = "../linux/api", optional = true }
 image = { version = "0.25.10", default-features = false, optional = true }
@@ -394,10 +402,12 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Security",
     "Win32_Storage_Xps",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_JobObjects",
     "Win32_System_StationsAndDesktops",

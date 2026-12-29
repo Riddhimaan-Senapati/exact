@@ -23,7 +23,7 @@ mod atoms;
 // A host made for one app links this crate too, without the readers of features it lacks.
 #[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub mod command;
-pub use atoms::{check_atoms, check_canvas_atoms};
+pub use atoms::{check_atoms, check_canvas_atoms, plan_uses_markdown_field};
 mod decorations;
 pub use decorations::check_decorations;
 mod development;
@@ -68,7 +68,9 @@ pub use reach::{instruction, kinds, Reach};
 pub mod reader;
 mod style;
 mod style_entries;
-pub use style::{app_accent, follows_view, font_stack, loaded_input, record_texts};
+pub use style::{
+    accent_follows_dial, app_accent, follows_view, font_stack, loaded_input, record_texts,
+};
 use style_entries::style_entries;
 mod terminal;
 pub mod tier2;
@@ -124,6 +126,7 @@ fn changes_colours(plan: &Plan) -> bool {
 
 /// The code storage and evaluator features an archive needs for this plan.
 pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
+    use exact_core_plan::BindingKey;
     exact_plan::code_links::Archive {
         paged: plan.needs_code_paging(),
         defaults: !plan.declared_defaults().is_empty(),
@@ -145,8 +148,17 @@ pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
         text_language: exact_core_plan::text_language(plan),
         text_size_limit: exact_core_plan::text_size_limit(plan),
         decoration_ink: exact_core_plan::decoration_ink(plan),
+        numerals: plan
+            .bindings
+            .iter()
+            .any(|b| b.is_style(exact_kernel_style::StyleId::ContentTransition)),
         accent_roles: predicates::follows_accent(plan),
         theme_modes: changes_colours(plan),
+        confirm_leave: exact_core_plan::binds_column(
+            plan,
+            exact_core_plan::vocab::PropId::ConfirmLeave as u16,
+        ),
+        visit_visible: plan.covered_slot().is_some(),
         dials: plan.has_dials(),
     }
 }
@@ -298,9 +310,16 @@ fn link_product<const EMIT: bool>(
     }
     let public_account = host == AdmissionHost::AndroidCanvas && p.account_call().is_some();
     if matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
+        base_links.native = Some(if host == AdmissionHost::AppKit {
+            &NativeTables::APPKIT_WINDOW
+        } else {
+            &NativeTables::UIKIT_WINDOW
+        });
         base_links = split_readers(base_links, false);
     } else if p.reads_split() {
         return Err(Plan::SPLIT_REMEDY.into());
+    } else if p.visits_follow_split() {
+        return Err(Plan::VISIT_SPLIT_REMEDY.into());
     } else if public_account {
         base_links = android_accounts(base_links, p);
     }
@@ -310,18 +329,21 @@ fn link_product<const EMIT: bool>(
         base_links,
         with_images,
         EMIT && host != AdmissionHost::AndroidCanvas,
+        false,
         intents,
         sites,
     )?;
     let used = &admission.used;
     let has = |key: &str| used.contains_key(key);
     let android = host == AdmissionHost::AndroidCanvas;
-    let leaves_app = has("command.openURL") || has("command.share");
+    let leaves_app = has("command.openURL") || has("command.share") || has("command.showFile");
     if android && leaves_app && !exact_core_plan::ANDROID_URL_BRIDGE {
-        return Err("Android openURL and share require --cfg exact_android_open_url".into());
+        return Err(
+            "Android openURL, share and showFile require --cfg exact_android_open_url".into(),
+        );
     }
     native::require_presenters(p, native_target)?;
-    let any = reach != Reach::Plan;
+    let any = matches!(reach, Reach::Expressions | Reach::Development);
     let session =
         reach == Reach::Expressions || exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, any)?;
@@ -340,8 +362,14 @@ fn link_product<const EMIT: bool>(
     if any || has("style.order") {
         out.push_str(exact_plan::code_links::ITEM_ORDER);
     }
+    if any || exact_core_plan::uses_safe_alignment(p) {
+        out.push_str(exact_plan::code_links::SAFE_ALIGNMENT);
+    }
     if any || exact_core_plan::uses_fixed(p) {
         out.push_str(exact_plan::code_links::FIXED_BOXES);
+    }
+    if any || plan_uses_native_slots(p) {
+        out.push_str(exact_plan::code_links::NATIVE_SLOTS);
     }
     if any || has("style.fit") {
         out.push_str(exact_plan::code_links::TEXT_FIT);
@@ -356,6 +384,9 @@ fn link_product<const EMIT: bool>(
     if any || host == AdmissionHost::UIKit && has("style.max_text_size") {
         out.push_str(exact_plan::code_links::TEXT_SIZE_LIMIT);
     }
+    if any || has("style.content_transition") {
+        out.push_str(exact_plan::code_links::NUMERALS);
+    }
     if any || has("style.text_decoration_color") {
         out.push_str(exact_plan::code_links::DECORATION_INK);
     }
@@ -367,6 +398,9 @@ fn link_product<const EMIT: bool>(
     }
     if p.has_dials() {
         out.push_str(exact_plan::code_links::DIALS);
+    }
+    if p.has_restoration_state() {
+        out.push_str(exact_plan::code_links::RESTORATION_STATE);
     }
     if any || p.has_surface_colors() {
         out.push_str(exact_plan::code_links::SURFACE_COLORS);
@@ -388,6 +422,12 @@ fn link_product<const EMIT: bool>(
     }
     if any || p.has_http_context() {
         out.push_str(exact_plan::code_links::REREADS);
+    }
+    if any || has("prop.confirmLeave") {
+        out.push_str(exact_plan::code_links::CONFIRM_LEAVE);
+    }
+    if any || p.covered_slot().is_some() {
+        out.push_str(exact_plan::code_links::VISIT_VISIBLE);
     }
     if any || has("table.route_results") {
         out.push_str(exact_plan::code_links::ROUTE_RESULTS);
@@ -577,7 +617,7 @@ fn link_product<const EMIT: bool>(
         } else if !has("opcode.Send") {
             "READS"
         } else {
-            let call_sends = has("send.sources") || activity;
+            let call_sends = has("send.sources") || has("send.@share") || activity;
             match (call_sends, has("send.scheduled")) {
                 (true, true) => "SOURCES",
                 (true, false) => "CALL_SENDS",
@@ -662,19 +702,28 @@ fn link_product<const EMIT: bool>(
     let groups =
         selection && exact_core_plan::uses_selection_group(p, host == AdmissionHost::UIKit);
     let native_mask = native_mask | u8::from(groups) * plan::native_tables::PRESENTATION;
-    let native = if native_mask == 0 && !paragraphs && !groups && !sheet_headers {
-        "None".to_owned()
-    } else {
-        let mut tables =
-            format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
-        if paragraphs || groups {
-            write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
-        }
-        if sheet_headers {
-            tables.push_str(".with_sheet_headers()");
-        }
-        format!("Some(const {{ &{tables} }})")
-    };
+    let vertical = host == AdmissionHost::AppKit && (any || has("style.writing_mode"));
+    let restart = has("command.restartSession");
+    let native =
+        if !restart && !vertical && native_mask == 0 && !paragraphs && !groups && !sheet_headers {
+            "None".to_owned()
+        } else {
+            let mut tables =
+                format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
+            if restart {
+                tables.push_str(".with_session_restart()");
+            }
+            if vertical {
+                tables.push_str(".with_vertical_text()");
+            }
+            if paragraphs || groups {
+                write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
+            }
+            if sheet_headers {
+                tables.push_str(".with_sheet_headers()");
+            }
+            format!("Some(const {{ &{tables} }})")
+        };
     // The text and field paint that only this plan's own link can hold.
     let mut own = String::new();
     let canvas = host == AdmissionHost::AndroidCanvas;
@@ -747,7 +796,9 @@ fn link_product<const EMIT: bool>(
     select(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
-            || host == AdmissionHost::UIKit && has("command.showPicker")
+            || host == AdmissionHost::UIKit
+                && (has("command.openURL.reply") || has("command.canOpenURL"))
+            || (apple || android) && has("command.showPicker")
             || android && plan::any_command(p, |name, n| plan::frame_command(name, n as usize))
             || (android || apple)
                 && (plan_uses_element_scroll(p)
@@ -757,7 +808,7 @@ fn link_product<const EMIT: bool>(
                     || has("command.motion")
                     || has("command.requestPictureInPicture")
                     || has("command.exitPictureInPicture"))
-            || apple && has("send.commitTextRange")
+            || apple && (has("send.commitTextRange") || has("send.@share"))
             || apple && plan::document_commands_required(p)
             || host == AdmissionHost::AppKit
                 && (has("command.saveFile.text")
@@ -766,7 +817,7 @@ fn link_product<const EMIT: bool>(
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let mut decoder = native::decoder_link(p, property_mask, reach);
-    if reach == Reach::Expressions {
+    if matches!(reach, Reach::Expressions | Reach::Updates) {
         let own = exact_core_plan::kinds(p, used).join(" ");
         write!(decoder, "{}{own:?})", exact_plan::code_links::KINDS).unwrap();
     }

@@ -896,6 +896,10 @@ fn an_ios_update_names_the_parts_of_the_drawing_code_that_it_needs() {
             &["color:system-red"],
         ),
         (
+            r#"circle r=4 fill=(r > 5 ? "-exact-system-red" : "blue")"#,
+            &["color:system-red"],
+        ),
+        (
             "circle r=4 stroke=\"red\" stroke-dasharray=4 pathLength=9",
             &[],
         ),
@@ -979,6 +983,25 @@ fn stage(installed: &Names, after: &exact_plan::Plan, listed: Names) -> String {
     let signed = fixture.signed(1, &update);
     let staged = fixture.open().stage_update(signed.input(), signed::SCHEMA);
     staged.map_or_else(|error| error.to_string(), |_| "staged".into())
+}
+
+#[test]
+fn an_ios_update_keeps_the_placed_sheet_at_its_installed_route_number() {
+    let source = ROUTES
+        .replace(" split Home width=240 minWidth=600", "")
+        .replace(
+            r#"detents="medium,large" sizing="form" width=420 undimmed="medium""#,
+            r#"-exact-sheet-placement="leading""#,
+        );
+    let installed = ios_needs(&contract::compile(&source).unwrap());
+    let above = source.replace("    draft", "    info \"/info\"\n    draft")
+        + "component Info:\n  view:\n    text \"Info\"\n";
+    let after = contract::compile(&above).unwrap();
+    let refused = stage(&installed, &after, ios_needs(&after));
+    assert!(
+        refused.contains("route settings, which only a new binary can change"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -1081,7 +1104,7 @@ fn an_ios_update_keeps_the_canvas_worlds_of_the_installed_app() {
         }
         let data = bootstrap(&signed_root()).to_string().into_bytes();
         let path = bundle.path();
-        let bytes = record_ios_needs(path, Some(data), plan, path, &manifest);
+        let bytes = record_ios_needs(path, Some(data), plan, path, &manifest, false);
         let recorded: exact_delivery::DeliveryBootstrap =
             serde_json::from_slice(&bytes.unwrap().unwrap()).unwrap();
         let mut names = recorded.linked_capabilities;
@@ -1191,10 +1214,19 @@ component Status
     fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
     let manifest = contract::Manifest::read(app.path()).unwrap();
     let plan = contract::compile_path(&app.path().join("app.contract")).unwrap();
-    fs::write(app.path().join("ExactDragReads.json"), r#"["app:/data"]"#).unwrap();
+    for table in ["ExactDragReads.json", "ExactShareReads.json"] {
+        fs::write(app.path().join(table), r#"["app:/data"]"#).unwrap();
+    }
     let bootstrap = bootstrap(&signed_root()).to_string().into_bytes();
-    let bytes =
-        record_ios_needs(app.path(), Some(bootstrap), &plan, app.path(), &manifest).unwrap();
+    let bytes = record_ios_needs(
+        app.path(),
+        Some(bootstrap),
+        &plan,
+        app.path(),
+        &manifest,
+        false,
+    )
+    .unwrap();
     let list: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes.unwrap()).unwrap();
     let names = list.linked_capabilities.iter().filter_map(|name| {
         let (name, _digest) = name.split_once('#')?;
@@ -1222,9 +1254,14 @@ fn bundle_reads(dir: &Path, found: &mut BTreeMap<String, PathBuf>) {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
-        for call in text.split(r#"resources?.appendingPathComponent(""#).skip(1) {
-            let file = call.split('"').next().unwrap();
-            found.entry(file.to_owned()).or_insert_with(|| path.clone());
+        for read in ["resources?", "resources"] {
+            for call in text
+                .split(&format!(r#"{read}.appendingPathComponent(""#))
+                .skip(1)
+            {
+                let file = call.split('"').next().unwrap();
+                found.entry(file.to_owned()).or_insert_with(|| path.clone());
+            }
         }
         for call in text.split("forResource:").skip(1) {
             let word = |text: &str| {
@@ -1318,6 +1355,7 @@ fn an_ios_picture_update_needs_no_installed_drag_grants() {
                 &next,
                 bundle.path(),
                 &contract::Manifest::default(),
+                false,
             )
             .unwrap();
         }
@@ -1326,35 +1364,56 @@ fn an_ios_picture_update_needs_no_installed_drag_grants() {
 
 #[test]
 fn an_ios_update_keeps_the_installed_drag_read_folders() {
-    check_drag_update(false);
+    check_read_update(false, false);
 }
 
 #[test]
 fn a_mac_update_keeps_the_installed_drag_read_folders() {
-    check_drag_update(true);
+    check_read_update(true, false);
 }
 
-fn check_drag_update(mac: bool) {
+#[test]
+fn an_update_keeps_the_share_read_folders_on_both_apple_hosts() {
+    for mac in [false, true] {
+        check_read_update(mac, true);
+    }
+}
+
+fn check_read_update(mac: bool, share: bool) {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();
     let entry = root.join("app.contract");
     fs::write(
         &entry,
         r#"component App:
+  action send:
+    share(files=["app:/data/mail/a"])
   view:
-    link href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a"], names=["A"]):
+    link press=send href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a"], names=["A"]):
       text "Drag"
 "#,
     )
     .unwrap();
-    let (plan, map) = contract::compile_path_mapped(&entry).unwrap();
+    let plan = contract::compile_path(&entry).unwrap();
     let build = |folder| {
+        let (drag, send) = if share {
+            ("mail", folder)
+        } else {
+            (folder, "mail")
+        };
+        let manifest = serde_json::json!({
+            "app": {"name":"Words", "id":"org.example.words"},
+            "grants": [format!("fs.read app:/data/{send}")]
+        });
+        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+        let (_, map) = contract::compile_path_mapped(&entry).unwrap();
         fs::write(
             root.join("app.ts"),
-            format!(r#"export const grants = "fs.read app:/data/{folder}";"#),
+            format!(r#"export const grants = "fs.read app:/data/{drag}";"#),
         )
         .unwrap();
-        crate::build::stage_drag_reads(root, &plan, &map).unwrap();
+        let host = if mac { "macos" } else { "ios" };
+        crate::build::stage_file_reads(root, &plan, &map, Some(host)).unwrap();
         let data = bootstrap(&signed_root()).to_string().into_bytes();
         let bytes = if mac {
             record_mac_host(
@@ -1372,6 +1431,7 @@ fn check_drag_update(mac: bool) {
                 &plan,
                 root,
                 &contract::Manifest::default(),
+                false,
             )
             .unwrap()
             .unwrap()
@@ -1389,10 +1449,11 @@ fn check_drag_update(mac: bool) {
     let result = fixture
         .open()
         .stage_update(fixture.signed(1, &update).input(), signed::SCHEMA);
-    assert!(result
-        .unwrap_err()
-        .to_string()
-        .contains("ExactDragReads.json"));
+    assert!(result.unwrap_err().to_string().contains(if share {
+        "ExactShareReads.json"
+    } else {
+        "ExactDragReads.json"
+    }));
     update.linked_capabilities = build("mail");
     if !mac {
         check_ios_update(None, &plan, &update).unwrap();
@@ -1402,3 +1463,6 @@ fn check_drag_update(mac: bool) {
         .stage_update(fixture.signed(2, &update).input(), signed::SCHEMA)
         .unwrap();
 }
+
+#[path = "delivery_link_tests.rs"]
+mod links;

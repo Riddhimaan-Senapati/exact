@@ -299,6 +299,35 @@ fn swift_sources_pass_swift_format_on_macos() {
 }
 
 #[test]
+fn seeded_macos_deployment_target_is_checked_before_compilation() {
+    let parse = |value: &str| {
+        MacosAppConfig::parse_json(
+            &format!(r#"{{"host":{{"macos":{{"minimumOS":{value}}}}}}}"#),
+            "shop",
+        )
+    };
+    for value in [
+        r#""11.0""#,
+        r#""13.6.9""#,
+        r#""14.x""#,
+        r#""+14""#,
+        r#""""#,
+        r#""14.0.0.1""#,
+        "14",
+    ] {
+        let error = parse(value).unwrap_err();
+        assert!(
+            error.contains("host.macos.minimumOS") && error.contains("14.0"),
+            "{error}"
+        );
+    }
+    for version in ["14", "14.0", "14.0.1", "15.2"] {
+        let config = parse(&format!(r#""{version}""#)).unwrap();
+        assert_eq!(config.minimum_os, version);
+    }
+}
+
+#[test]
 fn seeded_manifest_and_plist_validation_refuses_bad_bounds_and_escapes_xml() {
     let mut cfg = MacosAppConfig::parse_json(
         r#"{"name": "Alder & Spindle", "id": "com.example.shop", "host": {"macos": {"minimumOS": "14.2", "window": {"width": 800, "height": 600, "minWidth": 320, "minHeight": 240}}}}"#,
@@ -310,6 +339,37 @@ fn seeded_manifest_and_plist_validation_refuses_bad_bounds_and_escapes_xml() {
     assert!(xml.contains("<string>14.2</string>"));
     assert!(xml.contains("NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac"));
     assert!(xml.contains("<real>800</real>"));
+
+    let error = MacosAppConfig::parse_json(
+        r#"{"host":{"macos":{"window":{"named":{"main":{"width":1000}}}}}}"#,
+        "shop",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("window.named.main") && error.contains("use host.macos.window"),
+        "{error}"
+    );
+
+    let named = |entry: serde_json::Value| {
+        let manifest = serde_json::json!({"host":{"macos":{"window":{
+            "minWidth":820, "named":{"tools&more":entry}
+        }}}});
+        MacosAppConfig::parse_json(&manifest.to_string(), "shop")
+    };
+    for bad in [
+        serde_json::json!({"width":540}),
+        serde_json::json!({"minHeight":641}),
+        serde_json::json!({"height":0}),
+        serde_json::json!({"width":"wide"}),
+        serde_json::json!({"minwidth":500}),
+    ] {
+        assert!(named(bad).unwrap_err().contains("window.named.tools&more"));
+    }
+    let custom = named(serde_json::json!({"minWidth":500})).unwrap();
+    assert_eq!(custom.named_windows["tools&more"].width, 900.0);
+    assert!(render_info_plist(&custom)
+        .unwrap()
+        .contains("tools&amp;more"));
 
     // Missing host.macos falls back cleanly to defaults.
     let minimal = MacosAppConfig::parse_json(r#"{"name": "Shop"}"#, "shop").unwrap();
@@ -370,6 +430,17 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (_, links_hello) = emit_links(&sel_rel);
     assert!(links_hello.contains("exact_session_create("));
     assert!(!links_hello.contains("exact_session_create_styled("));
+    for row in [
+        "func applyLabel(",
+        "func menuLabels(",
+        "func macMenuSymbol(",
+    ] {
+        let session = include_str!("../swift/SessionView.swift");
+        assert!(
+            !links_hello.contains(row) && !session.contains(row),
+            "{row}"
+        );
+    }
     assert!(!include_str!("../swift/Snapshot.swift").contains("exact_snapshot_side_text("));
 
     // Interactive plan with scroll selects strictly ONE archive (`inputs`) and captured ABI.
@@ -836,6 +907,12 @@ fn menus_project_only_authored_commands() {
     assert!(menu_links.contains("menuHost.publishCommands()"));
     assert!(!menu_links.contains("func syncAppShortcuts("));
     assert!(!menu_links.contains("snapshot.all"));
+
+    // A menu that takes no keys from a list links none of the code for it.
+    assert!(!sel_menu.list_menus && !menu_links.contains("captureKeys"));
+    let list_plan = contract::compile(include_str!("mail/list-menus.contract")).unwrap();
+    let sel_list = select_for_plan(&list_plan, &MacosAppConfig::defaults_for("list"), true);
+    assert!(sel_list.list_menus && emit_links(&sel_list).1.contains("captureKeys"));
 
     let hello_plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     let sel_hello = select_for_plan(&hello_plan, &MacosAppConfig::defaults_for("hello"), true);

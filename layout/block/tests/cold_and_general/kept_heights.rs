@@ -74,6 +74,13 @@ fn an_item_given_its_content_height_is_laid_out_once() {
     let album = node(album, vec![declined(), photo()]);
     assert_eq!(added(&album), added(&declined()));
     assert_eq!(cost(&album, 3) - cost(&album, 0), 3 * added(&album));
+    // Nor can rows without a minimum height give a wrapping column another width.
+    let mut wrapping = flex(FlexDirection::Column);
+    wrapping.flex_wrap = FlexWrap::Wrap;
+    let mut lines = columns(Display::Grid, &[200.]);
+    lines.grid.rows = vec![GridTrackSize::Fr(1.)].into();
+    let lines = node(lines, vec![declined(), node(wrapping, vec![photo()])]);
+    assert_eq!(added(&lines), added(&declined()));
 }
 
 /// Each column is measured at its content height and laid out again at the height it takes, which
@@ -490,6 +497,48 @@ fn an_item_with_a_basis_of_zero_gives_its_grid_a_height() {
         [0., 0., 283.5, 94.5],
     ];
     assert_boxes(root, &boxes);
+}
+
+/// The rows of a grid at its maximum height share that once the grid's height is definite, and a
+/// percentage in the grid refers to its row. A flex basis of zero makes the height definite, whether
+/// of the grid or of the column around it. The boxes are Chromium's. From an automatic basis
+/// Firefox's are those from zero.
+#[test]
+fn an_item_with_a_basis_of_zero_has_the_rows_of_its_grid_share_a_maximum() {
+    let zero = px(0.);
+    let auto = LengthValue::Auto;
+    for (basis, share, middle) in [
+        (zero, 1.5, 12.),
+        (zero, 0.5, 8.),
+        (auto, 1.5, 24.),
+        (auto, 0.5, 16.),
+    ] {
+        for in_column in [true, false] {
+            let mut least = style(Display::Block);
+            least.min_size[1] = LengthValue::Percent(share);
+            let words = || text(style(Display::Block));
+            let mut grid = style(Display::Grid);
+            grid.max_size[1] = px(40.);
+            let mut item = node(grid, vec![words(), node(least, vec![words()]), words()]);
+            let mut column = style(Display::Flex);
+            column.flex_direction = FlexDirection::Column;
+            let mut expected = vec![[0., 0., 320., 40.]; 3];
+            if in_column {
+                item = node(column.clone(), vec![item]);
+                expected.push([0., 0., 320., 40.]);
+            }
+            item.0.flex_basis = basis;
+            let last = if basis == auto { 32. } else { 24. };
+            expected.extend([
+                [0., 0., 320., 16.],
+                [0., 16., 320., middle],
+                [0., 0., 320., 16.],
+                [0., last, 320., 16.],
+            ]);
+            let root = node(style(Display::Block), vec![node(column, vec![item])]);
+            assert_boxes(root, &expected);
+        }
+    }
 }
 
 /// Chromium's boxes. A block with a definite height gives it to a child of a percentage height, and

@@ -1,3 +1,5 @@
+@inline(__always) private func previewForwardsKeys<T>(_: T, _: NSWindow) -> Bool { false }
+
 // Keep the original events for AppKit's input manager, including dead keys and composition.
 struct AppShortcutInput {
   private var next: UInt64 = 0
@@ -58,7 +60,9 @@ struct AppShortcutInput {
 
   @MainActor static func keyWindow(_ host: SessionView) -> NSWindow? {
     guard let window = macInputWindow(host) else { return nil }
-    if window === host.window && !host.isWindowKey { return nil }
+    if window === host.window && !host.isWindowKey && !previewForwardsKeys(host, window) {
+      return nil
+    }
     return window
   }
 
@@ -121,10 +125,7 @@ struct AppShortcutInput {
     _ activation: UInt64 = 0, _ value: String = ""
   ) -> Bool {
     guard let session = host.session, let authority = snapshot.authority else { return false }
-    if waiting(session) {
-      queue(.shortcut(target.node, target.generation), host)
-      return true
-    }
+    if holdPress(host, target.node, target.generation) { return true }
     var t = target
     next &+= 1
     if activation != 0 || !value.isEmpty, let kind = macMouseActivation {
@@ -136,6 +137,14 @@ struct AppShortcutInput {
       return false
     }
     didPost(session)
+    return true
+  }
+
+  @MainActor mutating func holdPress(
+    _ host: SessionView, _ node: UInt32, _ generation: UInt32
+  ) -> Bool {
+    guard let session = host.session, waiting(session) else { return false }
+    queue(.shortcut(node, generation), host)
     return true
   }
 

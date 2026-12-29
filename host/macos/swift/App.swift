@@ -2,6 +2,8 @@ import AppKit
 import CoreText
 import Foundation
 
+@MainActor private func receiveMacClicks(_: some NSObject) {}
+
 // NSData keeps a stable address for the lifetime of the bundle. A Data
 // buffer borrowed through withUnsafeBytes alone ends with the closure.
 private let bundledPlan: NSData? = {
@@ -65,7 +67,7 @@ private func refuseMacFlags() {
     "probe", "probe-wait-ms", "snapshot-png", "script", "exit-after-probe", "settings-dir",
   ].map { "--exact-" + $0 }
   let known =
-    reporting
+    reporting + macScrollerFlags
     + ["background", "appearance", "control-socket", "fixtures", "origin-dir"]
     .map { "--exact-" + $0 }
   let args = CommandLine.arguments
@@ -83,9 +85,13 @@ private func refuseMacFlags() {
   }
 }
 
+private enum HiddenTitleFrame {
+  static let key = unsafeBitCast(HiddenTitleFrame.self, to: UnsafeRawPointer.self)
+}
+
 extension ExactWindow {
   static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
-  private static let options =
+  static let options =
     Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
   static let openingRect = NSRect(
     x: 0, y: 0, width: options["width"] as? Double ?? 900,
@@ -109,6 +115,7 @@ extension ExactWindow {
     self.title = title
     backgroundColor = macosHasWindowBackground ? Self.openingBackground : .windowBackgroundColor
     if macosHasHiddenTitle, named, Self.options["hiddenTitle"] as? Bool == true {
+      objc_setAssociatedObject(self, HiddenTitleFrame.key, true, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
       titleVisibility = .hidden
       titlebarAppearsTransparent = true
       titlebarSeparatorStyle = .none
@@ -137,7 +144,7 @@ extension NSSize {
 
 extension NSWindow {
   var reservesWindowButtons: Bool {
-    macosHasHiddenTitle && self is ExactWindow && titleVisibility == .hidden
+    macosHasHiddenTitle && objc_getAssociatedObject(self, HiddenTitleFrame.key) != nil
   }
 
   /// Keeps the height of an open or restored window after its title bar changed. An opening window
@@ -191,14 +198,19 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
-  /// AppKit delivers an opening document or link and the drafts of a document type before it
-  /// finishes launching. Only an app that declares none of these can start sooner.
+  /// Wait for AppKit to deliver any opening document, link or Spotlight selection.
   func applicationWillFinishLaunching(_ notification: Notification) {
+    receiveMacClicks(self)
     let info = Bundle.main.infoDictionary ?? [:]
     let waits = ["CFBundleURLTypes", "CFBundleDocumentTypes", "UTExportedTypeDeclarations"]
-    if waits.allSatisfy({ info[$0] == nil }) { startIfNeeded() }
+    if !waitsForLoginItem(self), !waitsForSpotlight(self), waits.allSatisfy({ info[$0] == nil }) {
+      startIfNeeded()
+    }
   }
-  func applicationDidFinishLaunching(_ notification: Notification) { startIfNeeded() }
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    captureLoginItemLaunch(self)
+    startIfNeeded()
+  }
 
   @MainActor func startIfNeeded(at incoming: String? = nil) {
     guard !started else { return }
@@ -206,7 +218,8 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     refuseMacFlags()
     installSigtermHandler()
     guard launchParts.start() else { refuseLaunch() }
-    if !macAccessory {
+    if macAutomatic && !ExactWindow.headless { watchMacActivation() }
+    if !macAccessory || macAutomatic {
       installStandardMenuBar()
       installMacDocumentCommands()
     }
@@ -232,15 +245,12 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     // The store can open while AppKit builds the window. The engine needs
     // the attached view's backing scale and safe area before it can open.
     let earlyView = macOpensStore ? makeView() : nil
-    if let earlyView, !startMacCalls(earlyView, planData) { refuseLaunch() }
+    if let earlyView, !startMacCalls(earlyView, planData) { refuseLaunch(view: earlyView) }
     let win = ExactWindow(
       title: macAppName, contentRect: ExactWindow.openingRect,
       style: [.titled, .closable, .miniaturizable, .resizable], named: true)
     let view = earlyView ?? makeView()
-    view.autoresizingMask = [.width, .height]
-    if let explicitAppearance = win.appearance { view.appearance = explicitAppearance }
-    placeMacPage(win, view)
-    (win.sessionView, win.initialFirstResponder) = (view, view)
+    mountMacSession(view, in: win)
     (self.window, self.sessionView) = (win, view)
     registerAppWindow(self, win, sessionId: 1)
     installMacWorkspace(win, view)
@@ -258,11 +268,16 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   /// `NSApp.terminate` would report success.
-  @MainActor private func refuseLaunch(_ reason: String = "") -> Never {
+  @MainActor func refuseLaunch(_ reason: String = "", view: SessionView? = nil) -> Never {
+    view?.teardownForTermination()
     launchParts.stop()
     macDeliveryRefused()
     fputs(reason, stderr)
     exit(EXIT_FAILURE)
+  }
+
+  @MainActor func showPrimaryWindow() {
+    if let window { showMacWindow(window) }
   }
 
   func releasePrimaryWindow(_ closed: NSWindow) {
@@ -309,6 +324,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       appHandle = nil
     }
     launchParts.stop()
+    finishMacStreams()
   }
 
   /// Intercept `SIGTERM` cleanly via `DispatchSource` so teardown finishes instead of leaving
@@ -374,13 +390,24 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
 }
 @inline(__always) private func addMacSidebarCommand<T>(to _: T) {}
 
+@MainActor func showMacDocument(_ document: NSDocument) {
+  document.showWindows()
+  if macAutomatic { (NSApp.delegate as? ExactMacAppDelegate)?.updateMacActivation() }
+}
+
 @MainActor func showMacWindow(_ window: ExactWindow) {
   clearMacReopen(window)
   guard !ExactWindow.headless else { return }
   if window.isMiniaturized { window.deminiaturize(nil) }
   window.makeKeyAndOrderFront(nil)
+  if macAutomatic { (NSApp.delegate as? ExactMacAppDelegate)?.updateMacActivation() }
   if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
 }
+
+@inline(__always) private func waitsForLoginItem(_: some NSObject) -> Bool { false }
+@inline(__always) private func captureLoginItemLaunch(_: some NSObject) {}
+
+@inline(__always) private func waitsForSpotlight(_: some NSObject) -> Bool { false }
 
 @inline(__always) private func macLaunchLocation<T: NSObject>(_ app: T, _ raw: String) -> String {
   raw
@@ -388,4 +415,11 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
 
 extension ExactMacAppDelegate {
   func replacePrimarySession(_ view: SessionView) { sessionView = view }
+}
+
+@MainActor func mountMacSession(_ view: SessionView, in win: ExactWindow) {
+  view.autoresizingMask = [.width, .height]
+  if let explicitAppearance = win.appearance { view.appearance = explicitAppearance }
+  placeMacPage(win, view)
+  (win.sessionView, win.initialFirstResponder) = (view, view)
 }

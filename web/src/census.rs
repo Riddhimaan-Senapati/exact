@@ -41,6 +41,8 @@ pub(crate) struct Census {
     pub(crate) tab_keys: crate::tab_keys::Selection,
     pub(crate) frame_sizing: crate::preview::FrameSizing,
     pub control_paint: BTreeMap<usize, String>,
+    /// Other sites that can print the same control number as the first site with their paint.
+    pub(crate) control_aliases: BTreeMap<usize, usize>,
     /// The rules that the current page's script added to `control_paint`, in order.
     pub(crate) press_rules: Vec<(usize, String)>,
     pub layout_defaults: crate::projection::styles::LayoutDefaults,
@@ -116,6 +118,8 @@ pub(crate) struct Census {
     pub(crate) lang: Option<String>,
     pub(crate) mounted_refs: bool,
     pub(crate) settings: Option<crate::web_persist::Settings>,
+    /// The root states that say `restore`, which only this tab keeps.
+    pub(crate) restored: std::collections::BTreeSet<String>,
     /// The manifest's `auth.web`, with its issuer, for a page with web sign-in (`auth.rs`).
     pub(crate) web_auth: Option<contract::WebAuth>,
     pub webpage_origin: Option<String>,
@@ -148,6 +152,7 @@ pub(crate) struct Census {
     pub edit_only: bool,
     /// The build only checks the app, so the release decides which routes load separately.
     pub check_only: bool,
+    pub jobs: crate::CheckJobs,
     /// The page around an embedded module owns the fit, also while the excluded arms are checked.
     pub outer_fit: bool,
     pub keep_omitted_style_reader: bool,
@@ -221,6 +226,7 @@ impl Census {
             scheme_cookie: self.scheme_cookie.clone(),
             lang: self.lang.clone(),
             control_paint: self.control_paint.clone(),
+            control_aliases: self.control_aliases.clone(),
             frame_sizing: self.frame_sizing.clone(),
             pointer: self.pointer.clone(),
             sdui_document: self.sdui_document,
@@ -249,9 +255,9 @@ impl Census {
     ) -> Result<(), Box<exact_diag::Diagnostic>> {
         use crate::{diagnostic::input_error, shortcuts, web_persist};
         self.mounted_refs = manifest["web_mounted_references"] == true;
-        self.settings = web_persist::Settings::read(manifest, plan).map_err(input_error(
-            "Declare root persisted states in web_settings.slots in app.json",
-        ))?;
+        self.settings = web_persist::Settings::read(manifest, plan, &self.restored).map_err(
+            input_error("Declare root persisted states in web_settings.slots in app.json"),
+        )?;
         self.tooltips = contract::TooltipSettings::from_manifest(manifest)
             .map_err(input_error("Check the web_tooltips settings in app.json"))?;
         self.shortcuts = shortcuts::read(manifest, plan).map_err(input_error(
@@ -284,6 +290,7 @@ impl Census {
             length_stops,
             frame_sizing,
             control_paint,
+            control_aliases,
             literal_regions,
             split_regions,
             tx_split,
@@ -300,6 +307,7 @@ impl Census {
             app_id,
             mounted_refs,
             settings,
+            restored,
             keeps_early,
             web_auth,
             webpage_origin,
@@ -710,6 +718,13 @@ impl Census {
         }
         self.emitted.entry(key).or_default().insert(class);
     }
+    pub(crate) fn control_number(&self, site: usize) -> Option<usize> {
+        self.control_paint
+            .contains_key(&site)
+            .then_some(site)
+            .or_else(|| self.control_aliases.get(&site).copied())
+    }
+
     /// Keeps the rule of a pressed style that a script can select.
     pub(crate) fn press_rule(&mut self, site: usize, rule: &str) {
         let rules = self.control_paint.entry(site).or_default();

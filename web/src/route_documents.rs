@@ -104,8 +104,7 @@ pub(crate) fn sheets(
     } else {
         pick(routes::joined(plan), "html,body{height:100%}")
     };
-    let accent =
-        crate::tint::sheet(plan, census.fragment.is_some()).map_err(projection::unsupported)?;
+    let accent = crate::tint::sheet(plan, census).map_err(projection::unsupported)?;
     let whole = census.embed.is_none() && census.fragment.is_none();
     let mut sides = page.sides;
     sides |= control_sides;
@@ -588,6 +587,7 @@ pub(crate) fn project(
                     .as_ref()
                     .unwrap_or_else(|| plan.viewport_reads()),
                 page.autofocus,
+                crate::mutation::large_view(plan),
             )
             .map_err(|why| diagnostic::unsupported(why, "Preserve the platform activation guard"))?
         } else {
@@ -979,7 +979,7 @@ pub(crate) fn threads(
         .publication_work
         .available_threads
         .unwrap_or(available);
-    available.min(8).min(shared.routes.len() / 4)
+    census.jobs.workers(available).min(shared.routes.len() / 4)
 }
 
 /// The stack of a projection thread: Rust's 2 MiB default, or more when `RUST_MIN_STACK`
@@ -1060,6 +1060,8 @@ pub(crate) fn project_parallel(
             .collect::<Vec<Result<_, Box<Diagnostic>>>>()
     });
     drop(worker_census);
+    #[cfg(feature = "worker-counts")]
+    census.jobs.record("project", results.len());
     for (index, result) in results.into_iter().enumerate() {
         let (part, delta) = result?;
         census.merge_worker(delta, index * chunk);

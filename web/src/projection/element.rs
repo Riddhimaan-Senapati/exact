@@ -361,9 +361,9 @@ pub(super) fn open(
     nodes::input_attributes(plan, site, tag, role, |name, value| {
         attrs.push_str(&format!(r#" {name}="{value}""#));
     });
-    if census.control_paint.contains_key(&(site.0 as usize)) {
-        page.control_sites.insert(site.0 as usize);
-        attrs.push_str(&format!(" data-exact-control=\"{}\"", site.0));
+    if let Some(number) = census.control_number(site.0 as usize) {
+        page.control_sites.insert(number);
+        attrs.push_str(&format!(" data-exact-control=\"{number}\""));
     }
     let exit = &node.style.rare.exit_animation;
     if let Some(exit) = plan.facts.motion.closing_exit(site.0 as usize, exit) {
@@ -546,6 +546,7 @@ pub(super) fn open(
                     }
                 }
                 PropId::NavigationKey => {}
+                PropId::NavigationDetent if !split::owns_stops(plan, site.0 as usize) => {}
                 PropId::NavigationSplit
                     if *split
                         && split::width(plan, site.0 as usize).is_some()
@@ -666,7 +667,10 @@ pub(super) fn open(
                     if tag == "img" && id == PropId::ImageSource {
                         img_src_at = Some(attrs.len());
                     }
-                    if matches!(id, PropId::ImageSource | PropId::Poster) {
+                    if matches!(
+                        id,
+                        PropId::ImageSource | PropId::Poster | PropId::ImagePlaceholder
+                    ) {
                         if let Some(path) =
                             crate::assets::image_paths::request(plan, value.as_str())
                         {

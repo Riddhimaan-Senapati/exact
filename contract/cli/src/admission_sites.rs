@@ -1,6 +1,6 @@
 //! Resolve plan admission failures to the declarations that supplied them.
 use super::SourceMap;
-use crate::{CompileError, RelatedLocation};
+use crate::{share::skips_share, CompileError, RelatedLocation};
 use contract_syntax::Span;
 use exact_core_plan::AdmissionSite;
 use exact_kernel_style::svg::{transform::TransformFn, TransformList};
@@ -10,7 +10,6 @@ use exact_plan::{
     bytecode::Instruction, ActionsId, BindingKind, BindingsId, EventKind, HandlersId, NodesId,
     Opcode, Plan, StrId,
 };
-use exact_plan_analysis::page;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -127,25 +126,20 @@ fn middle_ellipsis_refusals(
 
 /// The values that a target has no way to draw. The engine gives a corner that follows the box
 /// around its radius, but a browser has no such value, and a terminal draws no arc. The room between
-/// the lines of a font is the paragraph's own setting on Apple's platforms and Android. A host that
-/// has not learned to report the display's corners is refused instead of showing a fallback for a
-/// value that its platform has.
+/// the lines of a font is the paragraph's own setting on Apple's platforms and Android.
 fn value_refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Vec<CompileError> {
-    use exact_core_plan::BindingKey;
-    use exact_core_plan::{follows_box_around, gaps_lines, node_bindings, reads_display_corner};
+    use exact_core_plan::{gaps_lines, node_bindings, BindingKey};
+    let follows_box = exact_core_plan::follows_box_test(plan);
     let intervals = matches!(target, "ios" | "macos" | "android");
     let corners = matches!(target, "web" | "terminal");
-    let lines = !matches!(target, "ios" | "macos" | "android" | "terminal");
+    let lines = !matches!(target, "ios" | "macos" | "android" | "windows" | "terminal");
     let refusal = |(index, node)| {
         let (value, message) = node_bindings(plan, &node).find_map(|b| {
             if !intervals && b.is_prop(PropId::Start) {
                 return Some((b, crate::terminal::no_interval_progress(target)));
             }
-            if corners && follows_box_around(plan, &b) {
+            if corners && follows_box(&b) {
                 return Some((b, crate::terminal::no_concentric_corner(target)));
-            }
-            if target == "ios" && reads_display_corner(plan, &b) {
-                return Some((b, crate::terminal::no_display_corner(target)));
             }
             (lines && gaps_lines(plan, &b)).then(|| (b, crate::terminal::no_line_gap(target)))
         })?;
@@ -485,12 +479,108 @@ fn check_layout_and_press(
     errors.extend(second_press_refusal(plan, target, map));
 }
 
+fn check_sidebar(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    errors: &mut Vec<CompileError>,
+) {
+    use exact_core_plan::{enclosing_row, node_bindings, BindingKey};
+    for (index, node) in plan.nodes.iter().enumerate() {
+        let prop =
+            |node: &exact_plan::NodesRow, key| node_bindings(plan, node).find(|b| b.is_prop(key));
+        if prop(&node, PropId::ListStyle).and_then(|b| b.direct_text(plan)) != Some("sidebar") {
+            continue;
+        }
+        let message = if target != "ios" {
+            format!(
+                r#"`listStyle="sidebar"` needs an iOS split. Use `listStyle="inset-grouped"` on {target}."#
+            )
+        } else {
+            let id = prop(&node, PropId::Id);
+            let scroll = std::iter::successors(Some(node), |n| {
+                enclosing_row(plan, n).map(|id| plan.node(id))
+            })
+            .find(|n| prop(n, PropId::NavigationKey).is_some())
+            .and_then(|n| prop(&n, PropId::NavigationScroll));
+            if let (Some(id), Some(scroll)) = (id, scroll) {
+                // UIKit compares computed names after evaluating the visit.
+                if id
+                    .direct_text(plan)
+                    .zip(scroll.direct_text(plan))
+                    .is_none_or(|(a, b)| a == b)
+                {
+                    continue;
+                }
+            }
+            r#"Give the `listStyle="sidebar"` list an `id` and set its split primary’s `navigationScroll` to that id."#.into()
+        };
+        let at = map.and_then(|m| m.named_binding_source(index, "listStyle"));
+        let mut error = CompileError::from(contract_lower::LowerError {
+            id: "lower-attr-value",
+            message,
+            span: at.map_or_else(Span::default, |(_, span)| span),
+        });
+        error.file = at.map(|(file, _)| file.into());
+        errors.push(error);
+    }
+}
+
+fn check_window_placement(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    errors: &mut Vec<CompileError>,
+) {
+    if target != "macos" {
+        use exact_core_plan::{native_tables::literal_string, node_bindings, BindingKey};
+        for (index, node) in plan.nodes.iter().enumerate() {
+            for b in node_bindings(plan, &node).filter(|b| b.is_prop(PropId::Target)) {
+                let value = match literal_string(plan, b.expr) {
+                    Some("_exact_tab") => "tab",
+                    Some("_exact_separate") => "separate",
+                    _ => continue,
+                };
+                let at = map.and_then(|m| m.named_binding_source(index, "target"));
+                let mut error = CompileError::from(contract_lower::LowerError {
+                    id: "type-link-window",
+                    message: format!(
+                        r#"`window="{value}"` needs macOS. Use `window="new"` on `{target}`."#
+                    ),
+                    span: at.map_or_else(Span::default, |(_, span)| span),
+                });
+                error.file = at.map(|(file, _)| file.into());
+                errors.push(error);
+            }
+        }
+    }
+}
+
 fn check_node_features(
     plan: &Plan,
     target: &str,
     map: Option<&SourceMap>,
     errors: &mut Vec<CompileError>,
 ) {
+    if !matches!(target, "ios" | "macos") && exact_core_plan::native_tables::popover_range(plan) {
+        let site = map.and_then(|map| {
+            let actions = (0..plan.actions.len() as u32).map(ActionsId);
+            map.call_sites(plan, actions, |op, id| {
+                op.op == Opcode::Command && op.args[1] == 4 && plan.str(id) == "showPopover"
+            })
+            .into_iter()
+            .next()
+        });
+        let mut error = CompileError::from(contract_lower::LowerError {
+            id: "type-popover-command",
+            span: site.map_or(Span::default(), |(_, span)| span),
+            message: format!(
+                r#"`showPopover` cannot use selectionStart and selectionEnd on {target}. Use `popovertarget="reading"` on a button or, on the web, `showPopover("reading", source="sentence")`."#
+            ),
+        });
+        error.file = site.map(|(file, _)| file.into());
+        errors.push(error);
+    }
     errors.extend(value_refusals(plan, target, map));
     errors.extend(group_drop_refusals(plan, target, map));
     errors.extend(status_place_refusals(plan, target, map));
@@ -512,6 +602,8 @@ pub(crate) fn check_saved_host_support(
     errors.extend(crate::pictures::refusals(plan, target, None));
     errors.extend(crate::surface_colors::refusals(plan, target, None));
     errors.extend(route_result_refusal(plan, target, None));
+    check_window_placement(plan, target, None, &mut errors);
+    check_sidebar(plan, target, None, &mut errors);
     check_node_features(plan, target, None, &mut errors);
     if exact_core_plan::lists::uses_section_reorder(plan) {
         errors.extend(section_reorder_error(target, Span::default()));
@@ -733,11 +825,20 @@ impl SourceMap {
         notes.filter_map(place).collect()
     }
 
-    /// Name each authored construct that `target` cannot run.
     pub(crate) fn check_host_support(
         &self,
         target: &str,
         plan: &Plan,
+    ) -> Result<(), Vec<CompileError>> {
+        self.check_host_declarations(target, plan, true)
+    }
+
+    /// Only a link that survives platform and component selection can open a window.
+    pub(crate) fn check_host_declarations(
+        &self,
+        target: &str,
+        plan: &Plan,
+        selected: bool,
     ) -> Result<(), Vec<CompileError>> {
         let (full, map) = self.unpruned().map_or((plan, self), |(p, m)| (p, m));
         let sites = &map.sites;
@@ -751,6 +852,10 @@ impl SourceMap {
         errors.extend(crate::frames::refusals(full, target, Some(map)));
         errors.extend(crate::pictures::refusals(full, target, Some(map)));
         errors.extend(crate::surface_colors::refusals(full, target, Some(map)));
+        if selected {
+            check_window_placement(plan, target, Some(self), &mut errors);
+            check_sidebar(plan, target, Some(self), &mut errors);
+        }
         check_node_features(full, target, Some(map), &mut errors);
         let refusal = |id, span, message| {
             CompileError::from(contract_lower::LowerError { id, message, span })
@@ -764,6 +869,17 @@ impl SourceMap {
             .filter(|_| !matches!(target, "ios" | "macos"))
         {
             errors.push(Self::return_default_error(target, span));
+        }
+        errors.extend(crate::module_targets::detent_change_refusal(
+            full,
+            target,
+            Some(map),
+        ));
+        if let Some(error) = sites
+            .sheet_placement
+            .and_then(|span| crate::module_targets::placement_refusal(target, span))
+        {
+            errors.push(error);
         }
         if let Some(error) = sites
             .form_width
@@ -779,6 +895,14 @@ impl SourceMap {
                 Plan::SPLIT_REMEDY.into(),
             ));
         }
+        let visit = sites.visit_visible.filter(|_| plan.visits_follow_split());
+        if let Some(span) = visit.filter(|_| !crate::module_targets::can_read_split(target)) {
+            errors.push(refusal(
+                "route-split-target",
+                span,
+                Plan::VISIT_SPLIT_REMEDY.into(),
+            ));
+        }
         if let Some((name, span)) = &sites.pane_choice {
             let name = format!("`{name}`");
             errors.extend(crate::module_targets::pane_choice_refusal(
@@ -791,6 +915,8 @@ impl SourceMap {
         {
             errors.push(crate::module_targets::list_selection_refusal(target, span));
         }
+        let menu = sites.list_menu;
+        errors.extend(menu.and_then(|at| crate::module_targets::list_menu_refusal(target, at)));
         for only in crate::module_targets::APPLE_ONLY {
             errors.extend((only.site)(sites).and_then(|span| only.refusal(target, span)));
         }
@@ -825,6 +951,11 @@ impl SourceMap {
         {
             errors.push(error);
         }
+        errors.extend(
+            sites
+                .scroller_style
+                .and_then(|span| crate::module_targets::scroller_style_refusal(target, span)),
+        );
         if let Some(error) = sites
             .scroll_clip_margin
             .and_then(|span| crate::module_targets::scroll_clip_margin_refusal(target, span))
@@ -838,6 +969,11 @@ impl SourceMap {
         {
             errors.push(error);
         }
+        errors.extend(
+            sites
+                .image_fade
+                .and_then(|span| crate::module_targets::image_fade_refusal(target, span)),
+        );
         if let Some(error) = sites
             .list_action
             .and_then(|span| crate::module_targets::list_action_refusal(target, span))
@@ -849,18 +985,13 @@ impl SourceMap {
                 .system_spacing
                 .and_then(|span| system_spacing_error(target, span)),
         );
-        // Whether the share at `pc` never runs on this target.
-        let skips_share = |id, pc| {
-            let body = full.code_at(full.action(id).body);
-            let ops: Vec<_> = exact_plan::bytecode::instructions_of(body)
-                .flatten()
-                .collect();
-            let at = ops.iter().position(|op| op.pc == pc);
-            at.is_some_and(|at| page::skips_command(full, &ops, at, target))
-        };
+        let apple = matches!(target, "ios" | "macos");
+        let reads = apple
+            .then(|| map.share_reads(full, target))
+            .unwrap_or_default();
         if !matches!(target, "ios" | "macos") {
-            for (&(id, pc), &span) in &sites.share_previews {
-                if !skips_share(id, pc) {
+            for (&call, &span) in &sites.share_previews {
+                if !skips_share(full, call, target, target == "web") {
                     errors.push(refusal(
                         "share-preview-target",
                         span,
@@ -877,19 +1008,41 @@ impl SourceMap {
             return self.resolve_refusals(errors);
         }
         if matches!(target, "ios" | "macos" | "android") {
-            let mut found = BTreeSet::new();
-            for (&(id, pc), paths) in &sites.share_files {
-                if !skips_share(id, pc) {
-                    found.extend(paths);
+            let mut unavailable = BTreeSet::new();
+            let mut denied = BTreeSet::new();
+            for (&call, paths) in &sites.share_files {
+                // A read grant alone cannot deliver a file to the native picker.
+                if !skips_share(full, call, target, false) {
+                    unavailable.extend(paths.iter().map(|(span, _)| *span));
+                } else if !reads.is_empty() && !skips_share(full, call, target, true) {
+                    for (span, path) in paths {
+                        if !crate::grants::share_permitted(&reads, path) {
+                            denied.insert(*span);
+                        }
+                    }
                 }
             }
-            let message = format!(
-                "`{target}` cannot share files yet. Share them only where the `canShareFiles` \
-                 field of `exactPage()` is true. It is false here, even with `fs.read`. \
-                 Share text with `text=` or a picture with `files=[\"#id\"]`."
-            );
-            for &span in found {
-                errors.push(refusal("share-file-target", span, message.clone()));
+            for span in unavailable {
+                errors.push(refusal(
+                    "share-file-target",
+                    span,
+                    format!(
+                        "`{target}` cannot share files yet. Share them only where the `canShareFiles` \
+                         field of `exactPage()` is true. It is false here, even with `fs.read`. \
+                         Share text with `text=` or a picture with `files=[\"#id\"]`."
+                    ),
+                ));
+            }
+            for span in denied {
+                errors.push(refusal(
+                    "share-file-target",
+                    span,
+                    format!(
+                        "`{target}` needs an app file under `app:/data`, `app:/cache` or `app:/tmp` \
+                         with a matching `fs.read` grant in app.json. Add a line such as \
+                         `fs.read app:/data` to `grants`, or share the contents with `text=`."
+                    ),
+                ));
             }
         }
         let handles = sites.block_handles;
@@ -979,27 +1132,22 @@ impl SourceMap {
         let unfitted = sites
             .frame_sizing
             .iter()
-            .filter(|_| !matches!(target, "ios" | "macos" | "android"));
+            .filter(|_| !matches!(target, "ios" | "macos" | "android" | "linux" | "windows"));
         for &span in unfitted {
-            let own = if matches!(target, "linux" | "windows") {
-                " Without `height`, a document of the app already sets the height of its `iframe` there."
-            } else {
-                ""
-            };
             errors.push(refusal(
                 "lower-attr-tag",
                 span,
                 format!(
-                    "`{target}` does not support `frame-sizing`. Omit `frame-sizing`.{own} The web and Android accept it, as do iOS and macOS for local documents."
+                    "`{target}` does not support `frame-sizing`. Omit `frame-sizing`. The web and Android accept it, as do iOS, macOS, Linux and Windows for local documents."
                 ),
             ));
         }
-        if !matches!(target, "ios" | "macos") {
+        if !matches!(target, "ios" | "macos" | "windows") {
             for &span in &sites.button_subtitles {
                 errors.push(refusal(
                     "lower-button-style-attr",
                     span,
-                    format!("`{target}` shows the two `text`s of a native button on one line and cannot stack them. Write one `text`, or a custom button (`appearance=\"none\"`) with both, or target web, iOS or macOS."),
+                    format!("`{target}` shows the two `text`s of a native button on one line and cannot stack them. Write one `text`, or a custom button (`appearance=\"none\"`) with both, or target web, iOS, macOS or Windows."),
                 ));
             }
         }
@@ -1083,10 +1231,12 @@ impl SourceMap {
             }
         }
         let within = sites.event_fields.get("FocusEvent.within");
-        if let Some(read) = within.filter(|_| !matches!(target, "android" | "linux")) {
+        if let Some(read) =
+            within.filter(|_| !matches!(target, "ios" | "macos" | "android" | "linux"))
+        {
             errors.push(refusal(
                 "focus-within-target", read.first,
-                format!("`{target}` does not say whether the other element of a focus move is inside the listener. Comparing whole events also reads `FocusEvent.within`. Target web, Android or Linux. On macOS you can compare the `relatedTarget` of `blur` or `focusout`, and on every host the `target` of `focus`."),
+                format!("`{target}` does not say whether the other element of a focus move is inside the listener. Comparing whole events also reads `FocusEvent.within`. Omit `within` or target web, iOS, macOS, Android or Linux."),
             ));
         }
         if let Some(span) = sites.section_reorder {
@@ -1312,8 +1462,12 @@ impl SourceMap {
         ids: &BTreeSet<AdmissionSite>,
     ) -> Vec<exact_diag::Range> {
         use AdmissionSite::{Binding, ModuleSource, NodeBinding, Send};
-        let locate = |site| self.admission_source(plan, site);
-        let mut sites: BTreeSet<_> = ids.iter().copied().filter_map(locate).collect();
+        let locate = |site| {
+            let chosen = self.chosen_sources(plan, site);
+            let source = chosen.is_empty().then(|| self.admission_source(plan, site));
+            chosen.into_iter().chain(source.flatten())
+        };
+        let mut sites: BTreeSet<_> = ids.iter().copied().flat_map(locate).collect();
         if ids.iter().any(|s| matches!(s, ModuleSource(_) | Send(_))) {
             let actions = (0..plan.actions.len() as u32).map(ActionsId);
             sites.extend(self.call_sites(plan, actions, |op, name| {
@@ -1328,9 +1482,27 @@ impl SourceMap {
         }
         let shared = ids.iter().copied().filter(|s| matches!(s, Binding(_)));
         for (node, id) in binding_declarations(plan, shared.collect()) {
-            sites.extend(node.and_then(|n| locate(NodeBinding(n, id))));
+            sites.extend(node.into_iter().flat_map(|n| locate(NodeBinding(n, id))));
         }
         self.site_ranges(sites)
+    }
+
+    /// The declarations between which a conditional class chooses this style. A binding with one
+    /// authored attribute has none.
+    fn chosen_sources(&self, plan: &Plan, site: AdmissionSite) -> Vec<(&Path, Span)> {
+        let AdmissionSite::NodeBinding(node, id) = site else {
+            return Vec::new();
+        };
+        let b = plan.binding(id);
+        if b.kind != BindingKind::Style
+            || self.binding_source(node.0 as usize, b.kind, b.id).is_some()
+        {
+            return Vec::new();
+        }
+        let key = (u64::from(node.0) << 32) | u64::from(b.id);
+        let chosen = self.sites.selections.iter().filter(|s| s.key == key);
+        let spans = chosen.flat_map(|s| s.candidates.iter().copied());
+        spans.map(|span| (self.sources.path(span), span)).collect()
     }
 
     fn site_ranges(&self, sites: BTreeSet<(&Path, Span)>) -> Vec<exact_diag::Range> {

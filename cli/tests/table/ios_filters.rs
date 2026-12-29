@@ -23,7 +23,8 @@ fn ios_reports_repeated_filter_elements_alongside_other_host_limits() {
     clicks = event.detail
   view:
     column:
-      button "Count" press=count backgroundMaterial="glass"
+      column id="more" popover="auto" role="menu":
+        button "Count" press=count
       dialog aria-label="Count":
         ::backdrop:
           background-color="oklch(0.6 0.2 30)"
@@ -35,12 +36,12 @@ fn ios_reports_repeated_filter_elements_alongside_other_host_limits() {
     let (out, _) = run("exact check ios", &[("app.contract", source)]);
     assert_eq!(
         diagnostic_sites(&out, "`feOffset`"),
-        [("app.contract", 13), ("app.contract", 14)]
+        [("app.contract", 14), ("app.contract", 15)]
     );
-    assert_eq!(diagnostic_sites(&out, "::backdrop"), [("app.contract", 10)]);
+    assert_eq!(diagnostic_sites(&out, "::backdrop"), [("app.contract", 11)]);
     assert_eq!(
         diagnostic_sites(&out, "MouseEvent.detail"),
-        [("app.contract", 7)]
+        [("app.contract", 8)]
     );
 }
 
@@ -587,10 +588,10 @@ component Panel(query: string):
 fn a_filter_and_a_missing_module_keep_their_own_declarations() {
     use exact_apple_tool::{build, Failure};
 
-    let source = r#"use PhotoAsset, queryLibrary as browse from "@exact/photos"
+    let source = r#"use PartitionSummary, listPartitions as browse from "@exact/webview"
 component App:
   state query = "none"
-  mutation saved as shape PhotoAsset[]
+  mutation saved as shape PartitionSummary[]
   action record:
     send saved = browse()
   action repeatRecord:
@@ -602,8 +603,7 @@ component App:
       button "Again" press=repeatRecord
 "#;
     let manifest = br#"{"app":{"id":"org.exact.test","name":"Test"},
-        "packages":["@exact/photos"],"grants":["photos.library"],
-        "apple":{"permissions":{"NSPhotoLibraryUsageDescription":"Show photos."}}}"#;
+        "packages":["@exact/webview"],"grants":["webview.partition.admin","webview.partition.attach"]}"#;
     let app = super::Scratch::new(&[("app.contract", source.as_bytes()), ("app.json", manifest)]);
     let options = build::Options {
         simulator: true,

@@ -181,11 +181,14 @@ pub struct Uneven(&'static [i32]);
 pub const UNEVEN: [i32; 2] = [998, 999];
 /// As wide as each other on one line. The first cannot break.
 pub const UNBROKEN: [i32; 2] = [996, 997];
+/// One word of 10px, which is higher than it is wide.
+pub const NARROW: i32 = 993;
 /// One word of 160, 40 and 120px.
 pub const ONE_WORD: [i32; 3] = [994, 995, 996];
 impl Uneven {
     pub fn of(n: i32) -> Option<Self> {
-        let words: [&[i32]; 6] = [
+        let words: [&[i32]; 7] = [
+            &[10],
             &[160],
             &[40],
             &[120],
@@ -193,7 +196,7 @@ impl Uneven {
             &[60, 40, 40, 40],
             &[60, 60, 60],
         ];
-        let at = usize::try_from(n - ONE_WORD[0]).ok()?;
+        let at = usize::try_from(n - NARROW).ok()?;
         words.get(at).copied().map(Self)
     }
 }
@@ -552,4 +555,295 @@ fn a_maximum_height_breaks_a_column_that_its_row_shrinks() {
             .collect();
         assert_eq!(widths, [3.46875, 86.53125, 80., 86.53125]);
     }
+}
+
+/// Under a maximum width the line is as wide as its widest item, 162 px in Chromium. The fast path
+/// cannot tell the least width of that item in the resize, whether the column has a height or not.
+#[test]
+fn a_line_stays_wider_than_a_maximum_width_after_a_resize() {
+    for heights in [[LengthValue::Auto; 2], [px(50.), px(90.)]] {
+        let limited = BoxStyle {
+            flex_wrap: FlexWrap::Wrap,
+            size: [LengthValue::Auto, heights[0]],
+            max_size: [px(111.), heights[1]],
+            padding: [px(0.), LengthValue::Percent(0.1), px(0.), px(0.)],
+            ..column()
+        };
+        let lanes = node(grid(Display::Grid, 2), vec![]);
+        let wide = node(sized(px(162.), LengthValue::Auto), vec![lanes]);
+        let page = |width| sized(px(width), LengthValue::Auto);
+        let column = node(limited, vec![block(vec![wide])]);
+        let inside = node(style(Display::Flex), vec![column]);
+        assert_fresh(
+            node(page(400.), vec![inside]),
+            &[Edit::Style(0, page(300.))],
+        );
+    }
+}
+
+fn as_wide_as_its_content(flex_wrap: FlexWrap) -> BoxStyle {
+    BoxStyle {
+        flex_wrap,
+        ..column()
+    }
+}
+
+/// The gap is nothing until the column has its content height, and then breaks its line. In
+/// Chromium the column takes the 160 px it is offered, and its second item is 125 px from the
+/// first.
+#[test]
+fn a_percentage_gap_breaks_a_column_at_its_content_height() {
+    let gaps = BoxStyle {
+        gap: [px(5.), LengthValue::Percent(0.1)],
+        align_self: AlignSelf::FlexStart,
+        ..as_wide_as_its_content(FlexWrap::Wrap)
+    };
+    let items = vec![rigid(120., 16.), rigid(120., 16.)];
+    let around = node(column(), vec![rigid(160., 16.), node(gaps, items)]);
+    let row = BoxStyle {
+        display: Display::Flex,
+        ..sized(px(320.), px(400.))
+    };
+    let page = node(row, vec![around]);
+    for how in [Lay::Fresh, Lay::FreshInSteps] {
+        let boxes = turns(&in_width(320), &page, &[], how).0.remove(0);
+        assert_eq!(boxes[3].2.width, units(160));
+        assert_eq!(boxes[5].1.x - boxes[4].1.x, units(125));
+    }
+}
+
+/// Without a height nothing breaks the line. An edit that leaves the column as wide as it was then
+/// costs what it does without the wrap.
+#[test]
+fn an_edit_in_a_column_that_can_wrap_costs_no_more() {
+    let work = |wrap, at, words| {
+        let inside = [2, 3, 4].map(|n| text(style(Display::Block), n)).to_vec();
+        let column = node(as_wide_as_its_content(wrap), inside);
+        let page = node(style(Display::Flex), vec![column]);
+        assert_fresh(page, &[Edit::Text(at, words)])[0].clone()
+    };
+    for (at, words) in [(2, 1), (3, 2), (2, 4)] {
+        let [wraps, nowrap] = [FlexWrap::Wrap, FlexWrap::Nowrap].map(|wrap| work(wrap, at, words));
+        assert_eq!(wraps, nowrap, "text {at}");
+    }
+}
+
+/// A height, a maximum and the height of the row around it break the line, and give it back.
+#[test]
+fn a_column_as_wide_as_its_content_breaks_and_joins_its_line() {
+    let column = as_wide_as_its_content(FlexWrap::Wrap);
+    let card = |width| node(style(Display::Flex), vec![rigid(width, 20.)]);
+    let inside = node(column.clone(), vec![card(30.), card(70.)]);
+    let row = style(Display::Flex);
+    let page = node(style(Display::Block), vec![node(row.clone(), vec![inside])]);
+    let high = |s: &BoxStyle, height| BoxStyle {
+        size: [LengthValue::Auto, height],
+        ..s.clone()
+    };
+    let edits = [
+        Edit::Style(2, high(&column, px(30.))),
+        Edit::Style(2, column.clone()),
+        Edit::Style(2, limited(column.clone())),
+        Edit::Style(2, column.clone()),
+        Edit::Style(1, high(&row, px(30.))),
+        Edit::Style(2, high(&column, LengthValue::Percent(1.))),
+        Edit::Style(1, high(&row, px(60.))),
+        Edit::Style(4, rigid(30., 50.).0),
+        Edit::Style(1, row),
+    ];
+    assert_fresh(page, &edits);
+}
+
+/// An item with a percentage padding is as wide as its content in a wrapping column of 70 px, also
+/// under a maximum height. The general solver lays out the lanes and the column around both, and
+/// asks for the wrapping one again at its content's height. The width is Chromium's and Firefox's.
+#[test]
+fn an_item_wider_than_its_wrapping_column_keeps_its_width_under_a_maximum_height() {
+    let wraps = BoxStyle {
+        size: [px(70.), LengthValue::Auto],
+        ..limited(wrapping(vec![]).0)
+    };
+    let mut padded = style(Display::Block);
+    padded.padding[1] = LengthValue::Percent(0.1);
+    let item = node(padded, vec![rigid(75., 20.)]);
+    let lanes = |height| BoxStyle {
+        size: [LengthValue::Auto, height],
+        ..style(Display::GridLanes)
+    };
+    let beside = node(lanes(LengthValue::Auto), vec![]);
+    let page = node(column(), vec![beside, node(wraps, vec![item])]);
+    let edits = [
+        Edit::Style(1, lanes(px(5.))),
+        Edit::Style(4, rigid(75., 22.).0),
+    ];
+    assert_widths(&page, &edits, 3, &[82.; 3]);
+}
+
+/// A percentage height is nothing until the wrapping column has its content height, 30 px or 50 px,
+/// and then breaks its line: the column around it is 78 px high and as wide as its content. The
+/// widths are Chromium's. Firefox gives the column of two lines the 50 px of its second one.
+#[test]
+fn a_percentage_height_breaks_a_column_at_its_content_height() {
+    let start = BoxStyle {
+        align_items: AlignItems::FlexStart,
+        ..column()
+    };
+    let high = |s: BoxStyle| BoxStyle {
+        size: [LengthValue::Auto, px(78.)],
+        ..s
+    };
+    let wraps = as_wide_as_its_content(FlexWrap::Wrap);
+    let at_start = BoxStyle {
+        align_self: AlignSelf::FlexStart,
+        ..wraps.clone()
+    };
+    let flex = style(Display::Flex);
+    for (row, around, wraps, inside) in [
+        (high(flex.clone()), start.clone(), wraps.clone(), vec![]),
+        (
+            high(flex.clone()),
+            start.clone(),
+            wraps.clone(),
+            vec![rigid(20., 20.)],
+        ),
+        (high(flex.clone()), column(), at_start, vec![]),
+        (flex, high(start), wraps, vec![]),
+    ] {
+        let second = |height| BoxStyle {
+            size: [px(50.), height],
+            ..style(Display::Block)
+        };
+        let items = vec![
+            rigid(10., 30.),
+            node(second(LengthValue::Percent(0.5)), inside),
+        ];
+        let around = node(around, vec![rigid(120., 16.), node(wraps, items)]);
+        let page = node(row, vec![around]);
+        let edits = [px(30.), LengthValue::Percent(0.5)].map(|h| Edit::Style(5, second(h)));
+        assert_widths(&page, &edits, 3, &[60., 50., 60.]);
+    }
+}
+
+/// A row lays out a wrapping column before the column has a width. An item that takes its width from
+/// its height by a ratio has that width only once the column has one. The widths of both browsers.
+#[test]
+fn an_item_of_a_wrapping_column_takes_its_width_from_its_height_after_an_edit() {
+    let auto = || LengthValue::Auto;
+    let item = |flex_grow, basis: f32, height| BoxStyle {
+        flex_basis: px(basis),
+        flex_grow,
+        ..sized(auto(), height)
+    };
+    let ratio = |ratio, s| {
+        let aspect_ratio = Some(AspectRatio::new(ratio, 1.));
+        Node(BoxStyle { aspect_ratio, ..s }, 0, vec![])
+    };
+    let image = |mut s: BoxStyle| {
+        let ratio_from_host = true;
+        s.leaf_sizing = LeafSizing::Replaced { ratio_from_host };
+        Node(s, images::loaded(4, 2), vec![])
+    };
+    let start = |mut node: Node| {
+        node.0.align_self = AlignSelf::FlexStart;
+        node
+    };
+    let half = LengthValue::Percent(0.5);
+    let flex = || style(Display::Flex);
+    for (item, width) in [
+        (start(ratio(2., item(0., 20., auto()))), 40.),
+        (ratio(2., item(1., 0., auto())), 140.),
+        (ratio(0.5, item(0., 0., half)), 44.),
+        (start(ratio(0.5, item(0., 0., px(40.)))), 0.),
+        (image(item(0., 30., auto())), 60.),
+        (start(image(item(1., 0., auto()))), 140.),
+    ] {
+        let wide = BoxStyle {
+            size: [px(40.), item.0.size[1].clone()],
+            ..item.0.clone()
+        };
+        let own = item.0.clone();
+        let wraps = BoxStyle {
+            size: [auto(), px(80.)],
+            ..as_wide_as_its_content(FlexWrap::Wrap)
+        };
+        let column = node(wraps, vec![rigid(44., 10.), item]);
+        for rows in [1, 2] {
+            let around = |inside, _| node(flex(), vec![inside]);
+            let row = (0..rows).fold(column.clone(), around);
+            let page = node(sized(px(300.), auto()), vec![row]);
+            let at = 3 + rows;
+            let edits = [&wide, &own, &wide, &own].map(|s| Edit::Style(at, s.clone()));
+            assert_widths(&page, &edits, at, &[width, 40., width, 40., width]);
+        }
+    }
+}
+
+/// Beside a box with a ratio, an edit still ends in a wrapping column that had its width when it was
+/// asked, and in a column that cannot wrap: it costs the same beside no box and beside six.
+#[test]
+fn an_edit_ends_in_a_column_that_had_its_width_or_cannot_wrap() {
+    let auto = LengthValue::Auto;
+    let squared = |s: BoxStyle, words| {
+        let ratio = BoxStyle {
+            aspect_ratio: Some(AspectRatio::new(2., 1.)),
+            ..s
+        };
+        text(ratio, words)
+    };
+    let beside = |column: &Node, boxes: usize| {
+        let mut all = vec![column.clone()];
+        all.extend((0..boxes).map(|_| rigid(20., 20.)));
+        all
+    };
+    let costs_the_same = |page: &dyn Fn(usize) -> Node, edits: &[Edit]| {
+        let [alone, among] = [0, 6].map(|boxes| assert_fresh(page(boxes), edits));
+        assert_eq!(alone[0][1..], among[0][1..]);
+    };
+
+    let wraps = BoxStyle {
+        min_size: [px(120.), auto],
+        ..as_wide_as_its_content(FlexWrap::Wrap)
+    };
+    let inside = squared(style(Display::Block), UNBROKEN[1]);
+    let column = node(wraps, vec![inside]);
+    costs_the_same(
+        &|boxes| node(sized(px(60.), auto), beside(&column, boxes)),
+        &[Edit::Text(2, UNEVEN[0]), Edit::Text(2, UNBROKEN[0])],
+    );
+
+    let padded = |s| BoxStyle {
+        padding: [px(3.); 4],
+        ..s
+    };
+    let high = BoxStyle {
+        flex_basis: px(0.),
+        margin: [px(0.), px(4.), px(0.), px(0.)],
+        ..sized(auto, px(40.))
+    };
+    let wide = BoxStyle {
+        flex_basis: px(20.),
+        min_size: [px(120.), auto],
+        max_size: [px(100.), auto],
+        ..sized(LengthValue::Percent(1.), auto)
+    };
+    let centered = BoxStyle {
+        size: [px(100.), auto],
+        align_self: AlignSelf::Center,
+        ..super::column()
+    };
+    let inside = vec![squared(padded(high), 3), squared(padded(wide), UNBROKEN[0])];
+    let column = node(centered, inside);
+    let grid = BoxStyle {
+        size: [auto, px(40.)],
+        ..style(Display::Grid)
+    };
+    costs_the_same(
+        &|boxes| {
+            node(
+                sized(px(260.), auto),
+                vec![node(grid.clone(), beside(&column, boxes))],
+            )
+        },
+        &[Edit::Text(3, 1), Edit::Text(3, UNEVEN[0])],
+    );
 }

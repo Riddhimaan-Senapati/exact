@@ -1059,3 +1059,142 @@ fn a_dragged_slider_moves_the_colours_that_follow_its_dial() {
         assert_eq!(page(&host), page(&boot(support::dial::fixed(hue))), "{hue}");
     }
 }
+
+/// A slider in an open dialog follows the pointer when an element before the dialog has the
+/// dialog's `id` as its `testId`.
+#[cfg(feature = "slider")]
+#[test]
+fn a_slider_moves_in_a_dialog_that_shares_its_name() {
+    let source = r#"component App:
+  state level = 0
+  action pick(value: number):
+    level = value
+  view:
+    column:
+      text "Label" testId="sound"
+      text `${level}` testId="level"
+      button "Open" command="show-modal" commandfor="sound" testId="open"
+      dialog id="sound" width=220 height=60 aria-label="Sound":
+        input type="range" min=0 max=100 value=level input=pick aria-label="Level" testId="range" width=200 height=20
+"#;
+    let mut host = support::boot(source, (320, 200));
+    host.press(host.find("open").unwrap()).unwrap();
+    host.frame().unwrap();
+    let track = shown(&host, "range");
+    let y = track.y as f32 + track.h as f32 / 2.;
+    host.pointer_down(track.x as f32 + track.w as f32 / 2., y)
+        .unwrap();
+    host.pointer_up((track.x + track.w) as f32, y).unwrap();
+    host.frame().unwrap();
+    assert_eq!(text(&host, "level"), "100");
+}
+
+/// Each control and each paint in the design's accent has it at the value of the dial, in a light
+/// and a dark window: the frame is the one of an app that names the two colours.
+#[cfg(feature = "slider")]
+#[test]
+fn controls_take_the_accent_that_follows_a_dial() {
+    let boot = |plan, dark| {
+        let mut host: Host = Host::boot(plan, "/", (), (), (320, 400)).unwrap();
+        host.set_dark(dark);
+        host.frame().unwrap();
+        host
+    };
+    let slide = |host: &mut Host, part: f32| {
+        let track = shown(host, "hue");
+        let y = track.y as f32 + track.h as f32 / 2.;
+        host.pointer_down(track.x as f32 + track.w as f32 * 0.25, y)
+            .unwrap();
+        host.pointer_up(track.x as f32 + track.w as f32 * part, y)
+            .unwrap();
+        host.frame().unwrap();
+    };
+    let frame = |host: &Host| host.presented().unwrap().frame.clone();
+    for dark in [false, true] {
+        let mut host = boot(support::dial::accents(None), dark);
+        for (part, hue) in [(0.5, 180), (1., 360)] {
+            let mut twin = boot(support::dial::accents(Some(hue)), dark);
+            slide(&mut host, part);
+            slide(&mut twin, part);
+            let [ours, theirs] = [&host, &twin].map(frame);
+            let same = ours.pixels.iter().zip(&theirs.pixels);
+            let differ = same.filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "pixels at {hue}, dark {dark}");
+        }
+    }
+}
+
+fn windows_host(source: &str) -> Host {
+    const LINKS: exact_core_plan::Links =
+        exact_core_link::dynamic_window(exact_core_plan::StyleColumn::Neutral, true);
+    let links = exact_core_plan::Links {
+        native: Some(&const { LINKS.native.unwrap().with_windows_display(false) }),
+        ..LINKS.with_windows_events()
+    };
+    let plan = contract::compile(source).unwrap();
+    let mut host = Host::boot_product(plan, "/", (), (), (320, 240), links).unwrap();
+    host.frame().unwrap();
+    host
+}
+
+#[test]
+fn windows_parent_can_cancel_a_popover_button_without_a_handler() {
+    let mut host = windows_host(
+        r#"component App:
+  state calls = 0
+  action parent:
+    if calls == 0:
+      preventDefault()
+    calls = calls + 1
+  view:
+    column:
+      button press=parent aria-label="Parent":
+        button "Open" popovertarget="menu" testId="open"
+      column id="menu" popover="auto" role="menu" position="absolute" width=140:
+        button "Choice" role="menuitem" testId="choice" height=44
+      text `${calls}` testId="calls"
+"#,
+    );
+    let choice = host.find("choice").unwrap();
+    for (calls, visible) in [("1", false), ("2", true)] {
+        click_on(&mut host, "open");
+        let shown = host
+            .presented()
+            .unwrap()
+            .controls
+            .iter()
+            .any(|c| c.node == choice);
+        assert_eq!(
+            (host.text("calls").as_deref(), shown),
+            (Some(calls), visible)
+        );
+    }
+}
+
+#[test]
+fn windows_parent_can_cancel_a_link_without_a_handler() {
+    let mut host = windows_host(
+        r#"routes nav:
+  home "/"
+  item "/item"
+component App:
+  state calls = 0
+  action parent:
+    if calls == 0:
+      preventDefault()
+    calls = calls + 1
+  view:
+    column:
+      button press=parent aria-label="Parent":
+        link "Next" href="/item" testId="next"
+      text `${calls}` testId="calls"
+"#,
+    );
+    for (calls, url) in [("1", "/"), ("2", "/item")] {
+        click_on(&mut host, "next");
+        assert_eq!(
+            (host.text("calls").as_deref(), host.url().as_str()),
+            (Some(calls), url)
+        );
+    }
+}

@@ -201,6 +201,72 @@ fn generation_acceptance(reuse: bool) -> bool {
         .any(|r| matches!(&r.body,ReplyBody::Refused(e) if e.reason.contains("stale generation")))
 }
 #[test]
+fn storage_grants_do_not_extend_render_target_features() {
+    let device = pollster::block_on(WgpuDevice::new(Capabilities::default())).unwrap();
+    let check = |frame: &Frame| device.check_limits(frame, &device.raw.limits());
+    let mut frame = exact_gpu_web_fixture::scene(1);
+    let index = frame
+        .commands
+        .iter()
+        .position(|c| matches!(c, Command::CreateRenderPipeline(..)))
+        .unwrap();
+    let component = BlendComponent {
+        src: BlendFactor::One,
+        dst: BlendFactor::One,
+        operation: BlendOp::Add,
+    };
+    for (format, samples, blend, reason) in [
+        (Format::R32Float, SampleCount::One, true, "blending"),
+        (Format::R32Uint, SampleCount::Four, false, "multisampling"),
+    ] {
+        let Command::CreateRenderPipeline(_, d) = &mut frame.commands[index] else {
+            unreachable!()
+        };
+        d.samples = samples;
+        d.targets[0].format = format;
+        d.targets[0].blend = blend.then(|| BlendState {
+            color: component.clone(),
+            alpha: component.clone(),
+        });
+        let error = check(&frame).unwrap_err();
+        assert_eq!(error.command_index, index as u32);
+        assert!(error.reason.contains(reason));
+    }
+    frame.commands = vec![Command::CreateTexture(
+        Handle::new(0, 1),
+        TextureDesc {
+            size: Size {
+                width: 4,
+                height: 4,
+            },
+            format: Format::R32Uint,
+            layers: 0,
+            samples: SampleCount::Four,
+            usage: TextureUsage::RENDER_ATTACHMENT,
+        },
+    )];
+    assert!(check(&frame).unwrap_err().reason.contains("multisampling"));
+    let Command::CreateTexture(_, d) = &mut frame.commands[0] else {
+        unreachable!()
+    };
+    d.samples = SampleCount::One;
+    check(&frame).unwrap();
+}
+
+#[test]
+fn recovery_preserves_each_storage_format_grant() {
+    for (index, name) in ["R8Unorm", "Rg16Float"].into_iter().enumerate() {
+        let mut partial = [true; 2];
+        partial[index] = false;
+        let error = check_storage_recovery([true; 2], partial).unwrap_err();
+        assert!(error.contains(name), "{error}");
+        check_storage_recovery(partial, partial).unwrap();
+        check_storage_recovery(partial, [true; 2]).unwrap();
+    }
+    check_storage_recovery([false; 2], [false; 2]).unwrap();
+}
+
+#[test]
 fn old_handles_are_refused_after_recovery() {
     assert!(generation_acceptance(false));
 }
@@ -454,4 +520,47 @@ fn zero_size_buffer_binding_is_refused_before_commit() {
         ));
         assert!(device.resources.buffers.is_empty());
     }
+}
+
+#[test]
+fn a_device_without_early_depth_tests_compiles_the_shader_at_the_same_offsets() {
+    use crate::execute::without_early_depth;
+    let source = "// early_depth_test(force)\n@fragment @early_depth_test(force) fn a() {}\n@ early_depth_test\n( less_equal ) @fragment fn b() {}\nfn early_depth_test(x: f32) {}";
+    let out = without_early_depth(source);
+    assert_eq!(out.len(), source.len());
+    assert_eq!(
+        out,
+        source
+            .replace("@early_depth_test(force)", &" ".repeat(24))
+            .replace(
+                "@ early_depth_test\n( less_equal )",
+                &format!("{}\n{}", " ".repeat(18), " ".repeat(14))
+            )
+    );
+    let plain = "@fragment fn a() {}";
+    assert!(matches!(without_early_depth(plain), std::borrow::Cow::Borrowed(p) if p == plain));
+    let empty = "@fragment @early_depth_test() fn a() {}";
+    assert_eq!(without_early_depth(empty), empty);
+    for refused in ["1", "FORCE", "forced", "\u{2028}force"] {
+        let source = format!("@fragment @early_depth_test({refused}) fn a() {{}}");
+        assert_eq!(without_early_depth(&source), source);
+    }
+
+    let mut device = pollster::block_on(WgpuDevice::new(Capabilities::default())).unwrap();
+    let offered = device.physical.features();
+    assert_eq!(
+        device.early_depth_tests(),
+        offered.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+    );
+    let bare = wgpu::DeviceDescriptor::default();
+    (device.raw, device.queue) = pollster::block_on(device.physical.request_device(&bare)).unwrap();
+    device.callbacks();
+    assert!(!device.early_depth_tests());
+    let mut submit = |id, source: &str| {
+        device.submit(SubmissionId(id), &creation(source.as_bytes()));
+        device.poll()
+    };
+    let committed = |r: &Reply| matches!(r.body, ReplyBody::Committed);
+    assert!(!submit(1, empty).iter().any(committed));
+    assert!(submit(2, source).iter().any(committed));
 }

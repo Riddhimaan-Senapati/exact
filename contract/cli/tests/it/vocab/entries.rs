@@ -35,7 +35,8 @@ fn search_tab_help_distinguishes_placement_from_focus() {
     let help = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for detail in [
         "With no search field, iOS 26.5 sets the tab apart",
-        "iOS 27.0 and 27.2 group it with the other tabs",
+        "iOS 27 and later group it with the other tabs",
+        r#"`tabPlacement="separate"`"#,
         "`autofocus` only requests focus",
     ] {
         assert!(help.contains(detail), "missing {detail}: {text}");
@@ -609,4 +610,18 @@ fn each_recipe_names_its_current_guide() {
         assert!(text.contains(json["recipe"]["text"].as_str().unwrap()));
     }
     assert!(guides > 20, "{guides} guides");
+}
+
+#[test]
+fn focus_help_names_the_controls_that_send_events() {
+    let help = stdout(&vocab(&["focusout"]));
+    for detail in [
+        "FocusEvent.within",
+        "relatedTarget",
+        "iOS, Android and Linux, only text fields",
+        "macOS",
+        "Windows refuses",
+    ] {
+        assert!(help.contains(detail), "{help}");
+    }
 }

@@ -21,16 +21,26 @@ pub(super) fn draw(
     if size.0 == 0 || size.1 == 0 || clip.within(rect).rect.is_empty() {
         return;
     }
+    // A drawing keeps its own proportions, so draw it on equal sides and stretch the result over
+    // a grid that a `scale` made denser on one axis. Sides that only round differently are equal.
+    let (across, down) = grid.scale();
+    let sides = match across.max(down) {
+        most if most > across.min(down) * 1.5 => (
+            (size.0 as f32 * most / across).round() as u32,
+            (size.1 as f32 * most / down).round() as u32,
+        ),
+        _ => size,
+    };
     let mut art = |subject, ink| {
         let art = Art {
             subject,
             ink,
             dark: palette.dark,
-            size,
+            size: sides,
         };
         if let Some(picture) = artwork.artist.borrow_mut().draw(&art) {
-            let nearest = crate::frame::Sampling::Nearest;
-            frame.blit(&picture, dest, &[], grid.clip(clip), (alpha, 0), nearest);
+            let smooth = crate::frame::Sampling::Smooth;
+            frame.blit(&picture, dest, &[], grid.clip(clip), (alpha, 0), smooth);
         }
     };
     if let Some(symbol) = artwork.symbols.get(&id) {
@@ -113,6 +123,9 @@ pub(super) fn icon<const HARDWARE: bool>(
     let mut after_text = false;
     let (id, symbol) = loop {
         let id = stack.pop()?;
+        if view.snapshot.display_none(id) {
+            continue;
+        }
         if let Some(symbol) = artwork.symbols.get(&id) {
             break (id, symbol);
         }
@@ -147,7 +160,24 @@ pub(super) fn icon<const HARDWARE: bool>(
         rest.y += before;
         rest.h -= taken;
     } else {
-        rect.x = bounds.x + start(bounds.w);
+        // An aligned title can use the entire remaining width. Keep its symbol
+        // at the corresponding edge even when the title wraps.
+        #[cfg(windows)]
+        let aligned = view.caption_alignment(button) != 2;
+        #[cfg(not(windows))]
+        let aligned = false;
+        let offset = if cfg!(windows)
+            && (aligned || text.saturating_add(taken).saturating_add(24) > bounds.w)
+        {
+            if last {
+                bounds.w - side - 12
+            } else {
+                12
+            }
+        } else {
+            start(bounds.w)
+        };
+        rect.x = bounds.x + offset.clamp(0, (bounds.w - side).max(0));
         rect.y = bounds.y + (bounds.h - side) / 2;
         rest.x += before;
         rest.w -= taken;
