@@ -70,7 +70,7 @@ pub(crate) fn emit_optional_host_links(
     header: &mut String,
     swift: &mut String,
 ) {
-    let geometry = selected.scroll && selected.scroll_geometry;
+    let geometry = selected.scroll;
     let worker = geometry && selected.worker_engine;
     bindings! { header, swift, "exact_worker_";
         worker, "int32_t", "next_scroll_geometry",
@@ -78,14 +78,26 @@ pub(crate) fn emit_optional_host_links(
         worker, "int32_t", "update_scroll_geometry",
             "void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *" => "let exact_session_update_scroll_geometry";
     }
-    if geometry && selected.origin {
+    let captured_scroll = selected.captured.is_some() && !selected.native_hints && !worker;
+    if geometry && (selected.origin || captured_scroll) {
         let prefix = selected.view_prefix();
         exact_apple_tool::build::measured::bind_scroll(prefix, header, swift);
     }
     swift_sources!(swift; geometry => [
         optional(!worker, "let nextMacScrollGeometry = exact_session_next_scroll_sample\n"),
         include_str!("../swift/ScrollGeometry.swift"),
-        include_str!("../swift/GeometryClip.swift")
+        include_str!("../swift/GeometryClip.swift"),
+        r#"extension Snapshot {
+  func appliedGutters(_ id: UInt32) -> SIMD2<UInt8>? {
+    guard let node = node(id), let clip: ExactSceneClipRect = row(id, .cliprect) else { return nil }
+    let paint: ExactScenePaint = row(id, .paint) ?? ExactScenePaint()
+    let width = node.width - clip.width - paint.left - paint.right
+    let height = node.height - clip.height - paint.top - paint.bottom
+    func halfPoints(_ value: Float) -> UInt8 { UInt8(clamping: Int((value * 2).rounded())) }
+    return SIMD2(halfPoints(width), halfPoints(height))
+  }
+}
+"#
     ] else r#"
 typealias MacGeometryClip = NSClipView
 struct MacScrollGeometry {
@@ -775,10 +787,15 @@ struct MacSectionHeaders {
 "#,
         optional(selected.overscroll, "  scroll.overscrollY = extent?.overscroll_y ?? 0\n"),
         optional(selected.refresh, "  MacRefreshControl.sync(scroll, id, snapshot)\n"),
-        optional(selected.scroll_policy, r#"  let policy: ExactSceneScrollPolicy? = snapshot.row(id, .scrollpolicy)
-  scroll.setScrollPolicy(policy.map { row in
+        optional(selected.scroll_policy || selected.scroller_style, "  let policy: ExactSceneScrollPolicy? = snapshot.row(id, .scrollpolicy)\n"),
+        if selected.scroller_style {
+            "  scroll.setScrollerStyle(overlay: (policy?.indicators ?? 0) & 4 != 0, launch: host.scrollGeometry.scrollerStyle)\n"
+        } else {
+            "  scroll.setScrollerStyle(overlay: false, launch: host.scrollGeometry.scrollerStyle)\n"
+        },
+        optional(selected.scroll_policy, r#"  scroll.setScrollPolicy(policy.map { row in
     MacScrollPolicy(
-      manual: row.mode == 4, automaticIndicators: row.indicators != 2,
+      manual: row.mode == 4, automaticIndicators: row.indicators & 3 != 2,
       content: NSEdgeInsets(
         top: CGFloat(row.content_top), left: CGFloat(row.content_left),
         bottom: CGFloat(row.content_bottom), right: CGFloat(row.content_right)),
@@ -895,6 +912,18 @@ fn emit_chrome_material_and_scope_links(selected: &SelectedPlan, swift: &mut Str
                   @inline(__always) func macHeaderRoleTitle(_: UInt32) -> String? { nil }\n\
                   @MainActor @inline(__always) func installHeaderDefault(_: NSWindow, _: NSToolbar?, _: Snapshot) {}\n";
     }
+    swift_sources!(swift; selected.archive_plan.bar_priority && selected.nav_chrome => [r#"
+@inline(__always) var macPriorityMask: UInt32 { 3 << 21 }
+@MainActor func macApplyPriority(_ item: NSToolbarItem, _ flags: UInt32) {
+  item.visibilityPriority =
+    switch flags >> 21 & 3 {
+    case 1: .low
+    case 2: .high
+    default: .standard
+    }
+}
+"#] else "@inline(__always) var macPriorityMask: UInt32 { 0 }\n\
+          @MainActor @inline(__always) func macApplyPriority(_: NSToolbarItem, _: UInt32) {}\n");
     let segments = selected.archive_plan.title_segments && selected.nav_chrome;
     swift_sources!(swift; segments => [include_str!("../swift/ToolbarSegments.swift")]
         else "@inline(__always) var macSegmentFlag: UInt32 { 0 }\n\
@@ -1004,7 +1033,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
     let item = MacToolbarHost.ItemSpec(identifier: "exact.chrome.\(id)", title: display,
       toolTip: macAdvisoryTitle(snapshot, id), symbolName: symbol.isEmpty || row.flags & macSegmentFlag != 0 && !title.isEmpty ? nil : symbol,
       nodeId: id, enabled: enabled, leading: (row.flags & 1) == 0,
-      flags: row.flags & (2048 | 512 | 1024 | macHeaderDefaultFlag | macSegmentFlag), scopeContents: scopes ? "\(node.generation) \(title) \(states) \(Array(snapshot.text(id).utf8))" : nil,
+      flags: row.flags & (2048 | 512 | 1024 | macPriorityMask | macHeaderDefaultFlag | macSegmentFlag), scopeContents: scopes ? "\(node.generation) \(title) \(states) \(Array(snapshot.text(id).utf8))" : nil,
       hasMenu: snapshotContextMenuTarget(snapshot, id) != nil)
     return MacToolbarHost.Action(route: row.route, ordinal: row.ordinal, item: item)
   }
