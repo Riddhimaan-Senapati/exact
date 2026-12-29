@@ -226,7 +226,11 @@ component App:
         assert!(html.contains(&format!(
             r#"mask="url(/{asset}) center/var(--exact-mask-size) no-repeat""#
         )));
-        assert!(html.contains(&format!(r#"<image href="/{asset}""#)));
+        // Only the second badge can turn off its tint.
+        assert_eq!(
+            html.matches(&format!(r#"<image href="/{asset}""#)).count(),
+            1
+        );
         assert!(!html.contains("<circle"));
     }
     options.out = dir.path().join("refused");

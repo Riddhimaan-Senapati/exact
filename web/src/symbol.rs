@@ -4,7 +4,7 @@ use crate::expr::{self, Scope};
 use crate::projection::escape;
 use crate::resource::quote;
 use exact_core_engine::{DevStyleSnapshot, SsrNode};
-use exact_kernel_style::{NodeType, StyleId};
+use exact_kernel_style::{NodeType, StyleId, StyleValue};
 use exact_plan::{ArmsId, BindingKind, Code, EventKind, NodesId, NodesRow, Opcode};
 use exact_scene::Role;
 use std::collections::{BTreeMap, BTreeSet};
@@ -320,6 +320,14 @@ pub(crate) fn hide_when_empty(plan: &Plan, site: usize) -> bool {
 }
 
 impl Symbol {
+    pub(crate) fn content(&self, plan: &Plan, site: NodesId) -> &str {
+        if self.content.ends_with(TEMPLATE_INK) && fixed_tint(plan, &plan.node(site)) {
+            TEMPLATE_INK
+        } else {
+            &self.content
+        }
+    }
+
     pub(crate) fn attributes(
         &self,
         plan: &Plan,
@@ -391,7 +399,7 @@ pub(super) fn live(
     Ok(format!(
         "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}{mask}{mark}",
         quote(&art.view_box),
-        literal(&art.content)
+        literal(art.content(plan, NodesId(site as u32)))
     ))
 }
 
@@ -431,6 +439,18 @@ fn file_symbol(plan: &Plan, file: &str, view_box: &str) -> Result<Symbol, String
     })
 }
 
+const TEMPLATE_INK: &str =
+    r#"<rect width="100%" height="100%" fill="var(--exact-template,transparent)"></rect>"#;
+
+// A hidden SVG image still loads. Only omit it when no later turn can clear the tint.
+fn fixed_tint(plan: &Plan, node: &NodesRow) -> bool {
+    crate::mode::style(plan, node, StyleId::TintColor).is_some_and(|b| {
+        fixed_kind(plan, b.expr, |s| {
+            StyleValue::text_unsets(s, StyleId::TintColor)
+        }) == Some(false)
+    })
+}
+
 /// WebKit needs the mask on the outer SVG. Without a tint the missing size
 /// resets the mask to none, preserving the original alpha even at soft edges.
 pub(crate) fn template(url: &str, (width, height): (u32, u32)) -> Symbol {
@@ -440,7 +460,7 @@ pub(crate) fn template(url: &str, (width, height): (u32, u32)) -> Symbol {
             "url(/{url}) center/var(--exact-mask-size) no-repeat"
         )),
         content: format!(
-            r#"<image href="/{url}" width="100%" height="100%" display="var(--exact-original,inline)"></image><rect width="100%" height="100%" fill="var(--exact-template,transparent)"></rect>"#
+            r#"<image href="/{url}" width="100%" height="100%" display="var(--exact-original,inline)"></image>{TEMPLATE_INK}"#
         ),
     }
 }
@@ -734,7 +754,13 @@ pub(crate) fn wrap(plan: &Plan, node: &NodesRow, row: String) -> String {
     if !changing(plan, node) {
         return row;
     }
-    let tinted = crate::mode::style(plan, node, StyleId::TintColor).is_some();
+    let tinted = if !plan.facts.templates.is_empty() && fixed_tint(plan, node) {
+        "'fixed'"
+    } else if crate::mode::style(plan, node, StyleId::TintColor).is_some() {
+        "true"
+    } else {
+        "false"
+    };
     format!("$symbolRow({row},{tinted})")
 }
 
@@ -787,12 +813,24 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
     }
     // A row that switches back to a path must clear its previous image mask.
     let mask = if masks { "mask:src[2]||'none'," } else { "" };
+    let templates = !plan.facts.templates.is_empty();
     let urls = serde_json::to_string(&sources).unwrap();
     format!(
-        "const $symbols={};{}",
+        "const $symbols={};{}{}",
         crate::sanitize::escape_inline_script(&urls),
+        pick(
+            templates,
+            format!("const $templateInk={};", quote(TEMPLATE_INK))
+        ),
         include_str!("symbol.js")
             .replace("/*mask*/", mask)
+            .replace(
+                "/*ink*/",
+                pick(
+                    templates,
+                    "tinted==='fixed'&&src[1].endsWith($templateInk)?$templateInk:"
+                )
+            )
             .replace("/*methods*/", pick(deferred, "Object.assign(row,$art);"))
     )
 }

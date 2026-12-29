@@ -837,7 +837,7 @@ pub(super) fn open(
         ));
     }
     if let Some(art) = symbol {
-        page.html.push_str(&art.content);
+        page.html.push_str(art.content(plan, site));
     }
     let void = nodes::is_void(tag);
     let mut close = crate::control_emission::optional(!void, || format!("</{tag}>"));
