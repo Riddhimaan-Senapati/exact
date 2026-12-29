@@ -514,7 +514,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         (id.0 != crate::lists::VIEW).then_some((id, ctx))
     }
 
-    #[cfg(not(exact_core_product))]
+    /// The first sequence's tracks, tempo, first beat and count-in, or `None` while its gate is
+    /// closed.
+    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     pub fn sequence_inputs(&self) -> Result<Option<[Value; 4]>, &'static str> {
         let Some(row) = self.plan.sequences.first() else {
             return Ok(None);

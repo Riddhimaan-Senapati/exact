@@ -823,6 +823,11 @@ impl NativeTables {
         ..Self::PREVIEW
     };
 
+    pub const fn with_vertical_text(mut self) -> Self {
+        self.vertical_text = true;
+        self
+    }
+
     pub const fn with_sheet_headers(mut self) -> Self {
         self.sheet_headers = Some(crate::tags::prepare_headers);
         self
@@ -840,17 +845,11 @@ impl NativeTables {
         ..Self::DYNAMIC
     };
 
-    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-    pub const SEQUENCE_OBSERVER: Self = Self {
-        sequence_observer: true,
-        ..Self::COMMAND_OBSERVER
-    };
-
+    /// A command observer that also schedules one sequence's sounds, on a portable, GTK or
+    /// UIKit host.
     pub(super) fn portable_metadata(&self, key: &str) -> bool {
         #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-        if self.silent_metadata(key)
-            || self.sequence_observer && (key == "table.sequences" || key.starts_with("sequences."))
-        {
+        if self.sequence_metadata(key) {
             return true;
         }
         if self.record_commands

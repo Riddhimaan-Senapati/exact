@@ -6,18 +6,22 @@ use exact_plan::Plan;
 
 #[cfg(not(any(exact_core_no_std, exact_core_product)))]
 impl crate::native_tables::NativeTables {
+    pub const SEQUENCE_OBSERVER: Self = Self::COMMAND_OBSERVER.silent();
+
     pub const fn silent(mut self) -> Self {
         self.sequence_observer = true;
         self
     }
 
-    pub(super) fn silent_metadata(&self, key: &str) -> bool {
+    pub(super) fn sequence_metadata(&self, key: &str) -> bool {
         self.sequence_observer
-            && self.preview
-            && matches!(
-                key,
-                "table.sounds" | "command.share" | "command.requestMIDIAccess"
-            )
+            && (key == "table.sequences"
+                || key.starts_with("sequences.")
+                || self.preview
+                    && matches!(
+                        key,
+                        "table.sounds" | "command.share" | "command.requestMIDIAccess"
+                    ))
     }
 }
 
