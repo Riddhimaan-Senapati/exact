@@ -341,6 +341,52 @@ component Badge(label: string):
     );
 }
 
+/// A copied helper or a constant condition expands the body that holds the nested call.
+#[test]
+fn an_expanded_body_supplies_the_injects_of_its_nested_calls() {
+    let page = r#"component App:
+  state caption = "root"
+  action change:
+    caption = "changed"
+  provide:
+    title = caption
+  view:
+    column:
+      button "Change" testId="change" press=change
+      Card(label="a")
+      Card(label="b")
+component Card(label: string):
+  state own = "local"
+  view:
+    column:
+      text own
+      Note(label=label)
+      Badge(label=label)
+component Note(label: string):
+  view:
+    text label role="note"
+component Badge(label: string):
+  inject:
+    title: string
+  view:
+    text `${label} ${title}`
+test "change":
+  tap "change"
+"#;
+    let both = &[("Badge", 1), ("Card", 2)];
+    shares_alike("copied helper", page, both);
+    let forwarded = page.replace(
+        "component Card(label: string):",
+        "component Card(label: string):\n  inject:\n    title: string",
+    );
+    shares_alike("forwarded", &forwarded, both);
+    let settled = page.replace(
+        "      Note(label=label)",
+        "      if true:\n        text \"always\"",
+    );
+    shares_alike("constant condition", &settled, both);
+}
+
 #[test]
 fn a_framed_image_reads_the_source_at_each_call() {
     let page = r#"component App:

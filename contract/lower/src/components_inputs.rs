@@ -193,8 +193,8 @@ pub(crate) fn nested_inputs(
     bindings
 }
 
-/// A body expanded to copy a helper may already have filled a child's
-/// defaults. Replace them with the bindings proved for the entire page.
+/// Expansion leaves the injects of a call in a shared body unbound. Add the
+/// bindings proved for the entire page.
 pub(crate) fn bind_nested_inputs(
     called: &mut [Component],
     keep: &BTreeSet<String>,
@@ -208,7 +208,6 @@ pub(crate) fn bind_nested_inputs(
         while let Some(node) = stack.pop() {
             if let Node::Use { args, span, .. } = node {
                 if let Some(inputs) = bindings.get(span) {
-                    args.retain(|arg| !inputs.iter().any(|p| p.name == arg.name));
                     args.extend_from_slice(inputs);
                 }
             }
