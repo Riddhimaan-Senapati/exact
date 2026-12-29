@@ -108,6 +108,7 @@ Then read the part you need:
 - [Install a device module](#install-a-device-module): the ready-made camera, scanner, storage and other modules.
 - [Put readings above a sentence](#put-readings-above-a-sentence): furigana over selectable text on iOS, macOS and the web.
 - [Port a label scanner](#port-a-label-scanner): read text in a photo on the device.
+- [Keep drafts and preferences](#keep-drafts-and-preferences) in string keys.
 - [Keep files between launches](#keep-files-between-launches): durable, cached and account files.
 - [Edit documents in place on Android](#edit-documents-in-place-on-android): the system's file and folder pickers.
 - [Send a batch to Supabase](#send-a-batch-to-supabase).
@@ -175,7 +176,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
 | [`speech-synthesis`](#highlight-the-spoken-text) | iOS, macOS, Android, web | None | None |
 | [`group-storage`](#share-files-between-ios-apps) | iOS, macOS | `group:<id>/` | App Group |
-| [`kv-storage`](#keep-key-value-entries-per-session-or-across-launches) | iOS, macOS, Android, web | `storage.files` | None |
+| [`kv-storage`](#keep-drafts-and-preferences) | iOS, macOS, Android, web | `storage.files` | None |
 | [`storage`](#keep-files-between-launches) | iOS, macOS, Android | `storage.files` | None |
 | `system-audio` | macOS 14.2+ | `device.system-audio-recording` | `NSAudioCaptureUsageDescription` |
 | [`window-capture`](#capture-one-window) | macOS 15.2+, Windows | `device.window-capture` | None |
@@ -1790,38 +1791,22 @@ final class LineScan: NSObject, DataScannerViewControllerDelegate,
 }
 ```
 
-## Keep files between launches
+## Keep drafts and preferences
 
-For named TypeScript sources on iOS, macOS and Android, run
-`exact module install storage` and add `"storage.files"` to the
-`grants` array in `app.json`. Use the generated imports from `app.ts`.
+Run `exact module install kv-storage` and add `"storage.files"` to `grants`
+in `app.json`. On iOS, macOS, Android and the web, each call chooses where
+to keep a string.
 
-```ts
-import { listFiles, readFile, writeFile, removeFile } from "local/storage";
+- Pass `persistent: false` for a draft. Only this session can read it. It
+  disappears when the session ends.
+- Pass `persistent: true` for a preference. All sessions of the app can
+  read it, even after a relaunch or a change of account. The app uses
+  Application Support on Apple hosts, private files on Android and
+  `localStorage` under the origin and `app.id` on the web.
 
-export async function enqueue(chunk: Uint8Array): Promise<number> {
-  await writeFile({ name: "outbox", cache: false, data: chunk, append: true });
-  const pending = await readFile({ name: "outbox", cache: false });
-  return pending.length;
-}
-```
-
-Use `cache: false` for a durable queue or a picture the user saved.
-With `cache: true`, the system may reclaim space. A write replaces the
-file atomically. Setting `append: true` preserves existing bytes under
-the same lock. Supply your own record separators. For large queues,
-write each item under a unique name and list them with
-`await listFiles({ cache: false })`. A missing file fails a read.
-`await removeFile({ name: "outbox", cache: false })` returns false
-when the file was already absent.
-
-A name has 1 to 191 ASCII letters, digits, hyphens, underscores or dots.
-Start with a character other than a dot. Ordinary apps share one directory
-across logins. Keep credentials in the account host.
-
-### Keep key-value entries per session or across launches
-
-For string key-value storage from `app.ts` without modifying runtime globals or unfreezing intrinsics, run `exact module install kv-storage` and add `"storage.files"` to `grants` in `app.json`.
+The same key can hold a draft and a preference. Use 1 to 191 ASCII letters,
+digits, underscores, hyphens, dots or colons. The first character cannot
+be a dot or a colon. Case matters.
 
 ```ts
 import { getItem, listKeys, removeItem, setItem } from "local/kv-storage";
@@ -1851,7 +1836,39 @@ export async function listPreferences(prefix: string): Promise<string[]> {
 }
 ```
 
-Pass `persistent: false` for values scoped to the current session instance; two sessions never share session values, and session values are cleared on relaunch. Pass `persistent: true` for app-scoped values stored under Application Support on Apple hosts, app files on Android, and `localStorage` on the web. Keys have 1 to 191 ASCII letters, digits, dots, colons, hyphens, or underscores, starting with a letter, digit, hyphen, or underscore.
+`getItem` returns `null` for a missing key. The example displays an empty
+string in that case. `removeItem` returns `false` if the key was absent.
+`listKeys` returns matching keys in ASCII order. Pass an empty prefix to
+list all the keys in the chosen store.
+
+## Keep files between launches
+
+For named TypeScript sources on iOS, macOS and Android, run
+`exact module install storage` and add `"storage.files"` to the
+`grants` array in `app.json`. Use the generated imports from `app.ts`.
+
+```ts
+import { listFiles, readFile, writeFile, removeFile } from "local/storage";
+
+export async function enqueue(chunk: Uint8Array): Promise<number> {
+  await writeFile({ name: "outbox", cache: false, data: chunk, append: true });
+  const pending = await readFile({ name: "outbox", cache: false });
+  return pending.length;
+}
+```
+
+Use `cache: false` for a durable queue or a picture the user saved.
+With `cache: true`, the system may reclaim space. A write replaces the
+file atomically. Setting `append: true` preserves existing bytes under
+the same lock. Supply your own record separators. For large queues,
+write each item under a unique name and list them with
+`await listFiles({ cache: false })`. A missing file fails a read.
+`await removeFile({ name: "outbox", cache: false })` returns false
+when the file was already absent.
+
+A name has 1 to 191 ASCII letters, digits, hyphens, underscores or dots.
+Start with a character other than a dot. Ordinary apps share one directory
+across logins. Keep credentials in the account host.
 
 ### Share files between iOS apps
 

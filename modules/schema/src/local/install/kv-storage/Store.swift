@@ -15,15 +15,32 @@ struct KvStore {
     return try use(self)
   }
 
-  private func file(_ key: String) throws -> (URL, Bool) {
-    guard
-      key.range(of: #"\A[A-Za-z0-9_-][A-Za-z0-9._:-]{0,190}\z"#, options: .regularExpression) != nil
+  static func application() throws -> KvStore {
+    guard let id = Bundle.main.bundleIdentifier else { throw CocoaError(.fileWriteInvalidFileName) }
+    let base = try FileManager.default.url(
+      for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    return KvStore(root: base.appendingPathComponent(id + ".kv", isDirectory: true))
+  }
+
+  static func validate(_ key: String) throws {
+    guard key.utf8.count <= 191,
+      key.range(of: #"\A[A-Za-z0-9_-][A-Za-z0-9._:-]*\z"#, options: .regularExpression) != nil
     else { throw CocoaError(.fileWriteInvalidFileName) }
-    let encoded = Data(key.utf8).base64EncodedString()
-      .replacingOccurrences(of: "+", with: "-")
-      .replacingOccurrences(of: "/", with: "_")
-      .replacingOccurrences(of: "=", with: "")
-    let path = root.appendingPathComponent(encoded + ".kv")
+  }
+
+  // Preserve case on a case-insensitive volume. A hex digit per four letters keeps
+  // even the longest key and its suffix within a single filename.
+  private func filename(_ key: String) -> String {
+    var bits = [UInt8](repeating: 0, count: (key.utf8.count + 3) / 4)
+    for (index, byte) in key.utf8.enumerated() where (65...90).contains(byte) {
+      bits[index / 4] |= 1 << (index % 4)
+    }
+    return key + "." + bits.map { String($0, radix: 16) }.joined()
+  }
+
+  private func file(_ key: String) throws -> (URL, Bool) {
+    try Self.validate(key)
+    let path = root.appendingPathComponent(filename(key))
     do {
       let attrs = try manager.attributesOfItem(atPath: path.path)
       guard attrs[.type] as? FileAttributeType == .typeRegular else {
@@ -33,16 +50,6 @@ struct KvStore {
     } catch CocoaError.fileReadNoSuchFile {
       return (path, false)
     }
-  }
-
-  private func decodeKey(_ fileName: String) -> String? {
-    guard fileName.hasSuffix(".kv") else { return nil }
-    var b64 = String(fileName.dropLast(3))
-      .replacingOccurrences(of: "-", with: "+")
-      .replacingOccurrences(of: "_", with: "/")
-    while b64.count % 4 != 0 { b64.append("=") }
-    guard let data = Data(base64Encoded: b64) else { return nil }
-    return String(data: data, encoding: .utf8)
   }
 
   func get(_ key: String) throws -> String? {
@@ -64,8 +71,12 @@ struct KvStore {
 
   func list(prefix: String) throws -> [String] {
     try manager.contentsOfDirectory(atPath: root.path).compactMap { name in
-      guard let key = decodeKey(name), (try? file(key).1) == true else { return nil }
-      return key.hasPrefix(prefix) ? key : nil
+      guard let dot = name.lastIndex(of: ".") else { return nil }
+      let key = String(name[..<dot])
+      guard key.hasPrefix(prefix), filename(key) == name, try file(key).1 else {
+        return nil
+      }
+      return key
     }.sorted()
   }
 }

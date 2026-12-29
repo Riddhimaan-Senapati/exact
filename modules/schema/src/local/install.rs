@@ -82,22 +82,13 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ("android/Microphone.kt".into(), include_str!("install/microphone/Microphone.kt").into()),
             ("web/index.mjs".into(), include_str!("install/microphone/index.mjs").into()),
         ],
-        "kv-storage" => {
-            let mut files = apple!("kv-storage");
-            files.push((
-                "apple/Store.swift".into(),
-                include_str!("install/kv-storage/Store.swift").into(),
-            ));
-            files.push((
-                "android/KvStorage.kt".into(),
-                include_str!("install/kv-storage/KvStorage.kt").into(),
-            ));
-            files.push((
-                "web/index.mjs".into(),
-                include_str!("install/kv-storage/index.mjs").into(),
-            ));
-            files
-        }
+        "kv-storage" => vec![
+            ("module.contract".into(), include_str!("install/kv-storage/module.contract").into()),
+            ("apple/Provider.swift".into(), include_str!("install/kv-storage/Provider.swift").into()),
+            ("apple/Store.swift".into(), include_str!("install/kv-storage/Store.swift").into()),
+            ("android/KvStorage.kt".into(), include_str!("install/kv-storage/KvStorage.kt").into()),
+            ("web/index.mjs".into(), include_str!("install/kv-storage/index.mjs").into()),
+        ],
         "storage" => {
             let mut files = apple!("storage");
             files.push((

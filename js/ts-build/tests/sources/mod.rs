@@ -116,43 +116,19 @@ fn kv_storage_example_app_ts_builds_and_compiles_to_confined_ibc() {
     fs::create_dir_all(&module_dir).unwrap();
     fs::write(
         app.join("app.json"),
-        r#"{"app":{"id":"example.kv","name":"Kv"},"packages":["local/kv-storage"],"grants":["storage.files"]}"#, 
+        r#"{"app":{"id":"example.kv","name":"Kv"},"packages":["local/kv-storage"],"grants":["storage.files"]}"#,
     )
     .unwrap();
-    fs::write(
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/schema/src/local/install/kv-storage");
+    fs::copy(
+        example.join("module.contract"),
         module_dir.join("module.contract"),
-        include_str!("../../../../modules/schema/src/local/install/kv-storage/module.contract"),
     )
     .unwrap();
-    fs::write(
-        app.join("app.ts"),
-        include_str!("../../../../modules/schema/src/local/install/kv-storage/app.ts"),
-    )
-    .unwrap();
+    fs::copy(example.join("app.ts"), app.join("app.ts")).unwrap();
     let contract_path = app.join("app.contract");
-    fs::write(
-        &contract_path,
-        concat!(
-            "component App:\n",
-            "  resource draft = loadDraft(\"note\") as shape string\n",
-            "  resource pref = loadPreference(\"theme\") as shape string\n",
-            "  resource keys = listPreferences(\"th\") as shape string[]\n",
-            "  mutation savedDraft as shape bool\n",
-            "  mutation savedPref as shape bool\n",
-            "  mutation clearedPref as shape bool\n",
-            "  action run:\n",
-            "    send savedDraft = saveDraft(\"note\", \"hi\")\n",
-            "    send savedPref = savePreference(\"theme\", \"dark\")\n",
-            "    send clearedPref = clearPreference(\"theme\")\n",
-            "  view:\n",
-            "    column:\n",
-            "      text draft\n",
-            "      text pref\n",
-            "      text `${keys.length}`\n",
-            "      button \"Run\" press=run\n",
-        ),
-    )
-    .unwrap();
+    fs::copy(example.join("app.contract"), &contract_path).unwrap();
     let (dts, expected) = compile_contract_seam(&contract_path);
     let req = BuildRequest {
         app_dir: &app,

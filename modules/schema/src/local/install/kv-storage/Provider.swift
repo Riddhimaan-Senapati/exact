@@ -10,6 +10,7 @@ final class KvStorageModule: ExactModule {
     context: CallContext, args: LocalKvStorage_GetItemArgs
   ) async throws -> String? {
     if !args.persistent {
+      try KvStore.validate(args.key)
       return sessionValues[args.key]
     }
     let key = args.key
@@ -20,6 +21,7 @@ final class KvStorageModule: ExactModule {
     context: CallContext, args: LocalKvStorage_SetItemArgs
   ) async throws -> Bool {
     if !args.persistent {
+      try KvStore.validate(args.key)
       sessionValues[args.key] = args.value
       return true
     }
@@ -34,6 +36,7 @@ final class KvStorageModule: ExactModule {
     context: CallContext, args: LocalKvStorage_RemoveItemArgs
   ) async throws -> Bool {
     if !args.persistent {
+      try KvStore.validate(args.key)
       return sessionValues.removeValue(forKey: args.key) != nil
     }
     let key = args.key
@@ -58,14 +61,7 @@ final class KvStorageModule: ExactModule {
   private func persistent<T: Sendable>(
     _ use: @escaping @Sendable (KvStore) throws -> T
   ) async throws -> T {
-    guard let id = Bundle.main.bundleIdentifier else { throw CocoaError(.fileWriteInvalidFileName) }
-    let task = Task.detached {
-      let base = try FileManager.default.url(
-        for: .applicationSupportDirectory,
-        in: .userDomainMask, appropriateFor: nil, create: true)
-      let store = KvStore(root: base.appendingPathComponent(id + ".kv", isDirectory: true))
-      return try store.locked(use)
-    }
+    let task = Task.detached { try KvStore.application().locked(use) }
     return try await withTaskCancellationHandler {
       try await task.value
     } onCancel: {

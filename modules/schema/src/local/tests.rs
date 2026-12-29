@@ -849,6 +849,7 @@ fn installed_web_providers_follow_their_inputs() {
             "test",
             "./src/local/install/speech-synthesis/range.test.mjs",
             "./src/local/install/audio/transport.test.mjs",
+            "./src/local/install/kv-storage/storage.test.mjs",
             "./src/local/install/midi/input.test.mjs",
             "./src/local/install/microphone/tap.test.mjs",
             "./src/local/install/camera/preview.test.mjs",

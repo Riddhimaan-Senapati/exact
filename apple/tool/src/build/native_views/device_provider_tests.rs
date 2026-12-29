@@ -634,43 +634,6 @@ precondition(!again)
 
 #[cfg(target_os = "macos")]
 #[test]
-fn kv_storage_isolates_sessions_and_persists_only_persistent_values_across_relaunch() {
-    let dir = tempfile::tempdir().unwrap();
-    let files = local::install::files("kv-storage").unwrap();
-    let store = files
-        .iter()
-        .find(|(name, _)| name == "apple/Store.swift")
-        .unwrap()
-        .1
-        .clone();
-    let provider = files
-        .iter()
-        .find(|(name, _)| name == "apple/Provider.swift")
-        .unwrap()
-        .1
-        .replace("import ExactAppModules", "")
-        .replace("import struct ExactModules.CallContext", "")
-        .replace(
-            "guard let id = Bundle.main.bundleIdentifier else { throw CocoaError(.fileWriteInvalidFileName) }",
-            "let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)",
-        )
-        .replace(
-            "let base = try FileManager.default.url(\n        for: .applicationSupportDirectory,\n        in: .userDomainMask, appropriateFor: nil, create: true)\n      let store = KvStore(root: base.appendingPathComponent(id + \".kv\", isDirectory: true))",
-            "let store = KvStore(root: root)",
-        );
-    let fixture = include_str!("../../../tests/KvStorageTest.swift");
-    let (_tmp, mut program) = build_provider(fixture, &format!("{store}\n{provider}"));
-    program.arg(dir.path().join("kv"));
-    let result = program.output().unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
 fn speech_reader_retires_voice_lookups_and_rejects_stale_ranges() {
     let source = local::install::files("speech-synthesis")
         .unwrap()

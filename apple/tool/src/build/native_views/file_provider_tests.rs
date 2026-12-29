@@ -191,3 +191,23 @@ component App:
         }
     }
 }
+
+#[test]
+fn kv_storage_isolates_sessions_and_keeps_distinct_keys_on_disk() {
+    let store = local::install::files("kv-storage")
+        .unwrap()
+        .into_iter()
+        .find(|(name, _)| name == "apple/Store.swift")
+        .unwrap()
+        .1;
+    let provider = provider_source("kv-storage")
+        .replace("import struct ExactModules.CallContext", "")
+        .replace(
+            "KvStore.application()",
+            "KvStore(root: URL(fileURLWithPath: CommandLine.arguments[1]))",
+        );
+    let fixture = include_str!("../../../tests/KvStorageTest.swift");
+    let (dir, mut program) = build_provider(fixture, &format!("{store}\n{provider}"));
+    let result = program.arg(dir.path().join("kv")).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+}

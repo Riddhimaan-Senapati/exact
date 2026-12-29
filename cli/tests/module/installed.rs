@@ -138,71 +138,40 @@ export async function countFiles(): Promise<number> {
 
 #[test]
 fn seeded_kv_storage_installs_checks_and_requires_storage_files_grant() {
-    use exact_module_schema::{local, Target};
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
-    fs::write(
-        app.join("app.json"),
-        r#"{"app":{"id":"dev.exact.kv","name":"Kv"}}"#,
-    )
-    .unwrap();
+    let manifest = app.join("app.json");
+    fs::write(&manifest, r#"{"app":{"id":"dev.exact.kv","name":"Kv"}}"#).unwrap();
     let out = exact_cli::run(
         &["module".into(), "install".into(), "kv-storage".into()],
         app,
     );
     assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
-    fs::write(
-        app.join("app.contract"),
-        concat!(
-            "component App:\n",
-            "  resource draft = loadDraft(\"note\") as shape string\n",
-            "  resource pref = loadPreference(\"theme\") as shape string\n",
-            "  resource keys = listPreferences(\"th\") as shape string[]\n",
-            "  mutation savedDraft as shape bool\n",
-            "  mutation savedPref as shape bool\n",
-            "  mutation clearedPref as shape bool\n",
-            "  action run:\n",
-            "    send savedDraft = saveDraft(\"note\", \"hi\")\n",
-            "    send savedPref = savePreference(\"theme\", \"dark\")\n",
-            "    send clearedPref = clearPreference(\"theme\")\n",
-            "  view:\n",
-            "    column:\n",
-            "      text draft\n",
-            "      text pref\n",
-            "      text `${keys.length}`\n",
-            "      button \"Run\" press=run\n",
-        ),
-    )
-    .unwrap();
-    fs::write(
-        app.join("app.ts"),
-        include_str!("../../../modules/schema/src/local/install/kv-storage/app.ts"),
-    )
-    .unwrap();
-    for host in ["ios", "macos", "android", "web"] {
-        let target = match host {
-            "ios" => Target::Ios,
-            "macos" => Target::Macos,
-            "android" => Target::Android,
-            _ => Target::Web,
-        };
-        local::load(app, "local/kv-storage", target).unwrap();
-        let check = || exact_cli::run(&["check".into(), host.into()], app);
-        let grant = |approved| {
-            let grants = if approved {
-                vec!["storage.files"]
-            } else {
-                Vec::new()
-            };
-            let doc = serde_json::json!({"app":{"id":"dev.exact.kv","name":"Kv"},
-                "packages":["local/kv-storage"],"grants":grants});
-            fs::write(app.join("app.json"), doc.to_string()).unwrap();
-        };
-        grant(true);
-        let out = check();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../modules/schema/src/local/install/kv-storage");
+    for file in ["app.contract", "app.ts"] {
+        fs::copy(example.join(file), app.join(file)).unwrap();
+    }
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(doc["packages"][0], "local/kv-storage");
+    let check = |host: &str| exact_cli::run(&["check".into(), host.into()], app);
+    let hosts = ["ios", "macos", "android", "web"];
+    for host in hosts {
+        let out = check(host);
+        assert_ne!(out.verdict, Verdict::Pass, "{host}");
+        assert!(
+            out.findings
+                .iter()
+                .any(|d| d.message.contains("storage.files")),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
+    doc["grants"] = serde_json::json!(["storage.files"]);
+    fs::write(&manifest, doc.to_string()).unwrap();
+    for host in hosts {
+        let out = check(host);
         assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
-        grant(false);
-        assert_ne!(check().verdict, Verdict::Pass, "{host}");
     }
 }
 
