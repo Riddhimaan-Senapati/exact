@@ -118,9 +118,11 @@ test('a pane reports its visit whatever its key is, and a hidden or removed pane
     await check({home: true});
     await page.evaluate(() => {
       globalThis.detachedPanes = 0;
+      globalThis.homeSamples = 0;
       const observe = IntersectionObserver.prototype.observe;
       IntersectionObserver.prototype.observe = function (node) {
         if (!node.isConnected) globalThis.detachedPanes++;
+        if (node.dataset.testid === 'home-pane') globalThis.homeSamples++;
         observe.call(this, node);
       };
     });
@@ -129,7 +131,15 @@ test('a pane reports its visit whatever its key is, and a hidden or removed pane
         (pane, visibility) => getComputedStyle(pane).visibility === visibility, visibility), visibility + ' pane');
       await check(panes);
     };
-    await page.getByTestId('fold').click();
+    const samples = await page.getByTestId('fold').evaluate(async button => {
+      const before = globalThis.homeSamples;
+      for (let i = 0; i < 5; i++) {
+        button.click();
+        await Promise.resolve();
+      }
+      return globalThis.homeSamples - before;
+    });
+    expect(samples).toBeLessThanOrEqual(1);
     await turns('hidden', {});
     await page.getByTestId('fold').click();
     await turns('visible', {home: true});

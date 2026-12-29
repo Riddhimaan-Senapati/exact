@@ -1,5 +1,5 @@
 const allocatedRoutes = new Map();
-let allocationFullscreenRoutes;
+let allocationFullscreenRoutes, allocationPending = false;
 let allocationObserver, allocationQueued = false, allocationRecord, allocationStopped = false;
 const allocationSize = new ResizeObserver(scheduleAllocation);
 const allocationRoot = r.getRootNode();
@@ -32,13 +32,17 @@ function routeAllocation(node, row) {
     return;
   }
   if (allocationStopped) return;
-  if (!allocatedRoutes.has(node)) allocationSize.observe(node);
+  if (!allocatedRoutes.has(node)) {
+    allocationPending = false;
+    allocationSize.observe(node);
+  }
   allocatedRoutes.set(node, String(id));
   scheduleAllocation();
 }
 
 function routeAllocationRemove(node) {
   for (const pane of allocatedRoutes.keys()) if (node.contains(pane)) {
+    allocationPending = false;
     allocatedRoutes.delete(pane);
     allocationSize.unobserve(pane);
   }
@@ -79,11 +83,17 @@ function scheduleAllocation() {
   queueMicrotask(() => {
     allocationQueued = false;
     if (allocationStopped || document.hidden) return;
+    /* The first sample includes changes to the same panes until the browser queues it.
+       Discard a queued sample so an old layout cannot publish after this change. */
+    if (allocationPending && !allocationObserver.takeRecords().length) return;
+    allocationPending = allocatedRoutes.size > 0;
     allocationObserver?.disconnect();
     const visible = new Map();
     /* Notify when a pane goes from touching a clip edge to showing visible area. */
     const observer = allocationObserver = new IntersectionObserver(entries => {
-      if (allocationObserver !== observer || document.hidden) return;
+      if (allocationObserver !== observer) return;
+      allocationPending = false;
+      if (document.hidden) return;
       for (const {target, intersectionRect: rect} of entries) {
         const id = allocatedRoutes.get(target);
         if (rect.width && rect.height) visible.set(id, target);
