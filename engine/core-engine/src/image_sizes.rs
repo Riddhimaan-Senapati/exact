@@ -314,9 +314,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.take_image_update().map(|(revision, _)| revision)
     }
 
-    /// Return whether an image or vector was edited, even if only another node
-    /// changed in the core tables. The image publisher needs both facts from one take.
+    /// The companion needs a full comparison when an image or vector changes or
+    /// composition or deferred rows can hide projected text from the revision.
     pub fn take_image_update(&mut self) -> Result<(Option<Revision>, bool), String> {
+        #[cfg(exact_native)]
+        let compare = self.receiver.needs_text_comparison();
+        #[cfg(exact_later_rows)]
+        let compare = compare || self.view.scene.waits();
         let mut changed = false;
         let next = self.take_revision_observing_edits(|e| {
             let core = e.session.as_ref().expect("open session").core();
@@ -327,7 +331,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if changed && next.is_none() {
             return Ok((Some(self.metadata_revision()?), true));
         }
+        #[cfg(exact_native)]
+        let changed = changed || compare;
         Ok((next, changed))
+    }
+
+    /// Read side rows from the same projection as [Self::companion_item].
+    #[cfg(not(target_os = "android"))]
+    pub fn companion_sides(&self) -> Option<&exact_scene::Sides> {
+        Some(&self.current_image_projection()?.tables.sides)
     }
 
     /// Position in the same preorder borrowed by the full image conversion.
