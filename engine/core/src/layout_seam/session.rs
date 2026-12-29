@@ -1160,6 +1160,14 @@ impl Turn<'_> {
         id: SlotId,
         declaration: Option<u32>,
     ) -> Result<(), CoreFault> {
+        if let Some(site) = declaration {
+            let layout = &mut self.session.layout;
+            if layout.row(id)?.declaration != site {
+                layout
+                    .edit(id, &mut self.session.scratch.journal)?
+                    .declaration = site;
+            }
+        }
         #[cfg(exact_dials)]
         self.dial_paint(id, declaration)?;
         let layout = &mut self.session.layout;

@@ -1097,7 +1097,9 @@ impl CoreSession {
         self.collection(parent)?.row(id)
     }
     pub fn declaration(&self, id: SlotId) -> Option<u32> {
-        self.repeated_row(id)?.declaration()
+        self.layout
+            .declaration(id)
+            .or_else(|| self.repeated_row(id)?.declaration())
     }
 }
 

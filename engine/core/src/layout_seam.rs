@@ -403,6 +403,8 @@ pub(crate) struct LayoutRow {
     atoms: Option<alloc::rc::Rc<AtomSource>>,
     formatted_time: bool,
     reads_body: bool,
+    // Other rows and the synthetic list wrapper use the collection lookup.
+    declaration: u32,
     /// Flips when button captions change direction or scroll spacing changes.
     #[cfg(exact_native)]
     respaced: bool,
@@ -620,6 +622,10 @@ impl LayoutSeam {
         };
         #[cfg(not(debug_assertions))]
         Default::default()
+    }
+    pub(crate) fn declaration(&self, id: SlotId) -> Option<u32> {
+        let row = self.rows.get(id)?;
+        (row.parent.is_some() && row.declaration != u32::MAX).then_some(row.declaration)
     }
     pub(crate) fn parent(&self, id: SlotId) -> Result<Option<SlotId>, CoreFault> {
         Ok(self.row(id)?.parent)
@@ -884,6 +890,7 @@ impl LayoutSeam {
             atoms: None,
             formatted_time: false,
             reads_body: false,
+            declaration: u32::MAX,
             #[cfg(exact_native)]
             respaced: false,
             #[cfg(exact_decoration_ink)]
