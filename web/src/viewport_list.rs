@@ -265,17 +265,34 @@ pub(crate) fn region(
     let top = optional(crate::routes::split::active(plan, census), || {
         format!(",top:children.some(row=>{TOP})")
     });
-    let (children, metadata) = if plan.facts.compared_rows.borrow().contains_key(&id) {
-        (
-            format!("compared={rows},children=compared.children"),
+    let key = format!("'viewport-list:{id}'+k");
+    let fields = format!("inert:children.every(row=>{inert}){top}");
+    // Search backwards first so each gap between retained lists is scanned at most twice.
+    let another = || {
+        (0..id)
+            .rev()
+            .chain(id + 1..plan.regions.len())
+            .any(|other| retained_region(plan, other))
+    };
+    let inline = |children: &str, metadata: &str| {
+        format!("const {children};return {{group:true,key:{key},{fields}{metadata},children}};")
+    };
+    let compute = if plan.facts.compared_rows.borrow().contains_key(&id) {
+        inline(
+            &format!("compared={rows},children=compared.children"),
             ",compared",
         )
     } else if plan.facts.display_rows.borrow().contains(&id) {
-        (format!("children={rows}"), ",display:true")
+        inline(&format!("children={rows}"), ",display:true")
+    } else if scope.flat && another() {
+        let group = census.view_functions.declare(
+            "key,children",
+            &format!("return {{group:true,key,{fields},children}};"),
+        );
+        format!("return {group}({key},{rows});")
     } else {
-        (format!("children={rows}"), "")
+        inline(&format!("children={rows}"), "")
     };
-    let compute = format!("const {children};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}){top}{metadata},children}};");
     if scope.flat {
         let name = census
             .view_functions

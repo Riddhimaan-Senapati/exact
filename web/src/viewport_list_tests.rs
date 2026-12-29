@@ -52,6 +52,13 @@ component App:
             crate::control_emission::parts(&s, &[("adoption", COLD)])
         });
     }
+
+    plan.facts.flat_view.set(true);
+    let mut census = Default::default();
+    let view = crate::resource::children(&plan, None, None, &mut census).unwrap();
+    let js = census.view_functions.take() + &view;
+    assert_eq!(js.matches("viewportList(").count(), 2);
+    assert_eq!(js.matches("inert:children.every(").count(), 1);
 }
 
 fn check_anchor(source: &str, anchor: &str, render: impl Fn(String) -> Checked<String>) {
