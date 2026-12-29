@@ -3,11 +3,8 @@ use exact_js_ibex::{capsec_carriers::HttpTransport, capsec_secrets::SecretStore,
 use exact_plan::Value;
 use std::sync::Arc;
 
-fn grant_target<'a>(line: &'a str, capability: &str) -> Option<&'a str> {
-    let mut words = line.split_whitespace();
-    let (kind, target) = (words.next()?, words.next()?);
-    (kind == capability && words.next().is_none()).then_some(target)
-}
+#[path = "widget_grants.rs"]
+mod widget_grants;
 
 pub(super) fn signed_refresh(
     plan: &[u8],
@@ -21,25 +18,7 @@ pub(super) fn signed_refresh(
         .str(plan.source(plan.snapshot_refresh?).name)
         .to_owned();
 
-    // The carrier parses the origins and checks each hop. Limit the widget to explicit
-    // HTTPS origins and bare names before either service is installed.
-    let fetch = exact_js_ibex::fetch_grants(ibc).ok()?;
-    let secrets = exact_js_ibex::secret_grants(ibc).ok()?;
-    let sockets = exact_js_ibex::socket_grants(ibc).ok()?;
-    if fetch.is_empty() || secrets.is_empty() || !sockets.is_empty() {
-        return None;
-    }
-    for line in fetch {
-        let origin = grant_target(&line, "net.fetch")?;
-        let (scheme, _) = origin.split_once("://")?;
-        if !scheme.eq_ignore_ascii_case("https") || origin.contains('*') {
-            return None;
-        }
-    }
-    for line in secrets {
-        grant_target(&line, "secret.keep")?;
-    }
-
+    widget_grants::check_module(ibc).ok()?;
     let mut carrier = IbexAppCarrier::from_plan(plan, ibc.to_vec(), super::refresh_config())
         .ok()?
         .with_secret_store(store)

@@ -4,6 +4,9 @@ use exact_plan::Plan;
 use serde_json::Value;
 use std::{fs, path::Path};
 
+#[path = "../../../../src/widget_grants.rs"]
+mod widget_grants;
+
 #[derive(Debug)]
 pub struct MacWidgets {
     entries: Entries,
@@ -24,40 +27,7 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
     select_mapped(app_dir, plan, None)
 }
 
-pub(crate) fn package(
-    app: &Path,
-    plan: &Plan,
-    map: Option<&contract::SourceMap>,
-) -> Result<Option<Box<crate::build::native_views::local::MacWidgets>>, String> {
-    use crate::build::native_views::local::MacWidgets as Bundle;
-
-    // The host also accepts app.json without an app section. Only parse a
-    // Contract manifest when the app declares widgets.
-    let json = fs::read(app.join("app.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    let Some(json) = json else { return Ok(None) };
-    let declared = if json.get("widgets").is_some() {
-        select_mapped(app, plan, map)?
-    } else {
-        None
-    };
-    let Some(value) = json.pointer("/host/macos/widgetBundle") else {
-        return Ok(declared.map(|widget| Box::new(Bundle::Declared(widget))));
-    };
-    let name = value
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("Set /host/macos/widgetBundle to the Swift source folder.")?;
-    if declared.is_some() {
-        return Err("Choose widgets or host.macos.widgetBundle for the Mac extension.".into());
-    }
-    let files =
-        crate::build::widgets::own::sources(app, name, "macos").map_err(|e| e.to_string())?;
-    Ok(Some(Box::new(Bundle::Own(files))))
-}
-
-fn select_mapped(
+pub(crate) fn select_mapped(
     app_dir: &Path,
     plan: &Plan,
     map: Option<&contract::SourceMap>,
@@ -221,7 +191,7 @@ fn compile_refreshes(
         if !manifest.data_actor().is_empty() {
             return Err("Remove dataActor to run a stateless widget refresh.".into());
         }
-        check_widget_grants(&grants)?;
+        widget_grants::check(&grants)?;
         let reserved = calls::Reservations {
             auth: manifest.auth()?.map(|auth| auth.secret),
             headers: exact_core_plan::secret_header_names(app),
@@ -236,9 +206,7 @@ fn compile_refreshes(
             &reserved,
         )?;
         // The compiler drops unused capabilities and names reserved by the app.
-        let mut carried = exact_js_ibex::secret_grants(&bytes).map_err(|e| e.to_string())?;
-        carried.extend(exact_js_ibex::fetch_grants(&bytes).map_err(|e| e.to_string())?);
-        check_widget_grants(&carried.join("\n"))?;
+        widget_grants::check_module(&bytes)?;
         return Ok(bytes);
     }
     if !grants.trim().is_empty() {
@@ -260,37 +228,6 @@ fn compile_refreshes(
         return Err("Remove host capabilities and exact: imports from app.ts.".into());
     }
     Ok(compile_to_ibc(&bundle)?)
-}
-
-fn check_widget_grants(lines: &str) -> Result<(), String> {
-    use exact_grants::{is_cloud_metadata, is_local_network, line_presence, Grant, GrantSet};
-    let mut secret = false;
-    let mut fetch = false;
-    let allowed = "Declare only secret.keep names without a presence policy and net.fetch \
-        grants for explicit, non-local HTTPS origins. A widget with requiresSecrets needs both.";
-    if lines.lines().any(|line| line_presence(line).is_some()) {
-        return Err(allowed.into());
-    }
-    for grant in GrantSet::parse(lines)
-        .map_err(|why| format!("{why}. {allowed}"))?
-        .iter()
-    {
-        match grant {
-            Grant::SecretKeep(_) => secret = true,
-            Grant::Fetch(origin)
-                if origin.scheme == "https"
-                    && !is_local_network(&origin.host, true)
-                    && !is_cloud_metadata(&origin.host) =>
-            {
-                fetch = true
-            }
-            _ => return Err(allowed.into()),
-        }
-    }
-    if !secret || !fetch {
-        return Err(allowed.into());
-    }
-    Ok(())
 }
 
 fn check_refresh(plan: &Plan, code: &[u8], requires_secrets: bool) -> Result<(), String> {

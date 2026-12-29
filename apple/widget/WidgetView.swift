@@ -107,7 +107,6 @@ func ground(_ items: [WidgetItem], _ scheme: ColorScheme) -> Color? {
     }
     items.first?.gradient?.fill(scheme)
   }
-  .clipShape(WidgetOutline(radii: items.first?.paint?.radii ?? []))
 }
 
 private func colour(_ light: UInt32, _ dark: UInt32, _ scheme: ColorScheme) -> Color {

@@ -31,11 +31,9 @@ pub(in crate::build) use editor::publish as publish_commands;
 #[path = "provider_inputs.rs"]
 mod provider_inputs;
 
-#[derive(Debug)]
-pub enum MacWidgets {
-    Own(WidgetFiles),
-    Declared(crate::mac_widgets::MacWidgets),
-}
+#[path = "local_widgets.rs"]
+mod widgets;
+pub use widgets::MacWidgets;
 
 #[derive(Debug, Default)]
 pub struct Packages {
@@ -340,7 +338,7 @@ pub(crate) fn check_with_requests(
         ..Packages::default()
     };
     if target == Target::Macos {
-        result.mac_widgets = crate::mac_widgets::package(app, plan, map).map_err(general)?;
+        result.mac_widgets = widgets::package(app, plan, map).map_err(general)?;
         if result.mac_widgets.is_some() && result.routes.contains_key("exact3") {
             return Err(general(
                 "Mac widgets use exact3. Choose another scheme in protocol_handlers.".into(),

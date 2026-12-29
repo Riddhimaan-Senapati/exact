@@ -263,6 +263,7 @@ fn signed_standalone_refresh_reads_only_declared_secrets_and_cannot_change_them(
     let source = r#"import { read, write, remove } from "exact:secrets";
 import { fetch } from "exact:http";
 async function nextTrains(now) {
+    if (now === 0) return [];
     const token = await read("token");
     if (now === 1) return [{date: now, props: {title: token}}];
     try { await write("token", "changed"); return []; }
@@ -299,6 +300,14 @@ export { nextTrains };"#;
         run(100., https, keep).as_deref(),
         Some("100 [\"{title:s,}\",[\"203\"]]\n")
     );
+    // Reject the module before invoking even a refresh that makes no request.
+    assert_eq!(run(0., https, keep).as_deref(), Some(""));
+    for origin in ["https://169.254.169.254", "https://127.0.0.1"] {
+        assert!(
+            run(0., &format!("net.fetch {origin}"), keep).is_none(),
+            "{origin}"
+        );
+    }
     assert!(run(1., https, keep).is_none());
     assert!(run(100., https, "secret.keep token user-presence").is_none());
     assert!(run(100., "net.fetch https://*.example.test", keep).is_none());
