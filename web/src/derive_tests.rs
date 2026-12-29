@@ -141,6 +141,50 @@ fn a_cached_derive_reads_a_visit_draft_once() {
 }
 
 #[test]
+fn repeated_row_reads_are_local_to_one_owner_and_view() {
+    let script = concat!(
+        include_str!("row-reads.js"),
+        r#"
+let routeSeen={},calls=0;
+const read=$rowRead(()=>++calls);
+function check(n,key='r',item=1,index=0){
+  if(read(key,[item],[index])!==n)throw Error('read '+n+' was '+calls);
+}
+check(1);
+$rowView(()=>{
+  check(2);
+  check(2);
+  check(3,'q');
+  check(4,'q',2);
+  check(5,'q',2,1);
+  routeSeen={};
+  check(6,'q',2,1);
+  check(7,'q',0,1);
+  check(8,'q',-0,1);
+  $rowView(()=>check(9,'q',-0,1));
+  check(8,'q',-0,1);
+});
+check(10,'q',-0,1);
+try{$rowView(()=>{check(11);throw 0})}catch(e){if(e!==0)throw e}
+check(12);
+"#
+    );
+    assert!(execute(script));
+    for seed in [
+        "last.scope===routeSeen&&",
+        "last.key===key&&",
+        "&&$sameFrame(items,last.items)",
+        "&&$sameFrame(indices,last.indices)",
+        "$rowReads=outer",
+    ] {
+        assert!(
+            !execute(&script.replace(seed, "")),
+            "accepted loss of {seed}"
+        );
+    }
+}
+
+#[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let plain = runtime(false, false, false);
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";

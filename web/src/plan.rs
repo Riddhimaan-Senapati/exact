@@ -382,6 +382,8 @@ pub(crate) struct Facts {
     pub(crate) keeps_records: Cell<bool>,
     pub(crate) passive_lists: OnceCell<bool>,
     pub(crate) hatch_bindings: OnceCell<Vec<usize>>,
+    pub(crate) row_reads: Cell<bool>,
+    pub(crate) derive_uses: OnceCell<Vec<u8>>,
     pub(crate) derive_functions: RefCell<BTreeMap<u32, String>>,
     /// The place among the page's functions of each `fn` body it prints once and calls.
     pub(crate) shared_fns: OnceCell<Vec<Option<usize>>>,

@@ -847,6 +847,9 @@ pub(crate) fn script(
     if has_derives {
         definitions.push_str(equality);
         definitions.push_str(&crate::derive::runtime(scoped, journal, root_only));
+        if plan.facts.row_reads.get() {
+            definitions.push_str(include_str!("row-reads.js"));
+        }
         plan.facts
             .derive_functions
             .borrow()
@@ -1158,7 +1161,11 @@ pub(crate) fn script(
     } else {
         activation.push_str("const view=");
         let start = activation.len();
-        let _ = write!(activation, "()=>{view};");
+        if plan.facts.row_reads.get() {
+            let _ = write!(activation, "()=>$rowView(()=>{view});");
+        } else {
+            let _ = write!(activation, "()=>{view};");
+        }
         page.activation_view = Some(start..activation.len() - 1);
     }
     if census.split_regions {

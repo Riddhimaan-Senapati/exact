@@ -347,6 +347,22 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     ))
 }
 
+fn repeated_read(plan: &Plan, id: u32) -> bool {
+    let uses = plan.facts.derive_uses.get_or_init(|| {
+        let mut uses = vec![0u8; plan.derives.len()];
+        plan.each_code(&mut |code| {
+            for op in instructions(&plan.code_at(code)).flatten() {
+                if op.op == Opcode::LoadDerive {
+                    let n = &mut uses[op.args[0] as usize];
+                    *n = n.saturating_add(1);
+                }
+            }
+        });
+        uses
+    });
+    uses[id as usize] > 1
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -386,8 +402,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             crate::shapes::environment(plan, &declared).join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
-        let mut definition = format!("function d{id}(k{comma}{params}){{");
+        let mut definition = String::new();
         definition.push_if(joined, "const v=items[0];");
+        let mut share = false;
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
         } else {
@@ -409,7 +426,19 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 body = "$input".into();
                 "[$input]".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let deps = inputs(plan, d.body, &declared)?;
+                // Repeated reads in one binding scope see the same globals. Keep
+                // the ordinary read for narrow frames and charged evaluations.
+                share = joined
+                    && plan.facts.release_single_session
+                    && !plan.facts.tx_split
+                    && plan.router.is_some()
+                    && !thunk
+                    && deps.len() >= 16
+                    && !crate::expr::Helper::ListSteps.needed(plan)
+                    && crate::bindings::scoped(plan)
+                    && repeated_read(plan, id);
+                crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.
@@ -429,8 +458,12 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("derived({id},k,{deps},()=>{body});"));
         }
-        definition.push('}');
-        entry.insert(definition);
+        entry.insert(if share {
+            plan.facts.row_reads.set(true);
+            format!("const d{id}=$rowRead((k{comma}{params})=>{{{definition}}});")
+        } else {
+            format!("function d{id}(k{comma}{params}){{{definition}}}")
+        });
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
