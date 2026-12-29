@@ -535,14 +535,9 @@ fn version_inputs(
                 }
                 continue;
             }
-            if crate::active::uses_resource(i.op) {
-                if kind != Version::Membership {
-                    pending.extend(crate::active::resource_inputs(
-                        plan,
-                        &plan.resources[id as usize],
-                    ));
-                }
-            } else if kind == Version::Resource {
+            // A new request can keep the previous answer. Only the value or
+            // status the view reads belongs in its cache key.
+            if kind == Version::Resource && !crate::active::uses_resource(i.op) {
                 continue;
             }
             let value = match i.op {

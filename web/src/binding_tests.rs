@@ -947,3 +947,28 @@ component Dot(name: string, tone: string):
     ];
     assert_eq!(found, expected);
 }
+
+#[test]
+fn a_view_reads_the_answer_and_its_status_while_the_query_changes() {
+    let compiled = contract::compile(
+        r#"source lookup(term: string) -> string:
+  url "https://example.org/items/{term}"
+component App:
+  state query = ""
+  resource result = lookup(query)
+  action search:
+    query = "rain"
+  view:
+    column:
+      button "Search" press=search
+      text (pending(result) ? "Waiting" : result)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let (body, _) = codes(&plan, None, None);
+    assert_eq!(
+        inputs(&plan, body, &Scope::default()).unwrap(),
+        ["resources[0].pending", "resources[0].value"]
+    );
+}
