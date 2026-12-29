@@ -64,7 +64,7 @@ fn bar_flags(columns: Option<&dyn exact_core::scene_delta::columns::Set>) -> u32
 #[cfg_attr(not(exact_native), allow(dead_code))]
 pub(super) struct BarNode {
     pub facts: u32,
-    pub role: Option<String>,
+    pub toolbar: bool,
     pub bar: Option<String>,
     pub disabled: bool,
     pub node_type: NodeType,
@@ -75,13 +75,10 @@ pub(super) struct BarNode {
 
 pub(super) fn read(row: &TextNode, site: Site, plan: &Plan) -> Result<BarNode, String> {
     let props_read = &row.properties;
-    let owned = |key| props_read.owned(key).map_err(|e| format!("{e:?}"));
-    let role = owned(StringProperty::RoleTokens)?;
-    let semantic_tag = owned(StringProperty::SemanticTag)?;
-    let has_href = props_read
-        .string(StringProperty::Href)
-        .is_some_and(|s| !s.with_str(str::is_empty));
-    let bar = owned(StringProperty::NavigationBar)?;
+    let has_href = props_read.with_string(StringProperty::Href, str::is_empty) == Some(false);
+    let bar = props_read
+        .owned(StringProperty::NavigationBar)
+        .map_err(|e| format!("{e:?}"))?;
     let columns = props_read.carried();
     let columns = columns.as_deref();
     let column = |id: PropId| columns?.get(id as u16);
@@ -95,29 +92,40 @@ pub(super) fn read(row: &TextNode, site: Site, plan: &Plan) -> Result<BarNode, S
         NodeType::from_wire(site.node_type).expect("admitted node kind")
     };
     let search_control = search_control(columns);
-    let mut facts = fact::from_attrs(fact::BarAttrs {
-        node_type: Some(node_type),
-        role: role.as_deref(),
-        heading_level: props_read.heading_level().map(i64::from),
-        control_type: Some(site.control(plan).unwrap_or("text")),
-        semantic_tag: semantic_tag.as_deref(),
-        has_href,
-        has_popover,
-        id: None,
-        navigation_bar: bar.as_deref(),
-        display_none: site.hidden || row.layout.is_some_and(|l| l.display == Display::None),
-        authored_appearance_none: row.layout.is_some_and(|l| l.appearance & 0x0b == 10),
-        disabled,
-        press: site.press,
-        opens: opens || search_control,
-        back: None,
-    });
+    let classify = |role: Option<&str>, semantic_tag: Option<&str>| {
+        fact::from_attrs(fact::BarAttrs {
+            node_type: Some(node_type),
+            role,
+            heading_level: props_read.heading_level().map(i64::from),
+            control_type: Some(site.control(plan).unwrap_or("text")),
+            semantic_tag,
+            has_href,
+            has_popover,
+            id: None,
+            navigation_bar: bar.as_deref(),
+            display_none: site.hidden || row.layout.is_some_and(|l| l.display == Display::None),
+            authored_appearance_none: row.layout.is_some_and(|l| l.appearance & 0x0b == 10),
+            disabled,
+            press: site.press,
+            opens: opens || search_control,
+            back: None,
+        })
+    };
+    let by_role = |role: Option<&str>| {
+        let facts = props_read
+            .with_string(StringProperty::SemanticTag, |tag| classify(role, Some(tag)))
+            .unwrap_or_else(|| classify(role, None));
+        (facts, role == Some("toolbar"))
+    };
+    let (mut facts, toolbar) = props_read
+        .with_string(StringProperty::RoleTokens, |role| by_role(Some(role)))
+        .unwrap_or_else(|| by_role(None));
     if facts & fact::SELECT != 0 && props_read.flag(PropId::Multiple as u16) == Some(true) {
         facts |= fact::PAGE_CHOICE;
     }
     Ok(BarNode {
         facts,
-        role,
+        toolbar,
         bar,
         disabled,
         node_type,

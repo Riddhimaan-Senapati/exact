@@ -188,7 +188,7 @@ impl Navigation {
         let props_read = &row.properties;
         let owned = |key| props_read.owned(key).map_err(|e| format!("{e:?}"));
         let crate::bar::BarNode {
-            role,
+            toolbar,
             bar,
             disabled,
             node_type,
@@ -204,17 +204,19 @@ impl Navigation {
         } else {
             facts
         };
-        let symbol = owned(StringProperty::ImageSource)?.and_then(|src| {
-            src.strip_prefix("symbol:")
-                .map(|rest| exact_schema::apple_symbol_name(rest).to_owned())
-        });
+        let symbol = props_read
+            .with_string(StringProperty::ImageSource, |src| {
+                src.strip_prefix("symbol:")
+                    .map(|rest| exact_schema::apple_symbol_name(rest).to_owned())
+            })
+            .flatten();
         let leading_title = LEADING_TITLES
             && facts & fact::HEADING != 0
             && row
                 .layout
                 .is_some_and(|l| l.text.own_alignment() && matches!(l.text.alignment, 1 | 5));
         let name = owned(StringProperty::Id)?;
-        let key = owned(StringProperty::NavigationKey)?;
+        let key = props_read.with_string(StringProperty::NavigationKey, |s| s.parse().ok());
         let scroll_selector = owned(StringProperty::NavigationScroll)?;
         let route = if key.is_some() || bar.is_some() || scroll_selector.is_some() {
             let mode = bar.as_deref().unwrap_or("auto");
@@ -224,7 +226,7 @@ impl Navigation {
             let back = owned(StringProperty::NavigationBack)?;
             Some(NavRoute {
                 node,
-                key: key.and_then(|s| s.parse().ok()),
+                key: key.flatten(),
                 back,
                 mode,
                 scroll_selector,
@@ -248,7 +250,7 @@ impl Navigation {
                 search_control,
                 scopes_on_entry,
                 bar_flags,
-                bottom_toolbar: cfg!(any(test, target_os = "ios")) && role.as_deref() == Some("toolbar")
+                bottom_toolbar: cfg!(any(test, target_os = "ios")) && toolbar
                     && props_read.carried().is_some_and(|c| {
                         matches!(c.get(PropId::ToolbarPlacement as u16), Some(Value::Str(s)) if s.with_str(|word| word == "bottom"))
                     }),

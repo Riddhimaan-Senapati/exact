@@ -182,11 +182,7 @@ impl Properties {
     pub fn string(&self, field: StringProperty) -> Option<Text> {
         self.0.as_ref()?.read(|f| f.own()?.string(field).cloned())
     }
-    pub(crate) fn with_string<R>(
-        &self,
-        field: StringProperty,
-        read: impl FnOnce(&str) -> R,
-    ) -> Option<R> {
+    pub fn with_string<R>(&self, field: StringProperty, read: impl FnOnce(&str) -> R) -> Option<R> {
         self.0
             .as_ref()?
             .read(|f| f.own()?.string(field).map(|t| t.with_str(read)))
