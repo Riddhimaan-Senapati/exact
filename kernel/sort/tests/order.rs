@@ -39,6 +39,9 @@ fn nearly_ordered_and_descending_rows_keep_equal_keys_in_order() {
         let (mut last_first, mut first_last) = (up.clone(), up.clone());
         last_first.rotate_right(1);
         first_last.rotate_left(1);
+        // The last row belongs between its equal and the row after it, a quarter of the way in.
+        let mut quarter_last = up.clone();
+        quarter_last[len / 4 | 1..].rotate_left(1);
         let swapped: Vec<usize> = (0..len).map(|at| (at ^ 1) / 3).collect();
         // A descent that ends early, two batches, and an insertion before a later swap.
         let (mut descent, mut batches, mut both) = (up.clone(), up.clone(), up.clone());
@@ -47,7 +50,15 @@ fn nearly_ordered_and_descending_rows_keep_equal_keys_in_order() {
         both[..len / 2].rotate_right(1);
         both.swap(len - 1, len - 3);
         for keys in [
-            up, down, last_first, first_last, swapped, descent, batches, both,
+            up,
+            down,
+            last_first,
+            first_last,
+            quarter_last,
+            swapped,
+            descent,
+            batches,
+            both,
         ] {
             let mut rows: Vec<_> = keys.into_iter().zip(0..).collect();
             let mut expected: Vec<(usize, i32)> = rows.clone();
