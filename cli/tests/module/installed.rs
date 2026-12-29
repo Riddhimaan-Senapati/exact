@@ -1234,7 +1234,7 @@ fn window_resize_finishes_without_another_size() {
 
 #[test]
 fn seeded_focused_text_needs_both_grants_and_a_mac() {
-    check_mac_shortcut(
+    check_mac_module(
         "desktop-accessibility",
         "focusedTextContext",
         include_str!(
@@ -1245,8 +1245,45 @@ fn seeded_focused_text_needs_both_grants_and_a_mac() {
 }
 
 #[test]
+fn desktop_commands_require_a_mac_and_both_grants() {
+    let guide = include_str!("../../../modules/AUTHORING.md");
+    let (_, section) = guide.split_once("### Choose a menu command").unwrap();
+    let (_, example) = section.split_once("```contract\n").unwrap();
+    check_mac_module(
+        "desktop-accessibility",
+        "menuCommands",
+        example.split_once("```").unwrap().0,
+        &["device.desktop-accessibility", "device.global-shortcuts"],
+    );
+}
+
+#[test]
+fn seeded_global_pointer_needs_a_desktop_provider_and_its_own_grant() {
+    let dir = check_mac_module(
+        "global-pointer",
+        "presses",
+        include_str!("../../../modules/schema/src/local/install/global-pointer/example.contract"),
+        &["device.global-pointer"],
+    );
+    let app = dir.path();
+    fs::write(app.join("app.test.contract"), r#"test "Two buttons can go down at the same time":
+  answer call "startListening" with true
+  answer events "edge" with [at 1 {"kind":"down","screenX":2,"screenY":4,"button":0,"shiftKey":false,"ctrlKey":false,"altKey":false,"metaKey":false,"time":1800000000000}, at 1 {"kind":"down","screenX":2,"screenY":4,"button":2,"shiftKey":false,"ctrlKey":false,"altKey":false,"metaKey":false,"time":1800000000000}]
+  tap "record"
+  clock +1
+  clock +0
+  expect state steps == 2
+  expect no failures
+"#).unwrap();
+    for target in ["macos", "windows"] {
+        let out = exact_cli::run(&["test".into(), "--target".into(), target.into()], app);
+        assert_eq!(out.verdict, Verdict::Pass, "{target}: {:?}", out.findings);
+    }
+}
+
+#[test]
 fn seeded_shortcut_holds_need_a_mac_and_a_grant() {
-    check_mac_shortcut(
+    check_mac_module(
         "shortcut-holds",
         "shortcutHolds",
         include_str!("../../../modules/schema/src/local/install/shortcut-holds/example.contract"),
@@ -1254,7 +1291,7 @@ fn seeded_shortcut_holds_need_a_mac_and_a_grant() {
     );
 }
 
-fn check_mac_shortcut(name: &str, operation: &str, page: &str, grants: &[&str]) {
+fn check_mac_module(name: &str, operation: &str, page: &str, grants: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     let manifest = app.join("app.json");
@@ -1267,31 +1304,48 @@ fn check_mac_shortcut(name: &str, operation: &str, page: &str, grants: &[&str]) 
     fs::write(app.join("app.contract"), page).unwrap();
     doc = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     let check = |host: &str| exact_cli::run(&["check".into(), host.into()], app);
+    let supported = if name == "global-pointer" {
+        &["macos", "windows"][..]
+    } else {
+        &["macos"][..]
+    };
     for &missing in grants {
         let given: Vec<_> = grants.iter().copied().filter(|&g| g != missing).collect();
         doc["grants"] = serde_json::json!(given);
         fs::write(&manifest, doc.to_string()).unwrap();
-        let out = check("macos");
-        assert_ne!(out.verdict, Verdict::Pass);
-        assert!(
-            format!("{:?}", out.findings).contains(missing),
-            "{:?}",
-            out.findings
-        );
+        for &host in supported {
+            let out = check(host);
+            assert_ne!(out.verdict, Verdict::Pass, "{host}");
+            assert!(
+                format!("{:?}", out.findings).contains(missing),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
     }
     doc["grants"] = serde_json::json!(grants);
     fs::write(&manifest, doc.to_string()).unwrap();
-    let out = check("macos");
-    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
-    for host in ["web", "ios", "android", "linux", "windows"] {
+    for host in ["macos", "web", "ios", "android", "linux", "windows"] {
         let out = check(host);
         let why = format!("{:?}", out.findings);
+        if supported.contains(&host) {
+            assert_eq!(out.verdict, Verdict::Pass, "{host}: {why}");
+            continue;
+        }
         assert_ne!(out.verdict, Verdict::Pass, "{host}");
+        if name == "global-pointer" {
+            let reason = match host {
+                "linux" => "Wayland",
+                _ => "outside the app",
+            };
+            assert!(why.contains(reason), "{host}: {why}");
+        }
         assert!(
             why.contains(operation) && why.contains("macos"),
             "{host}: {why}"
         );
     }
+    dir
 }
 
 #[test]
@@ -1346,4 +1400,66 @@ fn login_item_installs_a_mac_only_package() {
             assert!(error.contains("requires macOS 14.0"), "{error}");
         }
     }
+}
+
+#[test]
+fn live_watch_pulse() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let manifest = app.join("app.json");
+    fs::write(&manifest, r#"{
+      "app":{"id":"org.example.workout","name":"Workout"},
+      "grants":["device.health-read","device.workout-processing"],
+      "apple":{"permissions":{"NSHealthShareUsageDescription":"Show heart rate during your workout."}},
+      "watch":{"source":"watch.contract","component":"Workout"}
+    }"#).unwrap();
+    let run = |args: &str| {
+        exact_cli::run(
+            &args
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            app,
+        )
+    };
+    for module in ["watch-pulse", "watch-workout"] {
+        let result = run(&format!("module install {module}"));
+        assert_eq!(result.verdict, Verdict::Pass, "{result:?}");
+    }
+    let guide = include_str!("../../../modules/AUTHORING.md");
+    for (file, source) in [
+        (
+            "watch.contract",
+            include_str!("../../../modules/schema/src/local/install/watch-workout/watch.contract"),
+        ),
+        (
+            "app.contract",
+            include_str!("../../../modules/schema/src/local/install/watch-pulse/app.contract"),
+        ),
+    ] {
+        assert!(guide.contains(source), "{file}");
+        fs::write(app.join(file), source).unwrap();
+    }
+    let check = || run("check ios --strict");
+    let result = check();
+    assert_eq!(result.verdict, Verdict::Pass, "{result:?}");
+    let wrong_host = run("check android --strict");
+    assert!(
+        wrong_host
+            .findings
+            .iter()
+            .any(|f| f.message.contains("watch-pulse")),
+        "{wrong_host:?}"
+    );
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    doc["watch"]["sync"] = serde_json::json!({"state":["saved"]});
+    fs::write(manifest, doc.to_string()).unwrap();
+    let conflict = check();
+    assert!(
+        conflict
+            .findings
+            .iter()
+            .any(|f| f.message.contains("watch.sync") && f.message.contains("WatchConnectivity")),
+        "{conflict:?}"
+    );
 }

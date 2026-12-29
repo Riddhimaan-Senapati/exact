@@ -125,7 +125,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
     guard let controller = window?.rootViewController as? ScreenController else { return nil }
     guard supportsWindowRestoration(controller) else { return nil }
-    guard let session = controller.sessions.first else { return controller.restorationActivity }
+    if let pending = controller.restorationActivity { return pending }
+    guard let session = controller.sessions.first else { return nil }
     return session.exportWindowRestorationActivity()
   }
   func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
@@ -250,6 +251,11 @@ private func returningSheetTop(_: some UIView, _: UIView, _: CGRect) -> CGFloat?
 {
   false
 }
+@MainActor @inline(__always) private func launchWhenMounted<V: UIView>(
+  _ screen: ScreenController, _ view: V, _ launch: (ScreenController, V) -> Void
+) {
+  launch(screen, view)
+}
 @MainActor private func readyForClicks(_: some UIView) {}
 @MainActor private func reminderLocation<T>(_: some UIScene, _: T) -> String? { nil }
 @MainActor private func quickActionLocation(
@@ -322,10 +328,15 @@ class ScreenController: WindowScreen {
     let appDelegate = UIApplication.shared.delegate as? AppDelegate
     let sharedApp = appDelegate?.sharedExactApp()
     for i in indices {
-      let sessionId = appDelegate?.allocateSessionId() ?? UInt64(i + 1)
-      let session = SessionView(
-        frame: frame(i), identity: sessionId, openAtCreation: false,
-        exactApp: sharedApp, isPrimary: isPrimaryScene && i == 0, rooted: rootedLaunch)
+      let session: SessionView
+      if let pending = adoptPendingSession(appDelegate, frame(i)) {
+        session = pending
+      } else {
+        let sessionId = appDelegate?.allocateSessionId() ?? UInt64(i + 1)
+        session = SessionView(
+          frame: frame(i), identity: sessionId, openAtCreation: false,
+          exactApp: sharedApp, isPrimary: isPrimaryScene && i == 0, rooted: rootedLaunch)
+      }
       recordSession(&sessions, i, session)
       #if ACCEPTANCE
         session.prepareAcceptanceTraitsOnMount()
@@ -338,12 +349,13 @@ class ScreenController: WindowScreen {
       followWatchState(session)
       adoptLaunchedModules(self, session)
       #if !RESIDENT
-        session.open(location, launching: true)
-        if i == 0, let activity = restorationActivity {
-          restorationActivity = nil
-          _ = session.restoreWindowActivity(activity)
+        launchWhenMounted(self, session) { screen, session in
+          let activity = i == 0 ? screen.restorationActivity : nil
+          if activity != nil { screen.restorationActivity = nil }
+          session.open(location, launching: true)
+          if let activity { _ = session.restoreWindowActivity(activity) }
+          readyForClicks(session)
         }
-        readyForClicks(session)
       #endif
     }
   }
@@ -416,6 +428,7 @@ class ScreenController: WindowScreen {
     return CGRect(x: area.minX, y: area.minY + h * CGFloat(index), width: area.width, height: h)
   }
   func open(_ location: String) {
+    if deferIntentURL(self, location) { return }
     sessions.forEach { $0.open(location) }
     handled(location)
   }
@@ -580,6 +593,14 @@ class ScreenController: WindowScreen {
 #endif
 
 @inline(__always)
+private func deferIntentURL<T: UIViewController>(_: T, _: String) -> Bool { false }
+
+@inline(__always)
+private func adoptPendingSession<T: UIResponder>(_: T?, _: @autoclosure () -> CGRect)
+  -> SessionView?
+{ nil }
+
+@inline(__always)
 private func recordSession<T>(_ sessions: inout [T], _: Int, _ session: T) {
   sessions.append(session)
 }
@@ -594,7 +615,7 @@ private func ensureSharedExactApp(_: some UIResponder, _ slot: inout UnsafeMutab
 { nil }
 private func destroySharedExactApp(_: some UIResponder, _ slot: inout UnsafeMutableRawPointer?) {}
 private func appendTabBarAccessibility(_: some UIView, _ base: [Any]) -> [Any] { base }
-private func applyWindowAccent(_: some UIView) {}
+func applyWindowAccent(_: some UIView) {}
 private func sceneContentDidLayoutHook(_: some UIView, _: UIView) {}
 private func keepsViewportHeight(_: some UIView) -> Bool { false }
 @MainActor private func readsKeyboardHeight(_: some UIView) -> Bool { false }
@@ -609,7 +630,7 @@ private func prepareKeyboardHost<S: UIViewController>(_: S) {}
 private func recordKeyboardLayout<S: UIViewController>(_: S, _: CGRect, _: CGFloat?) {}
 private func observedKeyboardOverlap<V: UIView>(_: V) -> CGRect? { nil }
 
-@inline(__always) private func sceneLocation<T: UIViewController>(
+@inline(__always) func sceneLocation<T: UIViewController>(
   _ controller: T, _ raw: String, _ entries: @autoclosure () -> Int
 ) -> String? { raw }
 @MainActor private func resumeRestoration(_: some UIViewController, _: UIScene) {}

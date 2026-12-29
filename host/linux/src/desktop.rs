@@ -77,6 +77,8 @@ mod sidebar;
 mod text;
 #[cfg(feature = "tray")]
 mod tray;
+#[cfg(feature = "uniform")]
+mod uniform;
 #[cfg(feature = "signed-updates")]
 pub mod updates;
 mod vector;
@@ -103,6 +105,8 @@ use crate::{settings, Http};
 use announce::announce;
 use exact_linux_api as api;
 use exact_scene::Kind;
+#[cfg(all(feature = "reads", feature = "picture-cache"))]
+pub use folders::cached_reads;
 pub(crate) use folders::*;
 use futures_channel::mpsc::{unbounded, UnboundedSender};
 use futures_util::{
@@ -180,6 +184,8 @@ struct WindowState {
     url: String,
     window: Window,
     ground: Ground,
+    #[cfg(feature = "uniform")]
+    stages: uniform::Stages,
     #[cfg(feature = "world-trial")]
     game_output: Option<world::Output>,
     fixed: Fixed,
@@ -301,6 +307,7 @@ impl WindowState {
             self.url = frame.url;
         }
         match frame.background {
+            _ if cfg!(feature = "uniform") => (),
             Some(Background::Fills(fills)) => {
                 let node = self.ground.fills(&fills, frame.size);
                 ground.node.replace(Some(node));
@@ -318,7 +325,9 @@ impl WindowState {
         }
         if frame.observed && !self.ground.imp().follows.replace(true) {
             scroll::follow_page(&self.body, &self.input);
+            self.layers.follow(&self.card, &self.input);
         }
+        self.card.shown.set(frame.dialog.as_ref().map(|d| d.target));
         self.visit.set(frame.back);
         if let Some(back) = &self.back {
             back.set_visible(frame.back.is_some());
@@ -353,6 +362,7 @@ impl WindowState {
             );
             card.update_property(&[Property::Modal(true), Property::Label(&modal.title)]);
             dialog.content.set_size_request(modal.rect.w, modal.rect.h);
+            dialog.listen(modal, &self.input);
             match &self.motion {
                 Some(player) if modal.motion.is_some() => player.fade(modal, card.upcast_ref()),
                 _ => card.set_opacity(modal.opacity.clamp(0., 1.).into()),
@@ -500,6 +510,8 @@ impl WindowState {
                     joins = true;
                 }
             }
+            let motion = self.motion.as_ref().filter(|_| c.motion.is_some());
+            native.unseen = motion.is_some_and(|m| m.hides(target, &native.widget));
             native.apply(&c, frame.edit, &mut self.sources);
             // GTK exposes buttons, including pickers, when they acquire a parent.
             if attach_button {
@@ -611,6 +623,7 @@ impl WindowState {
                 && c.modal == frame.dialog.is_some()
                 && c.kind == Kind::Field
                 && c.meta.preferences.as_ref().is_some_and(|p| p.autofocus)
+                && !native::concealed(&native.widget)
             {
                 autofocus = Some(
                     native::editor(&native.widget)
@@ -634,6 +647,7 @@ impl WindowState {
                 && focus.is_none()
                 && c.modal
                 && native.widget.is_focusable()
+                && !native::concealed(&native.widget)
             {
                 focus = Some(native.widget.clone());
             }
@@ -658,6 +672,26 @@ impl WindowState {
                     }
                 }
             }
+        }
+        #[cfg(feature = "uniform")]
+        {
+            let shown = self.widgets.iter();
+            let ports = shown.filter_map(|(t, n)| Some((t.node, &n.scroll.as_ref()?.window)));
+            let modal = frame.dialog.as_ref().map(|modal| modal.target.node);
+            let around = |node: u32| match modal == Some(node) {
+                true => Some(self.card.popup().clone()),
+                false => {
+                    let mut shown = self.widgets.iter();
+                    let (_, native) = shown.find(|(target, _)| target.node == node)?;
+                    native.widget.clone().downcast().ok()
+                }
+            };
+            let widget = |node: u32| {
+                let mut shown = self.widgets.iter();
+                let (_, native) = shown.find(|(target, _)| target.node == node)?;
+                Some(native.widget.clone())
+            };
+            self.stages.present(frame.sheets, widget, around, ports);
         }
         details::relate(&mut self.details, frame.details, &self.widgets);
         let folded = frame.folded;
@@ -861,10 +895,24 @@ async fn session(
     let sidebar = options
         .custom_sidebar
         .then(|| sidebar::SidebarPane::new(&scroll, input.clone()));
+    #[cfg(not(feature = "uniform"))]
     if let Some(pane) = &sidebar {
         root.set_child(Some(&pane.paned));
     } else {
         root.set_child(Some(&scroll));
+    }
+    #[cfg(feature = "uniform")]
+    let stage = uniform::Stage::new(&name, window.upcast_ref(), &scroll);
+    #[cfg(feature = "uniform")]
+    {
+        root.set_child(Some(&stage));
+        if let Some(pane) = &sidebar {
+            root.add_overlay(&pane.paned);
+            root.set_measure_overlay(&pane.paned, true);
+        } else {
+            root.add_overlay(&scroll);
+            root.set_measure_overlay(&scroll, true);
+        }
     }
     #[cfg(feature = "origin")]
     ground
@@ -883,6 +931,7 @@ async fn session(
         .map(|spec| workspace::Workspace::new(&window, &fixed, input.clone(), spec));
     #[cfg(feature = "commands")]
     let page = options.commands.as_ref().is_some_and(|p| p.page);
+    inline::copy_keys(&window, &editors);
     #[cfg(feature = "commands")]
     let commands = options.commands.map(|policy| {
         commands::Menus::attach(
@@ -1094,6 +1143,8 @@ async fn session(
         name,
         window: window.clone(),
         ground,
+        #[cfg(feature = "uniform")]
+        stages: uniform::Stages::new(stage),
         #[cfg(feature = "world-trial")]
         game_output,
         fixed,

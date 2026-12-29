@@ -10,6 +10,29 @@ use exact_kernel_style::{
 use exact_plan::{BindingsRow, NodesId, NodesRow, Opcode, Plan, Value};
 use std::collections::BTreeMap;
 
+/// The vector catalogue owns the transforms of SVG shapes.
+pub(crate) fn box_lists(p: &Plan) -> impl Iterator<Item = usize> + '_ {
+    p.nodes
+        .iter()
+        .filter(|n| NodeType::from_wire(n.node_type).is_some_and(|ty| ty.svg_tag().is_none()))
+        .flat_map(|n| n.bindings.iter())
+        .filter(|id| p.binding(*id).is_style(StyleId::Transform))
+        .map(|id| id.0 as usize)
+}
+
+pub(crate) fn animates_list(p: &Plan) -> bool {
+    p.keyframes.iter().any(|rule| {
+        let css = p.str(rule.css);
+        css.contains("transform")
+            && exact_motion::Keyframes::parse(css)
+                .is_ok_and(|frames| frames.transforms().next().is_some())
+    })
+}
+
+pub fn plan_uses_box_lists(p: &Plan) -> bool {
+    box_lists(p).next().is_some() || animates_list(p)
+}
+
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
     p.nodes.iter().any(|n| n.node_type == NodeType::Image as u8)
@@ -297,7 +320,7 @@ pub fn plan_uses_android_palette(p: &Plan) -> bool {
         || exact_core_plan::needs_slider(p)
         || plan_uses_refresh(p)
         || p.bindings.iter().any(|b| {
-            b.is_style(StyleId::CaretColor) && crate::style::caret_follows_host(p, &b)
+            b.is_style(StyleId::CaretColor) && crate::open_colours::caret_follows_host(p, &b)
                 || b.is_prop(PropId::ButtonStyle)
                     && word_binding_active(p, &b, |name| {
                         exact_kernel_style::generated::button_style(name)
@@ -342,6 +365,10 @@ pub fn plan_uses_android_rounded_clips(plan: &Plan) -> bool {
     })
 }
 
+pub fn plan_uses_page_scroll(plan: &Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, n| name == "scrollBy" && n == 2)
+}
+
 /// A list seek also needs the native scroll view to reveal the mounted row.
 pub fn plan_uses_element_scroll(p: &Plan) -> bool {
     exact_core_plan::any_command(p, |name, n| {
@@ -378,13 +405,19 @@ fn window_command(name: &str, argc: u64) -> bool {
 
 /// Only a bare focus() brings a window forward. Named focus targets a field.
 pub fn plan_uses_window_commands(p: &Plan) -> bool {
-    plan_closes_window(p) || exact_core_plan::any_command(p, window_command)
+    exact_core_plan::any_command(p, |name, argc| {
+        window_command(name, argc) || closes_window(name, argc)
+    })
+}
+
+fn closes_window(name: &str, argc: u64) -> bool {
+    name == "close" && argc == 0
 }
 
 /// Whether an action closes its window. `close("id")` closes a dialog instead. Only a Mac takes
 /// this from its host commands.
 pub fn plan_closes_window(p: &Plan) -> bool {
-    exact_core_plan::any_command(p, |name, argc| name == "close" && argc == 0)
+    exact_core_plan::any_command(p, closes_window)
 }
 
 /// Host commands share one ordered drain (LLP 1258.001 D3).
@@ -405,7 +438,7 @@ pub fn plan_uses_host_commands(p: &Plan) -> bool {
 }
 
 pub fn plan_restarts_session(plan: &Plan) -> bool {
-    exact_core_plan::any_command(plan, |name, _| name == "restartSession")
+    exact_core_plan::calls_command(plan, "restartSession")
 }
 
 /// Whether `p` invokes `setScheme(...)`.
@@ -588,7 +621,7 @@ fn system_colours(
                 found.push(form);
                 Some(())
             };
-            crate::style::open_roles(p, &b, read, &mut fallback, false);
+            crate::open_colours::open_roles(p, &b, read, &mut fallback, false);
         }
     }
     let system = |&role: &u8| {
@@ -1093,7 +1126,7 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
 pub fn plan_uses_android_transforms(plan: &Plan) -> bool {
     let mut bindings = plan.bindings.iter().enumerate();
     plan_uses_standalone_translate(plan)
-        || bindings.any(|(i, b)| crate::style::moves_by_percent(plan, i, &b, true))
+        || bindings.any(|(i, b)| crate::open_lengths::moves_by_percent(plan, i, &b, true))
         || exact_core_plan::presentation::uses_planar_rotation(plan)
         || plan
             .bindings

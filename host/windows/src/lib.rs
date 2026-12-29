@@ -9,6 +9,8 @@ pub use display::paint::{self, Effect, Quad};
 pub use display::place;
 #[cfg(feature = "modules")]
 pub use display::providers as modules;
+#[cfg(feature = "picture-cache")]
+pub use display::reads::Reads;
 /// What an embedding gives a window that writes or keeps values.
 #[cfg(feature = "storage")]
 pub use display::{
@@ -66,6 +68,8 @@ pub use picture::{Codec, Decode};
 mod playlist;
 #[cfg(feature = "player")]
 pub use playlist::PlaylistNames;
+#[cfg(feature = "dialog-blur")]
+mod backdrop;
 #[cfg(feature = "modules")]
 pub mod shape;
 #[cfg(feature = "surfaces")]
@@ -110,6 +114,8 @@ pub use win32::*;
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;
+#[cfg(all(windows, feature = "uniform"))]
+mod uniform;
 #[cfg(all(windows, feature = "directwrite", feature = "quads"))]
 pub use labels::hardware::DeviceText;
 #[cfg(all(windows, feature = "directwrite"))]
@@ -631,7 +637,8 @@ impl Program {
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
             ("focus" | "setLocale", 1)
             | ("preventDefault" | "stopPropagation", 0)
-            | ("scrollIntoView", 4) => false,
+            | ("scrollIntoView", 4)
+            | ("scrollBy", 2 | 3) => false,
             #[cfg(feature = "before-unload")]
             ("close", 0) => false,
             #[cfg(feature = "resident")]
@@ -644,6 +651,8 @@ impl Program {
             #[cfg(feature = "forms")]
             ("setSelectionRange", 3 | 4) if C::FORMS => false,
             ("copyText", 1) if writer => false,
+            #[cfg(feature = "outside")]
+            ("showFile", 2) if C::OUTSIDE && C::FILE_VIEWER => false,
             #[cfg(feature = "outside")]
             ("openURL" | "setScheme", 1) | ("blur", 0) if C::OUTSIDE => false,
             #[cfg(feature = "player")]
@@ -709,6 +718,8 @@ impl Program {
 /// Client coordinates are physical pixels. Wheel travel is in layout pixels.
 #[derive(Clone, Copy)]
 pub enum Input {
+    #[cfg(feature = "dialog-blur")]
+    EffectsChanged,
     Size(u32, u32),
     /// A physical extent and DPI for a window with a persistent viewport.
     Resize((u32, u32), u32),
@@ -969,6 +980,23 @@ impl<C: Sources> Display<C> {
             .map_err(|e| e.to_string())?;
         #[cfg(all(windows, feature = "forms"))]
         let labels = labels.map(|labels| labels.with_fonts(calls.fonts().cloned()));
+        // A standalone display has no window thread to watch the settings.
+        #[cfg(all(windows, feature = "dialog-blur", not(feature = "uniform")))]
+        if !targets.look.blur.active() && exact_core_plan::backdrops::has_blur(program.app.plan()) {
+            targets.look.blur.update(win32::appearance::read_effects());
+        }
+        #[cfg(feature = "artwork")]
+        let detail = detail::Detail::default();
+        #[cfg(all(windows, feature = "uniform"))]
+        let labels = labels.map(|mut labels| {
+            let artwork = calls.artwork().cloned().unwrap_or_default();
+            labels.uniform = Some(uniform::Uniform::new(artwork, detail.files.clone(), dpi));
+            labels
+        });
+        #[cfg(all(windows, feature = "uniform"))]
+        let prepare = uniform::measure;
+        #[cfg(not(all(windows, feature = "uniform")))]
+        let prepare = |_: &mut _| ();
         #[cfg(all(windows, feature = "directwrite"))]
         let platform = match &labels {
             Some(labels) => labels.platform(),
@@ -992,13 +1020,13 @@ impl<C: Sources> Display<C> {
         #[cfg(feature = "surfaces")]
         let wake = move || wake();
         let host = if !program.needs_wake {
-            Host::boot_window_measured(
+            Host::boot_window_with(
                 (&program.app, &program.admitted),
                 (id, &program.url),
                 (calls, Default::default()),
                 size,
                 wake,
-                platform,
+                (platform, prepare),
             )?
         } else {
             let wake = Arc::new(wake);
@@ -1007,14 +1035,21 @@ impl<C: Sources> Display<C> {
             let local = calls.local_get().is_some();
             let http = reads::open(program.app.plan(), &calls, notify.clone())?;
             #[cfg(feature = "picture-preview")]
-            let pictures = reads::provider(program.app.plan(), &calls, &http, notify.clone())?;
-            let mut host = Host::boot_window_measured(
+            let pictures = reads::provider(
+                program.app.plan(),
+                &calls,
+                &http,
+                notify.clone(),
+                #[cfg(feature = "artwork")]
+                detail,
+            )?;
+            let mut host = Host::boot_window_with(
                 (&program.app, &program.admitted),
                 (id, &program.url),
                 (calls, http),
                 size,
                 move || wake(),
-                platform,
+                (platform, prepare),
             )?;
             #[cfg(feature = "picture-preview")]
             if let Some(install) = pictures {
@@ -1102,6 +1137,22 @@ impl<C: Sources> Display<C> {
         self.view.targets.clone()
     }
 
+    /// Show the page in a window, by its handle, as the uniform renderer draws it. Whether it does,
+    /// and the frames then have nothing to show. `wake` asks the engine for a turn.
+    #[cfg(all(windows, feature = "uniform"))]
+    pub(crate) fn present_uniform(
+        &mut self,
+        window: usize,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<bool, String> {
+        let labels = self.view.labels.as_mut();
+        let Some(uniform) = labels.and_then(|labels| labels.uniform.as_mut()) else {
+            return Ok(false);
+        };
+        uniform.present(uniform::Presenter::start(window, wake)?);
+        Ok(true)
+    }
+
     fn receive(&mut self, message: Message) -> Result<Option<Input>, String> {
         let input = self.read(message)?;
         #[cfg(feature = "hints")]
@@ -1156,3 +1207,6 @@ impl<C: Sources> Display<C> {
         self.dispatch(input, show)
     }
 }
+
+#[cfg(all(feature = "outside", any(windows, test)))]
+mod shown_file;

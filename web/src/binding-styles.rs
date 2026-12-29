@@ -8,6 +8,7 @@ use crate::{
     projection::styles::{disposition, Disposition},
     resource::quote,
 };
+use exact_kernel_style::style::offset::Offset;
 use exact_kernel_style::{StyleId, StyleMask};
 use exact_plan::{BindingsId, BindingsRow};
 use std::collections::BTreeMap;
@@ -55,6 +56,11 @@ pub(crate) fn margin(id: StyleId) -> bool {
     )
 }
 
+/// Whether `id` is a padding or a margin.
+pub(crate) fn spacing(id: StyleId) -> bool {
+    margin(id) || exact_kernel_style::style::sides::is_padding(id)
+}
+
 pub(crate) fn inset(id: StyleId) -> bool {
     use StyleId::*;
     matches!(
@@ -64,48 +70,53 @@ pub(crate) fn inset(id: StyleId) -> bool {
 }
 
 pub(crate) fn numeric(b: &BindingsRow) -> Option<StyleId> {
+    StyleId::from_bit(b.id.into()).filter(|&id| sized(id))
+}
+
+fn sized(id: StyleId) -> bool {
     use StyleId::*;
-    let id = StyleId::from_bit(b.id.into())?;
-    if inset(id) {
-        return Some(id);
-    }
-    matches!(
-        id,
-        Width
-            | Height
-            | MinWidth
-            | MinHeight
-            | MaxWidth
-            | MaxHeight
-            | FlexBasis
-            | FlexGrow
-            | FlexShrink
-            | Order
-            | Rotate
-            | LineHeight
-            | LineClamp
-            | FontSize
-            | ColumnGap
-            | RowGap
-            | BorderRadiusTopLeft
-            | BorderRadiusTopRight
-            | BorderRadiusBottomLeft
-            | BorderRadiusBottomRight
-            | Scale
-            | Translate
-            | TransformOrigin
-            | AspectRatio
-            | X
-            | Y
-            | Rx
-            | Ry
-            | Cx
-            | Cy
-            | R
-            | GridTemplateColumns
-            | GridTemplateRows
-    )
-    .then_some(id)
+    inset(id)
+        || matches!(
+            id,
+            Width
+                | Height
+                | MinWidth
+                | MinHeight
+                | MaxWidth
+                | MaxHeight
+                | FlexBasis
+                | FlexGrow
+                | FlexShrink
+                | Order
+                | Rotate
+                | LineHeight
+                | LineClamp
+                | FontSize
+                | ColumnGap
+                | RowGap
+                | BorderRadiusTopLeft
+                | BorderRadiusTopRight
+                | BorderRadiusBottomLeft
+                | BorderRadiusBottomRight
+                | Scale
+                | Translate
+                | TransformOrigin
+                | AspectRatio
+                | X
+                | Y
+                | Rx
+                | Ry
+                | Cx
+                | Cy
+                | R
+                | GridTemplateColumns
+                | GridTemplateRows
+        )
+}
+
+/// Whether the page checks each number that it writes in the style `id`.
+pub(crate) fn checked(id: StyleId) -> bool {
+    sized(id) || spacing(id)
 }
 
 // Fixed routes use the runner's markup. Check the same result alternatives
@@ -259,6 +270,7 @@ impl Site<'_> {
                     id: property as u16,
                     ..*b
                 };
+                let number = census.control_number(node_site).unwrap_or(node_site);
                 let attr = format!("data-exact-press-{}", b.id);
                 let (value, _) = crate::expr::finite(plan, b.expr, &style_scope, &mut |value| {
                     if matches!(value, exact_plan::Value::Option(None)) {
@@ -269,9 +281,9 @@ impl Site<'_> {
                     let key = crate::chunk_api::digest(css.text.as_bytes());
                     let choice = format!(r#"[{attr}="{key}"]"#);
                     let rule = crate::projection::styles::state_paint(
-                        plan, node_site, paint.id, &choice, selector, &css.text,
+                        plan, number, paint.id, &choice, selector, &css.text,
                     );
-                    census.press_rule(node_site, &rule);
+                    census.press_rule(number, &rule);
                     Ok(quote(&key))
                 })?;
                 let value = crate::bindings::value(plan, b.expr, scope, id, value, census)?;
@@ -406,7 +418,15 @@ impl Site<'_> {
         };
         // A direct padding or margin slot needs finite stops. A computed length
         // can use the numeric printer after that check.
-        if margin(style) || exact_kernel_style::style::sides::is_padding(style) {
+        // In a shared body, so can each other style with a unit.
+        let unit = || {
+            use crate::projection::styles::Printer::{Length, Percent, Px};
+            matches!(
+                disposition(style),
+                Disposition::Print(Length | Percent | Px)
+            )
+        };
+        if spacing(style) || scope.component_def.is_some() && unit() {
             style_scope.numeric_style = Some(style);
         }
         if plan.facts.motion.enabled()
@@ -449,9 +469,9 @@ impl Site<'_> {
                 return Ok(quote("letter-spacing:normal;"));
             }
             if style == StyleId::Translate && !plan.facts.motion.enabled() {
-                let planar = value
-                    .as_str()
-                    .is_some_and(|s| s.split_ascii_whitespace().count() <= 2);
+                let planar = value.as_str().is_some_and(|s| {
+                    Offset::read(s).is_some() || s.split_ascii_whitespace().count() <= 2
+                });
                 if !planar {
                     return Err("translate needs one or two lengths or percentages".into());
                 }

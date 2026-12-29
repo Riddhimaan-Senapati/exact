@@ -538,7 +538,7 @@ fn menu_nodes(
             && !has(id, Href)
             && !has(id, Commandfor)
             && !has(id, Command);
-        (link || row)
+        (link || row || crate::classify::list_menu(plan, &n))
             && !has(id, Popovertarget)
             && !has(id, Popover)
             && handles(&n, EventKind::Contextmenu)
@@ -987,6 +987,7 @@ fn menu_nodes(
             has_popover: has(n, Popover),
             press: handles(&node, EventKind::Press),
             opens: has(n, Popovertarget) || has(n, Commandfor),
+            context_menu: has(n, ContextPopover),
             ..Default::default()
         })
     };

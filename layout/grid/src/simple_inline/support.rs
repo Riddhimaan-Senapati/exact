@@ -43,6 +43,8 @@ pub(super) struct PlacedGridItem {
     pub(super) obs_serial: u64,
     /// What an automatic column read of the item, and the `enough` it asked with.
     pub(super) widths: Option<(MinMaxSizes, LayoutUnit)>,
+    /// The automatic column takes the room, whatever the item contains.
+    pub(super) leaves_room: bool,
 }
 
 impl PlacedGridItem {
@@ -158,28 +160,24 @@ pub(super) fn follows_content(track: &crate::tracks::Track) -> bool {
 }
 
 /// The widths of the columns of a grid sized under a max-content constraint, added up. The widest
-/// share of a flexible one sizes all of them (CSS Grid 2 §12.7.1). `None` where rounding leaves a
-/// column less than its minimum, which need not be exact here.
+/// share of a flexible one sizes all of them (CSS Grid 2 §12.7.1).
 #[cold]
-pub(super) fn max_content_sum(cols: &[crate::tracks::Track]) -> Option<LayoutSum> {
+pub(super) fn max_content_sum(cols: &[crate::tracks::Track]) -> LayoutSum {
     use crate::{
         sizing::Fraction,
-        tracks::{FrRemainder, ONE_FR},
+        tracks::{ColumnShares, ONE_FR},
     };
     let mut widest = Fraction::new(0, ONE_FR);
     for col in cols.iter().filter(|col| col.weight() > 0) {
         widest.include(Fraction::new(i64::from(col.limit().raw()), col.weight()));
     }
-    let mut remainder = FrRemainder::default();
-    cols.iter().try_fold(LayoutSum::ZERO, |sum, col| {
-        let width = match col.weight() {
+    let mut shares = ColumnShares::default();
+    cols.iter().fold(LayoutSum::ZERO, |sum, col| {
+        let (space, all) = (widest.numerator, widest.denominator);
+        sum.add_unit(match col.weight() {
             0 => col.limit(),
-            weight => {
-                let (space, all) = (widest.numerator, widest.denominator);
-                remainder.expand(space, all, weight, LayoutUnit::ZERO)
-            }
-        };
-        (width >= col.base).then(|| sum.add_unit(width))
+            weight => shares.expand(space, all, weight, col.base),
+        })
     })
 }
 
@@ -363,30 +361,6 @@ pub(super) fn fits_unwrapped(
         left -= i64::from(width.raw()) + i64::from(gap.raw());
     }
     (left >= 0, held)
-}
-
-/// The room for the only column that is not fixed, in a grid of a given width. The column gets
-/// that room, or its content's width if that is less, whatever its minimums are within the room
-/// (CSS Grid 2 §12.5, §12.6).
-pub(super) fn room_for_only_column(
-    cols: &[crate::tracks::Track],
-    gap: LayoutUnit,
-    width: LayoutUnit,
-) -> Option<LayoutUnit> {
-    use crate::tracks::Breadth;
-    let mut room = i64::from(width.raw()) + i64::from(gap.raw());
-    let mut automatic = 0;
-    for col in cols {
-        room -= i64::from(gap.raw());
-        match (col.min, col.max) {
-            (_, Breadth::Auto) => automatic += 1,
-            (_, Breadth::Fixed(_)) if col.limit() == col.base => {
-                room -= i64::from(col.base.raw());
-            }
-            _ => return None,
-        }
-    }
-    (automatic == 1).then(|| crate::unit(room.max(0)))
 }
 
 /// Whether a flexible column in `spanned` is wider than its exact share, by the part of a unit
@@ -1131,7 +1105,7 @@ pub(super) fn intrinsic_inline_bounds(
 /// The minimum contribution an item's own sizes give: its preferred width, or else its
 /// minimum (CSS Grid 2 §6.6). `None` in it: the automatic minimum, from the content.
 #[inline]
-fn own_minimum(style: &BoxStyle, calc: &CalcTable) -> Option<Option<LayoutUnit>> {
+pub(super) fn own_minimum(style: &BoxStyle, calc: &CalcTable) -> Option<Option<LayoutUnit>> {
     let (edges, min, max) = intrinsic_inline_bounds(style, calc)?;
     let preferred = resolve_length(style.size[0], None, calc).ok()?;
     if preferred.is_none() && style.automatic_content_minimum(0) {

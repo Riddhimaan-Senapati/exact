@@ -165,7 +165,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Run the root's action for an event of a package, and return the slots it wrote.
-    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    #[cfg(any(
+        feature = "app-modules",
+        not(any(exact_core_product, exact_core_no_std))
+    ))]
     pub fn module_event_at(
         &mut self,
         id: ActionsId,
@@ -189,7 +192,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.sampled(now, missing, |s| {
             let (action, mut args, context) = s.invocation(target, kind, None)?;
             let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
-            args.extend_from_slice(selection::event_args(kind, extra_args, remaining));
+            // The values after these are the ones that the action leaves out.
+            args.extend(extra_args.iter().take(remaining).cloned());
             #[cfg(exact_host_appkit)]
             let before = s.commands().len();
             let changed = s.invoke_input(action, &args, context)?;

@@ -62,7 +62,7 @@ struct MacPickerFocus {
 @inline(__always) func rememberPickerMenu(_ host: SessionView?, _ item: UInt32, _ button: () -> (UInt32, UInt32)?) {}
 "#);
     swift_sources!(swift; selected.window_commands => [include_str!("../swift/WindowCommands.swift")]
-        else "@inline(__always) func applyMacWindowCommand(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) {}\n");
+        else "struct MacWindowFade { @inline(__always) mutating func consume(_: SessionView, _: UInt32, _: UInt32) -> Bool { false } }\n@inline(__always) func applyMacWindowCommand(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) {}\n");
     let retains_window = selected.account.is_some()
         || selected.keep_running
         || selected.status_items
@@ -570,6 +570,29 @@ extension ExactWindow {
 }
 "#);
 
+    if selected.archive_plan.pinch {
+        header.push_str("double exact_mac_pinch_threshold(const uint8_t *, size_t);\n");
+        header.push_str("bool exact_mac_mouse_gesture(const uint8_t *, size_t);\n");
+        swift.push_str(include_str!("../swift/Magnify.swift"));
+        swift.push_str(if selected.scroll {
+            "@MainActor func pinchScroll(_ view: NSView) -> UInt32? { (view as? SceneScrollView)?.nodeId }\n"
+        } else {
+            "@MainActor func pinchScroll(_ view: NSView) -> UInt32? { nil }\n"
+        });
+    } else if selected.pointer || selected.hover {
+        swift.push_str(
+            r#"struct MacPinch {
+  var timerPending: Bool { get { false } nonmutating set {} }
+  func route(_: MacPointerInput, _: SessionView, _: NSEvent, _: NSWindow?) -> Bool { false }
+  func flush(_: MacPointerInput) {}
+  func cancel(_: MacPointerInput) {}
+  func revalidate(_: MacPointerInput, _: SessionView) {}
+}
+func macPinches(_: Snapshot, _: UInt32) -> Bool { false }
+func macMouseGesture(_: Snapshot, _: UInt32) -> Bool { true }
+"#,
+        );
+    }
     let gestures = selected.archive_plan.gestures;
     swift_sources!(header; gestures => [exact_apple_tool::build::GESTURE_BRIDGE_C_HEADER]);
     swift_sources!(swift; gestures => [
@@ -578,9 +601,8 @@ extension ExactWindow {
     ]);
     if gestures {
         swift_sources!(swift; selected.swipe_cues => [
-            "let changesSwipeCues = true\n",
             include_str!("../swift/SwipeCues.swift")
-        ] else r#"let changesSwipeCues = false
+        ] else r#"
 @MainActor extension MacGestureInput {
   func playHaptic(_: UInt32, in _: SessionView, swipe _: Bool) {}
 }
@@ -657,6 +679,7 @@ extension SessionView {
         } else {
             "struct MacMovement { var previous: NSPoint? { get { nil } set {} } }\n"
         },
+        include_str!("../../../apple/transform/PanDirections.swift"),
         &include_str!("../swift/Pointer.swift").replace("/* $final */", optional(!gestures, "final"))
     ]
         else r#"struct MacPointerTarget {
@@ -703,12 +726,17 @@ struct MacPointerInput {
       return
     }
 "#]);
-    let keys = replay_keys || selected.editor_keys || selected.shortcuts;
+    swift_sources!(swift; selected.app_region => ["    if startsRegionDrag(event) { return }\n"]);
+    let keys = replay_keys
+        || selected.editor_keys
+        || selected.shortcuts
+        || selected.archive_plan.editor_find;
     // A Control-click opens a context menu before a control takes it as a press.
     let menus = (selected.context_menus || selected.external_links) && selected.native_hints;
     swift_sources!(swift; keys || selected.pointer || selected.hover || menus => [
         "    if let host = sessionView, host.session != nil {\n",
         optional(selected.opening_keys, "      if host.openingKeys.hold(event, host) { return }\n"),
+        optional(selected.archive_plan.editor_find, "      if event.type == .keyDown, macEditorFind(host, event) { return }\n"),
         optional(selected.shortcuts, "      if dispatchAppChord(host, event) { return }\n"),
         r#"      if host.shortcutInput.hold(event, host) { return }
       if host.routePointer(event, from: self) { return }

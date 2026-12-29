@@ -1,7 +1,7 @@
 //! Deadlines use the runner's gate/key transition (LLP 1172.011 E10).
 use crate::control_emission::{choose, optional, pick};
 use crate::events::Template;
-use crate::{expr::Scope, plan::Plan, resource};
+use crate::{expr::Scope, plan::Plan};
 use exact_plan::{Opcode, Stdlib};
 
 const HOOKS: [&str; 4] = [
@@ -147,6 +147,11 @@ pub(crate) fn wire(
         .skip(root)
         .any(|t| reads(plan, plan.action(t.action).body));
     let frames = plan.timers.iter().any(|t| t.frame);
+    let mut gate_scope = Scope::default();
+    gate_scope.timer_gate = true;
+    gate_scope.shares_fns = true;
+    let mut expr_scope = Scope::default();
+    expr_scope.shares_fns = true;
     for t in plan.timers.iter().take(root) {
         let body = plan.action(t.action).body;
         let timer_clock = reads(plan, body);
@@ -154,6 +159,7 @@ pub(crate) fn wire(
         let mut scope = Scope::default();
         scope.timer_clock = timer_clock;
         scope.action = Some(t.action);
+        scope.shares_fns = true;
         rows.push(format!(
             "{{d:{},{}k:null,at:Infinity,f:({})=>{{{}{}}}}}",
             if t.frame {
@@ -172,11 +178,16 @@ pub(crate) fn wire(
             action_sample(plan, timer_clock, t.frame),
             crate::expr::lower(plan, body, &scope)?
         ));
-        let gate = resource::expr(plan, t.gate)?;
-        keys.push(if t.keyed {
-            format!("({gate})?({}):null", resource::expr(plan, t.key)?)
-        } else {
-            format!("({gate})||null")
+        let gate = crate::expr::lower(plan, t.gate, &gate_scope)?;
+        keys.push(match (gate.as_str(), t.keyed) {
+            ("false", _) => "null".into(),
+            ("true", true) => crate::expr::lower(plan, t.key, &expr_scope)?,
+            ("true", false) => gate,
+            (_, true) => format!(
+                "({gate})?({}):null",
+                crate::expr::lower(plan, t.key, &expr_scope)?
+            ),
+            (_, false) => format!("({gate})||null"),
         });
     }
     let runtime = if writes {
@@ -198,7 +209,7 @@ pub(crate) fn wire(
         } else {
             format!("T[{i}].k")
         };
-        let delay = resource::expr(plan, code)?;
+        let delay = crate::expr::lower(plan, code, &expr_scope)?;
         // A departing field can replace the enclosing turn's timing array before release.
         let (declaration, slot) = if plan.facts.route_blur.get() {
             ("", format!("timing.d{i}"))

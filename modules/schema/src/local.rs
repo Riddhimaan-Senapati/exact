@@ -38,9 +38,10 @@ pub mod test_permission;
 mod apple;
 pub use apple::{
     apple_access, apple_provider, check_ios_background, icloud_container, ios_background_audio,
-    ios_calls_requested, ios_entitlements, mounts_routes, refused_background_modes,
-    requests_background_audio, signs_entitlements, AppleAccess, AppleAccessError, AppleProvider,
-    LAUNCH, SPOTLIGHT,
+    ios_calls_requested, ios_entitlements, ios_remote_notification, mounts_routes,
+    refused_background_modes, requests_background_audio, requests_remote_notification,
+    signs_entitlements, AppleAccess, AppleAccessError, AppleProvider, LAUNCH, REMOTE_NOTIFICATION,
+    SPOTLIGHT,
 };
 mod info_keys;
 pub use info_keys::{check_mac_containers, info_keys, LOCALIZATIONS};
@@ -103,6 +104,8 @@ pub mod sensors;
 pub mod shader;
 #[path = "../../packages/translation/src/schema.rs"]
 pub mod translation;
+#[path = "../../packages/vision/src/schema.rs"]
+pub mod vision;
 pub use maps::PACKAGE_ID as MAPS;
 #[path = "../../packages/webview/src/schema.rs"]
 pub mod webview;
@@ -210,11 +213,12 @@ pub fn provider_ids(plan: &exact_plan::Plan) -> impl Iterator<Item = &str> {
         .filter(move |id| id.starts_with("local/") && seen.insert(*id))
 }
 
+pub const PUSH_REGISTRATION: &str = "notifications.push";
 pub const PUSH_REQUIREMENT: &str = "requires notifications.push";
-pub const PUSH_REFUSAL: &str = "Push registration events for app-owned modules are deferred to 1.0. Remove `requires notifications.push` from the module. On iOS and Android, call `subscribePush()` from `@exact/notifications` for one registration result.";
+pub const PUSH_REFUSAL: &str = "Only a Swift provider in a standalone iOS app can receive push registration events. Remove `requires notifications.push` on this host. For one registration result on Android or the web, call `subscribePush()` from `@exact/notifications`.";
 
 pub fn refuses_local_push(target: &str) -> bool {
-    matches!(target, "ios" | "macos" | "android")
+    target != "ios"
 }
 
 /// Map a local export to a host tag without collisions between hyphenated slugs.
@@ -356,9 +360,8 @@ fn child(base: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(next)
 }
 
-// A versioned Mac framework exposes its current contents through a fixed set of
-// relative aliases. Walk the real version directories once and pin the alias
-// destinations separately, even when two versions have identical bytes.
+// Walk the physical version once. Pin each alias separately so a change
+// of version counts even when the bytes match.
 pub fn mac_framework_alias(path: &Path) -> Result<PathBuf, String> {
     let invalid = || format!("{}: invalid versioned framework alias", path.display());
     let dir = path.parent().ok_or_else(invalid)?;
@@ -394,12 +397,12 @@ pub fn mac_framework_alias(path: &Path) -> Result<PathBuf, String> {
     if current {
         return Ok(version);
     }
-    if name != stem && !matches!(name, "Resources" | "Headers" | "PrivateHeaders" | "Modules") {
-        return Err(invalid());
-    }
     let alias = path.read_link().map_err(|_| invalid())?;
+    let target = child(&physical, name)?;
+    let directory = matches!(name, "Resources" | "Headers" | "PrivateHeaders" | "Modules");
     if alias.as_os_str() != Path::new("Versions/Current").join(name).as_os_str()
-        || child(&physical, name)?.is_file() != (name == stem)
+        || (name == stem && !target.is_file())
+        || (directory && !target.is_dir())
     {
         return Err(invalid());
     }
@@ -667,7 +670,7 @@ pub const VAPID_FORMAT: &str =
     "an uncompressed 65-byte P-256 public key encoded as unpadded base64url";
 pub const PUSH_EVENTS: &str = "pushEvents";
 pub const NOTIFICATION_SHOW: &str = "notificationshow";
-pub const SHOW_REFUSAL: &str = "Only the web reports that a reminder appeared. On iOS, macOS, Android and Linux, pass `tapUrl` to scheduleLocal to open a page when the person taps the reminder.";
+pub const SHOW_REFUSAL: &str = "iOS, macOS and the web report when a reminder appears. On Android and Linux, pass `tapUrl` to scheduleLocal to open a page when the person taps the reminder.";
 
 /// The uncompressed P-256 point is 65 bytes starting with 04. Check the
 /// base64url prefix and unused final bits. The browser checks the point.
@@ -682,6 +685,10 @@ pub fn vapid_encoding(key: &str) -> bool {
 
 pub const NOTIFICATIONS: &str = "@exact/notifications";
 
+pub fn clipboard_image_refusal(target: &str) -> String {
+    format!("Use `readImage` on iOS and macOS. On `{target}`, omit the Paste picture button.")
+}
+
 pub fn clipboard_items_refusal(target: &str) -> String {
     format!("`writeItems` works on iOS and macOS. On `{target}`, use `copyText` and paste plain text into a text field.")
 }
@@ -690,6 +697,9 @@ impl ModuleSchema {
     /// Use a slice-specific remedy when a target excludes several different features.
     pub fn slice_refusal(&self, row: &TargetSupport, slice: &str) -> Option<String> {
         let reason = row.refusal_for_slice(slice)?;
+        if self.package_id == clipboard::PACKAGE_ID && slice == clipboard::PASTE {
+            return Some(clipboard_image_refusal(row.target.as_str()));
+        }
         if self.package_id == clipboard::PACKAGE_ID && slice == clipboard::ITEMS {
             return Some(clipboard_items_refusal(row.target.as_str()));
         }
@@ -765,10 +775,18 @@ pub fn reminds_with(plan: &exact_plan::Plan, option: &str) -> bool {
 
 pub const NOTIFICATION_CLICK: &str = "notificationclick";
 
+pub fn push_messages(plan: &exact_plan::Plan) -> bool {
+    notification_event(plan, "pushmessage")
+}
+
 pub fn notification_clicks(plan: &exact_plan::Plan) -> bool {
+    notification_event(plan, NOTIFICATION_CLICK)
+}
+
+fn notification_event(plan: &exact_plan::Plan, event: &str) -> bool {
     plan.module_events
         .iter()
-        .any(|e| plan.str(e.package) == NOTIFICATIONS && plan.str(e.declared) == NOTIFICATION_CLICK)
+        .any(|e| plan.str(e.package) == NOTIFICATIONS && plan.str(e.declared) == event)
 }
 
 pub fn routed_reminders(plan: &exact_plan::Plan) -> bool {
@@ -822,6 +840,7 @@ pub fn provider_interface(id: &str) -> &str {
             | language_model::PACKAGE_ID
             | calls::PACKAGE_ID
             | login_item::PACKAGE_ID
+            | vision::PACKAGE_ID
             | dictionary::PACKAGE_ID
             | SIGN_IN
             | passkeys::PACKAGE_ID
@@ -876,6 +895,7 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
             | language_model::PACKAGE_ID
             | calls::PACKAGE_ID
             | login_item::PACKAGE_ID
+            | vision::PACKAGE_ID
             | dictionary::PACKAGE_ID
             | passkeys::PACKAGE_ID
             | photos::PACKAGE_ID
@@ -961,17 +981,18 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (bluetooth::PACKAGE_ID, "core", _) | (sensors::PACKAGE_ID, "core", sensors::HINGE) => {
             matches!(target, "ios" | "android")
         }
-        (media::PACKAGE_ID, media::VIDEO, media::MUTE_VIDEO) => target == "ios",
+        (media::PACKAGE_ID, media::VIDEO, media::MUTE_VIDEO) => matches!(target, "ios" | "macos"),
         (language_model::PACKAGE_ID, language_model::DOWNLOAD, _)
         | (media::PACKAGE_ID, media::STILL, media::STILL_PHOTO) => target == "android",
-        (media::PACKAGE_ID, media::CAMERA, media::PHOTO)
-        | (media::PACKAGE_ID, media::VIDEO, media::START_VIDEO | media::STOP_VIDEO) => {
+        (media::PACKAGE_ID, media::CAMERA, media::PHOTO) => {
             matches!(target, "ios" | "android")
         }
         (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP | media::LEVEL)
+        | (media::PACKAGE_ID, media::VIDEO, media::START_VIDEO | media::STOP_VIDEO)
         | (media::PACKAGE_ID, media::PLAYBACK, media::PLAYBACK_LEVEL)
         | (browser::PACKAGE_ID, browser::CORE, browser::OPEN)
         | (device::PACKAGE_ID, device::CORE, _)
+        | (device::PACKAGE_ID, device::EXITS, device::EXIT_REASONS)
         | (local_auth::PACKAGE_ID, local_auth::CORE, _)
         | (photos::PACKAGE_ID, photos::PICKER, photos::PICK_MEDIA)
         | (language_model::PACKAGE_ID, _, _)
@@ -992,8 +1013,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_PNG) => {
             matches!(target, "ios" | "android")
         }
-        (device::PACKAGE_ID, device::EXITS, device::EXIT_REASONS)
-        | (device::PACKAGE_ID, device::PIN, device::REQUEST_PIN_WIDGET) => target == "android",
+        (device::PACKAGE_ID, device::PIN, device::REQUEST_PIN_WIDGET) => target == "android",
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_TEXT) => {
             matches!(target, "ios" | "macos" | "android")
         }
@@ -1005,18 +1025,19 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
             matches!(target, "ios" | "macos" | "linux")
         }
         (clipboard::PACKAGE_ID, clipboard::IMAGE, clipboard::WRITE_IMAGE) => {
-            matches!(target, "android" | "linux" | "windows")
+            matches!(target, "ios" | "macos" | "android" | "linux" | "windows")
         }
-        (clipboard::PACKAGE_ID, clipboard::ITEMS, clipboard::WRITE_ITEMS)
+        (clipboard::PACKAGE_ID, clipboard::PASTE, clipboard::READ_IMAGE)
+        | (clipboard::PACKAGE_ID, clipboard::ITEMS, clipboard::WRITE_ITEMS)
         | (clipboard::PACKAGE_ID, clipboard::DETECT, _) => matches!(target, "ios" | "macos"),
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
         (app_icon::PACKAGE_ID, app_icon::CORE, app_icon::READ | app_icon::SET) => {
-            matches!(target, "ios" | "android")
+            matches!(target, "ios" | "android" | "macos" | "linux" | "windows")
         }
         (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "macos" | "android" | "web"),
         (login_item::PACKAGE_ID, _, _) => target == "macos",
         (calls::PACKAGE_ID, _, _) => target == "ios",
-        (dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
+        (vision::PACKAGE_ID | dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
             matches!(target, "ios" | "macos")
         }
         (NOTIFICATIONS, "local", SCHEDULE) => {

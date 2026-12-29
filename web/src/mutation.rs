@@ -128,7 +128,10 @@ pub(crate) fn script(
         .leaving
         .set(crate::leaving::held(cap_plan, media));
     let instances = selection::instances(cap_plan, authored);
-    let instance_slots = crate::routes::InstanceSlots::select(plan, development, instances)?;
+    let mut instance_slots = crate::routes::InstanceSlots::select(plan, development, instances)?;
+    // A task's mount retires as state of its own does.
+    instance_slots.ordinary |=
+        instances && crate::component_factories::mounts_tasks(plan, &instance_slots);
     let flat = selection::flat(plan, census, cold);
     plan.facts.flat_view.set(flat);
     let reached = slots(plan);
@@ -194,7 +197,6 @@ pub(crate) fn script(
         drag.script(&mut js);
     }
     let launch = !page.request_head.sources.is_empty();
-    page.cold.launch = launch;
     let routed = crate::routes::activated(plan, development);
     let standalone =
         routed && local && !development && selection::standalone(authored.unwrap_or(plan), census);
@@ -634,7 +636,7 @@ pub(crate) fn script(
         (shaped, offsets, focus, development),
     );
     let viewport_lists = crate::viewport_list::enabled(plan);
-    // The viewport patch leaves every child without a key in place, the sheet included.
+    // The viewport scan excludes fragment stylesheets from row removal.
     let sheet = census.fragment.is_some() && !viewport_lists;
     let ordered = root_only
         && plan.facts.fixed_buttons.get().is_none()
@@ -786,7 +788,7 @@ pub(crate) fn script(
     }
     // Register derives read only by stream callbacks before selecting the caches to retire.
     let callbacks = crate::live_replies::stream_callbacks(plan, census);
-    let tools = crate::webmcp::runtime(plan)?;
+    let tools = crate::routes::covered::opened(plan).to_owned() + &crate::webmcp::runtime(plan)?;
     let module_events = crate::modules::events(plan)?;
     if f.binding_graph.get() {
         js.push_str(&crate::bindings::cache_runtime(
@@ -1093,6 +1095,7 @@ pub(crate) fn script(
             (routed, root_only, reply_cause),
         )?;
     }
+    crate::routes::covered::wire(plan, &mut js)?;
     // Instance gates, keys and delays are read before the view commits (`clock-instances.js`).
     js.push_if(!plan.component_def_timers.is_empty(), "const timedCommit=commitView;commitView=(...args)=>{const staged=clockStage();timedCommit(...args);clockStaged=staged;};");
     js.push_if(drawing && delivery, "const drawCommit=commitView;commitView=(...args)=>{const n=drawBatch.length;try{drawCommit(...args);}catch(e){drawBatch.length=n;throw e;}finishDraw();};");
@@ -1184,7 +1187,7 @@ pub(crate) fn script(
         let bytes = &census.publication_work.activation_bytes;
         bytes.set(bytes.get() + activation.len());
     }
-    page.activation = activation;
+    page.activation = activation.into();
     page.control_hooks = Some(controls);
     if !detached && !data_module {
         page.shape_data = shapes.data();

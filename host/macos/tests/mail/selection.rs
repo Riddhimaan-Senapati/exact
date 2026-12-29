@@ -396,17 +396,21 @@ fn markdown_task_boxes_on_appkit() {
     super::exercise_list_fixture(
         false,
         "Tasks",
-        r#"component App:
-  state draft = "🌊\n- [ ] Send the notes to everyone who came to the meeting\n- [X] Book **the** [rooms](who:1)\n  continuation"
+        r##"component App:
+  state draft = "🌊\n- [ ] Send the notes to everyone who came to the meeting\n- [X] Book **the** [rooms](who:1)\n  continuation\n> - [x] Milk\n- Bread\n* אורז\n> Tea\n> שלום\n>> text\n> > text"
   state edits = 0
+  state blue = false
+  action retint:
+    blue = true
   action edit(value: string):
     draft = value
     edits = edits + 1
   view:
-    column width="100%" height="100%":
+    column width="100%" height="100%" accent-color=(blue ? "#0000ff" : "#ff0000"):
       textarea testId="draft" value=draft input=edit markup="markdown" aria-label="Page" width=240 height=180
       text edits testId="edits"
-"#,
+      button "Blue" press=retint testId="blue"
+"##,
         include_str!("TasksWindow.swift"),
     );
 }
@@ -535,4 +539,40 @@ fn focus_pairs_without_fields() {
   }
 }"#,
     );
+}
+
+#[test]
+#[ignore = "edits italic comments in an AppKit window"]
+fn comment_fonts_on_appkit() {
+    super::exercise_list_fixture(
+        false,
+        "Comment",
+        include_str!("../../../../apple/tool/tests/fields/comment.contract"),
+        include_str!("CommentWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "opens the AppKit Find bar in a bound editor"]
+fn find_in_textarea_on_macos() {
+    super::exercise_list_fixture(
+        true,
+        "EditorFind",
+        include_str!("find.contract"),
+        include_str!("EditorFind.swift"),
+    );
+}
+
+#[test]
+#[ignore = "deletes and restores filters in AppKit search fields"]
+fn search_tokens_keep_the_query_and_marked_text() {
+    let page = include_str!("search-tokens.contract");
+    for worker in [false, true] {
+        super::exercise_list_fixture(
+            worker,
+            "SearchTokens",
+            page,
+            include_str!("SearchTokensWindow.swift"),
+        );
+    }
 }

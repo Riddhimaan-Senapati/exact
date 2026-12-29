@@ -83,6 +83,7 @@ pub mod previews;
 pub use previews::{previews_path_json, verify_previews_path_json};
 mod fact_enums;
 mod frames;
+pub use frames::frame_counts_note;
 mod image_sources;
 mod map;
 mod scrolling;
@@ -471,9 +472,8 @@ pub fn compile(src: &str) -> Result<Plan, CompileError> {
             pass: "use",
             id: "contract-use-unresolved".into(),
             message: format!(
-                "`use {} from \"{}\"` needs this file's own path to resolve: compile it with `contract build <file>` (`compile_path`)",
-                u.names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", "),
-                u.path
+                "{} needs this file's own path to resolve: compile it with `contract build <file>` (`compile_path`)",
+                sources::described(u)
             ),
             span: u.span,
             file: None,

@@ -49,6 +49,7 @@ pub(crate) const STANDALONE_BUILD: &str =
     "On a Mac with an Exact checkout, `exact dev ios` builds that app and opens it.";
 
 const SCROLL_HINT: &str = "This host cannot drive keyframes from a scroll offset. Remove the scroll timeline to use timed keyframes, or target iOS.";
+pub const VIEW_TIMELINE_HINT: &str = "Remove the view timeline and its animation. Use a `scroll` handler to update the style or set a static style.";
 const TIMELINE_HINT: &str = "This host cannot drive keyframes from a scroll offset or a drag. Remove the timeline declarations to use timed keyframes, or target iOS.";
 
 const ROTATION_HINT: &str = "Use one `rotate` declaration with a finite number of degrees, a literal angle or a choice between literal angles. On macOS and on iOS gesture nodes, rotate around the z axis. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. Move nonzero rotations off the transformDragFor handle and its ancestors.";
@@ -67,11 +68,14 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
     for (key, hint) in [
         ("command.canOpenURL", "Check the link in a standalone iOS app or offer a web link here."),
         ("command.openURL.reply", "Use openURL(url, id) in a standalone iOS app or offer a web link here."),
-        ("value.style.animation_timeline", r#"On iOS, use `animation-timeline="view()"` without insets to follow the animated view, or give the scroller a name with `scroll-timeline="--feed y"` and use `animation-timeline="--feed"` on the animated view. On Android, an animation can follow only a drag, which `-exact-drag-timeline` names."#),
+        ("value.style.animation_timeline", r#"On iOS, use `animation-timeline="view()"` to follow the animated view. For insets, use `view-timeline="--card" view-timeline-inset="10%" animation-timeline="--card"`. To follow a scroller, put `scroll-timeline="--feed y"` on it and `animation-timeline="--feed"` on the animated view. On Android, an animation can follow only a drag, which `-exact-drag-timeline` names."#),
         ("style.animation_timeline", TIMELINE_HINT),
         ("style.animation_range", TIMELINE_HINT),
         ("style.scroll_timeline_name", SCROLL_HINT),
         ("style.scroll_timeline_axis", SCROLL_HINT),
+        ("style.view_timeline_name", VIEW_TIMELINE_HINT),
+        ("style.view_timeline_axis", VIEW_TIMELINE_HINT),
+        ("style.view_timeline_inset", VIEW_TIMELINE_HINT),
         ("style.timeline_scope", TIMELINE_HINT),
         ("style.drag_timeline", TIMELINE_HINT),
         ("value.style.transition", TRANSITION_HINT),
@@ -360,6 +364,18 @@ pub(crate) fn canvas_conflict(name: &str) -> String {
     format!("plans combining Canvas and {name} are not yet supported on Apple")
 }
 
+pub(crate) fn uikit_motion(plan: &Plan, canvas: bool) -> Result<(bool, bool), &'static str> {
+    let animations = link::plan_uses_animations(plan)
+        || (!canvas && exact_core_plan::page_motion::has_page_motion(plan));
+    let motion = animations || link::plan_uses_press_feedback(plan);
+    if canvas && motion {
+        return Err(
+            "Remove element animations and press feedback from Canvas plans or use a UIKit app.",
+        );
+    }
+    Ok((animations, motion))
+}
+
 pub(crate) fn canvas_refusals(plan: &Plan, has_canvas: bool) -> Vec<String> {
     return_if!(!has_canvas => Vec::new());
     exact_apple_stamp::vectors::needed(plan)
@@ -384,30 +400,50 @@ pub(crate) fn canvas_hosts(plan: &Plan, resident: bool) -> impl Iterator<Item = 
     .chain(selection::canvas_traits(plan).map(|(_, message)| message.to_owned()))
 }
 
+/// The iOS sessions that link no Swift provider.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unlinked {
+    /// A Canvas session with the drawers of `data/`.
+    Drawers,
+    Collection,
+    /// `check_files` in `build/origin.rs` answers for the calls.
+    AccountCollection,
+}
+
 /// Use the same provider rows as `Selected::select_app_providers`, including
 /// standard packages that the compiler binds to a local Swift provider.
-fn beside_data_drawers(plan: &Plan, manifest: &contract::Manifest) -> Vec<IosAdmissionRefusal> {
+fn unlinked_providers(
+    plan: &Plan,
+    manifest: &contract::Manifest,
+    session: Unlinked,
+) -> Vec<IosAdmissionRefusal> {
     if !local::has_calls(plan) && !local::has_views(plan) {
         return Vec::new();
     }
-    let drawing = "each `canvas` that `data/` draws";
+    let (place, other) = match session {
+        Unlinked::Drawers => (
+            "in the Canvas session that links drawers from `data/`",
+            "each `canvas` that `data/` draws",
+        ),
+        _ => ("in an iOS app with a collection", "the collection"),
+    };
     let refusal = |key: &str, what: String, package| {
         let package = modules::provider_interface(plan.str(package));
         let guidance = if manifest.linked_locals().any(|id| id == package) {
-            format!("Remove `{package}` from `link` in app.json and remove its uses, or remove {drawing}.")
+            format!("Remove `{package}` from `link` in app.json and remove its uses, or remove {other}.")
         } else {
-            format!("Remove {what} or {drawing}.")
+            format!("Remove {what} or {other}.")
         };
         IosAdmissionRefusal {
             key: Some(key.into()),
-            message: format!(
-                "{what} from `{package}` cannot run in the Canvas session that links drawers from `data/`."
-            ),
+            message: format!("{what} from `{package}` cannot run {place}."),
             guidance: Some(guidance),
             ..Default::default()
         }
     };
-    let calls = local::calls(plan).map(|row| IosAdmissionRefusal {
+    let answered = session == Unlinked::AccountCollection;
+    let calls = local::calls(plan).filter(|_| !answered);
+    let calls = calls.map(|row| IosAdmissionRefusal {
         site: Some(AdmissionSite::ModuleSource(
             plan.sources[row.source.0 as usize].name,
         )),
@@ -479,6 +515,7 @@ pub struct Playback {
     pub video_policy: bool,
     /// A video plays the part of its file between `startTime` and `endTime`.
     pub part: bool,
+    pub video_start: bool,
     pub poster: bool,
     /// A video can float above other apps, for the app's command or the system's own button.
     pub picture: bool,
@@ -504,6 +541,7 @@ impl Playback {
         self.audio
             || self.video_policy
             || self.part
+            || self.video_start
             || self.poster
             || self.picture
             || self.drives_video()
@@ -568,6 +606,7 @@ pub(crate) fn playback(
         .or(video_seek)
         .or(events)
         .or(part)
+        .or(exact_apple_stamp::classify::unlinked_video_start(plan))
         .or(exact_apple_stamp::classify::unlinked_video_poster(plan))
         .or(picture);
     reject_if!(!standalone && reason.is_some() => reason.unwrap_or_default());
@@ -606,6 +645,7 @@ pub(crate) fn playback(
         video_seeked: video_handles(plan, exact_plan::EventKind::Seeked),
         video_ticks: video_handles(plan, exact_plan::EventKind::Timeupdate),
         video_policy: policy.is_some(),
+        video_start: exact_core_plan::native_tables::video_start(plan),
         poster: exact_core_plan::native_tables::video_poster(plan),
         part: part.is_some(),
         picture: picture.is_some() || button,
@@ -791,6 +831,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let slider = selection::slider(plan, canvas, false);
     let stepper = selection::stepper(plan, canvas, false);
     let switch_control = selection::switch_control(plan, canvas, false);
+    let checkbox = !canvas && exact_core_plan::needs_checkbox(plan);
     let file_picker = selection::file_picker(plan, canvas, false);
     let date_picker = selection::date_picker(plan, canvas, false);
     let bridge = exact_apple_stamp::gesture::needs_gesture_bridge(plan);
@@ -897,6 +938,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                             Kind::Range => slider,
                             Kind::Stepper => stepper,
                             Kind::Switch => switch_control,
+                            Kind::Checkbox => checkbox,
                             Kind::File => file_picker,
                             Kind::Date | Kind::Time | Kind::DateTimeLocal => date_picker,
                             _ => return k.presented(Host::Uikit),
@@ -1072,7 +1114,7 @@ pub(crate) fn check_product(
     app_dir: &Path,
     canvas: bool,
     has_world: bool,
-    drawing: Option<&contract::Manifest>,
+    unlinked: Option<(&contract::Manifest, Unlinked)>,
     other: Vec<String>,
     fix: &[&str],
 ) -> crate::Result<(bool, local::Packages)> {
@@ -1083,8 +1125,9 @@ pub(crate) fn check_product(
     }
     let mut scene = inspect_scene(plan, canvas, has_world);
     scene.refusals.extend(paste_refusals(plan, canvas, false));
-    if let Some(manifest) = drawing {
-        scene.refusals.extend(beside_data_drawers(plan, manifest));
+    if let Some((manifest, session)) = unlinked {
+        let refusals = unlinked_providers(plan, manifest, session);
+        scene.refusals.extend(refusals);
     }
     match ios_packages(plan, app_dir) {
         Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {

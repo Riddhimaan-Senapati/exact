@@ -105,6 +105,11 @@ pub const DYNAMIC: Links = Links {
     native: Some(&NativeTables::DYNAMIC),
 };
 
+/// The columns of [`DYNAMIC`] for a host that hides any element by its `visibility`.
+#[cfg(not(exact_core_product))]
+pub const VISIBILITY_COLUMNS: &exact_core_plan::ColumnLink =
+    &DYNAMIC.columns.unwrap().with_visibility();
+
 /// The columns of [`DYNAMIC`] for a host that shows status items outside its windows.
 pub const STATUS_COLUMNS: &exact_core_plan::ColumnLink =
     &DYNAMIC.columns.unwrap().with_status_items();
@@ -114,6 +119,7 @@ const fn test_columns(authored: bool) -> exact_core_plan::ColumnLink {
     let mut columns = *DYNAMIC.columns.unwrap();
     columns.lenient = true;
     columns.authored = authored;
+    columns.visibility = authored;
     columns
 }
 
@@ -174,7 +180,7 @@ pub(crate) const DYNAMIC_LITERAL_COLOURS: Links = Links {
 pub(crate) const APPKIT_LITERAL_COLOURS: Links = Links {
     styles: Some(&StyleUnit {
         metric: Some(style::appkit_metric),
-        parse: style::appkit_literal,
+        parse: appkit_literal,
         paint: Some(
             &const { loader_paint::<BOUND_ROWS, true>().with_accent_roles(style::appkit_pair) },
         ),
@@ -285,4 +291,13 @@ pub(crate) const fn column_links<const ROWS: u32, const PRODUCT: bool>(
         styles: Some(styles),
         ..DYNAMIC
     }
+}
+
+// The Mac host opens a session in the web column.
+fn appkit_literal(plan: &Plan, b: &exact_plan::BindingsRow, value: &Value) -> Option<Declaration> {
+    use exact_kernel_style::style::metrics::Column;
+    let ink = || style::appkit_metric(plan, b, value, Column::Web);
+    style::product_literal(plan, b, value, Column::Mac, true)
+        .or_else(|| style::grouped_ink(b).then(ink).flatten())
+        .filter(|d| !crate::open_colours::follows_view(d))
 }

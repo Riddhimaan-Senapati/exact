@@ -417,6 +417,10 @@ impl Backend for Device {
         Ok(())
     }
 
+    fn show_layers(&mut self, layers: Vec<exact_core_engine::ShownLayer>) {
+        self.session.engine.0.engine_mut().show_layers(layers);
+    }
+
     fn stale(&self) -> bool {
         self.view.dirty
     }
@@ -484,13 +488,7 @@ impl Backend for Device {
         self.wall.as_ref().map_or(due, |wall| wall.deadline(due))
     }
     fn wake(&mut self, now: f64) -> Result<(), String> {
-        if let Some(wall) = &mut self.wall {
-            wall::refresh_collection(wall, now, Some(&mut self.session.engine.0))?;
-        }
-        let engine = &mut self.session.engine.0;
-        if engine.timer_deadline().is_some_and(|(due, _)| due <= now) {
-            engine.clock_to(now);
-        }
+        wall::run_timers(self.wall.as_mut(), now, &mut self.session.engine.0)?;
         self.settle()
     }
     fn finish(
@@ -524,20 +522,15 @@ impl Device {
         sent.retain(|call| !cancelled.contains(&Collecting::info(&call.capability).ticket));
         calls.retire(|capability| cancelled.contains(&Collecting::info(capability).ticket));
         let kind = |capability: &_| Some(Collecting::info(capability).kind);
-        #[cfg(all(feature = "clipboard", feature = "clipboard-read"))]
-        for (earlier, text) in engine.take_ordered_clipboard_writes(&mut sent) {
-            calls.dispatch(earlier, press, kind);
-            if press {
-                calls.write_text(&text);
-            }
+        #[cfg(feature = "providers")]
+        {
+            // Only a press copies a text.
+            let copied = script::copied(engine);
+            let copied = if press { copied } else { Vec::new() };
+            calls.send(copied, sent, |_| press, kind);
         }
-        #[cfg(all(feature = "clipboard", not(feature = "clipboard-read")))]
-        engine.take_clipboard_writes(|text| {
-            if press {
-                calls.write_text(text);
-            }
-        });
-        calls.dispatch(sent, press, kind);
+        #[cfg(not(feature = "providers"))]
+        calls.dispatch(sent, |_| press, kind);
     }
 }
 

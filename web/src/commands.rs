@@ -190,6 +190,7 @@ fn admits(event: EventKind, name: &str) -> bool {
                     | E::Copy
                     | E::Cut
                     | E::Paste
+                    | E::Dragenter
             )
         || name == "stopPropagation" && matches!(event, E::Focusin | E::Focusout)
 }
@@ -204,6 +205,9 @@ fn inert(event: EventKind, name: &str) -> bool {
         event,
         E::Hover | E::Focus | E::Blur | E::Focusin | E::Focusout | E::Scroll | E::Close | E::Toggle
     ) || name == "stopPropagation" && matches!(event, E::Copy | E::Cut | E::Paste)
+        // The receiver already canceled the drop before reading any files. A leave cannot
+        // be canceled and can even be a report made while entering another target.
+        || name == "preventDefault" && matches!(event, E::Drop | E::Dragleave)
 }
 
 fn unlowered(name: &str) -> String {
@@ -408,7 +412,8 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
             plan.view_bindings(),
             exact_kernel_style::PropId::ContextPopover,
         );
-        let mut select = |instruction: &exact_plan::bytecode::Instruction| {
+        let mut select = |ops: &[exact_plan::bytecode::Instruction], at: usize| {
+            let instruction = &ops[at];
             if instruction.op == Opcode::Call {
                 use exact_plan::Stdlib;
                 match Stdlib::from_wire(instruction.args[0] as u8) {
@@ -489,16 +494,22 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                     seen.haptic |= name == "haptic";
                     seen.still |= name == "motion";
                     seen.sounds |= exact_plan::SOUND_COMMANDS.contains(&name);
-                    seen.sound_loops |= name == "playSound" && instruction.args[1] == 7;
+                    // A literal session follows the loop flag or its absent placeholder.
+                    seen.sound_loops |= name == "playSound"
+                        && match instruction.args[1] {
+                            7 => true,
+                            8 => at >= 2 && ops[at - 2].op != Opcode::None,
+                            _ => false,
+                        };
                     seen.event_commands |= matches!(name, "preventDefault" | "stopPropagation");
                 }
             }
         };
         crate::active::visit(plan, roots, |ops, _| {
             seen.smooth_seek |= smooth_seek(plan, ops);
-            for (at, instruction) in ops.iter().enumerate() {
+            for at in 0..ops.len() {
                 if !exact_plan_analysis::page::skips_command(plan, ops, at, "web") {
-                    select(instruction);
+                    select(ops, at);
                 }
             }
         });
@@ -630,6 +641,11 @@ pub(crate) fn gated(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool
 fn reached(plan: &Plan, codes: Vec<Code>, name: &str) -> bool {
     plan.any_instruction(codes, |op| {
         op.op == Opcode::Command && plan.str(exact_plan::StrId(op.args[0] as u32)) == name
+    })
+}
+pub(crate) fn cancels_drag_entry(plan: &Plan) -> bool {
+    plan.handlers.iter().any(|h| {
+        h.event == EventKind::Dragenter && event_commands(plan, h.action).contains("preventDefault")
     })
 }
 pub(crate) fn handles_key(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {

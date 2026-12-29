@@ -149,9 +149,11 @@ enum WorkerSignal {
     #[cfg(exact_button_metrics)]
     Buttons(exact_apple_session::button_metrics::Snapshot),
     #[cfg(exact_delivery_check)]
-    Delivery(u8, u64, bool),
+    Delivery(exact_apple_session::DeliveryStatus, u64, bool),
     Deadline(ArmedDeadline, f64),
     Frames(f64),
+    #[cfg(any(exact_frame_counts, test))]
+    FrameCounts(exact_apple_session::FrameCounts),
     #[cfg(exact_wall_clock)]
     WallClock,
     #[cfg(any(exact_page, test))]
@@ -231,7 +233,7 @@ impl WorkerCore {
         }
         #[cfg(exact_mac_calls)]
         if let Some(ticket) = &capability.app_call {
-            #[cfg(exact_live_queries)]
+            #[cfg(any(exact_live_queries, exact_app_library))]
             (self.meta.0.lock().unwrap().appkit.asked)
                 .retain(|cap| cap.ticket() != capability.ticket);
             return self.loaded.engine.deliver(ticket, reply);
@@ -363,6 +365,13 @@ impl WorkerCore {
                 }
                 Some(WorkerSignal::Deadline(arm, now_ms)) => {
                     self.loaded.engine.post_deadline(arm, now_ms)
+                }
+                #[cfg(any(exact_frame_counts, test))]
+                Some(WorkerSignal::FrameCounts(counts)) => {
+                    match self.loaded.engine.attach_frame_counts(counts) {
+                        Ok(()) => Verdict::Accepted,
+                        Err(_) => Verdict::CommitRefused,
+                    }
                 }
                 Some(WorkerSignal::Frames(interval_ms)) => {
                     self.loaded.engine.present_frames(interval_ms)
@@ -584,8 +593,8 @@ impl Engine for WorkerCore {
         self.advance_loader_clock();
         #[cfg(all(exact_mac_calls, not(exact_mac_modules)))]
         self.publish_calls();
-        #[cfg(all(exact_mac_calls, exact_live_queries))]
-        self.retire_queries();
+        #[cfg(all(exact_mac_calls, any(exact_live_queries, exact_app_library)))]
+        self.retire_calls();
         let pending = self.loaded.take_work();
         // Every handover takes work, including batches behind an unread frame.
         self.refresh_meta();
@@ -1478,9 +1487,15 @@ pub use native::exact_worker_native;
 mod carrier_ffi;
 pub use carrier_ffi::*;
 
+#[cfg(all(test, exact_mac_calls, exact_app_library))]
+#[path = "worker_library_tests.rs"]
+mod library_tests;
 #[cfg(all(test, exact_mac_calls, exact_live_queries))]
 #[path = "worker_queries_tests.rs"]
 mod queries_tests;
+#[cfg(all(test, exact_mac_calls, any(exact_live_queries, exact_app_library)))]
+#[path = "worker_window_tests.rs"]
+mod window;
 #[cfg(all(test, not(feature = "shown-archive"), not(exact_core_product)))]
 #[path = "worker_tests.rs"]
 mod worker_tests;

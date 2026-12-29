@@ -354,6 +354,16 @@ impl Snapshot {
         self.inert_reading(node, None, false)
     }
 
+    /// Whether a cover starts at `node`. It hides all in the node except a dialog or popover, so a
+    /// walk from the root that leaves those out needs no `navigation_covered` of each node.
+    pub fn starts_cover(&self, node: u32) -> bool {
+        #[cfg(exact_native)]
+        if self.has_covered() && self.bar_replaces(node) {
+            return true;
+        }
+        self.covered.contains(&node)
+    }
+
     /// Nodes where a cover starts. A retained tree can hide the subtree there. Where native bars
     /// cover a header, the subtree can hold a dialog or popover that stays uncovered.
     pub fn cover_roots(&self) -> impl Iterator<Item = u32> + '_ {
@@ -724,12 +734,15 @@ impl Snapshot {
 
     /// A frame in window coordinates before live scrolling or transforms.
     pub fn window_frame(&self, node: u32) -> Option<(f32, f32, f32, f32)> {
-        let n = self.item(node)?.node;
-        let (mut x, mut y, mut at) = (n.x, n.y, node);
-        while let Some(p) = self.parent(at) {
-            let n = self.item(p)?.node;
-            (x, y, at) = (x + n.x, y + n.y, p);
-        }
+        let n = &self.item(node)?.node;
+        // Origins add up from the root, as a walk and `scroll_clip` add them.
+        let (x, y) = match self.parent(node) {
+            Some(parent) => {
+                let (x, y, ..) = self.window_frame(parent)?;
+                (x + n.x, y + n.y)
+            }
+            None => (n.x, n.y),
+        };
         Some((x, y, n.width, n.height))
     }
 
