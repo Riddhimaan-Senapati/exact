@@ -165,6 +165,23 @@ pub(crate) struct BindingInputs {
     pub forwarded: bool,
 }
 
+// A call at a callback boundary consumes the map or filter result.
+// Nested callbacks can end at the same instruction.
+#[derive(Default)]
+pub(crate) struct Callbacks(Vec<usize>);
+
+impl Callbacks {
+    pub(crate) fn advance(&mut self, i: &Instruction) -> usize {
+        while self.0.last() == Some(&i.pc) {
+            self.0.pop();
+        }
+        if matches!(i.op, Opcode::Map | Opcode::Filter) {
+            self.0.push(i.args[0] as usize);
+        }
+        self.0.last().copied().unwrap_or(usize::MAX)
+    }
+}
+
 pub(crate) fn binding_inputs(
     plan: &Plan,
     code: Code,
@@ -187,11 +204,9 @@ pub(crate) fn binding_inputs(
         let ops = instructions(plan.code(code))
             .map(Result::unwrap)
             .collect::<Vec<_>>();
-        // A call following a callback consumes the map or filter result.
-        let direct = !ops
-            .iter()
-            .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter));
+        let mut callbacks = Callbacks::default();
         for (at, i) in ops.iter().enumerate() {
+            let end = callbacks.advance(i);
             let id = i.args[0] as u32;
             let depth = || i.args[0] + u64::from(offset);
             let value = match i.op {
@@ -249,12 +264,11 @@ pub(crate) fn binding_inputs(
                     None => continue,
                 },
             };
-            let collection = direct
-                && matches!(
-                    i.op,
-                    Opcode::LoadSlot | Opcode::LoadDerive | Opcode::LoadItem | Opcode::LoadBound
-                );
-            inputs.insert(projected(&ops[at + 1..], value, collection));
+            let collection = matches!(
+                i.op,
+                Opcode::LoadSlot | Opcode::LoadDerive | Opcode::LoadItem | Opcode::LoadBound
+            );
+            inputs.insert(projected(&ops[at + 1..], end, value, collection));
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
@@ -345,9 +359,9 @@ fn check_read(plan: &Plan, id: u32) -> bool {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String {
+fn projected(ops: &[Instruction], end: usize, mut value: String, collection: bool) -> String {
     let calls = |i: &Instruction, f: Stdlib| i.op == Opcode::Call && i.args[0] == f as u64;
-    let mut reads = ops.iter().peekable();
+    let mut reads = ops.iter().take_while(|i| i.pc < end).peekable();
     if value == "nav" && reads.next_if(|i| calls(i, Stdlib::Top)).is_some() {
         value = "routeTop()".into();
     }

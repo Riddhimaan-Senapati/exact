@@ -53,11 +53,13 @@ fn a_list_count_does_not_retain_the_items() {
   derive size = ids.length
   derive top = first(ids) ?? 0
   derive copies = [1].map(tag => tags).length
+  derive larger = [1, 2].filter(n => tags.length > n).length
+  derive combined = [1].map(n => [1].map(m => n + m)).length + tags.length
   action add:
     tags = tags.concat([2])
   view:
     column:
-      text `${count} ${empty} ${head} ${size} ${top} ${copies}`
+      text `${count} ${empty} ${head} ${size} ${top} ${copies} ${larger} ${combined}`
       button "Add" press=add
 "#,
     )
@@ -83,6 +85,8 @@ fn a_list_count_does_not_retain_the_items() {
     assert_eq!(read(&[4, 5]), ["d3('')"]);
     assert_eq!(read(&[5, 4]), ["d3('')"]);
     assert_eq!(read(&[6]), ["s0"]);
+    assert_eq!(read(&[7]), ["s0?.length"]);
+    assert_eq!(read(&[8]), ["s0?.length"]);
 }
 
 #[test]

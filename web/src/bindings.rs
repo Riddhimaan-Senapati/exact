@@ -637,16 +637,15 @@ fn version_inputs(
         let mut ops = exact_plan::bytecode::instructions(plan.code(code))
             .map(Result::unwrap)
             .peekable();
-        // At a callback boundary a length call can count the mapped list.
-        let mut callback = false;
+        let mut callbacks = crate::derive::Callbacks::default();
         while let Some(i) = ops.next() {
-            callback |= matches!(i.op, Opcode::Map | Opcode::Filter);
+            let end = callbacks.advance(&i);
             let id = i.args[0] as u32;
             let count = kind != Version::Resource
-                && !callback
                 && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive)
                 && ops.peek().is_some_and(|next| {
-                    next.op == Opcode::Call
+                    next.pc < end
+                        && next.op == Opcode::Call
                         && matches!(
                             Stdlib::from_wire(next.args[0] as u8),
                             Some(Stdlib::Length | Stdlib::IsEmpty)
