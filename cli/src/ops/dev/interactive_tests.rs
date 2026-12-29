@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "macos")]
+use std::thread;
 
 #[test]
 fn ios_once_reports_the_stamped_target_and_discards_the_bundle() {

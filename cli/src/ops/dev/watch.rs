@@ -15,6 +15,37 @@ use std::{
 use exact_engine_carrier::contents;
 use exact_module_schema::local::linked;
 
+/// A save only wakes the next metadata scan. The timer still covers nested
+/// and external inputs, unavailable watches and dropped events.
+pub fn idle(_app: &Path) -> impl Fn(Duration) -> bool {
+    #[cfg(target_os = "linux")]
+    let events = {
+        use rustix::fs::inotify::{add_watch, init, CreateFlags, WatchFlags};
+        init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)
+            .and_then(|fd| {
+                let mask = WatchFlags::CLOSE_WRITE | WatchFlags::MOVE | WatchFlags::DELETE;
+                add_watch(&fd, _app, mask)?;
+                Ok(fd)
+            })
+            .ok()
+    };
+    move |delay: Duration| {
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = &events {
+            use rustix::event::{poll, PollFd, PollFlags};
+            let mut descriptors = [PollFd::new(fd, PollFlags::IN)];
+            let timeout = delay.try_into().unwrap();
+            match poll(&mut descriptors, Some(&timeout)) {
+                Ok(0) => return false,
+                Ok(_) if rustix::io::read(fd, &mut [0; 4096]).is_ok() => return true,
+                _ => {}
+            }
+        }
+        std::thread::sleep(delay);
+        false
+    }
+}
+
 type Stamp = (u64, Option<SystemTime>, (u64, u64));
 
 /// Leave room for filesystems that round timestamps to two seconds.

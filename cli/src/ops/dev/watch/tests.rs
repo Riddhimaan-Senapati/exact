@@ -463,3 +463,19 @@ fn a_dependency_added_after_an_idle_poll_keeps_its_contents_for_one_clock_step()
     watch.rebuild(false, |_| builds += 1);
     assert_eq!(builds, 1);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dev_watch_wakes_for_atomic_and_in_place_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    let staged = dir.path().join(".tmp");
+    fs::write(&staged, "new").unwrap();
+    let wait = idle(dir.path());
+    assert!(!wait(Duration::ZERO));
+    fs::write(&source, "old").unwrap();
+    assert!(wait(Duration::ZERO));
+    fs::rename(staged, source).unwrap();
+    assert!(wait(Duration::ZERO));
+    assert!(!wait(Duration::ZERO));
+}
