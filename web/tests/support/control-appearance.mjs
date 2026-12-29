@@ -12,7 +12,7 @@ export function controlAppearance(publish,visit){
   `, false);
     // The two fields share one control number.
     const hidden = part => [...html.matchAll(new RegExp(`input([^{}]*)\\[type=number\\]::-webkit-${part}-spin-button\\{`, 'g'))]
-      .flatMap(([, fields]) => fields.match(/\[data-exact-control="\d+"\]/g));
+      .flatMap(([, fields]) => fields.match(/\[data-exact-control-\d+\]/g));
     expect(hidden('inner')).toHaveLength(1);
     expect(hidden('outer')).toEqual(hidden('inner'));
     await visit(html, async (page, url) => {
