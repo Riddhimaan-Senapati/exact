@@ -632,7 +632,16 @@ component Editor(key: string, submit: action()):
     button "Save" testId=key press=save aria-pressed=opened
 "#;
         let (compiled, inline) = accepted(source);
-        assert_eq!(compiled.component_defs.len(), 1, "the badges share a body");
+        let defs: Vec<_> = compiled
+            .component_defs
+            .iter()
+            .map(|d| compiled.str(d.name))
+            .collect();
+        assert_eq!(
+            defs,
+            ["Badge", "Editor"],
+            "Badge and Editor each share a body"
+        );
         for plan in [compiled, inline] {
             let mut runner = boot(plan.redecode().unwrap()).unwrap();
             for (id, expected) in [

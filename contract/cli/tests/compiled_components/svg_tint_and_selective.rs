@@ -696,3 +696,104 @@ fn with_style_reaches_a_component_used_under_it() {
         assert_eq!(framed, inline, "{src}");
     }
 }
+
+#[test]
+fn validated_aria_material_and_image_hint_prop_arms_frame_and_reject_unproved() {
+    let positive = r#"component App:
+  view:
+    column:
+      Toggle(active=true, expanded=some(true), eager=true, id="a")
+      Toggle(active=false, expanded=none, eager=false, id="b")
+component Toggle(active: bool, expanded: bool? = none, eager: bool = false, id: string):
+  view:
+    column:
+      button aria-label="Toggle"
+        aria-pressed=(active ? "true" : "false")
+        aria-expanded=(match expanded { case some(v) => v, case none => false })
+        backgroundMaterial=(active ? "glass" : "none")
+        testId=id
+        image "/a.png" alt="" decoding=(eager ? "sync" : "async")
+"#;
+    let (framed, inline) = lower_frames_and_inline(positive, None);
+    let (framed, inline) = (
+        framed.expect("positive framed"),
+        inline.expect("positive inline"),
+    );
+    assert_eq!(
+        framed.component_uses.len(),
+        2,
+        "validated prop arms should frame"
+    );
+    assert_eq!(
+        snap_tree(&boot(framed.redecode().unwrap()).unwrap()),
+        snap_tree(&boot(inline.redecode().unwrap()).unwrap()),
+    );
+
+    // Negative: free string prop on ImageHint stays inline and preserves refusal id & span.
+    let free_hint = r#"component App:
+  view:
+    column:
+      Pic(mode="lazy", id="p1")
+      Pic(mode="bogus", id="p2")
+component Pic(mode: string, id: string):
+  view:
+    image "/a.png" alt="" loading=mode testId=id
+"#;
+    let (f_bad, i_bad) = lower_frames_and_inline(free_hint, None);
+    let (f_bad, i_bad) = (
+        f_bad.expect_err("invalid loading refused"),
+        i_bad.expect_err("inline refuses"),
+    );
+    assert_eq!(f_bad.id, "lower-attr-value");
+    assert_eq!(f_bad.id, i_bad.id);
+    assert_eq!(f_bad.span, i_bad.span);
+
+    // Negative: invalid literal arm on aria-pressed stays inline and refuses identically.
+    let bad_aria = r#"component App:
+  view:
+    column:
+      Btn(active=true)
+      Btn(active=false)
+component Btn(active: bool):
+  view:
+    button aria-pressed=(active ? "true" : "bogus"):
+      text "ok"
+"#;
+    let (f_aria, i_aria) = lower_frames_and_inline(bad_aria, None);
+    assert_eq!(f_aria.as_ref().err(), i_aria.as_ref().err());
+    if let (Ok(fp), Ok(ip)) = (f_aria, i_aria) {
+        assert!(
+            fp.component_defs.is_empty(),
+            "invalid aria-pressed arm must stay inline"
+        );
+        assert_eq!(
+            snap_tree(&boot(fp.redecode().unwrap()).unwrap()),
+            snap_tree(&boot(ip.redecode().unwrap()).unwrap()),
+        );
+    }
+
+    // Negative: shadowed bool prop on aria-expanded must not be treated as component bool prop.
+    let shadowed_aria = r#"component App:
+  view:
+    column:
+      Row(flag=true, label=some("x"))
+      Row(flag=false, label=some("y"))
+component Row(flag: bool, label: string?):
+  view:
+    column:
+      match label:
+        case some(flag):
+          button aria-expanded=flag:
+            text flag
+        case none:
+          text "none"
+"#;
+    let (f_sh, i_sh) = lower_frames_and_inline(shadowed_aria, None);
+    assert_eq!(f_sh.as_ref().err(), i_sh.as_ref().err());
+    if let Ok(fp) = f_sh {
+        assert!(
+            fp.component_defs.is_empty(),
+            "shadowed aria-expanded must stay inline"
+        );
+    }
+}

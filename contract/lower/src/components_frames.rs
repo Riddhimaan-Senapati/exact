@@ -1354,13 +1354,18 @@ pub(crate) fn is_numeric_only_sides_expr(
 }
 
 pub(crate) fn style_results(value: &Expr) -> impl Iterator<Item = &Expr> {
-    scoped_style_results(value).map(|(result, _)| result)
+    static EMPTY: std::sync::LazyLock<BTreeSet<&'static str>> =
+        std::sync::LazyLock::new(BTreeSet::new);
+    scoped_style_results(value, &EMPTY).map(|(result, _)| result)
 }
 
 /// Only the result arms supply a style value. Keep their local bindings
 /// separate from props and derives with the same name.
-fn scoped_style_results(value: &Expr) -> impl Iterator<Item = (&Expr, Vec<&str>)> {
-    let mut pending = vec![(value, Vec::new())];
+pub(crate) fn scoped_style_results<'a, 'b>(
+    value: &'a Expr,
+    opt_props: &'b BTreeSet<&'b str>,
+) -> impl Iterator<Item = (&'a Expr, Vec<(&'a str, Option<&'a str>)>)> + use<'a, 'b> {
+    let mut pending = vec![(value, Vec::<(&'a str, Option<&'a str>)>::new())];
     std::iter::from_fn(move || {
         while let Some((value, mut bound)) = pending.pop() {
             match value {
@@ -1369,15 +1374,46 @@ fn scoped_style_results(value: &Expr) -> impl Iterator<Item = (&Expr, Vec<&str>)
                     pending.push((yes, bound));
                 }
                 Expr::Match {
-                    var, some, none, ..
+                    subject,
+                    var,
+                    some,
+                    none,
+                    ..
                 } => {
                     pending.push((none, bound.clone()));
-                    bound.push(var.as_str());
+                    let mut s = subject.as_ref();
+                    while let Expr::Typed(inner, ..) = s {
+                        s = inner;
+                    }
+                    let opt_prop = match s {
+                        Expr::Ident(name, _)
+                            if opt_props.contains(name.as_str())
+                                && !bound.iter().any(|&(b, _)| b == name.as_str()) =>
+                        {
+                            Some(name.as_str())
+                        }
+                        _ => None,
+                    };
+                    bound.push((var.as_str(), opt_prop));
                     pending.push((some, bound));
                 }
+                Expr::EnumMatch { arms, .. } => {
+                    for arm in arms.iter().rev() {
+                        let mut arm_bound = bound.clone();
+                        if let contract_syntax::MatchPattern::Variant { bindings, .. } =
+                            &arm.pattern
+                        {
+                            arm_bound.extend(bindings.iter().map(|b| (b.as_str(), None)));
+                        }
+                        pending.push((&arm.body, arm_bound));
+                    }
+                }
                 Expr::Let { name, body, .. } => {
-                    bound.push(name.as_str());
+                    bound.push((name.as_str(), None));
                     pending.push((body, bound));
+                }
+                Expr::Typed(inner, _, _) => {
+                    pending.push((inner, bound));
                 }
                 _ => return Some((value, bound)),
             }
@@ -1393,15 +1429,16 @@ pub(crate) fn style_prop_reads<'a>(
     let mut names = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut pending = vec![value];
+    let empty_opts = BTreeSet::new();
     while let Some(value) = pending.pop() {
-        for (result, bound) in scoped_style_results(value) {
+        for (result, bound) in scoped_style_results(value, &empty_opts) {
             for operand in result.walk() {
                 let Expr::Ident(name, _) = operand else {
                     continue;
                 };
                 // A matched payload can carry a caller's string. Web publication
                 // needs the call to resolve its possible colors.
-                if bound.contains(&name.as_str()) {
+                if bound.iter().any(|&(b, _)| b == name.as_str()) {
                     return None;
                 }
                 if let Some(&derive) = derives.get(name.as_str()) {
