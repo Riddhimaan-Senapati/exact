@@ -561,11 +561,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
             let deps = if direct {
-                definition.push_str(&format!("const $input={body};"));
-                body = "$input".into();
-                "[$input]".into()
+                // A counted source runs before the new list budget starts.
+                if crate::expr::Helper::ListSteps.needed(plan) {
+                    definition.push_str(&format!("const $input={body};"));
+                    body = "$input".into();
+                }
+                std::mem::replace(&mut body, "x".into())
             } else {
-                // A projection above already read its source's slots to produce $input.
+                // A projection already read its source's slots.
                 // Other bodies can reuse one local read across every row of a list.
                 for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
                     if plan.instance_value(slot) {
@@ -587,8 +590,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str("return ");
                 ""
             };
+            let arg = if direct { "x" } else { "()" };
             definition.push_str(&format!(
-                "derived({id},k,{deps},()=>{body}{nested}){close};"
+                "derived({id},k,{deps},{arg}=>{body}{nested}){close};"
             ));
         }
         definition.push('}');

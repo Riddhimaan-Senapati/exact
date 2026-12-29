@@ -653,6 +653,7 @@ d0 = (...args) => {{ reads++; return source(...args) }};
 function check(n, flag) {{
     const k = "row", items = [n, flag];
     if ({read} !== !flag) throw Error("stale flag");
+    if (deriveCache.get("1|row").inputs !== !flag) throw Error("expected the flag itself");
 }}
 check(1, true);
 check(2, true);

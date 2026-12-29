@@ -135,13 +135,13 @@ function observe(seed, sites) {
 
   derived = (id, key, inputs, compute) => {
     visit('derived');
-    return native.derived(id, key, inputs, () => {
+    return native.derived(id, key, inputs, value => {
       const run = () => {
         if (active) {
           const identity = id + '|' + key;
           active.deriveSites[identity] = (active.deriveSites[identity] || 0) + 1;
         }
-        return compute();
+        return compute(value);
       };
       const result = run();
       if (active && seed === 'derive' && id === 0) run();
