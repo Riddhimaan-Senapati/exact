@@ -361,17 +361,30 @@ impl<G: Gate> Walk<'_, G> {
                     return Ok(Some(value.clone()));
                 }
             }
-            let (value, pc) = match steps {
-                Some(steps) => (
-                    run.evaluate(steps, p, scope, self.row_region),
-                    steps.return_pc(),
-                ),
-                None => (super::eval_literal(p, expr), expr.len as usize - 1),
-            };
-            let Some(value) =
-                binding_value(value, text, pc).map_err(|e| e.at(ReadSite::Binding(bid)))?
-            else {
-                return Ok(None);
+            let shift = u32::BITS - run.literals.len().ilog2();
+            let slot = (expr.offset.wrapping_mul(0x9e37_79b9) >> shift) as usize;
+            let cached = run.literals[slot].as_ref().filter(|(code, value)| {
+                steps.is_none() && *code == expr && (!text || value.is_str())
+            });
+            let (value, pc) = if let Some((_, value)) = cached {
+                (value.clone(), expr.len as usize - 1)
+            } else {
+                let (value, pc) = match steps {
+                    Some(steps) => (
+                        run.evaluate(steps, p, scope, self.row_region),
+                        steps.return_pc(),
+                    ),
+                    None => (super::eval_literal(p, expr), expr.len as usize - 1),
+                };
+                let Some(value) =
+                    binding_value(value, text, pc).map_err(|e| e.at(ReadSite::Binding(bid)))?
+                else {
+                    return Ok(None);
+                };
+                if steps.is_none() {
+                    run.literals[slot] = Some((expr, value.clone()));
+                }
+                (value, pc)
             };
             run.charge(p, value.text_len(), pc)
                 .map_err(|e| e.at(ReadSite::Binding(bid)))?;

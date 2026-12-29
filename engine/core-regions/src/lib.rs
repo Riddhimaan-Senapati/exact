@@ -350,6 +350,9 @@ impl Budget {
 
 pub(crate) struct Run<'a, 'h> {
     scratch: exact_core_eval::Scratch,
+    // Presentation edits may replace a literal at the same code address
+    // between renders. Share its value only within this walk.
+    literals: [Option<(exact_plan::Code, Value)>; 32],
     props: PropCache,
     args: Vec<Value>,
     budget: Budget,
@@ -360,6 +363,7 @@ impl<'a, 'h> Run<'a, 'h> {
     fn new(hook: &'a mut template::Hook<'h>) -> Self {
         Self {
             scratch: Default::default(),
+            literals: [const { None }; 32],
             props: Vec::new(),
             args: Vec::new(),
             budget: Budget(0),

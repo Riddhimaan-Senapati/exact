@@ -200,3 +200,49 @@ fn a_forest_knows_from_its_plan_which_rows_can_pass_on_their_children() {
         assert!(!forest.scoped(arm.0 as usize), "arm {}", arm.0);
     }
 }
+
+#[test]
+fn repeated_fields_read_the_current_presentation() {
+    use exact_core::scene_delta::Field;
+    use exact_plan::{BindingKind, BindingsRow};
+
+    let plan = |label: &str| {
+        let mut b = PlanBuilder::new(1, 1);
+        let root = b.node(0, None, None, 0, &[], &[], None);
+        let on = b.constant(&Value::Bool(true));
+        let (_, arms) = b.region(RegionKind::When, Some(root), None, 0, on, on, 2);
+        let field = BindingsRow {
+            kind: BindingKind::Prop,
+            id: 0,
+            expr: b.constant(&Value::str(label)),
+            written: true,
+        };
+        for i in 0..2 {
+            b.node(0, None, Some(arms[0]), i, &[field], &[], None);
+        }
+        b.finish().unwrap()
+    };
+    let first = plan("wind");
+    let forest = template::Template::declared(
+        &first,
+        Vec::new(),
+        None,
+        |_, _| Some(LayoutKind::Container),
+        |_, _| Ok(Some(Field::Text)),
+    )
+    .unwrap()
+    .lower_forest(&first, exact_core_eval::lower)
+    .unwrap();
+    let mut scope = ListScope { list: Value::Unit };
+    let mut live = Default::default();
+    for (p, label) in [(&first, "wind"), (&plan("rain"), "rain")] {
+        let (rows, next) = forest
+            .render(p, &mut scope, &live, &Default::default(), &mut None)
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        for node in rows {
+            assert_eq!(node.row.text, Some(Value::str(label)));
+        }
+        live = next;
+    }
+}
