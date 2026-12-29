@@ -149,7 +149,7 @@ impl ViewFunctions {
         sheet: &crate::css_sheet::Sheet,
         expr: &str,
     ) -> String {
-        self.compute(plan, scope, sheet, &format!("return {expr}"))
+        self.compute(plan, scope, sheet, &format!("return {expr}"), None)
     }
 
     pub fn compute(
@@ -158,6 +158,7 @@ impl ViewFunctions {
         scope: &crate::expr::Scope,
         sheet: &crate::css_sheet::Sheet,
         body: &str,
+        frame_start: Option<usize>,
     ) -> String {
         if scope.root_text {
             return self.declare("_,k", body);
@@ -177,18 +178,23 @@ impl ViewFunctions {
             debug_assert!(read.is_ok(), "{read:?} in {js}");
             used = read.unwrap_or(used);
         }
-        let locals = env
+        if used.is_empty() && crate::routes::joined(plan) {
+            return self.declare("_,k", body);
+        }
+        let reads = env
             .iter()
             .enumerate()
-            .filter(|(_, name)| used.contains(name))
+            .filter(|(_, name)| used.contains(name));
+        // A kept row has one input per dependency before the frame. Regions
+        // with a variable set of dependencies still count from the end.
+        if let Some(start) = frame_start {
+            let fields = reads.map(|(i, name)| format!("{}:{name}", start + i));
+            return self.declare(&format!("_,k,{{{}}}", crate::resource::comma(fields)), body);
+        }
+        let locals = reads
             .map(|(at, name)| format!("const {name}=env.at(-{});", env.len() - at))
             .collect::<String>();
-        let params = if locals.is_empty() && crate::routes::joined(plan) {
-            "_,k"
-        } else {
-            "_,k,env"
-        };
-        self.declare(params, &format!("{locals}{body}"))
+        self.declare("_,k,env", &format!("{locals}{body}"))
     }
 
     pub fn read(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {

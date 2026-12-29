@@ -762,11 +762,16 @@ pub(crate) fn keep(
     body: &str,
     census: &mut crate::census::Census,
 ) -> String {
+    let frame_start = scope.uses_route_frames(plan).then_some(deps.len());
     let deps = crate::shapes::inputs(plan, scope, deps);
     if scope.flat {
-        let compute = census
-            .view_functions
-            .callback(plan, scope, &census.css_sheet, body);
+        let compute = census.view_functions.compute(
+            plan,
+            scope,
+            &census.css_sheet,
+            &format!("return {body}"),
+            frame_start,
+        );
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")

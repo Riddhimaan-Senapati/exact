@@ -506,21 +506,12 @@ fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() 
         !routes_page.contains("regionCache"),
         "unscoped release page without covered regions should omit `regionCache`"
     );
-    assert!(
-        !routes_page.contains("const indices=env.at("),
-        "joined view function that never references `indices` should omit it"
-    );
-    assert!(
-        routes_page.contains("const items=env.at("),
-        "joined view function that references `items` must still bind it"
-    );
-    assert!(
-        routes_page.contains(&button("Open")),
-        "a button whose press only names `/items/` in an address should omit `const items=env.at(`"
-    );
+    // The router precedes the frame in the kept row's inputs.
+    assert!(routes_page.contains("(_,k,{1:items})"));
+    assert!(!routes_page.contains(":indices}") && !routes_page.contains("indices=env.at("));
+    assert!(routes_page.contains(&button("Open")));
 
-    // 2. When `indices` IS referenced in a joined view function, `const indices=env.at(` is
-    // present there and absent from sibling view functions that do not reference `indices`.
+    // Only the repeated row needs both vectors. A label can name them without reading them.
     let indexed_src = routes_src.replace(
         "for i in range(32) key=i\n            text `Item ${top(nav).params.id}, row ${i}`",
         "for i, idx in range(32) key=i\n            text `Item ${top(nav).params.id}, row ${i} (${idx})`",
@@ -528,14 +519,8 @@ fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() 
     assert_ne!(indexed_src, routes_src);
     let label = indexed_src.replace("text \"Open\"", "text \"Show items and indices\"");
     let indexed_page = crate::expr_tests::build(&label).unwrap();
-    assert!(
-        indexed_page.contains("const indices=env.at("),
-        "joined view function that references `indices` must emit it"
-    );
-    assert!(
-        indexed_page.contains(&button("Show items and indices")),
-        "a label that mentions row variables does not read them"
-    );
+    assert!(indexed_page.contains("(_,k,{1:items,2:indices})"));
+    assert!(indexed_page.contains(&button("Show items and indices")));
 
     // 3. A page with a resource + mutation keeps `forced=new Set()`, and a routed page with
     // visit-owned slots (scopes) keeps `regionCache`.
