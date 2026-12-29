@@ -71,18 +71,30 @@ pub(crate) fn elide_value_binding(
             return Ok(true);
         }
     }
-    Ok(is_proven_o1_scalar_leaf(plan, code))
+    let cached =
+        scope.flat && plan.facts.derive_cache.get() && !scope.alternatives && scope.visit.is_none();
+    Ok(scalar_leaf(plan, code, cached).is_some())
 }
 
 /// Statically prove that `code` executes in bounded O(1) time with zero derive/resource calls
 /// and zero recursive composite equality (`equal(listA, listB)`).
 pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
-    scalar_leaf(plan, code).is_some()
+    scalar_leaf(plan, code, false).is_some()
 }
 
-fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
+fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
+    // A flat row already reads the cached condition. Neither literal adds
+    // another input, so the choice needs no cache entry of its own.
+    if cached_condition
+        && matches!(ops.as_slice(), [test, branch, yes, jump, no, end]
+        if test.op == Opcode::LoadDerive && branch.op == Opcode::JumpIfFalse
+            && matches!(yes.op, Opcode::Bool | Opcode::Number | Opcode::Str)
+            && jump.op == Opcode::Jump && no.op == yes.op && end.op == Opcode::Return)
+    {
+        return Some(());
+    }
     let mut remaining = MAX_LEAF_OPS - ops.len();
 
     // Abstract stack tracks whether each value is statically proven to be a primitive scalar
@@ -361,10 +373,7 @@ pub(crate) fn row_with(
     let site = exact_plan::NodesId(id as u32);
     let id = format!("'n{id}'");
     if fast.is_empty()
-        && !census.development
-        && scope.flat
-        && scope.uses_route_frames(plan)
-        && crate::expr::indexed(plan)
+        && crate::bindings::projects_frame(plan, scope, census)
         && (0..2).all(|depth| {
             scope
                 .frame_region(depth)
@@ -374,10 +383,14 @@ pub(crate) fn row_with(
         let mut inputs = std::collections::BTreeSet::new();
         if passive_inputs(plan, site, scope, &mut inputs)? {
             inputs.extend(deps);
-            let inputs = inputs.into_iter().collect::<Vec<_>>().join(",");
-            let compute = census.view_functions.read(plan, scope, &row);
-            let frame = crate::shapes::capture(plan, scope);
-            return Ok(format!("kept({id},k,[{inputs}],{compute}{frame})"));
+            return Ok(crate::bindings::keep_projected(
+                plan,
+                scope,
+                &id,
+                inputs.into_iter().collect(),
+                &row,
+                census,
+            ));
         }
     }
     if fast.is_empty() {

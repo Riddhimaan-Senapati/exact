@@ -449,8 +449,65 @@ pub(crate) fn value(
     value: String,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
+    let value = prepare_value(plan, code, scope, id, value, census)?;
+    Ok(value.emit(plan, scope, census))
+}
+
+pub(crate) struct ValueBinding {
+    js: String,
+    cache: Option<(BindingsId, Vec<String>)>,
+}
+
+impl ValueBinding {
+    fn plain(js: String) -> Self {
+        Self { js, cache: None }
+    }
+
+    fn emit(self, plan: &Plan, scope: &Scope, census: &mut crate::census::Census) -> String {
+        let Some((id, inputs)) = self.cache else {
+            return self.js;
+        };
+        let id = format!("\"binding:{}\"", runtime_id(plan, id));
+        if projects_frame(plan, scope, census) {
+            return keep_projected(plan, scope, &id, inputs, &self.js, census);
+        }
+        keep(plan, scope, &id, inputs, &self.js, census)
+    }
+}
+
+pub(crate) fn projects_frame(plan: &Plan, scope: &Scope, census: &crate::census::Census) -> bool {
+    !census.development
+        && scope.flat
+        && scope.uses_route_frames(plan)
+        && crate::expr::indexed(plan)
+        && scope.frame_region(0).is_some()
+}
+
+pub(crate) fn keep_projected(
+    plan: &Plan,
+    scope: &Scope,
+    id: &str,
+    inputs: Vec<String>,
+    value: &str,
+    census: &mut crate::census::Census,
+) -> String {
+    // The site gives the reader its full lexical frame on a miss.
+    let inputs = inputs.join(",");
+    let compute = census.view_functions.read(plan, scope, value);
+    let frame = crate::shapes::capture(plan, scope);
+    format!("kept({id},k,[{inputs}],{compute}{frame})")
+}
+
+fn prepare_value(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    id: BindingsId,
+    value: String,
+    census: &mut crate::census::Census,
+) -> Result<ValueBinding, String> {
     if scope.direct_rows || !is_dynamic(plan, code) || scope.component_def.is_some() {
-        return Ok(value);
+        return Ok(ValueBinding::plain(value));
     }
     let value = if census.development {
         format!("($work.bindings++,{value})")
@@ -458,26 +515,21 @@ pub(crate) fn value(
         value
     };
     if !plan.facts.binding_graph.get() {
-        return Ok(value);
+        return Ok(ValueBinding::plain(value));
     }
     if crate::binding_elide::elide_value_binding(plan, code, scope, census.development)? {
-        return Ok(value);
+        return Ok(ValueBinding::plain(value));
     }
-    let id = format!("\"binding:{}\"", runtime_id(plan, id));
-    if !census.development
-        && scope.flat
-        && scope.uses_route_frames(plan)
-        && crate::expr::indexed(plan)
-        && scope.frame_region(0).is_some()
-    {
-        // Pass the full frame as the site on a miss. Only the declared reads belong in the key.
-        let inputs = crate::derive::reads(plan, code, scope, true)?.join(",");
-        let compute = census.view_functions.read(plan, scope, &value);
-        let frame = crate::shapes::capture(plan, scope);
-        return Ok(format!("kept({id},k,[{inputs}],{compute}{frame})"));
-    }
-    let inputs = crate::derive::inputs(plan, code, scope)?;
-    Ok(keep(plan, scope, &id, inputs, &value, census))
+    // Project before adjacent style declarations are grouped by their inputs.
+    let inputs = if projects_frame(plan, scope, census) {
+        crate::derive::reads(plan, code, scope, true)?
+    } else {
+        crate::derive::inputs(plan, code, scope)?
+    };
+    Ok(ValueBinding {
+        js: value,
+        cache: Some((id, inputs)),
+    })
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
