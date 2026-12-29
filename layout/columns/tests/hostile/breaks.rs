@@ -30,36 +30,40 @@ fn a_float_that_fits_stays_whole_beside_a_sibling_break() {
 
 #[test]
 fn a_lifted_float_follows_its_sibling_across_a_forced_break() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
-    let mut wrapper = block(None);
-    wrapper.padding[2] = LengthValue::Px(10.);
-    let parent = tree.insert(Some(root), wrapper);
-    let mut first = block(Some(20.));
-    first.size_containment_mut();
-    first.column_style_mut().breaks[1] = ColumnBreak::Force;
-    tree.insert(Some(parent), first);
-    let mut last = block(Some(15.));
-    last.size_containment_mut();
-    last.margin[2] = LengthValue::Px(-35.);
-    tree.insert(Some(parent), last);
-    let mut float = block(Some(15.));
-    float.float = FloatSide::Left;
-    float.size[0] = LengthValue::Px(40.);
-    let child = tree.insert(Some(parent), float);
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-    let id = run(&mut job, root).0.unwrap();
-    assert_eq!(
-        geometry(&job, id, child),
-        [(0, 300 * 64, -20 * 64, 40 * 64, 15 * 64)]
-    );
-    assert_eq!(
-        geometry(&job, id, parent),
-        [
-            (0, 0, 0, 300 * 64, 20 * 64),
-            (1, 300 * 64, 0, 300 * 64, 10 * 64)
-        ]
-    );
+    for (height, margin, row) in [(15, 0, 20), (15, 12, 20), (50, 0, 30), (50, 12, 42)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.padding[2] = LengthValue::Px(10.);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut first = block(Some(20.));
+        first.size_containment_mut();
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let mut last = block(Some(15.));
+        last.size_containment_mut();
+        last.margin[2] = LengthValue::Px(-35.);
+        tree.insert(Some(parent), last);
+        let mut float = block(Some(height as f32));
+        float.margin[0] = LengthValue::Px(margin as f32);
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(40.);
+        let child = tree.insert(Some(parent), float);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, 300 * 64, (margin - 20) * 64, 40 * 64, height * 64)]
+        );
+        assert_eq!(job.arena().get(id).size.height.raw(), row * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, 300 * 64, row * 64),
+                (1, 300 * 64, 0, 300 * 64, 10 * 64)
+            ]
+        );
+    }
 }
 
 #[test]

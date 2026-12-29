@@ -1209,24 +1209,7 @@ impl Pieces<'_, '_> {
             let height = edges::run_height(self.ctx, &frag, &children, keeps, None)?;
             piece_top + (start_edge + end_edge).max(height)
         } else if !continues && open.is_some() && style.display == Display::Block {
-            let decoration = frag.border.bottom + frag.padding.bottom;
-            let edges = decoration + frag.border.top + frag.padding.top;
-            if frag.size.height == edges
-                && style.size[1].is_auto()
-                && style.max_size[1].is_auto()
-                && !children.is_empty()
-            {
-                let c = children.last().unwrap();
-                let child = self.ctx.arena.borrow(c.fragment);
-                let margin = if decoration > Z {
-                    edges::end_margin(self.ctx, &frag, child.node)?
-                } else {
-                    Z
-                };
-                piece_top + (c.offset.y + child.size.height + margin).max(Z) + decoration
-            } else {
-                piece_bottom.max(piece_top + decoration)
-            }
+            edges::last_piece_end(self.ctx, &frag, &children, piece_top..piece_bottom)?
         } else {
             piece_bottom
         };

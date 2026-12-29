@@ -32,6 +32,17 @@ pub(super) fn run_height(
         let mut height = child.size.height + trailing;
         if let Some(overflow) = overflow {
             height = height.max(overflow.height(ctx, &child, ctx.tree.style(child.node)).0);
+            // A continuing block's float can extend the last run beyond
+            // the block's end. Earlier pieces include it in their height.
+            if child.index > 0 {
+                for placed in child.children.iter() {
+                    let item = ctx.arena.borrow(placed.fragment);
+                    let style = ctx.tree.style(item.node);
+                    if style.float != FloatSide::None && !positioned(style) {
+                        height = height.max(placed.offset.y + item.size.height);
+                    }
+                }
+            }
         }
         end = end.max(c.offset.y + height);
     }
@@ -68,6 +79,44 @@ pub(super) fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
     s.float == FloatSide::None && !positioned(s)
 }
 
+fn collapsed_end_margin(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    child: FragmentId,
+) -> Result<Option<U>, LayoutRefusal> {
+    let style = ctx.tree.style(frag.node);
+    let decoration = frag.border.bottom + frag.padding.bottom;
+    if frag.size.height != frag.border.top + frag.padding.top + decoration
+        || !style.size[1].is_auto()
+        || !style.max_size[1].is_auto()
+    {
+        return Ok(None);
+    }
+    Ok(Some(if decoration > Z {
+        end_margin(ctx, frag, ctx.arena.borrow(child).node)?
+    } else {
+        Z
+    }))
+}
+
+/// A negative margin can leave an automatic block with no content
+/// height. Only the in-flow children set the end of its last piece.
+pub(super) fn last_piece_end(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    children: &[PlacedChild],
+    piece: std::ops::Range<U>,
+) -> Result<U, LayoutRefusal> {
+    let decoration = frag.border.bottom + frag.padding.bottom;
+    if let Some(c) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
+        if let Some(margin) = collapsed_end_margin(ctx, frag, c.fragment)? {
+            let end = c.offset.y + ctx.arena.borrow(c.fragment).size.height;
+            return Ok(piece.start + (end + margin).max(Z) + decoration);
+        }
+    }
+    Ok(piece.end.max(piece.start + decoration))
+}
+
 /// The last child carries its block's trailing margin space and decorations
 /// only when there is no free block space to divide after it. A trailing
 /// float can start another column. An absolute child cannot.
@@ -91,21 +140,11 @@ pub(super) fn attached_end(
     // A break before the last child can truncate adjoining margins and
     // change the space left in a block with a definite height.
     let alone = children.next().is_none();
-    if !alone
-        && frag.size.height == frag.padding.top + frag.border.top + decoration
-        && style.size[1].is_auto()
-        && style.max_size[1].is_auto()
-    {
-        let node = ctx
-            .arena
-            .borrow(frag.children.get(index).unwrap().fragment)
-            .node;
-        let margin = if decoration > Z {
-            end_margin(ctx, frag, node)?
-        } else {
-            Z
-        };
-        return Ok(Some((index, decoration + margin)));
+    if !alone {
+        let last = frag.children.get(index).unwrap();
+        if let Some(margin) = collapsed_end_margin(ctx, frag, last.fragment)? {
+            return Ok(Some((index, decoration + margin)));
+        }
     }
     if !alone && end < decoration {
         return Ok(None);
