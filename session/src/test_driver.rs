@@ -787,12 +787,13 @@ fn run_lines(
     }
     table.active_step = opening;
     drop(table);
+    // A reload has the MIDI ports of the steps before it, if any.
     let launch = |client: &Client,
                   viewport,
                   edges: Option<[f32; 4]>,
                   fold: Fold,
                   settings: &mut BTreeMap<&String, &Step>,
-                  reload: bool|
+                  ports: Option<&[&MidiStep]>|
      -> Result<(), String> {
         if viewport != DEFAULT_VIEWPORT
             || edges.is_some()
@@ -805,11 +806,14 @@ fn run_lines(
         for (_, step) in settings.iter().filter(|(name, _)| !local(name)) {
             configure(client, step).inspect_err(|_| faults.lock().active_step = step.span())?;
         }
+        for prefer in ports.into_iter().flatten() {
+            midi::prefer(client, prefer)?;
+        }
         let before_data = faults.lock().before_data;
         open(client, location, before_data)?;
         let mut dropped = Vec::new();
         for (&name, step) in settings.iter().filter(|(name, _)| local(name)) {
-            if !calls::configure_page(client, step, reload)
+            if !calls::configure_page(client, step, ports.is_some())
                 .inspect_err(|_| faults.lock().active_step = step.span())?
             {
                 dropped.push(name);
@@ -827,7 +831,7 @@ fn run_lines(
     if viewport.width <= viewport.height {
         fold.orientation = TestOrientation::Portrait;
     }
-    launch(client, viewport, edges, fold, &mut environment, false)?;
+    launch(client, viewport, edges, fold, &mut environment, None)?;
     let has_request_assertions = checks_requests(steps);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app.path, app.platform));
     let mut held_events = emit::Held::default();
@@ -882,10 +886,8 @@ fn run_lines(
                 }
                 result.watch.reload(faults.lock().hits.len());
                 held_events.reload();
-                launch(client, viewport, edges, fold, &mut environment, true)?;
-                for prefer in &midi_facts {
-                    midi::run(client, prefer)?;
-                }
+                let ports = Some(&midi_facts[..]);
+                launch(client, viewport, edges, fold, &mut environment, ports)?;
             }
             Step::Midi { step: midi, .. } => {
                 midi::run(client, midi)?.into_iter().for_each(fail);

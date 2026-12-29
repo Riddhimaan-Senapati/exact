@@ -215,6 +215,47 @@ test "too fast"
     }
 }
 
+/// A page that plays as it opens needs its ports by then.
+#[test]
+fn a_reload_connects_the_ports_before_the_page_opens() {
+    let dir = midi_app(&NOTES.replace("state playing = false", "state playing = false persist"));
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "plays on"
+  prefer midi.state granted
+  prefer midi.outputs "synth"
+  tap "toggle"
+  reload
+  expect state playing == true
+  expect midi sent "synth" 90 3c 64
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(
+        outcome.text,
+        "1 tests, 0 failed",
+        "{:?}",
+        failures(&outcome)
+    );
+}
+
+#[test]
+fn a_clock_step_of_no_length_needs_its_input() {
+    let dir = midi_app(NOTES);
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        "test \"no input\"\n  tap midi \"keys\" clock 100 0\n",
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    let cases = failures(&outcome);
+    assert!(
+        cases[0].1.iter().any(|f| f.contains("not connected")),
+        "{cases:?}"
+    );
+}
+
 #[test]
 fn a_sequence_publishes_its_anchor_and_retracts_pending_hits() {
     let dir = Dir::fresh().unwrap();

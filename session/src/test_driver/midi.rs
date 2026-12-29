@@ -12,21 +12,28 @@ fn send(client: &Client, action: TestMidi) -> Result<bool, String> {
     answer
 }
 
+/// Connect the ports of a `prefer midi` step, before the page opens or after.
+pub(super) fn prefer(client: &Client, step: &MidiStep) -> Result<(), String> {
+    let MidiStep::Prefer {
+        state,
+        inputs,
+        outputs,
+    } = step
+    else {
+        unreachable!()
+    };
+    let prefer = TestMidi::Prefer {
+        state: state.clone(),
+        inputs: inputs.clone(),
+        outputs: outputs.clone(),
+    };
+    send(client, prefer).map(|_| ())
+}
+
 /// Run one step. An unmet `expect midi` answers its message, so that the case goes on.
 pub(super) fn run(client: &Client, step: &MidiStep) -> Result<Option<String>, String> {
     match step {
-        MidiStep::Prefer {
-            state,
-            inputs,
-            outputs,
-        } => {
-            let prefer = TestMidi::Prefer {
-                state: state.clone(),
-                inputs: inputs.clone(),
-                outputs: outputs.clone(),
-            };
-            send(client, prefer)?;
-        }
+        MidiStep::Prefer { .. } => prefer(client, step)?,
         MidiStep::Tap { input, data } => {
             let receive = TestMidi::Receive {
                 input: input.clone(),
@@ -76,7 +83,8 @@ fn tick(client: &Client, input: &str, bpm: f64, ms: f64) -> Result<(), String> {
     // Multiply first: a whole number of periods must end on the last tick exactly.
     let due = |tick: u32| f64::from(tick) * 2500. / bpm;
     let (mut next, mut passed) = (1, 0.);
-    while passed < ms {
+    // A step of no length still needs the input that it names.
+    loop {
         let edge = ms.min(passed + BATCH_MS);
         advance(client, TestClock::Advance(edge - passed))?;
         let mut packets = Vec::new();
@@ -91,6 +99,8 @@ fn tick(client: &Client, input: &str, bpm: f64, ms: f64) -> Result<(), String> {
         send(client, receive)?;
         settle(client)?;
         passed = edge;
+        if passed >= ms {
+            return Ok(());
+        }
     }
-    Ok(())
 }
