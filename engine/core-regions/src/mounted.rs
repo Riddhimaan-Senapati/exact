@@ -23,9 +23,15 @@ pub(crate) fn body_hash(bytes: &[u8]) -> u64 {
 
 type Span = (u32, u32);
 
+// Only the bounded index of mounted plan ranges uses the integer hasher.
+#[cfg(not(exact_core_no_std))]
+type Spans = FastMap<Span, Rc<[Step]>, core::hash::BuildHasherDefault<exact_schema::IdHasher>>;
+#[cfg(exact_core_no_std)]
+type Spans = FastMap<Span, Rc<[Step]>>;
+
 #[derive(Default)]
 struct BodyCache {
-    by_span: FastMap<Span, Rc<[Step]>>,
+    by_span: Spans,
     by_hash: FastMap<u64, Span>,
     order: VecDeque<(Span, u64)>,
     steps: usize,
