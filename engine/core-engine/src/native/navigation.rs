@@ -1,5 +1,6 @@
 //! The navigation tree of a scene: its routes, their bars and the controls in them.
 use super::*;
+use std::rc::Rc;
 
 mod items;
 #[cfg(exact_route_flights)]
@@ -56,10 +57,54 @@ pub(crate) struct NavUpdate {
     pub(crate) shared: Option<String>,
 }
 
+type NodeGroup = Rc<BTreeMap<u32, NavNode>>;
+
+/// Copy only the groups touched while staging the next projection.
+/// Nearby host numbers tend to change together. Reuse 32 groups so
+/// high numbers never require a large sparse index.
+#[derive(Default, Clone)]
+pub(crate) struct NavNodes(Vec<Option<NodeGroup>>);
+
+impl NavNodes {
+    fn group(id: u32) -> usize {
+        (id / 64 % 32) as usize
+    }
+
+    pub(crate) fn get(&self, id: &u32) -> Option<&NavNode> {
+        self.0.get(Self::group(*id))?.as_ref()?.get(id)
+    }
+
+    fn edit(&mut self, id: u32) -> &mut NavNode {
+        let group = Self::group(id);
+        if group >= self.0.len() {
+            self.0.resize_with(group + 1, || None);
+        }
+        let page = self.0[group].get_or_insert_default();
+        Rc::make_mut(page).entry(id).or_default()
+    }
+
+    fn remove(&mut self, id: &u32) -> Option<NavNode> {
+        let entry = self.0.get_mut(Self::group(*id))?;
+        let page = Rc::make_mut(entry.as_mut()?);
+        let removed = page.remove(id);
+        if page.is_empty() {
+            *entry = None;
+        }
+        removed
+    }
+}
+
+impl core::ops::Index<&u32> for NavNodes {
+    type Output = NavNode;
+    fn index(&self, id: &u32) -> &NavNode {
+        self.get(id).expect("mounted navigation node")
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Navigation {
     column_routes: Box<[u32]>,
-    pub(crate) nodes: BTreeMap<u32, NavNode>,
+    pub(crate) nodes: NavNodes,
     pub(crate) routes: BTreeMap<u32, NavRoute>,
     names: NamedNodes,
     #[cfg(exact_route_flights)]
@@ -91,7 +136,7 @@ fn node_in_subtree(
     false
 }
 
-struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
+struct RouteTree<'a>(&'a NavNodes, Option<&'a str>);
 impl Tree for RouteTree<'_> {
     type Node = u32;
     fn facts(&self, id: u32) -> u32 {
@@ -267,7 +312,7 @@ impl Navigation {
     pub fn apply(&mut self, node: u32, update: NavUpdate) {
         #[cfg(exact_route_flights)]
         self.shared.set(node, update.shared);
-        let held = self.nodes.entry(node).or_default();
+        let held = self.nodes.edit(node);
         if held.props.name != update.props.name {
             remove_named_node(&mut self.names, held.props.name.take(), node);
             if let Some(name) = &update.props.name {
