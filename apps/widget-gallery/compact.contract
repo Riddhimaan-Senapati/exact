@@ -151,7 +151,7 @@ component Drive:
         text "Driving" color="ink.mint" flex=1 font-size=17
         text `${50 - phase}m left` color="ink.white" font-size=15
       view position="relative" width=snapshot_viewport.width height=42 background-color="drive.track":
-        view width=(4 + (snapshot_viewport.width - 8) * phase / 29)
+        view width=(6 + (snapshot_viewport.width - 6) * phase / 29)
           height=42
           background-color="ink.mint"
         image "assets/drive-route.png" position="absolute"
