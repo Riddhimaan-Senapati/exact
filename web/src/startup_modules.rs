@@ -3,7 +3,7 @@
 use crate::{app_data::esm, native_route, plan::Plan, regions};
 use crate::{projection::escape, resource::quote, route_loading};
 use exact_plan::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Files = BTreeMap<String, Vec<u8>>;
 
@@ -94,17 +94,31 @@ pub(crate) fn request(plan: &Plan, documents: &[(String, String)], files: &mut F
         return;
     }
     let mut changed = Files::new();
+    let mut previous = BTreeSet::new();
+    let mut imported = Vec::new();
     for (url, file) in documents {
         let Some(html) = files.get(file).and_then(|b| std::str::from_utf8(b).ok()) else {
             continue;
         };
-        let scripts: Vec<_> = route_loading::startup_files(html)
-            .into_iter()
-            .filter_map(|path| std::str::from_utf8(files.get(path)?).ok())
-            .collect();
+        // Consecutive pages often load the same script. Check the inline imports on each page.
+        let paths = route_loading::startup_files(html);
+        if paths != previous {
+            previous = paths;
+            imported.clear();
+            let scripts = previous
+                .iter()
+                .filter_map(|&path| std::str::from_utf8(files.get(path)?).ok());
+            for script in scripts {
+                // The startup imports usually follow the generated view functions.
+                for module in starts.iter().chain(&app) {
+                    if script.rfind(&module.import).is_some() {
+                        imported.push(module.import.as_str());
+                    }
+                }
+            }
+        }
         let late = |module: &&Module| {
-            !html.contains(&module.import)
-                && scripts.iter().any(|script| script.contains(&module.import))
+            !html.contains(&module.import) && imported.contains(&module.import.as_str())
         };
         let mut addresses: Vec<&String> = starts
             .iter()
