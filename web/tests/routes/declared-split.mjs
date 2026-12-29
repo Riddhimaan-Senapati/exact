@@ -70,6 +70,10 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.goBack();
     await frames(page);
   }
+  function scrollRecord(which) {
+    const entry = which === 'current' ? navigation.currentEntry : navigation.entries().at(-2);
+    return [entry.key, entry.getState().scroll.nodes.map(([, , y]) => y)];
+  }
   async function paneFacts(page) {
     return page.locator('[data-route-top]').evaluateAll(panes => panes.map(pane => {
       const shown = getComputedStyle(pane).visibility === 'visible' && pane.getClientRects().length > 0;
@@ -862,7 +866,7 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.ok(end > 48, 'keyboard scrolling reaches a new detail position');
     await page.getByTestId('more').click();
     assert.equal(new URL(page.url()).pathname, '/second');
-    assert.deepEqual(await page.evaluate(() => navigation.entries().at(-2).getState().scroll.nodes.map(([, , y]) => y)),
+    assert.deepEqual((await page.evaluate(scrollRecord, 'previous'))[1],
       [end], 'departure captures the detail after the hidden list finishes');
   });
 
@@ -1070,10 +1074,7 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.equal(await scroller.evaluate(node => (node.scrollTop = 240, node.scrollTop)), 240);
       await pane.getByTestId('more').click();
       assert.equal(new URL(page.url()).pathname, '/second');
-      const saved = await page.evaluate(() => {
-        const entry = navigation.entries().at(-2);
-        return [entry.key, entry.getState().scroll.nodes.map(([, , y]) => y)];
-      });
+      const saved = await page.evaluate(scrollRecord, 'previous');
       assert.ok(saved[1].includes(240), 'the previous entry saved the disclosure scroll');
       await scroller.evaluate(node => { node.scrollTop = 0; });
       await panel.evaluate((node, name) => { node[name] = true; }, cover);
@@ -1287,21 +1288,15 @@ export function declaredSplitTests({ test, afterAll }) {
         await page.getByTestId('list-scroll').evaluate(node => { node.scrollTop = 64; });
         await page.getByTestId('more').click();
         assert.equal(new URL(page.url()).pathname, '/second');
-        const savedListEntry = await page.evaluate(() => {
-          const entry = navigation.entries().at(-2);
-          return [entry.key, entry.getState().scroll.nodes.map(([, , y]) => y)];
-        });
+        const savedListEntry = await page.evaluate(scrollRecord, 'previous');
         assert.ok(savedListEntry[1].includes(64), 'the departing record includes the shown list scroller');
         await page.setViewportSize({ width: 899, height: 760 });
         await backAndPaint(page);
         assert.equal(new URL(page.url()).pathname, '/first');
-        assert.deepEqual(await page.evaluate(() => {
-          const entry = navigation.currentEntry;
-          return [entry.key, entry.getState().scroll.nodes.map(([, , y]) => y)];
-        }), savedListEntry, 'Back restores the exact entry that recorded the shown list');
+        assert.deepEqual(await page.evaluate(scrollRecord, 'current'), savedListEntry, 'Back restores the exact entry that recorded the shown list');
         await page.locator('[data-route-top=true]').getByTestId('detail-scroll').evaluate(node => { node.scrollTop = 48; });
         await page.getByTestId('more').click();
-        const captured = await page.evaluate(() => navigation.entries().at(-2).getState().scroll.nodes.map(([, , y]) => y));
+        const captured = (await page.evaluate(scrollRecord, 'previous'))[1];
         assert.deepEqual(captured, [48], 'a hidden saved list is finished and the next capture records the detail');
         await resizeAndPaint(page, 900);
         await page.getByTestId('sheet-link').click();
