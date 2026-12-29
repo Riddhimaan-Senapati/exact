@@ -846,6 +846,11 @@ pub(crate) fn codes(
     Reads::View(&|_| true).collect(plan, parent, arm)
 }
 
+pub(crate) struct NodeReads {
+    codes: Box<[Code]>,
+    navigation: bool,
+}
+
 enum Reads<'a> {
     View(&'a dyn Fn(ArmsId) -> bool),
     Arguments,
@@ -885,16 +890,31 @@ impl Reads<'_> {
         {
             return;
         }
-        for (id, node) in plan.nodes_at(parent, arm) {
+        let (nodes, regions, uses, _) = plan.children_all(parent, arm);
+        for &id in nodes {
             let site = NodesId(id as u32);
             if view {
-                inputs.codes.extend(node_inputs(plan, site));
-                inputs.navigation |=
-                    crate::plan::first_prop(plan, &node, PropId::NavigationKey).is_some();
+                // Overlapping walks select different arms but read the same node.
+                let reads = plan
+                    .facts
+                    .node_reads
+                    .get_or_init(|| (0..plan.nodes.len()).map(|_| Default::default()).collect());
+                let node = reads[id].get_or_init(|| NodeReads {
+                    codes: node_inputs(plan, site).collect(),
+                    navigation: crate::plan::first_prop(
+                        plan,
+                        &plan.node(site),
+                        PropId::NavigationKey,
+                    )
+                    .is_some(),
+                });
+                inputs.codes.extend_from_slice(&node.codes);
+                inputs.navigation |= node.navigation;
             }
             self.visit(plan, Some(site), arm, inputs);
         }
-        for (_, region) in plan.regions_at(parent, arm) {
+        for &id in regions {
+            let region = &plan.regions[id];
             if view {
                 inputs.codes.extend([region.subject, region.key]);
             }
@@ -904,7 +924,8 @@ impl Reads<'_> {
                 }
             }
         }
-        for (id, used) in plan.uses_at(parent, arm) {
+        for &id in uses {
+            let used = &plan.component_uses[id];
             inputs
                 .codes
                 .extend(used.args.iter().map(|id| plan.arg(id).expr));
