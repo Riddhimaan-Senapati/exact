@@ -369,6 +369,20 @@ test('editing a viewport row keeps the ordered slots and focus', async () => {
   });
 });
 
+test('a refused write to a viewport row leaves each row on the page once', async () => {
+  await open('chromium', 'viewport', async page => {
+    expect(await page.evaluate(() => {
+      const data = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data');
+      Object.defineProperty(CharacterData.prototype, 'data', {...data, set() { throw Error('refused'); }});
+      try { at('row').click(); }
+      finally { Object.defineProperty(CharacterData.prototype, 'data', data); }
+      const refused = at('order').textContent;
+      at('row').click();
+      return [refused, at('order').textContent];
+    })).toEqual(['abcd', 'a!bcd']);
+  });
+});
+
 test('rows removed after the others are placed would move them', async () => {
   for (const name of ['conditions', 'repeated']) {
     await open('chromium', seed(name, late('node.remove();')), async page => expect(await removal(page)).toBeGreaterThan(0));
