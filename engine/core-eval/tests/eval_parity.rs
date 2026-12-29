@@ -69,6 +69,32 @@ fn test_plan() -> (Plan, SlotsId, SlotsId) {
     (b.finish().unwrap(), s0, s1)
 }
 
+#[test]
+fn nested_derives_can_only_read_their_owner_and_its_ancestors() {
+    let (plan, _, _) = test_plan();
+    let mut scope = TestScope::new(vec![]);
+    let load = |index| {
+        let mut body = Asm::new();
+        body.load_derive(exact_plan::DerivesId(index));
+        lower(&body.finish()).unwrap()
+    };
+    // Rows 0 and 2 belong to the root. Row 1 belongs to the active arm.
+    let mut literal = Asm::new();
+    literal.number(9.);
+    scope.derives = vec![
+        lower(&literal.finish()).unwrap().into(),
+        load(0).into(),
+        load(0).into(),
+    ];
+    assert_eq!(run(&load(2), &plan, &mut scope), Ok(Value::Number(9.)));
+    assert_eq!(run(&load(1), &plan, &mut scope), Ok(Value::Number(9.)));
+    scope.derives[2] = load(1).into();
+    assert_eq!(
+        run(&load(2), &plan, &mut scope),
+        Err(Trap::BadScope { pc: 0, depth: 0 })
+    );
+}
+
 /// Even a discarded measurement or navigation refusal belongs to each reader.
 #[test]
 fn a_call_in_a_nested_derive_can_rule_out_sharing() {

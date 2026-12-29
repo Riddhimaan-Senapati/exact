@@ -662,6 +662,8 @@ pub struct Frame<'a> {
     callback_base: usize,
     depth: usize,
     cut: u16,
+    // A derive knows which region its cut names. Some(None) denotes the root.
+    owner: Option<Option<u32>>,
     done: bool,
 }
 impl<'a> Frame<'a> {
@@ -687,6 +689,7 @@ impl<'a> Frame<'a> {
             callback_base: 0,
             depth: 0,
             cut: 0,
+            owner: None,
             done: false,
         }
     }
@@ -963,21 +966,32 @@ pub mod op {
                 }
             }
             let region = row.owner.map(|id| f.plan.arm(id).region.0);
-            let cut = f
-                .scope
-                .cut(region)
-                .filter(|cut| *cut >= f.cut)
-                .ok_or(Trap::BadScope { pc, depth: 0 })?;
+            let cut = if f.owner == Some(region) {
+                f.cut
+            } else {
+                f.scope
+                    .cut(region)
+                    .filter(|cut| *cut >= f.cut)
+                    .ok_or(Trap::BadScope { pc, depth: 0 })?
+            };
             #[cfg(exact_shared_derives)]
             if SHARE {
-                return shared::read(f, derive, region, cut, |f| derive_body(f, derive, cut, pc));
+                return shared::read(f, derive, region, cut, |f| {
+                    derive_body(f, derive, region, cut, pc)
+                });
             }
-            derive_body(f, derive, cut, pc)
+            derive_body(f, derive, region, cut, pc)
         } else {
             f.scope.derive(derive, pc)
         }
     }
-    fn derive_body(f: &mut Frame<'_>, derive: u32, cut: u16, pc: usize) -> Result<Value, Trap> {
+    fn derive_body(
+        f: &mut Frame<'_>,
+        derive: u32,
+        region: Option<u32>,
+        cut: u16,
+        pc: usize,
+    ) -> Result<Value, Trap> {
         if f.depth >= super::MAX_CALL_DEPTH {
             return Err(Trap::CallDepth { pc });
         }
@@ -1001,6 +1015,7 @@ pub mod op {
             callbacks: core::mem::take(&mut f.callbacks),
             depth: f.depth + 1,
             cut,
+            owner: Some(region),
             ..Frame::new(&body, f.plan, f.scope, f.fuel)
         };
         let result = execute(&mut child)?;
