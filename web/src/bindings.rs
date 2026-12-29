@@ -464,14 +464,17 @@ pub(crate) fn value(
         return Ok(value);
     }
     let inputs = crate::derive::inputs(plan, code, scope)?;
-    Ok(keep(
-        plan,
-        scope,
-        &format!("\"binding:{}\"", runtime_id(plan, id)),
-        inputs,
-        &value,
-        census,
-    ))
+    let id = format!("\"binding:{}\"", runtime_id(plan, id));
+    if scope.flat && !scope.root_text && scope.uses_route_frames(plan) && !census.development {
+        if let Some(body) = crate::chunk_api::binding_projection(&value, &inputs) {
+            let compute = census
+                .view_functions
+                .declare("_,k,env", &format!("return {body}"));
+            let deps = crate::shapes::inputs(plan, scope, inputs);
+            return Ok(format!("kept({id},k,{deps},{compute})"));
+        }
+    }
+    Ok(keep(plan, scope, &id, inputs, &value, census))
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {

@@ -17,6 +17,46 @@ fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> R
     Ok(read(&built.semantic))
 }
 
+/// Replace only complete derive calls already evaluated in the sorted input list.
+/// A nested callback may bind its own row, and its work has a separate budget.
+pub(crate) fn binding_projection(value: &str, inputs: &[String]) -> Option<String> {
+    if !inputs
+        .iter()
+        .any(|input| input.starts_with('d') && input.contains("(k,items") && value.contains(input))
+    {
+        return None;
+    }
+    let source = format!("({value})");
+    module(&source, |semantic| {
+        let mut result = String::new();
+        let mut at = 1;
+        for node in semantic.nodes().iter() {
+            let AstKind::CallExpression(call) = node.kind() else {
+                continue;
+            };
+            if node.scope_id() != semantic.scoping().root_scope_id() {
+                continue;
+            }
+            let text = call.span.source_text(&source);
+            if !text.starts_with('d') {
+                continue;
+            }
+            if let Ok(i) = inputs.binary_search_by(|s| s.as_str().cmp(text)) {
+                result.push_str(source.get(at..call.span.start as usize)?);
+                result.push_str(&format!("env[{i}]"));
+                at = call.span.end as usize;
+            }
+        }
+        if at == 1 {
+            return None;
+        }
+        result.push_str(&source[at..source.len() - 1]);
+        // The shared function takes no lexical row arguments.
+        (!result.contains("items") && !result.contains("indices")).then_some(result)
+    })
+    .ok()?
+}
+
 /// The names the first function of a session module binds in its own scope, and
 /// the subset it writes.
 pub fn session_names(session: &str) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {

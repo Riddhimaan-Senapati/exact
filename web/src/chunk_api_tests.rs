@@ -337,3 +337,23 @@ fn chunk_api_fits_its_source_ceiling() {
         "LLP 1191 S3 limits the chunk API to 180 lines, found {lines}"
     );
 }
+
+#[test]
+fn routed_bindings_read_eager_derives_from_their_own_input_positions() {
+    let inputs = [
+        "d1('')",
+        "d2(k,items,indices)",
+        "d3(k,items.slice(2),indices.slice(2))",
+    ]
+    .map(str::to_owned);
+    let project = |s| binding_projection(s, &inputs);
+    assert_eq!(
+        project("d3(k,items.slice(2),indices.slice(2))+d2(k,items,indices)+d2(k,items,indices)")
+            .as_deref(),
+        Some("env[2]+env[1]+env[1]")
+    );
+    assert_eq!(project("items=>d2(k,items,indices)"), None);
+    assert_eq!(project("'d2(k,items,indices)'"), None);
+    assert_eq!(project("d2(k,items,indices)+items[0]"), None);
+    assert_eq!(project("d3(k,items,indices)"), None);
+}
