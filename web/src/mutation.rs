@@ -846,12 +846,14 @@ pub(crate) fn script(
     let mut definitions = String::new();
     if has_derives {
         definitions.push_str(equality);
-        definitions.push_str(&crate::derive::runtime(scoped, journal, root_only));
-        plan.facts
-            .derive_functions
-            .borrow()
-            .values()
-            .for_each(|b| definitions.push_str(b));
+        let readers = plan.facts.derive_functions.borrow();
+        definitions.push_str(&crate::derive::page_runtime(
+            scoped,
+            journal,
+            root_only,
+            readers.len(),
+        ));
+        readers.values().for_each(|b| definitions.push_str(b));
     }
     crate::webmcp::turn(plan, &mut runtime)?;
     js.push_str(&crate::control_emission::compact(&runtime));

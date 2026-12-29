@@ -440,3 +440,39 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn row_derives_retire_independently_after_a_refused_turn() {
+    let compiled = contract::compile("component App\n  view\n    text \"Index\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    let journal = crate::tests::form(include_str!("binding-journal.js"), &["journal"]);
+    let derives = page_runtime(true, true, false, 48);
+    let checks = r#"
+const assert=require('node:assert/strict');
+const key='[[0,"a|b"]]',other='[[0,"b|c"]]';
+const read=(id,path,n)=>derived(id,path,[n],()=>[n]);
+assert.throws(()=>derived(0,'failed',[],()=>{throw Error('refused')}),/refused/);
+assert.equal(deriveRows.size,0);
+const held=read(1,key,10);
+assert.equal(read(1,key,10),held);
+assert.notEqual(read(2,key,10),held);
+assert.notEqual(read(1,other,10),held);
+assert.equal(read(3,'',20),deriveCache.get('3|').value);
+const first=routeSeen;
+scopeRetire(null,first);
+routeSeen=scopeNew();
+cacheUndo=[];
+assert.notEqual(read(1,key,30),held);
+read(5,'temporary',0);
+cacheRefuse();
+assert.equal(read(1,key,10),held);
+scopeRetire(first,routeSeen);
+assert.equal(deriveRows.size,1);
+assert.equal(deriveRows.get(key).size,1);
+scopeRetire(routeSeen,null);
+assert.equal(deriveRows.size,0);
+"#;
+    let equal = crate::bindings::EQUALITY;
+    crate::tests::run_js(&format!("{equal}{journal}{scopes}{derives}{checks}"));
+}

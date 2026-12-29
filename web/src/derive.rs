@@ -16,7 +16,12 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
+#[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+    page_runtime(scoped, journal, root_only, 0)
+}
+
+pub(crate) fn page_runtime(scoped: bool, journal: bool, root_only: bool, readers: usize) -> String {
     select(
         include_str!("derive.js"),
         &[
@@ -24,6 +29,9 @@ pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            // In a large view many derives read the same row. Index its path once,
+            // keeping the flat identity for scope retirement and root inspections.
+            ("rows", scoped && journal && !root_only && readers >= 48),
         ],
     )
 }
