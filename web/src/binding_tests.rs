@@ -970,6 +970,20 @@ fn shared_bindings_call_each_reader_only_in_its_selected_branch() {
     });
     let functions = census.view_functions.take();
     assert_eq!(functions.matches("function ").count(), 1);
+    for (development, edit_only) in [(true, false), (false, true)] {
+        let mut preview = crate::census::Census::default();
+        preview.development = development;
+        preview.edit_only = edit_only;
+        keep(
+            &plan,
+            &scope,
+            "\"binding:0\"",
+            vec![],
+            "d0(k)",
+            &mut preview,
+        );
+        assert!(preview.view_functions.take().contains("return d0(k)"));
+    }
     for expr in ["d0(k)+d1(k)", "(_=>d0(_))(k)", "d0(_)", "d0", "v.d0(k)"] {
         assert!(crate::chunk_api::binding_reader(expr).is_none(), "{expr}");
     }

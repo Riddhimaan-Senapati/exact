@@ -764,8 +764,11 @@ pub(crate) fn keep(
 ) -> String {
     let deps = crate::shapes::inputs(plan, scope, deps);
     if scope.flat {
-        // With a single derive, identical readers already share a callback.
-        let reader = if plan.derives.len() > 1
+        // Spend the extra parse on release output. With one derive,
+        // identical readers already share a callback.
+        let reader = if !census.development
+            && !census.edit_only
+            && plan.derives.len() > 1
             && plan.facts.flat_view.get()
             && id.starts_with("\"binding:")
             && body
