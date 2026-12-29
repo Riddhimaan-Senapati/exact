@@ -94,6 +94,7 @@ pub(super) struct Control {
     pub group: bool,
     pub passive: bool,
     pub modal: bool,
+    pub sidebar: bool,
     pub font: Option<f32>,
     pub ink: Option<u32>,
     pub language: exact_schema::Language,
@@ -1024,6 +1025,9 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         (Some(Action::Size(w, h)), Action::Size(x, y)) => {
                             (*w, *h) = (*x, *y);
                         }
+                        (Some(Action::Sidebar(prev)), Action::Sidebar(next)) => {
+                            *prev = *next;
+                        }
                         _ => queued.push_back(action),
                     }
                     continue;
@@ -1104,6 +1108,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                 Action::CanvasSize(_) => {}
                 Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
+                Action::Sidebar(_) => {}
                 Action::Jump(j) if j.key.is_some() && live(j.owner) => {}
                 Action::Window(t, positions) if live(*t) => {
                     for position in *positions {

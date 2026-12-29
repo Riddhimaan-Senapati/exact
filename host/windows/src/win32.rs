@@ -69,6 +69,8 @@ mod shape;
 pub use shape::{app_window, hold_shape, shaped};
 #[cfg(feature = "shell")]
 pub mod shell;
+#[cfg(feature = "shell")]
+pub(super) mod sidebar;
 #[cfg(feature = "system-theme")]
 mod theme;
 #[cfg(feature = "tray")]
@@ -339,6 +341,8 @@ struct Port {
     frames: frames::Frames,
     #[cfg(feature = "hints")]
     hint: hints::Tooltip,
+    #[cfg(feature = "shell")]
+    sidebar: Option<sidebar::Sidebar>,
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -357,6 +361,10 @@ impl Drop for Port {
         #[cfg(feature = "fields")]
         unsafe {
             self.close_fields();
+        }
+        #[cfg(feature = "shell")]
+        if let Some(sidebar) = &self.sidebar {
+            unsafe { sidebar.destroy() };
         }
     }
 }
@@ -507,6 +515,16 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         frames: frames::Frames::new(app.calls.web().cloned(), tx.clone(), targets.clone()),
         #[cfg(feature = "hints")]
         hint: Default::default(),
+        #[cfg(feature = "shell")]
+        sidebar: exact_core_link::plan_uses_custom_sidebar(app.program.app().plan())
+            .then(|| {
+                #[cfg(feature = "system-theme")]
+                let dark = targets.dark.load(std::sync::atomic::Ordering::Acquire);
+                #[cfg(not(feature = "system-theme"))]
+                let dark = false;
+                sidebar::Sidebar::new(hwnd, dark)
+            })
+            .transpose()?,
         hwnd,
         targets: targets.clone(),
         tx,
@@ -663,6 +681,14 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     #[cfg(feature = "hints")]
     if hwnd == (*sender).hwnd {
         hints::handle(&*sender, message);
+    }
+    #[cfg(feature = "shell")]
+    if hwnd == (*sender).hwnd {
+        if let Some(sidebar) = &(*sender).sidebar {
+            if let Some(result) = sidebar.handle(&*sender, message, wparam, lparam) {
+                return result;
+            }
+        }
     }
     #[cfg(feature = "shell")]
     if hwnd == (*sender).hwnd {

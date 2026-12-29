@@ -83,6 +83,7 @@ private final class MacCustomSidebarHost {
   let host = sidebar.host
   let pane = AppRoutePane(frame: sidebar.edgeContainer.bounds)
   pane.autoresizingMask = [.width, .height]
+  pane.respectsSafeArea = true
   pane.splitOwner = owner
   pane.split = sidebar.splitView
   sidebar.listScroll.isHidden = true

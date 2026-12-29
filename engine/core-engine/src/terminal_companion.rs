@@ -1244,6 +1244,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             meta.value = string(row, StringProperty::Value);
             meta.image_source = string(row, StringProperty::ImageSource);
             meta.semantic_tag = string(row, StringProperty::SemanticTag);
+            meta.custom_sidebar = meta.semantic_tag.as_deref() == Some("aside")
+                && carried_str(row, PropId::ToolbarPlacement).as_deref() == Some("sidebar")
+                && !row.layout.is_some_and(|l| l.appearance & 0x0b == 10);
             #[cfg(feature = "desktop-audio")]
             if matches!(site_info, Some((exact_scene::Kind::Video, _))) {
                 if let Some(track) = self.track(node_num, row) {

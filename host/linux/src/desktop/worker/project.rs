@@ -167,6 +167,17 @@ pub(super) fn project<const MOTION: bool>(
     };
     let mut dialog = None;
     let mut in_dialog = false;
+    let sidebar_root = host
+        .view
+        .sidebar_host
+        .filter(|s| s.separated)
+        .and_then(|_| {
+            companion
+                .nodes
+                .iter()
+                .find_map(|(&id, m)| m.custom_sidebar.then_some(id))
+        });
+    let mut in_sidebar = false;
     let mut controls = Vec::new();
     let mut delegated = std::collections::HashSet::new();
     let mut groups = HashMap::new();
@@ -240,7 +251,13 @@ pub(super) fn project<const MOTION: bool>(
             .row::<Authored>(node)
             .map(|(r, _)| *r)
             .unwrap_or_default();
+        if Some(node) == sidebar_root {
+            in_sidebar = true;
+            blends.set(true);
+            return true;
+        }
         if meta.semantic_tag.as_deref() == Some("dialog") {
+            in_sidebar = false;
             in_dialog = true;
             if top == Some(node) {
                 let motion = meta.motion.take().filter(|_| MOTION);
@@ -360,7 +377,7 @@ pub(super) fn project<const MOTION: bool>(
             && matches!(kind, Kind::Box | Kind::Scroll)
             && (MOTION || !item.children.is_empty())
             && (meta.opacity < 1. || meta.opacity_varies);
-        blends.set(fades || lifted);
+        blends.set(fades || lifted || in_sidebar);
         moving |= hovered || fades || lifted;
         if motion.is_some() || hovered || fades || lifted {
             movers.insert(node);
@@ -381,6 +398,7 @@ pub(super) fn project<const MOTION: bool>(
         let background = palette.box_paint(scene, node).filter(|p| {
             whole
                 || in_port
+                || in_sidebar
                 || (CANVASES && kind == Kind::Canvas)
                 || material(palette, &meta).is_some()
                 || moving
@@ -838,6 +856,7 @@ pub(super) fn project<const MOTION: bool>(
             group,
             passive,
             modal: in_dialog,
+            sidebar: in_sidebar,
             font,
             ink,
             language: spoken.map_or_else(Default::default, |id| text::language(scene, id)),

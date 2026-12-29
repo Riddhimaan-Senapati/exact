@@ -31,6 +31,17 @@ pub(super) fn engine<C: crate::Sources>(
         targets.clone(),
         wake.clone(),
     )?;
+    #[cfg(feature = "shell")]
+    if exact_core_link::plan_uses_custom_sidebar(app.program.app().plan()) {
+        display
+            .host
+            .set_custom_sidebar(Some(display::paint::SidebarHost {
+                width: sidebar::DEFAULT_WIDTH as u32,
+                height: 0,
+                top_inset: sidebar::TOP_INSET,
+                separated: false,
+            }))?;
+    }
     #[cfg(feature = "picker-result")]
     if let Some((slot, _)) = &app.choice {
         if display.host.root_string(slot) != Some("") {

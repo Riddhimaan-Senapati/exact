@@ -383,6 +383,21 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
     painted
 }
 
+/// Native host sidebar layout state shared by Linux GTK 4 (`separated: true`) and
+/// Windows Win32 (`separated: false`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SidebarHost {
+    /// Logical width of the native sidebar pane (`0` when collapsed).
+    pub width: u32,
+    /// Logical height of the native sidebar pane (`0` falls back to `view.size.1`).
+    pub height: u32,
+    /// Top safe-area inset in logical pixels (e.g. host toggle strip on Windows).
+    pub top_inset: f32,
+    /// True when the host mounts the sidebar in a separate native container at `(0, 0)`
+    /// (GTK 4 `Paned`); false when composited into one window frame at `[0..width]` (Win32).
+    pub separated: bool,
+}
+
 /// What a frame is painted from: one applied revision and the host's presentation state.
 pub struct View<'a> {
     pub snapshot: &'a Snapshot,
@@ -417,6 +432,7 @@ pub struct View<'a> {
     #[cfg(feature = "places")]
     pub places: bool,
     pub size: (u32, u32),
+    pub sidebar_host: Option<SidebarHost>,
 }
 
 /// The `::backdrop` colour of the dialog `id`, whose own palette is `own`. High contrast has none.
@@ -655,13 +671,14 @@ fn node<'scene, const HARDWARE: bool>(
     let meta = view.companion.node(id);
     let menu = meta.is_some_and(|m| m.popover.is_some()) && view.companion.menu_root(id);
     let dialog = meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"));
+    let custom_sidebar = view.sidebar_host.is_some() && meta.is_some_and(|m| m.custom_sidebar);
     // The paint walk stops at hidden ancestors. A lifted layer starts a new walk.
     let hidden = if top_root {
         navigation.covered(snapshot, id)
     } else {
         navigation.hidden.contains(&id)
     };
-    if snapshot.display_none(id) || hidden || (!top_root && (dialog || menu)) {
+    if snapshot.display_none(id) || hidden || (!top_root && (dialog || menu || custom_sidebar)) {
         return;
     }
     out.visited += 1;
@@ -748,6 +765,27 @@ fn node<'scene, const HARDWARE: bool>(
     #[cfg(feature = "app-surfaces")]
     let source = canvas.as_deref().or(source);
     let picture = source.and_then(|key| view.pictures.get(key).filter(|_| alpha != 0));
+    if navigation.inspectors.contains(&id)
+        && fill.is_none_or(|p| p.background_light & 255 == 0)
+        && !moving
+    {
+        finish::<HARDWARE>(&mut out.frame, batch, native);
+        let area = grid.rect(rect);
+        let clip = grid.clip(from.clip);
+        let bg = if palette.dark {
+            0x2020_24eb
+        } else {
+            0xf3f3_f3eb
+        };
+        let border = if palette.dark {
+            0x3838_3eff
+        } else {
+            0xe0e0_e0ff
+        };
+        out.frame.fill(area, SQUARE, clip, bg);
+        let edge = Rect::new(area.x, area.y, 1.min(area.w), area.h);
+        out.frame.fill(edge, SQUARE, clip, border);
+    }
     let mut background = 0;
     if let Some(p) = fill.filter(|_| !moving && !navigation.transparent(id)) {
         let mut paint = palette.resolve(snapshot, id, *p);

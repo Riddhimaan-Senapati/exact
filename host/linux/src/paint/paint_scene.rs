@@ -97,10 +97,110 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             .or_else(|| scene.row::<Paint>(id));
         (effect(id), paint.map(|r| &r.0))
     };
+    let aside = view.sidebar_host.and_then(|_| {
+        view.companion
+            .nodes
+            .iter()
+            .find_map(|(&id, m)| m.custom_sidebar.then_some(id))
+    });
+    let main_offset = match (view.sidebar_host, aside) {
+        (Some(sidebar), Some(_)) if !sidebar.separated => {
+            (sidebar.width as i32).min(view.size.0 as i32)
+        }
+        _ => 0,
+    };
+    let main_from = if main_offset > 0 {
+        Inherited {
+            origin: (main_offset as f32, 0.0),
+            clip: Clip::to(Rect::new(
+                main_offset,
+                0,
+                (view.size.0 as i32 - main_offset).max(0),
+                view.size.1 as i32,
+            )),
+            ..whole
+        }
+    } else {
+        whole
+    };
     for &root in scene.roots() {
         node::<HARDWARE>(
-            view, &mut out, root, whole, false, navigation, native, &mut batch, sample, previous,
+            view, &mut out, root, main_from, false, navigation, native, &mut batch, sample,
+            previous,
         );
+    }
+    if let (Some(sidebar), Some(aside_id)) = (view.sidebar_host, aside) {
+        if sidebar.width > 0 {
+            let sw = sidebar.width as i32;
+            let sh = if sidebar.height > 0 {
+                sidebar.height as i32
+            } else {
+                view.size.1 as i32
+            };
+            if !sidebar.separated {
+                let grid = native.grid();
+                let pane_w = (sw - 1).max(0);
+                let bg = if palette.dark {
+                    0x2020_24ff
+                } else {
+                    0xf3f3_f3ff
+                };
+                let divider = if palette.dark {
+                    0x3838_3eff
+                } else {
+                    0xe0e0_e0ff
+                };
+                let pane_rect = grid.rect(Rect::new(0, 0, pane_w, sh));
+                let div_rect = grid.rect(Rect::new(pane_w, 0, 1, sh));
+                if let Some(quads) = batch.as_mut() {
+                    if pane_w > 0 {
+                        quads.push(Quad {
+                            rect: pane_rect,
+                            clip: pane_rect,
+                            radius: 0,
+                            glyph: None,
+                            rgba: bg,
+                        });
+                    }
+                    quads.push(Quad {
+                        rect: div_rect,
+                        clip: div_rect,
+                        radius: 0,
+                        glyph: None,
+                        rgba: divider,
+                    });
+                } else {
+                    if pane_w > 0 {
+                        out.frame.fill(pane_rect, SQUARE, Clip::to(pane_rect), bg);
+                    }
+                    out.frame
+                        .fill(div_rect, SQUARE, Clip::to(div_rect), divider);
+                }
+            }
+            let clip_w = if sidebar.separated {
+                sw
+            } else {
+                (sw - 1).max(0)
+            };
+            let sidebar_from = Inherited {
+                palette: palette.at(scene, view.companion, scene.parent(aside_id)),
+                origin: (0.0, 0.0),
+                clip: Clip::to(Rect::new(0, 0, clip_w, sh)),
+                ..whole
+            };
+            node::<HARDWARE>(
+                view,
+                &mut out,
+                aside_id,
+                sidebar_from,
+                true,
+                navigation,
+                native,
+                &mut batch,
+                sample,
+                None,
+            );
+        }
     }
     let dialogs = open_dialogs(view.companion).map(|id| (id, None));
     let menus = menus().map(|m| (m.root.node, Some(m)));

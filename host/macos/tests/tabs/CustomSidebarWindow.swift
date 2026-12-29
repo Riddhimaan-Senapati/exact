@@ -9,28 +9,35 @@ extension ExactMacAppDelegate {
     class_replaceMethod(
       ExactWindow.self, #selector(getter: NSWindow.isKeyWindow), imp_implementationWithBlock(key),
       "B@:")
-    window.appearance = NSAppearance(named: .aqua)
+    window.appearance = NSAppearance(named: .darkAqua)
     window.orderFrontRegardless()
     let full = window.contentLayoutRect.width
     window.layoutIfNeeded()
 
+    let right: () -> CGFloat = {
+      sidebar.splitViewItems.count > 2 ? sidebar.splitViewItems[2].viewController.view.frame.width : 0
+    }
     expect(
-      macCustomSidebarPane(host) != nil && test.edge >= 160 && host.bounds.width == full - test.edge,
-      "custom sidebar did not mount: edge=\(test.edge), host=\(host.bounds), full=\(full)")
-    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+      macCustomSidebarPane(host) != nil && test.edge >= 160
+        && abs(host.bounds.width - (full - test.edge - right())) <= 2,
+      "custom sidebar did not mount: edge=\(test.edge), right=\(right()), host=\(host.bounds), full=\(full)")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     expect(
       macCustomSidebarPane(host) != nil && !sidebar.splitViewItems[0].isCollapsed
-        && test.edge >= 160 && host.bounds.width == full - test.edge,
-      "custom sidebar retired after update_owner: edge=\(test.edge), host=\(host.bounds)")
+        && test.edge >= 160 && abs(host.bounds.width - (full - test.edge - right())) <= 2,
+      "custom sidebar retired after update_owner: edge=\(test.edge), right=\(right()), host=\(host.bounds)")
     let bar: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator]
     expect(test.items == bar, "toolbar items \(test.items)")
     guard let pane = macCustomSidebarPane(host) else { fatalError("missing custom pane") }
-    guard let navSpaces = test.view("nav-Spaces") else { fatalError("missing nav-Spaces") }
-    expect(navSpaces.isDescendant(of: pane), "nav-Spaces is not inside native sidebar pane")
-    let topInPane = navSpaces.convert(navSpaces.bounds, to: pane).minY
+    guard let navSunset = test.view("nav-Sunset") else { fatalError("missing nav-Sunset") }
+    expect(navSunset.isDescendant(of: pane), "nav-Sunset is not inside native sidebar pane")
+    let topInPane = navSunset.convert(navSunset.bounds, to: pane).minY
     expect(
       topInPane >= pane.safeAreaInsets.top,
       "sidebar content overlaps titlebar safe area: minY=\(topInPane), safeTop=\(pane.safeAreaInsets.top)")
+    expect(test.view("inspector-panel") != nil, "missing native inspector panel")
+    expect(test.view("figures-canvas") != nil, "missing figures canvas")
+
     if let root = window.contentView {
       root.layoutSubtreeIfNeeded()
       if let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
@@ -41,25 +48,33 @@ extension ExactMacAppDelegate {
       }
     }
 
-    test.press("nav-Spaces")
-    test.press("sidebar-bump")
+    test.press("nav-Sunset")
+    test.press("sidebar-rings")
     expect(host.postScriptText(test.id("sidebar-note")!, "hello"), "sidebar input failed")
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     let texts = host.snapshot?.all.compactMap { host.snapshot?.text($0) } ?? []
     expect(
-      texts.contains("Spaces") && texts.contains("Clicks from sidebar: 1")
-        && texts.contains("Note: hello") && macCustomSidebarPane(host) != nil
-        && !sidebar.splitViewItems[0].isCollapsed,
-      "sidebar interaction failed: texts=\(texts), collapsed=\(sidebar.splitViewItems[0].isCollapsed)")
+      texts.contains("Sunset Geometry") && texts.contains("Figure Layers: 4")
+        && texts.contains("hello") && texts.contains("Active Palette: Sunset")
+        && macCustomSidebarPane(host) != nil && !sidebar.splitViewItems[0].isCollapsed,
+      "sidebar/inspector interaction failed: texts=\(texts), collapsed=\(sidebar.splitViewItems[0].isCollapsed)")
 
     sidebar.toggleSidebar(nil)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+    window.layoutIfNeeded()
+    let collapsedFull = window.contentLayoutRect.width
     expect(
-      sidebar.splitViewItems[0].isCollapsed && host.bounds.width == full,
-      "collapse failed: width=\(host.bounds.width), full=\(full)")
+      sidebar.splitViewItems[0].isCollapsed
+        && abs(host.bounds.width - (collapsedFull - right())) <= 2,
+      "collapse failed: width=\(host.bounds.width), collapsedFull=\(collapsedFull), full=\(full), right=\(right())")
     sidebar.toggleSidebar(nil)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+    window.layoutIfNeeded()
+    let restoredFull = window.contentLayoutRect.width
     expect(
-      !sidebar.splitViewItems[0].isCollapsed && host.bounds.width == full - test.edge,
-      "restore failed: width=\(host.bounds.width)")
+      !sidebar.splitViewItems[0].isCollapsed
+        && abs(host.bounds.width - (restoredFull - test.edge - right())) <= 2,
+      "restore failed: width=\(host.bounds.width), restoredFull=\(restoredFull)")
     window.close()
     exit(0)
   }

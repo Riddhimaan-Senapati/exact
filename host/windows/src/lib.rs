@@ -751,6 +751,8 @@ pub enum Input {
     FieldFocus(bool),
     #[cfg(feature = "fields")]
     FieldTab(bool),
+    #[cfg(feature = "shell")]
+    SidebarWidth(u32),
     Expose,
     Tick,
     Close,

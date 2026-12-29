@@ -317,6 +317,15 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
         #[cfg(feature = "before-unload")]
         Input::Close if !host.request_close()? => (),
         Input::Close => return Ok(false),
+        #[cfg(feature = "shell")]
+        Input::SidebarWidth(width) => {
+            host.set_custom_sidebar(Some(display::paint::SidebarHost {
+                width,
+                height: 0,
+                top_inset: 44.0,
+                separated: false,
+            }))?;
+        }
         #[cfg(feature = "surfaces")]
         Input::Physical(..) | Input::BlurCanvas => (),
         Input::Expose | Input::Tick => (),

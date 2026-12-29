@@ -42,9 +42,11 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     // Resolve fonts and fixed image reductions while GTK opens the window.
     let measure = font.prepare(&plan);
     let images = raster::Opening::prepare(images, &plan, channels.scale);
+    let mut initial_sidebar = None;
     let (w, h) = loop {
         match channels.events.recv() {
             Ok(Action::Size(w, h)) => break (w, h),
+            Ok(Action::Sidebar(sb)) => initial_sidebar = Some(sb),
             // A sibling may finish a submission before this window maps.
             Ok(Action::Wake) => continue,
             Ok(action @ (Action::Appearance(_) | Action::Screen(_))) => {
@@ -157,6 +159,9 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     }
     if size != host.size() {
         host.set_viewport(size, 1.);
+    }
+    if let Some(sb) = initial_sidebar {
+        host.set_custom_sidebar(Some(sb))?;
     }
     host.settle()?;
     #[cfg(feature = "commands")]

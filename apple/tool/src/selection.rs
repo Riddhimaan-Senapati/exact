@@ -1290,9 +1290,10 @@ pub fn appearance_effects(plan: &Plan) -> bool {
 
 pub use exact_core_plan::route_sheets;
 
-/// An inspector attaches beside a page of a split. Without one it is only a sheet.
+/// An inspector attaches beside a page of a split or a custom sidebar. Without one it is only a sheet.
 pub fn attached_inspectors(plan: &Plan) -> bool {
-    !plan.route_inspectors.is_empty() && !plan.route_splits.is_empty()
+    !plan.route_inspectors.is_empty()
+        && (!plan.route_splits.is_empty() || exact_core_link::plan_uses_custom_sidebar(plan))
 }
 
 pub fn autofocus(plan: &Plan) -> bool {

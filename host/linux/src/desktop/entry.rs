@@ -307,10 +307,14 @@ pub(super) fn new_window(name: &str) -> gtk4::Window {
         .build()
 }
 
-// GTK needs the title bar before the window is realized. A later route
-// or dialog can need Back even if the first frame does not.
+// GTK needs the title bar before the window is realized. A later route,
+// dialog, or custom sidebar can need header controls even if the first frame does not.
 pub(super) fn system_titlebar(plan: &exact_plan::Plan) -> bool {
-    plan.router.is_none() && !may_show_dialog(plan)
+    plan.router.is_none() && !may_show_dialog(plan) && !has_custom_sidebar(plan)
+}
+
+pub(super) fn has_custom_sidebar(plan: &exact_plan::Plan) -> bool {
+    exact_core_link::plan_uses_custom_sidebar(plan)
 }
 
 pub(super) fn may_show_dialog(plan: &exact_plan::Plan) -> bool {
@@ -324,16 +328,26 @@ pub(super) fn may_show_dialog(plan: &exact_plan::Plan) -> bool {
     })
 }
 
-pub(super) fn back_button(
+pub(super) fn header_controls(
     window: &gtk4::Window,
     system_titlebar: bool,
+    custom_sidebar: bool,
     input: Sender<Action>,
     visit: Rc<Cell<Option<u64>>>,
-) -> Option<gtk4::Button> {
+) -> (Option<gtk4::Button>, Option<gtk4::ToggleButton>) {
     if system_titlebar {
-        return None;
+        return (None, None);
     }
     let header = gtk4::HeaderBar::new();
+    let sidebar = custom_sidebar.then(|| {
+        let button = gtk4::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .active(true)
+            .tooltip_text("Hide Sidebar")
+            .build();
+        header.pack_start(&button);
+        button
+    });
     let back = gtk4::Button::with_label("Back");
     back.set_visible(false);
     header.pack_start(&back);
@@ -343,7 +357,17 @@ pub(super) fn back_button(
             let _ = input.send(Action::Back(v));
         }
     });
-    Some(back)
+    (Some(back), sidebar)
+}
+
+#[cfg(test)]
+pub(super) fn back_button(
+    window: &gtk4::Window,
+    system_titlebar: bool,
+    input: Sender<Action>,
+    visit: Rc<Cell<Option<u64>>>,
+) -> Option<gtk4::Button> {
+    header_controls(window, system_titlebar, false, input, visit).0
 }
 
 /// GTK gets no parent window. It would use the window again when the program has started, and by

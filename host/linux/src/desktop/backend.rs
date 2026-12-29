@@ -385,6 +385,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             Action::Size(w, h) => self.resize(worker::dimensions(w, h)?),
+            Action::Sidebar(sb) => self.set_custom_sidebar(Some(sb)),
             Action::Scroll(t, position) => self.report_scroll(t.node, position),
             Action::Hint(opener) => {
                 self.show_hint(opener.map(|t| t.node));

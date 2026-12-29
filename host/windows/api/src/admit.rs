@@ -271,6 +271,7 @@ const PROPS: &[PropId] = {
         NavigationKey,
         NavigationBack,
         NavigationBar,
+        NavigationPresentation,
         NavigationScroll,
         NavigationSource,
         Virtualized,

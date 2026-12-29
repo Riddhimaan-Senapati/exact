@@ -15,6 +15,7 @@ struct Options {
     drag: drag::Store,
     entry: LaunchUrl,
     system_titlebar: bool,
+    custom_sidebar: bool,
     skip_theme_row: bool,
     #[cfg(feature = "commands")]
     slider: bool,
@@ -137,6 +138,7 @@ impl Options {
             #[cfg(feature = "surfaces")]
             surfaces: surface::App::new(app),
             system_titlebar: entry::system_titlebar(plan),
+            custom_sidebar: entry::has_custom_sidebar(plan),
             skip_theme_row: plan.nodes.iter().all(visual),
             #[cfg(feature = "commands")]
             slider: exact_core_plan::needs_slider(plan),

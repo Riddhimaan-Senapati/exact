@@ -73,6 +73,7 @@ pub mod regions;
 mod reorder;
 mod screen;
 mod scroll;
+mod sidebar;
 mod text;
 #[cfg(feature = "tray")]
 mod tray;
@@ -186,6 +187,7 @@ struct WindowState {
     layers: layers::Display,
     editors: Rc<native::Editors>,
     body: gtk4::ScrolledWindow,
+    sidebar: Option<sidebar::SidebarPane>,
     card: Rc<native::DialogSlot>,
     card_background: native::Background,
     veil: native::veil::Veil,
@@ -206,12 +208,13 @@ struct WindowState {
 }
 
 impl WindowState {
-    fn container(&self, parent: Option<Target>, modal: bool) -> &Fixed {
+    fn container(&self, parent: Option<Target>, modal: bool, sidebar: bool) -> &Fixed {
         match parent {
             #[cfg(feature = "commands")]
             Some(t) if let Some(pane) = self.workspace.as_ref().and_then(|w| w.pane(t)) => pane,
             Some(t) => self.widgets[&t].container(),
             None if modal => self.card.popup(),
+            None if sidebar => &self.sidebar.as_ref().unwrap().fixed,
             None => &self.fixed,
         }
     }
@@ -358,6 +361,7 @@ impl WindowState {
         let veil = frame.dialog.as_ref().and_then(|modal| modal.veil);
         self.veil.set(&self.layers.root, &self.body, veil);
         let mut extent = (320, 360);
+        let mut sidebar_extent = (sidebar::MIN_WIDTH, 1);
         let mut mounts = Vec::new();
         let mut order = Vec::new();
         #[cfg(feature = "transfers")]
@@ -460,7 +464,7 @@ impl WindowState {
                     if new.widget.is::<Button>() {
                         attach_button = true;
                     } else {
-                        let parent = self.container(c.parent, c.modal);
+                        let parent = self.container(c.parent, c.modal, c.sidebar);
                         let next = controls.as_slice().first();
                         pending = scroll::NewRow::put(parent, &new.widget, &c, next, &old);
                     }
@@ -469,7 +473,7 @@ impl WindowState {
             };
             let mut joins = !reuse;
             if reuse && !popup {
-                let home = self.container(c.parent, c.modal);
+                let home = self.container(c.parent, c.modal, c.sidebar);
                 let away = native.widget.parent();
                 if away.as_ref() != Some(home.upcast_ref()) {
                     // A box or button that changes its role gets a new widget, and what it
@@ -499,7 +503,7 @@ impl WindowState {
             native.apply(&c, frame.edit, &mut self.sources);
             // GTK exposes buttons, including pickers, when they acquire a parent.
             if attach_button {
-                self.container(c.parent, c.modal).put(
+                self.container(c.parent, c.modal, c.sidebar).put(
                     &native.widget,
                     c.rect.x.into(),
                     c.rect.y.into(),
@@ -562,7 +566,7 @@ impl WindowState {
                     part,
                 });
             }
-            let container = self.container(c.parent, c.modal);
+            let container = self.container(c.parent, c.modal, c.sidebar);
             if let Some(row) = ready {
                 row.show(container, &native.widget, c.rect);
             } else if let Some(rest) = &native.pose {
@@ -592,8 +596,13 @@ impl WindowState {
             if c.pinned {
                 self.pins.add(&native.widget);
             } else if !c.modal && c.parent.is_none() {
-                extent.0 = extent.0.max(c.rect.x.saturating_add(c.rect.w));
-                extent.1 = extent.1.max(c.rect.y.saturating_add(c.rect.h));
+                let target_extent = if c.sidebar {
+                    &mut sidebar_extent
+                } else {
+                    &mut extent
+                };
+                target_extent.0 = target_extent.0.max(c.rect.x.saturating_add(c.rect.w));
+                target_extent.1 = target_extent.1.max(c.rect.y.saturating_add(c.rect.h));
             }
             if !reuse
                 && autofocus.is_none()
@@ -747,6 +756,11 @@ impl WindowState {
             update(mounts, order, frame.receipt);
         }
         self.ground.set_size_request(extent.0, extent.1);
+        if let Some(sidebar) = &self.sidebar {
+            sidebar
+                .ground
+                .set_size_request(sidebar_extent.0, sidebar_extent.1);
+        }
         ground.drawn.set(false);
         let receipt = Some(frame.receipt.id);
         #[cfg(feature = "origin")]
@@ -834,7 +848,25 @@ async fn session(
     overlay.add_overlay(&fixed);
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let root = gtk4::Overlay::new();
-    root.set_child(Some(&scroll));
+    #[cfg(not(feature = "commands"))]
+    let (input, events) = mpsc::channel();
+    let visit = Rc::new(Cell::new(None));
+    let (back, sidebar_toggle) = entry::header_controls(
+        &window,
+        options.system_titlebar,
+        options.custom_sidebar,
+        input.clone(),
+        visit.clone(),
+    );
+    let sidebar_toggle_keys = sidebar_toggle.clone();
+    let sidebar = options
+        .custom_sidebar
+        .then(|| sidebar::SidebarPane::new(&scroll, sidebar_toggle, input.clone()));
+    if let Some(pane) = &sidebar {
+        root.set_child(Some(&pane.paned));
+    } else {
+        root.set_child(Some(&scroll));
+    }
     #[cfg(feature = "origin")]
     ground
         .imp()
@@ -844,8 +876,6 @@ async fn session(
     if let Some(signal) = options.sample_failure {
         regions::warn(&root, signal);
     }
-    #[cfg(not(feature = "commands"))]
-    let (input, events) = mpsc::channel();
     let editors = native::Editors::watch(&window, input.clone());
     #[cfg(feature = "commands")]
     let workspace = port
@@ -868,13 +898,6 @@ async fn session(
     if window.child().is_none() {
         window.set_child(Some(&root));
     }
-    let visit = Rc::new(Cell::new(None));
-    let back = entry::back_button(
-        &window,
-        options.system_titlebar,
-        input.clone(),
-        visit.clone(),
-    );
     let keys = gtk4::EventControllerKey::new();
     let tx = input.clone();
     let visible = visit.clone();
@@ -882,9 +905,18 @@ async fn session(
     let focused = editors.clone();
     let weak = window.downgrade();
     keys.connect_key_pressed(move |_, key, _, mods| {
+        let mask = mods & gtk4::accelerator_get_default_mod_mask();
+        let toggle_sidebar = key == gdk::Key::F9 && mask.is_empty()
+            || matches!(key, gdk::Key::s | gdk::Key::S)
+                && mask == (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
+        if toggle_sidebar {
+            if let Some(btn) = &sidebar_toggle_keys {
+                btn.set_active(!btn.is_active());
+                return glib::Propagation::Stop;
+            }
+        }
         if (key == gdk::Key::Escape && modal.is_open())
-            || key == gdk::Key::Left
-                && (mods & gtk4::accelerator_get_default_mod_mask()) == gdk::ModifierType::ALT_MASK
+            || key == gdk::Key::Left && mask == gdk::ModifierType::ALT_MASK
         {
             if weak.upgrade().is_some_and(|w| focused.composing(&w)) {
                 return glib::Propagation::Proceed;
@@ -1079,6 +1111,7 @@ async fn session(
         layers: layers::Display::new(&root, &window, input.clone(), options.hint_delays),
         editors,
         body: scroll,
+        sidebar,
         card,
         card_background: native::Background::default(),
         veil: Default::default(),

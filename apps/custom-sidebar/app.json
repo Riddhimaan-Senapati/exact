@@ -2,7 +2,7 @@
   "name": "Custom Sidebar",
   "short_name": "Sidebar",
   "id": "com.exact.custom-sidebar",
-  "start_url": "/",
+  "start_url": "/info",
   "display": "standalone",
   "theme_color": "#ffffff",
   "background_color": "#ffffff",

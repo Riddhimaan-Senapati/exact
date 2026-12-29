@@ -271,6 +271,7 @@ pub struct TerminalNodeMeta {
     pub image_source: Option<String>,
     pub object_fit: u32,
     pub semantic_tag: Option<String>,
+    pub custom_sidebar: bool,
     pub aria_keyshortcuts: Option<String>,
     pub secure: bool,
     pub role_log: bool,

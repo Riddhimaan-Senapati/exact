@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub(crate) struct Navigation {
     pub hidden: BTreeSet<u32>,
+    pub inspectors: BTreeSet<u32>,
     transparent: BTreeSet<u32>,
     pub expand: Vec<(u32, i32)>,
     pub visit: u64,
@@ -29,12 +30,21 @@ impl Navigation {
         }
         let stack = entries.iter().map(|(entry, _)| entry);
         let mut stack = stack.filter(|e| e.stack().is_some() == active.is_some());
+        let inspector_kind = exact_scene::Presentation::Inspector as u32;
+        for (entry, _) in &entries {
+            if entry.presentation == inspector_kind && entry.node != 0 {
+                result.inspectors.insert(entry.node);
+            }
+        }
         // A modal route can wait for its node. It blocks once there is a page below it.
+        // An inspector route floats beside its page rather than covering or dimming it.
         result.modal = stack
             .clone()
-            .any(|e| e.modal_group != 0 && !e.presenter_live())
+            .any(|e| e.modal_group != 0 && !e.presenter_live() && e.presentation != inspector_kind)
             && stack.any(|e| e.node != 0);
-        result.hidden.extend(scene.cover_roots());
+        if result.inspectors.is_empty() {
+            result.hidden.extend(scene.cover_roots());
+        }
 
         // An inactive panel can still cover the editor before any of its
         // routes mount. Multiple tabs can also share one visible panel.

@@ -580,6 +580,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 false
             }
         };
+        #[cfg(not(exact_native))]
+        let custom_sidebar = row
+            .properties
+            .string(exact_core::scene_delta::StringProperty::SemanticTag)
+            .is_some_and(|tag| tag == "aside")
+            && row.properties.carried().is_some_and(|c| {
+                matches!(
+                    c.get(PropId::ToolbarPlacement as u16),
+                    Some(exact_core::scene_delta::columns::Value::Str(s))
+                        if s.with_str(|w| w == "sidebar")
+                )
+            });
         #[cfg(exact_native)]
         let mounted = mounted
             || sidebar
@@ -587,6 +599,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             || dialog
             || (next.is_none() && session.has_content_owner(slot))
             || crate::carried::controller_child(snapshot, owner.node);
+        #[cfg(not(exact_native))]
+        let mounted =
+            mounted || custom_sidebar || (next.is_none() && session.has_content_owner(slot));
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
             #[cfg(exact_names_issuers)]
             {

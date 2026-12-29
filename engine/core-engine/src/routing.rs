@@ -85,6 +85,37 @@ impl Entries {
     }
 }
 
+fn has_custom_sidebar(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|n| {
+        let mut aside = false;
+        let mut sidebar = false;
+        let mut plain = false;
+        for id in n.bindings.iter() {
+            let b = plan.binding(id);
+            if b.kind == exact_plan::BindingKind::Prop
+                && b.id == PropId::SemanticTag as u16
+                && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
+                    .is_some_and(|s| plan.str(exact_plan::StrId(s)) == "aside")
+            {
+                aside = true;
+            } else if b.kind == exact_plan::BindingKind::Prop
+                && b.id == PropId::ToolbarPlacement as u16
+                && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
+                    .is_some_and(|s| plan.str(exact_plan::StrId(s)) == "sidebar")
+            {
+                sidebar = true;
+            } else if b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_core_plan::vocab::StyleId::Appearance as u16
+                && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
+                    .is_some_and(|s| plan.str(exact_plan::StrId(s)) == "none")
+            {
+                plain = true;
+            }
+        }
+        aside && sidebar && !plain
+    })
+}
+
 fn inspected_pair(router: &Router, entries: &Entries, plan: &Plan) -> Option<(u64, u64)> {
     let tab = router.tabs.iter().find(|t| t.name == router.tab)?;
     let [.., detail, info] = tab.stack.as_slice() else {
@@ -92,8 +123,10 @@ fn inspected_pair(router: &Router, entries: &Entries, plan: &Plan) -> Option<(u6
     };
     let base = entries.rows.get(&detail.id)?.0;
     let panel = entries.rows.get(&info.id)?.0;
+    let split_or_sidebar =
+        base.column > 0 || (plan.route_splits.is_empty() && has_custom_sidebar(plan));
     (base.modal_group == 0
-        && base.column > 0
+        && split_or_sidebar
         && (panel.presentation == Presentation::Sheet as u32
             || panel.presentation == Presentation::Inspector as u32)
         && plan
@@ -322,6 +355,16 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
         .flatten();
     if let Some((_, visit)) = pair {
         entries.rows.get_mut(&visit).unwrap().0.presentation = Presentation::Inspector as u32;
+    }
+    #[cfg(exact_host_appkit)]
+    if plan.route_splits.is_empty() && pair.is_some() {
+        let (outlet_x, outlet_w, _, _) = outlet_geometry(session, geom.width_px);
+        entries.inspector_column = Some(exact_route::ColumnRect {
+            column: 0,
+            x_px: outlet_x,
+            width_px: outlet_w,
+            visible: true,
+        });
     }
     // The placeholder starts its own column on the selected tab. Portable
     // entries count from the first tab, native entries from the selected root.

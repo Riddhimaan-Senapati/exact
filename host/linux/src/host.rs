@@ -502,6 +502,10 @@ pub struct Host<
     dialogs: Option<Box<dialogs::Dialogs>>,
     /// The finger on the display.
     contact: Option<pointer::Contact>,
+    /// Native host sidebar state (`Some` when GTK 4 or Win32 hosts `aside toolbarPlacement="sidebar"`).
+    sidebar_host: Option<crate::paint::SidebarHost>,
+    /// Last applied `(node, generation, width, height, top_inset)` passed to `engine.update_owner`.
+    sidebar_owner: Option<(u32, u32, u32, u32, u32)>,
 }
 
 #[cfg(feature = "loopback")]
@@ -711,12 +715,85 @@ impl<
         self.settle()
     }
 
+    /// Configure the native host sidebar (GTK 4 `Paned` or Win32 Fluent pane) for
+    /// `aside toolbarPlacement="sidebar"`.
+    pub fn set_custom_sidebar(
+        &mut self,
+        sidebar: Option<crate::paint::SidebarHost>,
+    ) -> Result<(), String> {
+        if self.sidebar_host == sidebar {
+            return Ok(());
+        }
+        self.sidebar_host = sidebar;
+        let size = self.size;
+        self.set_viewport(size, 1.);
+        self.sync_custom_sidebar();
+        self.settle()
+    }
+
+    /// Whether the currently applied revision has a mounted `aside toolbarPlacement="sidebar"`.
+    pub fn has_custom_sidebar(&self) -> bool {
+        self.companion.nodes.values().any(|m| m.custom_sidebar)
+    }
+
+    pub(crate) fn sync_custom_sidebar(&mut self) -> bool {
+        let Some(sb) = self.sidebar_host else {
+            return false;
+        };
+        let found = self.companion.nodes.iter().find_map(|(&node, m)| {
+            let gen = self.snapshot.item(node)?.node.generation;
+            m.custom_sidebar.then_some((node, gen))
+        });
+        let Some((node, generation)) = found else {
+            self.sidebar_owner = None;
+            return false;
+        };
+        let w = sb.width.max(1);
+        let h = if sb.height > 0 {
+            sb.height
+        } else {
+            self.size.1
+        }
+        .max(1);
+        let top_bits = sb.top_inset.to_bits();
+        let next_key = (node, generation, w, h, top_bits);
+        if self.sidebar_owner == Some(next_key) {
+            return false;
+        }
+        let sample = exact_engine_api::OwnerSample {
+            width: w as f32,
+            height: h as f32,
+            safe_area: exact_engine_api::SafeAreaInsets {
+                top: sb.top_inset,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            },
+            cover: 0,
+        };
+        let owner = exact_engine_api::ContentOwnerId { node, generation };
+        let verdict = self.engine.update_owner(owner, Some(sample));
+        if matches!(verdict, Verdict::Accepted | Verdict::Idle) {
+            self.sidebar_owner = Some(next_key);
+        }
+        verdict == Verdict::Accepted
+    }
+
     pub(crate) fn set_viewport(&mut self, size: (u32, u32), text_scale: f32) {
         self.size = size;
+        let engine_size = match self.sidebar_host {
+            Some(sb) if !sb.separated && sb.width > 0 => {
+                (size.0.saturating_sub(sb.width).max(1), size.1)
+            }
+            _ => size,
+        };
         self.engine.resize(Viewport {
             font: font::SIZE * text_scale,
-            ..viewport(size)
+            ..viewport(engine_size)
         });
+        if self.sidebar_host.is_some() {
+            self.sync_custom_sidebar();
+        }
         self.stale = true;
     }
 
@@ -975,6 +1052,9 @@ impl<
                             != companion.nodes.get(&node).and_then(|m| m.id.as_ref());
                 }
                 self.companion = companion;
+                if self.sidebar_host.is_some() {
+                    self.sync_custom_sidebar();
+                }
                 #[cfg(feature = "artwork")]
                 self.follow_artwork()?;
                 self.refresh_navigation();
