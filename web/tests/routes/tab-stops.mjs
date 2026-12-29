@@ -1315,6 +1315,37 @@ export function tabStopTests({test,tab,afterAll}) {
       await key(p,'ArrowDown','A');
       assert.equal(await p.evaluate(`${node('keys')}.textContent`),'1');
     }),300000);
+    test(`tab lists keep groups through text and leaf updates/${mode}`,()=>serve('local-menus',mode,async p=>{
+      const stops=await p.evaluate(`(async()=>{
+        const host=document.createElement('div'),status=document.createElement('span');
+        const menu=document.createElement('div'),first=document.createElement('button');
+        menu.role='menu';
+        menu.append(first,document.createElement('button'));
+        host.append(menu,status);
+        document.body.append(host);
+        await Promise.resolve();
+        const query=host.querySelectorAll;
+        let scans=0;
+        host.querySelectorAll=function(...args){scans++;return query.apply(this,args);};
+        const read=async()=>{
+          host.inert=!host.inert;
+          await Promise.resolve();
+          return first.tabIndex;
+        };
+        const before=await read();
+        status.textContent='Updated';
+        const after=await read();
+        status.replaceChildren(document.createElement('i'));
+        const disabled=await read();
+        const work=scans;
+        const extra=menu.cloneNode(true);
+        host.append(extra);
+        await read();
+        await read();
+        return [before,after,disabled,extra.firstChild.tabIndex,work];
+      })()`);
+      assert.deepEqual(stops,[-1,0,-1,-1,1]);
+    }),300000);
     test(`tab lists menu popovers close behind Tab/${mode}`,()=>serve('local-menus',mode,menus),300000);
     test(`tab lists history and reload/${mode}`,()=>serve('routed-history',mode,history),300000);
     test(`tab lists authored key and live hiding/${mode}`,()=>serve('local-live',mode,async p=>{

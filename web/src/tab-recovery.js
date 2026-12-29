@@ -116,7 +116,9 @@ function scan(node,add,lists){
 }
 let groupLists;
 new MutationObserver(records=>{
-    if(records.some(r=>!r.attributeName||r.attributeName==='role'))groupLists=null;
+    if(groupLists&&records.some(({attributeName,addedNodes,removedNodes})=>attributeName?
+        attributeName==='role':[...addedNodes,...removedNodes].some(n=>n.childElementCount||n.matches?.(groups))))
+        groupLists=null;
     const dirty=new Set(),add=p=>dirty.add(p);
     /*panels{*/
     const panel='[role=tabpanel]';
