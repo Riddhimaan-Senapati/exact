@@ -84,14 +84,9 @@ fn start_mock_dev_server() -> (u16, Arc<Mutex<ServerState>>) {
     (port, state)
 }
 
-/// Exercises `apple/development/LiveReload.swift` compiled for the iOS simulator SDK against a
-/// loopback HTTP server: revision 1 supplies both plan and bytecode, revision 2 returns 200 for
-/// plan and 404 for bytecode (must be refused without reloading or mixing plan 2 with ibc 1),
-/// and revision 3 delivers a complete pair that recovers cleanly.
-#[test]
+/// Check the revision, page and transport after a refused replacement.
 #[cfg(target_os = "macos")]
-#[ignore = "boots an isolated iOS simulator"]
-fn live_reload_refuses_partial_revision_and_recovers_on_complete_revision() {
+fn check_replacement(device: &exact_apple_tool::simulator::Simulator) {
     let (port, _state) = start_mock_dev_server();
     let dir = tempfile::tempdir().unwrap();
     let harness = dir.path().join("Harness.swift");
@@ -283,11 +278,6 @@ struct LiveReloadCheck {{
         String::from_utf8_lossy(&compile.stderr)
     );
 
-    let device = exact_apple_tool::simulator::Simulator::fresh_named(&format!(
-        "ios-live-reload-probe-{}",
-        std::process::id()
-    ))
-    .unwrap();
     let spawn = device.run_probe(&binary).unwrap();
     let stdout = String::from_utf8_lossy(&spawn.stdout);
     let stderr = String::from_utf8_lossy(&spawn.stderr);
@@ -297,15 +287,8 @@ struct LiveReloadCheck {{
     );
 }
 
-/// Full end-to-end stamped resident development host (`Hello.app`) live reload test on an isolated
-/// iOS simulator:
-/// - Stamps a real `Hello.app` with `EXACT_IOS_LIVE_SERVER` pointing at a local loopback server.
-/// - Initial launch runs bundled v0 (posts "V0").
-/// - Revision 1 serves complete paired `ios.plan` + `ios.sites` + `ios.ibc` (posts "V1-r1").
-/// - Revision 2 returns 200 for `ios.plan` and 404 for `ios.ibc`; host must refuse without
-///   reloading or mixing plan 2 with bytecode 1.
-/// - Revision 3 serves a complete paired `ios.plan` + `ios.sites` + `ios.ibc` (posts "V3-r3"); host
-///   must recover and reload cleanly.
+/// Run the Swift probe and the stamped host on the same device. The host must post V0,
+/// V1-r1 and V3-r3 in order, skipping the revision whose bytecode is missing.
 #[test]
 #[cfg(target_os = "macos")]
 #[ignore = "builds and launches the stamped resident iOS host on an isolated simulator"]
@@ -475,6 +458,7 @@ fn stamped_resident_host_live_reloads_refuses_partial_and_recovers() {
     let mut device =
         simulator::Simulator::fresh_named(&format!("ios-live-reload-host-{}", std::process::id()))
             .unwrap();
+    check_replacement(&device);
     device.install(&publication).unwrap();
     device
         .start(&publication, &["--interactive", "--url", "exact3:///"])

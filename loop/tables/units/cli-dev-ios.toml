@@ -1,11 +1,11 @@
-check = "EXACT_DEV_EMIT_IOS=1 cargo test -p exact-cli -p exact-apple-tool --lib --test all --test live_reload -- --exact --include-ignored --test-threads=1 --nocapture build_ios::dev::dev_ios_once_builds_hello_and_refuses_a_repeated_override ops::dev::server::tests::live_ios_server_keeps_the_installed_rust_library build::swift_hooks::tests::ibex_carrier_hooks_are_empty_stubs_until_opted_in live_reload_refuses_partial_revision_and_recovers_on_complete_revision stamped_resident_host_live_reloads_refuses_partial_and_recovers"
+check = "EXACT_DEV_EMIT_IOS=1 cargo test -p exact-cli -p exact-apple-tool --lib --test all --test live_reload -- --exact --include-ignored --test-threads=1 --nocapture build_ios::dev::dev_ios_once_builds_hello_and_refuses_a_repeated_override ops::dev::server::tests::live_ios_server_keeps_the_installed_rust_library build::swift_hooks::tests::ibex_carrier_hooks_are_empty_stubs_until_opted_in stamped_resident_host_live_reloads_refuses_partial_and_recovers"
 
 builds = "The command builds the development app in a Cargo directory of its own."
 
 exclusive = ["simulator", "build:apple-catalogue", "cache:apple-resident-live"]
 
-# Allow 220 s for the build and refusal, then 290 s for three simulator checks sharing a host.
-hourly_seconds = 510.0
+# Allow 220 s for Hello, 194 s for the calls host and 66 s for both simulator runs.
+hourly_seconds = 480.0
 
 unavailable_exit = 77
 
