@@ -352,3 +352,19 @@ fn a_failed_script_wakes_the_waiting_workers() {
         assert_eq!(waited.recv_timeout(limit), Ok(true), "panics: {panics}");
     }
 }
+
+#[test]
+fn indexed_single_rows_keep_the_key_and_skip_the_occurrence_map() {
+    let source = two_pages(
+        "",
+        r#"for outer in ["a", "b"] key=outer
+  for name, i in [outer] key=name
+    text `${name} ${i}` id="entry""#,
+        "",
+    );
+    let (site, _) = publish(&source, false, 1, true);
+    let page = String::from_utf8_lossy(&site.files["index.html"]);
+    assert!(page.contains(r#"["a","b"].map((v,i)=>[v,i])"#));
+    assert!(page.contains("([items[0],0],"));
+    assert!(page.contains("$ids.push(id);try{return row(v,id,s)}finally{$ids.pop()}"));
+}

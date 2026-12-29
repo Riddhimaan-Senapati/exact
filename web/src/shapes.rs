@@ -34,6 +34,7 @@ pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
+    single_row: Option<String>,
     retained: bool,
     literals: bool,
 }
@@ -205,6 +206,20 @@ impl ViewFunctions {
             _ => format!("[{}],k", env.join(",")),
         };
         self.declare(&format!("{params}{flag}"), &format!("return {expr}"))
+    }
+
+    /// The only occurrence of a key always has ordinal zero. Keep its
+    /// scoped IDs active until the row returns, including on refusal.
+    pub fn single_row(&mut self, plan: &Plan) -> &str {
+        if self.single_row.is_none() {
+            let body = if crate::projection::nodes::scoped_ids(plan) {
+                "const id=JSON.stringify(key(v,s))+':0';$ids.push(id);try{return row(v,id,s)}finally{$ids.pop()}"
+            } else {
+                "return row(v,JSON.stringify(key(v,s))+':0',s)"
+            };
+            self.single_row = Some(self.declare("v,key,row,s", body));
+        }
+        self.single_row.as_deref().unwrap()
     }
 
     pub fn retained(&mut self) -> &'static str {

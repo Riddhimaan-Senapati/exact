@@ -322,6 +322,18 @@ pub(super) fn emit(
                 format!(
                     "viewportEach({id},[{selectors}],{list_expr},{key},{row},[k{parent}]{source})"
                 )
+            } else if let Some(item) = list_expr
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix("].map((v,i)=>[v,i])"))
+                .filter(|_| {
+                    joined
+                        && !census.development
+                        && crate::list_hint::literal_list_count(plan, plan.regions[id].subject)
+                            == Some(1)
+                })
+            {
+                let one = census.view_functions.single_row(plan);
+                format!("{one}([{item},0],{key},{row},[k{parent}])")
             } else {
                 format!("each({list_expr},{key},{row},[k{parent}])")
             }
