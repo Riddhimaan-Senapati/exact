@@ -62,6 +62,7 @@ pub(super) fn split(
     if resume.column == 0 && resume.after.is_none() {
         column.next = Some(Resume {
             column: 1,
+            used: Z,
             start: top,
             after: Some(boundary),
             open: Vec::new(),
@@ -85,6 +86,7 @@ pub(super) fn split(
         column.inserted.push(id);
         column.next = Some(Resume {
             column: 2,
+            used: Z,
             start: top,
             after: Some(Break {
                 owner: f.node,

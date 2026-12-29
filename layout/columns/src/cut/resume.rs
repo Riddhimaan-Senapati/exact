@@ -20,6 +20,7 @@ impl Resume {
         let after = self.after;
         let words = [
             self.column,
+            self.used.raw() as u32,
             self.start.raw() as u32,
             u32::from(after.is_some()),
             after.map_or(0, |at| at.owner.index),
@@ -45,7 +46,7 @@ impl Resume {
             .chunks(4)
             .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
             .collect();
-        let [column, start, has_after, index, generation, ordinal, forced, open @ ..] =
+        let [column, used, start, has_after, index, generation, ordinal, forced, open @ ..] =
             words.as_slice()
         else {
             return None;
@@ -55,6 +56,7 @@ impl Resume {
         }
         Some(Self {
             column: *column,
+            used: U::from_raw(*used as i32),
             start: U::from_raw(*start as i32),
             after: (*has_after != 0).then_some(Break {
                 owner: NodeKey {
@@ -90,6 +92,7 @@ impl Resume {
         });
         Resume {
             column: self.column,
+            used: self.used,
             start: self.start + delta,
             after,
             open: self.open.clone(),
@@ -114,7 +117,7 @@ impl Resume {
             (None, None) => true,
             _ => false,
         };
-        after && self.start == old.start + delta && self.open == old.open
+        after && self.used == old.used && self.start == old.start + delta && self.open == old.open
     }
 
     /// The block offset in the unbroken content where the column starts.
@@ -142,6 +145,7 @@ impl Resume {
         .map_err(|_| refuse("margin across a break"))?;
         Ok(Self {
             column: 0,
+            used: Z,
             start: c.offset.y - following_margin(ctx, c.fragment, margin.top)?,
             after: Some(Break {
                 owner: content.node,

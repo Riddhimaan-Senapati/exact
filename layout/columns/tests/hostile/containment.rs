@@ -836,6 +836,50 @@ fn balanced_pieces(
 }
 
 #[test]
+fn capped_columns_account_for_the_size_of_each_indivisible_child() {
+    for (height, padding, children, expected) in [
+        (70., 10., &[90., 10.][..], &[(80., 10.), (0., 0.)][..]),
+        (95., 5., &[60., 5.], &[(60., 0.), (40., 5.)]),
+        (95., 10., &[90.], &[(90., 0.), (15., 10.)]),
+        (
+            100.,
+            10.,
+            &[20., 60., 5.],
+            &[(40., 0.), (60., 0.), (10., 10.)],
+        ),
+        (
+            190.,
+            10.,
+            &[60., 60., 30.],
+            &[(60., 0.), (60., 0.), (40., 0.), (40., 10.)],
+        ),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(40.), ColumnFill::Balance));
+        let mut wrapper = block(Some(height));
+        wrapper.padding[2] = LengthValue::Px(padding);
+        let parent = tree.insert(Some(root), wrapper);
+        for &h in children {
+            let mut child = block(Some(h));
+            child.size_containment_mut();
+            tree.insert(Some(parent), child);
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let row = job.arena().get(id);
+        let pieces: Vec<_> = row
+            .children
+            .iter()
+            .map(|p| {
+                let f = job.arena().get(p.fragment);
+                (f.size.height.to_f64(), f.padding.bottom.to_f64())
+            })
+            .collect();
+        assert_eq!(pieces, expected, "{height} {padding} {children:?}");
+    }
+}
+
+#[test]
 fn a_continuation_deducts_the_full_height_of_the_earlier_column() {
     for fixed in [false, true] {
         let mut wrapper = block(fixed.then_some(77.));

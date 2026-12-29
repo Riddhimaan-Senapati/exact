@@ -4,6 +4,7 @@ use super::*;
 
 pub(crate) struct ConstrainedBlock {
     node: NodeKey,
+    outer: PlacedChild,
     /// Distance from the start of the row to the specified or minimum border end.
     bound: U,
     fixed: Option<FixedStart>,
@@ -134,6 +135,7 @@ impl ConstrainedBlock {
         let collapsed = !fixed && decoration == Z && bound <= end;
         Ok(Some(Self {
             node: block.node,
+            outer: *outer,
             bound: margin + bound,
             fixed: fixed.then_some(FixedStart {
                 margin,
@@ -162,21 +164,22 @@ impl ConstrainedBlock {
         height.max(self.decoration)
     }
 
-    /// The column consumes its full height even when the next child
-    /// resumes earlier in the unbroken flow. Overflow can continue past
-    /// the last nonempty piece of a fixed-height block.
-    pub(super) fn band(&self, from: &Resume, limit: U) -> Band {
-        let mut used = crate::unit(i64::from(from.column) * i64::from(limit.raw()));
-        if let Some(fixed) = &self.fixed {
-            if from.column > 0 {
-                used = used.max(fixed.first.end);
-            }
-        }
-        let remaining = self.bound - used;
-        let inner = remaining - self.decoration;
-        let past = from
+    /// Each column consumes at least its height. An indivisible first
+    /// child can extend that distance past the column end. The block
+    /// itself can finish before the child's overflow does.
+    pub(super) fn band(&self, ctx: &StepContext<'_>, from: &Resume, limit: U) -> Band {
+        let ordinal = from
             .after
-            .is_some_and(|b| b.owner == self.node && b.ordinal == u32::MAX);
+            .filter(|b| b.owner == self.node)
+            .map_or(0, |b| b.ordinal);
+        let block = ctx.arena.borrow(self.outer.fragment);
+        let extent = block.children.get(ordinal as usize).map_or(limit, |c| {
+            let child = ctx.arena.borrow(c.fragment);
+            limit.max(self.outer.offset.y + c.offset.y + child.size.height - from.start)
+        });
+        let remaining = self.bound - from.used;
+        let inner = remaining - self.decoration;
+        let past = ordinal == u32::MAX;
         let children = if past { Z } else { self.last_end - from.start };
         let natural = if past { Z } else { children + self.trailing };
         let border = if self.fixed.is_some() {
@@ -186,9 +189,12 @@ impl ConstrainedBlock {
         };
         // A break in free space can truncate the last margin. Keep the
         // end padding and border together on the last piece.
-        let split = children <= limit && remaining > limit && (inner > limit || inner > natural);
+        let split = children <= extent
+            && border > extent
+            && (inner > extent || inner > natural || extent > limit);
         Band {
             node: self.node,
+            extent,
             border_end: from.start
                 + if past {
                     border.max(self.decoration)
@@ -196,7 +202,7 @@ impl ConstrainedBlock {
                     border
                 },
             content_end: from.start + border.max(children),
-            split: split.then(|| from.start + inner.min(limit)),
+            split: split.then(|| from.start + inner.min(extent).max(children)),
             exhausted: self.fixed.is_some() && remaining <= Z && !past,
         }
     }
@@ -230,6 +236,7 @@ impl ConstrainedBlock {
 #[derive(Clone, Copy)]
 pub(super) struct Band {
     pub node: NodeKey,
+    pub extent: U,
     pub border_end: U,
     pub content_end: U,
     pub split: Option<U>,

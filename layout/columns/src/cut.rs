@@ -37,6 +37,8 @@ const PERFECT: u8 = 3;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resume {
     column: u32,
+    /// Block size consumed by earlier pieces of a constrained block.
+    used: U,
     start: U,
     after: Option<Break>,
     open: Vec<(NodeKey, u32)>,
@@ -1028,6 +1030,7 @@ impl Pieces<'_, '_> {
                 ));
             }
             if !continues
+                && self.band.is_none_or(|b| b.node != frag.node)
                 && !whole
                 && style.display == Display::Block
                 && frag.children.iter().enumerate().any(|(i, c)| {
@@ -1197,7 +1200,10 @@ impl Pieces<'_, '_> {
         let band = self.band.filter(|b| b.node == frag.node);
         let piece_bottom = if let Some(b) = band {
             if continues {
-                b.split.unwrap_or(self.end).min(b.border_end).max(piece_top)
+                b.split
+                    .unwrap_or(self.start + b.extent)
+                    .min(b.border_end)
+                    .max(piece_top)
             } else {
                 b.border_end.max(piece_top)
             }
@@ -1370,7 +1376,7 @@ pub fn column_in(
         resume.after,
         segment.len().min(128),
     );
-    let band = block.map(|b| b.band(resume, limit));
+    let band = block.map(|b| b.band(ctx, resume, limit));
     cutter.band = band;
     cutter.scan(content, Z, false, None)?;
     // A negative margin can put the whole column above the row's origin.
@@ -1473,6 +1479,7 @@ pub fn column_in(
         children,
         next: chosen.map(|chosen| Resume {
             column: resume.column + 1,
+            used: band.map_or(Z, |b| resume.used + b.extent),
             start: chosen.pos,
             after: Some(chosen.at),
             open: std::mem::take(&mut pieces.next),
