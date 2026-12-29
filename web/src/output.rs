@@ -301,17 +301,24 @@ pub(crate) fn document_sheet(css: &str) -> String {
 
 /// Keep the script in place so it can still read its parent through document.currentScript.
 pub(crate) fn session_asset(activation: &str) -> Option<(String, String, &[u8])> {
+    let script = session_source(activation)?;
+    let (file, tag) = script_asset(script);
+    Some((file, tag, script.as_bytes()))
+}
+
+fn session_source(activation: &str) -> Option<&str> {
     let script = activation
         .strip_prefix("<script>")?
         .strip_suffix("</script>")?;
-    if script.contains("</script>") {
-        return None;
-    }
+    (!script.contains("</script>")).then_some(script)
+}
+
+pub(crate) fn script_asset(script: &str) -> (String, String) {
     let digest = Sha256::digest(script.as_bytes());
     let file = format!("assets/session.{}.js", &format!("{digest:x}")[..12]);
     let integrity = STANDARD.encode(digest);
     let tag = format!(r#"<script src="/{file}" integrity="sha256-{integrity}"></script>"#);
-    Some((file, tag, script.as_bytes()))
+    (file, tag)
 }
 
 /// Hash the final script after CSS expansion.
@@ -324,12 +331,23 @@ pub(crate) fn cache_session(
             .get_mut(document)
             .expect("a published document exists");
         let activation = std::str::from_utf8(&html[range.clone()]).expect("generated script");
-        let Some((file, tag, script)) = session_asset(activation) else {
+        let Some(script) = session_source(activation) else {
             continue;
         };
-        let bytes = script.to_vec();
-        html.splice(range.clone(), tag.bytes());
-        files.insert(file, bytes);
+        let parts = if script.len() >= 24 * 1024 * 1024 {
+            crate::regions::data_library::session_parts(script)
+        } else {
+            None
+        };
+        let mut tags = String::new();
+        let mut scripts = Vec::new();
+        for part in parts.unwrap_or_else(|| vec![script.to_owned()]) {
+            let (file, tag) = script_asset(&part);
+            tags.push_str(&tag);
+            scripts.push((file, part.into_bytes()));
+        }
+        html.splice(range.clone(), tags.bytes());
+        files.extend(scripts);
     }
 }
 

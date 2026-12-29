@@ -80,7 +80,9 @@ impl Activation {
         crate::resource::comma(context.iter().map(|(name, written)| {
             let initialized = declarations
                 .get(name.as_str())
-                .map_or(name == "r", |&i| self.statements[i].hoisted);
+                .map_or(name == "r" && self.source.starts_with(HEAD), |&i| {
+                    self.statements[i].hoisted
+                });
             if initialized && !self.bound[name].iter().any(|u| u.write) {
                 name.clone()
             } else {
@@ -508,4 +510,111 @@ pub(super) fn splice(
     }
     text.push_str(&source[at..range.end]);
     text
+}
+
+/// Compile a large client shell in parallel without delaying any of its code.
+/// Move only consecutive hoisted functions. The entry script stays in place
+/// and initializes all state after the browser authenticates every script.
+pub(crate) fn session_parts(script: &str) -> Option<Vec<String>> {
+    use crate::resource::comma;
+    let body = script.strip_prefix("(()=>{")?.strip_suffix("})();")?;
+    let a = read(&format!("export default function(){{{body}}}")).ok()?;
+    if !a.source[a.body.0..a.statements.first()?.start]
+        .trim()
+        .is_empty()
+        || [CONTEXT, VALUE, "$part", "$load", "__proto__", "eval"]
+            .iter()
+            .any(|&name| a.symbols.contains(name) || a.globals.iter().any(|(g, _)| g == name))
+        || ["document", "Object"]
+            .iter()
+            .any(|&name| a.bound.contains_key(name))
+    {
+        return None;
+    }
+    let run = a
+        .statements
+        .split(|s| !s.hoisted)
+        .filter(|run| !run.is_empty())
+        .max_by_key(|run| run.last().unwrap().end - run[0].start)?;
+    // Keep room for the entry script in the first group of requests.
+    let mut cuts = vec![];
+    let mut start = run[0].start;
+    for stmt in run {
+        if stmt.end - start >= script.len() / 4 && cuts.len() < 3 {
+            cuts.push(start..stmt.end);
+            start = stmt.end;
+        }
+    }
+    let count = cuts.len();
+    if count == 0 {
+        return None;
+    }
+    let owner = |at| cuts.iter().position(|r| r.contains(&at));
+    let declarations = a.declarations().collect::<BTreeMap<_, _>>();
+    if declarations.len() != a.declarations().count() {
+        return None;
+    }
+    let mut fields = BTreeMap::new();
+    let mut imports = BTreeSet::new();
+    let mut exports = vec![BTreeSet::new(); count];
+    let mut edits = vec![vec![]; count];
+    let mut locals = vec![BTreeSet::new(); count];
+    for (name, uses) in &a.bound {
+        let declaration = declarations.get(name.as_str()).map(|&i| &a.statements[i]);
+        let src = declaration.and_then(|s| owner(s.start));
+        let fixed = declaration.is_some_and(|s| s.hoisted) && !uses.iter().any(|u| u.write);
+        if src.is_some() && !fixed {
+            return None;
+        }
+        for u in uses {
+            let dst = owner(u.at);
+            if src == dst {
+                continue;
+            }
+            if u.destructures {
+                return None;
+            }
+            if let Some(i) = src {
+                exports[i].insert(name);
+            } else {
+                *fields.entry(name.clone()).or_insert(false) |= u.write;
+            }
+            match dst {
+                None => {
+                    imports.insert(name);
+                }
+                Some(i) if fixed => {
+                    locals[i].insert(name);
+                }
+                Some(i) => edits[i].extend(through(CONTEXT, name, u)),
+            }
+        }
+    }
+    // Publish every function before resolving imports. This also handles cycles.
+    // Mutable references keep reading and writing the entry script's bindings.
+    let mut parts = Vec::new();
+    for (i, range) in cuts.iter().enumerate() {
+        let moved = splice(&a.source, range.clone(), &edits[i], &[]);
+        let names = comma(&exports[i]);
+        let local = comma(&locals[i]);
+        let declare = if local.is_empty() {
+            String::new()
+        } else {
+            format!(",{local}")
+        };
+        parts.push(format!(
+            "(()=>{{let $c{declare};document.currentScript._link=$v=>{{\
+            $c=$v;Object.assign($c,{{{names}}});return ()=>({{{local}}}=$c)}};{moved}}})();"
+        ));
+    }
+    let fields = a.context_fields(&declarations, &fields);
+    let imports = comma(imports);
+    let rest = splice(&a.source, a.body.0..a.body.1, &[], &cuts);
+    parts.push(format!(
+        "(()=>{{const $c={{{fields}}},$load=[];while($load.length<{count}){{\
+        const $part=document.currentScript.previousElementSibling;\
+        $load.push($part._link($c));$part.remove()}}for(const $part of $load)$part();\
+        const{{{imports}}}=$c;{rest}}})();"
+    ));
+    Some(parts)
 }

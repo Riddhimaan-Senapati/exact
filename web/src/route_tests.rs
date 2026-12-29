@@ -897,3 +897,45 @@ routes nav:
     assert_eq!(one.matches("more than ten").count(), 1, "{one}");
     assert_eq!(page(4), one);
 }
+
+#[test]
+fn seeded_session_pins_each_script_and_keeps_the_entry_last() {
+    let script = "(()=>{let n=0;function inc(){n++;return read()}function read(){return {n}}function show(){return inc()}function twice(){show();return show()}document.title=twice().n})();";
+    let scripts = crate::regions::data_library::session_parts(script).unwrap();
+    assert!(scripts.len() >= 3);
+    let mut files = BTreeMap::new();
+    for script in &scripts {
+        let (path, tag) = output::script_asset(script);
+        assert!(tag.contains(&format!("src=\"/{path}\"")));
+        assert!(tag.contains(&format!(
+            "integrity=\"sha256-{}\"",
+            crate::chunk_api::inline_digest(script.as_bytes())
+        )));
+        files.insert(path, script.as_bytes().to_vec());
+    }
+    assert_eq!(files.len(), scripts.len());
+    unbound_tests::check(&files);
+    assert!(scripts.last().unwrap().contains("document.title=twice()"));
+    let mut program = "let last=null;const document={};".to_owned();
+    for script in &scripts {
+        program.push_str("document.currentScript={previousElementSibling:last,remove(){document.currentScript.previousElementSibling=this.previousElementSibling}};");
+        program.push_str(script);
+        program.push_str("last=document.currentScript;");
+    }
+    program.push_str("if(document.title!==2||last.previousElementSibling)throw Error('link');");
+    let output = crate::tests::bun::run(&program);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(scripts[0].contains("$c.n++"));
+    assert!(scripts.concat().contains("{n:$c.n}"));
+    assert!(
+        crate::regions::data_library::session_parts(&script.replace("let n", "let $c,n")).is_none()
+    );
+    assert!(
+        crate::regions::data_library::session_parts(&script.replace("n++;", "({n}=read());"))
+            .is_none()
+    );
+}
