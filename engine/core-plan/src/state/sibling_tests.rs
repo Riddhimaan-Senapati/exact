@@ -1282,3 +1282,56 @@ fn a_guard_that_stays_on_the_same_arm_keeps_its_rows() {
     assert!(sessions[0].target("show-4").is_some());
     assert_eq!(action(&mut sessions, 0), 7);
 }
+
+#[test]
+fn a_resource_field_wakes_only_the_rows_that_read_it() {
+    for rows in [
+        "column:",
+        "list virtualized=true height=96 width=200 estimated-item-height=24:",
+    ] {
+        let source = r#"type Catalog = {
+  title: string,
+  items: number[],
+  available: bool,
+}
+component App:
+  resource stock = read() as shape Catalog
+  view:
+    column:
+      text stock.title testId="title"
+      ROWS
+        for n in stock.items key=n:
+          text (stock.available ? `sold ${n}` : `item ${n}`) testId=`row-${n}` height=24
+"#;
+        let p = contract::compile(&source.replace("ROWS", rows)).unwrap();
+        let mut sessions = pair(&p, crate::DYNAMIC);
+        let mut change = |title: &str, items: &[u8], sold: bool| {
+            let value = Value::record(vec![
+                Value::str(title),
+                Value::list(items.iter().map(|&i| Value::Number(i.into())).collect()),
+                Value::Bool(sold),
+            ]);
+            let before = sessions[0].state.as_ref().unwrap().evaluations;
+            saved_nodes(&mut sessions, |s| {
+                s.overlay_resources(vec![(0, value.clone())]).unwrap();
+                let text = |id| {
+                    s.reader()
+                        .get(s.target(id).unwrap())
+                        .unwrap()
+                        .text
+                        .try_string()
+                        .unwrap()
+                };
+                assert_eq!(text("title"), title);
+                assert_eq!(text("row-1"), if sold { "sold 1" } else { "item 1" });
+                assert_eq!(s.target("row-4").is_some(), items.contains(&4));
+            });
+            sessions[0].state.as_ref().unwrap().evaluations - before
+        };
+        change("a", &[1, 2, 3], false);
+        assert_eq!(change("b", &[1, 2, 3], false), 1);
+        change("b", &[1, 2, 3], true);
+        change("b", &[1, 3, 4], false);
+        assert_eq!(change("c", &[1, 3, 4], false), 1);
+    }
+}

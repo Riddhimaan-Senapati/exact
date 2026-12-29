@@ -81,6 +81,64 @@ impl State {
         let index = self.data.as_ref().unwrap().cell(i, ResourcePart::Value);
         &self.graph.slots[index].value
     }
+
+    // Rendering cells beyond the clock stand for record fields. Two resources of the
+    // same type can wake one another's field readers.
+    pub(super) fn changed_fields(
+        &self,
+        p: &Plan,
+        changes: &BTreeMap<usize, Value>,
+        changed: &mut BTreeSet<usize>,
+    ) {
+        let base = self.graph.clock_source() + 1;
+        for (&cell, current) in changes {
+            let Some(row) = exact_core_data::projection::resource_at(p.slots.len(), cell)
+                .and_then(|id| p.resources.get(id))
+            else {
+                continue;
+            };
+            let fields = p.type_(row.ty).fields;
+            for (i, field) in fields.iter().enumerate() {
+                let same = match (&self.graph.slots[cell].value, current) {
+                    (Value::Record(old), Value::Record(new)) => old
+                        .get(i)
+                        .zip(new.get(i))
+                        .is_some_and(|(a, b)| exact_core_eval::equivalent(a, b)),
+                    _ => false,
+                };
+                if !same {
+                    changed.insert(base + field.0 as usize);
+                }
+            }
+        }
+    }
+}
+
+impl<const DATA: bool, const SELECT: u32> Image<'_, DATA, SELECT> {
+    pub(super) fn read_projection(
+        &mut self,
+        id: u32,
+        field: u16,
+        pc: usize,
+    ) -> Result<Value, Trap> {
+        // Whole reads in the same scope must keep their subscription.
+        let Some(p) = self.state.plan.as_ref().filter(|_| self.project_fields) else {
+            return self.resource(id, ResourcePart::Value, pc);
+        };
+        let source = cell(p, id as usize, ResourcePart::Value);
+        let whole = self.reads.contains(&source);
+        let value = self.resource(id, ResourcePart::Value, pc)?;
+        if !whole && matches!(value, Value::Record(_)) {
+            let fields = p.type_(p.resources[id as usize].ty).fields;
+            if u32::from(field) < fields.len {
+                self.reads.remove(&source);
+                self.reads.insert(
+                    self.state.graph.clock_source() + 1 + fields.start as usize + field as usize,
+                );
+            }
+        }
+        Ok(value)
+    }
 }
 
 pub(super) fn root_reads<'a>(
