@@ -962,6 +962,7 @@ pub(crate) fn cache_runtime(
     let cache = select(
         RUNTIME,
         &[
+            ("miss", journal),
             ("prior", facts.range_prior.get()),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),

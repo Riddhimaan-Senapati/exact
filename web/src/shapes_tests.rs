@@ -131,8 +131,17 @@ fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
         let scoped_form = if scoped { "scoped" } else { "" };
         let bindings = form(
             crate::bindings::RUNTIME,
-            &["shaped", scoped_form, "region", "region-cache", "derives"],
+            &[
+                "shaped",
+                scoped_form,
+                "region",
+                "region-cache",
+                "derives",
+                "journal",
+                "miss",
+            ],
         );
+        let journal = form(include_str!("binding-journal.js"), &["journal"]);
         let scopes = form(include_str!("binding-scopes.js"), &["shaped", "locals"]);
         let leaf = form(include_str!("leaf-updates.js"), &["shaped"]);
         let program = r#"
@@ -163,11 +172,22 @@ for(const retained of [8,64]){
     throw Error('leaf refresh dropped the environment');
   if(calls!==5||comparisons>7)throw Error('leaf environment work exceeded its bound');
   console.log(JSON.stringify({retained,calls,comparisons,ms:performance.now()-start}));
+  const before=[1],after=[2],same=[2];
+  const draw=row=>[kept('a',key,[row,0],compute,site),kept('b',key,[1,row,0],compute,site)];
+  draw(before);
+  cacheUndo=[];
+  comparisons=0;
+  const changed=draw(after);
+  if(comparisons!==1)throw Error('siblings walked a known mismatch again');
+  if(changed[1].value[3]!==after)throw Error('sibling kept old row');
+  if(draw(same)[1]!==changed[1])throw Error('rejected a different pair');
+  cacheRefuse();
+  if(draw(before)[1].value[3]!==before)throw Error('rollback lost a row');
 }
 "#;
         let run = |bindings: &str, scopes: &str, leaf: &str| {
             let script = format!(
-                "{}let comparisons=0;const measuredEqual=(a,b)=>{{comparisons++;return cacheEqual(a,b)}};{scopes}let routeSeen=scopeNew();{bindings}{leaf}{program}",
+                "{}let comparisons=0;const measuredEqual=(a,b)=>{{comparisons++;return cacheEqual(a,b)}};{scopes}let routeSeen=scopeNew();{journal}{bindings}{leaf}{program}",
                 crate::bindings::EQUALITY
             );
             crate::tests::bun::run(&script)
@@ -206,6 +226,14 @@ for(const retained of [8,64]){
             assert!(!result.status.success() && error.contains(why), "{error}");
         };
         refused(seed, "shared environment did not repaint");
+        refused(
+            run(
+                &bindings.replace("undo&&undo.miss", "false"),
+                &scopes,
+                &leaf,
+            ),
+            "siblings walked a known mismatch again",
+        );
         let excess = crate::active::events::replace_once(
             &bindings,
             "measuredEqual(a[i],b[i])",
