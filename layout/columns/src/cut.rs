@@ -80,7 +80,13 @@ impl Boundary {
 impl Break {
     fn boundary(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<Boundary> {
         if self.owner == frag.node {
-            return (self.ordinal != u32::MAX).then_some(Boundary::Before(self.ordinal as usize));
+            if self.ordinal != u32::MAX {
+                return Some(Boundary::Before(self.ordinal as usize));
+            }
+            // A cut in a block's trailing space follows all its children,
+            // including an empty one whose offset equals the cut.
+            return (frag.lines.is_none() && ctx.tree.style(frag.node).display == Display::Block)
+                .then_some(Boundary::Before(frag.children.len()));
         }
         let mut node = self.owner;
         while node != ctx.node {

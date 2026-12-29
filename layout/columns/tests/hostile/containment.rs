@@ -1073,6 +1073,38 @@ fn a_continuation_deducts_the_full_height_of_the_earlier_column() {
 }
 
 #[test]
+fn a_break_in_trailing_space_cannot_replay_an_earlier_empty_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut wrapper = block(None);
+    wrapper.min_size[1] = LengthValue::Px(20.);
+    wrapper.margin[0] = LengthValue::Px(25.);
+    wrapper.padding[0] = LengthValue::Px(5.);
+    wrapper.padding[2] = LengthValue::Px(11.);
+    let parent = tree.insert(Some(root), wrapper);
+    let mut empty = block(Some(0.));
+    empty.size_containment_mut();
+    empty.margin[0] = LengthValue::Px(20.);
+    empty.margin[2] = LengthValue::Px(-10.);
+    let first = tree.insert(Some(parent), empty.clone());
+    empty.margin[0] = LengthValue::Px(-25.);
+    empty.margin[2] = LengthValue::Px(-50.);
+    empty.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), empty);
+    let mut last = block(Some(5.));
+    last.size_containment_mut();
+    last.margin[2] = LengthValue::Px(-25.);
+    let node = tree.insert(Some(parent), last);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(geometry(&job, id, first), [(0, 0, 50 * 64, 200 * 64, 0)]);
+    assert_eq!(
+        geometry(&job, id, node),
+        [(0, 200 * 64, 0, 200 * 64, 5 * 64)]
+    );
+}
+
+#[test]
 fn a_break_in_free_space_leaves_room_for_the_entire_end_decoration() {
     let mut minimum = block(None);
     minimum.min_size[1] = LengthValue::Px(62.);
