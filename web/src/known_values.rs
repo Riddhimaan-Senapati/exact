@@ -284,8 +284,8 @@ struct Body {
     locals: Vec<Local>,
     /// For each instruction, the first item written for it and after it.
     places: Vec<usize>,
-    /// Where each noted call ends, and its start.
-    ends: BTreeSet<(usize, usize)>,
+    /// Calls in reverse order of completion, with the next one last.
+    ends: Vec<(usize, usize)>,
     /// The calls that came to a known value, by their end and start.
     known: BTreeSet<(usize, usize)>,
     /// The locals in force where each noted call begins. `None` for a call in an excluded side.
@@ -331,7 +331,7 @@ impl Body {
             stack: Vec::new(),
             locals: Vec::new(),
             places: vec![0; ops.len()],
-            ends: BTreeSet::new(),
+            ends: Vec::with_capacity(notes.len()),
             known: BTreeSet::new(),
             starts: BTreeMap::new(),
             decided: Vec::new(),
@@ -345,8 +345,10 @@ impl Body {
         for note in notes {
             let (start, end) = (body.at(note.start.into())?, body.at(note.end.into())?);
             body.starts.insert(start, None);
-            body.ends.insert((end, start));
+            body.ends.push((end, start));
         }
+        body.ends
+            .sort_unstable_by_key(|&(end, start)| (std::cmp::Reverse(end), start));
         body.run(cx, 0..last, 0)?;
         body.arrive(last, 0);
         let top = body.stack.pop();
@@ -367,14 +369,19 @@ impl Body {
     fn shares(&self, note: &Expansion) -> Option<Shared> {
         let range = self.at(note.start.into())?..self.at(note.end.into())?;
         let locals = self.starts[&range.start].as_ref()?;
+        // The walk reaches conditions in instruction order.
+        let next = self.decided.partition_point(|&at| at < range.start);
+        if self.decided.get(next).is_some_and(|&at| at < range.end)
+            || self.known.contains(&(range.end, range.start))
+        {
+            return None;
+        }
         let params: Vec<_> = (note.params.iter())
             .filter(|param| param.0 == Opcode::LoadLocal)
             .map(|param| usize::from(param.1))
             .filter(|&id| locals.get(id).is_some_and(|local| local.value.is_some()))
             .collect();
-        let known = self.known.contains(&(range.end, range.start));
-        let decides = known || self.decided.iter().any(|at| range.contains(at));
-        (!decides && !params.is_empty()).then_some(Shared { range, params })
+        (!params.is_empty()).then_some(Shared { range, params })
     }
 
     /// The instruction at an offset.
@@ -405,9 +412,13 @@ impl Body {
     /// where its value is still known, and the call around both ends at the same instruction.
     fn end_calls(&mut self, at: usize, from: usize) {
         let known = matches!(self.stack.last(), Some(Entry::Known(..)));
-        for call in self.ends.extract_if((at, from)..(at + 1, 0), |_| true) {
-            if known {
-                self.known.insert(call);
+        // A decided choice can skip a whole side. Discard calls that ended there.
+        while let Some((end, start)) = self
+            .ends
+            .pop_if(|&mut (end, start)| end < at || end == at && start >= from)
+        {
+            if known && end == at {
+                self.known.insert((end, start));
             }
         }
     }
