@@ -39,13 +39,15 @@ fn readers<'a>(plan: &'a Plan<'_>, places: Places<'a>) -> impl Iterator<Item = R
     bindings.chain(regions).chain(calls)
 }
 
+const MISSING: &str = ", which is missing from the page's dependencies";
+
 fn message(plan: &Plan, slot: u32, place: Option<&(&str, Range)>) -> String {
     let name = plan.str(plan.slots[slot as usize].name);
     let reader = place.map_or_else(
         || "The view".into(),
         |(text, at)| format!("`{text}` at {}:{}:{}", at.file, at.line, at.column),
     );
-    format!("{reader} reads the state `{name}`, which is missing from the page's dependencies")
+    format!("{reader} reads the state `{name}`{MISSING}")
 }
 
 /// Why the page cannot print or follow a read of this slot in `code`.
@@ -63,6 +65,9 @@ pub(crate) fn range(
     app: &Path,
     why: &str,
 ) -> Option<Range> {
+    if !why.ends_with(MISSING) {
+        return None;
+    }
     readers(plan, Some((map, app))).find_map(|(code, place)| {
         let place = place?;
         crate::active::access(plan, code, Opcode::LoadSlot)
