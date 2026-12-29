@@ -170,7 +170,7 @@ fn decode_reply(
         strict: bool,
         page: bool,
         app: Option<&'a str>,
-        tables: Vec<String>,
+        tables: std::collections::BTreeMap<String, usize>,
     }
     fn at(
         plan: &Plan,
@@ -282,12 +282,13 @@ fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
-                // Below a list, each record uses the same field decoders. Build them once per
-                // answer, keeping the page budget and the origin of a mutation in scope.
+                // Share field decoders within an answer to keep the page budget and mutation
+                // source in scope. A list limit can put its field path in the decoder, so
+                // use the emitted fields as the key.
                 let fields = if repeated && (app.is_some() || strict) {
-                    let name = format!("$f{}", reply.tables.len());
-                    reply.tables.push(format!("{name}=[{fields}]"));
-                    name
+                    let next = reply.tables.len();
+                    let index = reply.tables.entry(fields).or_insert(next);
+                    format!("$f{index}")
                 } else {
                     format!("[{fields}]")
                 };
@@ -330,14 +331,18 @@ fn decode_reply(
         strict: extended(plan),
         page,
         app,
-        tables: Vec::new(),
+        tables: Default::default(),
     };
     let path = (!plan.list_maxima.is_empty()).then_some(path).flatten();
     let decoded = at(plan, ty, value, path, 0, false, &mut reply)?;
     Ok(if reply.tables.is_empty() {
         decoded
     } else {
-        format!("{{const {};return {decoded}}}", reply.tables.join(","))
+        let mut tables = vec![String::new(); reply.tables.len()];
+        for (fields, index) in reply.tables {
+            tables[index] = format!("$f{index}=[{fields}]");
+        }
+        format!("{{const {};return {decoded}}}", tables.join(","))
     })
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {

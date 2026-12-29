@@ -126,7 +126,7 @@ component App:
 fn each_record_in_a_list_uses_the_same_field_decoders() {
     let compiled = contract::compile(
         r#"type Label = { text: string }
-type Item = { label: Label, visible: bool = true }
+type Item = { label: Label, other: Label, visible: bool = true }
 component App:
   resource items = load() as shape Item[]
   view:
@@ -149,8 +149,11 @@ component App:
         $record = count($record);
         for (const decode of [v=>{app},v=>{json}]) {{
           fields.clear();
-          const rows = decode([{{label:{{text:'a'}}}},{{label:{{text:'b'}},visible:false}}]);
-          if (JSON.stringify(rows) !== '[[["a"],true],[["b"],false]]') throw Error(rows);
+          const rows = decode([
+            {{label:{{text:'a'}},other:{{text:'b'}}}},
+            {{label:{{text:'c'}},other:{{text:'d'}},visible:false}}
+          ]);
+          if (JSON.stringify(rows) !== '[[["a"],["b"],true],[["c"],["d"],false]]') throw Error(rows);
           if (fields.size !== 2) throw Error('field tables: ' + fields.size);
         }}"#,
         super::helpers(&plan),
