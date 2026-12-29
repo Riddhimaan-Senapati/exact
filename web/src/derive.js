@@ -32,8 +32,4 @@ class DeriveCache extends Map {
   if(cached)scopeUse(null,cached.tag);
   else scopeUse('d',identity);
   const old=root?cached:deriveCache.get(identity);
-  /*}else{*/const identity=/*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);/*}indexed*/if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;
-  const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;
-  deriveCache.set(identity,/*indexed{*/root?{inputs,value,id,identity,tag:'d|'+identity}:/*}else{*//*}indexed*/{inputs,value});
-  return value;
-}
+  /*}else{*/const identity=/*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);/*}indexed*/if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,/*indexed{*/root?{inputs,value,id,identity,tag:'d|'+identity}:/*}else{*//*}indexed*/{inputs,value});return value;}
