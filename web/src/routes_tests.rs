@@ -720,3 +720,49 @@ mod router_reads;
 
 #[path = "shared_document_tests.rs"]
 mod shared_documents;
+
+#[test]
+fn repeated_row_state_reads_skip_parsing_but_a_child_still_reads_its_parent() {
+    let html = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column:
+      for n in range(64) key=n:
+        Counter()
+component Counter:
+  state count = 0
+  action increment:
+    count = count + 1
+  view:
+    button press=increment:
+      text `${count}`
+"#,
+    )
+    .unwrap();
+    let start = html.find("function routeLocal(").unwrap();
+    let end = html.find("function routeWrite(").unwrap();
+    let local = &html[start..end];
+    let checks = r#"
+const routeLocals=new Map(),routeDepth=[1],read=()=>[0];
+let routeSeen=new Set();
+const key='[[1,"a"]]';
+const cell=routeLocal(0,key);
+cell.value=1;
+const parse=JSON.parse;
+let reads=0;
+JSON.parse=s=>{reads++;return parse(s)};
+routeSeen=new Set();
+if(routeLocal(0,key)!==cell||reads)throw Error('reparsed owner');
+if(!routeSeen.has('[0,'+key+']')&&!routeSeen.locals?.has('[0,'+key+']'))throw Error('lost owner');
+const child=key.slice(0,-1)+',[2,"child"]]';
+if(routeLocal(0,child)!==cell||reads)throw Error('missed parent');
+const tricky=JSON.stringify([[1,'x],[y"z']]);
+const sibling=routeLocal(0,tricky);
+if(sibling.value!==0||routeLocal(0,tricky)!==sibling)throw Error('wrong sibling');
+routeDepth.push(2);
+const short=routeLocal(1,tricky);
+const nested=tricky.slice(0,-1)+',[3,"row"]]';
+if(routeLocal(1,nested)===short)throw Error('truncated a quoted key');
+"#;
+    crate::tests::run_js(&format!("{local}{checks}"));
+}

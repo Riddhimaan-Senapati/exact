@@ -102,6 +102,14 @@ pub(crate) fn instances(
             .iter()
             .zip(depths)
             .all(|(&id, &depth)| depth < 0 || plan.slots[id as usize].owner.is_none());
+    // Row occurrence strings end in an ordinal and an unescaped quote.
+    // A separator inside a key can never follow such a quote. For an
+    // unfamiliar shape try the whole key and let misses use the decoder.
+    let row_key = plan.facts.release_single_session
+        && !framed_slots
+        && slots.ordinary
+        && depths.iter().any(|&depth| depth > 0);
+    let mut runtime = select_template(&runtime, "row-key", row_key);
     if framed_slots {
         let path = if paths.cache {
             head.push_str("let paths;");
