@@ -841,6 +841,11 @@ fn run_lines(
             }
             table.active_step = step.span();
             if table.arm(step) {
+                drop(table);
+                // A socket that is open hears the new schedule from now on.
+                if matches!(step, Step::AnswerSocket { .. }) {
+                    settle(client)?;
+                }
                 continue;
             }
         }
@@ -1107,6 +1112,12 @@ fn run_lines(
                 };
                 if found? != *present {
                     fail(label);
+                }
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Step::ExpectSocket { prefix, check, .. } => {
+                if let Some(why) = faults.lock().servers.mismatch(prefix, check)? {
+                    fail(why);
                 }
             }
             Step::ExpectState { .. } | Step::ExpectSent { .. } => {
