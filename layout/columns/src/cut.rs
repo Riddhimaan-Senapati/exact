@@ -500,7 +500,11 @@ impl<'a, 'b> Cutter<'a, 'b> {
         // If all the content ends above the column, the remaining piece
         // includes the end decoration but none of the lifted boxes.
         if let Some([lead, trail]) = attached {
-            if last.is_some_and(|(index, _)| index < reaching) {
+            if last.is_some_and(|(index, _)| {
+                let c = frag.children.get(index).unwrap();
+                index <= reaching
+                    && bottom(&ctx.arena.borrow(c.fragment), top + c.offset.y) <= self.start
+            }) {
                 self.tallest = self
                     .tallest
                     .max(frag.padding.bottom + frag.border.bottom)
@@ -558,7 +562,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             let enclosing = attached.filter(|_| !float);
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
-            let mut leading = child_top.min(Z);
+            let mut leading = (child_top - self.start).min(Z);
             let at = Break {
                 owner: frag.node,
                 ordinal: index as u32,
@@ -719,7 +723,7 @@ pub fn tallest_unbreakable(
     segment: std::ops::Range<usize>,
     row_start: U,
 ) -> Result<U, LayoutRefusal> {
-    let mut cutter = Cutter::new(ctx, segment, (Z, U::MAX), None, 0);
+    let mut cutter = Cutter::new(ctx, segment, (row_start, U::MAX), None, 0);
     cutter.scan(content, Z, false, Some([Z - row_start, Z]))?;
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));

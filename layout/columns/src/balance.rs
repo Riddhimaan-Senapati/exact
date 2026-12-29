@@ -242,10 +242,26 @@ impl Balancer {
     ) -> Result<Option<U>, LayoutRefusal> {
         if self.end <= self.start.start() && (runs.len() == 1 || runs.iter().all(|r| r.0 == 0)) {
             let mut edges = ZERO;
+            let mut overflow = false;
             for (i, c) in content.children.iter().enumerate() {
-                if self.segment.contains(&i) && c.offset.y < self.start.start() {
-                    edges = edges.max(lifted_edges(ctx, c.fragment)?);
+                if self.segment.contains(&i) {
+                    let child = ctx.arena.borrow(c.fragment);
+                    let rect = child.overflow_for_parent(ctx.tree.style(child.node));
+                    overflow |= c.offset.y + rect.y + rect.height > self.start.start();
+                    if c.offset.y < self.start.start() {
+                        edges = edges.max(lifted_edges(ctx, c.fragment)?);
+                    }
                 }
+            }
+            if overflow {
+                // A lifted last child can leave its block with no height
+                // while an earlier child still extends into this row.
+                edges = edges.max(cut::tallest_unbreakable(
+                    ctx,
+                    content,
+                    self.segment.clone(),
+                    self.start.start(),
+                )?);
             }
             return Ok(Some(edges.min(self.maximum)));
         }

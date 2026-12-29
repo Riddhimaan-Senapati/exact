@@ -223,6 +223,48 @@ fn size_containment_measures_from_the_row_after_a_spanner() {
 }
 
 #[test]
+fn a_lifted_sibling_after_a_spanner_counts_only_its_part_below_the_row_start() {
+    for (height, first_height, padding) in [
+        (0., 10., 10.),
+        (100., 10., 10.),
+        (100., 0., 10.),
+        (100., 10., 0.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut span = block(Some(height));
+        span.column_style_mut().spans_all = true;
+        tree.insert(Some(root), span);
+        let mut wrapper = block(None);
+        wrapper.padding[2] = LengthValue::Px(padding);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut first = block(Some(first_height));
+        first.size_containment_mut();
+        tree.insert(Some(parent), first);
+        let mut last = block(Some(20.));
+        last.size_containment_mut();
+        last.margin[0] = LengthValue::Px(-30.);
+        let lifted = tree.insert(Some(parent), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            job.arena().get(id).size.height.to_f64(),
+            f64::from(height + 10.)
+        );
+        assert_eq!(
+            geometry(&job, id, lifted),
+            [(
+                0,
+                0,
+                (height as i32 + first_height as i32 - 30) * 64,
+                200 * 64,
+                20 * 64
+            )]
+        );
+    }
+}
+
+#[test]
 fn a_negative_margin_can_lift_a_whole_block_above_the_row_after_a_spanner() {
     for (fill, height, nested, expected) in [
         (ColumnFill::Auto, Some(60.), false, 60.),
@@ -602,12 +644,12 @@ fn size_containment_counts_the_part_below_the_column_start() {
 
 #[test]
 fn lifted_contents_leave_their_enclosing_decoration_in_the_column() {
-    for (nested, scroll) in [(true, false), (false, true)] {
+    for (nested, scroll, margin) in [(true, false, -32.), (false, true, -32.), (true, true, -17.)] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, None, ColumnFill::Balance));
         let mut wrapper = block(None);
         wrapper.padding[2] = LengthValue::Px(22.);
-        wrapper.margin[0] = LengthValue::Px(-32.);
+        wrapper.margin[0] = LengthValue::Px(margin);
         let parent = tree.insert(Some(root), wrapper);
         let parent = if nested {
             tree.insert(Some(parent), block(None))

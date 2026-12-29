@@ -63,16 +63,16 @@ impl Cutter<'_, '_> {
     }
 }
 
+pub(super) fn content_width(frag: &Fragment) -> U {
+    frag.size.width - frag.padding.left - frag.padding.right - frag.border.left - frag.border.right
+}
+
 pub(super) fn end_margin(
     ctx: &StepContext<'_>,
     frag: &Fragment,
     node: NodeKey,
 ) -> Result<U, LayoutRefusal> {
-    let width = frag.size.width
-        - frag.padding.left
-        - frag.padding.right
-        - frag.border.left
-        - frag.border.right;
+    let width = content_width(frag);
     let s = ctx.tree.style(node);
     Ok(resolve_length(s.margin[2], Some(width), ctx.tree.calc_table())?.unwrap_or_default())
 }
@@ -318,24 +318,38 @@ pub(super) fn following_margin(
         {
             break;
         }
-        let Some(c) = frag.children.iter().find(|c| in_flow(ctx, c.fragment)) else {
-            break;
-        };
-        if c.offset.y != Z {
-            break;
-        }
-        let child = ctx.arena.borrow(c.fragment);
-        let s = ctx.tree.style(child.node);
-        let width = frag.size.width
-            - frag.padding.left
-            - frag.padding.right
-            - frag.border.left
-            - frag.border.right;
-        let margin = resolve_length(s.margin[0], Some(width), ctx.tree.calc_table())
+        let mut next = None;
+        let mut through = false;
+        for c in frag.children.iter().filter(|c| in_flow(ctx, c.fragment)) {
+            if c.offset.y != Z {
+                break;
+            }
+            let child = ctx.arena.borrow(c.fragment);
+            let style = ctx.tree.style(child.node);
+            let margin = resolve_length(
+                style.margin[0],
+                Some(content_width(&frag)),
+                ctx.tree.calc_table(),
+            )
             .map_err(|_| refuse("margin across a break"))?
             .unwrap_or_default();
-        positive = positive.max(margin);
-        negative = negative.min(margin);
+            // After a self-collapsing child, a break can discard
+            // positive space. A negative margin can still lift the block.
+            if !through {
+                positive = positive.max(margin);
+            }
+            negative = negative.min(margin);
+            if !child.self_collapsing {
+                next = Some(child);
+                break;
+            }
+            let end = end_margin(ctx, &frag, child.node)?;
+            through = true;
+            negative = negative.min(end);
+        }
+        let Some(child) = next else {
+            break;
+        };
         frag = child;
     }
     Ok(positive + negative)
