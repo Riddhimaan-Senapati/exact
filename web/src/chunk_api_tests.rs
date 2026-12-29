@@ -6,6 +6,23 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
+fn row_captures_count_references_but_exclude_shadowed_parameters() {
+    let names = ["items", "indices"];
+    for body in [
+        r#"()=>({items:"indices", row:items[0]})"#,
+        "()=>items.map((items,indices)=>items[indices])",
+        "()=>((items)=>items[indices[0]])([])",
+        "()=>({items, indices, next:items[1]})",
+    ] {
+        assert_eq!(
+            frame_reads(body, &names),
+            missing_session_helpers(body, &names),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn seeded_nested_closure_above_4096_and_body_span_above_225_are_refused() {
     let pct = check_chunk_ratchets(
         10_000,

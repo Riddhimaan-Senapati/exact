@@ -1,19 +1,30 @@
 //! Semantic analysis and closure of route templates over the chunk context.
 use super::CONTEXT;
-use oxc_ast::AstKind;
+use oxc_ast::{
+    ast::{BindingIdentifier, IdentifierReference, Program},
+    AstKind,
+};
+use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Parses a chunk as a module, as the browser will, and reads its semantics.
-fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> Result<T, String> {
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs()).parse();
+fn parse<'a>(
+    allocator: &'a oxc_allocator::Allocator,
+    source: &'a str,
+) -> Result<Program<'a>, String> {
+    let parsed = oxc_parser::Parser::new(allocator, source, oxc_span::SourceType::mjs()).parse();
     if let Some(error) = parsed.diagnostics.first() {
         return Err(format!("A chunk does not parse as a module: {error:?}"));
     }
+    Ok(parsed.program)
+}
+
+fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> Result<T, String> {
+    let allocator = oxc_allocator::Allocator::default();
+    let program = parse(&allocator, source)?;
     let built = oxc_semantic::SemanticBuilder::new()
         .with_build_nodes(true)
-        .build(&parsed.program);
+        .build(&program);
     Ok(read(&built.semantic))
 }
 
@@ -170,14 +181,52 @@ pub fn missing_session_helpers(
     module_source: &str,
     required: &[&str],
 ) -> Result<Vec<String>, String> {
-    module(module_source, |semantic| {
-        let mut missing = Vec::new();
-        for (name, _) in semantic.scoping().root_unresolved_references() {
-            if required.contains(&name.as_str()) {
-                missing.push(name.as_str().to_owned());
+    let allocator = oxc_allocator::Allocator::default();
+    Ok(unresolved(&parse(&allocator, module_source)?, required))
+}
+
+fn unresolved(program: &Program<'_>, required: &[&str]) -> Vec<String> {
+    let built = oxc_semantic::SemanticBuilder::new().build(program);
+    let free = built.semantic.scoping().root_unresolved_references();
+    let mut missing: Vec<_> = free
+        .keys()
+        .filter(|name| required.contains(&name.as_str()))
+        .map(ToString::to_string)
+        .collect();
+    missing.sort();
+    missing
+}
+
+/// In a generated view callback every reference to a frame name is free unless
+/// a binding shadows it. Only those callbacks need scope resolution.
+pub(crate) fn frame_reads(source: &str, names: &[&str]) -> Result<Vec<String>, String> {
+    struct Reads<'a> {
+        names: &'a [&'a str],
+        used: BTreeSet<&'a str>,
+        shadowed: bool,
+    }
+
+    impl<'a> Visit<'a> for Reads<'_> {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if let Some(&name) = self.names.iter().find(|&&n| n == id.name.as_str()) {
+                self.used.insert(name);
             }
         }
-        missing.sort();
-        missing
-    })
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            self.shadowed |= self.names.contains(&id.name.as_str());
+        }
+    }
+
+    let allocator = oxc_allocator::Allocator::default();
+    let program = parse(&allocator, source)?;
+    let mut reads = Reads {
+        names,
+        used: BTreeSet::new(),
+        shadowed: false,
+    };
+    reads.visit_program(&program);
+    if reads.shadowed {
+        return Ok(unresolved(&program, names));
+    }
+    Ok(reads.used.into_iter().map(str::to_owned).collect())
 }

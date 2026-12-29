@@ -172,7 +172,7 @@ impl ViewFunctions {
             if self.literals {
                 js.retain(|c| c != '\0');
             }
-            let read = crate::chunk_api::missing_session_helpers(&js, &names);
+            let read = crate::chunk_api::frame_reads(&js, &names);
             debug_assert!(read.is_ok(), "{read:?} in {js}");
             used = read.unwrap_or(used);
         }
