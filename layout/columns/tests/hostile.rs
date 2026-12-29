@@ -643,6 +643,32 @@ fn size_containment_keeps_only_the_outer_edges_on_each_piece() {
 }
 
 #[test]
+fn size_containment_counts_the_part_below_the_column_start() {
+    for (padding, margin, height, child_margin, expected) in [
+        ([0., 22.], 10., 17., [-12., 11.], 48),
+        ([7., 20.], 1., 40., [-10., 12.], 70),
+        ([0., 0.], 2., 19., [-8., 0.], 13),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.padding[0] = LengthValue::Px(padding[0]);
+        wrapper.padding[2] = LengthValue::Px(padding[1]);
+        wrapper.margin[0] = LengthValue::Px(margin);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut child = block(Some(height));
+        child.size_containment_mut();
+        child.margin[0] = LengthValue::Px(child_margin[0]);
+        child.margin[2] = LengthValue::Px(child_margin[1]);
+        tree.insert(Some(parent), child);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), expected * 64);
+    }
+}
+
+#[test]
 fn size_containment_overflow_can_share_space_with_an_outer_edge() {
     for (height, maximum, padding, expected) in [
         (None, LengthValue::Px(50.), 20., 80),

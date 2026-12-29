@@ -615,9 +615,14 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let [lead, trail] = kept
                     .filter(|_| style.size_containment().is_some())
                     .unwrap_or([Z; 2]);
-                // If the enclosing block already fits in the child's height,
-                // its overflowing child needs no break before the start edge.
-                let lead = if lead + trail > Z { lead.max(Z) } else { Z };
+                // When the enclosing block fits in the child's height, the
+                // child can overflow it. A negative margin still lifts the
+                // child above the column start.
+                let lead = if lead > Z && lead + trail <= Z {
+                    Z
+                } else {
+                    lead
+                };
                 self.tallest = self.tallest.max(lead + child.size.height + trail.max(Z));
             } else if child_bottom > self.start
                 || (kept.is_some()
