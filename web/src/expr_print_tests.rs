@@ -96,3 +96,34 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn nested_branches_keep_the_value_read_before_the_choice() {
+    let app = contract::compile(
+        r#"component App:
+  state mode = 0
+  state title = "Cup"
+  action rename:
+    let suffix = title + "!"
+    title = (mode == 0 ? suffix : mode == 1 ? "B" + title : "C" + title) + suffix
+  view:
+    button title press=rename
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&app);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let js = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    // One suffix and one result for each arm. The two joins need no copies.
+    assert!(js.matches("var ").count() <= 4, "{js}");
+    crate::tests::run_js(&format!(
+        r#"for (const [s0, want] of ["Cup!Cup!", "BCupCup!", "CCupCup!"].entries()) {{
+    let s1 = "Cup", calls = 0;
+    const write = (_, value) => s1 = value;
+    const $concat = (a, b) => {{ calls++; return a+b }};
+    {js}
+    if (s1 !== want || calls !== (s0 ? 3 : 2)) throw Error(s1);
+}}"#
+    ));
+}

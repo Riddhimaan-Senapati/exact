@@ -14,12 +14,13 @@ pub(super) fn lower_ops(
 ) -> Checked<Entry> {
     let mut stack = Vec::<Entry>::new();
     let mut send_key = None;
-    let mut choices: Vec<(Entry, _, _, _, _)> = vec![];
+    let mut choices: Vec<(Entry, _, _, _, _, _)> = vec![];
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
     struct Join {
         end: usize,
+        yes_end: usize,
         callbacks: usize,
         test: Entry,
         value: Option<Entry>,
@@ -54,7 +55,15 @@ pub(super) fn lower_ops(
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
     let mut deferred_stores: Vec<String> = Vec::new();
+    let mut temps = 0;
+    let temp = |count: &mut usize| {
+        *count += 1;
+        format!("c{count}")
+    };
     let materialize = |name: String, value: &mut Entry, out: &mut String| {
+        if name == value.js {
+            return;
+        }
         out.push_str(&format!("var {name}={};", value.js));
         value.js = name;
     };
@@ -72,6 +81,8 @@ pub(super) fn lower_ops(
                     .is_some_and(|j| j.end == i.pc && j.callbacks == callbacks.len())
                 {
                     let join = joins.pop().unwrap();
+                    let no_end = temps;
+                    temps = join.yes_end.max(no_end);
                     let base = join.stack.len();
                     let test = join.test;
                     let condition = test.condition();
@@ -98,7 +109,16 @@ pub(super) fn lower_ops(
                                 + condition.printed_len();
                             scope.spend(arms + yes.js.len() + no.js.len())?;
                             let js = if staged {
-                                let name = format!("b{}", i.pc);
+                                // Each arm must either return the last temporary or leave
+                                // it unused, so assigning the result cannot overwrite a live value.
+                                let last = format!("c{temps}");
+                                let name = if (join.yes_end < temps || yes.js == last)
+                                    && (no_end < temps || no.js == last)
+                                {
+                                    last
+                                } else {
+                                    temp(&mut temps)
+                                };
                                 materialize(name.clone(), &mut yes, &mut yes_statements);
                                 materialize(name.clone(), &mut no, &mut no_statements);
                                 name
@@ -167,7 +187,7 @@ pub(super) fn lower_ops(
                             format!("(a{at},a{})=>{{{effects}return {};}}", at + 1, body.js);
                         let call = format!("{call}{callback})");
                         // An effectful callback runs once even if its result is discarded.
-                        let result = format!("callback{}", i.pc);
+                        let result = temp(&mut temps);
                         statements.push_str(&format!("var {result}={call};"));
                         result
                     };
@@ -185,7 +205,7 @@ pub(super) fn lower_ops(
         if let Some(shared) = fns::Call::at(plan, calls, i.pc) {
             if let Some((mut value, refuses)) = shared.print(plan, &locals, ordered, traps)? {
                 if refuses {
-                    materialize(format!("$v{}", i.pc), &mut value, &mut statements);
+                    materialize(temp(&mut temps), &mut value, &mut statements);
                 }
                 stack.push(value);
                 while remaining.next_if(|(_, i)| i.pc < shared.end).is_some() {}
@@ -266,7 +286,14 @@ pub(super) fn lower_ops(
                     } else {
                         (pop(&mut stack)?, stack.len())
                     };
-                    choices.push((test, locals.clone(), stack.clone(), statements.len(), base));
+                    choices.push((
+                        test,
+                        locals.clone(),
+                        stack.clone(),
+                        statements.len(),
+                        base,
+                        temps,
+                    ));
                     None
                 }
                 Opcode::Unwrap => {
@@ -287,7 +314,7 @@ pub(super) fn lower_ops(
                             .checked_sub(1)
                             .is_some_and(|prior| ops[prior].op == Opcode::JumpIfNone)
                     {
-                        materialize(format!("$v{}", i.pc), &mut value, &mut statements);
+                        materialize(temp(&mut temps), &mut value, &mut statements);
                         statements.push_str(&format!(
                             "if({}===null)throw Error('UnwrapNone');",
                             value.js
@@ -297,7 +324,7 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
                 Opcode::Jump => {
-                    let (condition, saved, saved_stack, prefix, base) =
+                    let (condition, saved, saved_stack, prefix, base, prior_temps) =
                         choices.pop().ok_or("resource branch")?;
                     let yes = match stack.len().checked_sub(base) {
                         Some(0) => None,
@@ -307,6 +334,8 @@ pub(super) fn lower_ops(
                     let yes_statements = statements.split_off(prefix);
                     joins.push(Join {
                         end: id as usize,
+                        // Only one arm runs. Restart the count for the other arm.
+                        yes_end: std::mem::replace(&mut temps, prior_temps),
                         callbacks: callbacks.len(),
                         test: condition,
                         value: yes,
@@ -330,7 +359,7 @@ pub(super) fn lower_ops(
                         let mut count = printer::membership_count(&source.js, &selected.js, budget);
                         if counted {
                             *traps = true;
-                            materialize(format!("$v{}", i.pc), &mut count, &mut statements);
+                            materialize(temp(&mut temps), &mut count, &mut statements);
                         }
                         remaining.nth(2);
                         // When another branch supplies a list, leave the shared
@@ -461,7 +490,7 @@ pub(super) fn lower_ops(
                     }
                     if scope.page && !value.scalar {
                         value.js = format!("pageValue({},1)", value.js);
-                        materialize(format!("$v{}", i.pc), &mut value, &mut statements);
+                        materialize(temp(&mut temps), &mut value, &mut statements);
                     }
                     Some(Entry {
                         option: true,
@@ -499,14 +528,14 @@ pub(super) fn lower_ops(
                     });
                     if scope.page && n > 0 {
                         list.js = format!("pageValue({})", list.js);
-                        materialize(format!("$v{}", i.pc), &mut list, &mut statements);
+                        materialize(temp(&mut temps), &mut list, &mut statements);
                     } else if ordered
                         && i.op == Opcode::List
                         && values.len() > 1
                         && (join_lists || values.iter().any(|item| item.value.is_none()))
                     {
                         printer::check_list(plan, &mut list);
-                        materialize(format!("$v{}", i.pc), &mut list, &mut statements);
+                        materialize(temp(&mut temps), &mut list, &mut statements);
                     }
                     if scope.string_choices
                         || scope.credential_alternatives.is_some()
@@ -757,7 +786,7 @@ pub(super) fn lower_ops(
                                 .get(at + 1)
                                 .is_some_and(|next| next.op == Opcode::StoreSlot)
                             {
-                                materialize(format!("c{}", i.pc), &mut value, &mut statements);
+                                materialize(temp(&mut temps), &mut value, &mut statements);
                             }
                         }
                     } else if matches!(
@@ -769,7 +798,7 @@ pub(super) fn lower_ops(
                     } else {
                         value.scalar_text = args.iter().all(|a| a.scalar_text);
                         if ordered && matches!(op, Opcode::Div | Opcode::Rem) {
-                            materialize(format!("$v{}", i.pc), &mut value, &mut statements);
+                            materialize(temp(&mut temps), &mut value, &mut statements);
                         }
                     }
                     Some(value)
@@ -798,7 +827,7 @@ pub(super) fn lower_ops(
                     let mut value = entry(arithmetic_call(&form, args), true);
                     value.scalar_text = scalar_text;
                     if ordered {
-                        materialize(format!("$v{}", i.pc), &mut value, &mut statements);
+                        materialize(temp(&mut temps), &mut value, &mut statements);
                     }
                     Some(value)
                 }
@@ -890,7 +919,7 @@ pub(super) fn lower_ops(
                         && printer::can_refuse(plan, i)
                         && printed.value.is_none()
                     {
-                        materialize(format!("$v{}", i.pc), &mut printed, &mut statements);
+                        materialize(temp(&mut temps), &mut printed, &mut statements);
                     }
                     Some(if let Some(known) = known {
                         alternatives::attach(printed, known)
@@ -932,7 +961,7 @@ pub(super) fn lower_ops(
                         );
                     }
                     if defer_writes {
-                        materialize(format!("$s{}", i.pc), &mut value, &mut statements);
+                        materialize(temp(&mut temps), &mut value, &mut statements);
                         let store = format!("nav={};", value.js);
                         if straight_stores {
                             deferred_stores.push(store);
@@ -948,7 +977,7 @@ pub(super) fn lower_ops(
                     let slot = &plan.slots[id as usize];
                     let mut value = pop(&mut stack)?;
                     if defer_writes {
-                        materialize(format!("$s{}", i.pc), &mut value, &mut statements);
+                        materialize(temp(&mut temps), &mut value, &mut statements);
                     }
                     let value =
                         crate::list_maximum::write(plan, slot.ty, value.js, plan.str(slot.name));
@@ -1166,7 +1195,7 @@ pub(super) fn lower_ops(
                 }
                 if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id)
                 {
-                    materialize(format!("$v{}", i.pc), &mut next, &mut statements);
+                    materialize(temp(&mut temps), &mut next, &mut statements);
                 }
                 stack.push(next);
             } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {
