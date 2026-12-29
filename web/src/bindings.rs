@@ -634,6 +634,7 @@ fn version_inputs(
     }
     let mut router = navigation && plan.router.is_some();
     let mut slots = BTreeMap::new();
+    let mut locals = BTreeSet::new();
     let mut choices = Vec::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
@@ -692,7 +693,8 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
-                        format!("$bv[{index}]")
+                        locals.insert(index);
+                        continue;
                     } else {
                         // Keep one input per slot. A whole read or two different fields
                         // require the record. Repeated reads of one field depend only on it.
@@ -717,6 +719,14 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    if kind.is_view()
+        && scope.instances
+        && plan.facts.release_single_session
+        && !plan.facts.tx_split
+    {
+        group_versions(plan, &mut locals, crate::resource::slots(plan).len());
+    }
+    values.extend(locals.into_iter().map(|index| format!("$bv[{index}]")));
     values.extend(slots.into_iter().map(|(index, field)| {
         let slot = format!("s{index}");
         let Some(key) = field else { return slot };
@@ -1241,6 +1251,43 @@ pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, Strin
     Ok(source)
 }
 
+// An outer view can read thousands of local versions before it checks a single row.
+// Give each wide set one extra counter in the same snapshot as its member slots.
+fn group_versions(plan: &Plan, locals: &mut BTreeSet<usize>, slots: usize) {
+    if locals.len() < 128 || locals.len() * 3 < slots {
+        return;
+    }
+    let mut groups = plan.facts.version_groups.borrow_mut();
+    // Eight sets bound the mask and the work per write.
+    if groups.len() == u8::BITS as usize && !groups.contains_key(locals) {
+        return;
+    }
+    let next = slots + groups.len();
+    let group = *groups.entry(std::mem::take(locals)).or_insert(next);
+    locals.insert(group);
+}
+
+fn versions(plan: &Plan, slots: usize, instances: &str) -> String {
+    let groups = plan.facts.version_groups.borrow();
+    let size = slots + groups.len();
+    let mut js = format!("let $bv=Array({size}).fill(0);");
+    if groups.is_empty() {
+        return js + instances;
+    }
+    let mut masks = vec![0u8; slots];
+    for (members, &group) in groups.iter() {
+        for &slot in members {
+            masks[slot] |= 1 << (group - slots);
+        }
+    }
+    let masks = serde_json::json!(masks);
+    js.push_str(&format!(
+        "const $groups={masks};function $bump(i){{$bv[i]++;\
+         for(let m=$groups[i],j={slots};m;m>>=1,j++)if(m&1)$bv[j]++;}}"
+    ));
+    js + &instances.replace("$bv[slot]++", "$bump(slot)")
+}
+
 /// The scopes that own cache entries, and the state of the instances in `slots`. Cache entries
 /// still need owners when no instance can read or write local state.
 pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) -> String {
@@ -1275,7 +1322,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
-        Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
+        Some(slots) => scopes + &versions(plan, slots, instances),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }
 }

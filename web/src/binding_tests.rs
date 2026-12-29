@@ -1227,3 +1227,46 @@ for (const [row,want] of [[['Roof',1],'1,2'],[['Roof',2],'1,3'],[['Door',2],'4,5
         reads.join(",")
     ));
 }
+
+#[test]
+fn seeded_wide_views_advance_only_for_their_own_writes() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Shelf\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let inputs = |start| {
+        let mut slots = (start..start + 128).collect();
+        group_versions(&plan, &mut slots, 256);
+        slots
+    };
+    for start in 0..8 {
+        assert_eq!(inputs(start), BTreeSet::from([256 + start]));
+    }
+    assert_eq!(inputs(8).len(), 128);
+    assert_eq!(inputs(0), BTreeSet::from([256]));
+    let cells =
+        crate::tests::form(
+            include_str!("route-instances.js"),
+            &[
+                "graph",
+                "route-locals",
+                "ordinary-local",
+                "mixed-kept",
+                "owner-kept",
+            ],
+        ) + &crate::tests::form(include_str!("route-kept.js"), &["startup", "kept-bindings"]);
+    let runtime = scope_runtime(&plan, &cells, Some(256));
+    let script = format!(
+        r#"{EQUALITY}{runtime}
+const routeDepth=Array(256).fill(1),routeOwn={{127:0}},read=()=>Array(256).fill(0);
+const key='[[0,1]]',before=$bv.slice(),locals=structuredClone(routeLocals),turn=keptBegin();
+for(const slot of [0,127,134,255]){{routeWrite(slot,key,1);routeWrite(slot,key,1);}}
+if($bv[127]!==1||$bv[255]!==1||String($bv.slice(256))!=='2,1,1,1,1,1,1,2')throw Error('wrong versions');
+$bv=before;routeLocals=locals;keptFinish(turn,true);
+routeWrite(127,key,1);
+if(!$bv.slice(256).every(v=>v===1))throw Error('lost rollback');
+"#
+    );
+    crate::tests::run_js(&script);
+    let missed = script.replace("if(m&1)", "if(m&2)");
+    let refused = crate::tests::bun::run(&missed);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("wrong versions"));
+}

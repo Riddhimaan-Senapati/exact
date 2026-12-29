@@ -375,6 +375,7 @@ pub(crate) struct Facts {
     pub(crate) member_version: Cell<bool>,
     pub(crate) visit_resource_inputs: Cell<bool>,
     pub(crate) binding_instances: OnceCell<bool>,
+    pub(crate) version_groups: RefCell<BTreeMap<BTreeSet<usize>, usize>>,
     /// Whether a view of a split keeps binding scopes of its own accord.
     pub(crate) own_instances: OnceCell<bool>,
     pub(crate) leaf_slots: OnceCell<BTreeSet<u32>>,
