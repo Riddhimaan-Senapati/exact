@@ -289,17 +289,19 @@ pub(crate) fn region(
 // from the old one. The ordered path keeps its map and skips removal.
 const DOM_HOOKS:&[(&str,&str)]=&[
         ("let cursor=parent.firstElementChild", "let cursor=viewportCursor(parent,parent.firstChild)"),
-        ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
-        ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
-        ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
+        ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;if(unit&&old!==next)old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);if(old!==next){next.set(row.key,unit);}patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
+        ("const fresh=!node;old.delete(row.key);", "const fresh=!node;if(node&&old!==next){old.delete(row.key);next.set(row.key,node);}"),
+        ("node.dataset.k=row.key;}", "node.dataset.k=row.key;next.set(row.key,node);}"),
     ];
 pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<String> {
     if !enabled(plan) {
         return Ok(source);
     }
     let hook = crate::active::events::replace_once;
+    let compared = !plan.facts.compared_rows.borrow().is_empty();
     crate::control_emission::replace_claim(&mut source, |_| {
-        "const old=viewportOld(parent),next=new Map();parent._slots=next;".into()
+        let next = choose(compared, "new Map()", "viewportSlots(old,rows)");
+        format!("const old=viewportOld(parent),next={next};parent._slots=next;")
     })?;
     source.patch_all(DOM_HOOKS)?;
     let focused = source.contains("parent.firstChild),focus;");
@@ -363,7 +365,7 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         }
     }
     runtime.push_if(moved, "function viewportHolds(start,node){return node&&start.compareDocumentPosition(node)&4&&start._viewportEdge.compareDocumentPosition(node)&2;}\n");
-    if !plan.facts.compared_rows.borrow().is_empty() {
+    if compared {
         use crate::resource::range_rows::{ATTRIBUTE_KEYS, PRESS, WRITE_KEY};
         source.patch_all(&[
             (
@@ -430,6 +432,8 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
             runtime.extend(fill.lines().map(str::trim_start));
         }
         runtime.extend(compared.lines().map(str::trim_start));
+    } else {
+        runtime.extend(SLOTS.lines().map(str::trim_start));
     }
     let remove = if retire.is_empty() {
         "node=>node.remove()"
@@ -505,7 +509,7 @@ pub(crate) fn preserve(
         "node.remove();".into()
     };
     let retire = pick(!hooks.holds_leaving, hooks.retire.as_str());
-    let open = choose(reuse, "if(!ordered&&old.size){", "if(old.size){");
+    let open = "if(old!==next&&old.size){";
     let source = crate::active::events::replace_once(
         &source,
         anchor,
@@ -519,6 +523,17 @@ pub(crate) fn preserve(
         Ok(source)
     }
 }
+
+// The slots can survive a refused turn even when the previous rows cannot.
+// Compare their actual keys and keep checking placement against the live cursor.
+const SLOTS: &str = r#"
+function viewportSlots(old,rows){
+  if(old.size!==rows.length)return new Map();
+  let at=0;
+  for(const key of old.keys())if(rows[at++].key!==key)return new Map();
+  return old;
+}
+"#;
 
 // The accepted slot map already names each element and group. Reuse it
 // only when every child key stays in place. Both paths share one writer
@@ -548,11 +563,6 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
             "if(row.group){if(ordered){viewportGroup(old.get(row.key),row);continue;}"
         ),
     ),
-    (
-        "if(node)next.set(row.key,node);const fresh=!node;old.delete(row.key);",
-        "const fresh=!node;if(!ordered&&node){old.delete(row.key);next.set(row.key,node);}",
-    ),
-    ("}next.set(row.key,node);", "next.set(row.key,node);}"),
 ];
 fn ordered(mut source: String) -> Checked<String> {
     source.patch_all(ORDERED_HOOKS)?;

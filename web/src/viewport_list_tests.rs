@@ -37,12 +37,15 @@ component App:
         for &(anchor, _) in DOM_HOOKS {
             check_anchor(&source, anchor, render);
         }
+        let compared = Plan::new(&compiled);
+        compared.facts.compared_rows.borrow_mut().insert(0, vec![]);
+        let variant = dom(&compared, source.clone(), "").unwrap();
         for anchor in ORDERED_HOOKS
             .iter()
             .map(|h| h.0)
             .chain(["if(node===cursor||"])
         {
-            check_anchor(&generated, anchor, ordered);
+            check_anchor(&variant, anchor, ordered);
         }
         let cursor = "let cursor=viewportCursor(parent,parent.firstChild)";
         check_anchor(&generated, cursor, |s| preserve(&plan, s, &hooks));
@@ -107,6 +110,31 @@ if(JSON.stringify(writes)!=='[["data-k","now"],["changed","to"],["fresh","new"]]
     );
 }
 #[test]
+fn reuse_slots_only_for_the_same_keys_in_order() {
+    let check = r#"
+const old=new Map([['a',{}],['b',{}]]);
+function slots(...keys){return viewportSlots(old,keys.map(key=>({key})));}
+if(slots('a','b')!==old)throw Error('lost slots');
+for(const next of [slots('a'),slots('a','b','c'),slots('b','a'),slots('a','d')]){
+  if(next.size||old.size!==2)throw Error('stale slots');
+}
+"#;
+    check_edits(
+        SLOTS,
+        |body| format!("{body}{check}"),
+        &[
+            ("lost slots", "return old;", "return new Map();"),
+            ("stale slots", "rows[at++].key!==key", "false"),
+            (
+                "stale slots",
+                "old.size!==rows.length",
+                "old.size>rows.length",
+            ),
+        ],
+    );
+}
+
+#[test]
 fn viewport_retains_keys_without_staging_row_arrays() {
     let compiled = contained_plan();
     let cursor = "let cursor=viewportCursor(parent,parent.firstChild);";
@@ -117,7 +145,7 @@ fn viewport_retains_keys_without_staging_row_arrays() {
     )
     .unwrap();
     let fixture = r#"
-const parent={firstChild:null},removed=[];
+const parent={firstChild:null},removed=[],next=new Map();
 const old=new Map(['kept','existing','nested','gone'].map(key=>[key,{remove(){removed.push(key)}}]));
 const rows=[
   {key:'kept'},
