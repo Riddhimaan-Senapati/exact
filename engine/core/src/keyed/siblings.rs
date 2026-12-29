@@ -176,6 +176,8 @@ pub(super) struct Part<V> {
     first_else: bool,
     path: Rc<str>,
     reads: Option<Rc<BTreeSet<usize>>>,
+    // Store cell + 1 beside the flags when it fits. All other sets use reads.
+    one: Option<core::num::NonZeroU16>,
     children: Option<Rc<[Part<V>]>>,
     leaves: Option<Rc<Leaves<V>>>,
     bytes: usize,
@@ -189,7 +191,19 @@ pub(super) struct Part<V> {
 }
 
 impl<V> Part<V> {
+    fn unchanged(&self, changed: &BTreeSet<usize>) -> bool {
+        if let Some(one) = self.one {
+            !changed.contains(&((one.get() - 1) as usize))
+        } else {
+            self.reads.as_ref().is_none_or(|r| changed.is_disjoint(r))
+        }
+    }
+
     fn merge_reads(&self, reads: &mut BTreeSet<usize>) {
+        if let Some(one) = self.one {
+            reads.insert((one.get() - 1) as usize);
+            return;
+        }
         match &self.reads {
             Some(own) if reads.is_empty() => reads.clone_from(own),
             Some(own) if !reads.is_superset(own) => reads.extend(own.iter().copied()),
@@ -285,8 +299,7 @@ impl<V: Clone + Default> Siblings<V> {
     pub fn stand(&self) -> bool {
         !self.is_empty()
             && self.writes.is_empty()
-            && (self.parts.iter())
-                .all(|p| (p.reads.as_ref()).is_none_or(|r| self.changed.is_disjoint(r)))
+            && (self.parts.iter()).all(|p| p.unchanged(&self.changed))
     }
 
     /// Leave each write that `kept` refuses to the owner of the rows it is under.
@@ -454,11 +467,7 @@ impl<V: Clone + Default> Siblings<V> {
         part.reuse = !fresh
             && !part.volatile
             && part.bytes <= remaining
-            && (guard_unchanged
-                || part
-                    .reads
-                    .as_ref()
-                    .is_none_or(|r| self.changed.is_disjoint(r)))
+            && (guard_unchanged || part.unchanged(&self.changed))
             && !has_write_under(&self.writes, path)
             && retain(part.outer);
         if part.reuse {
@@ -490,8 +499,16 @@ impl<V: Clone + Default> Siblings<V> {
             return;
         };
         let mut children = core::mem::replace(&mut self.parts, frame.parents);
-        let own_reads = core::mem::replace(reads, frame.earlier);
-        let shared = (!own_reads.is_empty()).then(|| {
+        // A guard needs its set intact for the next short-circuit check.
+        let one = if reads.len() == 1 && !first_else {
+            u16::try_from(*reads.first().unwrap())
+                .ok()
+                .and_then(|i| i.checked_add(1))
+                .and_then(core::num::NonZeroU16::new)
+        } else {
+            None
+        };
+        let shared = (one.is_none() && !reads.is_empty()).then(|| {
             let prior = self.parts[index].reads.as_ref();
             let prev = index
                 .checked_sub(1)
@@ -499,9 +516,9 @@ impl<V: Clone + Default> Siblings<V> {
             prior
                 .into_iter()
                 .chain(prev)
-                .find(|r| r.as_ref() == &own_reads)
+                .find(|r| r.as_ref() == reads)
                 .cloned()
-                .unwrap_or_else(|| Rc::new(own_reads))
+                .unwrap_or_else(|| Rc::new(core::mem::take(reads)))
         });
         let part = &mut self.parts[index];
         part.first_else = first_else;
@@ -512,7 +529,12 @@ impl<V: Clone + Default> Siblings<V> {
         }
         part.leaves = None;
         part.reads = shared;
-        part.merge_reads(reads);
+        part.one = one;
+        // Unless we moved the set into an Rc, it already covers an empty parent.
+        if reads.is_empty() || !frame.earlier.is_empty() {
+            *reads = frame.earlier;
+            part.merge_reads(reads);
+        }
         part.flat = frame.flat;
         part.rows = if part.flat {
             part.child_slice().iter().map(|row| row.rows).sum()
