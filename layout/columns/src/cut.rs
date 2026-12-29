@@ -157,14 +157,23 @@ fn bottom(frag: &Fragment, top: U) -> U {
 }
 
 /// The index to start visiting a box's children from for a band starting
-/// at `y`: the first child that reaches `y`. Tops need not increase (a
-/// negative margin lifts a child above its predecessor's end), so every
-/// child before is read.
-fn first_reaching(ctx: &StepContext<'_>, frag: &Fragment, top: U, y: U) -> usize {
+/// at `y`. A forced break keeps the following margin, which can lift the
+/// entire next child above `y`. Its ordinal still belongs to this band.
+fn first_reaching(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    top: U,
+    y: U,
+    after: Option<Break>,
+) -> usize {
+    let limit = after
+        .filter(|at| at.forced && at.owner == frag.node)
+        .map_or(frag.children.len(), |at| at.ordinal as usize);
     frag.children
         .iter()
+        .take(limit)
         .position(|c| bottom(&ctx.arena.borrow(c.fragment), top + c.offset.y) >= y)
-        .unwrap_or(frag.children.len())
+        .unwrap_or(limit)
 }
 
 impl<'a, 'b> Cutter<'a, 'b> {
@@ -425,7 +434,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 self.tallest = self.tallest.max(edges);
             }
         }
-        let start = first_reaching(ctx, frag, top, self.start);
+        let start = first_reaching(ctx, frag, top, self.start, self.after);
         let mut content_end = U::MIN;
         let mut previous: Option<(FragmentId, U, bool)> = None;
         let attached = attached.filter(|_| {
@@ -1094,7 +1103,7 @@ impl Pieces<'_, '_> {
         let first = if lifted {
             0
         } else {
-            first_reaching(self.ctx, &frag, top, self.start)
+            first_reaching(self.ctx, &frag, top, self.start, self.after)
         };
         let outer = std::mem::replace(&mut self.lifted, lifted);
         for (i, grandchild) in frag.children.iter().enumerate().skip(first) {
@@ -1330,7 +1339,7 @@ pub fn column_in(
     let first = if pieces.first {
         0
     } else {
-        first_reaching(ctx, content, Z, start)
+        first_reaching(ctx, content, Z, start, resume.after)
     };
     for (i, c) in content.children.iter().enumerate().skip(first) {
         if !segment.contains(&i) {

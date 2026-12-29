@@ -677,6 +677,36 @@ fn size_containment_measures_from_the_row_after_a_spanner() {
 }
 
 #[test]
+fn a_negative_margin_can_lift_a_whole_block_above_the_row_after_a_spanner() {
+    for (fill, height, expected) in [
+        (ColumnFill::Auto, Some(60.), 60.),
+        (ColumnFill::Balance, None, 15.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, height, fill));
+        let mut spanner = block(Some(10.));
+        spanner.column_style_mut().spans_all = true;
+        spanner.margin[2] = LengthValue::Px(5.);
+        tree.insert(Some(root), spanner);
+        let mut child = block(Some(5.));
+        child.size_containment_mut();
+        child.margin[0] = LengthValue::Px(-7.);
+        let node = tree.insert(Some(root), child);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let columns = job.arena().get(id);
+        assert_eq!(columns.size.height.to_f64(), expected);
+        assert_eq!(columns.children.len(), 2);
+        let piece = columns.children.get(1).unwrap();
+        let fragment = job.arena().get(piece.fragment);
+        assert_eq!(fragment.node, node);
+        assert_eq!(piece.offset.y.to_f64(), 8.);
+        assert_eq!(fragment.size.height.to_f64(), 5.);
+    }
+}
+
+#[test]
 fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding() {
     for (margin, nested, expected) in [
         (20., false, 69),
