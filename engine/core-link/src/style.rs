@@ -386,6 +386,34 @@ fn is_auto(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("auto")
 }
 
+// Read the same colour as the row setter without allocating the other
+// style rows. A theme can replace a whole light-dark() expression.
+fn plain_colour(plan: &Plan, id: StyleId, value: &Value) -> Option<Declaration> {
+    use exact_kernel_style::style::{theme, StyleValue as Input};
+    if !matches!(id, StyleId::TextColor | StyleId::BackgroundColor)
+        || !plan.theme.is_empty()
+        || theme::bound()
+    {
+        return None;
+    }
+    let text = value.as_str()?;
+    if !text.starts_with('#')
+        && !text
+            .strip_prefix("light-dark(#")
+            .is_some_and(|args| !args.contains('('))
+    {
+        return None;
+    }
+    let colour = Input::Text(text.into()).color_value(id).ok()?;
+    if id == StyleId::TextColor {
+        fixed_or_pair(colour, StyleValue::Color, StyleValue::ColorPair).map(Declaration::Set)
+    } else {
+        Some(Declaration::Paint(super::paint::PaintOp::background(
+            literal_pair(colour)?,
+        )))
+    }
+}
+
 /// The row setter's answer for one declaration, read in whatever column the process
 /// shows: only [`parse`] calls it, for a value no column decides.
 fn set(
@@ -400,6 +428,9 @@ fn set(
     };
     use exact_kernel_style::{style::relative::Unit, RowValue, StyleId as K};
     let id = K::from_bit(u32::from(binding.id))?;
+    if let Some(colour) = plain_colour(plan, id, value) {
+        return Some(colour);
+    }
     if id == K::RotateAxis {
         return None;
     }
