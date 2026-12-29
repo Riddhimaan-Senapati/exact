@@ -647,36 +647,36 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
                 }
             }
             if !replies.markdown_editor && replies.sites.is_empty() {
-                exact_web_readers::PLAIN
+                exact_web_readers::plain()
             } else if read && replies.handles() {
-                exact_web_readers::HANDLES_READ
+                exact_web_readers::handles_read()
             } else if read && moves {
-                exact_web_readers::MOVES_READ
+                exact_web_readers::moves_read()
             } else if read {
-                exact_web_readers::EDITOR_READ
+                exact_web_readers::editor_read()
             } else if replies.atoms && replies.handles() {
-                exact_web_readers::ATOM_HANDLES
+                exact_web_readers::atom_handles()
             } else if replies.handles() {
-                exact_web_readers::HANDLES
+                exact_web_readers::handles()
             } else if replies.atoms && moves {
-                exact_web_readers::ATOM_MOVES
+                exact_web_readers::atom_moves()
             } else if replies.atoms {
-                exact_web_readers::ATOMS
+                exact_web_readers::atoms()
             } else if moves {
-                exact_web_readers::MOVES
+                exact_web_readers::moves()
             } else {
-                exact_web_readers::EDITOR
+                exact_web_readers::editor()
             }
         } else if formats && read {
-            exact_web_readers::EDITOR_READ
+            exact_web_readers::editor_read()
         } else if formats {
-            exact_web_readers::LINKS
+            exact_web_readers::links()
         } else if read {
-            exact_web_readers::READ_ATOMS
+            exact_web_readers::read_atoms()
         } else if mapped {
-            exact_web_readers::MAPPED
+            exact_web_readers::mapped()
         } else {
-            exact_web_readers::READER
+            exact_web_readers::reader()
         };
         let colors = if read || replies.atoms {
             theme_colors(plan)
