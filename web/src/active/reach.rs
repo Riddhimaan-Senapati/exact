@@ -58,6 +58,8 @@ impl Reached {
         use Opcode as O;
         let ty = plan.slot(router).ty;
         let entry = |ty| plan.str(plan.type_(ty).name) == "Entry";
+        let mut depth = 0i64;
+        let mut visit_locals = BTreeSet::new();
         for (at, op) in ops.iter().enumerate() {
             let id = op.args[0] as usize;
             let movement = crate::regions::changes_router(plan, op);
@@ -89,17 +91,25 @@ impl Reached {
                 O::LoadDerive => entry(plan.derives[id].ty),
                 _ => false,
             };
+            // Keep the local indices that have held a visit. The check covers all
+            // later reads in this body, even when another binding reuses an index.
+            match op.op {
+                O::BindLocal => depth += 1,
+                O::DropLocal => depth -= 1,
+                O::LoadLocal if visit_locals.contains(&op.args[0]) => {
+                    self.visit_tab |= ops
+                        .get(at + 1)
+                        .is_some_and(|next| next.op != O::Field || next.args[0] == 3);
+                }
+                _ => {}
+            }
             self.visit_tab |= is_visit
                 && ops.get(at + 1).is_some_and(|next| match next.op {
-                    // A function that takes the visit is inlined, and reads it from a local.
                     O::BindLocal => {
-                        let count = |op| ops[..at].iter().filter(|i| i.op == op).count() as u64;
-                        let (bound, dropped) = (count(O::BindLocal), count(O::DropLocal));
-                        ops[at + 2..].windows(2).any(|read| {
-                            read[0].op == O::LoadLocal
-                                && read[0].args[0] + dropped == bound
-                                && (read[1].op != O::Field || read[1].args[0] == 3)
-                        })
+                        if let Ok(index) = u64::try_from(depth) {
+                            visit_locals.insert(index);
+                        }
+                        false
                     }
                     O::Field => next.args[0] == 3,
                     // A derive that answers the visit is followed where it is read.
