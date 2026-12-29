@@ -121,9 +121,13 @@ impl Balancer {
                         cut::CutPurpose::Balance,
                     )?;
                     let next = column.next.clone();
+                    let height = if next.is_some() || !runs.is_empty() {
+                        column.measured(ctx, content, from.start())
+                    } else {
+                        Ok((self.end - from.start()).max(ZERO))
+                    };
                     column.release(&ctx.arena);
-                    let run_end = next.as_ref().map_or(self.end, Resume::start);
-                    runs.push((i64::from((run_end - from.start()).max(ZERO).raw()), 1));
+                    runs.push((i64::from(height?.raw()), 1));
                     *at = next;
                     return Ok(None);
                 }
@@ -197,6 +201,15 @@ impl Balancer {
         mut runs: Vec<(i64, i64)>,
         pixel: U,
     ) -> Result<Option<U>, LayoutRefusal> {
+        if runs.len() == 1 && self.end <= self.start.start() {
+            let mut edges = ZERO;
+            for (i, c) in content.children.iter().enumerate() {
+                if self.segment.contains(&i) && c.offset.y < self.start.start() {
+                    edges = edges.max(lifted_edges(ctx, c.fragment)?);
+                }
+            }
+            return Ok(Some(edges.min(self.maximum)));
+        }
         let count = self.count.max(runs.len() as i64);
         let tallest_share = |runs: &[(i64, i64)]| {
             (0..runs.len())

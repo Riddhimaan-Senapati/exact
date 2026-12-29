@@ -1,23 +1,62 @@
 use super::*;
 
+pub(super) fn end_margin(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    node: NodeKey,
+) -> Result<U, LayoutRefusal> {
+    let width = frag.size.width
+        - frag.padding.left
+        - frag.padding.right
+        - frag.border.left
+        - frag.border.right;
+    let s = ctx.tree.style(node);
+    Ok(resolve_length(s.margin[2], Some(width), ctx.tree.calc_table())?.unwrap_or_default())
+}
+
+pub(super) fn run_height(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    children: &[PlacedChild],
+    margin: bool,
+) -> Result<U, LayoutRefusal> {
+    let mut end = Z;
+    for (i, c) in children.iter().enumerate() {
+        let child = ctx.arena.borrow(c.fragment);
+        let trailing = if margin && i + 1 == children.len() {
+            end_margin(ctx, frag, child.node)?.max(Z)
+        } else {
+            Z
+        };
+        end = end.max(c.offset.y + child.size.height + trailing);
+    }
+    Ok(end)
+}
+
+impl Column {
+    pub(crate) fn measured(
+        &self,
+        ctx: &StepContext<'_>,
+        content: &Fragment,
+        start: U,
+    ) -> Result<U, LayoutRefusal> {
+        let direct = self
+            .next
+            .as_ref()
+            .and_then(|n| n.after)
+            .is_some_and(|at| at.owner == content.node);
+        let height = run_height(ctx, content, &self.children, direct)?;
+        Ok(if direct {
+            height.max(self.next.as_ref().unwrap().start - start)
+        } else {
+            height
+        })
+    }
+}
+
 fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
     let s = ctx.tree.style(ctx.arena.borrow(id).node);
     s.float == FloatSide::None && !positioned(s)
-}
-
-/// A negative margin can lift a sibling above the first column without
-/// removing the break between it and the next child.
-pub(super) fn previous_in_flow(
-    ctx: &StepContext<'_>,
-    frag: &Fragment,
-    top: U,
-    start: usize,
-) -> Option<(FragmentId, U, bool)> {
-    let c = (0..start)
-        .rev()
-        .find_map(|i| frag.children.get(i).filter(|c| in_flow(ctx, c.fragment)))?;
-    let fit = bottom(&ctx.arena.borrow(c.fragment), top + c.offset.y);
-    Some((c.fragment, fit, true))
 }
 
 /// The last child carries its block's trailing margin space and decorations
@@ -43,6 +82,22 @@ pub(super) fn attached_end(
     // A break before the last child can truncate adjoining margins and
     // change the space left in a block with a definite height.
     let alone = children.next().is_none();
+    if !alone
+        && frag.size.height == frag.padding.top + frag.border.top + decoration
+        && style.size[1].is_auto()
+        && style.max_size[1].is_auto()
+    {
+        let node = ctx
+            .arena
+            .borrow(frag.children.get(index).unwrap().fragment)
+            .node;
+        let margin = if decoration > Z {
+            end_margin(ctx, frag, node)?
+        } else {
+            Z
+        };
+        return Ok(Some((index, decoration + margin)));
+    }
     if !alone && end < decoration {
         return Ok(None);
     }

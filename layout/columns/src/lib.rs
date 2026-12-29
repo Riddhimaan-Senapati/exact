@@ -425,15 +425,6 @@ impl Columns {
             }));
         }
         let maximum = remaining.unwrap_or(cap).max(pixel);
-        if natural == ZERO {
-            let mut edges = ZERO;
-            for (i, c) in content.children.iter().enumerate() {
-                if segment.contains(&i) && c.offset.y < start.start() {
-                    edges = edges.max(balance::lifted_edges(ctx, c.fragment)?);
-                }
-            }
-            return Ok(Some(edges.min(maximum)));
-        }
         self.balancer = Some(balance::Balancer::new(
             segment.clone(),
             start.clone(),

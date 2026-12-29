@@ -482,13 +482,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
         }
         let boundary = self.after.and_then(|at| at.boundary(ctx, frag));
-        let start = first_reaching(ctx, frag, top, self.start, boundary);
+        let reaching = first_reaching(ctx, frag, top, self.start, boundary);
+        let start = if self.started { 0 } else { reaching };
         let mut content_end = U::MIN;
-        let mut previous = if self.after.is_none() && start != 0 {
-            edges::previous_in_flow(ctx, frag, top, start)
-        } else {
-            None
-        };
+        let mut previous: Option<(FragmentId, U, bool)> = None;
         let attached = attached.filter(|_| {
             frag.node == ctx.node || ctx.tree.style(frag.node).display == Display::Block
         });
@@ -500,7 +497,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         // If all the content ends above the column, the remaining piece
         // includes the end decoration but none of the lifted boxes.
         if let Some([lead, trail]) = attached {
-            if last.is_some_and(|(index, _)| index < start) {
+            if last.is_some_and(|(index, _)| index < reaching) {
                 self.tallest = self
                     .tallest
                     .max(frag.padding.bottom + frag.border.bottom)
@@ -657,8 +654,11 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 } else {
                     lead
                 };
-                self.tallest = self.tallest.max(lead + child.size.height + trail.max(Z));
+                if index >= reaching || keeps_edges {
+                    self.tallest = self.tallest.max(lead + child.size.height + trail.max(Z));
+                }
             } else if child_bottom > self.start
+                || (self.started && !child.children.is_empty())
                 || boundary == Some(Boundary::Inside(index))
                 || (kept.is_some()
                     && child_top + child.overflow.y + child.overflow.height > self.start)
@@ -732,6 +732,7 @@ struct Pieces<'a, 'b> {
     depth: u32,
     purpose: CutPurpose,
     /// Whether the chosen break is a forced one.
+    measuring: bool,
     stop_forced: bool,
     stop_perfect: bool,
     /// The first column, which also holds what a negative margin lifts
@@ -787,6 +788,7 @@ impl Pieces<'_, '_> {
         {
             let y = top + c.offset.y;
             if self.stop.is_some_and(|end| y > end)
+                && start.is_none_or(|bound| i >= bound.start())
                 && stop.is_none_or(|bound| i >= bound.end())
                 && !self.beside(c)
             {
@@ -901,6 +903,7 @@ impl Pieces<'_, '_> {
             if parent == self.ctx.node
                 && !later
                 && !holds_break
+                && !holds_start
                 && top > self.start
                 && top >= self.end
                 && bottom > top
@@ -1189,8 +1192,37 @@ impl Pieces<'_, '_> {
             .chain(line_ends.map(|line| line.origin.y + line.height))
             .max()
             .map_or(piece_top, |end| piece_top + end);
-        let piece_bottom = if continues {
+        let piece_bottom = if continues && self.measuring {
+            let start_edge = if index == 0 {
+                frag.border.top + frag.padding.top
+            } else {
+                Z
+            };
+            let end_edge = frag.border.bottom + frag.padding.bottom;
+            let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
+            let height = edges::run_height(self.ctx, &frag, &children, keeps)?;
+            piece_top + (start_edge + end_edge).max(height)
+        } else if continues {
             piece_bottom.max(held)
+        } else if open.is_some() && style.display == Display::Block {
+            let decoration = frag.border.bottom + frag.padding.bottom;
+            let edges = decoration + frag.border.top + frag.padding.top;
+            if frag.size.height == edges
+                && style.size[1].is_auto()
+                && style.max_size[1].is_auto()
+                && !children.is_empty()
+            {
+                let c = children.last().unwrap();
+                let child = self.ctx.arena.borrow(c.fragment);
+                let margin = if decoration > Z {
+                    edges::end_margin(self.ctx, &frag, child.node)?
+                } else {
+                    Z
+                };
+                piece_top + (c.offset.y + child.size.height + margin).max(Z) + decoration
+            } else {
+                piece_bottom.max(piece_top + decoration)
+            }
         } else {
             piece_bottom
         };
@@ -1363,6 +1395,7 @@ pub fn column_in(
         end,
         stop,
         stop_at: chosen.map(|c| c.at),
+        measuring: purpose == CutPurpose::Balance && limit == U::MAX,
         stop_forced: chosen.is_some_and(|c| c.forced),
         stop_perfect: chosen.is_some_and(|c| c.appeal == PERFECT),
         after: resume.after,
