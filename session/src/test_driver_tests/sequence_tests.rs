@@ -72,6 +72,134 @@ component App:
     );
 }
 
+const NOTES: &str = r#"type Step = {
+  beat: number, src: string, gain: number, group: string, note: number,
+  velocity: number, channel: number, duration: number, haptic: string,
+}
+type Track = { beats: number, loops: number, offset: number, output: string, steps: Step[] }
+component App:
+  state playing = false
+  derive tracks = [Track(beats=4, loops=0, offset=0, output="synth", steps=[Step(beat=0, src="", gain=1, group="", note=60, velocity=100, channel=0, duration=0.5, haptic="")])]
+  action toggle:
+    playing = !playing
+  sequence notes when playing:
+    play(tracks, bpm=120)
+  view:
+    button "Play" press=toggle testId="toggle"
+"#;
+
+fn midi_app(app: &str) -> Dir {
+    let dir = Dir::fresh().unwrap();
+    std::fs::create_dir(dir.0.join("strings")).unwrap();
+    for (file, text) in [
+        ("app.contract", app),
+        ("strings/en.json", r#"{"purpose.midi":"Play a synth"}"#),
+        (
+            "app.ts",
+            r#"export const grants = "device.midi purpose.midi";"#,
+        ),
+    ] {
+        std::fs::write(dir.0.join(file), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn midi_assertions_compare_the_output_bytes_and_time_and_let_the_case_go_on() {
+    let dir = midi_app(NOTES);
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "sent"
+  prefer midi.state granted midi.outputs "synth"
+  expect midi missing "synth" 90 3c 64
+  tap "toggle"
+  expect midi sent "synth" 90 3c 64 at 0
+  expect midi sent "synth" 80 3c 00 at 250
+  reload
+  expect midi missing "synth" 90 3c 64
+  tap "toggle"
+  expect midi sent "synth" 90 3c 64
+test "wrong"
+  prefer midi.state granted midi.outputs "synth, other"
+  tap "toggle"
+  expect midi sent "synth" 90 3c 65 at 0
+  expect midi sent "synth" 80 3c 00 at 251
+  expect midi sent "other" 90 3c 64
+  expect midi missing "synth" 90 3c 64 at 0
+test "denied"
+  prefer midi.state denied midi.outputs "synth"
+  tap "toggle"
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    let cases = failures(&outcome);
+    assert_eq!(cases.len(), 3, "{outcome:?}");
+    assert!(cases[0].1.is_empty(), "{cases:?}");
+    let expected = [
+        "expected midi sent \"synth\" 90 3c 65 at 0",
+        "expected midi sent \"synth\" 80 3c 00 at 251",
+        "expected midi sent \"other\" 90 3c 64",
+        "expected midi missing \"synth\" 90 3c 64 at 0",
+    ];
+    assert_eq!(cases[1].1.len(), expected.len(), "{cases:?}");
+    for (failure, expected) in cases[1].1.iter().zip(expected) {
+        assert!(failure.contains(expected), "{failure}");
+    }
+    assert!(!cases[2].1.is_empty(), "{cases:?}");
+}
+
+#[test]
+fn a_clock_step_sends_the_tick_at_its_end() {
+    let dir = midi_app(
+        r#"type Step = {
+  beat: number, src: string, gain: number, group: string, note: number,
+  velocity: number, channel: number, duration: number, haptic: string,
+}
+type Track = { beats: number, loops: number, offset: number, output: string, steps: Step[] }
+type Position = { anchorAt: number }
+component App:
+  state playing = false
+  state tracks: Track[] = []
+  resource position = exactTransport() as shape Position
+  derive late = position.anchorAt > 510
+  action start:
+    playing = true
+  sequence click when playing:
+    play(tracks, bpm=120, clock="keys")
+  view:
+    button "Start" press=start testId="start"
+"#,
+    );
+    // Thirty periods of 500 / 30 ms add up to more than 500 in binary floating point.
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "whole periods"
+  prefer midi.state granted midi.inputs "keys"
+  tap "start"
+  tap midi "keys" clock 150 500
+  tap midi "keys" fa
+  expect state late == true
+test "too fast"
+  prefer midi.state granted midi.inputs "keys"
+  tap "start"
+  tap midi "keys" clock 2501 500
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    let cases = failures(&outcome);
+    assert_eq!(cases.len(), 2, "{outcome:?}");
+    assert!(cases[0].1.is_empty(), "{cases:?}");
+    assert!(
+        cases[1]
+            .1
+            .iter()
+            .any(|f| f.contains("tempo from 1 to 2500")),
+        "{cases:?}"
+    );
+}
+
 #[test]
 fn a_sequence_publishes_its_anchor_and_retracts_pending_hits() {
     let dir = Dir::fresh().unwrap();

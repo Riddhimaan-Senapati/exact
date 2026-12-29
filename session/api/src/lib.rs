@@ -23,17 +23,21 @@ pub struct Request {
     pub op: Op,
 }
 
+/// One operation on the virtual MIDI ports of an authored test.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TestMidi {
+    /// Set the named facts and keep the others.
     Prefer {
         state: Option<String>,
         inputs: Option<Vec<String>>,
         outputs: Option<Vec<String>>,
     },
+    /// Messages from an input, in order. Each time is ms from now, from -50 to 0.
     Receive {
         input: String,
         packets: Vec<(f64, Vec<u8>)>,
     },
+    /// Whether a message is queued for an output, at session ms `at` if given.
     Sent {
         output: String,
         data: Vec<u8>,

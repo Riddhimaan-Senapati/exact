@@ -145,6 +145,21 @@ impl Collecting {
         self.dispatch(|engine| engine.test_preference(name, value))
     }
 
+    #[cfg(all(feature = "development", not(exact_core_product)))]
+    pub fn prefer_midi(
+        &mut self,
+        state: Option<&str>,
+        inputs: Option<&[String]>,
+        outputs: Option<&[String]>,
+    ) -> Result<(), String> {
+        self.dispatch(|engine| engine.prefer_midi(state, inputs, outputs))
+    }
+
+    #[cfg(all(feature = "development", not(exact_core_product)))]
+    pub fn deliver_midi(&mut self, input: &str, offsets: &[(f64, Vec<u8>)]) -> Result<(), String> {
+        self.dispatch(|engine| engine.deliver_midi(input, offsets))
+    }
+
     /// Dispatch a development carrier's text as `CoreEngine::type_from_host` does, then
     /// publish what its turns left owed.
     pub fn type_from_host(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {

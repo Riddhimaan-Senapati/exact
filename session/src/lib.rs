@@ -196,6 +196,8 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Change one host fact for an authored test.
     fn test_preference(&mut self, name: &str, value: &str) -> Verdict;
+    /// Set the virtual MIDI ports, deliver a batch or look for a queued message.
+    /// Only a look can answer `false`.
     fn test_midi(&mut self, _: &api::TestMidi) -> Result<bool, String> {
         Err("No authored MIDI host".into())
     }

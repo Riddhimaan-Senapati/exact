@@ -920,6 +920,26 @@ impl<D: Door> Carries for Collected<D> {
         self.dispatch(|engine| engine.test_preference(name, value))
     }
 
+    fn test_midi(&mut self, action: &api::TestMidi) -> Result<bool, String> {
+        use api::TestMidi::{Prefer, Receive, Sent};
+        match action {
+            Prefer {
+                state,
+                inputs,
+                outputs,
+            } => self.dispatch(|engine| {
+                engine.prefer_midi(state.as_deref(), inputs.as_deref(), outputs.as_deref())
+            })?,
+            Receive { input, packets } => {
+                self.dispatch(|engine| engine.deliver_midi(input, packets))?
+            }
+            Sent { output, data, at } => {
+                return self.engine.engine().sent_midi(output, data, *at);
+            }
+        }
+        Ok(true)
+    }
+
     fn test_viewport(&mut self, sample: ViewportSample) -> Verdict {
         self.dispatch(|engine| engine.resize_with_sample(sample))
     }

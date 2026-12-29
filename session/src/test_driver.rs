@@ -4,7 +4,7 @@ use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
-use contract_syntax::{Span, Step, TapForm, TestDecl};
+use contract_syntax::{MidiStep, Span, Step, TapForm, TestDecl};
 use exact_core_engine::{Compiled, CoreEngine};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
@@ -831,6 +831,7 @@ fn run_lines(
     let has_request_assertions = checks_requests(steps);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app.path, app.platform));
     let mut held_events = emit::Held::default();
+    let mut midi_facts = Vec::<&MidiStep>::new();
     let mut layouts = layout::Layouts::default();
     let mut jars = BTreeMap::<&str, cookies::Jar>::new();
     for step in steps {
@@ -882,6 +883,15 @@ fn run_lines(
                 result.watch.reload(faults.lock().hits.len());
                 held_events.reload();
                 launch(client, viewport, edges, fold, &mut environment, true)?;
+                for prefer in &midi_facts {
+                    midi::run(client, prefer)?;
+                }
+            }
+            Step::Midi { step: midi, .. } => {
+                midi::run(client, midi)?.into_iter().for_each(fail);
+                if matches!(midi, MidiStep::Prefer { .. }) {
+                    midi_facts.push(midi);
+                }
             }
             Step::Prefer { name, value, .. } if name == "safe-area" => {
                 let next = insets(value)?;
@@ -1256,7 +1266,6 @@ fn drive(
         find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
     };
     let event = match step {
-        Step::Midi { step, .. } => return midi::run(client, step),
         Step::Pick {
             target,
             paths,

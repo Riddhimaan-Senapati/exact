@@ -563,9 +563,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 let result = self
                     .require_test()
                     .and_then(|()| self.engine.test_midi(action));
-                if result.is_ok() && !matches!(action, crate::api::TestMidi::Sent { .. }) {
+                if !matches!(action, crate::api::TestMidi::Sent { .. }) {
                     self.absorb(None);
-                    self.journal_call(op);
+                    if result.is_ok() {
+                        self.journal_call(op);
+                    }
                 }
                 return Ok(Answer::TestMidi(result));
             }
