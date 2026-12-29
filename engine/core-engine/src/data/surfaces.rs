@@ -173,13 +173,26 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 return Verdict::AppRefused;
             }
         }
-        self.update_host_facts(|facts| match json {
-            Some(text) => {
-                facts.surfaces.insert(name.into(), text.into());
-            }
-            None => {
-                facts.surfaces.remove(name);
-            }
-        })
+        let store = |facts: &mut HostFacts| {
+            facts.replace_surface(name, json.map(String::from));
+        };
+        let Some(facts) = self.host.facts.as_mut() else {
+            return self.update_host_facts(store);
+        };
+        if facts.surfaces.get(name).map(String::as_str) == json {
+            return Verdict::Accepted;
+        }
+        let changed = match self.session.as_mut() {
+            Some(session) => match session.set_surface_record(name, json) {
+                Ok(changed) => changed,
+                Err(_) => return Verdict::CommitRefused,
+            },
+            None => false,
+        };
+        store(facts);
+        if changed {
+            self.publish_turn(false);
+        }
+        Verdict::Accepted
     }
 }
