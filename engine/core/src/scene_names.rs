@@ -505,22 +505,25 @@ impl NodeNumbers {
         if id.generation == 0 {
             return Ok(id.slot + 1);
         }
-        if let Some(&number) = staged.by_id.get(&id) {
-            return Ok(number);
+        use alloc::collections::btree_map::Entry;
+        match staged.by_id.entry(id.bits()) {
+            Entry::Occupied(entry) => Ok(*entry.get()),
+            Entry::Vacant(entry) => {
+                if let Some(number) = self.existing(id)? {
+                    return Ok(number);
+                }
+                let number = reader.number(id).ok_or(CoreFault::StaleSlot)?;
+                entry.insert(number);
+                staged.order.push((id, number));
+                Ok(number)
+            }
         }
-        if let Some(number) = self.existing(id)? {
-            return Ok(number);
-        }
-        let number = reader.number(id).ok_or(CoreFault::StaleSlot)?;
-        staged.by_id.insert(id, number);
-        staged.order.push((id, number));
-        Ok(number)
     }
     /// Record the numbers [`Self::stage`] staged, in order.
     pub fn install(&mut self, staged: StagedNumbers) -> Result<(), CoreFault> {
         for (id, number) in staged.order {
             let recorded = self.record(id, number)?;
-            debug_assert_eq!(Some(&recorded), staged.by_id.get(&id));
+            debug_assert_eq!(Some(&recorded), staged.by_id.get(&id.bits()));
         }
         Ok(())
     }
@@ -546,7 +549,7 @@ impl NodeNumbers {
 /// Host numbers staged for a publication and not yet recorded.
 #[derive(Default)]
 pub struct StagedNumbers {
-    by_id: BTreeMap<SlotId, u32>,
+    by_id: BTreeMap<u64, u32>,
     order: Vec<(SlotId, u32)>,
 }
 
@@ -555,7 +558,7 @@ impl StagedNumbers {
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn seed_override(&mut self, id: SlotId, number: u32) {
-        if self.by_id.insert(id, number).is_none() {
+        if self.by_id.insert(id.bits(), number).is_none() {
             self.order.push((id, number));
         } else if let Some((_, slot)) = self.order.iter_mut().find(|(k, _)| *k == id) {
             *slot = number;
