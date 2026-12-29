@@ -871,7 +871,7 @@ test('inbox load visits only affected keys when the same items change selection'
 }, 30000);
 
 test('inbox load keeps the slot maps and skips sibling walks when keys stay ordered', async () => {
-  for (const size of [8, 128]) {
+  for (const [size, key] of [[8, 'i'], [128, 'i'], [128, 'i.toString()']]) {
     await suite.run('pressure', async ({evaluate}) => {
       const result = await evaluate(`(() => {
         node('pick-1').click();
@@ -916,7 +916,9 @@ test('inbox load keeps the slot maps and skips sibling walks when keys stay orde
         active: '3', height: 64, head: 'row--1', opened: true, closed: true,
       });
       return result;
-    }, {api: respond, transform: source => source.replace('range(200)', 'range(' + size + ')')});
+    }, {api: respond, transform: source => source.replace('range(200)', 'range(' + size + ')')
+      .replace('visible key=i:', 'visible key=' + key + ':')
+      .replace('text "unread"', key === 'i' ? 'text "unread"' : 'text viewport.width.toString()')});
   }
 }, 30000);
 

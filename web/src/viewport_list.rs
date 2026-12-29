@@ -468,7 +468,9 @@ pub(crate) fn preserve(
         plan.facts.development && platforms,
         "$work.patchRows+=rows.length;$work.domScans+=old.size;",
     );
-    let reuse = !plan.facts.compared_rows.borrow().is_empty();
+    // The binding graph records the previous rows for every retained list.
+    // Keep the development walk that counts placements and DOM scans.
+    let reuse = !plan.facts.development && plan.facts.binding_graph.get();
     // A range of options leaves its select at once, as one option does (`RowHooks::remove`).
     let select = optional(hooks.select, || {
         format!(
@@ -491,7 +493,12 @@ pub(crate) fn preserve(
         ),
     )?;
     if reuse {
-        ordered(source)
+        let mut source = ordered(source)?;
+        if plan.facts.compared_rows.borrow().is_empty() {
+            source.push_str("function viewportGroup(unit,row){patch(unit,row.children);}");
+        }
+        source.extend(ORDERED.lines().map(str::trim_start));
+        Ok(source)
     } else {
         Ok(source)
     }
@@ -807,8 +814,10 @@ function viewportGroup(unit,row){
   }
   patch(unit,row.children);
 }
+"#;
+const ORDERED: &str = r#"
 function viewportOrdered(parent,before,rows){
-  return parent._slots&&before&&before.length===rows.length&&
+  return parent._slots?.size===rows.length&&before&&before.length===rows.length&&
     rows.every((row,i)=>row.key===before[i].key);
 }
 "#;
