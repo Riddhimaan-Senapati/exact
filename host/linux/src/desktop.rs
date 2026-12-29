@@ -852,7 +852,12 @@ async fn session(
     #[cfg(not(feature = "commands"))]
     let (input, events) = mpsc::channel();
     let visit = Rc::new(Cell::new(None));
-    let back = entry::back_button(&window, options.system_titlebar, input.clone(), visit.clone());
+    let back = entry::back_button(
+        &window,
+        options.system_titlebar,
+        input.clone(),
+        visit.clone(),
+    );
     let sidebar = options
         .custom_sidebar
         .then(|| sidebar::SidebarPane::new(&scroll, input.clone()));

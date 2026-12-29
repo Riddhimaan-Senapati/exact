@@ -83,6 +83,51 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
     }
 
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+    pub(crate) fn keeps_custom_sidebar(
+        &self,
+        core: &Reader<'_>,
+        numbers: &NodeNumbers,
+        last: &Projection,
+        built: &super::publication::Built,
+    ) -> bool {
+        let has_current = |node: u32| {
+            last.tables
+                .sides
+                .tab_bar_items
+                .get(&u64::from(node))
+                .is_some_and(|(item, _)| item.flags == CUSTOM_SIDEBAR_FLAG)
+        };
+        let reader = core.reader();
+        !built.removed.iter().any(|&(_, node, _)| has_current(node))
+            && !built.rebuilt.iter().any(|&(_, node, _, _)| {
+                has_current(node)
+                    || numbers
+                        .id(node)
+                        .and_then(|slot| reader.get(slot))
+                        .is_some_and(|row| crate::viewport::owner::is_custom_sidebar_aside(&row))
+            })
+            && !built.fresh.iter().any(|f| {
+                reader
+                    .get(f.id)
+                    .is_some_and(|row| crate::viewport::owner::is_custom_sidebar_aside(&row))
+            })
+    }
+
+    #[cfg(all(
+        exact_native,
+        not(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))
+    ))]
+    pub(crate) fn keeps_custom_sidebar(
+        &self,
+        _: &Reader<'_>,
+        _: &NodeNumbers,
+        _: &Projection,
+        _: &super::publication::Built,
+    ) -> bool {
+        true
+    }
+
     /// A control outside native bars can change its disabled state without changing
     /// a bar. Keep its updated properties for the next navigation.
     pub(super) fn stage_bars(

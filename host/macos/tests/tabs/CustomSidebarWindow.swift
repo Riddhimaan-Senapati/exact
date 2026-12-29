@@ -31,7 +31,8 @@ extension ExactMacAppDelegate {
     let topInPane = navHome.convert(navHome.bounds, to: pane).minY
     expect(
       topInPane >= pane.safeAreaInsets.top,
-      "sidebar content overlaps titlebar safe area: minY=\(topInPane), safeTop=\(pane.safeAreaInsets.top)")
+      "sidebar content overlaps titlebar safe area: minY=\(topInPane), safeTop=\(pane.safeAreaInsets.top)"
+    )
     expect(test.view("figures-canvas") != nil, "missing figures canvas")
 
     if let root = window.contentView {

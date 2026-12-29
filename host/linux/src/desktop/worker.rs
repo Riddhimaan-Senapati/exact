@@ -801,7 +801,12 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     projections: host.projections(&controls)?,
                     controls,
-                    has_sidebar: surface.view.companion.nodes.values().any(|m| m.custom_sidebar),
+                    has_sidebar: surface
+                        .view
+                        .companion
+                        .nodes
+                        .values()
+                        .any(|m| m.custom_sidebar),
                     back: (dialog.is_some() || surface.nav.back).then_some(active),
                     dialog,
                     palette,

@@ -11,6 +11,8 @@ mod sites;
 mod structure;
 mod update;
 pub(super) use sites::Sites;
+#[cfg(exact_native)]
+pub(super) use structure::Built;
 
 impl<const SELECT: u32> Sites<SELECT> {
     fn row_with_site(
