@@ -45,21 +45,17 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         jumps.clear();
         bodies.clear();
         boundaries.clear();
+        #[cfg(exact_count_scalars)]
+        let check_scalars = |pc| {
+            if self.scalar_counts.is_empty() {
+                return Err(CodeError::BadIndex { pc, table: "scalar_counts", index: 0 });
+            }
+            Ok(())
+        };
         while let Some(&b) = bytes.get(at) {
             last = b;
             let pc = at;
             at += 1;
-            #[cfg(exact_count_scalars)]
-            if b == Opcode::CountScalars as u8 && self.scalar_counts.is_empty() {
-                return Err(CodeError::BadIndex { pc, table: "scalar_counts", index: 0 });
-            }
-            #[cfg(exact_send_keys)]
-            if let Some(index) = keyed {
-                if b != Opcode::Send as u8 {
-                    Opcode::from_wire(b).ok_or(CodeError::UnknownOpcode { pc, byte: b })?;
-                    return Err(CodeError::BadIndex { pc, table: "send_keys", index });
-                }
-            }
             // Read in wire order so an invalid index before a missing
             // operand still reports the index error first.
             macro_rules! read {
@@ -77,6 +73,9 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
     // type and table, so the reader never dispatches on a table name.
     for op in opcodes {
         let _ = writeln!(w, "                {} => {{", op.wire_id);
+        if op.name == "CountScalars" {
+            w.push_str("                    check_scalars(pc)?;\n");
+        }
         for operand in &op.operands {
             write_operand(w, op, parse_codec(operand));
         }
@@ -86,11 +85,6 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         r#"                _ => return Err(CodeError::UnknownOpcode { pc, byte: b }),
             }
             // A forward jump can only target instruction ends from here on.
-            // A branch must not enter the send after skipping its key.
-            #[cfg(exact_send_keys)]
-            if keyed.is_some() {
-                continue;
-            }
             if !boundaries.is_empty() {
                 boundaries[at / 64] |= 1 << (at % 64);
             }
@@ -175,7 +169,20 @@ fn write_operand(w: &mut String, op: &Opcode, codec: Codec) {
                         }} else if needed.is_none() {{
                             return Err(CodeError::BadIndex {{ pc, table: "send_keys", index }});
                         }} else if op == Opcode::SendKey {{
-                            keyed = needed;
+                            let pc = at;
+                            let &byte = bytes.get(pc).ok_or(CodeError::NoReturn)?;
+                            match Opcode::from_wire(byte).ok_or(CodeError::UnknownOpcode {{ pc, byte }})? {{
+                                Opcode::Send => {{
+                                    keyed = needed;
+                                    // A branch must not enter the send after skipping its key.
+                                    continue;
+                                }}
+                                // Report an invalid successor before the unpaired key.
+                                #[cfg(exact_count_scalars)]
+                                Opcode::CountScalars => check_scalars(pc)?,
+                                _ => {{}}
+                            }}
+                            return Err(CodeError::BadIndex {{ pc, table: "send_keys", index }});
                         }}
                     }}"#);
                 }
