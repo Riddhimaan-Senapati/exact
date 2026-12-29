@@ -29,10 +29,6 @@ pub(crate) fn is_scroller(tag: &str) -> bool {
     matches!(tag, "list" | "scroll")
 }
 
-fn is_framed_body_tag(tag: &str, declared_views: &BTreeMap<String, crate::DeclaredView>) -> bool {
-    FRAMED_BODY_TAGS.contains(&tag) || declared_views.contains_key(tag)
-}
-
 pub(crate) const SVG_INNER_TAGS: &[&str] =
     &["g", "path", "circle", "rect", "line", "polyline", "polygon"];
 
@@ -93,12 +89,11 @@ pub(crate) fn native_look(a: &Attr) -> bool {
 
 /// Refuse an element whose lowering reads what surrounds the component. `classes` names the
 /// classes that give a button the native look, or is `None` when no class can be shared.
-/// `keyed` admits the tags of modules.
+/// `modules` admits the tags of modules.
 fn framed_element(
     tag: &str,
     attrs: &[Attr],
-    (in_svg, classes, keyed): (bool, Option<&BTreeSet<&str>>, bool),
-    declared_views: &BTreeMap<String, crate::DeclaredView>,
+    (in_svg, classes, modules): (bool, Option<&BTreeSet<&str>>, bool),
 ) -> Result<(), &'static str> {
     // Native buttons need the caller's header, popover or dialog context.
     let native = |a: &Attr| {
@@ -112,7 +107,7 @@ fn framed_element(
     if tag == "button" && attrs.iter().any(native) {
         return Err("native-button");
     }
-    if !(is_framed_body_tag(tag, declared_views) || (keyed && crate::is_module_tag(tag)))
+    if !(FRAMED_BODY_TAGS.contains(&tag) || (modules && crate::is_module_tag(tag)))
         || (!in_svg && SVG_INNER_TAGS.contains(&tag))
         || (in_svg && tag != "svg" && !SVG_INNER_TAGS.contains(&tag))
     {
@@ -142,7 +137,7 @@ pub(crate) fn copyable(c: &Component, classes: Option<&BTreeSet<&str>>) -> bool 
                 "strong" | "em" => "text",
                 tag => tag,
             };
-            framed_element(tag, &attrs, (in_svg, classes, false), &BTreeMap::new()).is_ok()
+            framed_element(tag, &attrs, (in_svg, classes, false)).is_ok()
         }
         Node::MatchArms { .. }
         | Node::Empty(_)
@@ -160,13 +155,13 @@ pub(crate) type Signatures<'a> = BTreeMap<&'a str, Vec<Ty>>;
 /// `action` props to.
 pub(crate) fn framed_candidate<'a>(
     c: &'a Component,
-    ct: &ComponentTypes,
+    (types, ct): (&Types, &ComponentTypes),
     signatures: &AllSignatures<'a>,
     classes: Option<&BTreeSet<&str>>,
     styles: &BTreeMap<&str, &[Attr]>,
     (keyed, strict): (bool, bool),
     tied: &BTreeSet<&str>,
-    declared_views: &BTreeMap<String, crate::DeclaredView>,
+    views: &BTreeMap<String, crate::DeclaredView>,
 ) -> Result<(bool, Signatures<'a>), &'static str> {
     let untyped = match signatures.get(c.name.as_str()) {
         None => Signatures::new(),
@@ -203,52 +198,21 @@ pub(crate) fn framed_candidate<'a>(
     if !(props_ok && states_ok && derives_ok && actions_ok) {
         return Err("incomplete-types-or-impure-action");
     }
-    if !framed_root_ok(&c.view, declared_views) {
+    // One root: an element or an `if`, which a `Node::WithStyle` can wrap.
+    let Some(root_tag) = root_element_tag(&c.view) else {
         return Err("disallowed-view-root");
-    }
-    let svg_root = root_element_tag(&c.view) == Some("svg");
+    };
+    let in_svg = root_tag == "svg";
     let icon = crate::components_drawings::drawings(c).is_some();
     let mut saw_framed_feature =
         !c.states.is_empty() || !c.actions.is_empty() || !action_props.is_empty();
 
     let mut scrolls = false;
-    framed_view_ok(
-        c,
-        &c.view,
-        svg_root,
-        icon,
-        svg_root,
-        classes,
-        (keyed, strict),
-        declared_views,
-        &mut saw_framed_feature,
-        &mut scrolls,
-    )?;
-    if scrolls && tied.contains(c.name.as_str()) {
-        return Err("tied-id");
-    }
-    if scrolls && !crate::scroll_bounds::bounded_anywhere(c, styles) {
-        return Err("scroll-without-bound");
-    }
-    Ok((saw_framed_feature || scrolls, untyped))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn framed_view_ok(
-    c: &Component,
-    nodes: &[Node],
-    svg_root: bool,
-    icon: bool,
-    in_svg: bool,
-    classes: Option<&BTreeSet<&str>>,
-    (keyed, strict): (bool, bool),
-    declared_views: &BTreeMap<String, crate::DeclaredView>,
-    saw_framed_feature: &mut bool,
-    scrolls: &mut bool,
-) -> Result<(), &'static str> {
-    for n in nodes {
+    let mut placed_views = false;
+    let mut pending: Vec<&Node> = c.view.iter().rev().collect();
+    while let Some(n) = pending.pop() {
         match n {
-            Node::When { .. } | Node::Match { .. } | Node::Each { .. } if svg_root && !icon => {
+            Node::When { .. } | Node::Match { .. } | Node::Each { .. } if in_svg && !icon => {
                 return Err("conditional-svg");
             }
             Node::Element {
@@ -268,7 +232,7 @@ fn framed_view_ok(
                 if strict && crate::scroll_bounds::sized_by_call(c, attrs) && holds() {
                     return Err("sized-children");
                 }
-                *saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
+                saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
                 if is_scroller(tag) && !in_svg {
                     framed_scroller(attrs)?;
                     // The rows of a list lower by the list around them, and the caller lowers
@@ -278,24 +242,20 @@ fn framed_view_ok(
                     }
                     let plain = |a: &&Attr| a.name != "listStyle";
                     let attrs: Vec<Attr> = attrs.iter().filter(plain).cloned().collect();
-                    framed_element("view", &attrs, (false, classes, keyed), declared_views)?;
-                    *scrolls = true;
+                    framed_element("view", &attrs, (false, classes, keyed))?;
+                    scrolls = true;
                 } else {
-                    framed_element(tag, attrs, (in_svg, classes, keyed), declared_views)?;
+                    let declared = views.contains_key(tag);
+                    placed_views |= declared;
+                    framed_element(tag, attrs, (in_svg, classes, keyed || declared))?;
                 }
-                let child_in_svg = in_svg || tag == "svg";
-                framed_view_ok(
-                    c,
-                    children,
-                    svg_root,
-                    icon,
-                    child_in_svg,
-                    classes,
-                    (keyed, strict),
-                    declared_views,
-                    saw_framed_feature,
-                    scrolls,
-                )?;
+                if tag == "svg" && !in_svg {
+                    // The vector compiler bakes a drawing before a call supplies its arguments.
+                    if !crate::components_svg_tint::is_fixed_drawing(attrs, children) {
+                        return Err("computed-svg");
+                    }
+                    continue;
+                }
             }
             // The caller lowers `children` without the body's `with style`.
             Node::WithStyle { body, .. }
@@ -308,61 +268,30 @@ fn framed_view_ok(
             Node::Use { children, .. } if Node::has_local_id_calls(children) => {
                 return Err("slot-local-id")
             }
-            Node::Use { children, .. } => {
-                *saw_framed_feature = true;
-                framed_view_ok(
-                    c,
-                    children,
-                    svg_root,
-                    icon,
-                    in_svg,
-                    classes,
-                    (keyed, strict),
-                    declared_views,
-                    saw_framed_feature,
-                    scrolls,
-                )?;
-            }
-            Node::Children { .. } => *saw_framed_feature = true,
-            Node::WithStyle { body, .. } => {
-                *saw_framed_feature = true;
-                framed_view_ok(
-                    c,
-                    body,
-                    svg_root,
-                    icon,
-                    in_svg,
-                    classes,
-                    (keyed, strict),
-                    declared_views,
-                    saw_framed_feature,
-                    scrolls,
-                )?;
+            Node::Use { .. } | Node::Children { .. } | Node::WithStyle { .. } => {
+                saw_framed_feature = true;
             }
             Node::MatchArms { .. }
             | Node::Empty(_)
             | Node::Section { .. }
             | Node::Slot { .. }
             | Node::Hole(_) => return Err("disallowed-body-node"),
-            other => {
-                for kids in other.child_lists() {
-                    framed_view_ok(
-                        c,
-                        kids,
-                        svg_root,
-                        icon,
-                        in_svg,
-                        classes,
-                        (keyed, strict),
-                        declared_views,
-                        saw_framed_feature,
-                        scrolls,
-                    )?;
-                }
-            }
+            _ => {}
+        }
+        for children in n.child_lists().into_iter().rev() {
+            pending.extend(children.iter().rev());
         }
     }
-    Ok(())
+    if placed_views && !keyed && !crate::native_typed::views_fit(c, ct, types, views) {
+        return Err("literal-input");
+    }
+    if scrolls && tied.contains(c.name.as_str()) {
+        return Err("tied-id");
+    }
+    if scrolls && !crate::scroll_bounds::bounded_anywhere(c, styles) {
+        return Err("scroll-without-bound");
+    }
+    Ok((saw_framed_feature || scrolls || placed_views, untyped))
 }
 
 /// Refuse a `list` or a `scroll` that reads its place or its call: a window of rows, a grouped
@@ -413,33 +342,8 @@ fn root_element_tag(view: &[Node]) -> Option<&str> {
     }
 }
 
-fn framed_root_ok(view: &[Node], declared_views: &BTreeMap<String, crate::DeclaredView>) -> bool {
-    !view.is_empty()
-        && view.iter().all(|n| match n {
-            Node::Element { tag, .. } => {
-                is_framed_body_tag(tag.as_str(), declared_views)
-                    && !SVG_INNER_TAGS.contains(&tag.as_str())
-            }
-            Node::Use { .. } => true,
-            Node::WithStyle { body, .. } => framed_root_ok(body, declared_views),
-            Node::When {
-                then, otherwise, ..
-            } => {
-                framed_root_ok(then, declared_views)
-                    && (otherwise.is_empty() || framed_root_ok(otherwise, declared_views))
-            }
-            Node::Match { some, none, .. } => {
-                framed_root_ok(&some.1, declared_views)
-                    && (none.is_empty() || framed_root_ok(none, declared_views))
-            }
-            Node::Each { body, .. } => framed_root_ok(body, declared_views),
-            Node::Children { .. } => true,
-            _ => false,
-        })
-}
-
-/// A bare `action` can share the signature of `action()` only after
-/// admission checks both the body and the caller's bound arguments.
+/// The parameters of an action prop. A bare `action` that takes any has them written into the
+/// types that lowering reads (`Prepared::types`).
 pub(crate) fn action_prop_params(ty: &Ty) -> Option<&[Ty]> {
     match ty {
         Ty::Action(Some(params)) => Some(params),
