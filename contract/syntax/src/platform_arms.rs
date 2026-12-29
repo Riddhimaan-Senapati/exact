@@ -11,6 +11,8 @@ use crate::walk::Binds;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod const_eval;
+pub use const_eval::{constant_call, eval_const_bool};
 mod undecided;
 pub use undecided::{undecided_platform, UndecidedPlatform};
 
@@ -34,6 +36,29 @@ type Facts = BTreeMap<String, Fact>;
 struct Platform<'a> {
     name: &'a str,
     known: &'a [&'a str],
+    helpers: BTreeMap<String, Option<Cow<'a, crate::FnDecl>>>,
+}
+
+impl<'a> Platform<'a> {
+    fn new(
+        name: &'a str,
+        known: &'a [&'a str],
+        fns: impl Iterator<Item = Cow<'a, crate::FnDecl>>,
+    ) -> Self {
+        let mut helpers = BTreeMap::new();
+        for f in fns {
+            // Before merging, different files can declare the same local name.
+            helpers
+                .entry(f.name.clone())
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(f));
+        }
+        Self {
+            name,
+            known,
+            helpers,
+        }
+    }
 }
 
 /// A merged program before normalization, with only what `platform` shows. `None` if it compares
@@ -60,10 +85,7 @@ pub fn select_platform(
 /// Whether the program that `files` hold compares the device's platform with one of the `known`
 /// names, `platform` being one.
 pub fn compares_platform(files: &[&File], platform: &str, known: &[&str]) -> bool {
-    let target = Platform {
-        name: platform,
-        known,
-    };
+    let target = Platform::new(platform, known, std::iter::empty());
     known.contains(&platform) && !files.iter().any(|file| answered(file)) && target.compared(files)
 }
 
@@ -75,10 +97,13 @@ pub fn select_platform_files(
     known: &[&str],
     started: &[&str],
 ) -> bool {
-    let target = Platform {
-        name: platform,
+    let target = Platform::new(
+        platform,
         known,
-    };
+        files
+            .iter()
+            .flat_map(|file| file.fns.iter().cloned().map(Cow::Owned)),
+    );
     // The whole program is normalized too, and reports a fragment that cannot expand.
     let mut expanded = files.iter_mut();
     expanded.all(|file| crate::normalize_vnext::expand_local_fragments(file).is_ok())
@@ -87,10 +112,7 @@ pub fn select_platform_files(
 
 /// The view of `root`, an expanded root of `file`, with only what `platform` shows.
 pub fn platform_view(file: &File, root: &Component, platform: &str, known: &[&str]) -> Vec<Node> {
-    let target = Platform {
-        name: platform,
-        known,
-    };
+    let target = Platform::new(platform, known, file.fns.iter().map(Cow::Borrowed));
     let mut view = root.view.clone();
     if known.contains(&platform) && !answered(file) {
         let components: Vec<_> = file.components.iter().map(|c| (file, c)).collect();
@@ -110,10 +132,7 @@ pub fn platform_closes(
     platform: &str,
     known: &[&str],
 ) -> bool {
-    let target = Platform {
-        name: platform,
-        known,
-    };
+    let target = Platform::new(platform, known, file.fns.iter().map(Cow::Borrowed));
     if !known.contains(&platform) || answered(file) {
         return false;
     }
@@ -229,6 +248,10 @@ impl Platform<'_> {
             matches || node.exprs().any(|expr| self.compares(expr))
         }) || bindings.any(|binding| self.compares(&binding.expr))
             || actions.any(|action| self.compares_in(&action.body))
+            || files
+                .iter()
+                .flat_map(|file| &file.fns)
+                .any(|f| self.compares(&f.body))
     }
 
     fn compares(&self, expr: &Expr) -> bool {
@@ -404,6 +427,10 @@ impl Platform<'_> {
     fn fact(&self, expr: &Expr, facts: &Facts) -> Option<Fact> {
         match expr {
             Expr::Ident(name, _) => facts.get(name).copied(),
+            Expr::Call(name, args, span) => match self.helper(name, args, facts, *span)? {
+                Expr::Bool(b, _) => Some(Fact::Is(b)),
+                _ => None,
+            },
             Expr::Member(page, field, _) if field == "platform" => {
                 (self.fact(page, facts)? == Fact::Page).then_some(Fact::Platform)
             }
@@ -617,6 +644,14 @@ impl Platform<'_> {
             }
             *expr = std::mem::replace(&mut **value, Expr::None(*span));
             changed = true;
+        }
+        if !style {
+            if let Expr::Call(name, args, span) = expr {
+                if let Some(value) = self.helper(name, args, facts, *span) {
+                    *expr = value;
+                    return true;
+                }
+            }
         }
         for (operand, bound) in expr.scoped_operands_mut() {
             changed |= self.choose(operand, &visible(facts, bound), false);
@@ -927,6 +962,42 @@ component Count:
         assert_eq!(actions(&file, "ios").as_deref(), Some(""));
         let ios = select_platform(&file, "ios", &KNOWN, &["heard"]).unwrap();
         assert_eq!(ios.components[0].actions.len(), 1);
+    }
+
+    #[test]
+    fn helpers_share_device_facts_but_keep_runtime_arguments() {
+        let source = r#"type Page = { platform: string }
+fn web(p: Page) -> bool = p.platform == "web"
+fn label(p: Page) -> string = web(p) ? "browser" : "native"
+fn ignore(p: Page, busy: bool) -> bool = web(p)
+component App:
+  resource page = exactPage() as shape Page
+  state busy = false
+  action run:
+    if web(page):
+      show()
+  view:
+    column class=(web(page) ? Big : none):
+      text label(page)
+      if ignore(page, busy):
+        text "runtime"
+"#;
+        let file = crate::parse(source).unwrap();
+        for (platform, words, action) in [
+            ("web", "browser if runtime", "run: show"),
+            ("ios", "native if runtime", "run:"),
+        ] {
+            assert_eq!(shown(&file, platform).as_deref(), Some(words));
+            assert_eq!(actions(&file, platform).as_deref(), Some(action));
+            let selected = select_platform(&file, platform, &KNOWN, &[]).unwrap();
+            let mut exprs = selected.components[0].view[0].exprs();
+            assert!(!exprs.any(|e| matches!(e, Expr::Ternary(..))));
+        }
+        let gated = source.replace(
+            "exactPage() as shape Page",
+            "exactPage() when busy as shape Page else empty()",
+        );
+        assert_eq!(shown(&crate::parse(&gated).unwrap(), "web"), None);
     }
 
     #[test]

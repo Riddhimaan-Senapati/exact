@@ -137,3 +137,30 @@ component App:
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_helper_selects_only_for_a_known_device() {
+    let source = r#"type Page = { platform: string }
+fn onWeb(p: Page) -> bool = p.platform == "web"
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      if onWeb(page):
+        text "Web"
+      else:
+        text "Other"
+"#;
+    let path = std::path::Path::new("app.contract");
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(path, source);
+    for (target, expected) in [("ios", "Other"), ("web", "Web")] {
+        let contract::PortCompiled::Ordinary(plan, _) = session
+            .check_target(path, Some(target), &mut Default::default())
+            .unwrap()
+        else {
+            panic!("expected an ordinary plan")
+        };
+        assert_eq!(texts(&plan), [expected]);
+    }
+}
