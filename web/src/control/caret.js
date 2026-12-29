@@ -26,7 +26,7 @@ function caretLine(n,{mirror,height,extent,value}){
   // Measure the last paragraph from the bottom. Rounding the width of a
   // bordered field can change how many lines earlier paragraphs take.
   // Include the break so a first-line indent stays on the first line.
-  const end=at===value.length,start=end?at:value.lastIndexOf('\n');
+  const end=at&&at===value.length,start=end?at:value.lastIndexOf('\n');
   const bottom=extent>height&&value===n.value&&(end||start>=0&&start<at);
   // Later paragraphs cannot move the caret line. The rest of its own can: a word wraps as a whole.
   rest.append(bottom?value.slice(at)+'\u200b':n.value.slice(at).split('\n',1)[0]+'\n\u200b');

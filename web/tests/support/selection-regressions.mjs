@@ -636,7 +636,7 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
     test(`${mode} a textarea keeps the visible caret line when it resizes`, async () => {
       expect(await page(mode, source, run)).toEqual(all);
     }, 30000);
-    const resizeProbe = body => page(mode, source, p => p.evaluate(`(async () => {
+    const resizeProbe = (body, documentSource = source) => page(mode, documentSource, p => p.evaluate(`(async () => {
       const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
       ${body}
     })()`));
@@ -682,6 +682,17 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
       // At the end only the marker is needed, even when the field must scroll.
       const throughLine = 9 * row.length + 1;
       expect({away, visible:gap <= 4 && last <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, 1, 1, 1, 5, 5]});
+    });
+    test(`${mode} a wrapping placeholder keeps the caret on the first line`, async () => {
+      expect(await resizeProbe(`
+        entry.style.cssText = '${exactRow};height:60px';
+        entry.placeholder = 'Here is some text.\\n'.repeat(2);
+        entry.focus();
+        await frame();
+        entry.style.width = '16ch';
+        await frame();
+        return [entry.scrollHeight > entry.clientHeight, entry.scrollTop];
+      `, editorSource('textarea', true, {text:''}))).toEqual([true, 0]);
     });
     test(`${mode} a resize checks whether an edit moved the end offscreen without a scroll`, async () => {
       const {gap, moved} = await resizeProbe(`
