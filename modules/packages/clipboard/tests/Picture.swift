@@ -3,6 +3,13 @@ import ExactAppModules
 import ExactModules
 import ImageIO
 
+private final class Withheld: NSObject, NSPasteboardItemDataProvider {
+  func pasteboard(
+    _ pasteboard: NSPasteboard?, item: NSPasteboardItem,
+    provideDataForType type: NSPasteboard.PasteboardType
+  ) {}
+}
+
 @main
 struct Picture {
   @MainActor static func main() async throws {
@@ -82,6 +89,75 @@ struct Picture {
       reader.waitUntilExit()
       precondition(reader.terminationStatus == 0, name)
     }
+    let badge = try read("assets/badge.png")
+    let photo = try read("assets/photo.jpg")
+    func offer(_ types: [(String, Data)]) {
+      board.clearContents()
+      let item = NSPasteboardItem()
+      for (type, data) in types { precondition(item.setData(data, forType: .init(type))) }
+      precondition(board.writeObjects([item]))
+    }
+    let png = ("public.png", badge)
+    let jpeg = ("public.jpeg", photo)
+    for (first, second, width) in [
+      (("public.svg-image", Data("<svg/>".utf8)), png, 2.0),
+      (jpeg, png, 2), (("public.png", Data()), jpeg, 16),
+      (("public.png", Data([1])), jpeg, 16),
+    ] {
+      offer([first, second])
+      let picture = try await paste(call)
+      precondition(picture.width == width)
+    }
+    for name in ["note.txt", "photo.jpg"] {
+      let url = tmp.appendingPathComponent(name).resolvingSymlinksInPath()
+      try photo.write(to: url)
+      offer([("public.file-url", Data(url.absoluteString.utf8)), png])
+      let picture = try await paste(call)
+      precondition(picture.width == (name == "note.txt" ? nil : 16))
+    }
+    let provider = Withheld()
+    let item = NSPasteboardItem()
+    precondition(item.setDataProvider(provider, forTypes: [.png]))
+    board.clearContents()
+    precondition(board.writeObjects([item]))
+    do {
+      _ = try await paste(call)
+      fatalError("Accepted a withheld picture")
+    } catch ModuleCallError.permissionDenied {}
+    offer([png])
+    let blocked = tmp.appendingPathComponent("blocked")
+    try Data().write(to: blocked)
+    do {
+      _ = try await module.pastePicture(
+        call, active: true, board: board.name.rawValue, directory: blocked)
+      fatalError("Saved under a regular file")
+    } catch ModuleCallError.custom(code: "SAVE_FAILED", message: _) {}
+
+    let cancelled = tmp.appendingPathComponent("cancelled")
+    module.context.isLive = { !FileManager.default.fileExists(atPath: cancelled.path) }
+    do {
+      _ = try await module.pastePicture(
+        call, active: true, board: board.name.rawValue, directory: cancelled)
+      fatalError("Returned a path after cancellation")
+    } catch ModuleCallError.cancelled {}
+    module.context.isLive = nil
+    let leftovers = try FileManager.default.contentsOfDirectory(atPath: cancelled.path)
+    precondition(leftovers.isEmpty)
+
+    let result = try await module.pastePicture(call, active: true, board: board.name.rawValue)
+    let path = result.path!
+    let app = ExactAppFiles(
+      home: NSHomeDirectory(), mac: (Bundle.main.bundleIdentifier ?? "", NSTemporaryDirectory()))
+    let file = try app.open(path).file
+    let image = try NSBitmapImageRep(data: file.readToEnd()!)
+    try file.close()
+    precondition(image?.pixelsWide == 2 && image?.pixelsHigh == 1)
+    board.clearContents()
+    try await module.writeImage(
+      context: call, args: .init(source: path), to: board,
+      active: { true }, load: ClipboardPicture.load)
+    let clean = try ClipboardPicture.png(badge).data
+    precondition(board.data(forType: .png) == clean)
     host.close()
     let remaining = try FileManager.default.contentsOfDirectory(atPath: folder.path)
     precondition(remaining.isEmpty)

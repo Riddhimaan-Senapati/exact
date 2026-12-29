@@ -10,6 +10,18 @@ nonisolated enum ClipboardPicture {
     code: "PAYLOAD_TOO_LARGE", message: "Choose a picture within 64 MiB and 64 million pixels")
   static let limit = 64 << 20
 
+  static func bytes(_ file: FileHandle) throws -> Data {
+    defer { try? file.close() }
+    var info = stat()
+    guard fstat(file.fileDescriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
+    else { throw CocoaError(.fileReadCorruptFile) }
+    guard info.st_size <= limit else { throw tooLarge }
+    let size = Int(info.st_size)
+    let data = try file.read(upToCount: size + 1) ?? Data()
+    guard data.count == size else { throw CocoaError(.fileReadCorruptFile) }
+    return data
+  }
+
   static func png(_ data: Data) throws -> (data: Data, width: Int, height: Int) {
     guard data.count <= limit else { throw tooLarge }
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),

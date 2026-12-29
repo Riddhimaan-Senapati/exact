@@ -1,7 +1,9 @@
 @_spi(Picker) import ExactAppModules
 import ExactModules
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
+import os
 
 #if os(macOS)
   import AppKit
@@ -30,10 +32,14 @@ extension ExactClipboardModule {
     }
     let batch = (directory ?? pictureFolder()).appendingPathComponent(UUID().uuidString)
     do {
-      guard let size = try await savePicture(board, batch) else {
+      let size = try await savePicture(board, batch)
+      try Task.checkCancellation()
+      guard context.isLive?() != false else {
+        throw ModuleCallError.cancelled(requestId: call.requestId)
+      }
+      guard let size else {
         return ClipboardImage(path: nil, type: nil, width: nil, height: nil)
       }
-      try Task.checkCancellation()
       let path = "app:/tmp/picked/\(batch.lastPathComponent)/image.png"
       try context.registerPickedFiles(batch, paths: [(path, "png")], for: call)
       return ClipboardImage(
@@ -48,41 +54,91 @@ extension ExactClipboardModule {
 private func pictureFolder() -> URL {
   var tmp = FileManager.default.temporaryDirectory
   #if os(macOS)
-    tmp.appendPathComponent(Bundle.main.bundleIdentifier ?? UUID().uuidString)
+    tmp.appendPathComponent(ExactAppFiles.macTemporaryID)
   #endif
   return tmp.appendingPathComponent("picked")
 }
 
 // A provider can block while it supplies the bytes or while iOS asks for permission.
-private nonisolated func savePicture(_ name: String?, _ batch: URL) async throws -> (
+private func savePicture(_ name: String?, _ batch: URL) async throws -> (
   width: Int, height: Int
 )? {
-  try Task.checkCancellation()
-  guard let data = try pictureData(name) else { return nil }
-  try Task.checkCancellation()
-  let png = try ClipboardPicture.png(data)
-  try Task.checkCancellation()
-  do {
-    try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
-    try png.data.write(to: batch.appendingPathComponent("image.png"), options: .withoutOverwriting)
-  } catch {
-    throw ModuleCallError.custom(code: "SAVE_FAILED", message: "Cannot save the pasted picture")
+  let cancelled = OSAllocatedUnfairLock(initialState: false)
+  return try await withTaskCancellationHandler {
+    try await withCheckedThrowingContinuation { reply in
+      DispatchQueue.global(qos: .userInitiated).async {
+        reply.resume(
+          with: Result {
+            if cancelled.withLock({ $0 }) { throw CancellationError() }
+            guard let png = try picture(name) else { return nil }
+            if cancelled.withLock({ $0 }) { throw CancellationError() }
+            do {
+              try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
+              try png.data.write(
+                to: batch.appendingPathComponent("image.png"), options: .withoutOverwriting)
+            } catch {
+              throw ModuleCallError.custom(
+                code: "SAVE_FAILED", message: "Cannot save the pasted picture")
+            }
+            return (png.width, png.height)
+          })
+      }
+    }
+  } onCancel: {
+    cancelled.withLock { $0 = true }
   }
-  return (png.width, png.height)
 }
 
-private func pictureData(_ name: String?) throws -> Data? {
+private typealias PicturePNG = (data: Data, width: Int, height: Int)
+
+private func picture(_ name: String?) throws -> PicturePNG? {
   let withheld = ModuleCallError.permissionDenied(detail: "The clipboard picture was withheld")
+  let supported = Set(CGImageSourceCopyTypeIdentifiers() as! [String])
+  var failure: ModuleCallError?
+  func decode(_ types: [String], read: (String) -> Data?) throws -> PicturePNG? {
+    let png = UTType.png.identifier
+    let candidates = types.filter {
+      supported.contains($0) && $0 != UTType.svg.identifier
+        && UTType($0)?.conforms(to: .image) == true
+    }
+    for type in candidates.sorted(by: { $0 == png && $1 != png }) {
+      guard let data = read(type) else {
+        failure = withheld
+        continue
+      }
+      do {
+        return try ClipboardPicture.png(data)
+      } catch let error as ModuleCallError where error == ClipboardPicture.invalid {
+        failure = failure ?? ClipboardPicture.invalid
+      }
+    }
+    return nil
+  }
   #if os(macOS)
     let board = name.map { NSPasteboard(name: .init($0)) } ?? .general
     for item in board.pasteboardItems ?? [] {
-      guard
-        let type = item.types.first(where: { UTType($0.rawValue)?.conforms(to: .image) == true })
-      else { continue }
-      guard let data = item.data(forType: type) else { throw withheld }
-      return data
+      // A copied file can offer its icon as a bitmap.
+      if item.types.contains(.fileURL) {
+        guard let value = item.string(forType: .fileURL), let url = URL(string: value),
+          url.isFileURL, (url.host ?? "").isEmpty,
+          let type = UTType(filenameExtension: url.pathExtension),
+          type.conforms(to: .image), supported.contains(type.identifier), type != .svg
+        else { continue }
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { continue }
+        do {
+          let data = try ClipboardPicture.bytes(
+            FileHandle(fileDescriptor: fd, closeOnDealloc: true))
+          return try ClipboardPicture.png(data)
+        } catch let error as ModuleCallError where error == ClipboardPicture.tooLarge {
+          throw ClipboardPicture.tooLarge
+        } catch { continue }
+      }
+      if let image = try decode(item.types.map(\.rawValue), read: { item.data(forType: .init($0)) })
+      {
+        return image
+      }
     }
-    return nil
   #else
     let board: UIPasteboard
     if let name {
@@ -92,15 +148,18 @@ private func pictureData(_ name: String?) throws -> Data? {
       board = .general
     }
     guard board.hasImages else { return nil }
-    for (index, types) in (board.types(forItemSet: nil) ?? []).enumerated() {
-      guard let type = types.first(where: { UTType($0)?.conforms(to: .image) == true }) else {
-        continue
+    guard let items = board.types(forItemSet: nil), !items.isEmpty else { throw withheld }
+    for (index, types) in items.enumerated() where !types.contains(UTType.fileURL.identifier) {
+      if let image = try decode(
+        types,
+        read: {
+          board.data(forPasteboardType: $0, inItemSet: IndexSet(integer: index))?.first
+        })
+      {
+        return image
       }
-      guard
-        let data = board.data(forPasteboardType: type, inItemSet: IndexSet(integer: index))?.first
-      else { throw withheld }
-      return data
     }
-    throw withheld
   #endif
+  if let failure { throw failure }
+  return nil
 }

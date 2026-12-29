@@ -72,15 +72,7 @@ extension ClipboardPicture {
         else { throw CocoaError(.fileReadInvalidFileName) }
         file = try FileHandle(forReadingFrom: url)
       }
-      defer { try? file.close() }
-      var info = stat()
-      guard fstat(file.fileDescriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
-      else { throw CocoaError(.fileReadCorruptFile) }
-      guard info.st_size <= limit else { throw tooLarge }
-      let size = Int(info.st_size)
-      let data = try file.read(upToCount: size + 1) ?? Data()
-      guard data.count == size else { throw CocoaError(.fileReadCorruptFile) }
-      return data
+      return try bytes(file)
     } catch let error as ModuleCallError {
       throw error
     } catch {

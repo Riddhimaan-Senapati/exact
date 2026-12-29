@@ -207,6 +207,7 @@ component App:
                 "Module.swift",
                 "Sanitizer.swift",
                 "PicturePNG.swift",
+                "ExactAppFiles.swift",
                 "ReadImage.swift"
             ])
         );
