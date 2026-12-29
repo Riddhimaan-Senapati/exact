@@ -269,15 +269,24 @@ impl Template {
     }
 }
 
-fn checked_in(plan: &Plan, value: &Entry, js: &str, prop: &str, domain: &str) -> String {
+fn minimum(signed: bool) -> &'static str {
+    if signed {
+        "-Infinity"
+    } else {
+        "0"
+    }
+}
+
+fn checked_in(plan: &Plan, value: &Entry, js: &str, prop: &str, minimum: &str) -> String {
+    super::Helper::CssNumber.require(plan);
     let failure =
         if value.style_type.is_none() || value.template.as_ref().is_some_and(|t| t.untyped) {
             super::Helper::InvalidLength.require(plan);
-            format!("$invalidLength('{prop}');")
+            ",$invalidLength"
         } else {
-            format!("throw Error('Invalid {prop}');")
+            ""
         };
-    format!("((v)=>{{if(!Number.isFinite(v){domain}){failure}return v}})({js})")
+    format!("$cssNumber({js},'{prop}',{minimum}{failure})")
 }
 
 fn numeric_css(
@@ -290,8 +299,7 @@ fn numeric_css(
 ) -> Checked<String> {
     use exact_kernel_style::StyleId::*;
     let prop = crate::projection::styles::css_name(id);
-    let checked =
-        |js: &str, signed| checked_in(plan, value, js, prop, if signed { "" } else { "||v<0" });
+    let checked = |js: &str, signed| checked_in(plan, value, js, prop, minimum(signed));
     let (mut css, end) = if gutter {
         let (start, end) = crate::projection::styles::gutter_parts(prop);
         (format!("'{start}'"), end)
@@ -388,7 +396,7 @@ fn numeric_css(
         for (slot, prefix) in template.slots.iter().zip(&mut parts) {
             let before = prefix.strip_suffix(['+', '-']).unwrap_or(prefix);
             let number = if math && before.trim_end().ends_with('/') {
-                checked_in(plan, value, slot, prop, "||v<=0")
+                checked_in(plan, value, slot, prop, "Number.MIN_VALUE")
             } else {
                 checked(slot, signed)
             };
@@ -575,7 +583,7 @@ pub(super) fn finite_lower(
                 value,
                 &value.js,
                 crate::projection::styles::css_name(id),
-                if matches!(id, X | Y) { "" } else { "||v<0" },
+                minimum(matches!(id, X | Y)),
             ))
         } else if let Some(id) = cx.scope.numeric_style.filter(|_| numeric) {
             *cx.traps = true;

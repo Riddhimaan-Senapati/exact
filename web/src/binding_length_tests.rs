@@ -488,7 +488,8 @@ fn calculated_lengths_require_whole_number_slots() {
         let (_temp, request) = width(value);
         let site = crate::prepare(&request).unwrap();
         let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
-        assert_eq!(html.matches("v<=0)throw").count(), divisors, "{value}");
+        let positive = html.matches(",Number.MIN_VALUE)").count();
+        assert_eq!(positive, divisors, "{value}");
     }
     for value in [
         "calc(${size}qu + 25px)",

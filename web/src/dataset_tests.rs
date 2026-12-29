@@ -81,6 +81,7 @@ impl Helper {
             | Helper::CheckedJoin
             | Helper::CheckedList
             | Helper::RangeLimit
+            | Helper::CssNumber
             | Helper::InvalidLength
             | Helper::Finite
             | Helper::FiniteParts => return None,

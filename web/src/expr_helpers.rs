@@ -156,6 +156,10 @@ helpers! {
         measure_value!(),
         "measure(value,0);return value};"
     ),
+    CssNumber => concat!(
+        "function $cssNumber(v,p,min,fail){if(Number.isFinite(v)&&v>=min)return v;",
+        "if(fail)fail(p);throw Error('Invalid '+p)}"
+    ),
     InvalidLength => concat!(
         "function $invalidLength(p){const e=Error('Invalid '+p+'. Bind a number or choose literal lengths');",
         "let handled=false;e.handleLength=()=>{handled=true};",

@@ -60,6 +60,8 @@ component Quote(points: number):
         before_text.rsplit_once("attrs:{style:").unwrap().1
     };
     let cases = [
+        ("Template", ["width:12px;", "width:16px;", "width:20px;"]),
+        ("Percentage", ["width:12%;", "width:16%;", "width:20%;"]),
         (
             "Headline",
             [
@@ -162,11 +164,18 @@ component Quote(points: number):
             ["font-size:12px;", "font-size:14px;", "font-size:14px;"],
         ),
     ];
+    let guard = crate::expr::Helper::CssNumber.source();
+    assert_eq!(js.matches(guard).count(), 1);
     let styles = cases.map(|(label, _)| format!("($p) => {}", style(label)));
     let output = crate::tests::run_js(&format!(
-            "const styles = [{}]; console.log(JSON.stringify(styles.map(style => [12, 16, 20].map(points => style([points])))));",
-            styles.join(","),
-        ));
+        r#"{guard}
+const styles = [{}];
+const assert = require('node:assert/strict');
+for (const points of [-1, Infinity, NaN])
+    assert.throws(() => styles[0]([points]), /Invalid width/);
+console.log(JSON.stringify(styles.map(style => [12, 16, 20].map(points => style([points])))));"#,
+        styles.join(","),
+    ));
     let actual: Vec<[String; 3]> = serde_json::from_slice(&output).unwrap();
     assert_eq!(actual.len(), cases.len());
     for ((label, expected), actual) in cases.into_iter().zip(actual) {
@@ -180,8 +189,6 @@ component Quote(points: number):
         style("Unitless"),
         r#"'font-size:'+(((($p[0]>=16)?"0":"-0"))===0?'0':((($p[0]>=16)?"0":"-0"))+'px')+';'"#
     );
-    assert_eq!(style("Template"), "('width:'+((v)=>{if(!Number.isFinite(v)||v<0)throw Error('Invalid width');return v})($p[0])+'px;')");
-    assert_eq!(style("Percentage"), "('width:'+((v)=>{if(!Number.isFinite(v)||v<0)throw Error('Invalid width');return v})($p[0])+'%;')");
     assert_eq!(
         style("Padding"),
         r#"'padding-left:'+(((String($p[0])+"%"))===0?'0':((String($p[0])+"%"))+'px')+';'"#
