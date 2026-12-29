@@ -807,6 +807,7 @@ component NotFound
           observe() {{}}
           disconnect() {{}}
         }};
+        let sizeReads = 0;
         const makeEl = (tag) => {{
           const props = new Map(), attrs = new Map(), listeners = new Map();
           const el = {{
@@ -822,7 +823,10 @@ component NotFound
               display: '',
               insetInlineStart: '',
               setProperty(k, v) {{ props.set(k, String(v)); }},
-              getPropertyValue(k) {{ return props.get(k) ?? ''; }},
+              getPropertyValue(k) {{
+                if (k.startsWith('--exact-')) sizeReads++;
+                return props.get(k) ?? '';
+              }},
             }},
             setAttribute(k, v) {{ attrs.set(k, String(v)); }},
             getAttribute(k) {{ return attrs.get(k) ?? null; }},
@@ -877,7 +881,7 @@ component NotFound
           ],
         }};
         const api = new Function('r', 'nav', 'routeRows', {rt} + `
-          return {{ routeSplitKeyPrefix, routeSplitRemember, routeSplitDeclCommit }};
+          return {{ routeSplitKeyPrefix, routeSplitRemember, routeSplitDeclCommit, routeSplitRestore }};
         `)(r, nav, routeRows);
         const [fNode, nNode, dNode] = nav.stack.map(([id]) => {{
           const node = makeEl('div');
@@ -896,6 +900,7 @@ component NotFound
 
         // 1. Saved preferences (500, 500) in 1,000 px container: detail retains >= 240 px.
         api.routeSplitDeclCommit();
+        if (sizeReads) throw Error(`Placement read back ${{sizeReads}} sizing properties`);
         let w0 = px(fNode, '--exact-col-width');
         let w1 = px(nNode, '--exact-col-width');
         let detailOffset = px(dNode, '--exact-detail-offset');
@@ -922,6 +927,12 @@ component NotFound
         if (store.get(api.routeSplitKeyPrefix + 'folders') !== '500' || store.get(api.routeSplitKeyPrefix + 'notes') !== '500') {{
           throw Error('container shrink overwrote persisted preferences');
         }}
+        // A row patch clears inline styles before the next layout read.
+        nNode.style.setProperty('--exact-col-width', '');
+        nNode.style.setProperty('--exact-col-offset', '');
+        api.routeSplitRestore(nNode, '');
+        if (px(nNode, '--exact-col-width') !== w1 || px(nNode, '--exact-col-offset') !== w0)
+          throw Error('The style patch lost the resized column');
         sepFor('notes').dispatch('dblclick', {{}});
         if (store.get(api.routeSplitKeyPrefix + 'notes') !== '200') throw Error('reset saved a width outside the separator range');
 
