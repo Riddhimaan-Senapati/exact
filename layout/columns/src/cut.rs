@@ -253,7 +253,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
             self.started = true;
             return;
         }
-        if !self.started && self.after.is_some_and(|at| at.ordinal != u32::MAX) {
+        // A block can divide again before the scan leaves it. Earlier
+        // siblings cannot supply another break, even if their edges are lower.
+        if !self.started && self.after != Some(candidate.at) {
             return;
         }
         // The boundary the column resumes after is spent: its other break

@@ -317,6 +317,42 @@ fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding()
 }
 
 #[test]
+fn a_split_after_a_negative_margin_cannot_revisit_a_forced_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), block(Some(10.)));
+    let mut wrapper = block(None);
+    wrapper.column_style_mut().breaks[0] = ColumnBreak::Force;
+    let parent = tree.insert(Some(root), wrapper);
+    let mut first = block(Some(7.));
+    first.size_containment_mut();
+    first.margin[2] = LengthValue::Px(-32.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let last = tree.insert(Some(parent), block(Some(35.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    job.start(root, ConstraintSpace::default(), Solver::Block)
+        .unwrap();
+    // The final division starts at 5 px in the unbroken flow, before
+    // the 10 px break that started the second column.
+    let Poll::Done(layout) = job.step(&mut Budget::new(1024)) else {
+        panic!("four columns must complete within one layout budget");
+    };
+    let row = job.arena().get(layout.root);
+    assert_eq!(row.children.len(), 4);
+    for (i, height) in [(2, 20.), (3, 15.)] {
+        let piece = row.children.get(i).unwrap();
+        assert_eq!(piece.offset.x.to_f64(), 150. * i as f64);
+        let part = job.arena().get(piece.fragment);
+        assert_eq!(part.node, parent);
+        assert_eq!(part.children.len(), 1);
+        let child = job.arena().get(part.children.get(0).unwrap().fragment);
+        assert_eq!(child.node, last);
+        assert_eq!(child.size.height.to_f64(), height);
+    }
+}
+
+#[test]
 fn forced_breaks_advance_even_when_the_next_column_starts_earlier() {
     for (end, start) in [(-20., 0.), (0., -20.)] {
         let mut tree = SimpleTree::default();
