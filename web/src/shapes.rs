@@ -10,6 +10,9 @@ use std::{
     collections::{BTreeMap, HashMap},
 };
 
+#[path = "action_arms.rs"]
+mod action_arms;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Site {
     pub level: usize,
@@ -34,6 +37,7 @@ pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
+    arms: action_arms::Arms,
     retained: bool,
     literals: bool,
 }
@@ -138,8 +142,16 @@ impl ViewFunctions {
         locals.extend((0..action.params.len).map(|i| format!("p{i}")));
         let mut names = vec!["e", "k", "$ids", crate::window_mode::argument(plan)];
         names.extend(locals.iter().map(String::as_str));
-        let params = crate::chunk_api::missing_session_helpers(&body, &names)?.join(",");
-        Ok(format!("{}({params});", self.declare(&params, &body)))
+        crate::chunk_api::action_helpers(&body, &names, |semantic, args| {
+            let params = args.join(",");
+            let index = self.bodies.len();
+            let name = self.declare(&params, &body);
+            if index < self.bodies.len() {
+                let offset = self.bodies[index].len() - body.len() - 1;
+                self.arms.record(index, offset, &body, semantic, &args);
+            }
+            format!("{name}({params});")
+        })
     }
 
     pub fn callback(
@@ -220,7 +232,9 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let mut view = std::mem::take(self);
+        view.arms.emit(&mut view.bodies);
+        view.bodies.concat()
     }
 }
 
