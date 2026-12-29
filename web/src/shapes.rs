@@ -7,7 +7,7 @@ use exact_plan::{ArmsId, BindingKind, EventKind, NodesId, Opcode, Stdlib};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
 };
 
 #[derive(Clone, Copy)]
@@ -33,6 +33,7 @@ pub(crate) struct Shapes {
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
+    input_vectors: HashSet<String>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -136,6 +137,19 @@ impl ViewFunctions {
         }
         let params = action_inputs(plan, scope, action, &body)?.join(",");
         Ok(format!("{}({params});", self.declare(&params, &body)))
+    }
+
+    /// Keep the first use inline so a distinct input list adds no function.
+    /// Later sites call the same reader with their own key and lexical frame.
+    pub fn inputs(&mut self, plan: &Plan, scope: &crate::expr::Scope, values: String) -> String {
+        if self.input_vectors.insert(values.clone()) {
+            return values;
+        }
+        let mut names = vec!["k".to_owned()];
+        names.extend(environment(plan, scope));
+        let args = names.join(",");
+        let read = self.declare(&args, &format!("return {values}"));
+        format!("{read}({args})")
     }
 
     pub fn callback(

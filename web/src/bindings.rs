@@ -762,8 +762,20 @@ pub(crate) fn keep(
     body: &str,
     census: &mut crate::census::Census,
 ) -> String {
+    let share = (plan.facts.release_single_session || plan.facts.tx_split)
+        && !plan.facts.development
+        && deps
+            .iter()
+            .filter(|d| d.starts_with("resources["))
+            .nth(3)
+            .is_some();
     let deps = crate::shapes::inputs(plan, scope, deps);
     if scope.flat {
+        let deps = if share {
+            census.view_functions.inputs(plan, scope, deps)
+        } else {
+            deps
+        };
         let compute = census
             .view_functions
             .callback(plan, scope, &census.css_sheet, body);
