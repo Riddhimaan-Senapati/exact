@@ -388,7 +388,11 @@ pub fn check_ios_product(
         exact_core_plan::AdmissionHost::UIKit,
         native_hints.then_some(scene_admission),
         link::Reach::Plan,
-        build::lower_app_intents(&manifest, plan, standalone, app_dir).is_ok_and(|v| v.is_some()),
+        link::AppleProduct {
+            intents: build::lower_app_intents(&manifest, plan, standalone, app_dir)
+                .is_ok_and(|v| v.is_some()),
+            restart_session: false,
+        },
         &mut paint_gaps,
     ) {
         reject_if!(collect_product_refusals(plan, &paint_gaps, &mut refusals) => refusals);

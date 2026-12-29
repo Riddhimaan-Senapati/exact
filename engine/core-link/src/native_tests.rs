@@ -1444,3 +1444,42 @@ component App:
         [0xffffffffu32, 0x1c1c1eff]
     )));
 }
+
+#[test]
+fn restart_session_links_only_for_a_window_that_can_replace_its_session() {
+    let plan = contract::compile(
+        r#"routes nav:
+  home "/"
+  login "/login"
+component App:
+  action leave:
+    restartSession(path("login"))
+  view:
+    button "Leave" press=leave
+"#,
+    )
+    .unwrap();
+    let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    for host in [AdmissionHost::UIKit, AdmissionHost::AppKit] {
+        let emit = |plan, restart_session| {
+            emit_apple_product(
+                plan,
+                false,
+                false,
+                host,
+                Some(false),
+                Reach::Plan,
+                AppleProduct {
+                    intents: false,
+                    restart_session,
+                },
+                &mut ProductGaps::default(),
+            )
+        };
+        assert!(emit(&plan, false).unwrap_err().contains("restartSession"));
+        let (links, mask) = emit(&plan, true).unwrap();
+        assert_ne!(mask & exact_core_plan::HOST_COMMANDS, 0);
+        assert!(links.contains(".with_session_restart()"));
+        assert_eq!(emit(&plain, false).unwrap(), emit(&plain, true).unwrap());
+    }
+}

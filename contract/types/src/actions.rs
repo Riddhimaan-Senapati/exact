@@ -82,6 +82,7 @@ pub(super) fn check_body(
         ct,
         shapes,
         sink,
+        last: action.body.last().map(Stmt::span),
         lifted: action.name.contains('#'),
         bindings,
         written: Vec::new(),
@@ -119,6 +120,7 @@ struct Cx<'c, 's> {
     ct: &'c mut ComponentTypes,
     shapes: &'c Shapes,
     sink: &'s mut Sink,
+    last: Option<Span>,
     lifted: bool,
     bindings: &'c calls::Bindings<'c>,
     written: Vec<usize>,
@@ -381,6 +383,13 @@ impl Cx<'_, '_> {
                 // Refused as ambiguous (LLP 1089 D1): not a host command's too.
                 if shapes.ambiguous.contains(span) {
                     return Ok(());
+                }
+                if name == "restartSession" && self.last != Some(*span) {
+                    return crate::err(
+                        "type-restart-session",
+                        "Put restartSession(path(\"login\")) last in the action.",
+                        *span,
+                    );
                 }
                 crate::account::other(name, *span)?;
                 return checks::check_command(name, args, scope, shapes, &c.name, *span);

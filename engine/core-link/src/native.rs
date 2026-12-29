@@ -139,7 +139,18 @@ pub fn admit_appkit_with_sites(
         host: AdmissionHost::AppKit,
     });
     let reach = Reach::Development;
-    link_product::<false>(p, false, images, false, target, true, reach, false, sites).map(drop)
+    link_product::<false>(
+        p,
+        false,
+        images,
+        false,
+        target,
+        true,
+        reach,
+        AppleProduct::default(),
+        sites,
+    )
+    .map(drop)
 }
 
 /// Return the generated links and their property mask for archive selection.
@@ -152,7 +163,23 @@ pub fn emit_apple_with_sites(
     reach: Reach,
     gaps: &mut ProductGaps,
 ) -> Result<(String, u32), String> {
-    emit_apple_product(p, images, tier2, host, scene_admission, reach, false, gaps)
+    emit_apple_product(
+        p,
+        images,
+        tier2,
+        host,
+        scene_admission,
+        reach,
+        AppleProduct::default(),
+        gaps,
+    )
+}
+
+/// Capabilities supplied by the standalone app that owns the window.
+#[derive(Clone, Copy, Default)]
+pub struct AppleProduct {
+    pub intents: bool,
+    pub restart_session: bool,
 }
 
 /// An App Intent consumes the tools table at packaging. Keep its entry points visible to every link analysis.
@@ -163,14 +190,14 @@ pub fn emit_apple_product(
     host: AdmissionHost,
     scene_admission: Option<bool>,
     reach: Reach,
-    intents: bool,
+    product: AppleProduct,
     gaps: &mut ProductGaps,
 ) -> Result<(String, u32), String> {
     let target = Some(NativeTarget {
         host,
         scene_admission,
     });
-    link_product::<true>(p, false, images, tier2, target, true, reach, intents, gaps)
+    link_product::<true>(p, false, images, tier2, target, true, reach, product, gaps)
         .map(|(src, _, mask)| (src, mask))
 }
 
@@ -795,7 +822,15 @@ pub(super) fn emit_for(
     let mut sites = ProductGaps::default();
     let reach = if dev { Reach::Development } else { Reach::Plan };
     link_product::<true>(
-        p, term, images, tier2, target, colours, reach, false, &mut sites,
+        p,
+        term,
+        images,
+        tier2,
+        target,
+        colours,
+        reach,
+        AppleProduct::default(),
+        &mut sites,
     )
     .map(|(src, data, _)| (src, data))
 }
