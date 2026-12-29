@@ -82,6 +82,7 @@ pub struct DevServer {
     run_id: String,
     run_root: PathBuf,
     bound: SocketAddr,
+    public_url: String,
     generation: u64,
     session: exact_static_web::DevSession,
     state: Arc<Publication>,
@@ -106,6 +107,10 @@ impl DevServer {
         let bound = listener
             .local_addr()
             .map_err(|e| format!("read bound address: {e}"))?;
+        let public_url = public_url_for(
+            bound.port(),
+            std::env::var("EXACT_DEV_PUBLIC_URL").ok().as_deref(),
+        )?;
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("configure listener: {e}"))?;
@@ -132,6 +137,7 @@ impl DevServer {
             run_id,
             run_root,
             bound,
+            public_url,
             generation: 0,
             session: exact_static_web::DevSession::with_surfaces(crate::web_surfaces::compile),
             state,
@@ -141,14 +147,10 @@ impl DevServer {
         })
     }
 
-    pub fn url(&self) -> String {
-        public_url_for(
-            self.bound.port(),
-            std::env::var("EXACT_DEV_PUBLIC_URL").ok().as_deref(),
-        )
+    pub fn url(&self) -> &str {
+        &self.public_url
     }
 
-    #[cfg(test)]
     pub fn port(&self) -> u16 {
         self.bound.port()
     }
@@ -960,12 +962,18 @@ fn inject_reload(
     stream.write_all(&tail[at..])
 }
 
-fn public_url_for(port: u16, override_url: Option<&str>) -> String {
-    override_url
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://127.0.0.1:{port}/"))
+fn public_url_for(port: u16, override_url: Option<&str>) -> Result<String, String> {
+    let Some(value) = override_url.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(format!("http://127.0.0.1:{port}/"));
+    };
+    if !url::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        || value.chars().any(char::is_control)
+    {
+        return Err(
+            "Set EXACT_DEV_PUBLIC_URL to an HTTP or HTTPS URL, or unset it to use loopback.".into(),
+        );
+    }
+    Ok(value.to_owned())
 }
 
 #[cfg(test)]

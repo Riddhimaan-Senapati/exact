@@ -1,13 +1,55 @@
 use super::*;
 
 #[test]
-fn public_url_override_trims_and_falls_back_to_loopback() {
-    assert_eq!(public_url_for(8444, None), "http://127.0.0.1:8444/");
-    assert_eq!(public_url_for(8444, Some("   ")), "http://127.0.0.1:8444/");
+fn dev_public_url_override_trims_and_falls_back_to_loopback() {
     assert_eq!(
-        public_url_for(8444, Some("  https://localhost:8888/  ")),
+        public_url_for(8444, None).unwrap(),
+        "http://127.0.0.1:8444/"
+    );
+    assert_eq!(
+        public_url_for(8444, Some("   ")).unwrap(),
+        "http://127.0.0.1:8444/"
+    );
+    assert_eq!(
+        public_url_for(8444, Some("  https://localhost:8888/  ")).unwrap(),
         "https://localhost:8888/"
     );
+}
+
+#[test]
+fn dev_public_url_refuses_non_web_targets() {
+    for value in [
+        "--help",
+        "file:///tmp/index.html",
+        "https://",
+        "http://localhost/\npath",
+    ] {
+        assert!(public_url_for(8444, Some(value))
+            .unwrap_err()
+            .contains("EXACT_DEV_PUBLIC_URL"));
+    }
+}
+
+#[test]
+fn dev_server_recovers_a_large_script_after_a_failed_build() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("regions")).unwrap();
+    let size = 32 * 1024 * 1024 + 1;
+    let digest = exact_static_web::chunk_api::digest(&vec![0; size]);
+    let path = format!("regions/{digest}.js");
+    fs::File::create(dir.path().join(&path))
+        .unwrap()
+        .set_len(size as u64)
+        .unwrap();
+    let state = ActiveState {
+        retained: vec![dir.path().into()],
+        error_html: Some("Build failed".into()),
+        ..ActiveState::default()
+    };
+    assert!(matches!(
+        resolve_request(&state, &format!("/{path}")),
+        Resolved::Inline(200, JAVASCRIPT, body) if body.len() == size
+    ));
 }
 
 #[test]
