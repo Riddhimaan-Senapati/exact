@@ -1453,3 +1453,27 @@ fn seeded_nested_text_uses_the_enclosing_rows_cache() {
         assert!(caches(&changed), "a read outside the cell lost its cache");
     }
 }
+
+#[test]
+fn choosing_list_elements_leaves_the_prefix_in_place() {
+    let compiled = contract::compile(
+        r#"component App:
+  state bright = false
+  derive colors = ["Red", bright ? "Blue" : "Gray", bright ? "Green" : "Tan"]
+  action toggle:
+    bright = !bright
+  view:
+    button press=toggle:
+      text colors.length.toString()
+"#,
+    )
+    .unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let js = super::expr::expr(&plan, plan.derives[0].body).unwrap();
+    crate::tests::run_js(&format!(
+        r#"const colors = s0 => {js};
+if (colors(true).join() !== 'Red,Blue,Green' || colors(false).join() !== 'Red,Gray,Tan')
+    throw Error('lost a list operand');"#
+    ));
+    assert_eq!(plan.facts.publication_work.copied_branch_values.get(), 0);
+}

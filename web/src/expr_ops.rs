@@ -14,7 +14,7 @@ pub(super) fn lower_ops(
 ) -> Checked<Entry> {
     let mut stack = Vec::<Entry>::new();
     let mut send_key = None;
-    let mut choices: Vec<(Entry, _, _, _, _)> = vec![];
+    let mut choices: Vec<(Entry, _, _, _)> = vec![];
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
@@ -25,8 +25,8 @@ pub(super) fn lower_ops(
         value: Option<Entry>,
         statements: String,
         prefix: usize,
-        stack: Vec<Entry>,
-        locals: Vec<Entry>,
+        base: usize,
+        stacks: Option<(Vec<Entry>, Vec<Entry>)>,
     }
     let mut joins: Vec<Join> = vec![];
     // Open callbacks remember the caller's stack and the start of their statements.
@@ -72,21 +72,23 @@ pub(super) fn lower_ops(
                     .is_some_and(|j| j.end == i.pc && j.callbacks == callbacks.len())
                 {
                     let join = joins.pop().unwrap();
-                    let base = join.stack.len();
+                    let base = join.base;
                     let test = join.test;
                     let condition = test.condition();
                     let mut no_statements = statements.split_off(join.prefix);
                     let mut yes_statements = join.statements;
                     let pure = yes_statements.is_empty() && no_statements.is_empty();
                     let staged = ordered && !pure;
-                    for (prefix, values, saved) in [
-                        ("l", &mut locals[..], join.locals),
-                        ("b", &mut stack[..base], join.stack),
-                    ] {
-                        let name = || format!("{prefix}{}_", i.pc);
-                        let arms =
-                            staged.then(|| (&mut yes_statements, &mut no_statements, name()));
-                        merge_entries(values, saved, &condition, arms, scope)?;
+                    if let Some((saved_locals, saved_stack)) = join.stacks {
+                        for (prefix, values, saved) in [
+                            ("l", &mut locals[..], saved_locals),
+                            ("b", &mut stack[..base], saved_stack),
+                        ] {
+                            let name = || format!("{prefix}{}_", i.pc);
+                            let arms =
+                                staged.then(|| (&mut yes_statements, &mut no_statements, name()));
+                            merge_entries(values, saved, &condition, arms, scope)?;
+                        }
                     }
                     let statement_branch = join.value.is_none();
                     match join.value {
@@ -266,7 +268,26 @@ pub(super) fn lower_ops(
                     } else {
                         (pop(&mut stack)?, stack.len())
                     };
-                    choices.push((test, locals.clone(), stack.clone(), statements.len(), base));
+                    // Two independent pushes cannot touch an earlier operand or local.
+                    // Copying the prefix at every such choice is quadratic in a list literal.
+                    let pushes = i.op == Opcode::JumpIfFalse
+                        && calls.is_empty()
+                        && matches!(
+                            &ops[at + 1..], [yes, jump, no, end, ..] if jump.op == Opcode::Jump
+                            && id as usize == no.pc
+                            && jump.args[0] as usize == end.pc
+                            && plan.stack_effect(yes) == Some((0, true))
+                            && plan.stack_effect(no) == Some((0, true))
+                        );
+                    let saved = (!pushes).then(|| {
+                        #[cfg(test)]
+                        {
+                            let copied = &plan.facts.publication_work.copied_branch_values;
+                            copied.set(copied.get() + locals.len() + stack.len());
+                        }
+                        (locals.clone(), stack.clone())
+                    });
+                    choices.push((test, saved, statements.len(), base));
                     None
                 }
                 Opcode::Unwrap => {
@@ -297,7 +318,7 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
                 Opcode::Jump => {
-                    let (condition, saved, saved_stack, prefix, base) =
+                    let (condition, saved, prefix, base) =
                         choices.pop().ok_or("resource branch")?;
                     let yes = match stack.len().checked_sub(base) {
                         Some(0) => None,
@@ -312,8 +333,13 @@ pub(super) fn lower_ops(
                         value: yes,
                         statements: yes_statements,
                         prefix,
-                        stack: std::mem::replace(&mut stack, saved_stack),
-                        locals: std::mem::replace(&mut locals, saved),
+                        base,
+                        stacks: saved.map(|(l, s)| {
+                            (
+                                std::mem::replace(&mut locals, l),
+                                std::mem::replace(&mut stack, s),
+                            )
+                        }),
                     });
                     None
                 }
