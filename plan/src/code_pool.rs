@@ -622,20 +622,8 @@ fn extend_match(
     m_ip - ip
 }
 
-#[inline]
-fn match_len_v4(src: &[u8], cand: usize, ip: usize, v4: u32, match_limit: usize) -> usize {
-    if cand >= ip {
-        return 0;
-    }
-    let c4 = u32::from_le_bytes(src[cand..cand + 4].try_into().unwrap());
-    if c4 != v4 {
-        return 0;
-    }
-    extend_match(src, cand + MIN_MATCH, ip + MIN_MATCH, ip, match_limit)
-}
-
-#[inline]
-fn match_len_v8(src: &[u8], cand: usize, ip: usize, v8: u64, match_limit: usize) -> usize {
+#[inline(always)]
+fn match_len(src: &[u8], cand: usize, ip: usize, v8: u64, match_limit: usize) -> usize {
     if cand >= ip {
         return 0;
     }
@@ -656,7 +644,7 @@ fn match_len_v8(src: &[u8], cand: usize, ip: usize, v8: u64, match_limit: usize)
     }
 }
 
-#[inline]
+#[inline(always)]
 fn best_match(
     src: &[u8],
     ip: usize,
@@ -668,18 +656,16 @@ fn best_match(
     let h8 = hash8_u64(v8);
     let c8 = table8[h8] as usize;
     table8[h8] = ip as u16;
-    let mut best_cand = c8;
-    let mut best_len = match_len_v8(src, c8, ip, v8, match_limit);
-
-    let v4 = v8 as u32;
-    let h4 = hash4_u32(v4);
+    let h4 = hash4_u32(v8 as u32);
     let [c4a, c4b] = table4[h4];
     table4[h4] = [ip as u16, c4a];
 
+    let mut best_cand = c8;
+    let mut best_len = match_len(src, c8, ip, v8, match_limit);
     if best_len < 32 {
         for cand in [c4a as usize, c4b as usize] {
-            if cand != best_cand {
-                let len = match_len_v4(src, cand, ip, v4, match_limit);
+            if cand != best_cand && cand != c8 {
+                let len = match_len(src, cand, ip, v8, match_limit);
                 if len > best_len {
                     best_len = len;
                     best_cand = cand;
