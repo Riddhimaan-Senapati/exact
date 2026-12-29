@@ -174,6 +174,7 @@ struct State {
     timers: Vec<timers::TimerSlot>,
     /// Each mounted framed instance's own timers (`component_def_timers`).
     instance_timers: timers::Instances,
+    pane_slots: splits::PaneSlots,
     split_geometry: Option<exact_core_eval::routes::ViewportGeometry>,
     split_saved_styles: splits::PaneStyleState,
     live_times: Option<Box<crate::live_time::LiveTimes>>,

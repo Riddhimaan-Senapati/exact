@@ -344,18 +344,26 @@ impl PaneStyleState {
     }
 }
 
+/// Slot names belong to the plan. Their values can change in every turn.
+pub(super) type PaneSlots = [core::cell::OnceCell<Box<[(usize, SlotsId)]>>; PANES as usize];
+
 /// The geometry with each pane that the person has hidden, as the plan's slots hold it.
 fn hide_panes<'v>(
+    state: Option<&State>,
     plan: &Plan,
     mut geom: ViewportGeometry,
     value: impl Fn(SlotsId) -> Option<&'v Value>,
 ) -> ViewportGeometry {
-    if PANES {
-        let hidden = plan
-            .pane_slots()
-            .filter(|&(row, slot)| row < 32 && value(slot) == Some(&Value::Bool(true)));
-        geom.hide_panes(hidden.fold(0, |rows, (row, _)| rows | 1 << row));
+    let mut hidden = 0;
+    if let Some(slots) = state.and_then(|s| s.pane_slots.first()) {
+        let panes = slots.get_or_init(|| plan.pane_slots().collect());
+        for &(row, slot) in panes.iter() {
+            if row < 32 && value(slot) == Some(&Value::Bool(true)) {
+                hidden |= 1 << row;
+            }
+        }
     }
+    geom.hide_panes(hidden);
     geom
 }
 
@@ -386,7 +394,7 @@ impl State {
         geom: ViewportGeometry,
         changes: &BTreeMap<usize, Value>,
     ) -> ViewportGeometry {
-        hide_panes(plan, geom, |slot| {
+        hide_panes(Some(self), plan, geom, |slot| {
             let at = slot.0 as usize;
             let settled = || self.graph.slots.get(at).map(|slot| &slot.value);
             changes.get(&at).or_else(settled)
@@ -397,7 +405,9 @@ impl State {
 impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
     /// The geometry with each pane that the person has hidden.
     pub fn hide_panes(&self, geom: ViewportGeometry) -> ViewportGeometry {
-        hide_panes(&self.plan, geom, |slot| self.slot(slot))
+        hide_panes(self.state.as_ref(), &self.plan, geom, |slot| {
+            self.slot(slot)
+        })
     }
 
     /// Write the person's choice for the pane of a split row that the app names, in one turn. The
