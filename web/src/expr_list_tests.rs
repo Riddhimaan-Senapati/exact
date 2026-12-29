@@ -141,3 +141,28 @@ fn find_stops_at_the_first_match_only_for_an_unmetered_comparison() {
         assert!(lower(other, false).contains(".filter("));
     }
 }
+
+#[test]
+fn sort_uses_the_items_as_keys_only_for_an_unmetered_identity() {
+    let lower = |key: &str, development| {
+        let source = format!(
+            "component Catalog:\n  state rows = [4, 2, 2]\n  derive sorted = sortBy(rows, x => {key})\n  view:\n    text sorted.join(\",\")\n"
+        );
+        let raw = contract::compile(&source).unwrap();
+        let mut plan = crate::plan::Plan::new(&raw);
+        plan.facts.development = development;
+        crate::expr::expr(&plan, plan.derives[0].body).unwrap()
+    };
+    let direct = lower("x", false);
+    let helper = crate::expr::Helper::Sort.source();
+    crate::tests::run_js(&format!(
+        r#"{helper}
+        const s0 = [3, -0, 0, NaN, 1];
+        s0.map = () => {{ throw Error("copied keys or indices"); }};
+        const sorted = {direct};
+        if (s0[0] !== 3 || ![-0, 0, NaN, 1, 3].every((n, i) => Object.is(n, sorted[i])))
+            throw Error("order or mutation");"#
+    ));
+    assert!(lower("x", true).contains("$each("));
+    assert!(lower("-x", false).contains(".map("));
+}

@@ -525,6 +525,19 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Map | Opcode::Filter => {
                     let source = pop(&mut stack)?;
+                    // The key list of sortBy(rows, x => x) is already the input.
+                    // A metered callback still charges one step per item.
+                    if i.op == Opcode::Map
+                        && !counted
+                        && !plan.facts.development
+                        && matches!(&ops[at + 1..], [key, direction, sort, ..]
+                            if key.op == Opcode::LoadLocal && key.args[0] as usize == locals.len()
+                                && direction.pc == id as usize && direction.op == Opcode::Bool
+                                && sort.op == Opcode::Call && sort.args[0] == Stdlib::SortBy as u64)
+                    {
+                        remaining.next();
+                        return Ok(Some(source));
+                    }
                     if let Some(slot) = printer::selection_slot(
                         plan,
                         code,
