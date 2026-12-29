@@ -4,10 +4,10 @@
     "development": {
       "delta": {
         "document": {
-          "bytes": 5975
+          "bytes": 6002
         },
         "script": {
-          "bytes": 5033
+          "bytes": 5060
         },
         "style": {
           "bytes": 897
@@ -18,10 +18,10 @@
     "release": {
       "delta": {
         "document": {
-          "bytes": 5720
+          "bytes": 5747
         },
         "script": {
-          "bytes": 4778
+          "bytes": 4805
         },
         "style": {
           "bytes": 897

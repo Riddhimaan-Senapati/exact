@@ -110,7 +110,7 @@ export function declaredSplitTests({ test, afterAll }) {
     }));
     await page.getByTestId('first-link').press('Enter');
     await back.press('Enter');
-    const held = () => page.waitForFunction(() => navigation.transition?.navigationType === 'traverse');
+    const held = () => page.waitForFunction(() => navigation.transition?.navigationType === 'traverse').then(() => frames(page));
     await held();
     assert.equal(await focus(), 'first-link');
     await page.keyboard.press('Enter');

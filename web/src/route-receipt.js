@@ -57,16 +57,16 @@ else if(changed)routeBlur.restore=null;
     const result=navigation.traverseTo(key);
     if(result?.committed)result.committed.catch(release);else release();
     (result?.finished??result)?.catch?.(()=>{});
-    /*split-return{*//* The list can receive the next key before the browser confirms Back. */
-    if(routeListReturn())queueMicrotask(()=>{
-      if(pending!==request||request.visit!==routeTop()||!r.isConnected/*auth-fence{*/||saved.authGen!==routeAuthGen/*}else{*//*}auth-fence*/)return;
-      const active=r.getRootNode().activeElement;
-      if(active&&active!==document.body)return;
-      const opener=/*private-rows{*/captures.get(key)??/*}else{*//*}private-rows*/saved;
-      if(opener.focusVisit!==request.visit[0]||!Array.isArray(opener.focus))return;
-      const node=routeNode(opener.focus);
-      if(routeVisible(node))node.focus({preventScroll:true});
-    });/*}else{*//*}split-return*/
+    /*split-return{*/if(routeListReturn())navigation.addEventListener('navigate',e=>{
+      if(e.destination.key===key)requestAnimationFrame(()=>{
+        if(e.signal.aborted||pending!==request||request.visit!==routeTop()||!r.isConnected/*auth-fence{*/||saved.authGen!==routeAuthGen/*}else{*//*}auth-fence*/)return;
+        const active=r.getRootNode().activeElement;
+        if(active&&active!==document.body)return;
+        const opener=/*private-rows{*/captures.get(key)??/*}else{*//*}private-rows*/saved;
+        const node=opener.focusVisit===request.visit[0]&&Array.isArray(opener.focus)&&routeNode(opener.focus);
+        if(routeVisible(node))node.focus({preventScroll:true});
+      });
+    },{once:true});/*}else{*//*}split-return*/
   }catch{release();}
 }/*}else{*//*}native-pop*/
 /*continuation{*/regionListen(navigation,'currententrychange',event=>regionTravel(event));regionArrive=(/*}else{*/navigation.addEventListener('currententrychange',/*}continuation*//*split-blur{*/turn.receive=/*}else{*//*}split-blur*/({navigationType/*native-pop{*/,from/*}else{*//*private-rows{*/,from/*}else{*//*}private-rows*//*}native-pop*/})=>{
