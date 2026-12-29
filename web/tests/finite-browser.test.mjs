@@ -171,8 +171,8 @@ test('routed item resources reconcile their arguments once before requests',asyn
    await fixtureReady({evaluate},'routed item refresh',`${nodeText('answers')}==='B2'`);
    expect(requests).toEqual(['/info','/read/a','/read/b','/read/b']);
 
-   const bound='items[2][0]';expect(document.split(bound).length-1).toBe(1);
-   await load(mode+' wrong-binding',document.replace(bound,'items[0][0]'),development);
+   const bound=development?'$work.bindings++,items[0][0]':'text:items[0][0]';
+   await load(mode+' wrong-binding',once(document,bound,bound.replace('items[0]','items[2]')),development);
    if(development)expect(await evaluate(open)).toEqual({Ok:'/'});
    await reply(3);
    await fixtureReady({evaluate},'seeded bound row',`${nodeText('direct-0')}!==undefined`);

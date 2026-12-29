@@ -538,7 +538,7 @@ fn seeded_page_baseline_names_changed_page_and_bless_command() {
 fn seeded_root_only_visibility_input_changes_the_navigation_shell_bytes() {
     let holds = |html: &str| {
         html.matches("kept('n7',k,[s0,nav,items]").count() == 1
-            && !html.contains("(items[0][0]===routeTop()[0])")
+            && !html.contains("(items[1][0]===routeTop()[0])")
     };
     let site = tempfile::tempdir().unwrap();
     let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
@@ -550,7 +550,7 @@ fn seeded_root_only_visibility_input_changes_the_navigation_shell_bytes() {
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(site.path().join("site/index.html")).unwrap();
     assert!(holds(&html));
-    let seeded = html.replace("[s0,nav,items]", "[s0,(items[0][0]===routeTop()[0]),items]");
+    let seeded = html.replace("[s0,nav,items]", "[s0,(items[1][0]===routeTop()[0]),items]");
     assert!(!holds(&seeded), "one pane's own bit seed");
 }
 

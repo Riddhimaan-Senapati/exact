@@ -170,8 +170,8 @@ describe('routed push work', () => {
     for (const layout of layouts) {
       const document = publications.get(layout + '-development');
       const home = layout === 'covered'
-        ? once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,\[\],\]\)/,
-          match => match.replace('[k,[],]', '[k,items]'))
+        ? once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,\[void 0\]\]\)/,
+          match => match.replace('[k,[void 0]]', '[k,items]'))
         : once(document.home, /each\(items\[0\]\[1\]\.map\(\(v,i\)=>\[v,i\]\),j\d+,j\d+,\[k,items\.map\(\(v,i\)=>i%2\?v:undefined\)\]\)/,
           match => match.replace('items.map((v,i)=>i%2?v:undefined)', 'items'));
       const row = await push(layout, sizes.at(-1), {...document, home});
@@ -262,8 +262,8 @@ describe('routed push work', () => {
     const measured = sizes.map(depth => () => deepPush(depth, dev));
     const jobs = [...measured, ...sizes.map(depth => () => deepPush(depth, release))];
     if (!process.env.EXACT_PUSH_CONTROL) {
-      const home = once(dev.home, /\(items\[0\]\[0\]===routeTop\(\)\[0\]\)/, () => 'nav');
-      const extra = once(dev.home, /kept\('n3',k,\[bindingVersions\[2\],s0,\(items\[0\]\[0\]===routeTop\(\)\[0\]\),items\],j\d+\)/,
+      const home = once(dev.home, /\(items\[1\]\[0\]===routeTop\(\)\[0\]\)/, () => 'nav');
+      const extra = once(dev.home, /kept\('n3',k,\[bindingVersions\[2\],s0,\(items\[1\]\[0\]===routeTop\(\)\[0\]\),items\],j\d+\)/,
         read => '(' + read + ',' + read + ')');
       jobs.push(() => deepPush(sizes.at(-1), {...dev, home}), () => deepPush(sizes.at(-1), {...dev, home: extra}));
     }
@@ -282,7 +282,7 @@ describe('routed push work', () => {
   }, engine === 'webkit' ? 240000 : 60000);
 
   test('a descendant can still read the full tab frame', async () => {
-    const marker = '[k,[],]';
+    const marker = '[k,[void 0]]';
     const app = variant('tab-reader', source => once(source, /text visit\.params\.id/,
       match => match + '\n                text tab.name\n                text "' + marker + '"'));
     for (const mode of ['release', 'development']) {
@@ -481,7 +481,7 @@ describe('routed push work', () => {
         expect(actual.slice(0, 3)).toEqual(expected);
         if (process.env.EXACT_PUSH_CONTROL) continue;
         const home = once(publication.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\]\)/,
-          match => match.replace('[k,items]', '[k,[],]'));
+          match => match.replace('[k,items]', '[k,[void 0]]'));
         const seeded = await read({...publication, home});
         console.info('PUSH_TAB_READ_SEED=' + JSON.stringify({kind, mode, seeded}));
         expect(seeded.slice(0, 3)).not.toEqual(expected);
@@ -567,7 +567,7 @@ component App:
       const document = publish('flat-visit', app, mode);
       await adopt(document);
       if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
-        const home = once(document.home, /\(items\[0\]\[0\]===routeTop\(\)\[0\]\)/,
+        const home = once(document.home, /\(items\[1\]\[0\]===routeTop\(\)\[0\]\)/,
           () => '(v1[0]===routeTop()[0])');
         expect(await rejectionMessage(adopt({...document, home}))).toMatch(
           /Visit adoption: (v1 is not defined|Can't find variable: v1)/);
@@ -609,7 +609,7 @@ theme
       await adopts(document);
       if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
         const home = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\]\)/,
-          match => match.replace('[k,items]', '[k,[],]'));
+          match => match.replace('[k,items]', '[k,[void 0]]'));
         expect(await rejectionMessage(adopts({...document, home}))).toMatch(/Inherited mode: .*undefined/);
       }
     }
@@ -657,8 +657,8 @@ theme
     if (mode === 'development') document.home = instrument(document.home);
     const jobs = sizes.map(size => () => navigateCachedPane(document, viewport, size));
     if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
-      const reread = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,\[\],\]\)/,
-        match => match.replace('[k,[],]', '[k,items]'));
+      const reread = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,\[void 0\]\]\)/,
+        match => match.replace('[k,[void 0]]', '[k,items]'));
       const home = once(document.home, inputs, match => match.replace('nav,', ''));
       jobs.push(
         () => navigateCachedPane({...document, home: reread}, viewport, sizes.at(-1)),
@@ -747,7 +747,7 @@ theme
   test('a pane that reads the router needs no separate selected bit', async () => {
     const app = variant('router-reader', source => once(source, /text visit\.params\.id/,
       match => match + '\n                text tab.name\n                text top(nav).url'));
-    const bit = '(items[0][0]===routeTop()[0])';
+    const bit = '(items[1][0]===routeTop()[0])';
     const check = document => {
       if (document.home.includes(bit)) throw Error('The pane already reads the router: extra selected bit');
     };
@@ -792,7 +792,7 @@ theme
       await chooses(document);
       if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
         const home = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\]\)/,
-          match => match.replace('[k,items]', '[k,[],]'));
+          match => match.replace('[k,items]', '[k,[void 0]]'));
         expect(await rejectionMessage(chooses({...document, home}))).toContain('Tab argument displayed None after press');
       }
     }
