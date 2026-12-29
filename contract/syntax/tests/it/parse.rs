@@ -1439,3 +1439,17 @@ use * as unused from \"./unused.contract\"
     assert_eq!(unused.namespace.as_deref(), Some("unused"));
     assert!(unused.names.is_empty());
 }
+
+#[test]
+fn a_disabled_namespace_use_leaves_its_alias_an_ordinary_name() {
+    let app = "component App:\n  state s = \" a \"\n  view:\n    text(s.trim())\n";
+    let file = parse(&format!("/- use * as s from \"./lib.contract\"\n{app}")).unwrap();
+    assert!(file.uses.is_empty());
+    let Node::Element { positional, .. } = &file.components[0].view[0] else {
+        panic!("{:?}", file.components[0].view)
+    };
+    assert!(
+        matches!(&positional[0], Expr::Call(name, ..) if name == "trim"),
+        "{positional:?}"
+    );
+}

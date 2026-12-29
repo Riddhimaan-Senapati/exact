@@ -707,6 +707,62 @@ fn a_namespace_use_refuses_a_missing_member_and_a_taken_alias() {
         let (found, at, col, message) = refused(&format!("{line}{rest}"));
         assert_eq!((found.as_str(), at, col), (id, 1, 10), "{message}");
     }
+    // The other line's file has no `home`, which is no second mistake.
+    files.write("other.contract", "fn other() -> number = 1\n");
+    files.write("app.json", r#"{"app":{"id":"test.names","name":"Names"}}"#);
+    files.write("app.contract", &format!("{line}use * as lib from \"./other.contract\"\ncomponent App:\n  view:\n    text(lib.home().name)\n"));
+    let errors = contract::preflight(&files.0, None).unwrap_err();
+    let ids: Vec<_> = errors.iter().map(|e| e.code.as_str()).collect();
+    assert_eq!(ids, ["contract-use-duplicate"; 2], "{errors:?}");
+}
+
+#[test]
+fn a_namespace_use_does_not_reach_a_style() {
+    let files = crate::diagnostics::App::new("namespace-style");
+    files.write(
+        "lib.contract",
+        "style chip(on: bool):\n  opacity=(on ? 1 : 0.5)\n",
+    );
+    let entry = files.write("app.contract", "use * as lib from \"./lib.contract\"\ncomponent App:\n  view:\n    column style=[lib.chip(true)]:\n      text(\"a\")\n");
+    let e = contract::compile_path(&entry).unwrap_err();
+    assert_eq!(
+        (e.id.as_str(), e.span.line, e.span.col),
+        ("contract-use-namespace", 4, 23),
+        "{e}"
+    );
+    assert!(
+        e.message.contains("`use chip from \"./lib.contract\"`"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_namespace_alias_differs_from_the_names_that_a_file_shares() {
+    let files = crate::diagnostics::App::new("namespace-shared");
+    files.write("lib.contract", "fn trim(a: string) -> string = a\n");
+    let line = "use * as lib from \"./lib.contract\"\n";
+    let component = "component App:\n  view:\n    text(\"a\")\n";
+    let root = "component App:\n  state lib = \" a \"\n  members \"./part.contract\"\n  view:\n    text(shown)\n";
+    let child = "component App:\n  view:\n    Card(lib=\" a \")\ncomponent Card(lib: string):\n  members \"./part.contract\"\n  view:\n    text(shown)\n";
+    let part = |owner: &str| format!("{line}members {owner}:\n  derive shown = lib.trim()\n");
+    let host = format!(
+        "{line}component App:\n  members \"./part.contract\"\n  view:\n    text(lib.trim())\n"
+    );
+    for (app, part) in [
+        (format!("{line}routes lib:\n  home \"/\" App\n{component}"), String::new()),
+        (format!("{line}type Item = {{\n  id: string,\n}}\ncollection lib: Item\n  key id\n{component}"), String::new()),
+        (root.into(), part("App")),
+        (child.into(), part("Card")),
+        (host, "members App:\n  state lib = \" a \"\n".into()),
+    ] {
+        files.write("part.contract", &part);
+        let e = contract::compile_path(&files.write("app.contract", &app)).unwrap_err();
+        assert_eq!(
+            (e.id.as_str(), e.span.line, e.span.col),
+            ("contract-use-shadows", 1, 10),
+            "{app}{e}"
+        );
+    }
 }
 
 #[test]

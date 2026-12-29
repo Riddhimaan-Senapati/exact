@@ -435,11 +435,12 @@ impl Parser<'_> {
     fn declarations(&mut self, recover: bool, normalize: bool) -> Result<File, Partial> {
         self.recover = recover;
         // A call can stand above the `use` line that names its alias.
-        for line in self.tokens.windows(4) {
+        for (at, line) in self.tokens.windows(4).enumerate() {
             if let [TokenKind::Ident(u), TokenKind::Punct("*"), TokenKind::Ident(a), TokenKind::Ident(alias)] =
                 [&line[0].kind, &line[1].kind, &line[2].kind, &line[3].kind]
             {
-                if u == "use" && a == "as" {
+                let disabled = at > 0 && matches!(self.tokens[at - 1].kind, TokenKind::Punct("/-"));
+                if u == "use" && a == "as" && !disabled {
                     self.namespaces.insert(alias.clone(), Vec::new());
                 }
             }
