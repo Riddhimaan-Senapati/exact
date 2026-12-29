@@ -27,7 +27,11 @@ final class AlarmsModule: ExactModule {
     guard packaged else {
       throw ModuleCallError.declaredRefusal(reason: "Alarm countdown is not packaged.")
     }
-    if activated && !(call.foreground && call.userActivation && call.origin == .userGesture) {
+    // The app can enter the background while AlarmKit is asking for permission.
+    if activated
+      && !(call.foreground && call.userActivation && call.origin == .userGesture
+        && UIApplication.shared.applicationState != .background)
+    {
       throw ModuleCallError.declaredRefusal(reason: "Start an alarm from a foreground user action.")
     }
   }
