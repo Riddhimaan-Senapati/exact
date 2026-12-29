@@ -1,6 +1,6 @@
 function routeArrive(visit/*list-focus{*/,field/*}else{*//*}list-focus*/){
   /*native-pop{*/entry/*}else{*/const entry/*}native-pop*/=historyEntry();
-  /*list-focus{*/const retained=field?.matches('[data-route-list] [autofocus]')&&field;
+  /*list-focus{*/const retained=field?.matches('[data-route-list] :is(input,textarea)[autofocus]')&&field;
   (retained?queueMicrotask:requestAnimationFrame)/*}else{*/requestAnimationFrame/*}list-focus*/(()=>{
     const active=/*embed{*/r.getRootNode()/*}else{*/document/*}embed*/.activeElement;
     if(routeTop()!==visit||historyEntry()!==/*native-pop{*/entry/*}else{*/entry/*}native-pop*/||active?.isConnected&&!active.matches('body,[inert],[inert] */*arrival.cover*/')/*arrival.overlay*/)return;
