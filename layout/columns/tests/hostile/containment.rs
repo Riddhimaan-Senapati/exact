@@ -297,6 +297,30 @@ fn size_containment_measures_from_the_row_after_a_spanner() {
 }
 
 #[test]
+fn an_empty_child_keeps_its_collapsed_margin_after_a_spanner() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    let mut span = block(Some(10.));
+    span.column_style_mut().spans_all = true;
+    tree.insert(Some(root), span);
+    let parent = tree.insert(Some(root), block(None));
+    let mut spacer = block(None);
+    spacer.margin[2] = LengthValue::Px(20.);
+    let empty = tree.insert(Some(parent), spacer);
+    let mut child = block(Some(30.));
+    child.size_containment_mut();
+    let whole = tree.insert(Some(parent), child);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(job.arena().get(id).size.height.to_f64(), 40.);
+    assert_eq!(geometry(&job, id, empty), [(0, 0, 30 * 64, 300 * 64, 0)]);
+    assert_eq!(
+        geometry(&job, id, whole),
+        [(0, 300 * 64, 10 * 64, 300 * 64, 30 * 64)]
+    );
+}
+
+#[test]
 fn a_lifted_sibling_after_a_spanner_counts_only_its_part_below_the_row_start() {
     for (height, first_height, padding) in [
         (0., 10., 10.),

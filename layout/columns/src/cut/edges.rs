@@ -358,12 +358,15 @@ pub(super) fn following_margin(
         };
         frag = child;
     }
+    let collapsed = positive.max(through_positive) + negative;
+    if end_edge == Z {
+        return Ok(collapsed);
+    }
     if let Some((gap, limit)) = trial {
-        let collapsed = positive.max(through_positive) + negative;
         let end = height + collapsed;
-        // If only the end decoration crosses the cut, a break at the
-        // empty child can discard positive space. A different preceding
-        // gap requires collapsing the following margins afresh.
+        // When the content fits but its end decoration crosses the cut,
+        // a break at the empty child can discard positive space. A different
+        // preceding gap requires collapsing the following margins afresh.
         if gap != collapsed || !(end - end_edge..end).contains(&limit) {
             return Ok(collapsed);
         }
