@@ -25,13 +25,16 @@ extension ImageLoadMain {
       return view.displayedImage!
     }
     let plain = image(0)
-    check(plain.symbolConfiguration == UIImage(systemName: "star", withConfiguration: config)!
-      .symbolConfiguration, "an omitted scale changed the symbol")
+    check(
+      plain.symbolConfiguration
+        == UIImage(systemName: "star", withConfiguration: config)!
+        .symbolConfiguration, "an omitted scale changed the symbol")
     let middle = { (image: UIImage) in image.size.height / 2 - image.baselineOffsetFromBottom! }
     for (raw, scale) in [(1, UIImage.SymbolScale.small), (2, .medium), (3, .large)] {
       let shown = image(UInt32(raw))
       let native = UIImage(
-        systemName: "star", withConfiguration: UIImage.SymbolConfiguration(font: font, scale: scale))!
+        systemName: "star", withConfiguration: UIImage.SymbolConfiguration(font: font, scale: scale)
+      )!
       check(shown.size == native.size && shown.pngData() == native.pngData(), "wrong scale \(raw)")
       check(shown.symbolConfiguration == native.symbolConfiguration, "scale \(raw) lost its font")
       check(abs(middle(shown) - middle(plain)) <= 0.5, "scale \(raw) moved from the baseline")
