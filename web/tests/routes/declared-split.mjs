@@ -99,12 +99,19 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   }
 
+  async function fillFilter(page, url, value) {
+    await page.goto(url.href);
+    // WebKit can still apply document autofocus after a scripted fill before first paint.
+    await page.waitForFunction(() => document.activeElement.matches('[aria-label=Filter]'));
+    const field = page.getByLabel('Filter');
+    await field.fill(value);
+    return field;
+  }
+
   regressionTest('split-editor', 900, 'keeps typing in the visible list after opening a detail', async (page, url, errors) => {
     for (const width of [599, 900]) {
       await resizeAndPaint(page, width);
-      await page.goto(url.href);
-      const field = page.getByRole('textbox', { name: 'Filter' });
-      await field.fill('ab');
+      const field = await fillFilter(page, url, 'ab');
       await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('Enter');
       if (width === 900) await page.keyboard.press('x');
@@ -118,20 +125,19 @@ export function declaredSplitTests({ test, afterAll }) {
   }, engines);
 
   regressionTest('split-focus', 900, 'yields the next key to detail autofocus', async (page, url, errors) => {
-    await page.goto(url.href);
-    await page.getByLabel('Filter').fill('edit');
+    await fillFilter(page, url, 'edit');
     await page.keyboard.press('Enter');
     await page.keyboard.press('x');
     await frames(page);
-    assert.equal(await page.getByLabel('Draft').inputValue(), 'x');
+    const draft = page.getByLabel('Draft');
+    assert.equal(await draft.inputValue(), 'x');
+    assert.ok(await draft.evaluate(node => node.matches(':focus')));
     assert.equal(await page.getByTestId('saved').textContent(), '1');
     assert.deepEqual(errors, []);
   }, engines);
 
   regressionTest('split-focus', 900, 'waits a frame when a sheet covers the list', async (page, url, errors) => {
-    await page.goto(new URL('/detail', url).href);
-    const field = page.getByLabel('Filter');
-    await field.fill('ab');
+    const field = await fillFilter(page, new URL('/detail', url), 'ab');
     await field.evaluate(node => node.addEventListener('blur', () => {
       requestAnimationFrame(() => { window.beforeArrival = document.activeElement.tagName; });
     }, { once: true }));
@@ -149,9 +155,7 @@ export function declaredSplitTests({ test, afterAll }) {
       ['navigate', '[data-testid=next]'],
       ['off', '[data-testid=detail]'],
     ]) {
-      await page.goto(url.href);
-      const field = page.getByLabel('Filter');
-      await field.fill(change);
+      const field = await fillFilter(page, url, change);
       await field.evaluate((node, change) => node.addEventListener('blur', () => queueMicrotask(() => {
         const button = document.querySelector('[data-testid=detail] button');
         if (change === 'focus') button.focus();
