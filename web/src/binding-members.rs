@@ -110,6 +110,14 @@ fn simple_guard(plan: &Plan, code: Code) -> bool {
     })
 }
 
+// A single region already returns a membership array.
+pub(super) fn list(rows: &[String]) -> String {
+    match rows {
+        [row] if let Some(value) = row.strip_prefix("...") => value.to_owned(),
+        _ => format!("[{}]", rows.join(",")),
+    }
+}
+
 pub(super) fn tree(
     plan: &Plan,
     parent: Option<NodesId>,
@@ -199,7 +207,13 @@ pub(super) fn tree(
                 let branch = membership.arms.entry(guard.clone()).or_default();
                 branch.extend(membership.codes.drain(start..));
             }
-            arms.push((!body.is_empty()).then(|| format!("[{}]", body.join(","))));
+            arms.push((!body.is_empty()).then(|| {
+                if region.kind == RegionKind::Each {
+                    format!("['p|'+k,{}]", body.join(","))
+                } else {
+                    list(&body)
+                }
+            }));
         }
         let a = arms.first().and_then(Option::as_deref);
         let b = arms.get(1).and_then(Option::as_deref);
@@ -249,17 +263,12 @@ pub(super) fn tree(
                 };
                 let path = format!("{owner}+JSON.stringify([{id},key])+']'");
                 let emit = match a {
-                    None | Some("[]") => format!("['p|'+{path}]"),
-                    Some(a) => {
-                        let body = format!("['p|'+k,...{a}]");
-                        if joined && indexed {
-                            format!("((items,k)=>{body})([v,x,...items],{path})")
-                        } else if joined {
-                            format!("((items,k)=>{body})([v,...items],{path})")
-                        } else {
-                            format!("(k=>{body})({path})")
-                        }
+                    None => format!("['p|'+{path}]"),
+                    Some(body) if joined && indexed => {
+                        format!("((items,k)=>{body})([v,x,...items],{path})")
                     }
+                    Some(body) if joined => format!("((items,k)=>{body})([v,...items],{path})"),
+                    Some(body) => format!("(k=>{body})({path})"),
                 };
                 let read = if indexed {
                     format!("({row})=>{key}")
