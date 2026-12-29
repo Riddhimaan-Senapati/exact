@@ -242,12 +242,11 @@ pub(super) fn tree(
                     .lexical_arms(region.arm)
                     .iter()
                     .any(|&(_, outer)| plan.region(outer).kind == RegionKind::Each);
-                let owner = if nested {
-                    "k.slice(0,-1)+','"
+                let path = if nested {
+                    format!("k.slice(0,-1)+',[{id},'+JSON.stringify(key)+']]'")
                 } else {
-                    "(k?.length>2?k.slice(0,-1)+',':'[')"
+                    format!("(k?.length>2?k.slice(0,-1)+',':'[')+'[{id},'+JSON.stringify(key)+']]'")
                 };
-                let path = format!("{owner}+JSON.stringify([{id},key])+']'");
                 let emit = match a {
                     None | Some("[]") => format!("['p|'+{path}]"),
                     Some(a) => {

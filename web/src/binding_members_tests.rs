@@ -208,5 +208,6 @@ fn covered_rows_extend_the_encoded_owner_path() {
         .find(|f| f.contains("'p|'+k"))
         .unwrap();
     assert!(!reader.contains("JSON.parse("), "{reader}");
+    assert!(!reader.contains("JSON.stringify(["), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
