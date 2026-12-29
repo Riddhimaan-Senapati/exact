@@ -362,10 +362,6 @@ impl Drop for Port {
         unsafe {
             self.close_fields();
         }
-        #[cfg(feature = "shell")]
-        if let Some(sidebar) = &self.sidebar {
-            unsafe { sidebar.destroy() };
-        }
     }
 }
 

@@ -570,6 +570,52 @@ impl<const SELECT: u32> Sites<SELECT> {
         let (items, rows, removals) = (&built.items, &built.rows, &built.rebuilt_removals);
         (!self.reorder || !built.list_changed && self.keeps_lists(core, numbers, last))
             && (!self.snap || self.keeps_snap(core, numbers, last, items, rows, removals))
+            && self.keeps_custom_sidebar(core, numbers, last, built)
+    }
+
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+    fn keeps_custom_sidebar(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+        numbers: &NodeNumbers,
+        last: &Projection,
+        built: &Built,
+    ) -> bool {
+        let has_current = |node: u32| {
+            last.tables
+                .sides
+                .tab_bar_items
+                .get(&u64::from(node))
+                .is_some_and(|(item, _)| item.flags == crate::tab_bar::CUSTOM_SIDEBAR_FLAG)
+        };
+        let reader = core.reader();
+        !built.removed.iter().any(|&(_, node, _)| has_current(node))
+            && !built.rebuilt.iter().any(|&(_, node, _, _)| {
+                has_current(node)
+                    || numbers
+                        .id(node)
+                        .and_then(|slot| reader.get(slot))
+                        .is_some_and(|row| crate::viewport::owner::is_custom_sidebar_aside(&row))
+            })
+            && !built.fresh.iter().any(|f| {
+                reader
+                    .get(f.id)
+                    .is_some_and(|row| crate::viewport::owner::is_custom_sidebar_aside(&row))
+            })
+    }
+
+    #[cfg(all(
+        exact_native,
+        not(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))
+    ))]
+    fn keeps_custom_sidebar(
+        &self,
+        _: &exact_core_plan::paint::Reader<'_>,
+        _: &NodeNumbers,
+        _: &Projection,
+        _: &Built,
+    ) -> bool {
+        true
     }
 
     /// A paragraph owns the glyphs of its runs, including runs added or removed below it.

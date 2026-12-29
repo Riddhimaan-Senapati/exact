@@ -16,6 +16,21 @@ fn measurement(([edges, frame, content], phase): ([[f32; 4]; 3], u8)) -> ScrollM
 
 const NO_BANDS: NativeReport<'static> = NativeReport::chain(&[]);
 
+/// Whether `row` is an authored `aside toolbarPlacement="sidebar"` without `appearance="none"`.
+pub(crate) fn is_custom_sidebar_aside(row: &exact_core::scene_delta::TextNode) -> bool {
+    row.properties
+        .string(exact_core::scene_delta::StringProperty::SemanticTag)
+        .is_some_and(|tag| tag == "aside")
+        && row.properties.carried().is_some_and(|c| {
+            matches!(
+                c.get(PropId::ToolbarPlacement as u16),
+                Some(exact_core::scene_delta::columns::Value::Str(s))
+                    if s.with_str(|w| w == "sidebar")
+            )
+        })
+        && !row.layout.is_some_and(|l| l.appearance & 0x0b == 10)
+}
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
@@ -581,17 +596,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
         };
         #[cfg(not(exact_native))]
-        let custom_sidebar = row
-            .properties
-            .string(exact_core::scene_delta::StringProperty::SemanticTag)
-            .is_some_and(|tag| tag == "aside")
-            && row.properties.carried().is_some_and(|c| {
-                matches!(
-                    c.get(PropId::ToolbarPlacement as u16),
-                    Some(exact_core::scene_delta::columns::Value::Str(s))
-                        if s.with_str(|w| w == "sidebar")
-                )
-            });
+        let custom_sidebar = is_custom_sidebar_aside(&row);
         #[cfg(exact_native)]
         let mounted = mounted
             || sidebar

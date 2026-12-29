@@ -26,19 +26,6 @@ use std::collections::BTreeSet;
 #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
 pub(crate) const CUSTOM_SIDEBAR_FLAG: u32 = 8192;
 
-#[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
-pub(crate) fn is_custom_sidebar_aside(row: &TextNode) -> bool {
-    row.properties
-        .string(StringProperty::SemanticTag)
-        .is_some_and(|tag| tag == "aside")
-        && row.properties.carried().is_some_and(|c| {
-            matches!(
-                c.get(PropId::ToolbarPlacement as u16),
-                Some(Value::Str(s)) if s.with_str(|w| w == "sidebar")
-            )
-        })
-}
-
 impl<const SELECT: u32> Sites<SELECT> {
     pub(super) fn publish_tab_bars(
         &self,
@@ -85,8 +72,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             if row.layout.is_some_and(|l| l.display == Display::None) {
                 continue;
             }
-            let authored_none = row.layout.is_some_and(|l| l.appearance & 0x0b == 10);
-            if is_custom_sidebar_aside(&row) && !authored_none {
+            if crate::viewport::owner::is_custom_sidebar_aside(&row) {
                 side(
                     &mut projection.tables.sides,
                     TabBarItem::new(id, 0, 0, CUSTOM_SIDEBAR_FLAG),

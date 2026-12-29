@@ -13,7 +13,7 @@ use exact_engine_api::{
 use exact_scene::{flag, text::StyledPlatform, ClipRect, ScrollExtent, Sides};
 
 mod keyboard;
-mod owner;
+pub(crate) mod owner;
 mod window;
 
 pub(super) const SCROLL_OWNERS: u32 = flag::SCROLLS | flag::FIELDMULTILINE;

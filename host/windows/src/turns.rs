@@ -322,7 +322,6 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
             host.set_custom_sidebar(Some(display::paint::SidebarHost {
                 width,
                 height: 0,
-                top_inset: 44.0,
                 separated: false,
             }))?;
         }

@@ -757,6 +757,7 @@ impl WindowState {
         }
         self.ground.set_size_request(extent.0, extent.1);
         if let Some(sidebar) = &self.sidebar {
+            sidebar.scroll.set_visible(frame.has_sidebar);
             sidebar
                 .ground
                 .set_size_request(sidebar_extent.0, sidebar_extent.1);

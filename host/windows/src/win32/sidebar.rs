@@ -14,11 +14,12 @@ use windows_sys::Win32::{
 pub(crate) const DEFAULT_WIDTH: i32 = 220;
 const MIN_WIDTH: i32 = 160;
 const MAX_WIDTH: i32 = 320;
-pub(crate) const TOP_INSET: f32 = 0.0;
 const DIVIDER_SLOP: i32 = 4;
+pub(super) const ACTIVE: u32 = WM_APP + 11;
 
 pub(super) struct Sidebar {
     width: Cell<i32>,
+    active: Cell<bool>,
     dragging: Cell<bool>,
 }
 
@@ -32,20 +33,22 @@ impl Sidebar {
             (&backdrop as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         );
-        let sidebar = Self {
+        Ok(Self {
             width: Cell::new(DEFAULT_WIDTH),
+            active: Cell::new(false),
             dragging: Cell::new(false),
-        };
-        sidebar.extend(hwnd);
-        Ok(sidebar)
+        })
     }
 
-    pub(super) unsafe fn destroy(&self) {}
-
     unsafe fn extend(&self, hwnd: HWND) {
-        let dpi = GetDpiForWindow(hwnd).max(USER_DEFAULT_SCREEN_DPI);
+        let left = if self.active.get() {
+            let dpi = GetDpiForWindow(hwnd).max(USER_DEFAULT_SCREEN_DPI);
+            scale_dip(self.width.get(), dpi)
+        } else {
+            0
+        };
         let margins = MARGINS {
-            cxLeftWidth: scale_dip(self.width.get(), dpi),
+            cxLeftWidth: left,
             cxRightWidth: 0,
             cyTopHeight: 0,
             cyBottomHeight: 0,
@@ -57,10 +60,20 @@ impl Sidebar {
         &self,
         port: &Port,
         message: u32,
-        _wparam: WPARAM,
+        wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
         match message {
+            ACTIVE => {
+                let next = wparam != 0;
+                if self.active.replace(next) != next {
+                    if !next && self.dragging.replace(false) && GetCapture() == port.hwnd {
+                        ReleaseCapture();
+                    }
+                    self.extend(port.hwnd);
+                }
+                Some(0)
+            }
             WM_DPICHANGED | WM_ACTIVATE | WM_DWMCOMPOSITIONCHANGED => {
                 self.extend(port.hwnd);
                 None
@@ -117,12 +130,17 @@ impl Sidebar {
     }
 
     unsafe fn point_on_divider(&self, hwnd: HWND, x_px: i32) -> bool {
-        let dpi = GetDpiForWindow(hwnd).max(USER_DEFAULT_SCREEN_DPI) as i32;
-        let div_px = (self.width.get() * dpi + 48) / USER_DEFAULT_SCREEN_DPI as i32;
-        (x_px - div_px).abs() <= DIVIDER_SLOP
+        if !self.active.get() {
+            return false;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(USER_DEFAULT_SCREEN_DPI);
+        (x_px - scale_dip(self.width.get(), dpi)).abs() <= DIVIDER_SLOP
     }
 
     unsafe fn cursor_on_divider(&self, hwnd: HWND) -> bool {
+        if !self.active.get() {
+            return false;
+        }
         let mut pt = POINT::default();
         if GetCursorPos(&mut pt) == 0 || ScreenToClient(hwnd, &mut pt) == 0 {
             return false;

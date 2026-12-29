@@ -9,6 +9,7 @@ pub(super) const MAX_WIDTH: i32 = 320;
 
 pub(super) struct SidebarPane {
     pub paned: gtk4::Paned,
+    pub scroll: gtk4::ScrolledWindow,
     pub ground: Ground,
     pub fixed: Fixed,
 }
@@ -59,7 +60,6 @@ impl SidebarPane {
                 let _ = tx.send(Action::Sidebar(SidebarHost {
                     width: w as u32,
                     height: h as u32,
-                    top_inset: 0.0,
                     separated: true,
                 }));
             }
@@ -67,6 +67,7 @@ impl SidebarPane {
 
         Self {
             paned,
+            scroll,
             ground,
             fixed,
         }

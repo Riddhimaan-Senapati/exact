@@ -313,10 +313,6 @@ pub(super) fn system_titlebar(plan: &exact_plan::Plan) -> bool {
     plan.router.is_none() && !may_show_dialog(plan)
 }
 
-pub(super) fn has_custom_sidebar(plan: &exact_plan::Plan) -> bool {
-    exact_core_link::plan_uses_custom_sidebar(plan)
-}
-
 pub(super) fn may_show_dialog(plan: &exact_plan::Plan) -> bool {
     plan.bindings.iter().any(|binding| {
         binding.kind == exact_plan::BindingKind::Prop

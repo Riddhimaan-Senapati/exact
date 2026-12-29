@@ -875,3 +875,80 @@ fn seeded_pixel_snap_preserves_half_steps_and_saturates() {
         check(0.0, 0.0, value, -value);
     }
 }
+
+#[test]
+fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
+    let plan = contract::compile(
+        r##"component App:
+  state show = true
+  action toggle:
+    show = !show
+  view:
+    row width="100%" height="100%":
+      if show:
+        aside toolbarPlacement="sidebar" aria-label="Sidebar" width=180:
+          column width=40 height=20 background-color="#ff0000" testId="swatch"
+      column flex=1 height="100%" background-color="#112233" testId="body":
+        button press=toggle width=40 height=20 testId="toggle":
+          text "T"
+"##,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (500, 200)).unwrap();
+    assert!(host.has_custom_sidebar());
+
+    // Windows mode (`separated: false`): sidebar at [0..160) cleared to transparent alpha,
+    // 1px divider at x=159, main content shifted to [160..500).
+    host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
+        width: 160,
+        height: 0,
+        separated: false,
+    }))
+    .unwrap();
+    let frame = host.frame().unwrap().clone();
+    assert_eq!(frame.pixel(10, 10), Some(0xffff_0000), "sidebar swatch at y=0");
+    assert_eq!(frame.pixel(10, 150), Some(0x0000_0000), "empty sidebar cleared for Mica");
+    assert_eq!(frame.pixel(159, 100), Some(0xffe0_e0e0), "1px sidebar divider");
+    assert_eq!(frame.pixel(165, 100), Some(0xff11_2233), "main content starts after divider");
+    assert_eq!(frame.pixel(495, 100), Some(0xff11_2233), "main content fills right edge");
+
+    // Resizing sidebar moves divider and keeps sidebar swatch at y=0 (no phantom top inset).
+    host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
+        width: 220,
+        height: 0,
+        separated: false,
+    }))
+    .unwrap();
+    let frame = host.frame().unwrap().clone();
+    assert_eq!(frame.pixel(10, 10), Some(0xffff_0000), "swatch stays at y=0 after resize");
+    assert_eq!(frame.pixel(200, 150), Some(0x0000_0000), "widened sidebar cleared for Mica");
+    assert_eq!(frame.pixel(219, 100), Some(0xffe0_e0e0), "divider moved to new width");
+    assert_eq!(frame.pixel(225, 100), Some(0xff11_2233), "main content starts after resized divider");
+    assert_eq!(frame.pixel(495, 100), Some(0xff11_2233), "main content still fills right edge");
+
+    // Unmounting `aside` via app state restores full viewport width on the very next frame.
+    host.press(host.find("toggle").unwrap()).unwrap();
+    let frame = host.frame().unwrap().clone();
+    assert!(!host.has_custom_sidebar());
+    assert_eq!(frame.pixel(10, 150), Some(0xff11_2233), "main content fills left edge when hidden");
+    assert_eq!(frame.pixel(495, 100), Some(0xff11_2233), "main content fills right edge when hidden");
+
+    // Remounting `aside` restores the sidebar pane and Mica clear on the very next frame.
+    host.press(host.find("toggle").unwrap()).unwrap();
+    let frame = host.frame().unwrap().clone();
+    assert!(host.has_custom_sidebar());
+    assert_eq!(frame.pixel(10, 10), Some(0xffff_0000), "swatch returns after remount");
+    assert_eq!(frame.pixel(200, 150), Some(0x0000_0000), "Mica clear returns after remount");
+    assert_eq!(frame.pixel(495, 100), Some(0xff11_2233), "main content fills right edge after remount");
+
+    // Linux mode (`separated: true`): main content keeps full viewport width and does not shift.
+    host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
+        width: 200,
+        height: 200,
+        separated: true,
+    }))
+    .unwrap();
+    let frame = host.frame().unwrap().clone();
+    assert!(host.has_custom_sidebar());
+    assert_eq!(frame.pixel(250, 100), Some(0xff11_2233), "separated mode keeps full main canvas");
+}

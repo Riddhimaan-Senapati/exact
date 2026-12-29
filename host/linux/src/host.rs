@@ -504,8 +504,8 @@ pub struct Host<
     contact: Option<pointer::Contact>,
     /// Native host sidebar state (`Some` when GTK 4 or Win32 hosts `aside toolbarPlacement="sidebar"`).
     sidebar_host: Option<crate::paint::SidebarHost>,
-    /// Last applied `(node, generation, width, height, top_inset)` passed to `engine.update_owner`.
-    sidebar_owner: Option<(u32, u32, u32, u32, u32)>,
+    /// Last applied `(node, generation, width, height)` passed to `engine.update_owner`.
+    sidebar_owner: Option<(u32, u32, u32, u32)>,
 }
 
 #[cfg(feature = "loopback")]
@@ -715,7 +715,7 @@ impl<
         self.settle()
     }
 
-    /// Configure the native host sidebar (GTK 4 `Paned` or Win32 Fluent pane) for
+    /// Configure the native host sidebar (GTK 4 `Paned` or Win32 Mica pane) for
     /// `aside toolbarPlacement="sidebar"`.
     pub fn set_custom_sidebar(
         &mut self,
@@ -727,7 +727,11 @@ impl<
         self.sidebar_host = sidebar;
         let size = self.size;
         self.set_viewport(size, 1.);
-        self.sync_custom_sidebar();
+        if self.presented.is_none() {
+            if let Some(revision) = self.unshown.take() {
+                self.engine.acknowledge(self.acknowledgement(revision));
+            }
+        }
         self.settle()
     }
 
@@ -736,17 +740,43 @@ impl<
         self.companion.nodes.values().any(|m| m.custom_sidebar)
     }
 
+    fn engine_viewport_size(&self, size: (u32, u32)) -> (u32, u32) {
+        match self.sidebar_host {
+            Some(sb) if !sb.separated && sb.width > 0 && self.has_custom_sidebar() => {
+                (size.0.saturating_sub(sb.width).max(1), size.1)
+            }
+            _ => size,
+        }
+    }
+
     pub(crate) fn sync_custom_sidebar(&mut self) -> bool {
         let Some(sb) = self.sidebar_host else {
             return false;
         };
+        let was_mounted = self.sidebar_owner.is_some();
         let found = self.companion.nodes.iter().find_map(|(&node, m)| {
             let gen = self.snapshot.item(node)?.node.generation;
             m.custom_sidebar.then_some((node, gen))
         });
         let Some((node, generation)) = found else {
-            self.sidebar_owner = None;
-            return false;
+            let changed = if let Some((old_node, old_gen, _, _)) = self.sidebar_owner.take() {
+                let owner = exact_engine_api::ContentOwnerId {
+                    node: old_node,
+                    generation: old_gen,
+                };
+                let _ = self.engine.update_owner(owner, None);
+                true
+            } else {
+                false
+            };
+            if changed && !sb.separated {
+                self.engine.resize(Viewport {
+                    font: font::SIZE,
+                    ..viewport(self.size)
+                });
+                self.stale = true;
+            }
+            return changed;
         };
         let w = sb.width.max(1);
         let h = if sb.height > 0 {
@@ -755,16 +785,23 @@ impl<
             self.size.1
         }
         .max(1);
-        let top_bits = sb.top_inset.to_bits();
-        let next_key = (node, generation, w, h, top_bits);
+        let next_key = (node, generation, w, h);
         if self.sidebar_owner == Some(next_key) {
             return false;
+        }
+        if !was_mounted && !sb.separated {
+            let engine_size = self.engine_viewport_size(self.size);
+            self.engine.resize(Viewport {
+                font: font::SIZE,
+                ..viewport(engine_size)
+            });
+            self.stale = true;
         }
         let sample = exact_engine_api::OwnerSample {
             width: w as f32,
             height: h as f32,
             safe_area: exact_engine_api::SafeAreaInsets {
-                top: sb.top_inset,
+                top: 0.0,
                 right: 0.0,
                 bottom: 0.0,
                 left: 0.0,
@@ -776,17 +813,12 @@ impl<
         if matches!(verdict, Verdict::Accepted | Verdict::Idle) {
             self.sidebar_owner = Some(next_key);
         }
-        verdict == Verdict::Accepted
+        verdict == Verdict::Accepted || !was_mounted
     }
 
     pub(crate) fn set_viewport(&mut self, size: (u32, u32), text_scale: f32) {
         self.size = size;
-        let engine_size = match self.sidebar_host {
-            Some(sb) if !sb.separated && sb.width > 0 => {
-                (size.0.saturating_sub(sb.width).max(1), size.1)
-            }
-            _ => size,
-        };
+        let engine_size = self.engine_viewport_size(size);
         self.engine.resize(Viewport {
             font: font::SIZE * text_scale,
             ..viewport(engine_size)
@@ -1039,6 +1071,7 @@ impl<
                 .and_then(|node| self.snapshot.item(node))
                 .map(|item| item.node.generation);
             self.snapshot.apply(&revision)?;
+            let mut sidebar_changed = false;
             if let Some(companion) = companion {
                 // A later turn can replace a route before GTK paints this revision.
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -1053,7 +1086,7 @@ impl<
                 }
                 self.companion = companion;
                 if self.sidebar_host.is_some() {
-                    self.sync_custom_sidebar();
+                    sidebar_changed = self.sync_custom_sidebar();
                 }
                 #[cfg(feature = "artwork")]
                 self.follow_artwork()?;
@@ -1061,7 +1094,13 @@ impl<
             } else {
                 self.companion.revision = revision.header.revision;
             }
-            self.unshown = Some(revision.header.revision);
+            if sidebar_changed {
+                self.engine
+                    .acknowledge(self.acknowledgement(revision.header.revision));
+                self.posted = true;
+            } else {
+                self.unshown = Some(revision.header.revision);
+            }
             // What the engine now holds as a field's value replaces what was typed into it;
             // drop entries for unmounted fields and scrollers.
             let held = &self.companion.nodes;

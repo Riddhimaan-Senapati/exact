@@ -391,8 +391,6 @@ pub struct SidebarHost {
     pub width: u32,
     /// Logical height of the native sidebar pane (`0` falls back to `view.size.1`).
     pub height: u32,
-    /// Top safe-area inset in logical pixels (e.g. host toggle strip on Windows).
-    pub top_inset: f32,
     /// True when the host mounts the sidebar in a separate native container at `(0, 0)`
     /// (GTK 4 `Paned`); false when composited into one window frame at `[0..width]` (Win32).
     pub separated: bool,

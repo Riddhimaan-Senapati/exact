@@ -171,7 +171,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     .tab_bar_items
                     .get(&u64::from(node))
                     .is_some_and(|(item, _)| item.flags == crate::tab_bar::CUSTOM_SIDEBAR_FLAG)
-                    || crate::tab_bar::is_custom_sidebar_aside(row)
+                    || crate::viewport::owner::is_custom_sidebar_aside(row)
                 {
                     return Ok(None);
                 }

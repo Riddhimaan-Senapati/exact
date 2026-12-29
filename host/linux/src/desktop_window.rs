@@ -138,7 +138,7 @@ impl Options {
             #[cfg(feature = "surfaces")]
             surfaces: surface::App::new(app),
             system_titlebar: entry::system_titlebar(plan),
-            custom_sidebar: entry::has_custom_sidebar(plan),
+            custom_sidebar: exact_core_link::plan_uses_custom_sidebar(plan),
             skip_theme_row: plan.nodes.iter().all(visual),
             #[cfg(feature = "commands")]
             slider: exact_core_plan::needs_slider(plan),
