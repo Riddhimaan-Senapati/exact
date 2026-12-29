@@ -217,6 +217,13 @@ pub fn bundle_app_sources(
             .into_iter()
             .partition(|name| check::export_offset(&source, name).is_some());
         if !names.is_empty() {
+            if check::exports_all(&source) {
+                return Err(bundle_error(format!(
+                    "`export *` in app.ts hides whether {} is in TypeScript or in the Rust module. Export each source by name, as in export {{ {} }} from './sources'",
+                    names.join(", "),
+                    names[0]
+                )));
+            }
             module = Some((build(&names)?, names));
         }
     }

@@ -209,6 +209,8 @@ impl Modules {
         let reached = contract::reached_module_slices(plan);
         let mut loaders = BTreeMap::new();
         let mut local_grants = BTreeSet::new();
+        // The folders whose WebAssembly and worker the page's policy admits.
+        let mut in_rust = Vec::new();
         let mut configs = BTreeMap::new();
         let mut modules = Self::default();
         let mut views: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -495,7 +497,15 @@ impl Modules {
                     observe,
                 )
                 .map_err(|e| Refused::build(e, |e| format!("app.ts [{}]: {e}", e.code())))?;
-                modules.workers.verified |= files.contains_key("exact-rust.wasm");
+                if files.contains_key("exact-rust.wasm") {
+                    modules.workers.verified = true;
+                    // The page's policy admits the worker of the Rust sources, not one that
+                    // app.ts starts from an address.
+                    let index = String::from_utf8_lossy(&files["index.mjs"]);
+                    if index.matches("Worker").count() == 1 {
+                        in_rust.push(APP_FILES.to_owned());
+                    }
+                }
                 for (name, bytes) in files {
                     assets.insert(format!("exact-app-modules/{name}"), bytes);
                 }
@@ -504,7 +514,6 @@ impl Modules {
         }
 
         // A provider can address the files published above, so its own digest covers theirs.
-        let mut in_rust = Vec::new();
         for (ext, pkg) in own {
             let bundle = local::bundle(plan, app, pkg, &mut views, assets, &mut local_grants)?;
             modules.needs_activation |= bundle.needs_activation;

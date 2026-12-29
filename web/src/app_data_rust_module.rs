@@ -1,6 +1,6 @@
 //! Compile the app's Rust sources for the worker of a page that calls them (LLP 1185.002 D4).
 use exact_js_ts_build::{BuildError, RustModule};
-use exact_module_schema::local::rust::web::MEMORY;
+use exact_module_schema::local::rust::{lock_folder, web::MEMORY};
 use exact_plan::{Plan, TypeKind, TypesId};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -77,6 +77,12 @@ pub(crate) fn build(
                 names.join(", ")
             ))
         })?;
+    observe(&directory.join("Cargo.toml"));
+    // The workspace can be above the app, where `exact dev` sees only the files named here.
+    if let Ok(workspace) = lock_folder(&directory) {
+        observe(&workspace.join("Cargo.toml"));
+        observe(&workspace.join("Cargo.lock"));
+    }
     let failed = |why: &str| refusal(format!("Cannot build {package} for the web: {why}"));
     let output = Command::new("cargo")
         .current_dir(&directory)
@@ -112,7 +118,6 @@ pub(crate) fn build(
             observe(Path::new(&file.replace('\0', " ")));
         }
     }
-    observe(&directory.join("Cargo.toml"));
     let wasm = std::fs::read(&wasm)?;
     crate::modules::check_wasm(&wasm).map_err(|why| failed(&why))?;
     Ok(RustModule {

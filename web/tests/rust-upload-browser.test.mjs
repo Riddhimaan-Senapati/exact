@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { staticPublication } from '../serve/static-publication.mjs';
 import { webPublisher, withBrowserApp } from './support/browser.mjs';
@@ -104,21 +104,22 @@ impl Upload {
 exact_logic_abi::export!(Upload, Upload::default());
 `;
 
-test('a Rust source sends a range of a picked file', async () => {
-  await withBrowserApp('rust-upload', async (app, browser) => {
-    const site = join(app, 'site');
-    const write = (file, text) => writeFileSync(join(app, file), text);
-    mkdirSync(join(app, 'logic/src'), {recursive: true});
-    // A page with a policy of its own must still let the worker run the module.
-    write('app.json', JSON.stringify({
-      app: {id: 'org.exact.fixture.rust-upload', name: 'Upload'}, modules: ['app-sources'],
-      rust: {module: {package: 'upload-logic'}},
-      host: {web: {csp: {'img-src': ['https://pictures.example.com']}}},
-    }));
-    write('app.contract', CONTRACT);
-    write('app.ts', APP);
-    write('logic/src/lib.rs', RUST);
-    write('logic/Cargo.toml', `[workspace]
+/** Publishes the app with this crate in `logic/`. Returns the site and the policy of its page. */
+async function publish(app, contract, typescript, rust) {
+  const site = join(app, 'site');
+  const write = (file, text) => writeFileSync(join(app, file), text);
+  mkdirSync(join(app, 'logic/src'), {recursive: true});
+  copyFileSync('rust-toolchain.toml', join(app, 'rust-toolchain.toml'));
+  // A page with a policy of its own must still let the worker run the module.
+  write('app.json', JSON.stringify({
+    app: {id: 'org.exact.fixture.rust-upload', name: 'Upload'}, modules: ['app-sources'],
+    rust: {module: {package: 'upload-logic'}},
+    host: {web: {csp: {'img-src': ['https://pictures.example.com']}}},
+  }));
+  write('app.contract', contract);
+  write('app.ts', typescript);
+  write('logic/src/lib.rs', rust);
+  write('logic/Cargo.toml', `[workspace]
 [package]
 name = "upload-logic"
 version = "0.1.0"
@@ -129,12 +130,31 @@ crate-type = ["cdylib"]
 exact-data-seam = { path = ${JSON.stringify(join(process.cwd(), 'data/seam'))} }
 exact-logic-abi = { path = ${JSON.stringify(join(process.cwd(), 'logic/abi'))} }
 `);
-    // Later runs compile only the source above.
-    const env = {...process.env, CARGO_TARGET_DIR: join(process.cwd(), 'target/rust-upload')};
-    const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site, '--json'], {env});
-    expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
-    writeFileSync(site + '.json', build.stdout);
-    const {policy} = (await staticPublication(site)('/')).found;
+  // Later runs compile only the source above.
+  const env = {...process.env, CARGO_TARGET_DIR: join(process.cwd(), 'target/rust-upload')};
+  const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site, '--json'], {env});
+  expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
+  writeFileSync(site + '.json', build.stdout);
+  return {site, policy: (await staticPublication(site)('/')).found.policy};
+}
+
+/** Serves the published files. `answer` takes every request for another path. */
+function serve({site, policy}, answer) {
+  return Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      const file = Bun.file(join(site, path === '/' ? 'index.html' : path));
+      if (request.method !== 'GET' || !await file.exists()) return answer(path, request);
+      return new Response(file, path === '/' ? {headers: {'content-security-policy': policy}} : {});
+    },
+  });
+}
+
+test('a Rust source sends a range of a picked file', async () => {
+  await withBrowserApp('rust-upload', async (app, browser) => {
+    const published = await publish(app, CONTRACT, APP, RUST);
+    const {policy} = published;
     expect(policy).toContain("'wasm-unsafe-eval'");
     expect(policy).toContain('worker-src blob:');
 
@@ -144,18 +164,10 @@ exact-logic-abi = { path = ${JSON.stringify(join(process.cwd(), 'logic/abi'))} }
       new Response(null, {status: 308, headers: {location: '/moved'}}),
       new Response('a,b,c', {status: 200, headers: {etag: 'e1'}}), new Response('', {status: 200}),
     ];
-    const server = Bun.serve({
-      hostname: '127.0.0.1', port: 0,
-      async fetch(request) {
-        const path = new URL(request.url).pathname;
-        if (request.method === 'GET') {
-          return new Response(Bun.file(join(site, path === '/' ? 'index.html' : path)),
-            path === '/' ? {headers: {'content-security-policy': policy}} : {});
-        }
-        const {headers} = request;
-        received.push([path, await request.text(), headers.get('content-length'), headers.get('content-type'), headers.get('x-asked')]);
-        return answers.shift();
-      },
+    const server = serve(published, async (path, request) => {
+      const {headers} = request;
+      received.push([path, await request.text(), headers.get('content-length'), headers.get('content-type'), headers.get('x-asked')]);
+      return answers.shift();
     });
     try {
       const page = await browser.newPage();
@@ -200,6 +212,134 @@ exact-logic-abi = { path = ${JSON.stringify(join(process.cwd(), 'logic/abi'))} }
       await page.clock.runFor(61000);
       await page.getByTestId('answer').filter({hasText: stopped + 'a call took 60 seconds'}).waitFor();
       expect(received).toEqual(sent);
+    } finally {
+      server.stop(true);
+    }
+  });
+}, 180000);
+
+// By source argument: the Rust request, the answer that the page shows and whether a request went out.
+const FULL = 16 * 1024 * 1024;
+const WORK = {
+  get: ['get().independent_http(9)', '200 9', true],
+  post: ['post()', '200 9', true],
+  long: ['get().independent_http(8)', 'Refused: The reply is larger than 8 bytes', true],
+  full: ['get()', 'Refused: The reply is larger than 167', true],
+  none: ['get().independent_http(0)', 'from 1 byte to 64 MiB', false],
+  far: ['Request::post_json("/far", "").body_from("app:/data/clip").body_range((1 << 53) + 1, None)', 'start must be a whole number', false],
+  stream: ['{ let mut request = get().independent_http(9); request.stream = true; request }', 'cannot run a stream', false],
+  socket: ['Request::socket("wss://example.com/")', 'cannot run a WebSocket', false],
+  storage: ['Request::storage(vec![1])', 'cannot run storage', false],
+  topic: ['{ store.observe_topic("news"); get() }', 'cannot watch a topic', false],
+  secret: ['{ store.set("token", "value")?; get() }', 'secret token is not granted', false],
+  scope: ['{ let mut request = get(); request.grants = Some("net.fetch self".into()); request }', 'cannot narrow the grants', false],
+  lane: ['post()', '200 9', true],
+  apart: ['post().independent_http(9)', '200 9', true],
+};
+const WORK_CONTRACT = `component App:
+  mutation told as shape string
+  mutation also as shape string
+  action ask(kind: string):
+    send told = tell(kind)
+  action twice(kind: string):
+    send told = tell(kind)
+    send also = tell(kind)
+  view:
+    column:
+${Object.keys(WORK).map(kind => `      button "${kind}" press=${['lane', 'apart'].includes(kind) ? 'twice' : 'ask'}("${kind}")`).join('\n')}
+      if pending(told) || pending(also):
+        text "Asking" testId="told"
+      else:
+        match failure(told):
+          some(f):
+            text f.message testId="told"
+          none:
+            text told ?? "-" testId="told"
+`;
+const WORK_RUST = `use exact_data_seam::{Answer, DataError, DataSource, Outcome, Request, Store, Value};
+
+struct Work;
+
+impl DataSource for Work {
+    fn grants(&self) -> &str { "secret.keep token" }
+    fn activate(&mut self) -> Result<(), DataError> { ACTIVATE }
+    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+        Err(DataError::UnknownSource(source.into()))
+    }
+    fn answer(&mut self, store: &mut Store, _: &str, args: &[Value]) -> Result<Answer, DataError> {
+        let kind = args[0].as_str().unwrap();
+        let get = || Request::get(&format!("/{kind}"));
+        let post = || Request::post_json(&format!("/{kind}"), "{}");
+        Ok(Answer::Later(match kind {
+${Object.entries(WORK).map(([kind, [request]]) => `            "${kind}" => ${request},`).join('\n')}
+            _ => unreachable!(),
+        }))
+    }
+    fn parse(&mut self, _: &mut Store, _: &str, _: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+        Ok(Answer::Now(Value::str(&match outcome {
+            Outcome::Response(reply) => format!("{} {}", reply.status, reply.body.len()),
+            Outcome::Failed { kind, message } => format!("{kind:?}: {message}"),
+            _ => unreachable!(),
+        })))
+    }
+}
+exact_logic_abi::export!(Work, Work);
+`;
+const WORK_APP = `export const grants = "net.fetch self\\nfs.read app:/data/clip"\n`;
+
+test('a Rust source makes other HTTP requests, and the page names the work it cannot do', async () => {
+  await withBrowserApp('rust-work', async (app, browser) => {
+    const published = await publish(app, WORK_CONTRACT, WORK_APP, WORK_RUST.replace('ACTIVATE', 'Ok(())'));
+    const received = [], open = {lane: 0, apart: 0}, most = {lane: 0, apart: 0};
+    const server = serve(published, async (path, request) => {
+      const kind = path.slice(1);
+      received.push([kind, request.method, await request.text()]);
+      if (kind in open) {
+        most[kind] = Math.max(most[kind], ++open[kind]);
+        // Long enough for a second request that does not wait for this reply.
+        await Bun.sleep(300);
+        open[kind]--;
+      }
+      return new Response(new Uint8Array(kind === 'full' ? FULL : 9));
+    });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10000);
+      await page.goto(server.url.href);
+      const sent = [];
+      for (const [kind, [work, answer, asks]] of Object.entries(WORK)) {
+        const request = work.startsWith('post') ? [kind, 'POST', '{}'] : [kind, 'GET', ''];
+        if (asks) sent.push(request);
+        if (kind in open) sent.push(request);
+        await page.getByRole('button', {name: kind, exact: true}).click();
+        await page.getByTestId('told').filter({hasText: answer}).waitFor();
+        await page.getByTestId('told').filter({hasNotText: 'Asking'}).waitFor();
+        expect(received).toEqual(sent);
+      }
+      expect(most).toEqual({lane: 1, apart: 2});
+    } finally {
+      server.stop(true);
+    }
+  });
+}, 180000);
+
+test('a Rust module that cannot start leaves no worker', async () => {
+  await withBrowserApp('rust-start', async (app, browser) => {
+    const refusal = 'Err(DataError::Unavailable("no table".into()))';
+    const published = await publish(app, WORK_CONTRACT, WORK_APP, WORK_RUST.replace('ACTIVATE', refusal));
+    const server = serve(published, () => new Response(null, {status: 404}));
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10000);
+      const workers = [];
+      page.on('worker', worker => workers.push(worker));
+      await page.goto(server.url.href);
+      for (const kind of ['get', 'post']) {
+        await page.getByRole('button', {name: kind, exact: true}).click();
+        await page.getByTestId('told').filter({hasText: 'The Rust module stopped until the page reloads: no table'}).waitFor();
+      }
+      expect(workers.length).toBe(1);
+      if (page.workers().length) await workers[0].waitForEvent('close');
     } finally {
       server.stop(true);
     }

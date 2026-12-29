@@ -132,11 +132,16 @@ async function open() {
   try { worker = new Worker(text); } finally { URL.revokeObjectURL(text); }
   worker.onerror = event => stop(event.message || 'its worker cannot start');
   /*login*/__exactLogin.signal.addEventListener('abort', () => stop('the person signed out'), {once: true});/*login*/
-  if (await dispatch(bytes) !== ABI) stop('build the crate with the Exact release that publishes it');
-  const activate = new Writer();
-  activate.u32(ABI);
-  activate.u8(2);
-  answer(await dispatch(activate.finish()), 1, 3);
+  try {
+    if (await dispatch(bytes) !== ABI) throw new Error('build the crate with the Exact release that publishes it');
+    const activate = new Writer();
+    activate.u32(ABI);
+    activate.u8(2);
+    answer(await dispatch(activate.finish()), 1, 3);
+  } catch (error) {
+    stop(error.message);
+    throw stopped;
+  }
 }
 
 /** The value of a reply, or the request that it asks for. */
@@ -169,7 +174,10 @@ function answer(bytes, kind, type) {
     throw new Error('The web cannot run ' + (OTHER_WORK[tag] ?? 'this work') + ' for a Rust source');
   }
   request.ordered = tag === 1;
-  request.limit = request.ordered ? MAX_MESSAGE : Math.min(reply.u32(), MAX_MESSAGE);
+  request.limit = request.ordered ? MAX_MESSAGE : reply.u32();
+  if (request.limit === 0 || request.limit > 64 * 1024 * 1024) {
+    throw new Error('Set max_response_bytes of an independent request from 1 byte to 64 MiB');
+  }
   if (reply.u8()) throw new Error('The web cannot narrow the grants of one Rust request');
   reply.string();
   request.method = reply.string().toUpperCase();
@@ -195,9 +203,9 @@ async function readBody(response, limit) {
   return new Uint8Array(await new Blob(chunks).arrayBuffer());
 }
 
-/** Make the request and return its outcome, encoded for the next call. */
-async function perform({method, url, headers, body, file, cache, limit}) {
-  const outcome = new Writer();
+/** Make the request and return its outcome, encoded for the next call, which has `room` for it. */
+async function perform({method, url, headers, body, file, cache, limit}, room) {
+  let outcome = new Writer();
   let sent = false;
   try {
     const target = checkOrigin(new URL(url, location.href));
@@ -206,14 +214,15 @@ async function perform({method, url, headers, body, file, cache, limit}) {
     else if (body.length) init.body = body;
     sent = true;
     const response = await send(target, init);
-    const bytes = await readBody(response, limit);
     outcome.u8(0);
     outcome.number('Uint16', 2, response.status);
     const fields = [...response.headers];
     outcome.u32(fields.length);
     for (const field of fields) field.forEach(text => outcome.string(text));
-    outcome.bytes(bytes);
+    const LENGTH = 4;
+    outcome.bytes(await readBody(response, Math.min(limit, room - outcome.size - LENGTH)));
   } catch (error) {
+    outcome = new Writer();
     const NETWORK = 1, REFUSED = 2, NOT_FOUND = 10;
     outcome.u8(error.name === 'NotFoundError' ? NOT_FOUND : sent && !error.refused ? NETWORK : REFUSED);
     outcome.string(String(error.message ?? error));
@@ -241,6 +250,8 @@ export async function run(source, args) {
     if (opening === loading && !stopped) opening = undefined;
     throw error;
   });
+  // A call holds ten more bytes than its question and the outcome.
+  const room = MAX_MESSAGE - asked.length - 10;
   for (let outcome; ;) {
     const input = new Writer();
     input.u32(ABI);
@@ -252,11 +263,11 @@ export async function run(source, args) {
     const {request, value} = answer(await dispatch(input.finish()), 2, type);
     if (!request) return value;
     if (request.ordered) {
-      const turn = lane.then(() => perform(request));
+      const turn = lane.then(() => perform(request, room));
       lane = turn.catch(() => {});
       outcome = await turn;
     } else {
-      outcome = await perform(request);
+      outcome = await perform(request, room);
     }
   }
 }

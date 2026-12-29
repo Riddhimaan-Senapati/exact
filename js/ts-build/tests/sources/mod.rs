@@ -494,15 +494,14 @@ fn a_rust_module_answers_the_sources_that_app_ts_leaves_out() {
             None,
             |_| {},
         )
-        .unwrap()
     };
     let exported = "export function countLetters(text: string) { return text.length }";
-    let typescript = bundle(exported, false);
+    let typescript = bundle(exported, false).unwrap();
     assert!(!typescript.contains_key("exact-rust.wasm"));
     assert!(!String::from_utf8_lossy(&typescript["index.mjs"]).contains("WebAssembly"));
 
     for account in [false, true] {
-        let files = bundle("export const grants = 'net.fetch self'", account);
+        let files = bundle("export const grants = 'net.fetch self'", account).unwrap();
         assert_eq!(files["exact-rust.wasm"], b"module");
         let index = std::str::from_utf8(&files["index.mjs"]).unwrap();
         assert!(index.contains("countLetters") && index.contains("exact-rust.wasm"));
@@ -512,5 +511,12 @@ fn a_rust_module_answers_the_sources_that_app_ts_leaves_out() {
         assert_eq!(index.contains("export async function create("), account);
         assert_eq!(index.contains("throwIfAborted"), account);
     }
+    // The build cannot see which names `export *` brings, so it does not guess the language.
+    std::fs::write(app.path().join("sources.ts"), exported).unwrap();
+    let error = bundle("export * from './sources'", false).unwrap_err();
+    let remedy = "export { countLetters } from './sources'";
+    assert!(error.to_string().contains(remedy), "{error}");
+    let named = bundle(remedy, false).unwrap();
+    assert!(!named.contains_key("exact-rust.wasm"));
     assert_eq!(asked, [["countLetters"], ["countLetters"]]);
 }
