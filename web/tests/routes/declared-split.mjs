@@ -129,7 +129,7 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   }, engines);
 
-  regressionTest('split-focus', 900, 'yields the next key to detail autofocus', async (page, url) => {
+  for (const width of [599, 900]) regressionTest('split-focus', width, `yields the next key to detail autofocus at ${width}`, async (page, url) => {
     await fillFilter(page, url, 'edit');
     await page.keyboard.press('Enter');
     await page.keyboard.press('x');
@@ -156,6 +156,7 @@ export function declaredSplitTests({ test, afterAll }) {
       ['focus', 'button'],
       ['overlay', 'body'],
       ['navigate', '[data-testid=next]'],
+      ['readonly', '[data-testid=detail]'],
       ['off', '[data-testid=detail]'],
     ]) {
       const field = await fillFilter(page, url, change);
@@ -164,6 +165,7 @@ export function declaredSplitTests({ test, afterAll }) {
         if (change === 'focus') button.focus();
         if (change === 'overlay') document.querySelector('[popover]').showPopover();
         if (change === 'navigate') button.click();
+        if (change === 'readonly') node.readOnly = true;
       }), { once: true }), change);
       await page.keyboard.press('Enter');
       await frames(page);
@@ -789,6 +791,11 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.ok(await page.getByTestId(destination).isVisible(), 'the push committed');
       assert.deepEqual(await page.evaluate(() => window.mountedAtBlur), [false], 'blur once before mount');
       if (variant.startsWith('filter-')) assert.equal(await saved.textContent(), '1');
+      if (variant === 'filter-readonly') {
+        await page.keyboard.press('Tab');
+        assert.ok(await page.getByTestId('more').evaluate(node => node.matches(':focus')), 'Tab enters the detail');
+        assert.equal(await saved.textContent(), '1', 'no second save of the read-only filter');
+      }
     });
   }
 
