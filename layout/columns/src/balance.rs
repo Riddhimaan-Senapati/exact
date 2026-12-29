@@ -355,20 +355,8 @@ impl Balancer {
             if let Some(child) = cut::leading::leaf(ctx, content) {
                 let margin = child.offset.y;
                 if margin >= low {
-                    let height = i64::from(ctx.arena.borrow(child.fragment).size.height.raw());
-                    // Each empty trial lacks the complete first box. Skip
-                    // equally spaced trial heights until its border starts inside.
-                    low = if height == 0 {
-                        margin
-                    } else {
-                        let first = low.max(unit(height));
-                        if first > margin {
-                            first
-                        } else {
-                            let trials = i64::from((margin - first).raw()) / height + 1;
-                            first + unit(trials * height)
-                        }
-                    };
+                    let height = ctx.arena.borrow(child.fragment).size.height;
+                    low = cut::leading::fit(margin, height, low);
                 }
             }
         }

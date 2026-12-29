@@ -721,6 +721,48 @@ fn a_trailing_position_and_the_next_sibling_share_one_break() {
 }
 
 #[test]
+fn a_preserved_margin_can_fill_the_first_column_after_a_break() {
+    for (positioned, before, size, margin, height, first_slice) in [
+        (true, 20., 20, 30, 45., 15.),
+        (false, 20., 0, 30, 30., 0.),
+        (false, 20., 10, 30, 40., 10.),
+        (false, 5., 5, 10, 12.5, 2.5),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let owner = if positioned {
+            let mut relative = block(None);
+            relative.position = Position::Relative;
+            tree.insert(Some(root), relative)
+        } else {
+            root
+        };
+        let mut first = block(Some(before));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(owner), first);
+        if positioned {
+            let mut absolute = block(Some(10.));
+            absolute.position = Position::Absolute;
+            absolute.size[0] = LengthValue::Px(10.);
+            tree.insert(Some(owner), absolute);
+        }
+        let mut next = block(Some(size as f32));
+        next.margin[0] = LengthValue::Px(margin as f32);
+        let sibling = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        let first_height = (first_slice * 64.) as i32;
+        let mut expected = vec![(0, w, margin * 64, w, first_height)];
+        if first_height < size * 64 {
+            expected.push((1, 2 * w, 0, w, size * 64 - first_height));
+        }
+        assert_eq!(job.arena().get(id).size.height.to_f64(), height);
+        assert_eq!(geometry(&job, id, sibling), expected);
+    }
+}
+
+#[test]
 fn a_collapsed_margin_precedes_the_trailing_static_position() {
     for (count, before, after, row, slice) in
         [(4, 8, 0, 20, 20), (4, -5, 4, 20, 20), (2, 8, 4, 18, 6)]

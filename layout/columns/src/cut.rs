@@ -624,10 +624,16 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 // If the margin fills the column, an empty first child
                 // leaves no content before the next unforced break.
                 if child_top >= self.end {
-                    self.start_shortage = following_margin(ctx, frag, c.fragment)?
-                        .first_whole
-                        .map(|height| child_top + height - self.end)
-                        .filter(|&needed| needed > Z);
+                    let limit = self.end - self.start;
+                    self.start_shortage = if leading::divisible(ctx, &child) {
+                        let target = leading::fit(child_top - self.start, child.size.height, limit);
+                        (target > limit).then_some(target - limit)
+                    } else {
+                        following_margin(ctx, frag, c.fragment)?
+                            .first_whole
+                            .map(|height| child_top + height - self.end)
+                            .filter(|&needed| needed > Z)
+                    };
                 }
                 // The preceding box can end above the resumed scan. The
                 // remaining margin may still take a column of its own.
