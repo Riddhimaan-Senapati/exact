@@ -190,6 +190,11 @@ fn declared_split_regression_publication() {
         "split-empty-reader" => READER
             .replace("empty=Books", "empty=Nothing")
             .replace("component Books:", "component Nothing:\n  view:\n    text `Nothing ${splitCollapsed(nav, \"home\")}` testId=\"nothing\"\ncomponent Books:"),
+        "split-composition" => CONTRACT
+            .replace("home \"/\"", "home \"/\" split width=280 minWidth=600")
+            .replace(" navigationSplit=280", "")
+            .replace("  action rename:", "  state saves = 0\n  state filter = \"\"\n  action edit(value: string):\n    filter = value\n  action save:\n    saves = saves + 1\n  action rename:")
+            .replace("            if label ==", "            input autofocus=true value=filter input=edit aria-label=\"Filter\" blur=save\n            text `${saves}` testId=\"saves\"\n            if label =="),
         "split-revisit" => REVISIT.to_owned(),
         "split-revisit-fixed" => REVISIT
             .replace("width=320 minWidth=600 minPane=200 maxPane=600", "width=400 minWidth=600"),
