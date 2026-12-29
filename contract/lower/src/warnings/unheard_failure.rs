@@ -77,16 +77,15 @@ fn by_hand<'a>(checked: &'a Checked<'_>) -> BTreeSet<&'a str> {
     sent
 }
 
-/// A view reads failure indirectly with `!pending(name) && held`: the wait
-/// is over and the answer did not clear `held`.
+/// The names whose failure something reads. A view does so too with `!pending(name) && held`:
+/// the wait is over and the answer did not clear `held`.
 fn heard(root: &Component) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let args = |names: &mut BTreeSet<String>, args: &[Expr]| {
-        for arg in args {
-            if let Expr::Ident(name, _) = arg {
-                names.insert(name.clone());
-            }
-        }
+    let add = |names: &mut BTreeSet<String>, args: &[Expr]| {
+        names.extend(args.iter().filter_map(|arg| match arg {
+            Expr::Ident(name, _) => Some(name.clone()),
+            _ => None,
+        }));
     };
     for n in Node::walk(&root.view) {
         match n {
@@ -107,7 +106,7 @@ fn heard(root: &Component) -> BTreeSet<String> {
                         continue;
                     };
                     if call == "pending" {
-                        args(&mut names, values);
+                        add(&mut names, values);
                     }
                 }
             }
@@ -118,7 +117,7 @@ fn heard(root: &Component) -> BTreeSet<String> {
         for expr in e.walk() {
             match expr {
                 Expr::Call(call, values, _) if matches!(&**call, "failed" | "failure") => {
-                    args(&mut names, values)
+                    add(&mut names, values)
                 }
                 Expr::EnumMatch {
                     outcome: Some(o), ..

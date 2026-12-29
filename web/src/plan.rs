@@ -294,7 +294,6 @@ pub(crate) type NumberChecks = OnceCell<Option<HashSet<crate::visit_writes::fini
 
 #[derive(Default)]
 pub(crate) struct Facts {
-    pub(crate) artwork_guarded: OnceCell<bool>,
     pub(crate) anchor_rows: OnceCell<Option<BTreeSet<ArmsId>>>,
     pub(crate) fixed_ancestors: OnceCell<BTreeSet<NodesId>>,
     pub(crate) replies: crate::live_replies::Replies,
@@ -435,6 +434,8 @@ pub(crate) struct Facts {
     pub(crate) validation_writes: OnceCell<BTreeSet<u32>>,
     /// Whether any reachable code does arithmetic (`resource::guarded`).
     pub(crate) guarded: OnceCell<bool>,
+    /// The same for the whole plan, whatever this page selects. The probes of image sources share it.
+    pub(crate) artwork_guarded: OnceCell<bool>,
     pub(crate) finite_writes: NumberChecks,
     pub(crate) effects: Rc<RefCell<HashMap<exact_plan::Code, crate::derive::Effects>>>,
     pub(crate) app_id: Option<String>,
