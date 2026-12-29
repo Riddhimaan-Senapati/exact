@@ -481,9 +481,9 @@ impl Region {
         &self,
         p: &Plan,
         scope: &mut dyn Scope,
-        (region, path, watch_row, subject): (u32, &str, Option<u32>, Option<Value>),
+        (region, path, watch_row, subject): (u32, &mut String, Option<u32>, Option<Value>),
         run: &mut Run<'_, '_>,
-        mut emit: impl FnMut(usize, String, &mut Item<'_>, &mut Run<'_, '_>) -> Result<(), Trap>,
+        mut emit: impl FnMut(usize, &mut String, &mut Item<'_>, &mut Run<'_, '_>) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
         let subject = match (subject, watch_row) {
             (Some(subject), _) => subject,
@@ -505,10 +505,9 @@ impl Region {
                     (usize::from(!cond), None)
                 }
             };
-            let prefix = template::address(path, if branch == 0 { "0" } else { "1" });
             return emit(
                 branch,
-                prefix,
+                path,
                 &mut Item::branch(scope, Some(region), value),
                 run,
             );
@@ -539,9 +538,9 @@ impl Region {
             parts.occurrences(&buffered, &items, exact_core_eval::equivalent);
         }
         let prefixes = buffered.into_iter().chain(addresses);
-        for ((index, value), prefix) in items.iter().enumerate().zip(prefixes) {
+        for ((index, value), mut prefix) in items.iter().enumerate().zip(prefixes) {
             let mut frame = Item::row(scope, Some(region), value, index);
-            emit(0, prefix, &mut frame, run)?;
+            emit(0, &mut prefix, &mut frame, run)?;
         }
         Ok(())
     }

@@ -93,11 +93,11 @@ impl Gate for Ungated {
     }
 }
 
-/// The prefix includes the position of the site and its length-delimited key.
-struct Arm {
+/// Lists already have a key. A choice can leave the site buffer with its caller.
+struct Arm<'a> {
     region: u32,
     branch: usize,
-    prefix: String,
+    prefix: &'a mut String,
     subject_pc: usize,
 }
 
@@ -215,7 +215,7 @@ pub fn occurrence<G: Gate>(
         let at = Arm {
             region,
             branch: 0,
-            prefix: address(path, &keyed.identity),
+            prefix: &mut address(path, &keyed.identity),
             subject_pc,
         };
         walk.arm(
@@ -279,7 +279,7 @@ impl<G: Gate> Walk<'_, G> {
     /// its nodes, appended to `rows`.
     fn arm(
         &mut self,
-        at: Arm,
+        at: Arm<'_>,
         frame: &mut Item<'_>,
         context: &Context<Value>,
         rows: &mut Vec<Node<Value>>,
@@ -292,12 +292,26 @@ impl<G: Gate> Walk<'_, G> {
             return Ok(());
         };
         forest.check_arm(p, arm.0)?;
-        let prefix = at.prefix;
+        let scoped = forest.scoped(arm.0 as usize);
+        if frame.index.is_none() {
+            let suffix = if at.branch == 0 { ":1:0" } else { ":1:1" };
+            if !scoped && forest.tree.children(Group::Arm(arm.0)).is_empty() {
+                run.charge(p, at.prefix.len() + suffix.len(), at.subject_pc)?;
+                return self.descend(false, |_| {
+                    if let Some((parts, _)) = frame.siblings() {
+                        parts.clear();
+                    }
+                    Ok(())
+                });
+            }
+            at.prefix.push_str(suffix);
+        }
+        let prefix = core::mem::take(at.prefix);
         run.charge(p, prefix.len(), at.subject_pc)?;
         // Checks replay in the row frame. Even a stateless branch shifts item depth.
         let nested = self.row_region != Some(at.region) || !forest.arm_slots(arm.0).is_empty();
         self.descend(nested, |this| {
-            frame.context = if forest.scoped(arm.0 as usize) {
+            frame.context = if scoped {
                 this.live.enter_in(
                     this.previous,
                     this.writes,
@@ -503,30 +517,36 @@ impl<G: Gate> Walk<'_, G> {
             Group::Node(_) if REFRESHES => self.list.take(),
             _ => None,
         };
+        let mut spare = String::new();
         for (position, &packed) in children.iter().enumerate() {
-            // Only the final sibling can extend the arm address in place.
-            let mut path = match &mut prefix {
-                Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
-                s => {
-                    let mut path = String::with_capacity(s.len() + 4);
-                    path.push_str(s);
-                    path
-                }
-            };
-            path.push('/');
-            push_decimal(&mut path, position);
             let site = packed.unpack();
             let list = match site {
                 Site::Branch(i) if p.regions[i as usize].kind == RegionKind::Each => Some(i),
                 _ => None,
             };
             let condition = list.is_none() && matches!(site, Site::Branch(_));
+            // Only the final sibling can extend the arm address in place.
+            let mut path = match &mut prefix {
+                Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
+                s if !spare.is_empty() => {
+                    spare.truncate(s.len());
+                    core::mem::take(&mut spare)
+                }
+                s => {
+                    let mut path = String::with_capacity(s.len() + if condition { 10 } else { 4 });
+                    path.push_str(s);
+                    path
+                }
+            };
+            path.push('/');
+            push_decimal(&mut path, position);
             // One of the root's lists is a site among its siblings: it can stand as they do.
             let among = split && list.is_some() && self.least.is_some();
             let stands = self.gate.may_stand(site);
             let mut subject = None;
             if among {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
+                    spare = path;
                     continue;
                 }
                 self.enter(scope, position);
@@ -546,6 +566,7 @@ impl<G: Gate> Walk<'_, G> {
             }
             if split && !among {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
+                    spare = path;
                     continue;
                 }
                 self.enter(scope, position);
@@ -584,10 +605,11 @@ impl<G: Gate> Walk<'_, G> {
                         let forward =
                             split && (condition || forest.forwards(ArmsId(spec.arms.start)));
                         let watch_row = is_when.then_some(self.row_region).flatten();
+                        let path_len = path.len();
                         region.visit(
                             p,
                             scope,
-                            (i, &path, watch_row, list),
+                            (i, &mut path, watch_row, list),
                             run,
                             |branch, prefix, frame, run| {
                                 let row = frame.index.filter(|_| split_rows);
@@ -603,7 +625,7 @@ impl<G: Gate> Walk<'_, G> {
                                         selected = forest.selected_keys(p, i, frame.outer);
                                     }
                                     let unchanged = selected.as_ref().is_some_and(|keys| {
-                                        let mut ids = super::occurrences(&prefix[path.len()..]);
+                                        let mut ids = super::occurrences(&prefix[path_len..]);
                                         ids.next().is_some_and(|id| {
                                             !id.starts_with('d')
                                                 && !keys.iter().any(|key| key == id)
@@ -614,7 +636,7 @@ impl<G: Gate> Walk<'_, G> {
                                     if run.reuse(
                                         frame.outer,
                                         index,
-                                        &prefix,
+                                        prefix,
                                         rows.len(),
                                         unchanged,
                                         stands,
@@ -656,6 +678,9 @@ impl<G: Gate> Walk<'_, G> {
                         if let Some(items) = leaves {
                             let spent = run.budget.0 - start.0;
                             self.hold(i, &path, items, spent, &rows[start.1..]);
+                        }
+                        if condition {
+                            spare = path;
                         }
                         Ok(())
                     })
