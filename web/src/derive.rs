@@ -115,14 +115,22 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
 }
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
-    let mut inputs = BTreeSet::new();
-    let conditional = instructions(plan.code(code))
-        .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
-    // A routed derive receives the full lexical environment, but only the
-    // fields and indices it reads can change its value.
     let project_frames = scope.pending_derives.is_some()
         && scope.frame_region(0).is_some()
         && scope.uses_route_frames(plan);
+    reads(plan, code, scope, project_frames)
+}
+
+/// A routed callback can receive every enclosing row while comparing only the fields it reads.
+pub(crate) fn reads(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    project_frames: bool,
+) -> Result<Vec<String>, String> {
+    let mut inputs = BTreeSet::new();
+    let conditional = instructions(plan.code(code))
+        .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut pending = vec![(code, 0)];

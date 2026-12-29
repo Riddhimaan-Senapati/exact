@@ -463,15 +463,21 @@ pub(crate) fn value(
     if crate::binding_elide::elide_value_binding(plan, code, scope, census.development)? {
         return Ok(value);
     }
+    let id = format!("\"binding:{}\"", runtime_id(plan, id));
+    if !census.development
+        && scope.flat
+        && scope.uses_route_frames(plan)
+        && crate::expr::indexed(plan)
+        && scope.frame_region(0).is_some()
+    {
+        // Pass the full frame as the site on a miss. Only the declared reads belong in the key.
+        let inputs = crate::derive::reads(plan, code, scope, true)?.join(",");
+        let compute = census.view_functions.read(plan, scope, &value);
+        let frame = crate::shapes::capture(plan, scope);
+        return Ok(format!("kept({id},k,[{inputs}],{compute}{frame})"));
+    }
     let inputs = crate::derive::inputs(plan, code, scope)?;
-    Ok(keep(
-        plan,
-        scope,
-        &format!("\"binding:{}\"", runtime_id(plan, id)),
-        inputs,
-        &value,
-        census,
-    ))
+    Ok(keep(plan, scope, &id, inputs, &value, census))
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
