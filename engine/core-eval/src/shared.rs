@@ -4,8 +4,8 @@
 //! Fixed products with no eligible body link [`op::load_derive`] and omit the cache.
 use super::*;
 
-/// Two at-read loads can branch again in each body. Check their inputs
-/// through lazy component arguments, which can refuse navigation.
+/// A repeated input can be two adjacent loads or one load bound to a
+/// local. Follow lazy arguments too, as they can refuse navigation.
 fn candidate(plan: &Plan, derive: u32) -> bool {
     use exact_plan::bytecode::{input_instructions, instructions};
     use Opcode::*;
@@ -13,19 +13,27 @@ fn candidate(plan: &Plan, derive: u32) -> bool {
         return false;
     };
     let code = plan.code_at(row.body);
-    let mut nested = 0;
-    if !instructions(&code).flatten().any(|s| match s.op {
-        Call | Map | Filter => true,
-        LoadDerive if plan.unsettled_body(s.args[0] as u32).is_some() => {
-            nested += 1;
-            nested == 2
+    let call = instructions(&code).any(|s| s.is_ok_and(|s| matches!(s.op, Call | Map | Filter)));
+    if !call {
+        let mut head = instructions(&code).flatten();
+        let repeated = head.next().is_some_and(|a| {
+            a.op == LoadDerive
+                && plan.unsettled_body(a.args[0] as u32).is_some()
+                && head.next().is_some_and(|b| {
+                    b.op == BindLocal || b.op == LoadDerive && a.args[0] == b.args[0]
+                })
+        });
+        if !repeated {
+            return false;
         }
-        _ => false,
-    }) {
-        return false;
     }
-    let mut steps = input_instructions(plan, &code);
-    steps.all(|step| {
+    let mut steps = input_instructions(plan, &code).enumerate();
+    steps.all(|(index, step)| {
+        // For a calculation without calls, skip sharing if proving it safe
+        // requires walking a large input graph.
+        if !call && index >= 64 {
+            return false;
+        }
         let Ok(step) = step else { return false };
         match step.op {
             Call => Stdlib::from_wire(step.args[0] as u8).is_some_and(repeatable),
