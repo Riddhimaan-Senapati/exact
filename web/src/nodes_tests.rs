@@ -600,10 +600,13 @@ fn row_ids_share_an_encoding_until_the_row_returns_or_throws() {
         let runtime = crate::resource::each_runtime(&plan, each, flat).unwrap();
         crate::tests::run_js(&format!(
             r#"{runtime}
+let maps=0;
+class Map extends globalThis.Map {{constructor(){{super();maps++}}}}
 const encode=globalThis.encodeURIComponent;
 let calls=0;
 const encodeURIComponent=s=>{{calls++;return encode(s)}};
 const key=v=>v;
+if(each([],key,()=>{{throw 'empty'}}).length||maps)throw 'empty list allocated counts';
 const ids=each([1,1],key,()=>{{
   const first={id};
   try{{each([2],key,()=>{{if({id}===first)throw 'parent';throw 'stop'}})}}
@@ -611,7 +614,7 @@ const ids=each([1,1],key,()=>{{
   if(first!=={id})throw 'lost parent';
   return [first];
 }});
-if(ids[0]===ids[1]||$ids.length||calls!==4)throw Error([ids,calls]);"#
+if(ids[0]===ids[1]||$ids.length||calls!==4||maps!==1)throw Error([ids,calls,maps]);"#
         ));
     }
 }
