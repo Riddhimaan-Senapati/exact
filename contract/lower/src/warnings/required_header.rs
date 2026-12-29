@@ -167,6 +167,9 @@ impl Check<'_> {
                 if parent != Items::Header || tag != "row"
                     || literal(attrs, "role") != Some("group")
                     || !literal(attrs, "aria-label").is_some_and(|s| !s.trim().is_empty())
+                    || ["display","flex-direction"].iter().any(|name| computed(attrs,name))
+                    || literal(attrs,"display").is_some_and(|v|v!="flex")
+                    || literal(attrs,"flex-direction").is_some_and(|v|v!="row")
                     || !header_bar::group(node, self.styles)
                     || children.is_empty()
                     || !children.iter().all(|child| matches!(child, Node::Element { tag, attrs, .. }

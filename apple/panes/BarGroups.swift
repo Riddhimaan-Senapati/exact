@@ -10,14 +10,17 @@ import UIKit
   return BarGroup(title: title, compact: row.state & SceneState.compactGroup != 0)
 }
 
-@MainActor func installBarGroups(
-  _ scene: Snapshot, _ items: [UIBarButtonItem]?, _ bar: UINavigationItem, leading: Bool
-) {
+private final class GroupMenuButton: ProjectedBarButton {
+  var members: [UIBarButtonItem] = []
+  override func represents(_ item: UIBarButtonItem) -> Bool { members.contains(item) }
+}
+
+@MainActor func barGroups(
+  _ scene: Snapshot, _ items: [UIBarButtonItem]
+) -> [UIBarButtonItemGroup] {
   func owner(_ item: UIBarButtonItem) -> UInt32? {
     (item as? ProjectedBarButton)?.toolbarGroup
   }
-  guard let items, items.contains(where: { namedBarGroup(scene, owner($0)) != nil }) else { return }
-  // UIKit orders the trailing buttons from the outside edge. Menus follow the authored order.
   var rest = items[...]
   var groups: [UIBarButtonItemGroup] = []
   while let first = rest.first {
@@ -28,9 +31,11 @@ import UIKit
     }
     let run = rest.prefix { owner($0) == id }
     rest = rest.dropFirst(run.count)
-    let buttons = leading ? Array(run) : Array(run.reversed())
+    let buttons = Array(run)
     let menu = UIMenu(title: group.title, children: overflowCommands(buttons))
-    let button = ProjectedBarButton()
+    let button = GroupMenuButton()
+    button.members = buttons
+    button.isEnabled = buttons.contains(where: \.isEnabled)
     button.title = group.title
     button.accessibilityLabel = group.title
     button.menu = menu
@@ -40,5 +45,30 @@ import UIKit
     native.menuRepresentation = menu
     groups.append(native)
   }
-  if leading { bar.leadingItemGroups = groups } else { bar.trailingItemGroups = groups }
+  return groups
+}
+
+// A module can set the item arrays, which clears UIKit's groups on that side.
+@MainActor func preserveBarGroups(_ bar: UINavigationItem) -> (() -> Void)? {
+  let left = bar.leadingItemGroups
+  let right = bar.trailingItemGroups
+  guard (left + right).contains(where: { $0.barButtonItems.first is ProjectedBarButton }) else {
+    return nil
+  }
+  return {
+    @MainActor func restored(_ groups: [UIBarButtonItemGroup], _ modules: [UIBarButtonItem])
+      -> [UIBarButtonItemGroup]
+    {
+      groups.filter { $0.barButtonItems.first is ProjectedBarButton }
+        + modules.filter { !($0 is ProjectedBarButton) }.map {
+          UIBarButtonItemGroup(barButtonItems: [$0], representativeItem: nil)
+        }
+    }
+    if bar.leadingItemGroups.isEmpty {
+      bar.leadingItemGroups = restored(left, bar.leftBarButtonItems ?? [])
+    }
+    if bar.trailingItemGroups.isEmpty {
+      bar.trailingItemGroups = restored(right, Array((bar.rightBarButtonItems ?? []).reversed()))
+    }
+  }
 }

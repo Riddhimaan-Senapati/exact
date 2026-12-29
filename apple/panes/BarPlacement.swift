@@ -12,18 +12,6 @@ private var overflowKey: UnsafeRawPointer {
   return objc_getAssociatedObject(provider, overflowKey) as? [UIBarButtonItem] ?? []
 }
 
-// More has no public bar button item to anchor a presentation.
-@MainActor func barPopoverSource(_ item: UIBarButtonItem)
-  -> UIPopoverPresentationControllerSourceItem
-{
-  if let owner = (item as? ProjectedBarButton)?.owner,
-    projectedOverflow(owner.navigationItem).contains(item), let nav = owner.navigationController
-  {
-    return nav.navigationBar
-  }
-  return item
-}
-
 @MainActor func installBarPlacements(
   _ bar: UINavigationItem, _ pinned: [UIBarButtonItem], _ overflow: [UIBarButtonItem]
 ) {

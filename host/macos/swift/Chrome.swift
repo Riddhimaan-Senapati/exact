@@ -1,9 +1,6 @@
 import AppKit
 import Foundation
 
-@MainActor private func macCommandGroup<T>(_: T, _: MacToolbarHost.ItemSpec) -> NSToolbarItemGroup?
-{ nil }
-
 /// Native macOS window chrome, toolbar projection, workspace installation, drag regions,
 /// and translucent/Liquid Glass material surfaces (`Trap 24`) (`LLP 1115.002`, `LLP 1252` Slice 2).
 
@@ -22,7 +19,6 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     var searchFlags: UInt32 { flags & ~(macHeaderDefaultFlag | macPriorityMask) }
     var scopeContents: String?
     var hasMenu = false
-    var members: [ItemSpec]?
   }
 
   struct Action: Equatable {
@@ -160,7 +156,6 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     }
     guard let spec = items.first(where: { $0.identifier == itemIdentifier.rawValue })
     else { return macSidebarDivider(self, itemIdentifier) }
-    if let group = macCommandGroup(self, spec) { return group }
     // Always mint a fresh `NSToolbarItem` per toolbar (`Exact2 Trap 29`).
     let item = NSToolbarItem(itemIdentifier: itemIdentifier)
     macApplyPriority(item, spec.flags)

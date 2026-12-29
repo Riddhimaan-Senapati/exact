@@ -79,6 +79,7 @@ final class Snapshot {
   var horizontal = true
   var unnamed = false
   var commands = false
+  var groupTitle = "Alignment"
   var palette = false
   var center = false
   var persistent = false
@@ -108,6 +109,7 @@ final class Snapshot {
     if id == 3 { return decorated ? [14, 12, 13] : [12] }
     if palette {
       if id == 4 { return [20, 6] }
+      if id == 20 && commands && heading != nil { return [15, 5, 8, 9] }
       if id == 20 { return hidden.contains(11) ? [5, 11, 8, 9] : [5, 8, 9] }
       if role(id) == .menuitemradio { return [14] }
     }
@@ -128,7 +130,7 @@ final class Snapshot {
   func explicitLabel(_ id: UInt32) -> String? {
     if palette {
       if unnamed && id == 20 { return nil }
-      return [5: "Left", 8: "Center", 9: "Right", 20: "Alignment", 6: "Reset"][id]
+      return [5: "Left", 8: "Center", 9: "Right", 20: groupTitle, 6: "Reset"][id]
     }
     switch id {
     case 2, 4: return title

@@ -68,8 +68,8 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
         message: "cannot read a computed `accept` in a file input. On Android, iOS and macOS, write one list, or put a file input with its own list in each branch of an `if`",
     },
     AppleOnly {
-        hosts: APPLE,
-        used: |plan| plan.nodes.iter().any(|node| exact_core_plan::literal_text(plan, &node, PropId::ToolbarPlacement) == Some("menu")),
+        hosts: IOS,
+        used: |plan| exact_core_plan::bar_groups(plan,true),
         site: |sites| sites.compact_group,
         message: r#"cannot use toolbarPlacement="menu". Use a button with a popovertarget that opens a menu"#,
     },

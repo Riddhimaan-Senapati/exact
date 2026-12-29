@@ -378,7 +378,7 @@ func menuElements(
             || snapshot.node($0)?.kind == SceneKind.text.rawValue
         }
       let commands =
-        horizontal && !title.isEmpty
+        horizontal && !menuTitle(snapshot, parent).isEmpty
         && snapshot.children(parent).allSatisfy {
           menuHidden(snapshot, $0)
             || (snapshot.role($0) != .menuitemradio && snapshot.role($0) != .menuitemcheckbox)

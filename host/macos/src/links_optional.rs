@@ -924,16 +924,6 @@ fn emit_chrome_material_and_scope_links(selected: &SelectedPlan, swift: &mut Str
 }
 "#] else "@inline(__always) var macPriorityMask: UInt32 { 0 }\n\
           @MainActor @inline(__always) func macApplyPriority(_: NSToolbarItem, _: UInt32) {}\n");
-    if selected.nav_chrome && selected.toolbar_groups {
-        writeln!(
-            swift,
-            "let macToolbarRow: UInt32 = {}, macCompactGroup: UInt32 = {}",
-            exact_scene::state::HORIZONTALGROUP,
-            exact_scene::state::COMPACTGROUP
-        )
-        .unwrap();
-        swift.push_str(include_str!("../swift/ToolbarGroups.swift"));
-    }
     let segments = selected.archive_plan.title_segments && selected.nav_chrome;
     swift_sources!(swift; segments => [include_str!("../swift/ToolbarSegments.swift")]
         else "@inline(__always) var macSegmentFlag: UInt32 { 0 }\n\
@@ -1065,7 +1055,6 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
         optional(route_toolbars(selected), "  syncRouteToolbars(host, snapshot)\n"),
         r#"
 }
-@inline(__always) private func groupedCommands<T>(_ items: [T], _: Snapshot) -> [T] { items }
 @MainActor private func installMacToolbar(_ host: SessionView, _ snapshot: Snapshot, _ win: NSWindow,
   _ source: MacToolbarHost, _ th: MacToolbarHost, _ activeRoutes: Set<UInt32>,
   _ showBack: Bool, _ backRoute: UInt32?) {
@@ -1098,7 +1087,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
       th.back = nil
     }
     let toolbar: NSToolbar? = items.isEmpty && segments.isEmpty && !showBack && search == nil && macSidebarItems(th) == nil ? nil : th.toolbar
-    th.sync(items: groupedCommands(items, snapshot), showBack: showBack, search: search, segments: segments)
+    th.sync(items: items, showBack: showBack, search: search, segments: segments)
     showMacToolbar(win, th.toolbar, toolbar != nil)
     installHeaderDefault(win, toolbar, snapshot)
 }

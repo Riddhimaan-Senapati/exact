@@ -1225,27 +1225,13 @@ fn emit_shortcut_and_context_menu_links(selected: &SelectedPlan, swift: &mut Str
 }
 "#;
     }
-    if selected.collects_menu_rows()
-        && (selected.menu_action_groups || selected.archive_plan.images && selected.menu_palettes)
-    {
+    if selected.collects_menu_rows() && selected.archive_plan.images && selected.menu_palettes {
         writeln!(
             swift,
             "let macHorizontalGroup: UInt32 = {}",
             exact_scene::state::HORIZONTALGROUP
         )
         .unwrap();
-        hooks! { swift, selected.archive_plan.images && selected.menu_palettes;
-            "macUsePalette(_ scene: Snapshot, _ rows: [UInt32], _ choices: ArraySlice<NSMenuItem>, _ palette: NSMenu) -> Bool" => [r#"{
-  guard #available(macOS 14, *), rows.count >= 2,
-    rows.allSatisfy({
-      scene.role($0) == .menuitemradio && (!scene.name($0).isEmpty || !scene.text($0).isEmpty)
-    }), choices.allSatisfy({ $0.image != nil && $0.submenu == nil })
-  else { return false }
-  palette.presentationStyle = .palette
-  palette.selectionMode = .selectOne
-  return true
-}"#], "false";
-        }
         swift.push_str(include_str!("../swift/MenuPalettes.swift"));
     } else if selected.has_menu_host() {
         swift.push_str("@inline(__always) func macMenuPalettes(_ scene: Snapshot, _ owner: UInt32, _ menu: NSMenu) {}\n");

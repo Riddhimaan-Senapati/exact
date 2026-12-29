@@ -147,7 +147,7 @@ impl Lowerer<'_> {
             let mut words = Vec::new();
             crate::values::string_leaves(&attr.value, &mut words);
             if words.iter().any(|(word, _)| *word == "menu") {
-                if !matches!(attr.value, Expr::Str(..)) {
+                if !self.in_header || tag != "row" || !matches!(attr.value, Expr::Str(..)) {
                     return Err(LowerError {
                         id: "lower-attr-tag",
                         message: r#"Write toolbarPlacement="menu" as a literal on a named header group or use a button that opens a menu."#.into(),

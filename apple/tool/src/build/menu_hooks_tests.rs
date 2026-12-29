@@ -296,6 +296,18 @@ fn bar_setters_follow_each_request() {
     );
     for (source, axis, priority, placement) in [
         (group.clone(), false, false, false),
+        (
+            group.replace("row role", "column role"),
+            false,
+            false,
+            false,
+        ),
+        (
+            group.replace("header:", r#"header appearance="none":"#),
+            false,
+            false,
+            false,
+        ),
         (plain.clone(), false, false, false),
         (source.to_owned(), true, false, false),
         (

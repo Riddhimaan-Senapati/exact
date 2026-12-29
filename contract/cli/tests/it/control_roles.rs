@@ -1067,7 +1067,7 @@ component App:
     );
     std::fs::write(&path, &group).unwrap();
     for &host in contract::MODULE_TARGETS {
-        if matches!(host, "ios" | "macos") {
+        if host == "ios" {
             check(host).unwrap();
         } else {
             let errors = check(host).err().expect("unsupported compact group");
@@ -1078,6 +1078,8 @@ component App:
     }
     for invalid in [
         group.replace("header:", "column:"),
+        group.replace("row role", r#"row flex-direction="column" role"#),
+        group.replace("row role", "column role"),
         group.replace(r#"aria-label="Text size""#, ""),
     ] {
         std::fs::write(&path, invalid).unwrap();
