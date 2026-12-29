@@ -16,3 +16,15 @@ fn an_address_is_written_as_the_formatter_writes_it() {
         assert_eq!(written, n.to_string());
     }
 }
+
+#[test]
+fn a_use_and_its_slot_extend_one_address_buffer() {
+    let mut path = String::with_capacity(48);
+    path.push_str("/0:4:s:λ/1");
+    let buffer = path.as_ptr();
+    let mut call = super::address_tag(path, b'u', u32::MAX);
+    call.push_str("/2");
+    let slot = super::address_tag(call, b's', 0);
+    assert_eq!(slot, "/0:4:s:λ/1:11:u4294967295/2:2:s0");
+    assert_eq!(slot.as_ptr(), buffer);
+}

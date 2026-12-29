@@ -425,6 +425,10 @@ pub fn window_inputs<T>(
 pub fn address(path: &str, key: &str) -> String {
     let mut out = String::with_capacity(path.len() + key.len() + 8);
     out.push_str(path);
+    extend_address(out, key)
+}
+
+pub(super) fn extend_address(mut out: String, key: &str) -> String {
     out.push(':');
     push_decimal(&mut out, key.len());
     out.push(':');
@@ -433,11 +437,11 @@ pub fn address(path: &str, key: &str) -> String {
 }
 
 /// Frame address for a single ASCII tag followed by a decimal index (e.g. `u12` or `s0`).
-pub(super) fn address_tag(path: &str, tag: u8, id: u32) -> String {
+pub(super) fn address_tag(path: String, tag: u8, id: u32) -> String {
     let mut buf = [0u8; 21];
     let at = decimal_digits(&mut buf, u64::from(id)) - 1;
     buf[at] = tag;
-    address(path, core::str::from_utf8(&buf[at..]).unwrap())
+    extend_address(path, core::str::from_utf8(&buf[at..]).unwrap())
 }
 
 /// Enclosing identities in order. An identity may contain path delimiters.

@@ -286,7 +286,7 @@ impl Forest {
     pub(super) fn enter_component<'a>(
         &self,
         p: &Plan,
-        (id, path, slots): (u32, &str, ScopePath<'a>),
+        (id, path, slots): (u32, String, ScopePath<'a>),
         caller: CallerScope<'a>,
         previous: &Instances<Value>,
         writes: &LocalWrites<Value>,

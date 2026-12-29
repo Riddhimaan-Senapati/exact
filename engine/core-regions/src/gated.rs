@@ -504,18 +504,20 @@ impl<G: Gate> Walk<'_, G> {
             _ => None,
         };
         for (position, &packed) in children.iter().enumerate() {
+            let site = packed.unpack();
             // Only the final sibling can extend the arm address in place.
             let mut path = match &mut prefix {
                 Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
                 s => {
-                    let mut path = String::with_capacity(s.len() + 4);
+                    // Allow for a frame key and its first child on the same path.
+                    let extra = if matches!(site, Site::Node(_)) { 4 } else { 16 };
+                    let mut path = String::with_capacity(s.len() + extra);
                     path.push_str(s);
                     path
                 }
             };
             path.push('/');
             push_decimal(&mut path, position);
-            let site = packed.unpack();
             let list = match site {
                 Site::Branch(i) if p.regions[i as usize].kind == RegionKind::Each => Some(i),
                 _ => None,
@@ -576,6 +578,7 @@ impl<G: Gate> Walk<'_, G> {
                             list = Some(items);
                         }
                         let subject_pc = region.subject.return_pc();
+                        let path_len = path.len();
                         let split_rows = split && region.key.is_some();
                         let mut selected = None;
                         let mut guard = split_rows.then(|| forest.empty_guard(i, p)).flatten();
@@ -587,7 +590,7 @@ impl<G: Gate> Walk<'_, G> {
                         region.visit(
                             p,
                             scope,
-                            (i, &path, watch_row, list),
+                            (i, &mut path, watch_row, list),
                             run,
                             |branch, prefix, frame, run| {
                                 let row = frame.index.filter(|_| split_rows);
@@ -603,7 +606,7 @@ impl<G: Gate> Walk<'_, G> {
                                         selected = forest.selected_keys(p, i, frame.outer);
                                     }
                                     let unchanged = selected.as_ref().is_some_and(|keys| {
-                                        let mut ids = super::occurrences(&prefix[path.len()..]);
+                                        let mut ids = super::occurrences(&prefix[path_len..]);
                                         ids.next().is_some_and(|id| {
                                             !id.starts_with('d')
                                                 && !keys.iter().any(|key| key == id)
@@ -664,7 +667,7 @@ impl<G: Gate> Walk<'_, G> {
                     let caller = run.caller(context, scope);
                     let mut call = forest.enter_component(
                         p,
-                        (id, &path, slots),
+                        (id, path, slots),
                         caller,
                         this.previous,
                         this.writes,
@@ -694,7 +697,7 @@ impl<G: Gate> Walk<'_, G> {
                         slots.fill(sl.def.0, run.hook.as_deref())
                     {
                         forest.check_arm(p, fill_arm)?;
-                        let slot_path = address_tag(&path, b's', slot_idx);
+                        let slot_path = address_tag(path, b's', slot_idx);
                         let mut caller = run.caller(context, scope);
                         self.descend(true, |this| {
                             this.append(
