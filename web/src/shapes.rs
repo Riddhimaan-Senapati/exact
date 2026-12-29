@@ -26,6 +26,19 @@ pub(crate) struct Shapes {
     bodies: RefCell<BTreeMap<(Option<exact_plan::ActionsId>, String), usize>>,
 }
 
+#[derive(Default)]
+struct ActionUses {
+    sites: usize,
+    seen: usize,
+    prior: Option<Box<ActionCall>>,
+}
+
+struct ActionCall {
+    source: String,
+    names: Vec<String>,
+    call: String,
+}
+
 /// The environment keeps version inputs first and the lexical frame at the end.
 /// Slots in the session stay live. Items, indices and the instance key keep
 /// the values they had when the view prepared the record.
@@ -33,7 +46,7 @@ pub(crate) struct Shapes {
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
-    action_uses: Option<HashMap<exact_plan::Code, usize>>,
+    uses: Option<HashMap<exact_plan::Code, ActionUses>>,
     retained: bool,
     literals: bool,
 }
@@ -110,6 +123,17 @@ impl ViewFunctions {
             .push(format!("function {name}({params}){{{body}}}"));
     }
 
+    fn action_uses(&mut self, plan: &Plan, code: exact_plan::Code) -> &mut ActionUses {
+        let uses = self.uses.get_or_insert_with(|| {
+            let mut uses = HashMap::<_, ActionUses>::new();
+            for h in plan.view_handlers() {
+                uses.entry(plan.action(h.action).body).or_default().sites += 1;
+            }
+            uses
+        });
+        uses.entry(code).or_default()
+    }
+
     /// Keep site arguments in the event handler. Only the free row and event
     /// names in the shared body need to cross the call.
     pub fn hoist_action(
@@ -126,21 +150,35 @@ impl ViewFunctions {
             return Ok(body);
         }
         let action = plan.action(handler.action);
-        let uses = self.action_uses.get_or_insert_with(|| {
-            let mut uses = HashMap::new();
-            for h in plan.view_handlers() {
-                *uses.entry(plan.action(h.action).body).or_default() += 1;
-            }
-            uses
-        });
-        let count = uses.get(&action.body).copied().unwrap_or(0);
-        if count < 2 && (!scope.flat || body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES) {
+        let usage = self.action_uses(plan, action.body);
+        if usage.sites < 2 && (!scope.flat || body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES)
+        {
             return Ok(body);
         }
         let names = action_names(plan, scope, action);
-        let required: Vec<_> = names.iter().map(String::as_str).collect();
-        let (params, args, body) = crate::chunk_api::action_call(&body, &required)?;
-        Ok(format!("{}({args});", self.declare(&params, &body)))
+        // Keep one spelling per action until its last expected use. The same
+        // action can have different event prefixes and different row captures.
+        usage.seen += 1;
+        let keep = usage.seen < usage.sites;
+        let closed = match usage.prior.take() {
+            Some(prior) if prior.source == body && prior.names == names => prior,
+            _ => {
+                let required: Vec<_> = names.iter().map(String::as_str).collect();
+                let (params, args, source) = crate::chunk_api::action_call(&body, &required)?;
+                let call = format!("{}({args});", self.declare(&params, &source));
+                Box::new(ActionCall {
+                    source: body,
+                    names,
+                    call,
+                })
+            }
+        };
+        if !keep {
+            return Ok(closed.call);
+        }
+        let call = closed.call.clone();
+        self.action_uses(plan, action.body).prior = Some(closed);
+        Ok(call)
     }
 
     pub fn callback(

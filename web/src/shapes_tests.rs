@@ -78,6 +78,33 @@ fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
     assert_eq!(page.matches("Press v or k").count(), 1);
     assert_eq!(page.matches("(e,p0,p1);").count(), 2);
 
+    // The same two sites can refer to separate slots, or bind a row at only one site.
+    let raw = contract::compile(source).unwrap();
+    let plan = Plan::new(&raw);
+    let handler = plan.view_handlers().next().unwrap();
+    let mut row = crate::expr::Scope::at_arm(&plan, plan.regions[0].arms.iter().next());
+    row.flat = true;
+    let mut root = row.clone();
+    root.root_text = true;
+    let code = plan.action(handler.action).body;
+    let pad = "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
+    for (scope, slot, expected) in [
+        (&row, 5, "j0(k,v,5);"),
+        (&row, 7, "j0(k,v,7);"),
+        (&root, 5, "j1(k,5);"),
+    ] {
+        let mut view = ViewFunctions::default();
+        let body = |id| format!("show(v,routeLocal({id},k),'{pad}');");
+        let first = view.hoist_action(&plan, &row, &handler, body(5)).unwrap();
+        assert_eq!(first, "j0(k,v,5);");
+        assert!(view.action_uses(&plan, code).prior.is_some());
+        let second = view
+            .hoist_action(&plan, scope, &handler, body(slot))
+            .unwrap();
+        assert_eq!(second, expected);
+        assert!(view.action_uses(&plan, code).prior.is_none());
+    }
+
     let single = source.split_once("          button \"Next\"").unwrap().0;
     let page = document(&app(single), false);
     assert!(page.contains("const p0="));
