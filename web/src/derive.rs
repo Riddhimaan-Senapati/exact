@@ -475,14 +475,11 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     } else {
         owner.values(plan).join(",")
     };
-    // The plan interns bytecode. Two component labels that read only shared
-    // state can use one reader, even when their components have different keys.
+    // The plan interns bytecode. Joined rows pass their key and item to
+    // the reader, so equal labels can share code and keep separate values.
     if d.owner.is_some()
-        && !local
-        && matches!(
-            plan.type_(d.ty).kind,
-            exact_plan::TypeKind::Bool | exact_plan::TypeKind::String
-        )
+        && matches!(plan.type_(d.ty).kind, TypeKind::Bool | TypeKind::String)
+        && (!local || row_label(plan, d))
     {
         id = *plan
             .facts
@@ -503,6 +500,26 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         key,
         if args.is_empty() { "" } else { "," }
     ))
+}
+
+// Only the innermost list has the same position in every joined frame.
+// A read through another derive may need its own lexical parent.
+fn row_label(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
+    use Opcode::*;
+    !plan.facts.development
+        && !plan.facts.test_hooks
+        && crate::routes::joined(plan)
+        && plan.region(plan.arm(d.owner.unwrap()).region).kind == exact_plan::RegionKind::Each
+        // Keep the receiving row's own reader for a forwarded item.
+        && crate::plan::direct(plan, d.body).is_none()
+        && instructions(plan.code(d.body))
+            .map(Result::unwrap)
+            .all(|i| match i.op {
+                LoadItem | LoadIndex => i.args[0] == 0,
+                Str | Bool | Number | Field | Concat | Eq | Ne | Not | BindLocal | LoadLocal
+                | DropLocal | Jump | JumpIfFalse | Return => true,
+                _ => false,
+            })
 }
 
 // Finite style probes replace some calls with literal CSS. Check the remaining

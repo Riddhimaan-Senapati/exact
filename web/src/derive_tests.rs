@@ -1087,3 +1087,36 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn keyed_lists_can_share_a_label_reader_and_keep_their_own_values() {
+    let compiled = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for item in ["A", "B"] key=item:
+        let title = "Part " + item
+        text title
+      for item in ["C", "D"] key=item:
+        let title = "Part " + item
+        text title
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let read = |id: u32| {
+        let scope = Scope::at_arm(&plan, plan.derives[id as usize].owner);
+        call(&plan, id, &scope).unwrap()
+    };
+    let (first, second) = (read(0), read(1));
+    assert_eq!(first, second);
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const left=(k,items)=>{first},right=(k,items)=>{second};
+if(left('l',['A'])!=='Part A'||right('r',['C'])!=='Part C'||left('l',['B'])!=='Part B'||deriveCache.size!==2)throw Error('row');"#,
+        runtime(false, false, false),
+        prelude(&plan)
+    ));
+}
