@@ -67,15 +67,16 @@ impl Columns {
     // after its preceding sibling.
     pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
         let mut starts = StaticStarts::new();
-        let direct = self.forced
+        let exported = self.forced
             && !ctx
                 .arena
                 .borrow(self.content.unwrap())
                 .out_of_flow
                 .is_empty();
-        if self.segments.len() != 1 || !direct && self.placed_containers.is_empty() {
+        if self.segments.len() != 1 || !exported && self.placed_containers.is_empty() {
             return starts;
         }
+        let mut parents = std::collections::HashMap::new();
         let mut last = std::collections::HashMap::new();
         let mut note = |column: u32, c: &PlacedChild| {
             let f = ctx.arena.borrow(c.fragment);
@@ -83,25 +84,47 @@ impl Columns {
             if style.float == FloatSide::None && !exact_layout_block::positioned(style) {
                 last.insert(f.node, (column, c.fragment));
             }
+            f
         };
-        if direct {
+        if exported {
+            // A static ancestor can itself have several pieces. Visit
+            // only the paths that export a position into this row.
+            parents.insert(ctx.node, Some(0));
+            let content = ctx.arena.borrow(self.content.unwrap());
+            for e in content.out_of_flow.iter() {
+                let mut parent = ctx.tree.parent(e.node);
+                while let Some(node) = parent {
+                    let display = ctx.tree.style(node).display;
+                    if display != Display::Contents {
+                        if display != Display::Block || parents.contains_key(&node) {
+                            break;
+                        }
+                        parents.insert(node, None);
+                    }
+                    parent = ctx.tree.parent(node);
+                }
+            }
+            let mut stack = Vec::new();
             for (k, r) in self.record.iter().enumerate() {
-                for c in &r.pieces {
-                    note(k as u32, c);
+                stack.extend(r.pieces.iter().copied());
+                while let Some(c) = stack.pop() {
+                    let f = note(k as u32, &c);
+                    if let Some(first) = parents.get_mut(&f.node) {
+                        first.get_or_insert(k as u32);
+                        stack.extend(f.children.iter().copied());
+                    }
                 }
             }
         }
         for &(index, column) in &self.placed_containers {
             let parent = ctx.arena.borrow(self.children[index].fragment);
+            parents.entry(parent.node).or_insert(Some(column));
             for p in parent.children.iter() {
                 note(column, p);
             }
         }
-        for parent in direct
-            .then_some(ctx.node)
-            .into_iter()
-            .chain(self.flow_containers.keys().copied())
-        {
+        for (parent, first) in parents {
+            let Some(first) = first else { continue };
             let mut previous = None;
             let mut children = BoxChildren::measured(parent);
             for node in std::iter::from_fn(|| children.step(ctx.tree)).flatten() {
@@ -115,8 +138,8 @@ impl Columns {
                             StaticStart::In(k)
                         };
                         starts.insert(node, start);
-                    } else if parent == ctx.node {
-                        starts.insert(node, StaticStart::In(0));
+                    } else {
+                        starts.insert(node, StaticStart::In(first));
                     }
                 }
             }

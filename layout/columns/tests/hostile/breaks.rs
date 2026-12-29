@@ -227,6 +227,49 @@ fn static_positions_follow_the_sibling_that_forced_the_break() {
 }
 
 #[test]
+fn a_static_position_in_a_nested_block_follows_its_preceding_sibling() {
+    for (depth, before, after, x, y) in [
+        (1, false, false, 0, 20),
+        (2, false, false, 0, 20),
+        (1, true, false, 0, 20),
+        (2, true, false, 0, 20),
+        (1, false, true, 200, 0),
+        (2, false, true, 200, 0),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(40.), ColumnFill::Auto));
+        tree.insert(Some(root), block(Some(10.)));
+        let mut parent = root;
+        for _ in 0..depth {
+            parent = tree.insert(Some(parent), block(None));
+        }
+        let mut first = block(Some(10.));
+        if after {
+            first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        tree.insert(Some(parent), first);
+        let mut child = block(Some(5.));
+        child.size[0] = LengthValue::Px(10.);
+        child.position = Position::Absolute;
+        let node = tree.insert(Some(parent), child);
+        let mut second = block(Some(10.));
+        if before {
+            second.column_style_mut().breaks[0] = ColumnBreak::Force;
+        }
+        tree.insert(Some(parent), second);
+        let mut following = block(Some(10.));
+        following.column_style_mut().breaks[0] = ColumnBreak::Force;
+        tree.insert(Some(root), following);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, x * 64, y * 64, 10 * 64, 5 * 64)]
+        );
+    }
+}
+
+#[test]
 fn an_automatic_inset_follows_flow_past_an_early_column_break() {
     for (top, y, contents) in [
         (LengthValue::Auto, 25, false),
