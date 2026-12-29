@@ -175,7 +175,31 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
     if !scope.flat && (scope.pending_derives.is_none() || !share_across_rows(plan, code)) {
         inputs.extend(scope.values(plan));
     }
-    Ok(inputs.into_iter().collect())
+    // Sort and deduplicate before shortening paths, so reads stay in order.
+    let mut inputs: Vec<_> = inputs.into_iter().collect();
+    if inputs.len() >= 4
+        && inputs
+            .iter()
+            .filter_map(|s| resource_field(s))
+            .nth(3)
+            .is_some()
+    {
+        crate::expr::Helper::ResourceField.require(plan);
+        for input in &mut inputs {
+            if let Some((id, field, rest)) = resource_field(input) {
+                *input = format!("$rf({id},{field}){rest}");
+            }
+        }
+    }
+    Ok(inputs)
+}
+
+// Match the first field of a direct projection. Nested fields retain their
+// optional accesses. A paginated resource reads its version instead.
+fn resource_field(input: &str) -> Option<(&str, &str, &str)> {
+    let (id, path) = input.strip_prefix("resources[")?.split_once("].value?.[")?;
+    let (field, rest) = path.split_once(']')?;
+    Some((id, field, rest))
 }
 
 // A refusing input stays at the body read. Its declared dependencies still
