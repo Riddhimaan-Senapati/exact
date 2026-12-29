@@ -94,8 +94,8 @@ extension ExactMacAppDelegate {
     let target = find("wave")!
     press("point")
     until("field editor anchor") {
-      guard let anchor = dialogs.nativePopovers.panel(target)?.positioningRect else { return false }
-      return abs(anchor.midX - host.convert(box, to: window.contentView).midX) < 1
+      guard let anchor = dialogs.openBackgroundOverlays[target]?.frame else { return false }
+      return anchor.minX == floor(max(8, box.minX))
     }
     dialogs.dismissDialog(target, notifyClose: true)
     press("mask")

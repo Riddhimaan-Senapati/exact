@@ -178,20 +178,20 @@ extension ExactMacAppDelegate {
     let reading = find("reading")
     let scroll = host.views[sentence] as! NSScrollView
     let area = scroll.documentView as! NSTextView
-    let surface = window.contentView!
+    let surface = host
     let word = NSRange(location: 5, length: 2)
     func expected() -> CGRect {
       let line = area.firstRect(forCharacterRange: word, actualRange: nil)
       let local = area.convert(window.convertFromScreen(line), from: nil)
       return area.convert(local.intersection(area.visibleRect), to: surface)
     }
-    func readingPanel() -> NSPopover? { dialogs.nativePopovers.panel(reading) }
+    func readingPanel() -> NSView? { dialogs.openBackgroundOverlays[reading] }
     func checkRange(_ label: String) {
       until(label) {
-        guard let rect = readingPanel()?.positioningRect else { return false }
+        guard let rect = readingPanel()?.frame else { return false }
         let box = expected()
-        return !box.isEmpty && abs(rect.midX - box.midX) < 1 && abs(rect.midY - box.midY) < 1
-          && abs(rect.width - box.width) < 1 && abs(rect.height - box.height) < 1
+        return !box.isEmpty && rect.minX == floor(max(8, box.minX))
+          && rect.minY == floor(max(8, box.maxY + 6))
       }
     }
     dialogs.applyDialogCommands([

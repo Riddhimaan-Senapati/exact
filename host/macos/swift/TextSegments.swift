@@ -9,7 +9,12 @@ func macTextSegments(
     let end = content.location(start, offsetBy: range.length),
     var span = NSTextRange(location: start, end: end)
   else { return [] }
-  if let viewport = layout.textViewportLayoutController.viewportRange, !viewport.contains(span) {
+  // A shared field editor can report an empty viewport after its control scrolls back.
+  if firstVisible && editor.isFieldEditor {
+    layout.ensureLayout(for: span)
+  } else if let viewport = layout.textViewportLayoutController.viewportRange,
+    !viewport.contains(span)
+  {
     guard let clip = span.intersection(viewport), !clip.isEmpty else { return [] }
     span = clip
   }
