@@ -412,6 +412,10 @@ pub type SlotChanges<'a> = (
 
 /// A body reads its caller's snapshot. Only an action has a write set.
 pub trait Scope {
+    /// Lexical owners of stateless conditions using this frame's reads.
+    fn conditions(&mut self, _track_owned: bool) -> Option<&mut Vec<(u32, Shared)>> {
+        None
+    }
     /// If `derive` is a value-prop placeholder of the active compiled-once component frame,
     /// evaluate the caller's argument expression in the caller's lexical scope (`LLP 1243.002` D2).
     /// A scope can also answer another at-read derive whose value it can look up.

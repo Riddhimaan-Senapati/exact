@@ -200,3 +200,32 @@ fn a_forest_knows_from_its_plan_which_rows_can_pass_on_their_children() {
         assert!(!forest.scoped(arm.0 as usize), "arm {}", arm.0);
     }
 }
+
+#[test]
+fn conditions_keep_each_owner_and_do_not_hide_the_enclosing_item() {
+    let mut scope = ListScope { list: Value::Unit };
+    let value = Value::str("tile");
+    let mut row = Item::row(&mut scope, Some(0), &value, 7);
+    row.rendering = true;
+    for id in 1..=32 {
+        row.conditions(false)
+            .unwrap()
+            .push((id, Default::default()));
+    }
+    for depth in (0..=32).rev() {
+        for id in 0..=depth {
+            assert_eq!(row.cut(Some(id)), Some((depth - id) as u16));
+        }
+        assert_eq!(row.cut(Some(depth + 1)), None);
+        let d = depth as u16;
+        assert_eq!(row.item(d, 4), Ok(value.clone()));
+        assert_eq!(row.index(d, 4), Ok(Value::Number(7.)));
+        if d > 0 {
+            let bad = Err(Trap::BadScope { pc: 4, depth: 0 });
+            assert_eq!(row.bound(d - 1, 4), bad);
+            assert_eq!(row.index(d - 1, 4), bad);
+            assert_eq!(row.item(d - 1, 4), bad);
+            row.conditions(false).unwrap().pop();
+        }
+    }
+}

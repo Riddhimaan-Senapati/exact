@@ -297,7 +297,8 @@ impl<G: Gate> Walk<'_, G> {
         // Checks replay in the row frame. Even a stateless branch shifts item depth.
         let nested = self.row_region != Some(at.region) || !forest.arm_slots(arm.0).is_empty();
         self.descend(nested, |this| {
-            frame.context = if forest.scoped(arm.0 as usize) {
+            let scoped = forest.scoped(arm.0 as usize);
+            frame.context = if scoped {
                 this.live.enter_in(
                     this.previous,
                     this.writes,
@@ -327,14 +328,21 @@ impl<G: Gate> Walk<'_, G> {
                 chain: link.as_ref(),
                 ..slots
             };
-            this.append(
-                (Group::Arm(arm.0), Cow::Owned(prefix)),
-                frame,
-                &context,
-                rows,
-                run,
-                next_slots,
-            )
+            let group = (Group::Arm(arm.0), Cow::Owned(prefix));
+            // A condition without locals adds a lexical depth and its own derives,
+            // but has no payload, local slots or new read owner.
+            if p.regions[at.region as usize].kind == RegionKind::When
+                && (!scoped || !frame.context.owns_locals())
+            {
+                if let Some(stack) = frame.outer.conditions(frame.track_owned) {
+                    stack.push((at.region, Default::default()));
+                    let result = this.append(group, frame.outer, &context, rows, run, next_slots);
+                    frame.outer.conditions(frame.track_owned).unwrap().pop();
+                    return result;
+                }
+            }
+            frame.rendering = true;
+            this.append(group, frame, &context, rows, run, next_slots)
         })
     }
 

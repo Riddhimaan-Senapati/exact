@@ -108,6 +108,11 @@ impl<V> Context<V> {
         core::iter::successors(self.0.as_deref(), |f| f.outer.0.as_deref())
     }
 
+    /// Whether render reads can reach a local value before the enclosing frame.
+    pub fn owns_locals(&self) -> bool {
+        self.0.as_ref().is_some_and(|f| f.locals.is_some())
+    }
+
     /// Number of frames between this occurrence and the requested lexical owner.
     pub fn cut(&self, region: Option<u32>) -> Option<u16> {
         let depth = match region {

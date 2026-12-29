@@ -49,6 +49,8 @@ fn read_slot(
 
 pub(crate) struct Item<'a> {
     region: Option<u32>,
+    rendering: bool,
+    conditions: Vec<(u32, exact_core_eval::Shared)>,
     value: Option<&'a Value>,
     index: Option<usize>,
     outer: &'a mut dyn Scope,
@@ -84,6 +86,8 @@ impl<'a> Item<'a> {
     fn branch(outer: &'a mut dyn Scope, region: Option<u32>, value: Option<&'a Value>) -> Self {
         Self {
             region,
+            rendering: false,
+            conditions: Vec::new(),
             value,
             index: None,
             outer,
@@ -97,10 +101,10 @@ impl<'a> Item<'a> {
         }
     }
 
-    /// The region whose at-read derives this frame holds.
-    #[cfg(exact_shared_derives)]
-    fn owner(&self) -> Option<u32> {
-        self.region
+    fn payload_depth(&self, depth: u16, pc: usize) -> Result<u16, Trap> {
+        depth
+            .checked_sub(self.conditions.len() as u16)
+            .ok_or_else(|| Trap::BadScope { pc, depth: 0 })
     }
 
     fn forwards_payload(&self) -> bool {
@@ -133,14 +137,6 @@ macro_rules! forward_frame {
         fn shareable(&self) -> Option<&Shareable> {
             self.outer.shareable()
         }
-        #[cfg(exact_shared_derives)]
-        fn values(&mut self, region: Option<u32>) -> Option<&mut Shared> {
-            if region.is_some() && region == self.owner() {
-                Some(&mut self.shared)
-            } else {
-                self.outer.values(region)
-            }
-        }
         fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
             if let Some(v) = self.initializing.get(&id.0) {
                 return Ok(v.clone());
@@ -162,6 +158,24 @@ macro_rules! forward_frame {
 }
 
 impl Scope for Item<'_> {
+    fn conditions(
+        &mut self,
+        track_owned: bool,
+    ) -> Option<&mut Vec<(u32, exact_core_eval::Shared)>> {
+        (self.rendering && self.track_owned == track_owned).then_some(&mut self.conditions)
+    }
+    #[cfg(exact_shared_derives)]
+    fn values(&mut self, region: Option<u32>) -> Option<&mut Shared> {
+        if let Some(id) = region {
+            if let Some((_, values)) = self.conditions.iter_mut().rev().find(|(r, _)| *r == id) {
+                return Some(values);
+            }
+            if self.region == region {
+                return Some(&mut self.shared);
+            }
+        }
+        self.outer.values(region)
+    }
     fn component_prop(
         &mut self,
         plan: &Plan,
@@ -183,13 +197,20 @@ impl Scope for Item<'_> {
         if self.region.is_none() {
             return self.outer.cut(region);
         }
-        if region.is_some() && self.region == region {
-            Some(0)
+        if let Some(id) = region {
+            if let Some(at) = self.conditions.iter().rev().position(|(r, _)| *r == id) {
+                return Some(at as u16);
+            }
+        }
+        let depth = self.conditions.len() as u16;
+        if self.region == region {
+            Some(depth)
         } else {
-            self.outer.cut(region)?.checked_add(1)
+            self.outer.cut(region)?.checked_add(depth + 1)
         }
     }
     fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        let depth = self.payload_depth(depth, pc)?;
         if self.forwards_payload() {
             return self.outer.bound(depth, pc);
         }
@@ -203,6 +224,7 @@ impl Scope for Item<'_> {
         }
     }
     fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        let depth = self.payload_depth(depth, pc)?;
         if self.forwards_payload() {
             return self.outer.item(depth, pc);
         }
@@ -216,6 +238,7 @@ impl Scope for Item<'_> {
         }
     }
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        let depth = self.payload_depth(depth, pc)?;
         if self.forwards_payload() {
             return self.outer.index(depth, pc);
         }
@@ -265,20 +288,19 @@ pub(crate) struct ComponentFrame<'a> {
     pub(crate) shared: Shared,
 }
 
-impl ComponentFrame<'_> {
-    /// Every use of the def has this region. The nearest frame is the reader's own, because
-    /// a component cannot contain itself.
-    #[cfg(exact_shared_derives)]
-    fn owner(&self) -> Option<u32> {
-        Some(self.carrier_region)
-    }
-}
-
 fn caller_depth(depth: u16, pc: usize) -> Result<u16, Trap> {
     depth.checked_sub(1).ok_or(Trap::BadScope { pc, depth })
 }
 
 impl Scope for ComponentFrame<'_> {
+    #[cfg(exact_shared_derives)]
+    fn values(&mut self, region: Option<u32>) -> Option<&mut Shared> {
+        if region == Some(self.carrier_region) {
+            Some(&mut self.shared)
+        } else {
+            self.outer.values(region)
+        }
+    }
     fn component_prop(
         &mut self,
         plan: &Plan,
