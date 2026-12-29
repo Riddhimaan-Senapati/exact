@@ -82,7 +82,7 @@ impl State {
         &self.graph.slots[index].value
     }
 
-    // Rendering cells beyond the clock stand for record fields. Two resources of the
+    // Rendering cells beyond the clock stand for record fields. Two records of the
     // same type can wake one another's field readers.
     pub(super) fn changed_fields(
         &self,
@@ -93,12 +93,13 @@ impl State {
     ) {
         let base = self.graph.clock_source() + 1;
         for (&cell, current) in changes {
-            let Some(row) = exact_core_data::projection::resource_at(p.slots.len(), cell)
+            let Some(fields) = exact_core_data::projection::resource_at(p.slots.len(), cell)
                 .and_then(|id| p.resources.get(id))
+                .map(|row| p.type_(row.ty).fields)
+                .or_else(|| self.derived_records.get(&cell).copied())
             else {
                 continue;
             };
-            let fields = p.type_(row.ty).fields;
             let records = match (&self.graph.slots[cell].value, current) {
                 (Value::Record(old), Value::Record(new)) => Some((old, new)),
                 _ => None,
@@ -122,13 +123,29 @@ impl State {
 }
 
 impl<const DATA: bool, const SELECT: u32> Image<'_, DATA, SELECT> {
+    pub(super) fn read_derived_projection(
+        &mut self,
+        id: u32,
+        field: u16,
+        pc: usize,
+    ) -> Result<Value, Trap> {
+        if DATA && self.project_fields {
+            if let Some(Some(d)) = self.state.derives.get(id as usize) {
+                let source = d.slot.0 as usize;
+                if let Some(&fields) = self.state.derived_records.get(&source) {
+                    return self.project_field(source, fields, field, |s| s.derive(id, pc));
+                }
+            }
+        }
+        self.derive(id, pc)
+    }
+
     pub(super) fn read_projection(
         &mut self,
         id: u32,
         field: u16,
         pc: usize,
     ) -> Result<Value, Trap> {
-        // Whole reads in the same scope must keep their subscription.
         let Some(p) = self
             .state
             .plan
@@ -138,16 +155,27 @@ impl<const DATA: bool, const SELECT: u32> Image<'_, DATA, SELECT> {
             return self.resource(id, ResourcePart::Value, pc);
         };
         let source = cell(p, id as usize, ResourcePart::Value);
+        let fields = p.type_(p.resources[id as usize].ty).fields;
+        self.project_field(source, fields, field, |s| {
+            s.resource(id, ResourcePart::Value, pc)
+        })
+    }
+
+    fn project_field(
+        &mut self,
+        source: usize,
+        fields: exact_plan::FieldsRange,
+        field: u16,
+        read: impl FnOnce(&mut Self) -> Result<Value, Trap>,
+    ) -> Result<Value, Trap> {
+        // Whole reads in the same scope must keep their subscription.
         let whole = self.reads.contains(&source);
-        let value = self.resource(id, ResourcePart::Value, pc)?;
-        if !whole && matches!(value, Value::Record(_)) {
-            let fields = p.type_(p.resources[id as usize].ty).fields;
-            if u32::from(field) < fields.len {
-                self.reads.remove(&source);
-                self.reads.insert(
-                    self.state.graph.clock_source() + 1 + fields.start as usize + field as usize,
-                );
-            }
+        let value = read(self)?;
+        if !whole && matches!(value, Value::Record(_)) && u32::from(field) < fields.len {
+            self.reads.remove(&source);
+            self.reads.insert(
+                self.state.graph.clock_source() + 1 + fields.start as usize + field as usize,
+            );
         }
         Ok(value)
     }

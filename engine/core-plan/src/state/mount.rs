@@ -759,6 +759,16 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             && !(cfg!(exact_list_selection)
                 && (windowed || !regions.is_empty())
                 && crate::lists::uses_selection(p));
+        if state.project_fields {
+            for binding in &state.graph.bindings {
+                if let Destination::Derive(slot, ty, _) = binding.target {
+                    let fields = p.type_(ty).fields;
+                    if !fields.is_empty() {
+                        state.derived_records.insert(slot.0 as usize, fields);
+                    }
+                }
+            }
+        }
         let mut image = Image::<DATA>::new(&state, &changes);
         image.questions = Some(&questions);
         let positions =

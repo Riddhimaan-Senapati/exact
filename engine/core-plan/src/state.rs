@@ -127,6 +127,7 @@ struct State {
     data: Option<Box<dyn exact_core_data::Book>>,
     baked: BTreeMap<usize, data::Baked>,
     project_fields: bool,
+    derived_records: BTreeMap<usize, exact_plan::FieldsRange>,
     order_members: bool,
     visit_inputs: Option<visits::Reader>,
     schedule: bool,
@@ -1373,6 +1374,9 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
             }
         }
         self.slot(derived.slot, pc)
+    }
+    fn projected_derive(&mut self, id: u32, field: u16, pc: usize) -> Result<Value, Trap> {
+        self.read_derived_projection(id, field, pc)
     }
     fn projected_resource(&mut self, id: u32, field: u16, pc: usize) -> Result<Value, Trap> {
         self.read_projection(id, field, pc)

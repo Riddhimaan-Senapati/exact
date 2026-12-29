@@ -1467,15 +1467,17 @@ Hello is built on each engine by one recipe as an arm64 macOS release example (d
 ### C9.2. Work that follows what a turn changed
 
 A region that reads a field directly from a resource record subscribes to
-that field of the record type. A turn compares the fields of changed
-records with their committed values. Changing the same field of another
-resource of that type can also wake the reader. Reading the whole record
-keeps the subscription to the resource. When list selection is enabled,
-a plan with a selectable window keeps whole-resource subscriptions so
-it can reconcile keys against the committed cells. The window reader
+that field of the record type. The same applies to a settled derive with
+its own record cell when the plan tracks resource fields. A turn compares
+the fields of changed records with their committed values. Changing the
+same field of another record of that type can also wake the reader.
+Reading the whole record keeps the subscription to its cell. When list
+selection is enabled, a plan with a selectable window keeps whole-record
+subscriptions so it can reconcile keys against the committed cells. The window reader
 index reserves field entries only when a resource has record fields.
 In the catalog fixture, changing the title runs one binding for either
-an eager or a virtual list. Changing availability reaches all three rows.
+an eager or a virtual list. With a derived catalog, the derive runs too.
+Changing availability reaches all three rows.
 
 For a resource with `keep`, the engine measures the first answer in full,
 even if it exceeds the 256 KiB entry limit. When the decoder names the rows

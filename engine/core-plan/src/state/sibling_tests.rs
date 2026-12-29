@@ -1297,6 +1297,18 @@ fn a_guard_that_stays_on_the_same_arm_keeps_its_rows() {
 
 #[test]
 fn a_resource_field_wakes_only_the_rows_that_read_it() {
+    catalog_fields("resource stock = read() as shape Catalog", 1);
+}
+
+#[test]
+fn a_derived_field_wakes_only_the_rows_that_read_it() {
+    catalog_fields(
+        "resource inventory = read() as shape Catalog\n  derive stock = inventory",
+        2,
+    );
+}
+
+fn catalog_fields(declaration: &str, title_work: usize) {
     for rows in [
         "column:",
         "list virtualized=true height=96 width=200 estimated-item-height=24:",
@@ -1307,7 +1319,7 @@ fn a_resource_field_wakes_only_the_rows_that_read_it() {
   available: bool,
 }
 component App:
-  resource stock = read() as shape Catalog
+  STOCK
   view:
     column:
       text stock.title testId="title"
@@ -1315,7 +1327,8 @@ component App:
         for n in stock.items key=n:
           text (stock.available ? `sold ${n}` : `item ${n}`) testId=`row-${n}` height=24
 "#;
-        let p = contract::compile(&source.replace("ROWS", rows)).unwrap();
+        let p =
+            contract::compile(&source.replace("ROWS", rows).replace("STOCK", declaration)).unwrap();
         let mut sessions = pair(&p, crate::DYNAMIC);
         let mut change = |title: &str, items: &[u8], sold: bool| {
             let value = Value::record(vec![
@@ -1341,10 +1354,10 @@ component App:
             sessions[0].state.as_ref().unwrap().evaluations - before
         };
         change("a", &[1, 2, 3], false);
-        assert_eq!(change("b", &[1, 2, 3], false), 1);
+        assert_eq!(change("b", &[1, 2, 3], false), title_work);
         change("b", &[1, 2, 3], true);
         change("b", &[1, 3, 4], false);
-        assert_eq!(change("c", &[1, 3, 4], false), 1);
+        assert_eq!(change("c", &[1, 3, 4], false), title_work);
     }
 }
 
