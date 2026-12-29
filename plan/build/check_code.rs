@@ -61,9 +61,6 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         boundaries.clear();
         while let Some(mut b) = bytes.get(at).copied() {
             let width = Self::PLAIN[b as usize] as usize;
-            // A pending key must be followed immediately by its send.
-            #[cfg(exact_send_keys)]
-            let width = if keyed.is_none() { width } else { 0 };
             // Check a plain instruction together with its successor. The
             // last instruction still goes through the full reader.
             if width != 0 {
@@ -81,13 +78,6 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
             #[cfg(exact_count_scalars)]
             if b == Opcode::CountScalars as u8 && self.scalar_counts.is_empty() {
                 return Err(CodeError::BadIndex { pc, table: "scalar_counts", index: 0 });
-            }
-            #[cfg(exact_send_keys)]
-            if let Some(index) = keyed {
-                if b != Opcode::Send as u8 {
-                    Opcode::from_wire(b).ok_or(CodeError::UnknownOpcode { pc, byte: b })?;
-                    return Err(CodeError::BadIndex { pc, table: "send_keys", index });
-                }
             }
             // Read in wire order so an invalid index before a missing
             // operand still reports the index error first.
@@ -115,11 +105,6 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         r#"                _ => return Err(CodeError::UnknownOpcode { pc, byte: b }),
             }
             // A forward jump can only target instruction ends from here on.
-            // A branch must not enter the send after skipping its key.
-            #[cfg(exact_send_keys)]
-            if keyed.is_some() {
-                continue;
-            }
             if let Some(word) = boundaries.get_mut(at / 64) {
                 *word |= 1 << (at % 64);
             }
@@ -210,7 +195,21 @@ fn write_operand(w: &mut String, op: &Opcode, codec: Codec) {
                         }} else if needed.is_none() {{
                             return Err(CodeError::BadIndex {{ pc, table: "send_keys", index }});
                         }} else if op == Opcode::SendKey {{
+                            // Check the required successor only at a key. The
+                            // send itself cannot be a jump target. Leave its
+                            // operands and the final return to the normal checks.
+                            if let Some(&byte) = bytes.get(at) {{
+                                let pc = at;
+                                match Opcode::from_wire(byte).ok_or(CodeError::UnknownOpcode {{ pc, byte }})? {{
+                                    Opcode::Send => {{}},
+                                    #[cfg(exact_count_scalars)]
+                                    Opcode::CountScalars if self.scalar_counts.is_empty() =>
+                                        return Err(CodeError::BadIndex {{ pc, table: "scalar_counts", index: 0 }}),
+                                    _ => return Err(CodeError::BadIndex {{ pc, table: "send_keys", index }}),
+                                }}
+                            }}
                             keyed = needed;
+                            continue;
                         }}
                     }}"#);
                 }

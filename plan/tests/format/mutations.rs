@@ -85,7 +85,7 @@ fn mutations_require_status_slots_for_repeated_owners_and_an_option_of_their_res
 
 #[cfg(exact_send_keys)]
 #[test]
-fn a_plain_instruction_cannot_separate_a_key_from_its_send() {
+fn a_send_key_checks_the_next_opcode_in_wire_order() {
     let mut b = PlanBuilder::new(1, 1);
     let number = b.primitive(TypeKind::Number);
     let option = b.option(number);
@@ -98,10 +98,26 @@ fn a_plain_instruction_cannot_separate_a_key_from_its_send() {
     body.number(1.)
         .op(Opcode::SendKey, &[exact_plan::asm::Arg::Idx(save.0)]);
     let pc = body.position() as usize;
-    body.simple(Opcode::Unit).send(save, b.str("write"), 0);
+    body.send(save, b.str("write"), 0);
     let code = b.code(body);
+    let mut plan = b.plan().clone();
+    let mut check = |byte| {
+        plan.code_mut()[code.offset as usize + pc] = byte;
+        plan.check_code(code)
+    };
+    assert_eq!(check(Opcode::Send as u8), Ok(()));
+    assert_eq!(check(250), Err(CodeError::UnknownOpcode { pc, byte: 250 }));
+    #[cfg(exact_count_scalars)]
     assert_eq!(
-        b.plan().check_code(code),
+        check(Opcode::CountScalars as u8),
+        Err(CodeError::BadIndex {
+            pc,
+            table: "scalar_counts",
+            index: 0
+        })
+    );
+    assert_eq!(
+        check(Opcode::Unit as u8),
         Err(CodeError::BadIndex {
             pc,
             table: "send_keys",
