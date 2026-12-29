@@ -363,12 +363,7 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
     ]);
     args.extend(packages.attach_installed(&ctx, &dir)?);
     if alarm {
-        args.extend(strings(&[
-            "-Xlinker",
-            "-weak_framework",
-            "-Xlinker",
-            "AlarmKit",
-        ]));
+        args.extend(strings(widgets::alarms::WEAK_LINK));
     }
     for name in FILES
         .iter()

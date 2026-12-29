@@ -1,5 +1,8 @@
 //! Publishes the bundle and its receipts together on the two supported stamping hosts.
-use crate::{stamp::StampedProduct, StampError};
+use crate::{
+    stamp::{self, StampedProduct},
+    StampError,
+};
 use std::fs;
 use std::path::Path;
 
@@ -74,8 +77,16 @@ impl Staged {
                                 && path.file_name() == Some(name.as_os_str())
                                 && entry.path().is_file()
                         });
+                        let widget = name == stamp::WIDGET_ENTITLEMENTS
+                            && previous.signing_inputs.as_ref().is_some_and(|inputs| {
+                                inputs
+                                    .extensions
+                                    .contains_key(Path::new(stamp::WIDGET_EXTENSION))
+                            })
+                            && entry.file_type().map_err(io)?.is_file();
                         if name != bundle
                             && !ipa
+                            && !widget
                             && ![
                                 "product.json",
                                 "entitlements.plist",

@@ -145,11 +145,9 @@ pub(super) fn admit(
         if let Some(account) = origin.as_mut().filter(|o| o.account_sources) {
             account.account_secrets = super::app_secrets(app_bytecode.as_deref());
         }
-        if !compile_only
-            && exact_module_schema::local::alarm_countdown(app_dir, &compiled.0)
-                .map_err(Failure::check)?
-        {
-            return Err(Failure::check("The alarm countdown requires the iOS development host pack with module linking. This build cannot package its Live Activity."));
+        if !compile_only {
+            exact_apple_stamp::classify::alarm_countdown(app_dir, &compiled.0, false)
+                .map_err(Failure::check)?;
         }
         widgets::check(manifest, &compiled.0, standalone && development).map_err(Failure::check)?;
         if resident.is_none() && (!compile_only || manifest.json.get("share_target").is_some()) {
