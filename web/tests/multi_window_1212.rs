@@ -372,6 +372,7 @@ component NotFound
     assert!(out.contains("data-route-split-empty"));
     assert!(out.contains("data-route-list=\"260\" data-route-min=\"600\" data-route-col=\"0\""));
     assert!(out.contains("inset-inline-start:var(--exact-detail-offset,580px)!important"));
+    assert!(out.contains("~:where([data-route-top]):is([data-route-base],"));
     assert!(out.contains("ResizeObserver"));
     assert!(!out.contains("typeof innerWidth==='number'?innerWidth"));
     assert!(out.contains("routeSplits="));

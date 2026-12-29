@@ -789,6 +789,12 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         } else {
             "[data-route-top=true]"
         };
+        // Both the modal base and the top visit carry data-route-top. Give
+        // the browser an attribute to index without changing specificity.
+        let detail_page = format!(
+            "{}{page}:not([data-route-modal])",
+            pick(modal, ":where([data-route-top])")
+        );
         let mut style = format!(
             "@layer{{[data-route-top]{{transition-behavior:normal!important}}\
 [data-route-top=false]:not([data-route-list]{base}{sheet_ex}){{clip-path:polygon(0 0)!important;interactivity:inert!important}}{}",
@@ -857,7 +863,7 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
                 let list = format!("{selector}[data-route-top=false]");
                 let top = format!("{selector}{page}");
                 let list_empty = format!("{top}:has(~[data-route-split-empty])");
-                let detail = format!("{list}~{page}:not([data-route-modal])");
+                let detail = format!("{list}~{detail_page}");
                 let empty = format!("{top}~[data-route-split-empty]");
                 // Outranks `detail`: a list beside its empty pane is no detail of a list before it.
                 let list_empty = if has_empty {
@@ -894,7 +900,7 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
                 };
                 style.push_str(&format!(
                         "{p_sel}~{c_sel},{p_sel}~{c_top}:has(~[data-route-split-empty]){{inset-inline-start:var(--exact-col-offset,{pw}px)!important;inline-size:var(--exact-col-width,{width})!important;visibility:visible;pointer-events:auto}}\
-{p_sel}~{c_sel}~{page}:not([data-route-modal]),{p_sel}~{c_top}~[data-route-split-empty]{{inset-inline-start:var(--exact-detail-offset,{offset})!important}}"
+{p_sel}~{c_sel}~{detail_page},{p_sel}~{c_top}~[data-route-split-empty]{{inset-inline-start:var(--exact-detail-offset,{offset})!important}}"
                     ));
             }
             style.push('}');
@@ -905,9 +911,9 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
             style.push_str(&format!(
                 "@media (horizontal-viewport-segments:2){{\
 [data-route-list][data-route-top=false],[data-route-list]{page}:has(~[data-route-split-empty]){{{container}position:absolute!important;box-sizing:border-box!important;visibility:visible;pointer-events:auto;inset-inline:auto!important;left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
-[data-route-list][data-route-top=false]~{page}:not([data-route-modal]),[data-route-list]{page}~[data-route-split-empty]{{{container}display:block!important;position:absolute!important;box-sizing:border-box!important;inset-inline:auto!important;left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
+[data-route-list][data-route-top=false]~{detail_page},[data-route-list]{page}~[data-route-split-empty]{{{container}display:block!important;position:absolute!important;box-sizing:border-box!important;inset-inline:auto!important;left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
 :dir(rtl) [data-route-list][data-route-top=false],:dir(rtl) [data-route-list]{page}:has(~[data-route-split-empty]){{left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
-:dir(rtl) [data-route-list][data-route-top=false]~{page}:not([data-route-modal]),:dir(rtl) [data-route-list]{page}~[data-route-split-empty]{{left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
+:dir(rtl) [data-route-list][data-route-top=false]~{detail_page},:dir(rtl) [data-route-list]{page}~[data-route-split-empty]{{left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
 [data-route-col=\"0\"][data-route-split-fold-hide]{{visibility:hidden!important;pointer-events:none!important}}{hide_rail}}}"
             ));
         }
