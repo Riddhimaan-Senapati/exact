@@ -408,6 +408,19 @@ export function declaredSplitTests({ test, afterAll }) {
     await check([240, 300, 460], 'the declared widths');
     await first.press('End');
     await check([540, 220, 240], 'End');
+    const repeated = await first.evaluate(divider => {
+      const observer = new MutationObserver(() => {});
+      observer.observe(document, { subtree: true, attributeFilter: [
+        'data-route-col', 'data-route-list', 'data-route-min', 'data-route-split-detail',
+        'aria-valuemin', 'aria-valuemax', 'aria-valuenow',
+      ] });
+      const key = new KeyboardEvent('keydown', { key: 'End', cancelable: true });
+      divider.dispatchEvent(key);
+      const writes = observer.takeRecords().map(record => record.attributeName);
+      observer.disconnect();
+      return [key.defaultPrevented, writes];
+    });
+    assert.deepEqual(repeated, [true, []], 'End at the limit leaves the pane and divider attributes alone');
     await first.press('Enter');
     await check([240, 300, 460], 'Enter');
     const { x, y, width } = await first.boundingBox();
