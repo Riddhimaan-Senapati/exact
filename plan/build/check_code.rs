@@ -92,7 +92,13 @@ pub(super) fn write_check_code(
             _ => {}
         }
         let key = (u64::from(c.offset) << 32) | u64::from(c.len);
-        let slot = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 55) as usize;
+        let mut slot = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 55) as usize;
+        // The low half of the key holds the body length. Let a short
+        // expression use the adjacent slot when it collides with a large body.
+        const PAGE: u32 = crate::code_pool::PAGE_SIZE as u32;
+        if c.len < PAGE && scratch.validated[slot] as u32 >= PAGE {
+            slot ^= 1;
+        }
         if scratch.validated[slot] == key {
             return Ok(());
         }
