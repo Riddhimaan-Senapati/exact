@@ -1,5 +1,6 @@
 //! Native scene readers consume the same published properties as the other hosts.
 use super::publication::{insert, side};
+use alloc::rc::Rc;
 use exact_core::{
     scene_delta::{columns::Value, Properties, ReaderProjection, StringProperty, Text, TextNode},
     scene_names::{HostRow, NodeNumbers, PublishedRows},
@@ -54,15 +55,51 @@ pub(super) fn content_scroll_bar(bar: &Chrome) -> Option<bool> {
     (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
 }
 
-type NamedNodes = BTreeMap<String, BTreeSet<u32>>;
+type NamedNodes = BTreeMap<Rc<str>, Matches>;
+
+/// Keep the lowest node in the index. A unique name needs no second tree.
+/// Staged projections share the other matches until one of them changes.
+#[derive(Clone)]
+struct Matches {
+    first: u32,
+    rest: Option<Rc<BTreeSet<u32>>>,
+}
+
+impl Matches {
+    fn iter(&self) -> impl Iterator<Item = &u32> {
+        core::iter::once(&self.first).chain(self.rest.as_deref().into_iter().flatten())
+    }
+}
+
+fn insert_named_node(names: &mut NamedNodes, name: &str, node: u32) {
+    let nodes = names.entry(name.into()).or_insert(Matches {
+        first: node,
+        rest: None,
+    });
+    if node != nodes.first {
+        let rest = Rc::make_mut(nodes.rest.get_or_insert_with(Rc::default));
+        rest.insert(node.max(nodes.first));
+        nodes.first = node.min(nodes.first);
+    }
+}
 
 fn remove_named_node(names: &mut NamedNodes, name: Option<String>, node: u32) {
     let Some(name) = name else { return };
-    if let Some(nodes) = names.get_mut(&name) {
-        nodes.remove(&node);
-        if nodes.is_empty() {
-            names.remove(&name);
+    let Some(nodes) = names.get_mut(name.as_str()) else {
+        return;
+    };
+    if let Some(rest) = &mut nodes.rest {
+        let rest = Rc::make_mut(rest);
+        if node == nodes.first {
+            nodes.first = rest.pop_first().expect("a repeated name has another node");
+        } else {
+            rest.remove(&node);
         }
+        if rest.is_empty() {
+            nodes.rest = None;
+        }
+    } else if node == nodes.first {
+        names.remove(name.as_str());
     }
 }
 
@@ -325,13 +362,13 @@ impl Dialogs {
             self.roots.insert(node, root);
         }
         if let Some(id) = entry.id {
-            self.targets.entry(id.clone()).or_default().insert(node);
+            insert_named_node(&mut self.targets, &id, node);
             self.ids.insert(node, id);
         }
         if let Some(part) = entry.part {
             #[cfg(exact_invokers)]
             for id in offered_lists(&part.0) {
-                self.offers.entry(id).or_default().insert(node);
+                insert_named_node(&mut self.offers, &id, node);
             }
             self.parts.insert(node, part);
         }
@@ -361,7 +398,7 @@ impl Dialogs {
             Some(id) => id.with_str(|name| {
                 self.targets
                     .get(name)
-                    .is_some_and(|nodes| nodes.len() == 1 && nodes.contains(&node))
+                    .is_some_and(|nodes| nodes.rest.is_none() && nodes.first == node)
             }),
             None => !self.ids.contains_key(&node),
         };
@@ -384,7 +421,7 @@ impl Dialogs {
         !self.offers.is_empty()
             && core::iter::successors(Some(node), |&x| scene.parent(x))
                 .filter_map(|x| self.ids.get(&x))
-                .any(|id| self.offers.contains_key(id))
+                .any(|id| self.offers.contains_key(id.as_str()))
     }
 
     pub fn remove(&mut self, node: u32) {
@@ -404,7 +441,7 @@ impl Dialogs {
         let Value::Str(id) = columns.get(PropId::ContextPopover as u16)? else {
             return None;
         };
-        let target = id.with_str(|id| self.targets.get(id)?.first().copied())?;
+        let target = id.with_str(|id| self.targets.get(id).map(|nodes| nodes.first))?;
         Some(ContextMenu::new(node, target, 0))
     }
 
@@ -562,15 +599,15 @@ impl Dialogs {
             move |node, id: &str| {
                 let slot = numbers.id(node)?;
                 let (name, nodes) = self.targets.get_key_value(id)?;
-                if nodes.len() == 1 {
-                    let target = *nodes.first()?;
+                if nodes.rest.is_none() {
+                    let target = nodes.first;
                     return numbers.id(target).map(|_| target);
                 }
                 // Only a repeated id needs the first match in each list scope.
                 let mut scopes = scopes.borrow_mut();
                 let named = scopes.entry(name).or_insert_with(|| {
                     let mut matches = BTreeMap::new();
-                    for &node in nodes {
+                    for &node in nodes.iter() {
                         let Some(slot) = numbers.id(node) else {
                             continue;
                         };
@@ -605,7 +642,8 @@ impl Dialogs {
             #[cfg(exact_invokers)]
             let target = resolve(_node, target_name, true)?;
             #[cfg(not(exact_invokers))]
-            let target = target_name.with_str(|id| self.targets.get(id)?.first().copied())?;
+            let target =
+                target_name.with_str(|id| self.targets.get(id).map(|nodes| nodes.first))?;
             let action = match columns.get(PropId::Popovertargetaction as u16) {
                 Some(Value::Str(a)) => a.with_str(|s| match s.to_ascii_lowercase().as_str() {
                     "show" => "show-popover",
@@ -710,7 +748,7 @@ impl Dialogs {
                 let target = Some(id.with_str(|id| {
                     self.targets
                         .get(id)
-                        .and_then(|nodes| nodes.first().copied())
+                        .map(|nodes| nodes.first)
                         .ok_or_else(|| {
                             format!(
                                 "commandfor `{id}` has no target; give the dialog or popover that id"

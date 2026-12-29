@@ -288,7 +288,7 @@ impl Navigation {
         if held.props.name != update.props.name {
             remove_named_node(&mut self.names, held.props.name.take(), node);
             if let Some(name) = &update.props.name {
-                self.names.entry(name.clone()).or_default().insert(node);
+                insert_named_node(&mut self.names, name, node);
             }
         }
         held.props = update.props;
@@ -405,7 +405,7 @@ impl Navigation {
             let mut scroll = 0;
             if let Some(name) = &r.scroll_selector {
                 self.watched_names.insert(name.clone());
-                if let Some(candidates) = self.names.get(name) {
+                if let Some(candidates) = self.names.get(name.as_str()) {
                     let target = numbers.resolve(reader, r.node);
                     let mut found = candidates.iter().copied().filter(|&node| {
                         target.is_some_and(|root| node_in_subtree(reader, numbers, node, root))

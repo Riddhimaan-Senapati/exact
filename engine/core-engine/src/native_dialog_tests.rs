@@ -6,6 +6,23 @@ use exact_scene::Invocation;
 mod back;
 
 #[test]
+fn removing_a_named_node_leaves_the_published_targets_in_order() {
+    let mut shown = NamedNodes::new();
+    for node in [7, 4, 9, 4] {
+        insert_named_node(&mut shown, "menu", node);
+    }
+    let mut next = shown.clone();
+    for node in [4, 9] {
+        remove_named_node(&mut next, Some("menu".into()), node);
+    }
+    assert!(shown["menu"].iter().copied().eq([4, 7, 9]));
+    assert!(next["menu"].iter().copied().eq([7]));
+    assert!(next["menu"].rest.is_none());
+    remove_named_node(&mut next, Some("menu".into()), 7);
+    assert!(next.is_empty());
+}
+
+#[test]
 fn dialog_rows_follow_published_positions() {
     let numbers = NodeNumbers::default();
     let core = exact_core::CoreSession::new(1);

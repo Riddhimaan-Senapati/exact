@@ -20,7 +20,7 @@ impl SharedNames {
         }
         remove_named_node(&mut self.nodes, self.by_node.remove(&node), node);
         if let Some(name) = name {
-            self.nodes.entry(name.clone()).or_default().insert(node);
+            insert_named_node(&mut self.nodes, &name, node);
             self.by_node.insert(node, name);
         }
     }
@@ -50,9 +50,9 @@ impl SharedNames {
             None
         };
         let mut rows = Vec::new();
-        for nodes in self.nodes.values().filter(|nodes| nodes.len() > 1) {
+        for nodes in self.nodes.values().filter(|nodes| nodes.rest.is_some()) {
             let mut holders = BTreeMap::new();
-            for &node in nodes {
+            for &node in nodes.iter() {
                 if let Some(visit) = page(node) {
                     let holder = holders.entry(visit).or_insert(Some(node));
                     *holder = holder.filter(|&held| held == node);
