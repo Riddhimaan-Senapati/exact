@@ -350,23 +350,25 @@ impl<G: Gate> Walk<'_, G> {
         let mut last_expr: Option<(exact_plan::Code, Value)> = None;
         forest.evaluate_node(p, declaration, path, |entry, steps| {
             let (field, bid) = (entry.field, entry.binding);
-            let expr = p.binding(bid).expr;
             let text = field.unsets_on_refusal();
-            if !text && reuse {
-                if let Some((_, value)) = last_expr.as_ref().filter(|(e, _)| *e == expr) {
-                    if let Some(keep) = run.hook.as_deref_mut() {
-                        keep.charge_outer(p, value.text_len())
-                            .map_err(|e| e.at(ReadSite::Binding(bid)))?;
-                    }
-                    return Ok(Some(value.clone()));
+            let expression = || p.binding(bid).expr;
+            let compare = (reuse && !text).then(expression);
+            if let Some((_, value)) = last_expr.as_ref().filter(|(e, _)| Some(*e) == compare) {
+                if let Some(keep) = run.hook.as_deref_mut() {
+                    keep.charge_outer(p, value.text_len())
+                        .map_err(|e| e.at(ReadSite::Binding(bid)))?;
                 }
+                return Ok(Some(value.clone()));
             }
             let (value, pc) = match steps {
                 Some(steps) => (
                     run.evaluate(steps, p, scope, self.row_region),
                     steps.return_pc(),
                 ),
-                None => (super::eval_literal(p, expr), expr.len as usize - 1),
+                None => {
+                    let expr = compare.unwrap_or_else(expression);
+                    (super::eval_literal(p, expr), expr.len as usize - 1)
+                }
             };
             let Some(value) =
                 binding_value(value, text, pc).map_err(|e| e.at(ReadSite::Binding(bid)))?
@@ -375,7 +377,7 @@ impl<G: Gate> Walk<'_, G> {
             };
             run.charge(p, value.text_len(), pc)
                 .map_err(|e| e.at(ReadSite::Binding(bid)))?;
-            if !text && reuse {
+            if let Some(expr) = compare {
                 last_expr = Some((expr, value.clone()));
             }
             Ok(Some(value))
