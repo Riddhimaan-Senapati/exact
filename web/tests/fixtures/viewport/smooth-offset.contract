@@ -7,12 +7,15 @@ component App:
   action move:
     left = 500
     top = 350
+  action down:
+    top = 400
   view:
     column:
       button press=grow testId="grow":
         text "Grow"
       button press=move testId="move":
         text "Move"
+      button "Down" press=down testId="down"
       for size in sizes key=size:
         scroll testId="pager" overflow="auto" scroll-behavior="smooth" width=200 height=80 scrollLeft=left scrollTop=top:
           row width=size min-width=size height=600:

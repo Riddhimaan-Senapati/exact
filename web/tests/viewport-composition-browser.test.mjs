@@ -175,6 +175,11 @@ test('a new smooth scroller starts at its declared offsets, and later offsets sl
       const {scrollLeft, scrollTop} = document.querySelector('[data-testid="pager"]');
       return scrollLeft === 500 && scrollTop === 350;
     });
+    const pager = page.getByTestId('pager');
+    await pager.evaluate(el => el.scrollTo({left: 120, behavior: 'instant'}));
+    await press('down');
+    await page.waitForFunction(() => document.querySelector('[data-testid="pager"]').scrollTop === 400);
+    expect(await pager.evaluate(el => el.scrollLeft)).toBe(120);
   });
 }, 30000);
 
