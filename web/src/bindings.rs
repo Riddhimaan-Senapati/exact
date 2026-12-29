@@ -644,7 +644,7 @@ fn version_inputs(
         while let Some(i) = ops.next() {
             let id = i.args[0] as u32;
             if i.op == Opcode::LoadDerive {
-                if !derives.insert(id) {
+                if !derives.insert(id) || crate::derive::literal(plan, id) {
                     continue;
                 }
                 let body = plan.derives[id as usize].body;
@@ -654,7 +654,7 @@ fn version_inputs(
                     {
                         choices.push((field, selection));
                         pending.push(rest);
-                    } else if !crate::derive::literal(plan, id) {
+                    } else {
                         pending.push(body);
                     }
                 } else if kind != Version::Resource || crate::derive::effects(plan, body).resource {

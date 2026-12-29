@@ -38,18 +38,19 @@ fn covered_runtime(seed: &str) -> String {
 }
 
 #[test]
-fn row_inputs_follow_a_chain_once() {
+fn row_inputs_skip_literals_and_follow_each_chain_once() {
     let raw = contract::compile(
         r#"component App:
   state items = [1, 2]
   state offset = 1
+  derive values = [1, 2, 3]
   action edit:
     offset = offset + 1
   view:
     column:
       button "Edit" press=edit
       for item in items key=item:
-        let amount = item + offset
+        let amount = item + offset + values.length
         let total = amount + amount
         text `${total}`
 "#,
