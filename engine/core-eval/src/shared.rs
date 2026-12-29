@@ -41,18 +41,29 @@ fn repeatable(call: Stdlib) -> bool {
 
 /// A lone load in an ordinary binding cannot reuse its result. A load in
 /// a callback, an arm or another derive can run again at the same site.
-fn readers(plan: &Plan) -> Vec<Option<bool>> {
+/// A second read qualifies immediately. Only lone loads need the binding check.
+fn readers(plan: &Plan, loads: &mut [u8], accepts: impl Fn(u32) -> bool) -> bool {
     use exact_plan::bytecode::instructions_of;
-    let mut loads = alloc::vec![0u8; plan.derives.len()];
+    let mut found = false;
     plan.each_step_body(&mut |body| {
+        if found {
+            return;
+        }
         for step in instructions_of(plan.code_at(body)).flatten() {
             if step.op == Opcode::LoadDerive {
                 if let Some(n) = loads.get_mut(step.args[0] as usize) {
                     *n = n.saturating_add(1);
+                    if *n == 2 && accepts(step.args[0] as u32) {
+                        found = true;
+                        break;
+                    }
                 }
             }
         }
     });
+    if found {
+        return true;
+    }
     for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
         for id in node.bindings.iter() {
             let code = plan.code_at(plan.binding(id).expr);
@@ -69,18 +80,17 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
         }
     }
     loads
-        .into_iter()
-        .map(|n| (n == 0).then_some(false))
-        .collect()
+        .iter()
+        .enumerate()
+        .any(|(i, &n)| n == 1 && accepts(i as u32))
 }
 
 /// Whether a plan has a derive whose value readers can share.
 pub fn shares(plan: &Plan) -> bool {
     plan.derives.iter().any(|d| d.unsettled)
-        && readers(plan)
-            .iter()
-            .enumerate()
-            .any(|(i, v)| v.is_none() && candidate(plan, i as u32))
+        && readers(plan, &mut alloc::vec![0; plan.derives.len()], |id| {
+            candidate(plan, id)
+        })
 }
 
 #[cfg(exact_shared_derives)]
@@ -105,7 +115,12 @@ mod cache {
         fn get(&self, plan: &Plan, derive: u32) -> bool {
             let mut found = self.0.borrow_mut();
             if found.is_empty() {
-                *found = readers(plan);
+                let mut loads = alloc::vec![0; plan.derives.len()];
+                readers(plan, &mut loads, |_| false);
+                *found = loads
+                    .into_iter()
+                    .map(|n| (n == 0).then_some(false))
+                    .collect();
             }
             *found[derive as usize].get_or_insert_with(|| candidate(plan, derive))
         }
