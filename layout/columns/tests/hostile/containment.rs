@@ -302,6 +302,45 @@ fn a_negative_margin_can_lift_a_whole_block_above_the_row_after_a_spanner() {
 }
 
 #[test]
+fn a_percentage_margin_after_a_forced_break_uses_the_content_width() {
+    for (border, padding) in [(0, 0), (0, 10), (10, 0), (10, 10)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.border.left = LayoutUnit::from_raw(border * 64);
+        wrapper.border.right = wrapper.border.left;
+        wrapper.padding[1] = LengthValue::Px(padding as f32);
+        wrapper.padding[3] = wrapper.padding[1];
+        let parent = tree.insert(Some(root), wrapper);
+        let mut first = block(Some(10.));
+        first.size_containment_mut();
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let mut last = block(Some(20.));
+        last.size_containment_mut();
+        last.margin[0] = LengthValue::Percent(0.1);
+        let child = tree.insert(Some(parent), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let width = 200 - 2 * (border + padding);
+        assert_eq!(
+            job.arena().get(id).size.height.raw(),
+            (width / 10 + 20) * 64
+        );
+        assert_eq!(
+            geometry(&job, id, child),
+            [(
+                0,
+                (200 + border + padding) * 64,
+                width / 10 * 64,
+                width * 64,
+                20 * 64
+            )]
+        );
+    }
+}
+
+#[test]
 fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding() {
     for (before, margin, nested, expected) in [
         (0., 20., false, 69.),

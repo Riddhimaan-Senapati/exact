@@ -591,7 +591,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let forced = before == ColumnBreak::Force || after == ColumnBreak::Force;
                 let margin = sides(
                     style.margin,
-                    Some(frag.size.width - frag.padding.left - frag.padding.right),
+                    Some(edges::content_width(frag)),
                     ctx.tree.calc_table(),
                 )
                 .map_err(|_| refuse("margin across a break"))?;
