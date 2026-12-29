@@ -99,7 +99,7 @@ impl Parser<'_> {
                     "`during` ends a move, followed only by `then`",
                 );
             }
-            match word.as_str() {
+            match word.as_ref() {
                 "mouse" if initial && !mouse => mouse = true,
                 "into" if initial && into.is_none() => {
                     self.expect_word("keyboard")?;

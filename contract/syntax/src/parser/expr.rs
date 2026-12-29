@@ -70,7 +70,7 @@ impl Parser<'_> {
                 Expr::List(items, span)
             }
             TokenKind::Str(_) => self.primary()?,
-            TokenKind::Ident(word) if matches!(word.as_str(), "true" | "false" | "none") => {
+            TokenKind::Ident(word) if matches!(word.as_ref(), "true" | "false" | "none") => {
                 self.primary()?
             }
             _ => {
@@ -215,7 +215,7 @@ impl Parser<'_> {
                 && self.at_ident("is")
                 && matches!(
                     self.peek2(),
-                    TokenKind::Ident(w) if matches!(w.as_str(), "Ok" | "Failed" | "Pending" | "Idle")
+                    TokenKind::Ident(w) if matches!(w.as_ref(), "Ok" | "Failed" | "Pending" | "Idle")
                 )
             {
                 if let Some(is_expr) = self.try_outcome_is(left)? {
@@ -963,7 +963,7 @@ impl Parser<'_> {
 
     /// The parser of one `${…}`, boxed because one is open for each nested template.
     #[inline(never)]
-    fn interpolation(&self, inner: &str, col: u32, span: Span) -> R<Box<Parser<'static>>> {
+    fn interpolation<'a>(&self, inner: &'a str, col: u32, span: Span) -> R<Box<Parser<'a>>> {
         let origin = Span::at(span.line, col, col, span.source_id);
         let (mut tokens, scanned, errors) = Lexer::tokenize_with_raw(inner, origin);
         if let Some(error) = errors.into_iter().next() {

@@ -237,7 +237,7 @@ impl Parser<'_> {
     /// `expect perf query <resource>|built "<name>"|evaluated "<name>" ==|<= n`.
     fn expect_perf(&mut self, span: Span) -> R<Step> {
         let subject = match self.peek_kind() {
-            TokenKind::Ident(w) if ["query", "built", "evaluated"].contains(&w.as_str()) => w.clone(),
+            TokenKind::Ident(w) if ["query", "built", "evaluated"].contains(&w.as_ref()) => w.to_string(),
             other => {
                 return self.err(
                     "syntax-expected-step",
@@ -290,7 +290,7 @@ impl Parser<'_> {
         self.next();
         loop {
             let host = match self.peek_kind() {
-                TokenKind::Ident(w) if TEST_HOSTS.contains(&w.as_str()) => w.clone(),
+                TokenKind::Ident(w) if TEST_HOSTS.contains(&w.as_ref()) => w.to_string(),
                 other => {
                     return self.err(
                         "syntax-expected",
@@ -470,7 +470,7 @@ impl Parser<'_> {
             }
         };
         self.next();
-        let step = match word.as_str() {
+        let step = match word.as_ref() {
             "tap" if self.at_ident("midi") => return self.tap_midi(span),
             "prefer" if self.at_ident("midi") => return self.prefer_midi(span),
             "prefer" => {
@@ -510,7 +510,7 @@ impl Parser<'_> {
                 let form = match self.peek_kind().clone() {
                     TokenKind::Ident(w) if w == "hover" || w == "dblclick" || w == "contextmenu" || w == "into" || w == "pinch" || w == "wheel" => {
                         self.next();
-                        match w.as_str() {
+                        match w.as_ref() {
                             "hover" => TapForm::Hover,
                             "dblclick" => TapForm::Dblclick,
                             "contextmenu" => TapForm::Contextmenu,
@@ -681,7 +681,7 @@ impl Parser<'_> {
                 let arg = match self.peek_kind().clone() {
                     TokenKind::Ident(w) if w == "settle" || w == "data" => {
                         self.next();
-                        w
+                        w.into_owned()
                     }
                     // `clock held [<resource>…] [<n>s|<n>ms]`: real time passes, the
                     // clock frozen, until each held request (LLP 1016.000 D9), or
@@ -689,7 +689,7 @@ impl Parser<'_> {
                     // `clock held`, 20 s unless given).
                     TokenKind::Ident(w) if w == "held" => {
                         self.next();
-                        let mut arg = w;
+                        let mut arg = w.into_owned();
                         while let TokenKind::Ident(name) = self.peek_kind().clone() {
                             self.next();
                             arg.push(' ');
@@ -855,7 +855,7 @@ impl Parser<'_> {
                     }
                     TokenKind::Ident(w) if w == "now" => {
                         self.next();
-                        w
+                        w.into_owned()
                     }
                     other => {
                         return self.err(
@@ -970,7 +970,7 @@ impl Parser<'_> {
                 let what = match self.peek_kind().clone() {
                     TokenKind::Ident(w) => {
                         self.next();
-                        w
+                        w.into_owned()
                     }
                     other => {
                         return self.err(
@@ -982,7 +982,7 @@ impl Parser<'_> {
                         )
                     }
                 };
-                match what.as_str() {
+                match what.as_ref() {
                     "screenshot" => self.screenshot_region(span, true)?,
                     "drag" => {
                         let target = self.str_lit("a drag source testId")?;
@@ -1018,7 +1018,7 @@ impl Parser<'_> {
                             // `lacks`, `contains`, `not has`: the rewrite, not only the
                             // forms.
                             let found = match self.peek_kind() {
-                                TokenKind::Ident(w) => w.clone(),
+                                TokenKind::Ident(w) => w.to_string(),
                                 _ => String::new(),
                             };
                             let hint = match found.as_str() {
@@ -1076,7 +1076,7 @@ impl Parser<'_> {
                     "text" => {
                         let target = self.str_lit("a testId")?;
                         let other = match self.peek_kind() {
-                            TokenKind::Ident(w) if ["contains", "includes", "has", "matches", "startsWith"].contains(&w.as_str()) => Some(w.clone()),
+                            TokenKind::Ident(w) if ["contains", "includes", "has", "matches", "startsWith"].contains(&w.as_ref()) => Some(w.to_string()),
                             TokenKind::Punct(p) if *p != "==" => Some(p.to_string()),
                             _ => None,
                         };

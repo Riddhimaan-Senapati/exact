@@ -485,7 +485,7 @@ impl Parser<'_> {
                 }
                 (TokenKind::Ident(w), k2)
                     if matches!(
-                        w.as_str(),
+                        w.as_ref(),
                         "modal"
                             | "fullscreen"
                             | "modal-on-compact"
@@ -496,7 +496,7 @@ impl Parser<'_> {
                     let word = if w == "modalOnCompact" {
                         "modal-on-compact".to_owned()
                     } else {
-                        w.clone()
+                        w.to_string()
                     };
                     if let Some(prev) = &presentation {
                         return Err(syntax_err(
@@ -668,7 +668,7 @@ impl Parser<'_> {
             }
             TokenKind::Ident(w) => {
                 self.next();
-                Ok(w)
+                Ok(w.into_owned())
             }
             _ => Err(syntax_err(
                 "syntax-route-query",

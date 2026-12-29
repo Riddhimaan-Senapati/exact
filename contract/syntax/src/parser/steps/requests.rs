@@ -4,10 +4,10 @@ impl Parser<'_> {
     pub(in super::super) fn request_method(&mut self) -> R<String> {
         match self.peek_kind().clone() {
             TokenKind::Ident(m)
-                if matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") =>
+                if matches!(m.as_ref(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") =>
             {
                 self.next();
-                Ok(m)
+                Ok(m.into_owned())
             }
             other => self.err(
                 "syntax-expected-step",
@@ -73,14 +73,14 @@ impl Parser<'_> {
             TokenKind::Punct("{" | "[" | "-") | TokenKind::Str(_) | TokenKind::Number(_) => {
                 Some(self.json_value(false)?)
             }
-            TokenKind::Ident(w) if matches!(w.as_str(), "true" | "false" | "null") => {
+            TokenKind::Ident(w) if matches!(w.as_ref(), "true" | "false" | "null") => {
                 Some(self.json_value(false)?)
             }
             _ => None,
         };
         let persona = if self.at_ident("as") {
             self.next();
-            match self.peek_kind().clone() {
+            match self.peek().clone().map_ident(Cow::into_owned).kind {
                 TokenKind::Ident(w) | TokenKind::Str(w) if !w.is_empty() => {
                     self.next();
                     Some(w)

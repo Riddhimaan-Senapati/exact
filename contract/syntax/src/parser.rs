@@ -8,6 +8,7 @@ use crate::ast::*;
 use crate::lexer::{escape, template_expr_end, LexError, Lexer, Token, TokenKind};
 use crate::members::Deferred;
 use crate::Span;
+use std::borrow::Cow;
 
 mod anatomy;
 mod attrs;
@@ -143,7 +144,14 @@ pub(crate) fn parse_tokens(
     let file = p
         .declarations(false, normalize)
         .map_err(|mut partial| partial.errors.swap_remove(0))?;
-    Ok((file, p.tokens, p.cst.map_or_else(Vec::new, |s| s.events)))
+    Ok((
+        file,
+        p.tokens
+            .into_iter()
+            .map(|t| t.map_ident(Cow::into_owned))
+            .collect(),
+        p.cst.map_or_else(Vec::new, |s| s.events),
+    ))
 }
 
 /// Parse `src` with the zero-cost CST event sink enabled, returning the lossless
@@ -152,13 +160,17 @@ pub(crate) fn parse_cst_events(
     src: &str,
 ) -> (Vec<crate::lex_raw::RawToken>, Vec<blocks::CstEvent>) {
     let (tokens, raw, _lex_errors) = Lexer::tokenize_with_raw(src, Span::point(1, 1));
-    let mut p = Parser::for_file(tokens, src);
+    let mut p = Parser::borrowed(tokens, src);
     p.cst = Some(blocks::CstSink::default());
     let _ = p.file_all();
     let events = p.cst.map_or_else(Vec::new, |s| s.events);
     (raw, events)
 }
 
+// Formatters keep their owned tokens. File parsing can borrow names until
+// a declaration or expression needs its own copy.
+type WordToken<'a> = Token<Cow<'a, str>>;
+type WordKind<'a> = TokenKind<Cow<'a, str>>;
 struct Parser<'src> {
     source: &'src str,
     lines: Vec<&'src str>,
@@ -166,7 +178,7 @@ struct Parser<'src> {
     spelling_work: migration::SpellingWork,
     #[cfg(test)]
     expression_work: usize,
-    tokens: Vec<Token>,
+    tokens: Vec<WordToken<'src>>,
     pos: usize,
     last_content_span: Option<Span>,
     names: NameSpans,
@@ -236,7 +248,7 @@ fn place_before_body(error: &mut SyntaxError) {
     }
 }
 
-impl Parser<'_> {
+impl<'src> Parser<'src> {
     fn named_ident(&mut self, owner: Span) -> R<String> {
         let (name, span) = self.ident()?;
         self.names.names.insert(owner, span);
@@ -249,19 +261,19 @@ impl Parser<'_> {
         Ok(name)
     }
 
-    fn peek(&self) -> &Token {
+    fn peek(&self) -> &WordToken<'src> {
         &self.tokens[self.pos.min(self.tokens.len() - 1)]
     }
 
-    fn peek_kind(&self) -> &TokenKind {
+    fn peek_kind(&self) -> &WordKind<'src> {
         &self.peek().kind
     }
 
-    fn peek2(&self) -> &TokenKind {
+    fn peek2(&self) -> &WordKind<'src> {
         &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind
     }
 
-    fn is_content(token: &Token) -> bool {
+    fn is_content(token: &WordToken<'_>) -> bool {
         !matches!(
             token.kind,
             TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
@@ -290,7 +302,7 @@ impl Parser<'_> {
     }
 
     fn next(&mut self) -> Token {
-        let token = self.peek().clone();
+        let token = self.peek().clone().map_ident(Cow::into_owned);
         self.bump();
         token
     }
@@ -578,14 +590,14 @@ impl Parser<'_> {
     /// What the declaration refused at token `start` named: a `use` line's
     /// names, else the word after its keyword (`component Card`, `fn total`).
     fn refused(&mut self, start: usize, file: &File) {
-        let line: Vec<&TokenKind> = self.tokens[start..]
+        let line: Vec<&WordKind<'_>> = self.tokens[start..]
             .iter()
             .map(|t| &t.kind)
             .take_while(|k| !matches!(k, TokenKind::Newline | TokenKind::Indent | TokenKind::Eof))
             .collect();
-        let word = |kind: &str, k: &TokenKind| match k {
+        let word = |kind: &str, k: &WordKind<'_>| match k {
             TokenKind::Ident(w) => Some(Hidden {
-                name: w.clone(),
+                name: w.to_string(),
                 kind: kind.into(),
                 component: None,
                 lines: None,
@@ -727,10 +739,10 @@ impl Parser<'_> {
                     file.sources.push(decl);
                 }
                 TokenKind::Ident(w) if w == "test" => file.tests.push(self.test_decl()?),
-                TokenKind::Ident(w) if matches!(w.as_str(), "always" | "after" | "never") => {
+                TokenKind::Ident(w) if matches!(w.as_ref(), "always" | "after" | "never") => {
                     file.properties.push(self.property_decl()?);
                 }
-                TokenKind::Ident(w) if LAUNCH.contains(&w.as_str()) => {
+                TokenKind::Ident(w) if LAUNCH.contains(&w.as_ref()) => {
                     let line = self.step()?;
                     if !is_launch(&line) {
                         return self.err("syntax-expected-declaration", "only media preferences may lead a test file; MIDI preferences belong inside a test");
@@ -983,7 +995,7 @@ impl Parser<'_> {
             let value = self.apply_physical_unit(value)?;
             self.unquoted_unit(&aname, &value)?;
             // A `timeline`'s name is a constant too (LLP 1055.002 D2).
-            let timeline = matches!(aname.as_str(), "animation-timeline" | "animationTimeline")
+            let timeline = matches!(aname.as_ref(), "animation-timeline" | "animationTimeline")
                 && matches!(value, Expr::Ident(..));
             if !timeline && !matches!(value, Expr::Number(..) | Expr::Str(..) | Expr::Bool(..)) {
                 return Err(SyntaxError {
@@ -994,7 +1006,7 @@ impl Parser<'_> {
             }
             self.record_extent(aspan);
             attrs.push(Attr {
-                name: aname,
+                name: aname.into_owned(),
                 value,
                 span: aspan,
                 written: true,
@@ -1242,7 +1254,7 @@ impl Parser<'_> {
                 ),
             );
         }
-        match word_ref.as_str() {
+        match word_ref.as_ref() {
             // @ref LLP 1035.005.000 D9 — `provide` is a component section;
             // the nested view form, whose scope was its subtree, is gone.
             "provide" => {
@@ -1292,7 +1304,7 @@ impl Parser<'_> {
             _ if matches!(self.peek2(), TokenKind::Punct("."))
                 && matches!(
                     self.tokens.get(self.pos + 2).map(|t| &t.kind),
-                    Some(TokenKind::Ident(m)) if matches!(m.as_str(), "map" | "filter" | "forEach")
+                    Some(TokenKind::Ident(m)) if matches!(m.as_ref(), "map" | "filter" | "forEach")
                 ) =>
             {
                 let word = word_ref.clone();
@@ -1314,7 +1326,7 @@ impl Parser<'_> {
     }
 }
 
-fn describe(k: &TokenKind) -> String {
+fn describe(k: &TokenKind<impl std::fmt::Display>) -> String {
     match k {
         TokenKind::Ident(w) => format!("`{w}`"),
         TokenKind::Number(n) => format!("number {n}"),
