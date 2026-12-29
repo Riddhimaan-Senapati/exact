@@ -751,6 +751,14 @@ pub fn reminds_with(plan: &exact_plan::Plan, option: &str) -> bool {
     })
 }
 
+pub const NOTIFICATION_CLICK: &str = "notificationclick";
+
+pub fn notification_clicks(plan: &exact_plan::Plan) -> bool {
+    plan.module_events
+        .iter()
+        .any(|e| plan.str(e.package) == NOTIFICATIONS && plan.str(e.declared) == NOTIFICATION_CLICK)
+}
+
 pub fn routed_reminders(plan: &exact_plan::Plan) -> bool {
     reminds_with(plan, REMINDER_PATH)
 }
@@ -928,6 +936,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (SIGN_IN, "apple", "signInWithApple" | "getAppleCredentialState") => {
             matches!(target, "ios" | "macos")
         }
+        (SIGN_IN, "google", "signInWithGoogle") => target == "android",
         (background::PACKAGE_ID, background::SYNC, _) => target == "ios",
         (bluetooth::PACKAGE_ID, "core", _) | (sensors::PACKAGE_ID, "core", sensors::HINGE) => {
             matches!(target, "ios" | "android")
@@ -1275,6 +1284,25 @@ pub fn local_auth_provider(
         schema,
         &[(local_auth::CORE, local_auth::CALLS)],
         include_bytes!("../../registry/declarations/local-auth.json"),
+    )
+}
+
+pub fn sign_in_provider(
+    plan: &exact_plan::Plan,
+    id: &str,
+    schema: ModuleSchema,
+    target: Target,
+) -> Result<ModuleSchema, String> {
+    let calls: (&str, &[&str]) = match target {
+        Target::Android => ("google", &["signInWithGoogle"]),
+        _ => ("apple", &["signInWithApple", "getAppleCredentialState"]),
+    };
+    linked_slice(
+        plan,
+        id,
+        schema,
+        &[calls],
+        include_bytes!("../../registry/declarations/sign-in.json"),
     )
 }
 

@@ -845,7 +845,7 @@ pub(crate) fn script(
     let mut definitions = String::new();
     if has_derives {
         definitions.push_str(equality);
-        definitions.push_str(&crate::derive::runtime(scoped, journal, root_only));
+        definitions.push_str(&crate::derive::for_page(plan, scoped, journal, root_only));
         crate::derive::definitions(plan, &mut definitions);
     }
     crate::webmcp::turn(plan, &mut runtime)?;
@@ -1000,6 +1000,7 @@ pub(crate) fn script(
     js.push_str(&dom);
     js.push_str(&row_hooks.listeners);
     if census.list_windows.enabled() {
+        let scoped_ids = crate::projection::nodes::scoped_ids(plan);
         let mut windows = crate::list_window::runtime(
             development,
             // Kept heights serve a restore. A page with only `manual` boxes has none.
@@ -1024,7 +1025,8 @@ pub(crate) fn script(
             (
                 crate::bindings::scoped(plan),
                 crate::resource::repeat_keys_qualified(plan, instances, census),
-                crate::projection::nodes::scoped_ids(plan),
+                scoped_ids,
+                scoped_ids && crate::projection::props::idref::shared_suffix(plan),
             ),
         )?;
         crate::list_window::wire_recycling(&mut windows, plan, census, page.boot.rows)?;
