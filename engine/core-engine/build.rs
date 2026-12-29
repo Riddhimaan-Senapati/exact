@@ -20,6 +20,7 @@ fn enabled(name: &str) -> bool {
 }
 
 fn main() {
+    product::marked("exact_native_slots", product::code_links::NATIVE_SLOTS);
     println!("cargo:rustc-check-cfg=cfg(exact_destructive_button)");
     println!("cargo:rustc-check-cfg=cfg(exact_header_default)");
     println!("cargo:rustc-check-cfg=cfg(exact_bar_priority)");
@@ -30,6 +31,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_tab_placement)");
     println!("cargo:rustc-check-cfg=cfg(exact_tab_customization)");
     println!("cargo:rustc-check-cfg=cfg(exact_compact_tabs)");
+    println!("cargo:rustc-check-cfg=cfg(exact_sidebar_content)");
     println!("cargo:rustc-check-cfg=cfg(exact_title_editor)");
     println!("cargo:rustc-check-cfg=cfg(exact_title_segments)");
     println!("cargo:rustc-check-cfg=cfg(exact_sheet_stops)");
@@ -87,6 +89,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_video_picture)");
     println!("cargo:rustc-check-cfg=cfg(exact_frame_counts)");
     println!("cargo:rustc-check-cfg=cfg(exact_video_part)");
+    println!("cargo:rustc-check-cfg=cfg(exact_forget)");
     println!("cargo:rustc-check-cfg=cfg(exact_reveal_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_swipe_toggles)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_ranges)");
@@ -158,6 +161,7 @@ fn main() {
     product::marked("exact_visit_visible", product::code_links::VISIT_VISIBLE);
     product::fixed_boxes();
     product::marked("exact_numerals", product::code_links::NUMERALS);
+    product::marked("exact_view_timelines", product::code_links::VIEW_TIMELINES);
     product::marked("exact_vertical_text", ".with_vertical_text()");
     product::marked("exact_accent_roles", product::code_links::ACCENT_ROLES);
     println!("cargo:rustc-check-cfg=cfg(exact_family_headings)");
