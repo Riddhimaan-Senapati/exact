@@ -796,6 +796,38 @@ fn size_containment_counts_the_part_below_the_column_start() {
 }
 
 #[test]
+fn lifted_contents_leave_their_enclosing_decoration_in_the_column() {
+    for (nested, scroll) in [(true, false), (false, true)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.padding[2] = LengthValue::Px(22.);
+        wrapper.margin[0] = LengthValue::Px(-32.);
+        let parent = tree.insert(Some(root), wrapper);
+        let parent = if nested {
+            tree.insert(Some(parent), block(None))
+        } else {
+            parent
+        };
+        let mut child = block(Some(17.));
+        if scroll {
+            child.overflow = [Overflow::Hidden; 2];
+        } else {
+            child.size_containment_mut();
+        }
+        tree.insert(Some(parent), child);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            job.arena().get(id).size.height.raw(),
+            22 * 64,
+            "{nested} {scroll}"
+        );
+    }
+}
+
+#[test]
 fn size_containment_overflow_can_share_space_with_an_outer_edge() {
     for (height, maximum, padding, expected) in [
         (None, LengthValue::Px(50.), 20., 80),

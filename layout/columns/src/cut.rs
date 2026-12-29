@@ -445,9 +445,16 @@ impl<'a, 'b> Cutter<'a, 'b> {
         } else {
             None
         };
-        // A lifted last child can end above the column while the enclosing
-        // block's trailing edge still extends into it.
-        let start = last.map_or(start, |(index, _)| start.min(index));
+        // If all the content ends above the column, the remaining piece
+        // includes the end decoration but none of the lifted boxes.
+        if let Some([lead, trail]) = attached {
+            if last.is_some_and(|(index, _)| index < start) {
+                self.tallest = self
+                    .tallest
+                    .max(frag.padding.bottom + frag.border.bottom)
+                    .max(lead + frag.size.height + trail);
+            }
+        }
         for (index, c) in frag.children.iter().enumerate().skip(start) {
             if frag.node == ctx.node && !self.segment.contains(&index) {
                 continue;
