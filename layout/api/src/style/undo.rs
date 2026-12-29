@@ -406,6 +406,12 @@ impl SimpleTree {
             if changed || child_changed || widths & 0b110 != 0 || told_by_ratio {
                 on_crossed(k);
             }
+            // Higher ancestors add the same counts before and after. Once the summary
+            // stops changing, only a grandparent may still need a notification.
+            if !changed && (widths | readers) & 0b10 == 0 {
+                self.adjust(next, old, new, old_h, new_h);
+                break;
+            }
             child_changed = changed;
         }
     }

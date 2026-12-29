@@ -110,6 +110,32 @@ fn a_flex_or_grid_container_keeps_the_percentage_height_from_its_items() {
 }
 
 #[test]
+fn removing_one_of_two_height_readers_still_notifies_the_grandparent() {
+    let ratio = BoxStyle {
+        aspect_ratio: Some(AspectRatio::new(1., 1.)),
+        ..Default::default()
+    };
+    let mut percentage = BoxStyle::default();
+    percentage.size[1] = LengthValue::Percent(0.5);
+    for style in [ratio.clone(), percentage] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, BoxStyle::default());
+        let row = tree.insert(Some(root), BoxStyle::default());
+        let item = tree.insert(Some(row), ratio.clone());
+        let first = tree.insert(Some(item), style.clone());
+        let before = (*tree.deps(root), tree.hints(root));
+        let second = tree.insert(Some(item), style);
+        let mut crossed = Vec::new();
+        tree.remove_one_local(first, &mut crossed);
+        assert!(crossed.contains(&row));
+        assert_eq!((*tree.deps(root), tree.hints(root)), before);
+        tree.remove_one_local(second, &mut crossed);
+        assert_eq!(tree.deps(root).percentage, [0, 0]);
+        assert_eq!(tree.hints(root).intrinsic_depends_on_block, 1);
+    }
+}
+
+#[test]
 fn restyling_keeps_child_and_text_reads_separate_through_rollback() {
     let mut tree = SimpleTree::default();
     let mut fixed = BoxStyle {
