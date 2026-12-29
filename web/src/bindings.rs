@@ -841,7 +841,8 @@ fn visit_inputs(
         }
     }
     for dep in &mut deps.values {
-        if let Some(names) = excluded.get(dep) {
+        // A count follows the reply of the list it counts.
+        if let Some(names) = excluded.get(dep.strip_suffix("?.length").unwrap_or(dep)) {
             // Replace can change the name while keeping the visit's key.
             let guard = names
                 .iter()
