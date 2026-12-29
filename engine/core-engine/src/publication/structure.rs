@@ -941,6 +941,17 @@ impl<const SELECT: u32> Sites<SELECT> {
                 built.backs.push((node, false));
             }
         }
+        #[cfg(exact_native)]
+        {
+            // Each created or rebuilt row contributes one update per enabled table.
+            let count = created.len() + change.updated.len() + change.parents.len();
+            if SELECT & exact_core_plan::NATIVE_BAR != 0 && self.navigation {
+                built.nav_updates.reserve_exact(count);
+            }
+            if built.has_dialogs {
+                built.dialog_updates.reserve_exact(count);
+            }
+        }
         let mut parents: Vec<(SlotId, Vec<u32>)> = Vec::with_capacity(runs.len());
         let mut scratch_pending = Vec::new();
         let mut scratch_ids = Vec::new();
