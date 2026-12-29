@@ -153,7 +153,7 @@ component App:
 }
 
 #[test]
-fn only_android_answers_what_an_element_asks_of_the_window() {
+fn each_host_answers_what_an_element_asks_of_the_window() {
     let app = |inside: &str| {
         format!(
             r#"type Page = {{ platform: string }}
@@ -181,13 +181,29 @@ component App:
                 run(&format!("exact check {host}"), files).0
             };
             let report = check(&everywhere);
-            let refused = host != "android";
+            if host == "ios" && name == "`screencapture`" {
+                assert!(report
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains("exactPage().screenCaptured")));
+            }
+            let refused = !(host == "android" || (host == "ios" && name == "`screenbrightness`"));
             assert_eq!(report.exit_code, i32::from(refused), "{host} {report:?}");
             let named = report.findings.iter().any(|d| {
                 d.message.contains(name)
                     && d.message.contains(r#"`if page.platform == "android":`"#)
             });
             assert_eq!(named, refused, "{host} {report:?}");
+            // The refusal of a brightness names both hosts that set one.
+            let ios = report
+                .findings
+                .iter()
+                .any(|d| d.message.contains(r#"`if page.platform == "ios":`"#));
+            assert_eq!(
+                ios,
+                refused && name == "`screenbrightness`",
+                "{host} {report:?}"
+            );
             let report = check(&android);
             assert_eq!(report.exit_code, 0, "{host} {report:?}");
         }
@@ -321,7 +337,7 @@ fn linux_check_accepts_a_stopped_key_and_no_stopped_press() {
     }
 }
 
-/// Both phones accept the camera options. Only iOS can silence the microphone.
+/// Apple recorders can silence the microphone during a take.
 #[test]
 fn each_host_refuses_the_video_calls_and_options_that_it_lacks() {
     let clip = include_str!("../../../../modules/packages/media/tests/clip/app.contract");
@@ -335,9 +351,10 @@ fn each_host_refuses_the_video_calls_and_options_that_it_lacks() {
     };
     check("android", clip, &[]);
     check("ios", clip, &[]);
+    check("macos", clip, &[]);
     let (before, after) = clip.split_once("facingMode").unwrap();
     let plain = format!("{before}{}", &after[after.find(')').unwrap()..]);
-    for host in ["android", "ios"] {
+    for host in ["android", "ios", "macos"] {
         check(host, &plain, &[]);
     }
     let muted = plain
@@ -347,20 +364,19 @@ fn each_host_refuses_the_video_calls_and_options_that_it_lacks() {
             "    startVideoRecording()\n    setVideoRecordingMuted(muted=true)",
         );
     check("ios", &muted, &[]);
+    check("macos", &muted, &[]);
     check(
         "android",
         &muted,
         &[&[
             "`setVideoRecordingMuted`",
             "not available on `android` yet",
-            "works on iOS",
+            "works on iOS and macOS",
         ]],
     );
-    for host in ["web", "macos"] {
-        check(
-            host,
-            clip,
-            &[&["startVideoRecording and stopVideoRecording only in an iOS or Android app"]],
-        );
-    }
+    check(
+        "web",
+        clip,
+        &[&["startVideoRecording and stopVideoRecording on iOS, macOS or Android"]],
+    );
 }

@@ -27,6 +27,14 @@ pub(in super::super) fn exercise_list_fixture(
         )
         .unwrap();
     }
+    if case == "SharedPhoto" {
+        fs::create_dir(dir.join("assets")).unwrap();
+        fs::write(
+            dir.join("assets/photo.png"),
+            include_bytes!("assets/photo.png"),
+        )
+        .unwrap();
+    }
     if case == "Comment" {
         fs::create_dir(dir.join("assets")).unwrap();
         for face in ["Regular", "Italic", "BoldItalic"] {
@@ -78,6 +86,9 @@ pub(in super::super) fn exercise_list_fixture(
         "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
         "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":matches!(case, "Windows" | "RenameRetirement" | "Audio"), "compactToolbar":compact_toolbar}}}
     });
+    if case == "Share" {
+        manifest["grants"] = serde_json::json!(["fs.read app:/data"]);
+    }
     if matches!(case, "Tab" | "PressAtoms" | "GroupKeys") {
         manifest["host"]["macos"]["keyboardNavigation"] = true.into();
     }

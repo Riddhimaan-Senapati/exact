@@ -137,6 +137,45 @@ export async function countFiles(): Promise<number> {
 }
 
 #[test]
+fn seeded_kv_storage_installs_checks_and_requires_storage_files_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let manifest = app.join("app.json");
+    fs::write(&manifest, r#"{"app":{"id":"dev.exact.kv","name":"Kv"}}"#).unwrap();
+    let out = exact_cli::run(
+        &["module".into(), "install".into(), "kv-storage".into()],
+        app,
+    );
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../modules/schema/src/local/install/kv-storage");
+    for file in ["app.contract", "app.ts"] {
+        fs::copy(example.join(file), app.join(file)).unwrap();
+    }
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(doc["packages"][0], "local/kv-storage");
+    let check = |host: &str| exact_cli::run(&["check".into(), host.into()], app);
+    let hosts = ["ios", "macos", "android", "web"];
+    for host in hosts {
+        let out = check(host);
+        assert_ne!(out.verdict, Verdict::Pass, "{host}");
+        assert!(
+            out.findings
+                .iter()
+                .any(|d| d.message.contains("storage.files")),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
+    doc["grants"] = serde_json::json!(["storage.files"]);
+    fs::write(&manifest, doc.to_string()).unwrap();
+    for host in hosts {
+        let out = check(host);
+        assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
+    }
+}
+
+#[test]
 fn seeded_window_capture_requires_its_own_grant_on_macos_and_windows() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
@@ -464,6 +503,12 @@ fn seeded_the_capture_module_checks_for_windows_and_names_its_grant() {
     let page = include_str!("../../../host/windows/app/tests/fixtures/capture.contract");
     let guide = include_str!("../../../docs/site/pages/platforms/windows.md");
     assert!(guide.contains(page), "the guide has another page");
+    assert!(
+        page.contains(
+            "mutation released as shape bool then dismiss on failed(e):\n    hideWindow()"
+        ),
+        "Done and Escape must also hide the overlay if release fails"
+    );
     fs::write(app.join("app.contract"), page).unwrap();
     let (passed, said) = run("check windows");
     assert!(!passed && said.contains("device.screen-capture"), "{said}");
@@ -1245,7 +1290,20 @@ fn seeded_focused_text_needs_both_grants_and_a_mac() {
 }
 
 #[test]
-fn seeded_global_pointer_needs_a_mac_and_its_own_grant() {
+fn desktop_commands_require_a_mac_and_both_grants() {
+    let guide = include_str!("../../../modules/AUTHORING.md");
+    let (_, section) = guide.split_once("### Choose a menu command").unwrap();
+    let (_, example) = section.split_once("```contract\n").unwrap();
+    check_mac_module(
+        "desktop-accessibility",
+        "menuCommands",
+        example.split_once("```").unwrap().0,
+        &["device.desktop-accessibility", "device.global-shortcuts"],
+    );
+}
+
+#[test]
+fn seeded_global_pointer_needs_a_desktop_provider_and_its_own_grant() {
     let dir = check_mac_module(
         "global-pointer",
         "presses",
@@ -1262,8 +1320,10 @@ fn seeded_global_pointer_needs_a_mac_and_its_own_grant() {
   expect state steps == 2
   expect no failures
 "#).unwrap();
-    let out = exact_cli::run(&["test".into(), "--target".into(), "macos".into()], app);
-    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    for target in ["macos", "windows"] {
+        let out = exact_cli::run(&["test".into(), "--target".into(), target.into()], app);
+        assert_eq!(out.verdict, Verdict::Pass, "{target}: {:?}", out.findings);
+    }
 }
 
 #[test]
@@ -1289,30 +1349,38 @@ fn check_mac_module(name: &str, operation: &str, page: &str, grants: &[&str]) ->
     fs::write(app.join("app.contract"), page).unwrap();
     doc = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     let check = |host: &str| exact_cli::run(&["check".into(), host.into()], app);
+    let supported = if name == "global-pointer" {
+        &["macos", "windows"][..]
+    } else {
+        &["macos"][..]
+    };
     for &missing in grants {
         let given: Vec<_> = grants.iter().copied().filter(|&g| g != missing).collect();
         doc["grants"] = serde_json::json!(given);
         fs::write(&manifest, doc.to_string()).unwrap();
-        let out = check("macos");
-        assert_ne!(out.verdict, Verdict::Pass);
-        assert!(
-            format!("{:?}", out.findings).contains(missing),
-            "{:?}",
-            out.findings
-        );
+        for &host in supported {
+            let out = check(host);
+            assert_ne!(out.verdict, Verdict::Pass, "{host}");
+            assert!(
+                format!("{:?}", out.findings).contains(missing),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
     }
     doc["grants"] = serde_json::json!(grants);
     fs::write(&manifest, doc.to_string()).unwrap();
-    let out = check("macos");
-    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
-    for host in ["web", "ios", "android", "linux", "windows"] {
+    for host in ["macos", "web", "ios", "android", "linux", "windows"] {
         let out = check(host);
         let why = format!("{:?}", out.findings);
+        if supported.contains(&host) {
+            assert_eq!(out.verdict, Verdict::Pass, "{host}: {why}");
+            continue;
+        }
         assert_ne!(out.verdict, Verdict::Pass, "{host}");
         if name == "global-pointer" {
             let reason = match host {
                 "linux" => "Wayland",
-                "windows" => "no Windows provider",
                 _ => "outside the app",
             };
             assert!(why.contains(reason), "{host}: {why}");
@@ -1377,4 +1445,66 @@ fn login_item_installs_a_mac_only_package() {
             assert!(error.contains("requires macOS 14.0"), "{error}");
         }
     }
+}
+
+#[test]
+fn live_watch_pulse() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let manifest = app.join("app.json");
+    fs::write(&manifest, r#"{
+      "app":{"id":"org.example.workout","name":"Workout"},
+      "grants":["device.health-read","device.workout-processing"],
+      "apple":{"permissions":{"NSHealthShareUsageDescription":"Show heart rate during your workout."}},
+      "watch":{"source":"watch.contract","component":"Workout"}
+    }"#).unwrap();
+    let run = |args: &str| {
+        exact_cli::run(
+            &args
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            app,
+        )
+    };
+    for module in ["watch-pulse", "watch-workout"] {
+        let result = run(&format!("module install {module}"));
+        assert_eq!(result.verdict, Verdict::Pass, "{result:?}");
+    }
+    let guide = include_str!("../../../modules/AUTHORING.md");
+    for (file, source) in [
+        (
+            "watch.contract",
+            include_str!("../../../modules/schema/src/local/install/watch-workout/watch.contract"),
+        ),
+        (
+            "app.contract",
+            include_str!("../../../modules/schema/src/local/install/watch-pulse/app.contract"),
+        ),
+    ] {
+        assert!(guide.contains(source), "{file}");
+        fs::write(app.join(file), source).unwrap();
+    }
+    let check = || run("check ios --strict");
+    let result = check();
+    assert_eq!(result.verdict, Verdict::Pass, "{result:?}");
+    let wrong_host = run("check android --strict");
+    assert!(
+        wrong_host
+            .findings
+            .iter()
+            .any(|f| f.message.contains("watch-pulse")),
+        "{wrong_host:?}"
+    );
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    doc["watch"]["sync"] = serde_json::json!({"state":["saved"]});
+    fs::write(manifest, doc.to_string()).unwrap();
+    let conflict = check();
+    assert!(
+        conflict
+            .findings
+            .iter()
+            .any(|f| f.message.contains("watch.sync") && f.message.contains("WatchConnectivity")),
+        "{conflict:?}"
+    );
 }
