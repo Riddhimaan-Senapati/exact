@@ -353,6 +353,30 @@ fn a_split_after_a_negative_margin_cannot_revisit_a_forced_break() {
 }
 
 #[test]
+fn a_forced_break_can_truncate_the_margin_before_an_indivisible_box() {
+    for trailing in [0., 31.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(45.), ColumnFill::Auto));
+        let mut first = block(Some(21.));
+        first.margin[2] = LengthValue::Px(trailing);
+        tree.insert(Some(root), first);
+        let mut last = block(Some(35.));
+        last.size_containment_mut();
+        last.column_style_mut().breaks[0] = ColumnBreak::Force;
+        last.margin[0] = LengthValue::Px(12.);
+        let node = tree.insert(Some(root), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let row = job.arena().get(id);
+        assert_eq!(row.children.len(), 2);
+        let c = row.children.get(1).unwrap();
+        assert_eq!(job.arena().get(c.fragment).node, node);
+        assert_eq!(c.offset.x.to_f64(), 400., "trailing margin {trailing}");
+        assert_eq!(c.offset.y.to_f64(), 0.);
+    }
+}
+
+#[test]
 fn an_earlier_column_does_not_consume_space_after_a_negative_margin() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));

@@ -525,7 +525,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
             if !self.check(child.node, frag)? {
                 continue;
             }
-            self.started |= boundary == Some(Boundary::Before(index));
+            let resumes = boundary == Some(Boundary::Before(index));
+            self.started |= resumes;
             let style = ctx.tree.style(child.node);
             let child_top = top + c.offset.y;
             let child_bottom = bottom(&child, child_top);
@@ -568,7 +569,25 @@ impl<'a, 'b> Cutter<'a, 'b> {
             let enclosing = attached.filter(|_| !float);
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
             let mut leading = child_top.min(Z);
-            if let Some((id, fit, holds_content)) = previous {
+            let at = Break {
+                owner: frag.node,
+                ordinal: index as u32,
+                forced: false,
+            };
+            if resumes && !float && self.after.is_some_and(|b| b.forced) {
+                // The preceding box can end above the resumed scan. The
+                // remaining margin may still take a column of its own.
+                self.push(
+                    Candidate {
+                        pos: child_top,
+                        fit: self.start,
+                        appeal: LAST_RESORT,
+                        forced: false,
+                        at,
+                    },
+                    false,
+                );
+            } else if let Some((id, fit, holds_content)) = previous {
                 let before = edge_break(ctx, id, 1);
                 let after = if float {
                     ColumnBreak::Auto
@@ -583,11 +602,6 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 )
                 .map_err(|_| refuse("margin across a break"))?;
                 let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
-                let at = Break {
-                    owner: frag.node,
-                    ordinal: index as u32,
-                    forced: false,
-                };
                 if forced {
                     // A forced break keeps the following margin. The next
                     // box can still move past it, truncating it.
