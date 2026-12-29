@@ -699,6 +699,7 @@ export function declaredSplitTests({ test, afterAll }) {
   for (const variant of ['empty-tabs', 'authored-tabs']) {
     regressionTest(variant, 900, `resizes the active tab's split (${variant})`, async (page, url, errors) => {
       await page.goto(url.href);
+      if (variant === 'authored-tabs') assert.ok((await page.content()).includes(':where([role=tabpanel]):has(>[data-exact-visit])'));
       const width = name => page.locator(`#panel-${name}>[data-route-top=false]`)
         .evaluate(node => node.getBoundingClientRect().width);
       for (const name of ['one', 'two', 'one']) {
@@ -757,6 +758,7 @@ export function declaredSplitTests({ test, afterAll }) {
 
   regressionTest('flat-tabs', 900, `releases the list of the tab it leaves`, async (page, url) => {
     await page.goto(url.href);
+    assert.ok((await page.content()).includes('[data-route-split-host],:has(>[data-exact-visit])'));
     const lists = () => page.getByTestId('press').evaluateAll(nodes => nodes.map(node =>
       [getComputedStyle(node).visibility, !!node.closest('[inert]')]));
     await press(page, 'Open');

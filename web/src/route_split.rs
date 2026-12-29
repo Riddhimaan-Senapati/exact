@@ -753,6 +753,34 @@ fn min_query(plan: &Plan) -> String {
 const LIST_COVER: &str = "clip-path:polygon(0 0)!important;interactivity:inert!important;\
 @supports not (interactivity:inert){:is(&,& *):not(thead,tbody,tfoot,tr,col,colgroup){visibility:hidden!important}}";
 
+// Let the browser reject unrelated elements before searching their children.
+// Components placed straight in a stack can supply their own pane roots.
+fn container_selector(plan: &Plan) -> &'static str {
+    let panels = crate::output::plan_has_tabpanel(plan)
+        && plan.nodes.iter().enumerate().all(|(site, node)| {
+            !pane(plan, site)
+                || crate::mode::parent(plan, &node).is_some_and(|id| {
+                    let parent = id.0 as usize;
+                    plan.node(id).node_type == exact_kernel_style::NodeType::View as u8
+                        && crate::output::is_tabpanel(plan, parent)
+                        && !props::has_prop(plan, parent, PropId::Virtualized)
+                        && crate::grouped::part(plan, parent).role.is_none()
+                        && crate::grouped::part(plan, site).wrapper.is_none()
+                })
+        });
+    if panels
+        && plan
+            .component_uses
+            .iter()
+            .all(|site| visit_depth(plan, site).is_none())
+    {
+        // Keep the specificity of the single attribute in :has().
+        ":where([role=tabpanel]):has(>[data-exact-visit])"
+    } else {
+        ":has(>[data-exact-visit])"
+    }
+}
+
 pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
     if !selected(plan) {
         return String::new();
@@ -833,8 +861,10 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
         style.push_str(
             "}[data-route-top=false]{visibility:hidden;pointer-events:none}\
 [data-route-split-empty]{display:none}\
-[data-route-split-host],:has(>[data-exact-visit]){container:exact-split/inline-size;min-inline-size:0}",
+[data-route-split-host],",
         );
+        style.push_str(container_selector(plan));
+        style.push_str("{container:exact-split/inline-size;min-inline-size:0}");
         if resizable {
             style.push_str(
                 "[data-route-split-rail]{position:absolute;inset:0;pointer-events:none;z-index:2}\
