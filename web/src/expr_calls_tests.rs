@@ -486,7 +486,7 @@ if (s0 !== 1048576) throw Error('expected 2^20, got ' + s0);
 #[test]
 fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() {
     // 1. `routes` workload: local routed page with no resources, no mutations, no scopes,
-    // and view functions that do not reference `items` or `indices` (for example the outer
+    // and view functions that do not reference `items` or `X` (for example the outer
     // "Open" button and root container) while the repeated detail row does reference `items`.
     let routes_src = include_str!("../tests/workloads/routes.contract");
     let routes_page = crate::expr_tests::build(routes_src).unwrap();
@@ -507,8 +507,8 @@ fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() 
         "unscoped release page without covered regions should omit `regionCache`"
     );
     assert!(
-        !routes_page.contains("const indices=env.at("),
-        "joined view function that never references `indices` should omit it"
+        !routes_page.contains("const X=env.at("),
+        "the page has no indexed rows"
     );
     assert!(
         routes_page.contains("const items=env.at("),
@@ -519,21 +519,20 @@ fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() 
         "a button whose press only names `/items/` in an address should omit `const items=env.at(`"
     );
 
-    // 2. When `indices` IS referenced in a joined view function, `const indices=env.at(` is
-    // present there and absent from sibling view functions that do not reference `indices`.
+    // Only a function that reads a row index needs the index stack.
     let indexed_src = routes_src.replace(
         "for i in range(32) key=i\n            text `Item ${top(nav).params.id}, row ${i}`",
         "for i, idx in range(32) key=i\n            text `Item ${top(nav).params.id}, row ${i} (${idx})`",
     );
     assert_ne!(indexed_src, routes_src);
-    let label = indexed_src.replace("text \"Open\"", "text \"Show items and indices\"");
+    let label = indexed_src.replace("text \"Open\"", "text \"Show items and X\"");
     let indexed_page = crate::expr_tests::build(&label).unwrap();
     assert!(
-        indexed_page.contains("const indices=env.at("),
-        "joined view function that references `indices` must emit it"
+        indexed_page.contains("const X=env.at("),
+        "a row reads its position"
     );
     assert!(
-        indexed_page.contains(&button("Show items and indices")),
+        indexed_page.contains(&button("Show items and X")),
         "a label that mentions row variables does not read them"
     );
 

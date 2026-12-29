@@ -326,7 +326,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         let offset = owner.shift();
         let slice = optional(offset != 0, || format!(".slice({offset})"));
         if crate::expr::indexed(plan) {
-            format!("items{slice},indices{slice}")
+            format!("items{slice},X{slice}")
         } else {
             format!("items{slice}")
         }

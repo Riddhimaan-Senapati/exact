@@ -431,7 +431,7 @@ pub(crate) fn script(
     js.push_str("];const k='';");
     if crate::routes::joined(plan) {
         js.push_str("const items=[];");
-        js.push_if(crate::expr::indexed(plan), "const indices=[];");
+        js.push_if(crate::expr::indexed(plan), "const X=[];");
     }
     let guards = routed && !plan.route_guards.is_empty();
     if guards {

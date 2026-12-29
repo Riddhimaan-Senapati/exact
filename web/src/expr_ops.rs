@@ -628,7 +628,7 @@ pub(super) fn lower_ops(
                     })
                 }
                 Opcode::LoadIndex if scope.uses_route_frames(plan) => {
-                    Some(entry(format!("indices[{}]", id + scope.shift), true))
+                    Some(entry(format!("X[{}]", id + scope.shift), true))
                 }
                 Opcode::LoadIndex => Some(entry(
                     frame.and_then(|f| f.1.clone()).ok_or_else(unlowered)?,

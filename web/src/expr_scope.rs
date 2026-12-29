@@ -77,7 +77,7 @@ impl Scope {
                     let at = self.frames.len() - 1 - i;
                     let mut values = vec![format!("items[{at}]")];
                     if crate::expr::indexed(plan) {
-                        values.push(format!("indices[{at}]"));
+                        values.push(format!("X[{at}]"));
                     }
                     values
                 } else {

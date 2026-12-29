@@ -257,7 +257,8 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     } else if !crate::routes::joined(plan) {
         scope.values(plan)
     } else if crate::expr::indexed(plan) {
-        vec!["items".into(), "indices".into()]
+        // X holds the row indices alongside the items in every joined frame.
+        vec!["items".into(), "X".into()]
     } else {
         vec!["items".into()]
     }

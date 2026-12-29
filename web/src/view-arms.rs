@@ -96,7 +96,7 @@ pub(super) fn emit(
     let params: String = env.iter().map(|name| format!(",{name}")).collect();
     let frame = |value: &str, row_index: &str| {
         if joined {
-            let indices = index.map_or_else(String::new, |_| format!(",[{row_index},...indices]"));
+            let indices = index.map_or_else(String::new, |_| format!(",[{row_index},...X]"));
             format!(",[{value},...items]{indices}")
         } else {
             params.clone()
@@ -164,7 +164,7 @@ pub(super) fn emit(
             let key_expr = key(&item_scope)?;
             let parent =
                 if joined && scope.instances && unused_tab(plan, scope, RegionsId(id as u32)) {
-                    choose(index.is_some(), ",[[],indices]", ",[],").into()
+                    choose(index.is_some(), ",[[],X]", ",[],").into()
                 } else {
                     capture(plan, scope)
                 };
@@ -177,7 +177,7 @@ pub(super) fn emit(
                 (false, many) => format!(",[{}]", many.join(",")),
             };
             let frames = optional(joined, || {
-                let indices = index.map_or_else(String::new, |i| format!(",indices=[{i},...b]"));
+                let indices = index.map_or_else(String::new, |i| format!(",X=[{i},...b]"));
                 format!("const items=[{item},...a]{indices};")
             });
             // Match the lowered expression so a guard or a projection on an
@@ -507,7 +507,7 @@ pub(super) fn regions(
                         let side = |index: usize| match arms.get(index) {
                             None => "[]".into(),
                             Some(a) if indexed => format!(
-                                "((items,indices)=>{a})([undefined,...items],[undefined,...indices])"
+                                "((items,X)=>{a})([undefined,...items],[undefined,...X])"
                             ),
                             Some(a) if joined => format!("((items)=>{a})([undefined,...items])"),
                             Some(a) => a.clone(),
@@ -519,7 +519,7 @@ pub(super) fn regions(
                     }
                     (RegionKind::Each, [a]) => {
                         let (names, values) = if indexed {
-                            ("items,indices", "[v,...items],[x,...indices]")
+                            ("items,X", "[v,...items],[x,...X]")
                         } else if joined {
                             ("items", "[v,...items]")
                         } else {
@@ -553,7 +553,7 @@ pub(super) fn regions(
                         }
                     }
                     (RegionKind::Match, [a, b]) if indexed => format!(
-                        "...(({v})=>((items,indices)=>{v}===null?{b}:{a})([{v},...items],[undefined,...indices]))({subject})"
+                        "...(({v})=>((items,X)=>{v}===null?{b}:{a})([{v},...items],[undefined,...X]))({subject})"
                     ),
                     (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
                     _ => return Err("resource region beyond keyed each and option match".into()),

@@ -656,7 +656,7 @@ component App:
     main navigationKey=`${top(nav).id}`:
       button `${n}` press=add
       view:
-        Badge(label="items indices", count=n)
+        Badge(label="items X", count=n)
         Badge(label="Second", count=n)
       for name, i in ["one", "two"] key=name:
         text `${name} ${i}`
@@ -667,7 +667,7 @@ component Badge(label: string, count: number):
     let js = extract_scripts(&crate::expr_tests::build(source).unwrap());
     let row = js
         .split("function ")
-        .find(|f| f.contains("items indices"))
+        .find(|f| f.contains("items X"))
         .unwrap();
     assert!(row.contains("(_,k){") && !row.contains("env.at("), "{row}");
 }
