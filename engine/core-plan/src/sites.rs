@@ -396,6 +396,39 @@ fn owns_ink<'p>(
             .any(|id| shares_ink(&plan.node(id)))
 }
 
+/// A value-only edit preserves stacking if its declaration cannot change a paint fact
+/// or the display that makes its children flex or grid items.
+fn dynamic_stacking(plan: &Plan, node: &NodesRow) -> bool {
+    use exact_schema::{PropId as P, StyleId as S};
+    const STYLES: [u16; 9] = [
+        S::PositionType as u16,
+        S::Display as u16,
+        S::ZIndex as u16,
+        S::Order as u16,
+        S::Opacity as u16,
+        S::TintColor as u16,
+        S::Translate as u16,
+        S::Scale as u16,
+        S::Rotate as u16,
+    ];
+    const PROPS: [u16; 7] = [
+        P::SemanticTag as u16,
+        P::ImageSource as u16,
+        P::Type as u16,
+        P::ButtonStyle as u16,
+        P::BackgroundMaterial as u16,
+        P::Disabled as u16,
+        P::Popover as u16,
+    ];
+    node_bindings(plan, node).any(|b| {
+        let keys = match b.kind {
+            BindingKind::Style => STYLES.as_slice(),
+            BindingKind::Prop => PROPS.as_slice(),
+        };
+        keys.contains(&b.id) && crate::code::Scan::scalar(&plan.code_at(b.expr)).is_none()
+    })
+}
+
 #[derive(Copy, Clone, Default)]
 pub struct Site {
     pub declaration: u32,
@@ -405,6 +438,7 @@ pub struct Site {
     pub root: bool,
     pub clips: Clips,
     pub hidden: bool,
+    pub dynamic_stacking: bool,
     pub placeholder_colour: Option<[u32; 2]>,
     pub press: bool,
     #[cfg(exact_native)]
@@ -473,12 +507,14 @@ impl Site {
         id: exact_plan::NodesId,
         styles: Option<crate::StyleLink>,
         clips: Option<&'static crate::ClipUnit>,
+        stacking: bool,
     ) -> Self {
         let node = p.node(id);
         Self {
             declaration: id.0,
             node_type: node.node_type,
             hidden: false,
+            dynamic_stacking: stacking && dynamic_stacking(p, &node),
             clips: scroll::clips(clips, p, &node),
             #[cfg(exact_native)]
             content_sizing: Self::growing_textarea(p, &node),
