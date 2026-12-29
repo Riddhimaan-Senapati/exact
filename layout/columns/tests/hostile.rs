@@ -527,6 +527,62 @@ fn size_containment_stops_break_propagation_at_the_box() {
 }
 
 #[test]
+fn size_containment_keeps_positioned_content_in_one_column() {
+    for (parent_contained, child_contained, width, expected) in [
+        (
+            true,
+            false,
+            LengthValue::Percent(0.5),
+            &[(0., 20., 100., 18.)][..],
+        ),
+        (false, true, LengthValue::Px(40.), &[(200., 5., 40., 18.)]),
+        (
+            false,
+            false,
+            LengthValue::Px(40.),
+            &[(200., 5., 40., 10.), (400., 0., 40., 8.)],
+        ),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));
+        let mut relative = block(Some(36.));
+        relative.position = Position::Relative;
+        if parent_contained {
+            relative.size_containment_mut();
+        }
+        let parent = tree.insert(Some(root), relative);
+        let mut absolute = block(Some(18.));
+        absolute.position = Position::Absolute;
+        absolute.inset[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        absolute.size[0] = width;
+        if child_contained {
+            absolute.size_containment_mut();
+        }
+        let child = tree.insert(Some(parent), absolute);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let mut pieces = Vec::new();
+        for p in job.arena().get(id).children.iter() {
+            let f = job.arena().get(p.fragment);
+            assert_eq!(f.node, parent);
+            for c in f.children.iter() {
+                let item = job.arena().get(c.fragment);
+                assert_eq!(item.node, child);
+                pieces.push((
+                    (p.offset.x + c.offset.x).to_f64(),
+                    (p.offset.y + c.offset.y).to_f64(),
+                    item.size.width.to_f64(),
+                    item.size.height.to_f64(),
+                ));
+            }
+        }
+        assert_eq!(pieces, expected);
+    }
+}
+
+#[test]
 fn size_containment_balances_with_the_edges_that_cannot_break_away() {
     for (display, count, margin, start, end, heights, expected) in [
         (Display::Block, 3, 0., 9., 13., &[36.][..], 58),

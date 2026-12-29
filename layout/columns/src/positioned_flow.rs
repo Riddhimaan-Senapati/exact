@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn can_place(style: &BoxStyle, outer: &BoxStyle) -> bool {
     style.position == Position::Relative
+        && style.size_containment().is_none()
         && (style.display == Display::Block
             || matches!(style.display, Display::Flex | Display::Grid)
                 && !outer.is_scroll_container()
@@ -127,9 +128,11 @@ impl Columns {
                 let top = original_parent.offset.y + child.offset.y + shift;
                 let mut start = top;
                 let bottom = top + f.size.height;
+                let whole = ctx.tree.style(f.node).size_containment().is_some();
                 let mut ordinal = 0;
                 loop {
-                    let (k, band, end) = self.flow_band(start, _budget);
+                    let (k, band, column_end) = self.flow_band(start, _budget);
+                    let end = if whole { bottom } else { column_end };
                     #[cfg(debug_assertions)]
                     {
                         _budget.layout_work.column_position_pieces += 1;
