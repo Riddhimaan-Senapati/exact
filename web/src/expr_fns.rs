@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Clone)]
 pub(crate) struct Call {
     start: usize,
-    pub(super) end: usize,
+    instructions: usize,
     /// The local or action parameter that holds each argument.
     args: Vec<(Opcode, u64)>,
     body: usize,
@@ -121,7 +121,6 @@ impl Body {
                 let args = call.args.iter().map(|&(op, id)| read(op, id));
                 Some(Call {
                     start: call.start - start,
-                    end: call.end - start,
                     args: args.collect::<Option<_>>()?,
                     ..*call
                 })
@@ -154,7 +153,7 @@ impl Body {
 /// Calls found in the order of their ends, put in the order of their starts.
 fn outer_first(mut calls: Vec<Call>) -> Vec<Call> {
     calls.reverse();
-    calls.sort_by_key(|call| (call.start, std::cmp::Reverse(call.end)));
+    calls.sort_by_key(|call| (call.start, std::cmp::Reverse(call.instructions)));
     calls
 }
 
@@ -189,7 +188,7 @@ impl Bodies {
                     outer: true,
                     encodes_segment,
                     start,
-                    end,
+                    instructions: slice.len(),
                     args: note.params.iter().map(|p| (p.0, u64::from(p.1))).collect(),
                     body: bodies.intern(body),
                 });
@@ -472,6 +471,14 @@ impl Call {
         None
     }
 
+    /// The caller has already read the first instruction. A nested call
+    /// changes its byte offsets but keeps the same instruction count.
+    pub(super) fn skip_body(&self, remaining: &mut impl Iterator) {
+        if self.instructions > 1 {
+            remaining.nth(self.instructions - 2);
+        }
+    }
+
     /// The call as script, or `None` to print its body here: every argument is known, so the
     /// body folds, or one of them can only be read through its projection.
     pub(super) fn print(
@@ -582,13 +589,10 @@ fn shared_lists<'a>(plan: &'a Plan) -> &'a [ConstantList] {
     plan.facts.shared_lists.get_or_init(|| {
         let mut found: Vec<(ConstantList, usize)> = Vec::new();
         let mut count = |ops: &[Instruction], mut calls: &[Call]| {
-            let mut called = 0;
-            for (at, i) in ops.iter().enumerate() {
-                if i.pc < called {
-                    continue;
-                }
+            let mut remaining = ops.iter().enumerate();
+            while let Some((at, i)) = remaining.next() {
                 if let Some(call) = Call::at(plan, &mut calls, i.pc) {
-                    called = call.end;
+                    call.skip_body(&mut remaining);
                 } else if let Some(list) = constant_list(plan, ops, at, false) {
                     match found.iter_mut().find(|(known, _)| *known == list) {
                         Some((_, uses)) => *uses += 1,

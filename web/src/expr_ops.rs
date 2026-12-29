@@ -220,7 +220,7 @@ pub(super) fn lower_ops(
         || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
     // Keep branch, opcode and result temporaries off the stack while
     // recursively lowering the body of an uncached derive.
-    let mut remaining = ops.iter().enumerate().peekable();
+    let mut remaining = ops.iter().enumerate();
     while let Some((at, i)) = remaining.next() {
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
         let mut close_branches = || -> Checked<()> {
@@ -397,7 +397,7 @@ pub(super) fn lower_ops(
                     save(&mut value, &mut statements);
                 }
                 stack.push(value);
-                while remaining.next_if(|(_, i)| i.pc < shared.end).is_some() {}
+                shared.skip_body(&mut remaining);
                 continue;
             }
         }
