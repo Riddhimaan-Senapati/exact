@@ -289,23 +289,38 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
     let mut order = exact_core::demand::bindings::DependencyOrder::new(n + resources);
     let mut dependencies = |i, body| {
         let mut reads_producer = false;
-        Scan::default().walk(&p.code_at(body), |s| {
-            let source = match s.op {
-                Opcode::LoadDerive => s.args[0] as usize,
+        let bytes = p.code_at(body);
+        // This code has passed validation. Only producer indices enter the
+        // graph. Give nullary opcodes and numbers constant strides.
+        let mut code = &*bytes;
+        while let Some((&byte, operands)) = code.split_first() {
+            let op = Opcode::from_wire(byte).expect("validated opcode");
+            if op != Opcode::LoadDerive && !(DATA && exact_core_eval::reads_resource(op)) {
+                code = match op.encoded_len() {
+                    1 => operands,
+                    9 => &code[9..],
+                    len => &code[len..],
+                };
+                continue;
+            }
+            let (index, rest) = operands.split_first_chunk().expect("validated producer");
+            code = rest;
+            let index = u32::from_le_bytes(*index) as usize;
+            let source = match op {
+                Opcode::LoadDerive => index,
                 Opcode::LoadResource
                 | Opcode::CurrentResource
                 | Opcode::FailedResource
                 | Opcode::FailureResource
-                    if DATA && deferred(s.args[0] as usize) =>
+                    if deferred(index) =>
                 {
-                    return
+                    continue
                 }
-                op if DATA && exact_core_eval::reads_resource(op) => n + s.args[0] as usize,
-                _ => return,
+                _ => n + index,
             };
             order.reads(i, source);
             reads_producer = true;
-        });
+        }
         reads_producer
     };
     for (i, row) in p.derives.iter().enumerate() {

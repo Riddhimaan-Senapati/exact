@@ -1021,6 +1021,53 @@ fn image_errors_require_a_provider_and_an_image_target() {
 }
 
 #[test]
+fn every_settlement_load_has_one_index() {
+    for op in Opcode::ALL {
+        if op == Opcode::LoadDerive || exact_core_eval::reads_resource(op) {
+            assert!(
+                matches!(op.operands(), [exact_plan::Operand::Idx(_)]),
+                "{op:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_deferred_value_breaks_a_cycle_but_its_pending_flag_does_not() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, TypeKind};
+    let mut b = PlanBuilder::new(1, 1);
+    b.node(0, None, None, 0, &[], &[], None);
+    let flag = b.primitive(TypeKind::Bool);
+    let source = b.resource("wind", "gust", &[], flag, None);
+    let mut value = Asm::new();
+    value.load_resource(source);
+    let body = b.code(value);
+    let windy = b.derive("windy", flag, body);
+    let mut gate = Asm::new();
+    gate.number(1.0).number(2.0).simple(Opcode::Lt);
+    gate.load_derive(windy).simple(Opcode::Eq);
+    let guard = b.code(gate);
+    b.set_resource_gate(source, guard);
+    let p = b.finish().unwrap();
+    assert_eq!(
+        deferred_evaluation_order(&p, |_| false),
+        Err("derives.cycle")
+    );
+    assert_eq!(deferred_evaluation_order(&p, |_| true), Ok(vec![0, 1]));
+
+    let mut b = PlanBuilder::from_plan(p);
+    let mut status = Asm::new();
+    status.pending_resource(source);
+    let body = b.code(status);
+    b.set_derive_body(windy, body);
+    let p = b.finish().unwrap();
+    assert_eq!(
+        deferred_evaluation_order(&p, |_| true),
+        Err("derives.cycle")
+    );
+}
+
+#[test]
 fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
     let mut p = hello();
     let one = p.bindings.get(0).unwrap();
