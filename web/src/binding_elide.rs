@@ -131,7 +131,9 @@ fn scalar_leaf(plan: &Plan, code: Code, mut allow_derive: bool) -> Option<()> {
             // A computed binding already reads an eager derive to check its key.
             // Conditional keys can omit that read and repeated uses can share it.
             Opcode::LoadDerive if allow_derive && ops.len() > 2 => {
-                if !scalar(plan.derives.get(id)?.ty)
+                let derive = plan.derives.get(id)?;
+                if !scalar(derive.ty)
+                    || !crate::derive::effects(plan, derive.body).nonliteral
                     || ops.iter().any(|i| {
                         matches!(
                             i.op,

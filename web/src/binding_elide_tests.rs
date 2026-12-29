@@ -156,6 +156,7 @@ fn scalar_work_can_use_one_eager_derive_without_another_cache() {
   derive next = count == 1 ? 2 : count
   derive saved = names
   derive inverse = 1 / count
+  derive fixed = 8
   view:
     column:
       text `${!selected}`
@@ -165,6 +166,7 @@ fn scalar_work_can_use_one_eager_derive_without_another_cache() {
       text `${next + next}`
       text `${saved == names}`
       text `${inverse + 1}`
+      text `${count + fixed}`
 "#;
     let compiled = contract::compile(src).unwrap();
     let mut plan = Plan::new(&compiled);
@@ -181,11 +183,11 @@ fn scalar_work_can_use_one_eager_derive_without_another_cache() {
     };
     assert_eq!(
         decisions(&scope, false),
-        [true, true, true, false, false, false, false]
+        [true, true, true, false, false, false, false, false]
     );
-    assert_eq!(decisions(&scope, true), [false; 7]);
+    assert_eq!(decisions(&scope, true), [false; 8]);
     scope.visit = Some("visit");
-    assert_eq!(decisions(&scope, false), [false; 7]);
+    assert_eq!(decisions(&scope, false), [false; 8]);
 }
 
 #[test]
