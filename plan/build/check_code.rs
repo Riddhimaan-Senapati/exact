@@ -4,6 +4,18 @@ use super::{parse_codec, Codec, Opcode};
 use std::fmt::Write as _;
 
 pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
+    // A plain instruction needs only a length check. Leave table references,
+    // jumps, extensions and unknown bytes to the full decoder.
+    let mut widths = [0u8; 256];
+    for op in opcodes.iter().filter(|op| op.format_extension.is_none()) {
+        widths[op.wire_id] = match op.operands.as_slice() {
+            [] => 1,
+            [arg] if arg == "u8" => 2,
+            [arg] if arg == "u16" => 3,
+            _ => 0,
+        };
+    }
+    let _ = writeln!(w, "    const PLAIN_WIDTH: [u8; 256] = {widths:?};");
     w.push_str(
         r#"
     /// Validate one body, including its operands and final return.
@@ -93,8 +105,14 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
             if keyed.is_some() {
                 continue;
             }
-            if let Some(word) = boundaries.get_mut(at / 64) {
+            // Consume plain instructions without redispatching. Keep the last
+            // opcode in the main loop for the final return check.
+            while let Some(word) = boundaries.get_mut(at / 64) {
                 *word |= 1 << (at % 64);
+                if bytes.len() - at <= 3 { break; }
+                let width = Self::PLAIN_WIDTH[bytes[at] as usize];
+                if width == 0 { break; }
+                at += width as usize;
             }
         }
         if last != Opcode::Return as u8 { return Err(CodeError::NoReturn); }

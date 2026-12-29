@@ -555,6 +555,31 @@ fn control_flow_is_forward_only_and_instruction_aligned() {
 }
 
 #[test]
+fn jumps_may_land_between_simple_instructions_but_not_inside_operands() {
+    let mut plan = Plan::default();
+    for pc in [0, 55, 56] {
+        for skip in 0..=6 {
+            let target = (pc + 5 + skip) as u32;
+            let bytes = plan.code.to_mut();
+            bytes.clear();
+            bytes.resize(pc, Opcode::Unit as u8);
+            bytes.push(Opcode::Jump as u8);
+            bytes.extend(target.to_le_bytes());
+            bytes.extend([Opcode::LoadLocal as u8, 0, 0]);
+            bytes.extend([Opcode::Bool as u8, 1, Opcode::Unit as u8]);
+            bytes.push(Opcode::Return as u8);
+            let len = bytes.len() as u32;
+            let result = plan.check_code(Code { offset: 0, len });
+            if matches!(skip, 0 | 3 | 5 | 6) {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert_eq!(result, Err(CodeError::BadJump { pc, target }));
+            }
+        }
+    }
+}
+
+#[test]
 fn region_topology_and_timer_progress_are_validated() {
     let plan = sample();
     let mut no_arms = plan.clone();
