@@ -249,19 +249,24 @@ impl Pass<'_> {
         }
         self.graph.count(a.size());
         a.steps = self.graph.pair(Op::Maximum, a.steps, b.steps);
-        for (a, b) in a
+        for (left, right) in a
             .stack
             .iter_mut()
-            .chain(&mut a.locals)
-            .zip(b.stack.into_iter().chain(b.locals))
+            .zip(&b.stack)
+            .chain(a.locals.iter_mut().zip(&b.locals))
         {
-            *a = self.either(*a, b);
+            *left = self.either(*left, *right);
         }
         Some(a)
     }
 
     /// The join of two branches' values. It keeps an origin that both have.
     fn either(&mut self, a: Value, b: Value) -> Value {
+        // Joining two equal number literals can still establish a nonnegative bound.
+        if a == b && !a.nonnegative() {
+            self.graph.count(1);
+            return a;
+        }
         let origin = if a.origin == b.origin {
             a.origin
         } else {
@@ -994,4 +999,14 @@ impl Pass<'_> {
         let charge = self.graph.charge(steps.unwrap_or(ZERO), remedy);
         (value, charge, steps.is_some())
     }
+}
+
+#[test]
+fn a_branch_distinguishes_signed_zeros_and_proves_a_nonnegative_bound() {
+    let builder = exact_plan::builder::PlanBuilder::new(0, 0);
+    let mut pass = Pass::new(builder.plan());
+    let zero = pass.number(0.0);
+    let negative = pass.number(-0.0);
+    assert!(pass.either(zero, zero).form == Form::Nonnegative);
+    assert!(pass.either(zero, negative).literal == Literal::Other);
 }

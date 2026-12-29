@@ -643,7 +643,7 @@ impl PartialEq for Literal {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Value {
     pub(super) size: Quantity,
     pub(super) form: Form,
