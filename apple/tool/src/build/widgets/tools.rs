@@ -245,7 +245,7 @@ struct {intent}: ForegroundContinuableIntent {{
         }
     }
     if !shortcuts.is_empty() {
-        swift += &format!("struct ToolShortcuts: AppShortcutsProvider {{\n  static var appShortcuts: [AppShortcut] {{\n{shortcuts}  }}\n}}\n");
+        swift += &format!("struct ToolShortcuts: AppShortcutsProvider {{\n  static nonisolated var appShortcuts: [AppShortcut] {{\n{shortcuts}  }}\n}}\n");
     }
     Ok(Some(Tools {
         swift,
@@ -274,7 +274,7 @@ component Shelf:
         "app":{"id":"org.example.shelf","name":"Shelf"},
         "host":{"ios":{"minimumOS":"17.0"}},
         "intents":{"entities":{"book":{"title":"Book","rows":"bookRows"}},
-          "tools":{"logPages":{"title":"Log Pages","apple":{},"parameters":{
+          "tools":{"logPages":{"title":"Log Pages","apple":{"phrases":["Log pages in ${applicationName}"]},"parameters":{
             "id":{"title":"Book","entity":"book"},"page":{"title":"Page","type":"integer"}
           }}}},
         "widgets":[{"kind":"library","component":"Card","props":"Props","refresh":"timeline",
@@ -299,6 +299,8 @@ component Shelf:
     let page = swift.find("arguments.integer(arg_input_page)").unwrap();
     assert!(id < page && page < swift.rfind("try await callTool(").unwrap());
     assert!(!swift.contains("ReturnsValue<Double>"));
+    assert!(swift.contains("static nonisolated var appShortcuts"));
+    assert!(swift.contains(r#"phrases: ["Log pages in \(.applicationName)"]"#));
     json["intents"]["tools"]["logPages"]["parameters"]["page"] = json!({"title":"Page"});
     assert!(compile(&json)
         .unwrap()
