@@ -508,6 +508,9 @@ fn version_inputs(
 ) -> Result<VersionInputs, String> {
     let mut values = BTreeSet::new();
     let mut fields = BTreeMap::new();
+    // Keep a scalar's field across a list boundary. A visit mask must still
+    // recognize the field when the row read is outside the active arm.
+    let mut row = kind == Version::Resource;
     if kind == Version::Full && plan.facts.replies.reads_live_markdown(&codes) {
         values.insert("!!liveReader".to_owned());
     }
@@ -523,6 +526,7 @@ fn version_inputs(
             .map(Result::unwrap)
             .peekable();
         while let Some(i) = ops.next() {
+            row |= matches!(i.op, Opcode::LoadItem | Opcode::LoadIndex);
             let id = i.args[0] as u32;
             if i.op == Opcode::LoadDerive {
                 if !derives.insert(id) {
@@ -582,10 +586,11 @@ fn version_inputs(
                     .peek()
                     .filter(|op| op.op == Opcode::Field)
                     .map(|op| op.args[0] as usize)
-                    .filter(|&key| {
-                        plan.field_type(ty, key).is_some_and(|field| {
-                            plan.type_(field).kind == exact_plan::TypeKind::List
-                        })
+                    .and_then(|key| {
+                        let field = plan.field_type(ty, key)?;
+                        let list = plan.type_(field).kind == exact_plan::TypeKind::List;
+                        (list || plan.str(plan.resources[id as usize].source) == "exactSurface")
+                            .then_some((key, list))
                     });
                 // A visit arm may read one field while the enclosing view reads several.
                 // Mark both as active so the visit guard also keeps the whole resource.
@@ -607,8 +612,8 @@ fn version_inputs(
     }
     // Keep one input per resource even on a view that reads many fields.
     values.extend(fields.into_iter().map(|(value, field)| match field {
-        Some(key) => format!("{value}?.[{key}]"),
-        None => value,
+        Some((key, list)) if list || row => format!("{value}?.[{key}]"),
+        _ => value,
     }));
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller
