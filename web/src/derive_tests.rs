@@ -842,3 +842,49 @@ try {{
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn repeated_reads_register_once_per_owner_without_skipping_new_inputs() {
+    let compiled = contract::compile("component App\n  view\n    text \"Index\"\n").unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.cache_journal.set(true);
+    let script = r#"
+let adds=0;
+class Set extends globalThis.Set {
+  add(key){adds++;return super.add(key)}
+}
+function read(key,n){
+  if(derived(0,key,[n],()=>n)!==n)throw Error('stale result');
+}
+function rows(keys){
+  routeSeen=scopeNew();
+  for(const key of keys)scopeCapture(key,()=>{
+    for(const n of [1,1,2,2]){
+      read('',n);
+      read(key,n);
+    }
+  });
+  scopeRetire(acceptedScope,routeSeen);
+  acceptedScope=routeSeen;
+}
+rows(['a','b']);
+if(adds!==4)throw Error('expected four registrations, saw '+adds);
+cacheUndo=[];
+routeSeen=scopeNew();
+read('',3);
+read('c',3);
+cacheRefuse();
+rows(['b']);
+if(deriveCache.size!==2||!deriveCache.has('0|'))throw Error('lost shared result');
+rows([]);
+if(deriveCache.size||cacheRefs.size)throw Error('orphaned result');
+"#;
+    crate::tests::run_js(&format!(
+        "{}{}{}{}{script}",
+        crate::bindings::EQUALITY,
+        crate::bindings::scope_runtime(&plan, "", None),
+        crate::bindings::field_runtime(&plan, true),
+        for_page(&plan, true, true, false)
+    ));
+}

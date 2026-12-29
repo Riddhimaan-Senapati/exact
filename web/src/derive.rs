@@ -49,22 +49,28 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, None)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(scoped, journal, root_only, Some(plan))
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(scoped: bool, journal: bool, root_only: bool, plan: Option<&Plan>) -> String {
+    let scoped = scoped && !root_only;
+    let repeated =
+        scoped && plan.is_some_and(|p| !p.facts.development && crate::tx_opt::fast_scopes(p));
     select(
         include_str!("derive.js"),
         &[
-            ("groups", groups),
+            ("groups", plan.is_some_and(group_lists)),
+            // Remember a token, never the owning scope: one shared entry must
+            // not keep a retired reader and its children alive.
+            ("repeated", repeated),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
-            ("scoped", scoped && !root_only),
+            ("scoped", scoped),
         ],
     )
 }

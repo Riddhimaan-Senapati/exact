@@ -11,4 +11,12 @@ const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal
   }
   return same?a:out??b;
 }
-/*}else{*//*}groups*/function derived(id,key,inputs,compute/*groups{*/,groups/*}else{*//*}groups*/){const identity=/*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value});return value;}
+/*}else{*//*}groups*//*repeated{*/const rootNames=[];
+/*}else{*//*}repeated*/function derived(id,key,inputs,compute/*groups{*/,groups/*}else{*//*}groups*/){/*repeated{*/
+const identity=key===''?(rootNames[id]??=id+'|'):id+'|'+key,old=deriveCache.get(identity);
+const owner=routeSeen.deriveOwner??={},tag=old?.tag??'d|'+identity;
+if(old?.owner!==owner){
+  (routeSeen.entries??=new Set()).add(tag);
+  if(old)old.owner=owner;
+}
+/*}else{*/const identity=/*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);/*}repeated*/if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value/*repeated{*/,owner,tag/*}else{*//*}repeated*/});return value;}
