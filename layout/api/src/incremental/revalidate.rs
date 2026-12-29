@@ -31,6 +31,7 @@ impl LayoutJob {
         Box::pin(async move {
             finished!(self, "txn_revalidate_roots", "turn");
             self.state.placed.get_mut().clear();
+            self.state.arena.expect(self.tree.most_boxes());
             self.state.txn.validating = true;
             let result = self.validate(roots, slices).await;
             self.state.txn.validating = false;
@@ -72,11 +73,17 @@ impl LayoutJob {
 
     /// Whether `node`, or a box around it, no longer stands at its content height, where the parent
     /// kept that layout at the same height, once definite, and now asks again; or no longer keeps
-    /// its content width at the height that the parent gave it.
+    /// its content width at the height that the parent gave it. A column stands there with an item
+    /// that fills it, but not once another box is in it.
     fn was_kept_at_its_height(&self, mut node: NodeKey) -> bool {
-        // A turn of new texts alone leaves what stands. Without the hint nothing in a box follows
-        // its height.
-        while self.state.txn.other_dirty && self.tree.hints(node).intrinsic_depends_on_block != 0 {
+        // A turn of new texts alone leaves what stands.
+        while self.state.txn.other_dirty {
+            // Without either nothing in a box follows its height.
+            let info = self.tree.node_info(node);
+            let depends = info.hints.intrinsic_depends_on_block != 0;
+            if !depends && !info_may_read_basis(&info, 1) {
+                return false;
+            }
             let Some(parent) = self.tree.parent(node) else {
                 return false;
             };
@@ -104,7 +111,8 @@ impl LayoutJob {
             let obs = self.state.caches.observation(&node);
             if gives
                 && obs.is_some_and(|obs| !asked(obs))
-                && !stands_at_content_height(&self.tree, &self.state.arena, node, false)
+                && (!stands_at_content_height(&self.tree, &self.state.arena, node, false)
+                    || reads_percent_inside(&self.tree, &info, 1, style.max_size[1].is_auto()))
             {
                 return true;
             }
@@ -226,7 +234,10 @@ impl LayoutJob {
         self.state.txn.as_wide = AsWide::No;
         if !self.state.txn.other_dirty && self.state.txn.dirty.len() == 1 {
             let leaf = *self.state.txn.dirty.last_mut().expect("one");
-            self.keep_widths_beside(leaf);
+            // The turn may also have removed it.
+            if self.tree.contains(leaf) {
+                self.keep_widths_beside(leaf);
+            }
             if slices.unbounded() {
                 self.state.txn.as_wide = AsWide::Ask;
             }
@@ -410,7 +421,13 @@ impl LayoutJob {
                         // record. The parent asks anew, and only at the width it has now.
                         || self.state.any_widths
                             && obs.asked_at_several_widths(&self.state.arena)
-                            && self.is_large(node);
+                            && self.is_large(node)
+                        // Before a wrapping column has a width, the general solver only measures it
+                        // and leaves out what the height of an item gives its width. The column
+                        // counts as one such box itself.
+                        || wraps_as_column(self.tree.style(node))
+                            && self.tree.hints(node).intrinsic_depends_on_block > 1
+                            && obs.asked_before_its_width(&self.state.arena);
                     debug_assert!(
                         walked.is_none() || self.asked_by_accepted_layout(node, obs, true)
                     );

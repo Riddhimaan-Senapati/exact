@@ -130,6 +130,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         IOS_DEVELOPMENT,
         "exact_typography",
         "exact_pointer_samples",
+        "exact_update_refusals",
         "exact_layout_pan",
     ] {
         assert!(dev.iter().any(|a| a.contains(cfg)), "{cfg} in {dev:?}");
@@ -762,6 +763,53 @@ fn native_archive_args(app: &exact_plan::Plan, hints: bool) -> Vec<String> {
 }
 
 #[test]
+fn only_a_pinch_handler_links_its_reports() {
+    for handler in ["", "pinch=zoom", "pinchrelease=zoom"] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state size = 1
+  action zoom(scale: number, x: number, y: number):
+    size = scale
+  view:
+    column gesture="pinch" {handler}:
+      text `${{size}}`
+"#
+        ))
+        .unwrap();
+        let args = native_archive_args(&plan, false);
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_pinch")),
+            !handler.is_empty(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn only_a_foreground_event_links_the_emission_entry() {
+    let fixtures = root().join("modules/packages/notifications/tests");
+    for (fixture, hears) in [("shows", true), ("clicks", false)] {
+        let dir = fixtures.join(fixture);
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&dir.join("app.contract"), "ios").unwrap()
+        else {
+            panic!("expected an ordinary app")
+        };
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.select_plan_providers(&plan, &serde_json::Value::Null, &dir, (false, false, false))
+            .unwrap();
+        let archive = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+        assert!(archive.app_modules);
+        assert_eq!(
+            archive
+                .product_rustflags()
+                .contains(&"exact_module_emissions"),
+            hears
+        );
+    }
+}
+
+#[test]
 fn a_window_listener_selects_a_shown_key_session_without_fields() {
     for (event, expect) in [
         ("", false),
@@ -819,6 +867,7 @@ fn bar_menu_reader_only_enters_selected_products() {
         own.config.uikit.leading_titles = !enabled;
         own.config.uikit.title_editor = enabled;
         own.config.title_segments = enabled;
+        own.config.uikit.title_group = enabled;
         own.config.uikit.sheet_stops = enabled;
         own.config.uikit.shared_elements = enabled;
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
@@ -834,6 +883,7 @@ fn bar_menu_reader_only_enters_selected_products() {
         assert_eq!(selected("exact_leading_titles"), !enabled);
         assert_eq!(selected("exact_title_editor"), enabled);
         assert_eq!(selected("exact_title_segments"), enabled);
+        assert_eq!(selected("exact_title_group"), enabled);
         assert_eq!(selected("exact_sheet_stops"), enabled);
         assert_eq!(selected("exact_shared_elements"), enabled);
     }
@@ -904,7 +954,7 @@ fn only_a_field_with_a_list_links_suggestions() {
 #[test]
 fn date_metrics_capture_each_language_that_a_date_can_have() {
     let file = root().join("semantics/corpus/localized/texts.contract");
-    let source = "component App:\n  view:\n    column lang=\"zh-Hant-x-long-tag\":\n      text t(\"plain\")\n      input type=\"date\" aria-label=\"Day\"\n";
+    let source = "component App:\n  view:\n    column -exact-max-text-size=\"large\" lang=\"zh-Hant-x-long-tag\":\n      text t(\"plain\")\n      input type=\"date\" aria-label=\"Day\"\n";
     let app = contract::compile_path_source(&file, source).unwrap();
     let mut links = String::new();
     button_metrics::content(&app).emit(false, &mut Vec::new(), &mut String::new(), &mut links);
@@ -914,6 +964,49 @@ fn date_metrics_capture_each_language_that_a_date_can_have() {
     assert!(tags.len() > 2);
     let expected = format!("let dateLanguages = {tags:?}\n");
     assert!(links.contains(&expected), "{links}");
+    assert!(
+        links.contains("let admittedButtonLimits: [UInt32] = [4]"),
+        "{links}"
+    );
+}
+
+#[test]
+fn menus_capture_option_titles_in_each_language() {
+    let file = root().join("semantics/corpus/localized/texts.contract");
+    let source = r#"component App:
+  view:
+    select aria-label="Choice":
+      option t("plain") value="a"
+"#;
+    let plan = contract::compile_path_source(&file, source).unwrap();
+    let mut links = String::new();
+    button_metrics::content(&plan).emit(false, &mut Vec::new(), &mut String::new(), &mut links);
+    for table in &plan.locales {
+        let title = plan.localized(plan.str(table.name), "plain").unwrap();
+        assert!(links.contains(title), "missing {title} in {links}");
+    }
+}
+
+#[test]
+fn only_limits_above_measured_controls_get_snapshots() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      text "Aside" -exact-max-text-size="small"
+      input type="date" aria-label="Day"
+      input type="checkbox" aria-label="Done"
+      select aria-label="Choice":
+        option "Alpha"
+"#,
+    )
+    .unwrap();
+    let mut links = String::new();
+    button_metrics::content(&plan).emit(false, &mut Vec::new(), &mut String::new(), &mut links);
+    assert!(
+        links.contains("typealias SessionButtonSnapshot = FormMetrics"),
+        "{links}"
+    );
 }
 
 #[test]
@@ -952,7 +1045,8 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
         own.select_app_providers(&app, &serde_json::Value::Null, true).unwrap();
         assert_eq!(own.config.uikit.date_metrics, day, "{element}");
-        assert_eq!(own.config.uikit.button_metrics, day, "{element}");
+        let popup = element.starts_with("select");
+        assert_eq!(own.config.uikit.button_metrics, day || popup, "{element}");
         if day {
             let mut links = String::new();
             button_metrics::content(&app).emit(false, &mut sources, &mut String::new(), &mut links);
@@ -972,7 +1066,7 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
         for (file, linked) in [
             ("DatePicker.swift", day),
             ("DateMetrics.swift", day),
-            ("TextSizeCategory.swift", day),
+            ("TextSizeCategory.swift", day || popup),
             ("MultipleDates.swift", multiple),
             ("PickerButton.swift", button),
             ("TimePicker.swift", time || date_time),
@@ -1150,6 +1244,13 @@ fn ios_products_link_control_measurements_and_markdown_runs_independently() {
         (select, "exact_select_control"),
         (toggle, "exact_switch_control"),
         (list, "exact_grouped_rows"),
+        (
+            app(r#"list listStyle="inset-grouped":
+      section:
+        header:
+          text "Language""#),
+            "exact_grouped_labels",
+        ),
         (markdown, "exact_apple_markdown"),
         (card, "exact_swipe_toggles"),
         (
@@ -1175,6 +1276,7 @@ fn ios_products_link_control_measurements_and_markdown_runs_independently() {
         ("rust-native", "inputs"),
         &Selected::of(&BuildAction::LinkOwn(Own::DynamicCore)),
     );
+    assert!(dev.iter().any(|arg| arg.contains("exact_checkbox_control")));
     for (_, flag) in cases {
         assert!(
             dev.iter().any(|arg| arg.contains(flag)),
@@ -1202,6 +1304,16 @@ component App:
 }
 
 #[test]
+fn an_app_with_a_library_needs_the_standard_library() {
+    let plan = contract::compile("component App:\n  view:\n    text \"Hi\"\n").unwrap();
+    let own = registered_product(&plan, Own::Core, false, false);
+    let mut archive = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
+    assert!(archive.uses_no_std());
+    archive.app_code = true;
+    assert!(!archive.uses_no_std());
+}
+
+#[test]
 fn standalone_uikit_links_root_settings_only_for_kept_values() {
     let tables = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../semantics/corpus/localized/texts.contract");
@@ -1213,6 +1325,10 @@ fn standalone_uikit_links_root_settings_only_for_kept_values() {
     };
     for (source, expected) in [
         (size(" persist"), true),
+        (
+            size(" persist").replace("  view", "  action clear\n    forget size\n  view"),
+            true,
+        ),
         (size(" restore"), false),
         (size(""), false),
         (language("setLocale(\"fr\")"), true),
@@ -1225,6 +1341,10 @@ fn standalone_uikit_links_root_settings_only_for_kept_values() {
         assert_eq!(
             args.iter().any(|a| a.contains("exact_root_settings")),
             expected
+        );
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_forget")),
+            source.contains("forget size")
         );
         let restore = plan.has_restoration_state();
         assert_eq!(
@@ -1350,4 +1470,15 @@ fn canvas_queries_use_the_drawers_archive() {
         .configure_plan_providers(&plan, &manifest.json, (true, false, false))
         .unwrap();
     assert_eq!(product.own, None);
+}
+
+#[test]
+fn quick_look_requires_a_preview() {
+    let mut product = Selected::of(&BuildAction::Link);
+    for show in [false, true] {
+        product.config.uikit.show_file = show;
+        let mut args = Vec::new();
+        product.link_frameworks(false, true, &mut args);
+        assert_eq!(args.iter().any(|arg| arg == "QuickLook"), show);
+    }
 }

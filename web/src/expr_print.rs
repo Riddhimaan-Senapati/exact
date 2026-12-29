@@ -91,9 +91,10 @@ impl Condition {
     }
 
     pub(super) fn branch(&self, yes: &str, no: &str) -> String {
-        let body = format!("if({}){{{yes}}}else{{{no}}}", self.js);
+        let between = if no.is_empty() { "" } else { "}else{" };
+        let body = ["if(", &self.js, "){", yes, between, no, "}"].concat();
         match &self.subject {
-            Some(s) => format!("{{const {}={};{body}}}", s.name, s.argument),
+            Some(s) => ["{const ", &s.name, "=", &s.argument, ";", &body, "}"].concat(),
             None => body,
         }
     }
@@ -103,16 +104,18 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     let negated = condition
         .strip_prefix("(!")
         .and_then(|test| test.strip_suffix(')'));
-    // A known right side that decides nothing leaves the left side.
+    // The short arm supplies a literal. Older plans repeat the left operand.
+    if yes == "true" && no == "false" {
+        return condition.into();
+    }
     if yes == "true" && condition == no || yes == "false" && negated == Some(no) {
         return no.into();
     }
-    // A short-circuit branch keeps its left operand on the stack. Printing
-    // that operand twice doubles the script at each link in a chain.
-    // Keep the established spelling for a single test. Fold a conjunction
-    // when its operand already contains a branch.
-    if condition == no && (no.contains('?') || no.contains("||") || no.contains("&&")) {
-        return format!("({no}&&{yes})");
+    if no == "false" || condition == no {
+        return format!("({condition}&&{yes})");
+    }
+    if yes == "true" {
+        return format!("({condition}||{no})");
     }
     if negated == Some(no) {
         return format!("({no}||{yes})");
@@ -272,36 +275,53 @@ pub(crate) fn event_arguments(
     } else {
         (handler.args, body)
     };
-    let authored = args.len as usize;
-    if authored == 0 {
+    if args.len == 0 {
         return body;
     }
     let mut scope = scope.clone();
     scope.ordered = true;
-    let mut parameters = Vec::with_capacity(authored);
-    let mut values = Vec::with_capacity(authored);
+    let (bindings, checks, end) = action_arguments(plan, handler.action, args, |_, code| {
+        census.expression(plan, code, &scope, site)
+    });
+    bindings + &checks + &body + &end
+}
+
+// Return the bindings, checks and closing code separately. A callback can
+// stop propagation between evaluating all its arguments and checking them.
+pub(crate) fn action_arguments(
+    plan: &Plan,
+    action: exact_plan::ActionsId,
+    args: exact_plan::ArgsRange,
+    mut expression: impl FnMut(usize, Code) -> String,
+) -> (String, String, String) {
+    use std::fmt::Write;
+    let params = plan.action(action).params;
+    let mut bindings = String::new();
     let mut checks = String::new();
-    for (index, (arg, param)) in args.iter().zip(action.params.iter()).enumerate() {
+    for (index, (arg, param)) in args.iter().zip(params.iter()).enumerate() {
         let code = plan.arg(arg).expr;
-        let mut value = census.expression(plan, code, &scope, site);
-        let local = format!("p{index}");
+        let mut value = expression(index, code);
         let place = finite_writes::Site::Argument(code);
-        if let Some(check) = finite_writes::argument_check(plan, handler.action, param, place) {
+        if let Some(check) = finite_writes::argument_check(plan, action, param, place) {
             let name = quote(plan.str(plan.param(param).name));
-            if authored == 1 {
+            if args.len == 1 {
                 value = format!("{check}({value},{name})");
             } else {
-                checks.push_str(&format!("{check}({local},{name});"));
+                checks.push_str(&format!("{check}(p{index},{name});"));
             }
         }
-        parameters.push(local);
-        values.push(value);
+        // Keep the compact single call. The extra declaration costs more
+        // after compression on pages with a pair of navigation buttons.
+        if args.len == 1 {
+            return ("((p0)=>{".into(), checks, format!("}})({value});"));
+        }
+        bindings.push_str(if index == 0 { "const " } else { "," });
+        write!(bindings, "p{index}={value}").unwrap();
     }
-    format!(
-        "(({})=>{{{checks}{body}}})({});",
-        parameters.join(","),
-        values.join(",")
-    )
+    if !bindings.is_empty() {
+        bindings.push(';');
+    }
+    (bindings, checks, String::new())
 }
 
 pub(super) fn load_slot(
@@ -345,6 +365,23 @@ pub(super) fn load_slot(
     })
 }
 
+// Only skip later rows for comparisons that cannot refuse or run another callback.
+pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> bool {
+    use Opcode::*;
+    for op in ops {
+        if op.pc >= end {
+            return op.pc == end && op.op == Call && op.args[0] == Stdlib::First as u64;
+        }
+        match op.op {
+            LoadLocal | LoadParam | LoadSlot | LoadItem | LoadIndex | LoadBound | Field
+            | Number | Bool | Str | Eq | Ne | Lt | Le | Gt | Ge | Not => (),
+            LoadDerive if !crate::derive::read_may_refuse(plan, op.args[0] as u32) => (),
+            _ => return false,
+        }
+    }
+    false
+}
+
 pub(super) fn selection_slot(
     plan: &Plan,
     code: Code,
@@ -385,8 +422,20 @@ pub(super) fn membership_count(visible: &str, selected: &str, budget: Option<boo
     }
 }
 
-pub(super) fn joins_strings(instruction: &Instruction) -> bool {
-    instruction.op == Opcode::Call && instruction.args[0] == Stdlib::Join as u64
+// A flat list has one root and one node per item. Only text consumes bytes.
+pub(super) fn bounded_list(values: &[Entry]) -> bool {
+    MAX_VALUE_DEPTH > 0
+        && values.len() < MAX_VALUE_NODES as usize
+        && values
+            .iter()
+            .try_fold(MAX_VALUE_BYTES, |left, item| {
+                let bytes = match item.value.as_ref()? {
+                    Value::Bool(_) | Value::Number(_) => 0,
+                    s => s.as_str()?.len(),
+                };
+                left.checked_sub(bytes as u64)
+            })
+            .is_some()
 }
 
 pub(super) fn check_list(plan: &Plan, value: &mut Entry) {
@@ -465,6 +514,7 @@ pub(crate) fn page_read(plan: &Plan, op: Opcode, id: u32) -> Option<String> {
 fn request_scope(plan: &Plan) -> Scope {
     let page = !plan.resource_pages.is_empty();
     Scope {
+        shares_fns: true,
         page,
         turns: page,
         visit: (!plan.visit_inputs.is_empty()).then_some("p0"),
@@ -516,7 +566,7 @@ pub(super) fn list_work(ops: &[Instruction]) -> ListWork {
 
 // Each evaluation gets one counter, shared by calls and their nested callbacks. Only a page of
 // a resource has a limit on the size of a value.
-pub(super) fn list_budget(ops: &[Instruction], page: bool, each: bool) -> String {
+pub(super) fn list_budget(plan: &Plan, ops: &[Instruction], page: bool, each: bool) -> String {
     let mut out = String::new();
     let work = list_work(ops);
     if work != ListWork::None {
@@ -525,19 +575,22 @@ pub(super) fn list_budget(ops: &[Instruction], page: bool, each: bool) -> String
         );
     }
     if work == ListWork::Callbacks && each {
-        out.push_str(concat!(
-            "const $each=(items,filter,fn)=>{let size;const kept=[];",
-            "for(let i=0;i<items.length;i++){$step(1);const v=fn(items[i],i);",
-            "if(filter&&!v)continue;const item=filter?items[i]:v;",
-            "size=pageSize(item,size);kept.push(item)}return kept};"
-        ));
+        if page {
+            out.push_str(concat!(
+                "const $each=(items,filter,fn)=>{let size;const kept=[];",
+                "for(let i=0;i<items.length;i++){$step(1);const v=fn(items[i],i);",
+                "if(filter&&!v)continue;const item=filter?items[i]:v;",
+                "size=pageSize(item,size);kept.push(item)}return kept};"
+            ));
+        } else {
+            Helper::ActionEach.require(plan);
+            out.push_str("const $each=(a,f,g)=>$ae($step,a,f,g);");
+        }
     }
     if page {
         return out;
     }
     out.replace("pageSteps", &MAX_LIST_STEPS.to_string())
-        .replace("let size;", "")
-        .replace("size=pageSize(item,size);", "")
 }
 
 fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Checked<Entry> {
@@ -750,8 +803,7 @@ pub(super) fn call(
                 e.scalar = true;
                 Ok(e)
             } else {
-                let mut args = args.into_iter().map(|a| a.js).collect();
-                Ok(entry(crate::routes::call(plan, f, &mut args)?, false))
+                Ok(entry(crate::routes::call(plan, f, &args)?, false))
             }
         }
         _ => Err(format!("resource standard function:{f:?}")),

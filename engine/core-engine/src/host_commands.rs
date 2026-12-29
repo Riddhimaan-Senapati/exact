@@ -102,7 +102,9 @@ pub enum HostCommand<Id = u32, Target = u32, Field = Id> {
     FocusWindow,
     HideWindow,
     CloseWindow,
-    SetWindowOpacity(u32),
+    SetWindowOpacity(u32, u32),
+    SetWindowAlwaysOnTop(bool),
+    SetWindowIgnoreMouseEvents(bool),
     SetPageZoom(u64),
     /// The window enters or leaves full screen.
     Fullscreen(bool),
@@ -135,6 +137,8 @@ pub enum HostCommand<Id = u32, Target = u32, Field = Id> {
     ShowFile(Box<(String, String)>),
     /// The authored URL. The host checks it, since only the host knows its schemes.
     OpenUrl(String),
+    #[cfg(any(not(exact_core_product), exact_restart_session))]
+    RestartSession(String),
     /// The receiver of a URL result, the address and whether to query without opening.
     #[cfg(any(not(exact_core_product), exact_url_results))]
     UrlResult {
@@ -153,6 +157,16 @@ pub enum HostCommand<Id = u32, Target = u32, Field = Id> {
     /// ended. Node 0 names no element, so nothing moves.
     #[cfg(exact_motion_results)]
     AwaitMotion(u32, Id),
+}
+
+#[cfg(exact_motion_results)]
+impl<Target, Field> HostCommand<String, Target, Field> {
+    /// The ticket and the `id` that `motion("id", then=action)` carries.
+    pub(super) fn await_motion(args: &[Value]) -> Option<Self> {
+        let [ticket, id] = args else { return None };
+        let id = id.as_str().unwrap_or_default().to_owned();
+        Some(Self::AwaitMotion(ticket.as_number()? as u32, id))
+    }
 }
 
 pub use exact_scene::selection_payload::RangeMode;
@@ -466,6 +480,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
+    /// The motions that actions await in this scene, for a host that reads them with it. They stay
+    /// until the scene is acknowledged, so a refusal still forgets them.
+    #[cfg(exact_motion_results)]
+    pub fn scene_motions(&self, shown: Acknowledgement) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let flight = self.window.in_flight_host_commands.as_ref();
+        let commands = flight.filter(|(ack, _)| *ack == shown).map(|f| &f.1);
+        commands.into_iter().flatten().filter_map(|c| match *c {
+            AwaitMotion(ticket, node) => Some((ticket, node)),
+            _ => None,
+        })
+    }
+
     /// A sign-out in a `cancel` handler retires the launches before it.
     #[cfg(all(exact_native, not(exact_core_no_std)))]
     pub(super) fn collect_before_cancel(&mut self, event: exact_plan::EventKind) {
@@ -549,7 +575,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 !authored && (appkit || (apple && n == 3) || cfg!(exact_field_commands))
             }
             "flashScrollIndicators" => apple && n == 1,
-            "scrollBy" => Self::HOST_REVEALS && (n == 3 || !apple),
+            "scrollBy" => Self::HOST_REVEALS,
             #[cfg(any(not(exact_core_product), exact_audio_reports, exact_media_seek))]
             "fastSeek" => (apple || cfg!(exact_media_seek)) && !authored && n == 2,
             #[cfg(exact_canvas_capture)]
@@ -569,6 +595,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             name if name.starts_with(exact_plan::SELECTION_THEN) => apple && !authored,
             #[cfg(any(not(exact_core_product), exact_url_results))]
             "canOpenURL" | "openURL" if n == 2 => apple && !appkit && !authored,
+            #[cfg(any(not(exact_core_product), exact_restart_session))]
+            "restartSession" => apple && n == 1,
             "openURL" => {
                 n == 1
                     && (apple || exact_core_plan::ANDROID_URL_BRIDGE || cfg!(feature = "web-links"))
@@ -648,9 +676,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     }
                 }
                 #[cfg(exact_motion_results)]
-                (name, [ticket, id]) if name.starts_with(exact_plan::MOTION_THEN) => {
-                    let ticket = ticket.as_number().expect("the session's ticket") as u32;
-                    AwaitMotion(ticket, id.as_str().unwrap_or_default().to_owned())
+                (name, args) if name.starts_with(exact_plan::MOTION_THEN) => {
+                    let Some(command) = HostCommand::await_motion(args) else {
+                        continue;
+                    };
+                    command
                 }
                 #[cfg(exact_mac_text_export)]
                 ("saveFile", args) => {
@@ -686,6 +716,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         url: url.into(),
                         query: name == "canOpenURL",
                     }
+                }
+                #[cfg(any(not(exact_core_product), exact_restart_session))]
+                ("restartSession", [url]) => {
+                    let Some(url) = url.as_str() else { continue };
+                    let Ok(local) = exact_core_route::canonical_url(&self.plan, Some(url)) else {
+                        continue;
+                    };
+                    RestartSession(local)
                 }
                 ("openURL", [url]) => {
                     let Some(url) = url.as_str() else { continue };
@@ -729,14 +767,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 (exact_core_plan::PAGE_ZOOM_COMMAND, [Value::Number(value)]) => {
                     SetPageZoom(page_zoom(*value))
                 }
-                ("setWindowOpacity", [Value::Number(value)]) => {
+                ("setWindowAlwaysOnTop", [Value::Bool(on)]) => SetWindowAlwaysOnTop(*on),
+                ("setWindowIgnoreMouseEvents", [Value::Bool(on)]) => {
+                    SetWindowIgnoreMouseEvents(*on)
+                }
+                ("setWindowOpacity", [Value::Number(value), rest @ ..]) => {
+                    let duration = fade_duration(rest);
                     // Refuse before rounding a value just outside the range back into it.
                     let opacity = if (0.0..=1.0).contains(value) {
                         *value as f32
                     } else {
                         f32::NAN
                     };
-                    SetWindowOpacity(opacity.to_bits())
+                    SetWindowOpacity(opacity.to_bits(), duration.to_bits())
                 }
                 (name, args) => {
                     let command = if Self::HOST_REVEALS && name == "scrollIntoView" {
@@ -997,6 +1040,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     // Keep the first mounted match that nothing covers: a screen or tab under the open one
     // stays mounted. A match is unique if no other one is as much in the open.
+    #[cfg_attr(not(exact_native), allow(dead_code))]
     pub(super) fn command_targets(&self) -> BTreeMap<String, CommandTarget> {
         self.targets_in_scope(&[])
     }
@@ -1157,6 +1201,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             // The next projection can mount or disable a control, and one press opens one picker.
             #[cfg(any(exact_show_picker, not(exact_core_product)))]
             if matches!(cmd, ShowPicker { .. }) && self.view.status.dirty() {
+                self.window.pending_host_commands.push(cmd);
+                continue;
+            }
+            // So can it start the motion.
+            #[cfg(feature = "motion-results")]
+            if matches!(cmd, AwaitMotion(..)) && self.view.status.dirty() {
                 self.window.pending_host_commands.push(cmd);
                 continue;
             }
@@ -1348,6 +1398,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         },
                     }))
                 }))),
+                #[cfg(any(not(exact_core_product), exact_restart_session))]
+                RestartSession(url) => Some(RestartSession(url)),
                 OpenUrl(url) => Some(OpenUrl(url)),
                 #[cfg(any(not(exact_core_product), exact_url_results))]
                 UrlResult { id, url, query } => {
@@ -1369,7 +1421,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 HideWindow => Some(HideWindow),
                 CloseWindow => Some(CloseWindow),
                 SetPageZoom(bits) => Some(SetPageZoom(bits)),
-                SetWindowOpacity(bits) => Some(SetWindowOpacity(bits)),
+                SetWindowOpacity(bits, ms) => Some(SetWindowOpacity(bits, ms)),
+                SetWindowAlwaysOnTop(on) => Some(SetWindowAlwaysOnTop(on)),
+                SetWindowIgnoreMouseEvents(on) => Some(SetWindowIgnoreMouseEvents(on)),
                 Fullscreen(on) => Some(Fullscreen(on)),
                 #[cfg(exact_motion_transaction)]
                 StillTransitions => (!cfg!(exact_apple_motion)).then_some(StillTransitions),
@@ -1381,7 +1435,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         None => self.departed(&id).unwrap_or(0),
                     };
                     motions.push((ticket, node, id));
-                    Some(AwaitMotion(ticket, node))
+                    // The feature's host asks with `take_awaited_motions`. A native one does not.
+                    cfg!(any(exact_native, not(feature = "motion-results")))
+                        .then_some(AwaitMotion(ticket, node))
                 }
             };
             self.window.resolved_host_commands.extend(command);

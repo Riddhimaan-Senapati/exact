@@ -112,7 +112,7 @@ pub struct Archive {
     pub text_language: bool,
     /// Hold the text of a subtree below a text size category.
     pub text_size_limit: bool,
-    /// Draw the lines of a text in a colour of their own.
+    /// Draw the lines of a text in a colour of their own, or its underline at a distance.
     pub decoration_ink: bool,
     /// Roll the digits of a numeric readout.
     pub numerals: bool,
@@ -249,6 +249,8 @@ pub const FAMILY_HEADINGS: &str = "// family headings\n";
 /// The engine's build input for a plan that sets `accent-color` and paints a colour role that
 /// follows it, on a host whose scene carries pairs of colours.
 pub const ACCENT_ROLES: &str = "// accent roles\n";
+/// The code of a `translate` that calculates with the window or the box.
+pub const TRANSLATE_MATH: &str = "translate_math::<Offsets>(";
 
 /// A replaceable plan or one with a direction-dependent edge needs the inline cascade.
 pub const INLINE_SIDES: &str = "// logical inline sides\n";
@@ -261,6 +263,21 @@ pub const ITEM_ORDER: &str = "// flex and grid item order\n";
 
 /// Fixed products only need `safe` and `unsafe` alignment when a style can have it.
 pub const SAFE_ALIGNMENT: &str = "// safe alignment\n";
+
+/// Stationary keyed rows can refresh one text or style leaf in place.
+pub const LEAF_REFRESH: &str = "// keyed leaf refresh\n";
+
+/// Actions that read the last layout need the frame index.
+pub const LAYOUT_READS: &str = "// action layout reads\n";
+
+/// Keyframes and named timelines share the scene's animation payload.
+pub const KEYFRAME_WIRE: &str = "// keyframe wire\n";
+
+/// Dialog rows resolve named targets, including the ones that accessibility uses.
+pub const DIALOG_ROWS: &str = "// dialog rows\n";
+
+/// Absolute and fixed boxes, including the ones that navigation and top layers create.
+pub const OUT_OF_FLOW: &str = "// out-of-flow layout\n";
 
 /// Fixed products only need the boxes that hold a `position="fixed"` one when a box can be fixed.
 pub const FIXED_BOXES: &str = "// fixed boxes\n";
@@ -278,12 +295,18 @@ pub const REQUEST_BODIES: &str = "// HTTP request bodies\n";
 /// The week's first day needs the regions' table and the person's setting.
 pub const FIRST_DAY: &str = "// first day of the week\n";
 
+/// A native container places roots supplied by Contract.
+pub const NATIVE_SLOTS: &str = "// native slots\n";
+
 /// Fixed products only keep a size apart from the style when a text can shrink to its box.
 pub const TEXT_FIT: &str = "// shrinking text\n";
 
 /// Fixed products only read `font-variant-caps`, `-exact-symbol-variant` and
 /// `-exact-allows-tightening` when a style sets one of them.
 pub const FACE_OPTIONS: &str = "// face options\n";
+
+/// Named view timelines carry the subject’s axis and insets.
+pub const VIEW_TIMELINES: &str = "// named view timelines\n";
 
 /// Only a numeric readout needs a content transition.
 pub const NUMERALS: &str = "// numerals\n";
@@ -294,7 +317,8 @@ pub const TEXT_LANGUAGE: &str = "// text language\n";
 /// Fixed products only limit text sizes when a style sets `-exact-max-text-size`.
 pub const TEXT_SIZE_LIMIT: &str = "// text size limits\n";
 
-/// Fixed products only colour the lines of a text when a style sets `text-decoration-color`.
+/// Fixed products only give the lines of a text a look of their own when a style sets
+/// `text-decoration-color` or `text-underline-offset`.
 pub const DECORATION_INK: &str = "// decoration inks\n";
 
 /// Fixed products only keep room beside a run when an element inside a paragraph has padding.
