@@ -195,7 +195,7 @@ impl PositionedRuns {
         self,
         ctx: &StepContext<'_>,
         containers: &FlowContainers,
-        runs: &mut [(i64, i64)],
+        runs: &mut [U],
     ) {
         let starts = self.anchors.starts(ctx);
         for (&node, c) in containers {
@@ -227,7 +227,7 @@ impl PositionedRuns {
                 } else {
                     child.offset.y
                 };
-                height.0 = height.0.max(i64::from((top + f.size.height).raw()));
+                *height = (*height).max(top + f.size.height);
             }
         }
     }

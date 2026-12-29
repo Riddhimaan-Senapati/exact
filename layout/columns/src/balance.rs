@@ -3,10 +3,9 @@
 //!
 //! The runs between forced breaks are found first, each from one cut at an
 //! unbounded height; the count limits implicit breaks only, so each run
-//! takes a column of its own whatever the count. The implicit breaks the
-//! count leaves go, one at a time, to the run whose columns are tallest;
-//! the tallest column after that, at least the tallest piece no break
-//! enters and at least 1 px, is the first height tried. A height fits when
+//! takes a column of its own whatever the count. The first height tried
+//! fits the runs if each can divide evenly, and is at least the tallest
+//! piece no break enters and at least 1 px. A height fits when
 //! the row's content ends within the column count and no column ended at a
 //! break that violates a break-avoidance or line rule; otherwise it grows
 //! by the least shortage, as the browser's balancer stretches. At the
@@ -53,7 +52,7 @@ enum Stage {
     /// Finding the runs between forced breaks, from `at`.
     Runs {
         at: Option<Resume>,
-        runs: Vec<(i64, i64)>,
+        runs: Vec<U>,
         positions: Option<Box<positioned_flow::PositionedRuns>>,
     },
     /// Trying `low` for the column `column` of the row, from `at`.
@@ -97,6 +96,57 @@ impl RowOverflow {
             }
         }
         (height, false)
+    }
+}
+
+/// The shortest height that shares the runs across `count` tracks.
+/// At height h a run needs ceil(length / h) tracks, at least one
+/// even for an empty run. At most 31 trial heights cover every
+/// positive layout unit regardless of the number of narrow tracks.
+fn balanced_share(runs: &[U], count: i64) -> U {
+    if let [only] = runs {
+        return unit((i64::from(only.raw()) + count - 1) / count);
+    }
+    let tallest = runs.iter().copied().max().unwrap_or(ZERO);
+    if count == runs.len() as i64 || tallest == ZERO {
+        return tallest;
+    }
+    let mut low = 1;
+    let mut high = i64::from(tallest.raw());
+    while low < high {
+        let height = (low + high) / 2;
+        let needed: i64 = runs
+            .iter()
+            .map(|run| ((i64::from(run.raw()) + height - 1) / height).max(1))
+            .sum();
+        if needed <= count {
+            high = height;
+        } else {
+            low = height + 1;
+        }
+    }
+    unit(low)
+}
+
+#[test]
+fn the_initial_share_matches_the_best_distribution_of_tracks() {
+    for heights in [[0, 0, 0], [0, 1, 13], [5, 8, 5], [1, i32::MAX, 7]] {
+        for count in 3..=9 {
+            let mut best = i64::MAX;
+            for a in 1..count - 1 {
+                for b in 1..count - a {
+                    let columns = [a, b, count - a - b];
+                    let tallest = heights
+                        .into_iter()
+                        .zip(columns)
+                        .map(|(h, n)| (i64::from(h) + n - 1) / n)
+                        .max()
+                        .unwrap();
+                    best = best.min(tallest);
+                }
+            }
+            assert_eq!(balanced_share(&heights.map(U::from_raw), count), unit(best));
+        }
     }
 }
 
@@ -184,7 +234,7 @@ impl Balancer {
                     if single {
                         height = height.max(self.end - from.start());
                     }
-                    runs.push((i64::from(height.raw()), 1));
+                    runs.push(height);
                     *at = next;
                     return Ok(None);
                 }
@@ -259,15 +309,15 @@ impl Balancer {
         &mut self,
         ctx: &StepContext<'_>,
         content: &Fragment,
-        mut runs: Vec<(i64, i64)>,
+        runs: Vec<U>,
         row_block: Option<&cut::ConstrainedBlock>,
         pixel: U,
     ) -> Result<Option<U>, LayoutRefusal> {
         let count = self.count.max(runs.len() as i64);
-        let rounded_share = |height: i64, columns: i64| (height + columns - 1) / columns;
-        if self.end <= self.start.start() && (runs.len() == 1 || runs.iter().all(|r| r.0 == 0)) {
+        let share = balanced_share(&runs, count);
+        if self.end <= self.start.start() && (runs.len() == 1 || share == ZERO) {
             // A trailing margin can extend below a lifted block's border box.
-            let mut edges = unit(rounded_share(runs[0].0, count));
+            let mut edges = share;
             let mut overflow = false;
             for (i, c) in content.children.iter().enumerate() {
                 if self.segment.contains(&i) {
@@ -291,17 +341,6 @@ impl Balancer {
             }
             return Ok(Some(edges.min(self.maximum)));
         }
-        let tallest_share = |runs: &[(i64, i64)]| {
-            (0..runs.len())
-                .max_by_key(|&i| rounded_share(runs[i].0, runs[i].1))
-                .unwrap()
-        };
-        for _ in runs.len() as i64..count {
-            let i = tallest_share(&runs);
-            runs[i].1 += 1;
-        }
-        let i = tallest_share(&runs);
-        let share = unit(rounded_share(runs[i].0, runs[i].1));
         let tallest =
             cut::tallest_unbreakable(ctx, content, self.segment.clone(), self.start.start())?;
         let floor = row_block.map_or(tallest, |block| block.floor(tallest));
