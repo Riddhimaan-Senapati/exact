@@ -290,7 +290,8 @@ pub(crate) struct ViewIndex {
         OnceLock<BTreeMap<exact_plan::NodesId, crate::resource::range_rows::ButtonLabel>>,
 }
 
-pub(crate) type NumberChecks = OnceCell<Option<HashSet<crate::visit_writes::finite_writes::Site>>>;
+pub(crate) type NumberChecks =
+    Rc<OnceCell<Option<HashSet<crate::visit_writes::finite_writes::Site>>>>;
 
 #[derive(Default)]
 pub(crate) struct Facts {
@@ -706,6 +707,14 @@ impl<'p> Plan<'p> {
     pub(crate) fn unselected(&self) -> Plan<'p> {
         let mut plan = Plan::new(self.plan);
         plan.facts.effects.clone_from(&self.facts.effects);
+        // Only views with arithmetic ask which writes need a number check.
+        // They walk the same bytecode unless a route result can reach different
+        // receivers through the timers and replies selected by the view.
+        if self.route_results.is_empty() {
+            plan.facts
+                .finite_writes
+                .clone_from(&self.facts.finite_writes);
+        }
         plan.facts.indexed.clone_from(&self.facts.indexed);
         plan.facts.url_input.clone_from(&self.facts.url_input);
         plan.facts.templates.clone_from(&self.facts.templates);

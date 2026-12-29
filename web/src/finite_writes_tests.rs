@@ -234,3 +234,33 @@ component Badge
     }
     assert!(templates > 0);
 }
+
+#[test]
+fn guarded_views_share_the_write_proof_but_choose_their_own_checks() {
+    let raw = contract::compile(
+        r#"type Price = { amount: number }
+component App:
+  state count = 2
+  state price = Price(amount=0)
+  action keep(item: Price):
+    price = item
+  view:
+    column:
+      button "Keep" press=keep(Price(amount=1 / count))
+      text price.amount.toString()
+"#,
+    )
+    .unwrap();
+    let plan = super::Plan::new(&raw);
+    let handler = &plan.handlers[0];
+    let arg = handler.args.iter().next().unwrap();
+    let site = super::Site::Argument(plan.arg(arg).expr);
+    let param = plan.action(handler.action).params.iter().next().unwrap();
+    let ty = plan.param(param).ty;
+    let other = plan.unselected();
+    assert!(super::arrives(&plan.selection(), ty, site));
+    assert!(plan.facts.finite_writes.get().is_some());
+    assert!(other.facts.finite_writes.get().is_some());
+    assert!(other.facts.guarded.set(false).is_ok());
+    assert!(!super::arrives(&other, ty, site));
+}
