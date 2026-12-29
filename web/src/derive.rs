@@ -407,9 +407,16 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
-                "[$input]".into()
+                "$input".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                // A declaration has a fixed set of inputs. Only multiple inputs
+                // need a tuple, since cacheEqual also compares a single value.
+                let mut deps = inputs(plan, d.body, &declared)?;
+                match deps.len() {
+                    0 if !declared.flat => "null".into(),
+                    1 if !declared.flat => deps.pop().unwrap(),
+                    _ => crate::shapes::inputs(plan, &declared, deps),
+                }
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.

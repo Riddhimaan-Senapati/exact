@@ -170,7 +170,9 @@ if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
 fn field_paths_and_conservative_reads_keep_their_outcomes() {
     let plain = runtime(false, false, false);
     let prefix = "type Inner = {\n  value: number,\n}\ntype Box = {\n  inner: Inner,\n  other: number,\n  items: number[],\n}\ncomponent App:\n  state box = Box(inner=Inner(value=1), other=9, items=[3, 4])\n  state selected = true\n  state index = 0\n";
+    let first = "match box.items.at(0) { case some(n) => n, case none => 0 }";
     for (body, expected, calls) in [
+        (first, vec![3, 3, 7], 2),
         ("box.inner.value", vec![1, 1, 2], 2),
         ("selected ? box.inner.value : box.other", vec![1, 1, 2], 3),
         (
@@ -203,10 +205,13 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
                 )
             })
             .collect::<String>();
-        let script = format!("{prelude}{initial}const $work={{derives:{{}}}};{plain}const values=[{expr}];s0=[[1],10,[3,4]];values.push({expr});s0=[[2],10,[7,4]];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", serde_json::to_string(&expected).unwrap());
+        let mut script = format!("{prelude}{initial}const $work={{derives:{{}}}};{plain}const values=[{expr}];s0=[[1],10,[3,4]];values.push({expr});s0=[[2],10,[7,4]];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", serde_json::to_string(&expected).unwrap());
+        if body == first {
+            script.push_str("if(deriveCache.get('0|').inputs!==s0[2])process.exit(1);");
+        }
         assert!(execute(&script), "{body}: {script}");
         if body == "box.inner.value" {
-            let seed = script.replace("[s0?.[0]?.[0]]", "[]");
+            let seed = script.replace(",s0?.[0]?.[0],", ",null,");
             assert_ne!(script, seed);
             assert!(!execute(&seed));
         }
