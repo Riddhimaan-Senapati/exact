@@ -957,7 +957,18 @@ pub(crate) fn access(plan: &Plan, code: Code, wanted: Opcode) -> BTreeSet<u32> {
     let mut ids = BTreeSet::new();
     let mut indirect = false;
     visit(plan, vec![code], |ops, work| {
-        indirect |= !work.is_empty();
+        // The first body can start with its sole dependency's complete set.
+        // Merging sets on every edge would revisit shared descendants.
+        if !indirect && !work.is_empty() {
+            indirect = true;
+            if wanted == Opcode::LoadSlot && work.len() == 1 {
+                let input = work[0];
+                if let Some(slots) = cache.borrow().get(&(input.offset, input.len)) {
+                    ids = slots.clone();
+                    work.clear();
+                }
+            }
+        }
         for i in ops.iter().filter(|i| i.op == wanted) {
             ids.insert(i.args[0] as u32);
         }
@@ -1363,3 +1374,31 @@ pub(crate) fn reads_changing_state(plan: &Plan, code: Code) -> bool {
 #[cfg(test)]
 #[path = "../tests/support/standalone-generated.rs"]
 mod generated;
+
+#[test]
+fn shared_slot_reads_skip_the_subtree_and_keep_local_reads() {
+    let compiled = contract::compile(
+        r#"component App:
+  state tax = 1
+  state price = 2
+  derive fee = tax + 1
+  derive fees = fee + 1
+  derive total = fees + price
+  view:
+    text total.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let [fee, fees, total] = [0, 1, 2].map(|i| plan.derives[i].body);
+    let reads = |code| access(&plan, code, Opcode::LoadSlot);
+    assert_eq!(reads(fees), BTreeSet::from([0]));
+    assert_eq!(reads(total), BTreeSet::from([0, 1]));
+    let bodies = plan.facts.bodies.take();
+    assert_ne!(bodies.decoded[&fee].0, bodies.walk);
+    plan.facts.bodies.set(bodies);
+    assert_eq!(
+        access(&plan, total, Opcode::LoadDerive),
+        BTreeSet::from([0, 1])
+    );
+}
