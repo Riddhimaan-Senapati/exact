@@ -95,7 +95,7 @@ pub struct Media {
 }
 
 /// An operand whose use may still be decided by an executable caller.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Operand {
     /// An index among the viewport resources.
     Resource(usize),
@@ -195,7 +195,7 @@ impl Declared {
                 returned[at] = reads.scan(plan, row.body, &fields, &returned, &[]);
             }
         }
-        let mut actions = BTreeSet::new();
+        let mut actions = BTreeMap::new();
         let mut args = BTreeSet::new();
         for id in handlers {
             let handler = plan.handler(*id);
@@ -211,11 +211,28 @@ impl Declared {
                     reads.scan(plan, plan.arg(id).expr, &fields, &returned, &[])
                 })
                 .collect::<Vec<_>>();
-            reads.scan(plan, body, &fields, &returned, &params);
-            actions.insert(handler.action);
+            // Only resource, derive and parameter loads can put a viewport
+            // on the stack. The first two depend on the action alone.
+            let viewport = |arg: &Operand| matches!(arg, Operand::Resource(_) | Operand::Fact(..));
+            let (reads_viewport, previous) = actions.entry(handler.action).or_insert_with(|| {
+                let direct = instructions(plan.code(body)).flatten().any(|i| match i.op {
+                    Opcode::LoadResource => fields.iter().any(|(r, _)| r.0 as u64 == i.args[0]),
+                    Opcode::LoadDerive => viewport(&returned[i.args[0] as usize]),
+                    _ => false,
+                });
+                (direct, None)
+            });
+            // Reads accumulate. Repeating the same abstract arguments can
+            // only add comparisons already recorded for this action.
+            if (*reads_viewport || params.iter().any(viewport))
+                && previous.as_ref() != Some(&params)
+            {
+                reads.scan(plan, body, &fields, &returned, &params);
+                *previous = Some(params);
+            }
         }
         for body in actions
-            .into_iter()
+            .into_keys()
             .map(|id| plan.action(id).body)
             .chain(args.into_iter().map(|id| plan.arg(id).expr))
         {
@@ -614,5 +631,64 @@ fn holds(op: Opcode, value: &Value, constant: &Constant) -> bool {
         Opcode::Ge => order.is_ge(),
         Opcode::Eq => order.is_eq(),
         _ => order.is_ne(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_plan::{asm::Asm, builder::PlanBuilder, EventKind};
+
+    #[test]
+    fn shared_actions_record_each_viewport_threshold() {
+        let mut builder = PlanBuilder::new(1, 1);
+        let num = builder.primitive(TypeKind::Number);
+        let flag = builder.primitive(TypeKind::Bool);
+        let size = builder.record("Size", &[("width", num)]);
+        let viewport = builder.resource("screen", SOURCE, &[], size, None);
+        let start = builder.constant(&Value::Bool(false));
+        let wide = builder.slot("wide", flag, start);
+        let mut body = Asm::new();
+        body.load_param(0)
+            .load_param(1)
+            .simple(Opcode::Ge)
+            .store_slot(wide);
+        let body = builder.code(body);
+        let action = builder.action(
+            "check",
+            &[("width", num), ("threshold", num)],
+            &[wide],
+            body,
+        );
+        let fixed = builder.constant(&Value::Number(120.0));
+        let mut arg = Asm::new();
+        arg.load_resource(viewport).field(0);
+        let width = builder.code(arg);
+        let root = builder.node(0, None, None, 0, &[], &[], None);
+        let other = builder.constant(&Value::Number(640.0));
+        for (i, values) in [
+            [fixed, fixed],
+            [width, fixed],
+            [width, fixed],
+            [width, other],
+        ]
+        .iter()
+        .enumerate()
+        {
+            builder.node(
+                1,
+                Some(root),
+                None,
+                i as u32,
+                &[],
+                &[(EventKind::Press, action, values)],
+                None,
+            );
+        }
+        let plan = builder.finish().unwrap();
+        let reads = Declared::of(&plan);
+        let comparisons = reads.each[&viewport].comparisons_for("width").unwrap();
+        let values: Vec<_> = comparisons.into_iter().map(|c| c.constant).collect();
+        assert_eq!(values, [Constant::Number(120.0), Constant::Number(640.0)]);
     }
 }
