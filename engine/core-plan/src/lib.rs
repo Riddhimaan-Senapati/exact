@@ -608,6 +608,21 @@ pub fn key_shortcuts(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityKeyShortcuts)
 }
 
+/// Named groups of actions can collapse into one menu.
+pub fn bar_groups(plan: &Plan) -> bool {
+    use crate::vocab::PropId;
+    let mut index = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut index);
+    plan.nodes.iter().any(|node| {
+        literal_text(plan, &node, PropId::AccessibilityRole) == Some("group")
+            && node_bindings(plan, &node).any(|b| b.is_prop(PropId::AccessibilityLabel))
+            && mounts
+                .ancestors(&node)
+                .into_iter()
+                .any(|id| literal_text(plan, &plan.node(id), PropId::SemanticTag) == Some("header"))
+    })
+}
+
 /// Whether a header reserves commands for the trailing edge or overflow.
 pub fn bar_placement(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {

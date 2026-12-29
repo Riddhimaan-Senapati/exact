@@ -100,8 +100,19 @@ private struct WeakViewRef: Equatable {
   static func == (lhs: Self, rhs: Self) -> Bool { lhs.view === rhs.view }
 }
 
+struct BarGroup: Equatable {
+  let title: String
+  let compact: Bool
+}
+
+@MainActor private func namedBarGroup<T>(_: T, _: UInt32?) -> BarGroup? { nil }
+@MainActor private func installBarGroups<T>(
+  _: T, _: [UIBarButtonItem]?, _: UINavigationItem, leading: Bool
+) {}
+
 private struct ChromeBarItemKey: Equatable {
   let group: UInt32?
+  let named: BarGroup?
   let id, generation, flags: UInt32
   var spec: String
   let readout: WeakViewRef?
@@ -122,7 +133,7 @@ private struct ChromeBarItemKey: Equatable {
   static func == (a: Self, b: Self) -> Bool {
     (a.group, a.id, a.generation, a.flags, a.search)
       == (b.group, b.id, b.generation, b.flags, b.search)
-      && a.readout == b.readout && a.spec.utf8.elementsEqual(b.spec.utf8)
+      && a.named == b.named && a.readout == b.readout && a.spec.utf8.elementsEqual(b.spec.utf8)
   }
 }
 
@@ -699,7 +710,7 @@ extension SessionView {
         if readout && views[id] == nil { continue }
         let raw = chromeSideText(.chromeitem, id)
         let key = ChromeBarItemKey(
-          group: group, id: id, generation: node.generation,
+          group: group, named: namedBarGroup(s, group), id: id, generation: node.generation,
           flags: search ? 1 << 6 : row.flags | barMenuFlag(self, id),
           spec: readout ? decodeChromeItemSpec(raw).2 : raw,
           readout: readout ? WeakViewRef(view: views[id]) : nil, search: search)
@@ -840,6 +851,7 @@ extension SessionView {
     {
       bar.installLeadingItems(
         replacingProjectedButtons(bar.leftBarButtonItems, with: leftItems) ?? [])
+      installBarGroups(s, bar.leftBarButtonItems, bar, leading: true)
       refreshPopGuard(controller)
     }
     if projecting || bar.rightBarButtonItems?.contains(where: { $0 is ProjectedBarButton }) == true
@@ -847,6 +859,7 @@ extension SessionView {
       // UIKit puts the first trailing item at the outside edge.
       bar.rightBarButtonItems = replacingProjectedButtons(
         bar.rightBarButtonItems, with: sig.trailing.reversed().compactMap(ordinary))
+      installBarGroups(s, bar.rightBarButtonItems, bar, leading: false)
     }
     return true
   }

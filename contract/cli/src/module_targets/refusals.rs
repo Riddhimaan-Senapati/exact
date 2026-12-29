@@ -69,6 +69,12 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
     },
     AppleOnly {
         hosts: IOS,
+        used: |plan| plan.nodes.iter().any(|node| exact_core_plan::literal_text(plan, &node, PropId::ToolbarPlacement) == Some("menu")),
+        site: |sites| sites.compact_group,
+        message: r#"cannot use toolbarPlacement="menu". Use a button with a popovertarget that opens a menu"#,
+    },
+    AppleOnly {
+        hosts: IOS,
         used: exact_core_plan::bar_placement,
         site: |sites| sites.bar_placement,
         message: r#"cannot use toolbarPlacement="pinned-trailing" or toolbarPlacement="overflow". On macOS prefer -exact-visibility-priority="high" for a pin. For overflow use a button that opens a menu"#,

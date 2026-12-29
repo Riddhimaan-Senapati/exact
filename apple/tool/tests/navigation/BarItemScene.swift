@@ -85,6 +85,11 @@ struct ExactSceneCovered {
   var whole: UInt32
 }
 
+enum SceneState {
+  static let horizontalGroup: UInt32 = 1
+  static let compactGroup: UInt32 = 2
+}
+
 enum SceneRole { case none, group }
 enum SceneKind: UInt32 { case button, field, box, image, text }
 
@@ -142,12 +147,13 @@ func exact_snapshot_side_text(
 
 final class Snapshot {
   func name(_ id: UInt32) -> String {
-    id == 23 ? "Restore" : id == 22 ? "Edit" : id == 60 ? "Views" : ""
+    id == 40 ? "Text size" : id == 23 ? "Restore" : id == 22 ? "Edit" : id == 60 ? "Views" : ""
   }
   var subtitles: [UInt32: String] = [:]
   func text(_ id: UInt32) -> String { subtitles[id] ?? "" }
   let store = FakeSideStore()
   var raw: UnsafeMutableRawPointer? { Unmanaged.passUnretained(store).toOpaque() }
+  var compact = false
   var groups: Set<UInt32> = []
   func role(_ id: UInt32) -> SceneRole { groups.contains(id) ? .group : .none }
   var kids: [UInt32: [UInt32]] = [:]
@@ -200,7 +206,9 @@ final class Snapshot {
     case .menucommand: return menu[id] as? T
     case .label: return labelled.contains(id) ? ExactSceneLabel() as? T : nil
     case .colourscope: return schemes[id].map { ExactSceneColourScope(scheme: $0.rawValue) } as? T
-    case .shortcut, .authored: return nil
+    case .authored:
+      return groups.contains(id) ? ExactSceneAuthored(state: compact ? 3 : 1) as? T : nil
+    case .shortcut: return nil
     }
   }
   var menu = [UInt32: ExactSceneMenuCommand]()
@@ -579,6 +587,35 @@ struct ChromeBarItemsMain {
     snap.chromeItems[22]?.flags = 1
     session.applyNavigationChrome(changed: true, coverage: [21])
     check(navigation.additionalOverflowItems === module, "lost module overflow commands")
+    snap.kids[21] = [40]
+    snap.groups = [40]
+    snap.labelled.insert(40)
+    snap.kids[40] = [22, 23, 24]
+    snap.chromeItems[22]?.flags = 3
+    for (offset, title) in ["Smaller", "Reset", "Larger"].enumerated() {
+      snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | UInt64(offset + 22)] =
+        "\(title.utf8.count):\(title)0:0:"
+    }
+    for compact in [false, true] {
+      snap.compact = compact
+      session.applyNavigationChrome(changed: true, coverage: [21])
+      let group = navigation.trailingItemGroups.first
+      let buttons = group?.barButtonItems ?? []
+      let representative = compact ? buttons.first : group?.representativeItem
+      check(buttons.count == (compact ? 1 : 3), "wrong text size presentation")
+      if !compact { check(buttons.first?.isEnabled == false, "Smaller enabled") }
+      guard representative?.title == "Text size",
+        let commands = representative?.menu?.children as? [UIAction],
+        commands.map(\.title) == ["Smaller", "Reset", "Larger"]
+      else {
+        check(false, "missing text size commands")
+        return
+      }
+      check(commands[0].attributes.contains(.disabled), "Smaller enabled in menu")
+      commands[1].performWithSender(navigation, target: nil)
+      check(session.pressed.map { $0.0 } == [23], "Reset must run once")
+      session.pressed.removeAll()
+    }
   }
 
   static func checkBadgeLists() {

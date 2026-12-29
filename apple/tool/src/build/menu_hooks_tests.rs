@@ -288,7 +288,14 @@ fn bar_setters_follow_each_request() {
             "",
         );
     let with = |attr: &str| plain.replacen("press=play", &format!("press=play {attr}"), 1);
+    let group = plain.replace(
+        r#"button "12 of 40" press=play"#,
+        r#"row role="group" aria-label="Text size":
+              button "Smaller" press=play
+              button "Reset" press=play"#,
+    );
     for (source, axis, priority, placement) in [
+        (group.clone(), false, false, false),
         (plain.clone(), false, false, false),
         (source.to_owned(), true, false, false),
         (
@@ -313,7 +320,11 @@ fn bar_setters_follow_each_request() {
         hooks.emit(&mut links);
         assert_eq!(links.contains("item.axisBehavior ="), axis);
         assert_eq!(config.bar_priority, priority);
-        assert_eq!(config.bar_placement, placement);
+        assert_eq!(config.bar_placement, placement || source == group);
+        assert_eq!(
+            links.contains(include_str!("../../../panes/BarGroups.swift")),
+            source == group
+        );
         assert_eq!(
             links.contains(include_str!("../../../panes/BarPriority.swift")),
             priority
