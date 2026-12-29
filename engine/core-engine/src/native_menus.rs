@@ -1,6 +1,7 @@
 //! Resolve menus within a parent or navigation entry. Authored ids
 //! can repeat across visits, including the ids of submenu actions.
 use super::*;
+use exact_core::{SlotId, SmallSort};
 
 pub(super) const POPOVER_ERR: &str =
     "UIKit requires a named popover, alert dialog, button menu or link menu";
@@ -16,18 +17,32 @@ pub(super) struct Menus {
     /// Buttons and rows that open a menu on a hold.
     holds: BTreeMap<u32, u32>,
     /// The menus of a navigation entry.
-    entries: Named,
+    entries: Vec<Target<SlotId>>,
 }
 
-/// Menus by the node they belong to and their name. Two of one name leave none.
-type Named = BTreeMap<Option<u32>, BTreeMap<String, Option<u32>>>;
+/// Sorted by name and then owner. Two targets in one scope are ambiguous.
+type Target<K> = (String, Option<K>, u32);
 
-fn find(menus: &Named, at: Option<u32>, name: &Text) -> Option<Option<u32>> {
-    let menus = menus.get(&at)?;
-    name.with_str(|name| menus.get(name).copied())
+fn named<'a, K>(targets: &'a [Target<K>], name: &Text) -> &'a [Target<K>] {
+    name.with_str(|name| {
+        let rest = &targets[targets.partition_point(|(s, _, _)| s.as_str() < name)..];
+        &rest[..rest.partition_point(|(s, _, _)| s == name)]
+    })
 }
 
-fn route(reader: &ReaderProjection, node: u32) -> Option<u32> {
+fn find<K: Ord + Copy>(targets: &[Target<K>], owner: Option<K>) -> Option<Option<u32>> {
+    let index = targets.partition_point(|(_, key, _)| *key < owner);
+    let &(_, key, node) = targets.get(index)?;
+    if key != owner {
+        return None;
+    }
+    let unique = targets
+        .get(index + 1)
+        .is_none_or(|(_, next, _)| *next != key);
+    Some(unique.then_some(node))
+}
+
+fn route(reader: &ReaderProjection, node: u32) -> Option<SlotId> {
     let mut id = reader.resolve(node)?;
     loop {
         let row = reader.get(id)?;
@@ -36,7 +51,7 @@ fn route(reader: &ReaderProjection, node: u32) -> Option<u32> {
             .string(StringProperty::NavigationKey)
             .is_some()
         {
-            return Some(row.number);
+            return Some(id);
         }
         id = row.layout?.parent?;
     }
@@ -280,17 +295,16 @@ impl Dialogs {
         if !UIKIT_BAR_MENUS {
             return Ok(result);
         }
-        let mut beside = Named::new();
+        let mut beside = Vec::with_capacity(menus.len());
+        result.entries.reserve_exact(menus.len());
         for &node in &menus {
             let name = self.roots[&node].id.as_ref().ok_or(POPOVER_ERR)?;
-            let add = |menus: &mut Named, at| {
-                let menus = menus.entry(at).or_default();
-                let menu = menus.entry(name.with_str(str::to_owned));
-                menu.and_modify(|menu| *menu = None).or_insert(Some(node));
-            };
-            add(&mut beside, parent(reader, node));
-            add(&mut result.entries, route(reader, node));
+            let name = name.with_str(str::to_owned);
+            beside.push((name.clone(), parent(reader, node), node));
+            result.entries.push((name, route(reader, node), node));
         }
+        beside.small_sort();
+        result.entries.small_sort();
         for (&id, (props, press)) in &self.parts {
             // A row aims its shared menu on a hold, whether or not it handles a tap.
             if let Some(name) = context_id(props) {
@@ -329,11 +343,15 @@ impl Dialogs {
             }
             // Two boxes of a page can each have a button and a menu of one name. The menu of a bar
             // button can also be a child of the entry.
-            let own = find(&beside, parent(reader, id), name);
+            let targets = named(&beside, name);
+            if targets.is_empty() {
+                continue;
+            }
+            let own = find(targets, parent(reader, id));
             let bar = sides.chrome_items.get(&u64::from(id));
             let bar = bar
                 .filter(|_| own.is_none())
-                .and_then(|(item, _)| find(&beside, Some(item.route), name));
+                .and_then(|(item, _)| find(targets, Some(item.route)));
             let menu = match own.or(bar) {
                 Some(menu) => menu.ok_or(POPOVER_ERR)?,
                 None => match result.nearest(reader, id, name)? {
@@ -370,15 +388,17 @@ impl Menus {
         node: u32,
         name: &Text,
     ) -> Result<Option<u32>, String> {
-        let mut entry = route(reader, node);
-        loop {
-            if let Some(menu) = find(&self.entries, entry, name) {
-                return menu.ok_or_else(|| POPOVER_ERR.into()).map(Some);
-            }
-            let Some(inner) = entry else {
-                return Ok(None);
-            };
-            entry = parent(reader, inner).and_then(|around| route(reader, around));
+        let targets = named(&self.entries, name);
+        // Only a visit with a menu of this name can shadow the window's menu.
+        let entry = match targets.last() {
+            Some((_, Some(_), _)) => reader
+                .resolve(node)
+                .and_then(|id| reader.ancestor(id, |owner| find(targets, Some(owner)).is_some())),
+            _ => None,
+        };
+        match find(targets, entry) {
+            Some(None) => Err(POPOVER_ERR.into()),
+            menu => Ok(menu.flatten()),
         }
     }
 
