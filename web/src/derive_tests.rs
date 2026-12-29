@@ -842,3 +842,39 @@ try {{
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn a_derive_reads_one_record_once_to_check_several_fields() {
+    let compiled = contract::compile(
+        r#"type Tile = { red: bool, green: bool, blue: bool, extra: bool }
+component App:
+  state color = Tile(red=false, green=false, blue=false, extra=false)
+  derive tile = Tile(red=color.red, green=color.green, blue=color.blue, extra=color.extra)
+  derive rgb = [tile.red, tile.green, tile.blue]
+  view:
+    text rgb.length.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 1, &Scope::default()).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=[false,false,false,false], reads=0;
+const tile=d0;
+d0=k=>{{reads++;return tile(k)}};
+const first={read};
+if(reads!==1)throw Error('initial reads '+reads);
+reads=0;
+s0=[false,false,false,true];
+if({read}!==first||reads!==1)throw Error('extra field: '+reads);
+for(let i=0;i<3;i++){{
+  s0=[false,false,false,false];
+  s0[i]=true;
+  if({read}.join()!==s0.slice(0,3).join())throw Error('field '+i);
+}}"#,
+        runtime(false, false, false),
+        prelude(&plan),
+    ));
+}

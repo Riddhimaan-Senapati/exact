@@ -113,6 +113,7 @@ pub(crate) struct Scope {
     pub(crate) shared_press: bool,
     pub(crate) root_text: bool,
     pub(crate) fixed_fields: bool,
+    pub(crate) record_input: Option<u32>,
     pub(crate) range_reads: Option<RangeReads>,
     pub(crate) instances: bool,
     /// The visit whose own state a request reads, by name.

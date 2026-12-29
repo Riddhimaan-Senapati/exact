@@ -376,6 +376,9 @@ fn needs_frames(plan: &Plan, body: Code) -> bool {
 }
 
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
+    if scope.record_input == Some(id) {
+        return Ok("$".into());
+    }
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
     if !plan.facts.development && !plan.facts.test_hooks && plan.router.is_none() {
@@ -492,6 +495,28 @@ fn row_predicate(body: &[u8]) -> bool {
     })
 }
 
+// Compute the most frequently projected root in its original input position.
+// The body runs only after collecting these inputs, so it can use that record too.
+fn retain_record(inputs: &mut [String]) -> Option<u32> {
+    fn root(input: &str) -> Option<&str> {
+        let (call, _) = input.split_once("?.[")?;
+        call.starts_with('d').then_some(call)
+    }
+    let fields = inputs
+        .chunk_by_mut(|a, b| root(a) == root(b))
+        .filter(|f| f.len() >= 3 && root(&f[0]).is_some())
+        .max_by_key(|f| f.len())?;
+    let call = root(&fields[0])?;
+    let id = call.strip_prefix('d')?.strip_suffix("('')")?.parse().ok()?;
+    let len = call.len();
+    fields[0].insert(len, ')');
+    fields[0].insert_str(0, "($=");
+    for field in &mut fields[1..] {
+        field.replace_range(..len, "$");
+    }
+    Some(id)
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -514,7 +539,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             || instructions(plan.code(d.body)).any(|i| {
                 i.is_ok_and(|i| i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32))
             });
-        let mut body = crate::expr::lower(plan, d.body, &declared)?;
         let thunk = crate::expr::capture_thunk(plan, d);
         let trivial_tx = (plan.facts.tx_split || plan.facts.release_single_session)
             && !plan.facts.development
@@ -542,6 +566,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
             && row_predicate(plan.code(d.body));
         if trivial_tx || predicate {
+            let mut body = crate::expr::lower(plan, d.body, &declared)?;
             if predicate {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
@@ -560,8 +585,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
+            let mut body;
             let deps = if direct {
-                definition.push_str(&format!("const $input={body};"));
+                let value = crate::expr::lower(plan, d.body, &declared)?;
+                definition.push_str(&format!("const $input={value};"));
                 body = "$input".into();
                 "[$input]".into()
             } else {
@@ -574,7 +601,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let mut deps = inputs(plan, d.body, &declared)?;
+                if !plan.facts.development && !plan.facts.test_hooks {
+                    declared.record_input = retain_record(&mut deps);
+                    definition.push_if(declared.record_input.is_some(), "let $;");
+                }
+                body = crate::expr::lower(plan, d.body, &declared)?;
+                crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
