@@ -54,10 +54,10 @@ pub(super) enum StaticStart {
 
 impl StaticStart {
     pub fn resolve(self, columns: &[RecordedColumn], y: U) -> (u32, U) {
-        self.local(y, |k| columns[k].start)
+        self.resolve_with(y, |k| columns[k].start)
     }
 
-    fn local(self, y: U, origin: impl FnOnce(usize) -> U) -> (u32, U) {
+    fn resolve_with(self, y: U, origin: impl FnOnce(usize) -> U) -> (u32, U) {
         match self {
             Self::In(k) => (k, y - origin(k as usize)),
             Self::After(k) => (k + 1, ZERO),
@@ -215,7 +215,8 @@ impl PositionedRuns {
                 let Some(&start) = starts.get(&f.node) else {
                     continue;
                 };
-                let (run, local) = start.local(c.offset.y + child.offset.y, |k| self.origins[k]);
+                let (run, local) =
+                    start.resolve_with(c.offset.y + child.offset.y, |k| self.origins[k]);
                 let Some(height) = runs.get_mut(run as usize) else {
                     continue;
                 };
