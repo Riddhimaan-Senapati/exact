@@ -499,12 +499,17 @@ impl<G: Gate> Walk<'_, G> {
         if let (Group::Arm(_), Some((parts, _))) = (at, parts) {
             parts.enter_arm(&prefix);
         }
+        // Retire the previous arm before recycling the path of an empty one.
+        if children.is_empty() {
+            if let Cow::Owned(path) = prefix {
+                run.spare_path = path;
+            }
+            return Ok(());
+        }
         let enclosing = match at {
             Group::Node(_) if REFRESHES => self.list.take(),
             _ => None,
         };
-        // Retained sites leave their path buffer here for the next sibling.
-        let mut spare = String::new();
         for (position, &packed) in children.iter().enumerate() {
             let site = packed.unpack();
             let list = match site {
@@ -515,14 +520,12 @@ impl<G: Gate> Walk<'_, G> {
             // Only the final sibling can extend the arm address in place.
             let mut path = match &mut prefix {
                 Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
-                s if !spare.is_empty() => {
-                    spare.truncate(s.len());
-                    core::mem::take(&mut spare)
-                }
                 s => {
                     // A condition adds its key and can pass the buffer to its child.
                     let extra = if condition { 10 } else { 4 };
-                    let mut path = String::with_capacity(s.len() + extra);
+                    let mut path = core::mem::take(&mut run.spare_path);
+                    path.clear();
+                    path.reserve(s.len() + extra);
                     path.push_str(s);
                     path
                 }
@@ -535,7 +538,7 @@ impl<G: Gate> Walk<'_, G> {
             let mut subject = None;
             if among {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
-                    spare = path;
+                    run.spare_path = path;
                     continue;
                 }
                 self.enter(scope, position);
@@ -555,7 +558,7 @@ impl<G: Gate> Walk<'_, G> {
             }
             if split && !among {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
-                    spare = path;
+                    run.spare_path = path;
                     continue;
                 }
                 self.enter(scope, position);

@@ -351,6 +351,7 @@ impl Budget {
 pub(crate) struct Run<'a, 'h> {
     scratch: exact_core_eval::Scratch,
     props: PropCache,
+    spare_path: String,
     args: Vec<Value>,
     budget: Budget,
     hook: &'a mut template::Hook<'h>,
@@ -361,6 +362,7 @@ impl<'a, 'h> Run<'a, 'h> {
         Self {
             scratch: Default::default(),
             props: Vec::new(),
+            spare_path: String::new(),
             args: Vec::new(),
             budget: Budget(0),
             hook,
