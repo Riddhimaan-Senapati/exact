@@ -382,6 +382,26 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
 }
 
 #[test]
+fn shared_action_slots_survive_deferred_writes() {
+    let body = format!(
+        r#"var $0=routeLocal(7,k).value+1;
+           (()=>{{const $1=4;routeWrite(7,k,finite($0,"count#1")+$1+$$0);}})();
+           /*{}*/"#,
+        "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES)
+    );
+    let (params, args, run) = crate::chunk_api::action_call(&body, &["k", "$$0"]).unwrap();
+    assert_ne!(args, params);
+    crate::tests::run_js(&format!(
+        r#"const k='item',$$0=3,routeLocal=slot=>({{value:slot}}),finite=(v,label)=>label==='count#1'?v:0;
+let write;
+function routeWrite(...args){{write=args;}}
+function action({params}){{{run}}}
+action({args});
+if(String(write)!=='7,item,15')throw Error(String(write));"#
+    ));
+}
+
+#[test]
 fn routed_handlers_share_code_without_sharing_state() {
     let padding = "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
     let page = document(

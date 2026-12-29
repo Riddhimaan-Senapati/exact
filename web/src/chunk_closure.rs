@@ -227,9 +227,7 @@ pub(crate) fn action_call(
             }
         }
 
-        // Use first occurrence order so the same pattern shares one body. No other
-        // generated name is a dollar and a digit, and a name this short rarely
-        // costs a handler without a twin any bytes.
+        // First occurrence order lets actions with different addresses share one body.
         sites.sort_unstable();
         let mut args = params.clone();
         let mut slots = BTreeMap::new();
@@ -242,7 +240,16 @@ pub(crate) fn action_call(
             }
             let at = slots.len();
             let name = slots.entry(value).or_insert_with(|| {
-                let name = format!("${at}");
+                // A deferred write saves its value in a temporary such as $0.
+                // Its address must survive that assignment and nested scopes.
+                let mut name = format!("${at}");
+                while scope.symbol_names().any(|s| s == name)
+                    || scope
+                        .root_unresolved_references()
+                        .contains_key(name.as_str())
+                {
+                    name.insert(0, '$');
+                }
                 params.push(name.clone());
                 args.push(value.to_owned());
                 name
