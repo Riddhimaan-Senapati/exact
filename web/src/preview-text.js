@@ -3,13 +3,17 @@ function previewText(text,value){
   if(old===value)return;
   let end=old.length,next=value.length;
   if(Math.min(end,next)<4096){text.data=value;return;}
-  while(end&&next&&old.charCodeAt(end-1)===value.charCodeAt(next-1)){
-    end--;
-    next--;
+  const sizes=[4096,256,16,1];
+  for(const n of sizes){
+    while(end>=n&&next>=n&&old.slice(end-n,end)===value.slice(next-n,next)){
+      end-=n;
+      next-=n;
+    }
   }
-  const common=Math.min(end,next);
-  const tail=common-64;
-  let start=tail>0&&value.startsWith(old.slice(0,tail))?tail:0;
-  while(start<common&&old.charCodeAt(start)===value.charCodeAt(start))start++;
+  let start=0;
+  const limit=Math.min(end,next);
+  for(const n of sizes){
+    while(start+n<=limit&&old.slice(start,start+n)===value.slice(start,start+n))start+=n;
+  }
   text.replaceData(start,end-start,value.slice(start,next));
 }

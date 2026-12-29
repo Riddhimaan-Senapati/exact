@@ -14,12 +14,13 @@ test('typing torture preserves composition, selection, suggestions and a large d
     const initialPaste = await evaluate('report(true)');
     await evaluate(`{
       const preview = node('preview').firstChild;
-      function anchor(text) {
-        const range = document.createRange(), start = text.length - 1;
+      function anchor(text, start = text.length - 1) {
+        const range = document.createRange();
         range.setStart(text, start);
         range.setEnd(text, start + 1);
         return range;
       }
+      globalThis.startOfPreview = anchor(preview, 1);
       globalThis.endOfPreview = anchor(preview);
       const seed = preview.cloneNode();
       globalThis.replaced = anchor(seed);
@@ -40,7 +41,7 @@ test('typing torture preserves composition, selection, suggestions and a large d
     const edited = value.slice(0, 3) + 'revised' + value.slice(11);
     expect(await evaluate("node('editor').value")).toBe(edited);
     expect(await evaluate("text('preview')")).toBe(edited + ' …');
-    expect(await evaluate("String(endOfPreview)")).toBe('…');
+    expect(await evaluate("[String(startOfPreview), String(endOfPreview)]")).toEqual(['n', '…']);
     expect(await evaluate("[document.activeElement === node('editor'), node('editor').selectionStart, node('editor').selectionEnd]"))
       .toEqual([true, 10, 10]);
     expect(await evaluate("getComputedStyle(node('preview')).fontWeight")).toBe('700');
