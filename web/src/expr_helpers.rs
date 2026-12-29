@@ -524,9 +524,6 @@ pub(crate) fn concat_fits(left: &str, right: &str) -> String {
     format!("$fits({left},{right},{})", exact_plan::strings::MAX_STRING)
 }
 
-pub(crate) fn checked_concat(left: &str, right: &str) -> String {
-    format!(
-        "$concat({left},{right},{})",
-        exact_plan::strings::MAX_STRING
-    )
+pub(crate) fn checked_concat(left: &str, right: &str, limit: usize) -> String {
+    format!("$concat({left},{right},{limit})")
 }

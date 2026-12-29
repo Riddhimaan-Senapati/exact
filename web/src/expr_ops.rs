@@ -751,7 +751,26 @@ pub(super) fn lower_ops(
                             Helper::CheckedConcat.require(plan);
                             *traps = true;
                             value.value = None;
-                            value.js = checked_concat(&args[0].js, &args[1].js);
+                            // Reserve adjacent literal appends in this check. Stop at the end
+                            // of a branch or callback, and keep the resulting expression shallow.
+                            let mut limit = exact_plan::strings::MAX_STRING;
+                            for pair in ops[at + 1..].chunks_exact(2).take(4) {
+                                if pair[0].op != Opcode::Str
+                                    || pair[1].op != Opcode::Concat
+                                    || joins.last().is_some_and(|j| j.end <= pair[1].pc)
+                                    || callbacks.last().is_some_and(|c| c.0 <= pair[1].pc)
+                                {
+                                    break;
+                                }
+                                let bytes =
+                                    plan.str(exact_plan::StrId(pair[0].args[0] as u32)).len();
+                                let Some(next) = limit.checked_sub(bytes) else {
+                                    break;
+                                };
+                                limit = next;
+                                value.text_bound = Some(limit);
+                            }
+                            value.js = checked_concat(&args[0].js, &args[1].js, limit);
                             // An immediate store evaluates its input once, at this point in the turn.
                             if !ops
                                 .get(at + 1)

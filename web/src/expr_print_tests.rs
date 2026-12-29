@@ -96,3 +96,32 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn an_immediate_suffix_counts_toward_the_join_limit() {
+    let compiled = contract::compile(
+        r#"component App:
+  state name = "sample"
+  action choose:
+    name = "@" + name + "é" + "🙂"
+  action other:
+    name = (name == "" ? name : "@" + name) + "é"
+  view:
+    column:
+      button name press=choose
+      button "Other" press=other
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let js = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert_eq!(js.matches("$concat(").count(), 1, "{js}");
+    let limit = exact_plan::strings::MAX_STRING - "é🙂".len();
+    assert!(js.contains(&format!(",{limit})")), "{js}");
+
+    let branch = crate::expr::lower(&plan, plan.actions[1].body, &scope).unwrap();
+    assert_eq!(branch.matches("$concat(").count(), 2, "{branch}");
+    assert!(!branch.contains(&(exact_plan::strings::MAX_STRING - 2).to_string()));
+}

@@ -276,7 +276,11 @@ impl Expr {
                 format!("({})", checks.iter().map(js).collect::<Vec<_>>().join("&&"))
             }
             Self::Fits(args) => expr::concat_fits(&js(&args[0]), &js(&args[1])),
-            Self::CheckedConcat(args) => expr::checked_concat(&js(&args[0]), &js(&args[1])),
+            Self::CheckedConcat(args) => expr::checked_concat(
+                &js(&args[0]),
+                &js(&args[1]),
+                exact_plan::strings::MAX_STRING,
+            ),
             Self::Temporary(pc, _) => format!("c{pc}"),
             Self::List(args) => format!("[{}]", args.iter().map(js).collect::<Vec<_>>().join(",")),
             Self::Parameter(..) => "p0".into(),
