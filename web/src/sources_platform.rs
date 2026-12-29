@@ -55,10 +55,38 @@ pub(crate) fn steps_in_use(plan: &exact_plan::Plan) -> Result<Vec<Instruction>, 
     steps.collect()
 }
 
+// A timer or a derive can prove a source is needed before we visit all
+// bindings and actions. Any source left unseen needs the full scan.
+pub(super) fn all_platforms_read(plan: &exact_plan::Plan) -> bool {
+    let mut unseen: std::collections::BTreeSet<_> = plan
+        .resources
+        .iter()
+        .enumerate()
+        .filter_map(|(id, row)| platform(plan, row).then_some(id))
+        .collect();
+    let mut codes = plan
+        .timers
+        .iter()
+        .flat_map(|t| [t.key, t.gate])
+        .chain(plan.derives.iter().map(|d| d.body));
+    unseen.is_empty()
+        || codes.any(|code| {
+            instructions_of(plan.code_at(code)).flatten().any(|op| {
+                op.op == exact_plan::Opcode::LoadResource
+                    && unseen.remove(&(op.args[0] as usize))
+                    && unseen.is_empty()
+            })
+        })
+}
+
 /// Native and browser names share the runner's field inventory. An unavailable
 /// browser fact is refused before publication rather than guessed.
 pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
     use exact_plan::Operand;
+    // An identity map can still canonicalize guard lists or drop a page target.
+    if plan.route_guards.is_empty() && plan.page_targets.is_empty() && all_platforms_read(plan) {
+        return;
+    }
     // Lowered comparisons remain in the bytecode pool after their bindings
     // become literals. Only a reachable read needs a viewport subscription.
     let viewport = exact_plan_analysis::viewport::SOURCE;

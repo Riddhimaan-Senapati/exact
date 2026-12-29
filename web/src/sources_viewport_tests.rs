@@ -1,5 +1,32 @@
 use super::*;
 #[test]
+fn a_timer_key_and_a_derive_can_account_for_every_platform_source() {
+    let source = r#"type Size = { width: number }
+component App:
+  resource viewport = exactViewport() as shape Size
+  resource time = exactTime()
+  derive width = viewport.width
+  state n = 0
+  action tick:
+    n = n + 1
+  task count when true key=time.epochAtZero.toString():
+    after(500, tick)
+  view:
+    text `${width} / ${n}`
+"#;
+    let mut plan = contract::compile(source).unwrap();
+    assert!(platform_sources::all_platforms_read(&plan));
+    omit_unread_viewport(&mut plan);
+    assert_eq!(plan.resources.len(), 2);
+
+    let mut plan = contract::compile(&source.replace("viewport.width", "320")).unwrap();
+    assert!(!platform_sources::all_platforms_read(&plan));
+    omit_unread_viewport(&mut plan);
+    assert_eq!(plan.resources.len(), 1);
+    assert_eq!(plan.str(plan.resources[0].source), "exactTime");
+    assert!(plan.redecode().is_ok());
+}
+#[test]
 fn seeded_unread_filter_and_resource_remapping_are_required() {
     let source = r#"type Window = { width: number }
 source load() -> string:
