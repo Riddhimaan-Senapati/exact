@@ -1026,6 +1026,8 @@ func scrollBundledImage(_ raw: UnsafeRawPointer, _ key: UnsafeRawPointer) {
         "variableButtonSymbol",
         "updateAssetPriority",
         "loadCachedRemote",
+        "ImageArrival",
+        "CATransition",
         "ImageLoadHost",
         "notifyImageLoadedHook",
         "notifyImageFailedHook",
