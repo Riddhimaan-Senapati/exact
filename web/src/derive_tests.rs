@@ -440,3 +440,36 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn row_text_reads_the_current_field_and_position_without_a_cache() {
+    let source = r#"type Product = { code: number }
+component App:
+  state rows = [Product(code=4)]
+  view:
+    column:
+      for row, i in rows key=row.code:
+        Label(textValue=VALUE)
+component Label(textValue: string):
+  view:
+    text textValue
+"#;
+    for (value, expected) in [("row.code.toString()", "44-5"), ("i.toString()", "011")] {
+        let compiled = contract::compile(&source.replace("VALUE", value)).unwrap();
+        let plan = Plan::new(&compiled);
+        plan.facts.derive_cache.set(true);
+        plan.facts.joined.set(true).unwrap();
+        let mut scope = Scope::at_arm(&plan, plan.derives[0].owner.unwrap());
+        scope.turns = true;
+        let label = call(&plan, 0, &scope).unwrap();
+        let script = format!(
+            r#"{prelude}{runtime}
+function read(n,i){{const k='p',items=[[n]],indices=[i];return {label};}}
+if(read(4,0)+read(4,1)+read(-5,1)!=='{expected}')process.exit(1);
+if(deriveCache.size)process.exit(2);"#,
+            prelude = prelude(&plan),
+            runtime = runtime(false, false, false)
+        );
+        assert!(execute(&script), "{script}");
+    }
+}

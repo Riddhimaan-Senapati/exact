@@ -268,6 +268,19 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
     value
 }
 
+// Converting a row position or scalar field to text reads no other input.
+fn row_text(plan: &Plan, body: Code) -> bool {
+    use Opcode::*;
+    let mut ops = instructions(plan.code(body)).map(Result::unwrap);
+    ops.next()
+        .is_some_and(|i| matches!(i.op, LoadItem | LoadIndex))
+        && ops
+            .find(|i| i.op != Field)
+            .is_some_and(|i| i.op == Call && i.args[0] == Stdlib::ToString as u64)
+        && ops.next().is_some_and(|i| i.op == Return)
+        && ops.next().is_none()
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -322,6 +335,9 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         }
     }
     let joined = d.owner.is_some() && crate::routes::joined(plan);
+    if joined && !plan.facts.development && !plan.facts.test_hooks && row_text(plan, d.body) {
+        return crate::expr::lower(plan, d.body, &owner);
+    }
     let args = if joined {
         let offset = owner.shift();
         let slice = optional(offset != 0, || format!(".slice({offset})"));
