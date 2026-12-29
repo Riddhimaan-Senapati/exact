@@ -85,6 +85,19 @@ pub fn panel_commands(
     plan: &Plan,
     #[cfg(not(exact_core_product))] modals: bool,
 ) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+    commands_in(
+        plan,
+        |_| true,
+        #[cfg(not(exact_core_product))]
+        modals,
+    )
+}
+
+pub(super) fn commands_in(
+    plan: &Plan,
+    include: impl Fn(exact_plan::Code) -> bool,
+    #[cfg(not(exact_core_product))] modals: bool,
+) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
     let mut commands = alloc::vec::Vec::new();
     let candidate = |name: &str| matches!(name, "showPopover" | "togglePopover" | "hidePopover");
     #[cfg(not(exact_core_product))]
@@ -92,7 +105,7 @@ pub fn panel_commands(
     if !plan.strings.iter().any(candidate) {
         return Some(commands);
     }
-    for row in plan.actions.iter() {
+    for row in plan.actions.iter().filter(|row| include(row.body)) {
         let mut joins = alloc::collections::BTreeSet::new();
         let mut args = [None; 2];
         for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {

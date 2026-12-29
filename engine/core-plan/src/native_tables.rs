@@ -966,6 +966,7 @@ pub(crate) fn check_dialog_bindings(
     sheet_host: crate::AdmissionHost,
     admission: &mut crate::Admission,
     _site: &mut impl FnMut(crate::AdmissionSite, &str),
+    #[cfg(not(exact_core_product))] modal_bodies: &alloc::collections::BTreeSet<(u32, u32)>,
 ) {
     #[cfg(not(exact_native))]
     if admission.used.contains_key("prop.navigationDetent")
@@ -980,7 +981,12 @@ pub(crate) fn check_dialog_bindings(
     #[cfg(not(exact_core_product))]
     if supports_sheets(sheet_host) && admission.used.contains_key("prop.popover") {
         use crate::sites::{dialog_block, literal_text};
-        let Some(calls) = panel_commands(plan, true).filter(|c| !c.is_empty()) else {
+        // The census has already read every action. Only these bodies can
+        // contain a modal target. The panel reader still checks jump destinations.
+        let contains_modal =
+            |code: exact_plan::Code| modal_bodies.contains(&(code.offset, code.len));
+        let Some(calls) = panels::commands_in(plan, contains_modal, true).filter(|c| !c.is_empty())
+        else {
             return;
         };
         let names: alloc::collections::BTreeSet<_> = calls.iter().map(|c| c.target).collect();

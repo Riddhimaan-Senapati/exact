@@ -5,6 +5,13 @@ use exact_core::vm::KeyTable;
 use exact_plan::{Code, CodeSlice, StrId};
 use AdmissionHost::AppKit;
 
+#[derive(Default)]
+pub(super) struct Counts {
+    pub(super) uses: KeyTable<usize>,
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    pub(super) modal_bodies: BTreeSet<(u32, u32)>,
+}
+
 /// Returns how often the plan uses each body of code. `pooled` says that `code_at` reads from
 /// one block and does not copy.
 pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
@@ -15,7 +22,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     record: &mut impl FnMut(&str, usize),
-) -> KeyTable<usize> {
+) -> Counts {
     let preview = links.preview(host);
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
     let uikit = native_tables::uikit_scene(host, links.style_column);
@@ -97,7 +104,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     let keep_codes = links.product.is_some() && links.body.admits.is_some();
     let mut opcodes = [0; Opcode::WIRE_COUNT];
     let mut calls = [0; Stdlib::ALL.len()];
-    let mut code_counts = KeyTable::<usize>::new();
+    let mut counts = Counts::default();
     p.each_step_body(&mut |body| {
         if !keep_codes && pooled {
             let bytes = code_at(body);
@@ -107,9 +114,9 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                 return;
             }
         }
-        code_counts.bump_pair(body.offset, body.len);
+        counts.uses.bump_pair(body.offset, body.len);
     });
-    for (offset, len, count) in code_counts.iter_pairs() {
+    for (offset, len, count) in counts.uses.iter_pairs() {
         scan.walk(&code_at(Code { offset, len }), |i| {
             opcodes[i.op as usize] += count;
             if i.op == Opcode::Call {
@@ -117,6 +124,10 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
             }
             if i.op == Opcode::Command {
                 let name = p.str(StrId(i.args[0] as u32));
+                #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+                if name == "showModal" {
+                    counts.modal_bodies.insert((offset, len));
+                }
                 let copy = i.args[1] == 1
                     && admits_clipboard(ClipboardSite::Command(name))
                     && (apple || name != COPY_IMAGE || p.module_named(name).is_some());
@@ -180,5 +191,5 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
         resources::completions(p, sources, controls(), site, record);
     }
-    code_counts
+    counts
 }

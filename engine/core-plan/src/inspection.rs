@@ -1478,9 +1478,16 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     }
     #[cfg(not(any(exact_core_no_std, all(exact_native, exact_core_product))))]
     if words {
-        native_tables::check_dialog_bindings(p, sheet_host, &mut a, &mut site);
+        native_tables::check_dialog_bindings(
+            p,
+            sheet_host,
+            &mut a,
+            &mut site,
+            #[cfg(not(exact_core_product))]
+            &code_counts.modal_bodies,
+        );
     }
-    unlinked::evaluator::<SELECT>(p, links, &code_counts, code_at, &mut a);
+    unlinked::evaluator::<SELECT>(p, links, &code_counts.uses, code_at, &mut a);
     let mut admission = state::delivered::admitted::<SELECT>(p, &links, a);
     if regions::LIVE_OPTIONS {
         regions::check_options(&opt_outs.mounts, &mut admission, &mut site);

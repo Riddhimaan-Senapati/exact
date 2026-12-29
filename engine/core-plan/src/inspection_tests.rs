@@ -487,3 +487,35 @@ fn unstyled_product_refuses_a_plain_table_before_boot() {
     let report = links.admit_linked::<false, PROPERTY_WORDS>(&plan).unwrap();
     assert_eq!(report.missing.get("layout.solver.grid"), Some(&1));
 }
+
+#[test]
+fn modal_checks_report_multiple_targets_in_node_order() {
+    let plan = contract::compile(
+        r#"component App:
+  action open:
+    showModal("card")
+    showModal("info")
+  view:
+    column:
+      button "Open" press=open
+      column id="info" popover="auto":
+        text "Info"
+      column id="card" popover="auto":
+        text "Card"
+"#,
+    )
+    .unwrap();
+    let mut targets = Vec::new();
+    DYNAMIC
+        .admit_on(AdmissionHost::UIKit, &plan, |at, key| {
+            if let (AdmissionSite::Node(id), "command.showModal.target") = (at, key) {
+                targets.push(sites::literal_text(
+                    &plan,
+                    &plan.node(id),
+                    exact_schema::PropId::Id,
+                ));
+            }
+        })
+        .unwrap();
+    assert_eq!(targets, [Some("info"), Some("card")]);
+}
