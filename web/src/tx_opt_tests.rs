@@ -1305,3 +1305,55 @@ if(!scripts)throw Error('no inline script');"#,
         crate::resource::quote(&page)
     ));
 }
+
+#[test]
+fn large_completions_share_code_but_read_their_own_reply() {
+    use crate::component_factories::component_dom::{extract_scripts, run};
+    let label = "s1 s2 ".repeat(720);
+    let source = format!(
+        r#"source save() -> string:
+  url "https://example.test/save"
+  method "POST"
+component App:
+  state message = ""
+  mutation first as shape string then one
+  mutation second as shape string then two
+  action submit:
+    send first = save()
+    send second = save()
+  action one:
+    message = "{label}" + (first ?? "empty")
+  action two:
+    message = "{label}" + (second ?? "empty")
+  view:
+    column:
+      text message
+      button "Save" press=submit
+"#
+    );
+    let (dir, built) = build_app(
+        r#"{"app":{"id":"test.store","name":"Store"}}"#,
+        &source,
+        false,
+    );
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let js = extract_scripts(&doc_script(dir.path(), "index.html").0);
+    assert_eq!(js.matches(&label).count(), 1);
+    let js = js.replacen(
+        "const sources=[",
+        r#"globalThis.complete=(i,v)=>turn(()=>{mutations[i].value=v;mutations[i].then()});
+const sources=["#,
+        1,
+    );
+    run(
+        &js,
+        r#"
+const assert = require("node:assert/strict");
+const label = "s1 s2 ".repeat(720);
+for (const [i, value] of [[1,"second"],[0,"first"],[1,"again"]]) {
+  assert.equal(complete(i,value), "Accepted");
+  assert.equal(root.firstElementChild.firstElementChild.textContent, label + value);
+}
+"#,
+    );
+}

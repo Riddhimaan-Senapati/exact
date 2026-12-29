@@ -19,6 +19,28 @@ pub use policy::{
 };
 pub(crate) use policy::{policies, reader_policies, sdui_policy, HeadSources, ImportMap};
 
+/// Substitute only reads of a free slot, leaving strings, keys and local names alone.
+pub(crate) fn parameterize_read(source: &str, name: String, value: &str) -> Option<String> {
+    let mut free =
+        closure::analyse(source, &std::collections::BTreeSet::from([name.clone()])).ok()?;
+    let (false, mut points) = free.remove(&name)? else {
+        return None;
+    };
+    points.sort_unstable();
+    let mut text = String::with_capacity(source.len());
+    let mut at = 0;
+    for (start, shorthand) in points {
+        if shorthand || !source.get(start..)?.starts_with(&name) {
+            return None;
+        }
+        text.push_str(&source[at..start]);
+        text.push_str(value);
+        at = start + name.len();
+    }
+    text.push_str(&source[at..]);
+    Some(text)
+}
+
 /// The one context argument of a closed chunk.
 pub const CONTEXT: &str = "$c";
 

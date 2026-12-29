@@ -1092,6 +1092,47 @@ fn mutation_handler(
     format!("({key}{params})=>{{{body}}}")
 }
 
+/// Parameterless completions can differ only in which slot they read. Pass the row
+/// itself so a later read, even inside a callback, still sees the live value.
+fn share_replies(replies: &mut [(usize, Option<String>)], js: &mut String) {
+    let mut groups = BTreeMap::<String, Vec<usize>>::new();
+    let eligible = replies.iter().enumerate().filter_map(|(i, (slot, reply))| {
+        let body = reply.as_ref()?;
+        (body.starts_with("()=>{")
+            && body.len() >= crate::chunk_api::HOIST_THRESHOLD_BYTES
+            && !body.contains("$reply"))
+        .then_some((i, slot, body))
+    });
+    if eligible.clone().nth(1).is_none() {
+        return;
+    }
+    for (i, slot, body) in eligible {
+        if let Some(shared) =
+            crate::chunk_api::parameterize_read(body, format!("s{slot}"), "$reply.value")
+        {
+            groups.entry(shared).or_default().push(i);
+        }
+    }
+    for (body, rows) in groups {
+        if rows.len() < 2 {
+            continue;
+        }
+        let name = format!("$then{}", rows[0]);
+        let call = |i: usize| format!("()=>{name}(mutations[{i}])");
+        let declaration = format!("{name}=$reply=>{},", body.strip_prefix("()=>").unwrap());
+        let saved: usize = rows
+            .iter()
+            .map(|&i| replies[i].1.as_ref().unwrap().len() - call(i).len())
+            .sum();
+        if saved > declaration.len() {
+            js.push_str(&declaration);
+            for i in rows {
+                replies[i].1 = Some(call(i));
+            }
+        }
+    }
+}
+
 /// Emit `const sources=[...],resources=[...],mutations=[...` tables, applying
 /// sibling-mutation hoisting on eligible cold `tx_split` documents.
 /// Returns `true` if any resource uses reply sources.
@@ -1154,24 +1195,29 @@ pub(crate) fn emit_source_tables(
     if crate::resource::sources::read_only(plan) && !crate::admission::auth::declared(plan) {
         return Ok(reply_source);
     }
-    js.push_str("],mutations=[");
-    for (mutation_id, row) in plan.mutations.iter().enumerate() {
+    let mut replies = Vec::with_capacity(plan.mutations.len());
+    for (i, row) in plan.mutations.iter().enumerate() {
         let slot = reached
             .binary_search(&row.slot.0)
             .map_err(|_| "mutation slot")?;
-        if route
-            .as_ref()
-            .is_some_and(|r| !r.mutations.contains(&mutation_id))
-        {
+        let needed = route.as_ref().is_none_or(|r| r.mutations.contains(&i));
+        let then = needed.then(|| mutation_handler(plan, census, i, row.then));
+        replies.push((slot, then));
+    }
+    js.push_str("],");
+    if !development && !plan.facts.tx_split {
+        share_replies(&mut replies, js);
+    }
+    js.push_str("mutations=[");
+    for (mutation_id, (slot, then)) in replies.into_iter().enumerate() {
+        let Some(then) = then else {
             js.push_str(&format!(
                 "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},pending:false,failure:null,active:[],then:null,due:Infinity}},"
             ));
             continue;
-        }
-        let mut handlers = format!(
-            "then:{}",
-            mutation_handler(plan, census, mutation_id, row.then)
-        );
+        };
+        let row = &plan.mutations[mutation_id];
+        let mut handlers = format!("then:{then}");
         if let Some([pending, failure]) = plan.mutation_status(mutation_id) {
             let at = |id| reached.binary_search(&id).map_or(-1, |i| i as i64);
             handlers.push_str(&format!(
