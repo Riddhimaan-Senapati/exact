@@ -715,3 +715,118 @@ component Clock:
     let rows = "\n      for id in [1, 2] key=id:\n        column:\n          Clock()";
     assert!(!timed("", rows));
 }
+
+/// A shared body prints each length with its own unit, and refuses a unit the style refuses.
+#[test]
+fn a_reused_component_checks_each_arm_of_a_changing_length() {
+    let build = |style: &str| {
+        crate::expr_tests::build(&format!(
+            r#"component App:
+  state points = 12
+  action enlarge:
+    points = 20
+  view:
+    column:
+      button "Enlarge" press=enlarge
+      Sample(points=points)
+      Sample(points=16)
+
+component Sample(points: number):
+  state wide = "2rem"
+  derive edge = `${{points}}px`
+  view:
+    text "Sample" {style}
+
+fn pick(points: number) -> string = points >= 16 ? "1rem" : `${{points}}%`
+"#
+        ))
+    };
+    let cases = [
+        (
+            r#"padding-left=(points >= 16 ? "1rem" : `${points}%`)"#,
+            ["padding-left:12%;", "padding-left:1rem;"],
+        ),
+        (
+            r#"padding-left=(points >= 16 ? `${points}%` : `${points}px`)"#,
+            ["padding-left:12px;", "padding-left:20%;"],
+        ),
+        (
+            "padding-left=pick(points)",
+            ["padding-left:12%;", "padding-left:1rem;"],
+        ),
+        (
+            r#"padding-left=(points >= 16 ? wide.slice(0, 4) : "4px")"#,
+            ["padding-left:4px;", "padding-left:2rem;"],
+        ),
+        (
+            r#"margin-left=(points >= 16 ? "1rem" : points)"#,
+            ["margin-left:12px;", "margin-left:1rem;"],
+        ),
+        (
+            r#"font-size=(points >= 16 ? `${points}rem` : "4px")"#,
+            ["font-size:4px;", "font-size:20rem;"],
+        ),
+        (
+            r#"z-index=(points >= 16 ? "auto" : points)"#,
+            ["z-index:12;", "z-index:auto;"],
+        ),
+        (
+            r#"font-stretch=(points >= 16 ? "condensed" : `${points}%`)"#,
+            ["font-stretch:12%;", "font-stretch:75%;"],
+        ),
+        (
+            "padding-left=`${points}px`",
+            ["padding-left:12px;", "padding-left:20px;"],
+        ),
+        (
+            "padding-left=`${points}ch`",
+            ["padding-left:96px;", "padding-left:160px;"],
+        ),
+        (
+            "padding-left=`${points}lh`",
+            ["padding-left:12lh;", "padding-left:20lh;"],
+        ),
+        (
+            "row-gap=`${points}lh`",
+            ["row-gap:192px;", "row-gap:320px;"],
+        ),
+        (
+            "padding-left=edge",
+            ["padding-left:12px;", "padding-left:20px;"],
+        ),
+        (
+            "border-top-width=edge",
+            ["border-top-width:12px;", "border-top-width:20px;"],
+        ),
+        (
+            "letter-spacing=`-${points}px`",
+            ["letter-spacing:-12px;", "letter-spacing:-20px;"],
+        ),
+        (
+            "text-indent=`${points}ch`",
+            ["text-indent:96px;", "text-indent:160px;"],
+        ),
+    ];
+    for (style, expected) in cases {
+        let js = extract_scripts(&build(style).unwrap());
+        assert!(js.contains("function _c0("), "{style} must be shared");
+        assert!(!js.contains("$slice"), "{style} folds its slice");
+        let before_text = js.split_once(r#"},text:"Sample""#).unwrap().0;
+        let value = before_text.rsplit_once("attrs:{style:").unwrap().1;
+        let output = crate::tests::run_js(&format!(
+            "console.log(JSON.stringify([12, 20].map(points => (($p) => {value})([points]))))"
+        ));
+        let actual: [String; 2] = serde_json::from_slice(&output).unwrap();
+        assert_eq!(actual, expected, "{style}");
+    }
+    for (style, refusal) in [
+        (
+            r#"font-size=(points >= 16 ? "1rem" : `${points}%`)"#,
+            "FontSize",
+        ),
+        ("letter-spacing=`${points}cqw`", "LetterSpacing"),
+    ] {
+        let error = build(style).expect_err(style);
+        assert!(error.contains(refusal), "{style}: {error}");
+    }
+}

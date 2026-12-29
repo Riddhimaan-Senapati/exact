@@ -312,6 +312,23 @@ fn numeric_css(
         let (before, after) = one.split_once('1').ok_or("line-clamp count")?;
         return Ok(format!("((v)=>v?{before}\"+v+\"{after}:{none})({count})"));
     }
+    let free = !crate::bindings::styles::checked(id);
+    // A `ch` is a column of a terminal, and an `lh` that layout does not resolve is a row.
+    // No browser unit has these sizes, so the page writes pixels.
+    let cells = value.template.as_deref().filter(|t| {
+        let lines = exact_kernel_style::style::cells::admits_lines(id);
+        (free || length) && (t.shape == "#ch" || t.shape == "#lh" && !lines)
+    });
+    let cells = cells.and_then(|t| {
+        let scale = exact_kernel_style::style::cells::parse(&t.shape.replace('#', "1"))?;
+        Some(format!("({})*{scale}", t.slots[0]))
+    });
+    // A shared body writes the text of the other styles as its caller composed it.
+    if let Some(template) = value.template.as_ref().filter(|t| free && !t.untyped) {
+        map(&Value::str(&template.shape.replace('#', "1")))?;
+        let text = cells.map_or_else(|| value.js.clone(), |cells| format!("{cells}+'px'"));
+        return Ok(format!("('{prop}:'+{text}+';')"));
+    }
     let checked =
         |js: &str, signed| checked_in(plan, value, js, prop, if signed { "" } else { "||v<0" });
     let (mut css, end) = if gutter {
@@ -420,27 +437,27 @@ fn numeric_css(
         Ok(format!("({css}+{tail}+'{end}')"))
     } else {
         use crate::bindings::styles::{inset, margin};
-        let signed =
-            inset(id) || margin(id) || matches!(id, Scale | Order | Rotate | X | Y | Cx | Cy);
+        let signed = free
+            || inset(id)
+            || margin(id)
+            || matches!(id, Scale | Order | Rotate | X | Y | Cx | Cy);
         let (number, unit) = match (id, length_template) {
+            (_, Some(_)) if cells.is_some() => (cells.as_deref().unwrap_or_default(), "px"),
             (_, Some(template)) => {
                 let unit = match template.shape.strip_prefix('#') {
                     Some("px") => "px",
                     // The row checks one probe in the unit, as for a literal: a percent
                     // alternative on the document root selects its viewport basis.
                     Some(unit)
-                        if ["%", "em", "rem"].contains(&unit)
-                            || id == FontSize && ContainerUnit::parse(unit).is_some()
-                            || exact_kernel_style::ViewportUnit::ALL
-                                .iter()
-                                .any(|u| u.name() == unit) =>
+                        if (unit == "%" || unit.bytes().all(|b| b.is_ascii_alphabetic()))
+                            && !unit.is_empty()
+                            && map(&Value::str(&format!("1{unit}"))).is_ok() =>
                     {
-                        map(&Value::str(&format!("1{unit}")))?;
                         unit
                     }
                     _ => {
                         return Err(format!(
-                            "{prop} needs a number or a numeric slot followed by px, %, em, rem or a viewport unit"
+                            "{prop} needs a number or a numeric slot followed by a unit that it accepts"
                         ))
                     }
                 };
