@@ -4342,6 +4342,7 @@ dependencies = [
  "exact-style",
  "exact-style-api",
  "exact-toolchain",
+ "exact-web-readers",
  "exact-web-sdui",
  "icu_casemap",
  "icu_normalizer",
@@ -4806,6 +4807,10 @@ version = "0.1.0"
 dependencies = [
  "exact-motion",
 ]
+
+[[package]]
+name = "exact-web-readers"
+version = "0.1.0"
 
 [[package]]
 name = "exact-web-routes-check"

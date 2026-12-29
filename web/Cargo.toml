@@ -13,6 +13,7 @@ packed-toolchain = ["dep:exact-toolchain"]
 [dependencies]
 exact-color = { path = "../color" }
 exact-stdlib = { path = "../engine/stdlib" }
+exact-web-readers = { path = "readers" }
 exact-web-sdui = { path = "sdui" }
 exact-toolchain = { path = "../toolchain", optional = true }
 exact-filesystem = { path = "../filesystem" }

@@ -647,36 +647,36 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
                 }
             }
             if !replies.markdown_editor && replies.sites.is_empty() {
-                include_bytes!(concat!(env!("OUT_DIR"), "/plain.wasm"))
+                exact_web_readers::PLAIN
             } else if read && replies.handles() {
-                include_bytes!(concat!(env!("OUT_DIR"), "/handles-read.wasm"))
+                exact_web_readers::HANDLES_READ
             } else if read && moves {
-                include_bytes!(concat!(env!("OUT_DIR"), "/moves-read.wasm"))
+                exact_web_readers::MOVES_READ
             } else if read {
-                include_bytes!(concat!(env!("OUT_DIR"), "/editor-read.wasm"))
+                exact_web_readers::EDITOR_READ
             } else if replies.atoms && replies.handles() {
-                include_bytes!(concat!(env!("OUT_DIR"), "/atom-handles.wasm"))
+                exact_web_readers::ATOM_HANDLES
             } else if replies.handles() {
-                include_bytes!(concat!(env!("OUT_DIR"), "/handles.wasm"))
+                exact_web_readers::HANDLES
             } else if replies.atoms && moves {
-                include_bytes!(concat!(env!("OUT_DIR"), "/atom-moves.wasm"))
+                exact_web_readers::ATOM_MOVES
             } else if replies.atoms {
-                include_bytes!(concat!(env!("OUT_DIR"), "/atoms.wasm"))
+                exact_web_readers::ATOMS
             } else if moves {
-                include_bytes!(concat!(env!("OUT_DIR"), "/moves.wasm"))
+                exact_web_readers::MOVES
             } else {
-                include_bytes!(concat!(env!("OUT_DIR"), "/editor.wasm"))
+                exact_web_readers::EDITOR
             }
         } else if formats && read {
-            include_bytes!(concat!(env!("OUT_DIR"), "/editor-read.wasm"))
+            exact_web_readers::EDITOR_READ
         } else if formats {
-            include_bytes!(concat!(env!("OUT_DIR"), "/links.wasm"))
+            exact_web_readers::LINKS
         } else if read {
-            include_bytes!(concat!(env!("OUT_DIR"), "/read-atoms.wasm"))
+            exact_web_readers::READ_ATOMS
         } else if mapped {
-            include_bytes!(concat!(env!("OUT_DIR"), "/mapped.wasm"))
+            exact_web_readers::MAPPED
         } else {
-            include_bytes!(concat!(env!("OUT_DIR"), "/reader.wasm"))
+            exact_web_readers::READER
         };
         let colors = if read || replies.atoms {
             theme_colors(plan)
