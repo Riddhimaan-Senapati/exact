@@ -409,7 +409,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 body = "$input".into();
                 "[$input]".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let inputs = inputs(plan, d.body, &declared)?;
+                // A call in the input list can register another reader with each
+                // row. Only share checks of direct state and response fields.
+                if d.owner.is_none() && inputs.len() >= 4 && inputs.iter().all(|v| !v.contains('('))
+                {
+                    plan.facts.direct_roots.borrow_mut().insert(id);
+                }
+                crate::shapes::inputs(plan, &declared, inputs)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.

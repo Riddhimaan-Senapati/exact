@@ -440,3 +440,31 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn root_checks_are_shared_only_during_one_view_and_register_each_row() {
+    let checks = r#"
+let reads=0,input=0,seen;
+function scopeUse(kind,key){seen=kind+key}
+function read(){reads++;scopeUse('d','2|');return input}
+const row=()=>{seen='';const v=$root('2|','',read);if(seen!=='d2|'||v!==input)throw Error('wrong value or owner')};
+const view=$view(()=>{row();row();if(!input)throw Error('refusal')});
+try{view()}catch(e){if(e.message!=='refusal')throw e}
+input=1;
+row();
+input=2;
+view();
+input=3;
+view();
+if(reads!==4)throw Error('checked '+reads);
+"#;
+    let runtime = include_str!("view-roots.js");
+    crate::tests::run_js(&format!("{runtime}{checks}"));
+    for seed in [
+        "scopeUse('d',identity);",
+        "$roots=null",
+        "values.set(identity,next);",
+    ] {
+        assert!(!execute(&format!("{}{checks}", runtime.replace(seed, ""))));
+    }
+}

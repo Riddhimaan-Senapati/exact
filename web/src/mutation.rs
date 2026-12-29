@@ -843,15 +843,33 @@ pub(crate) fn script(
         runtime =
             events::replace_once(&runtime, "/*turn.equality*/", pick(!has_derives, equality))?;
     }
+    let share = scoped
+        && !development
+        && !census.literal_regions
+        && !census.split_regions
+        && !plan.facts.tx_split
+        && !crate::expr::Helper::ListSteps.needed(plan)
+        && !plan.facts.direct_roots.borrow().is_empty()
+        && plan
+            .regions
+            .iter()
+            .any(|r| r.kind == exact_plan::RegionKind::Each);
     let mut definitions = String::new();
     if has_derives {
         definitions.push_str(equality);
         definitions.push_str(&crate::derive::runtime(scoped, journal, root_only));
-        plan.facts
-            .derive_functions
-            .borrow()
-            .values()
-            .for_each(|b| definitions.push_str(b));
+        definitions.push_if(share, include_str!("view-roots.js"));
+        let roots = plan.facts.direct_roots.borrow();
+        for (id, body) in plan.facts.derive_functions.borrow().iter() {
+            if share && roots.contains(id) {
+                let _ = write!(
+                    definitions,
+                    "function d{id}(k){{return $root('{id}|',k,{body})}}"
+                );
+            } else {
+                definitions.push_str(body);
+            }
+        }
     }
     crate::webmcp::turn(plan, &mut runtime)?;
     js.push_str(&crate::control_emission::compact(&runtime));
@@ -1158,7 +1176,11 @@ pub(crate) fn script(
     } else {
         activation.push_str("const view=");
         let start = activation.len();
-        let _ = write!(activation, "()=>{view};");
+        if share {
+            let _ = write!(activation, "$view(()=>{view});");
+        } else {
+            let _ = write!(activation, "()=>{view};");
+        }
         page.activation_view = Some(start..activation.len() - 1);
     }
     if census.split_regions {
