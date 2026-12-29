@@ -223,7 +223,8 @@ pub mod generated {
 
     // Reused across a validation pass. Each bit marks an instruction
     // end in the current body, including a jump to its end.
-    struct JumpChecks {
+    struct JumpChecks<'a> {
+        limits: Option<&'a [(u32, u32); 256]>,
         boundaries: Vec<u64>,
         // Both offsets fit the body's u32 byte length. A callback stores the
         // count through its own jump, before any jumps inside the callback.
@@ -232,9 +233,10 @@ pub mod generated {
         validated: [u64; 512],
     }
 
-    impl Default for JumpChecks {
+    impl Default for JumpChecks<'_> {
         fn default() -> Self {
             Self {
+                limits: None,
                 boundaries: Vec::new(),
                 jumps: Vec::new(),
                 bodies: Vec::new(),

@@ -4,6 +4,27 @@ use super::{parse_codec, Codec, Opcode};
 use std::fmt::Write as _;
 
 pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
+    // An unsupported byte or a special operand gets a zero limit, so
+    // only the full check can accept it. Keep holes for unlinked opcodes.
+    let mut rows = vec!["(0, 0)".to_owned(); 256];
+    for op in opcodes.iter().filter(|o| o.format_extension.is_none()) {
+        rows[op.wire_id] = match op.operands.as_slice() {
+            [] => "(0, u32::MAX)".into(),
+            [one] => match parse_codec(one) {
+                Codec::U8 => "(1, u32::MAX)".into(),
+                Codec::U16 => "(2, u32::MAX)".into(),
+                Codec::Str => "(4, self.strings.len() as u32)".into(),
+                Codec::Idx(table) => format!("(4, self.{table}.len() as u32)"),
+                _ => continue,
+            },
+            _ => continue,
+        };
+    }
+    let _ = writeln!(
+        w,
+        "fn operand_limits(&self) -> [(u32, u32); 256] {{ [{}] }}",
+        rows.join(", ")
+    );
     w.push_str(
         r#"
     /// Validate one body, including its operands and final return.
@@ -43,7 +64,7 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         let mut last = 0;
         #[cfg(exact_send_keys)]
         let mut keyed = None;
-        let JumpChecks { boundaries, jumps, bodies, validated } = scratch;
+        let JumpChecks { boundaries, jumps, bodies, validated, limits } = scratch;
         jumps.clear();
         bodies.clear();
         boundaries.clear();
@@ -72,20 +93,32 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
                     $kind::from_le_bytes(value.try_into().unwrap())
                 }};
             }
-            match b {
+            // For a single index, check the entire four-byte operand against
+            // its table. A plain instruction only needs its width. Even an
+            // all-ones word or a short tail can pass the full check below.
+            let advance = limits.and_then(|t| {
+                let (width, limit) = t[b as usize];
+                let word = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().unwrap());
+                (word < limit).then_some(width)
+            });
+            if let Some(width) = advance {
+                at += width as usize;
+            } else {
+                match b {
 "#,
     );
     // Emit only linked wire bytes. The schema gives each operand its
     // type and table, so the reader never dispatches on a table name.
     for op in opcodes {
-        let _ = writeln!(w, "                {} => {{", op.wire_id);
+        let _ = writeln!(w, "                    {} => {{", op.wire_id);
         for operand in &op.operands {
             write_operand(w, op, parse_codec(operand));
         }
-        w.push_str("                }\n");
+        w.push_str("                    }\n");
     }
     w.push_str(
-        r#"                _ => return Err(CodeError::UnknownOpcode { pc, byte: b }),
+        r#"                    _ => return Err(CodeError::UnknownOpcode { pc, byte: b }),
+                }
             }
             // A forward jump can only target instruction ends from here on.
             // A branch must not enter the send after skipping its key.

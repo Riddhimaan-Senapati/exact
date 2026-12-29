@@ -1105,7 +1105,10 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     let _ = writeln!(w, "        Ok(()) }}");
     w.push_str(
         r#"    fn validate_rows_in<const ADMITTED: u128>(&self, code: &mut crate::code_pool::CodeReader<'_>) -> Result<(), PlanError> {
-        let mut scratch = JumpChecks::default();
+        // Amortize the index limits over a large pool. A single check or
+        // a small plan needs only the ordinary operand reader.
+        let limits = (code.len() >= crate::code_pool::PAGED_CODE_THRESHOLD).then(|| self.operand_limits());
+        let mut scratch = JumpChecks { limits: limits.as_ref(), ..JumpChecks::default() };
         if ADMITTED & Self::BASE_TABLES != Self::BASE_TABLES {
             return self.validate_tables_in::<ADMITTED, { u128::MAX }>(code, &mut scratch);
         }

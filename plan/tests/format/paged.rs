@@ -8,6 +8,27 @@ fn paged_sample() -> Plan {
     p
 }
 
+#[test]
+fn validating_a_large_pool_checks_the_current_string_limit() {
+    let mut p = paged_sample();
+    let index = p.strings.len() as u32;
+    let offset = p.code.len() as u32;
+    let bytes = p.code.to_mut();
+    bytes.push(Opcode::Str as u8);
+    bytes.extend(index.to_le_bytes());
+    bytes.push(Opcode::Return as u8);
+    p.derives[0].body = Code { offset, len: 6 };
+    assert!(matches!(
+        p.validate(),
+        Err(PlanError::BadCode {
+            error: CodeError::BadIndex { pc: 0, table: "strings", index: value },
+            ..
+        }) if value == index
+    ));
+    p.strings.push("new");
+    p.validate().unwrap();
+}
+
 #[cfg(not(exact_core_no_std))]
 #[test]
 fn a_worker_can_share_a_paged_plan_across_a_panic_boundary() {
