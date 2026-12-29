@@ -559,6 +559,34 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Op::TestClock(step) => {
                 Answer::TestClock(self.require_test().and_then(|()| self.advance_test(step)))
             }
+            Op::TestSound {
+                src,
+                at,
+                gain,
+                ends,
+                rate,
+                pan,
+                by,
+            } => {
+                return Ok(Answer::TestSound(self.require_test().and_then(|()| {
+                    let engine = self.engine.read_engine();
+                    let hits = engine
+                        .sequence_hits()
+                        .ok_or("no sequence recorder linked")?;
+                    let close = |expected: Option<f64>, value: f64| {
+                        expected.is_none_or(|n| (n - value).abs() < 1e-6)
+                    };
+                    Ok(hits.iter().any(|hit| {
+                        hit.src == src
+                            && close(at, hit.at)
+                            && close(gain, hit.gain)
+                            && close(ends, hit.ends)
+                            && close(rate, hit.rate)
+                            && close(pan, hit.pan)
+                            && by.as_ref().is_none_or(|how| how == hit.by)
+                    }))
+                })));
+            }
             Op::TestMatches { path, comparison } => {
                 return Ok(Answer::TestMatches(
                     self.require_test()

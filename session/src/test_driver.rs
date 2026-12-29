@@ -1099,6 +1099,15 @@ fn run_lines(
                 };
                 expect::disabled(step, actual).into_iter().for_each(fail);
             }
+            Step::ExpectSound { present, .. } => {
+                let (label, request) = crate::test_value::sound_request(step);
+                let Answer::TestSound(found) = call(client, request)? else {
+                    return Err("the session did not return a sound assertion".into());
+                };
+                if found? != *present {
+                    fail(label);
+                }
+            }
             Step::ExpectState { .. } | Step::ExpectSent { .. } => {
                 let (label, request) = crate::test_value::request(step)?;
                 let Answer::TestMatches(result) = call(client, request)? else {
