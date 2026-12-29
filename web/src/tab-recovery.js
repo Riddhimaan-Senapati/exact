@@ -42,10 +42,15 @@ let focused=doc.activeElement;
 function update(p){
     if(!p?.isConnected||!root.contains(p)||p.hasAttribute('data-exact-key')||/*grid{*/p.role==='grid'&&!supplied(p)||/*}else{*//*}grid*//*bound{*/p.role==='grid'||/*}else{*//*}bound*/
         p.closest('[data-exact-tabs]')!==mount)return;
+    const prev=state.get(p),old=prev?.stop;
+    /*menus{*/if(automatic(p)&&p!==opened&&!old&&/*widgets{*/!supplied(p)&&/*}else{*//*}widgets*/
+        !p.querySelector(':is(button,a[href]):not([tabindex="-1"])')&&getComputedStyle(p).display==='none'){
+        state.delete(p);
+        return;
+    }/*}else{*//*}menus*/
     /*grid{*/const grid=p.role==='grid'&&rows(p);/*}else{*//*}grid*/
     const all=/*panels{*/p.role==='tablist'?members(p):[]/*}else{*//*grid{*/grid?grid.flatMap(line):/*}else{*//*}grid*/members(p)/*}panels*/;
     const live=all.filter(eligible),active=doc.activeElement;
-    const prev=state.get(p),old=prev?.stop;
     /*panels{*/
     if(!all.some(n=>n.getAttribute('aria-controls')?.split(/\s+/)
         .some(id=>doc.getElementById(id)?.role==='tabpanel'))){

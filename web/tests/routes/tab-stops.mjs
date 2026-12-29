@@ -616,6 +616,23 @@ const second = {
 async function menus(p) {
   await focus(p, 'one');
   assert.equal(await canceled(p, 'ArrowRight', 'one'), false, 'a shared tab that hears its keys keeps its arrows');
+
+  const hidden = await p.evaluate(`(async()=>{
+    const menu=document.getElementById('menu'),item=${node('cut')},check=item.checkVisibility;
+    let reads=0;
+    item.checkVisibility=function(...args){reads++;return check.apply(this,args)};
+    menu.classList.add('changed');
+    await Promise.resolve();
+    delete item.checkVisibility;
+    menu.classList.remove('changed');
+    menu.style.setProperty('display','block','important');
+    await Promise.resolve();
+    const stop=item.tabIndex;
+    menu.style.removeProperty('display');
+    await Promise.resolve();
+    return [reads,stop,item.tabIndex];
+  })()`);
+  assert.deepEqual(hidden,[0,0,-1],'a hidden menu skips member measurements and a displayed one gets a stop');
   const open = () => p.evaluate("[...document.querySelectorAll(':popover-open')].map(n=>n.id)");
   // The opened menu gets its Tab stop in the toggle event, which the browser queues.
   const show = id => p.evaluate(`new Promise(done=>{
