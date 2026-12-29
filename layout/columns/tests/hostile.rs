@@ -817,6 +817,27 @@ fn forced_breaks_advance_even_when_the_next_column_starts_earlier() {
 }
 
 #[test]
+fn the_last_margin_contributes_to_the_balancing_estimate() {
+    for (force, expected) in [(false, 25.), (true, 40.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let mut first = block(Some(10.));
+        first.size_containment_mut();
+        if force {
+            first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        tree.insert(Some(root), first);
+        let mut last = block(Some(20.));
+        last.size_containment_mut();
+        last.margin[2] = LengthValue::Px(20.);
+        tree.insert(Some(root), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.to_f64(), expected);
+    }
+}
+
+#[test]
 fn a_nested_break_keeps_the_children_on_each_side_in_tree_order() {
     for (margin, end_padding) in [(-15., 0.), (0., 10.)] {
         let mut tree = SimpleTree::default();

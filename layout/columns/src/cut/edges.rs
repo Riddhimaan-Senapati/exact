@@ -34,7 +34,9 @@ pub(super) fn run_height(
 }
 
 impl Column {
-    pub(crate) fn measured(
+    /// A forced break discards the preceding margin during placement, but
+    /// the unbounded run still includes it in the balancing estimate.
+    pub(crate) fn run_height(
         &self,
         ctx: &StepContext<'_>,
         content: &Fragment,
@@ -43,14 +45,14 @@ impl Column {
         let direct = self
             .next
             .as_ref()
-            .and_then(|n| n.after)
-            .is_some_and(|at| at.owner == content.node);
-        let height = run_height(ctx, content, &self.children, direct)?;
-        Ok(if direct {
-            height.max(self.next.as_ref().unwrap().start - start)
-        } else {
-            height
-        })
+            .filter(|next| next.after.is_some_and(|at| at.owner == content.node));
+        let height = run_height(
+            ctx,
+            content,
+            &self.children,
+            self.next.is_none() || direct.is_some(),
+        )?;
+        Ok(direct.map_or(height, |next| height.max(next.start - start)))
     }
 }
 

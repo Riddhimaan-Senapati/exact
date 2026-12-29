@@ -121,13 +121,13 @@ impl Balancer {
                         cut::CutPurpose::Balance,
                     )?;
                     let next = column.next.clone();
-                    let height = if next.is_some() || !runs.is_empty() {
-                        column.measured(ctx, content, from.start())
-                    } else {
-                        Ok((self.end - from.start()).max(ZERO))
-                    };
+                    let height = column.run_height(ctx, content, from.start());
                     column.release(&ctx.arena);
-                    runs.push((i64::from(height?.raw()), 1));
+                    let mut height = height?;
+                    if next.is_none() && runs.is_empty() {
+                        height = height.max(self.end - from.start());
+                    }
+                    runs.push((i64::from(height.raw()), 1));
                     *at = next;
                     return Ok(None);
                 }

@@ -731,7 +731,7 @@ struct Pieces<'a, 'b> {
     inserted: Vec<FragmentId>,
     depth: u32,
     purpose: CutPurpose,
-    /// Whether the chosen break is a forced one.
+    /// The unbounded cut that measures a run between forced breaks.
     measuring: bool,
     stop_forced: bool,
     stop_perfect: bool,
