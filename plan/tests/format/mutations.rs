@@ -82,3 +82,32 @@ fn mutations_require_status_slots_for_repeated_owners_and_an_option_of_their_res
         plan.slots[0].owner = Some(nested[0]);
     }
 }
+
+#[cfg(all(exact_send_keys, exact_count_scalars))]
+#[test]
+fn a_missing_send_preserves_the_next_opcode_error() {
+    let mut b = PlanBuilder::new(0, 0);
+    let ty = b.primitive(TypeKind::Number);
+    let result = b.option(ty);
+    let none = b.constant(&Value::NONE);
+    let slot = b.slot("result", result, none);
+    let save = b.mutation("save", slot, ty);
+    b.set_mutation_mode(save, exact_plan::MutationMode::Parallel);
+    b.send_key(save, ty);
+    let mut plan = b.finish().unwrap();
+    let pc = 5;
+    let bad = |table| CodeError::BadIndex {
+        pc,
+        table,
+        index: 0,
+    };
+    for (next, error) in [
+        (255, CodeError::UnknownOpcode { pc, byte: 255 }),
+        (Opcode::CountScalars as u8, bad("scalar_counts")),
+        (Opcode::Return as u8, bad("send_keys")),
+        (Opcode::Send as u8, CodeError::Truncated { pc }),
+    ] {
+        plan.replace_code(vec![Opcode::SendKey as u8, 0, 0, 0, 0, next]);
+        assert_eq!(plan.check_code(Code { offset: 0, len: 6 }), Err(error));
+    }
+}
