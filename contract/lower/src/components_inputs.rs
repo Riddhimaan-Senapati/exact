@@ -167,13 +167,22 @@ pub(crate) fn shared_inputs<'a>(
             let literal = tags::requires_authored_value(name)
                 || matches!(name, "a11y-merge" | "-exact-safe-area-extend" | "accept")
                 || (name == "type" && !contract_syntax::text_input_type(&a.value));
-            if literal && reads_input(&a.value) && !matches!(tags::attr_valued(name, &a.value), Some(AttrTarget::Handler(_))) {
+            if literal
+                && reads_input(&a.value)
+                && !matches!(
+                    tags::attr_valued(name, &a.value),
+                    Some(AttrTarget::Handler(_))
+                )
+            {
                 return None;
             }
             let Some(target) = tags::attr(name) else {
                 continue;
             };
-            if matches!(tags::attr_valued(name, &a.value), Some(AttrTarget::Handler(_))) {
+            if matches!(
+                tags::attr_valued(name, &a.value),
+                Some(AttrTarget::Handler(_))
+            ) {
                 continue;
             }
             let operands = || style_results(&a.value).flat_map(Expr::walk);

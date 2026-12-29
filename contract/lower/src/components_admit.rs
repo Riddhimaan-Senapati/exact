@@ -17,8 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// pure-display bodies; `LLP 1243.002` D4). A `canvas` or a bare `button` changes only the
 /// look of a button ([`Lowerer::drawn_apart`](crate::Lowerer::drawn_apart)).
 const BAD_TAGS: &[&str] = &[
-    "dl", "g", "ol", "option", "p", "select", "svg", "table", "text", "time",
-    "tr", "ul",
+    "dl", "g", "ol", "option", "p", "select", "svg", "table", "text", "time", "tr", "ul",
 ];
 /// The element tags a compiled body may hold. Their lowering reads `parent_tag` only for
 /// a paragraph, `select`, table or SVG parent, which [`PLAIN`] and [`BAD_TAGS`] exclude.
@@ -238,7 +237,10 @@ fn use_contexts<'a>(
                 .is_some_and(|(target, bound)| takes(target) == Some(bound.len() + params.len()))
         })
     };
-    let start = Place { plain: root_plain, ..Place::default() };
+    let start = Place {
+        plain: root_plain,
+        ..Place::default()
+    };
     let mut stack: Vec<_> = caller.view.iter().rev().map(|n| (n, start)).collect();
     while let Some((n, mut at)) = stack.pop() {
         match n {
