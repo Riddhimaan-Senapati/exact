@@ -188,7 +188,7 @@ struct Prepared<'a> {
     /// What the callee's names read at this use.
     subst: BTreeMap<String, Expr>,
     resources: subst::Resources,
-    value_only: BTreeSet<String>,
+    value_only: &'a BTreeSet<String>,
     fill: Option<Rc<Fill>>,
     instance: u32,
     /// The callee's `provide` bindings, in this use's scope.
@@ -239,7 +239,7 @@ pub(super) fn inline_use(
     ctx.path.push(name.clone());
     let records = ctx.records;
     let mut child = Subst::new(&prepared.subst, records)
-        .with_value_only(&prepared.value_only)
+        .with_value_only(prepared.value_only)
         .with_resources(&prepared.resources);
     let in_element = std::mem::replace(&mut ctx.in_element, false);
     let body = inline_nodes(&prepared.view, &mut child, ctx);
@@ -459,8 +459,12 @@ fn prepare_use<'a>(
         return None;
     };
     let mut child_subst = outer_reads(c, *span, ctx);
-    let mut value_names = value_names(c);
-    value_names.extend(child_subst.keys().cloned());
+    // The site supplies spans to outer_reads, but its keys are the same at every use.
+    let value_names = ctx.value_names[index].get_or_init(|| {
+        let mut names = value_names(c);
+        names.extend(child_subst.keys().cloned());
+        names
+    });
     let action_data = (!c.actions.is_empty()).then(|| child_subst.clone());
     if c.props.iter().any(|p| {
         !args.iter().any(|a| a.name == p.name) && ctx.file.prop_default(&c.name, &p.name).is_none()
@@ -736,7 +740,7 @@ fn prepare_use<'a>(
             visit_subst.insert(r.name.clone(), Expr::Ident(visit_name(&r.name), r.span));
         }
         for (d, dexpr) in derives.iter() {
-            let mut vs = Subst::new(&visit_subst, records).with_value_only(&value_names);
+            let mut vs = Subst::new(&visit_subst, records).with_value_only(value_names);
             let resolved = subst_expr(dexpr, &mut vs);
             visit_subst.insert(d.name.clone(), resolved);
         }
@@ -764,7 +768,7 @@ fn prepare_use<'a>(
                 continue;
             }
             let lifted_name = visit_name(&r.name);
-            let mut vs = Subst::new(&visit_subst, records).with_value_only(&value_names);
+            let mut vs = Subst::new(&visit_subst, records).with_value_only(value_names);
             let r_args: Vec<_> = r.args.iter().map(|a| subst_expr(a, &mut vs)).collect();
             let r_gate = r.gate.as_ref().map(|g| subst_expr(g, &mut vs));
             if r.keep || r.each.is_some() {
@@ -860,7 +864,7 @@ fn prepare_use<'a>(
         .collect();
     let mut resolve = |map: &BTreeMap<String, Expr>, view: bool| {
         let mut base = Subst::new(map, records)
-            .with_value_only(&value_names)
+            .with_value_only(value_names)
             .with_resources(&lifted_resources);
         derives
             .iter()
@@ -914,7 +918,7 @@ fn prepare_use<'a>(
             scope.insert(d.name.clone(), expr);
         }
         let mut shared = Subst::new(&scope, records)
-            .with_value_only(&value_names)
+            .with_value_only(value_names)
             .with_resources(&lifted_resources)
             .into_calls(&scope);
         let mut held = BTreeMap::new();
@@ -928,7 +932,7 @@ fn prepare_use<'a>(
                     local.remove(&p.name);
                 }
                 let mut caller = Subst::new(&local, records)
-                    .with_value_only(&value_names)
+                    .with_value_only(value_names)
                     .with_resources(&lifted_resources)
                     .into_calls(&scope);
                 subst_stmts(&a.body, &mut caller, &names)
@@ -1016,7 +1020,7 @@ fn prepare_use<'a>(
             n,
             &owned,
             &child_subst,
-            &value_names,
+            value_names,
             *span,
             routed,
             state_owner,
@@ -1030,7 +1034,7 @@ fn prepare_use<'a>(
         );
     }
     let mut child = Subst::new(&child_subst, records)
-        .with_value_only(&value_names)
+        .with_value_only(value_names)
         .with_resources(&lifted_resources);
     if lift_tasks {
         let Some(wrappers) = super::owned::lift_tasks(c, n, &mut child, *span, routed, screen, ctx)

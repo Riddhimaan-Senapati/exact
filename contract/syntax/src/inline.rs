@@ -628,7 +628,9 @@ fn expand_once<'a>(
     for (idx, c) in file.components.iter().enumerate() {
         component_index.entry(c.name.as_str()).or_insert(idx);
     }
+    let value_names = vec![std::cell::OnceCell::new(); file.components.len()];
     let mut ctx = Ctx {
+        value_names: &value_names,
         file,
         string_inputs: BTreeMap::new(),
         clock_readers: std::cell::OnceCell::new(),
@@ -790,6 +792,8 @@ struct Ctx<'a> {
     string_inputs: BTreeMap<crate::Span, &'a TypeExpr>,
     clock_readers: std::cell::OnceCell<BTreeSet<use_node::Reader<'a>>>,
     hidden_data: std::cell::OnceCell<Vec<&'a str>>,
+    /// Names resolved as values depend on the component and this expansion's root.
+    value_names: &'a [std::cell::OnceCell<BTreeSet<String>>],
     /// Whether this expands the app, whose providers are all known, or one shared body.
     app_root: bool,
     /// The router's name, when the shared body being expanded declares it.
