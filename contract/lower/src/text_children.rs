@@ -18,7 +18,10 @@ pub(super) fn check(
     fn run(
         c: &Node,
         images: bool,
-        defs: &BTreeMap<(String, crate::components::ContextKey), crate::components::CompiledDef<'_>>,
+        defs: &BTreeMap<
+            (String, crate::components::ContextKey),
+            crate::components::CompiledDef<'_>,
+        >,
     ) -> bool {
         match c {
             Node::Element { tag, .. } => {
