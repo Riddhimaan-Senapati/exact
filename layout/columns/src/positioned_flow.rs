@@ -131,8 +131,7 @@ impl Columns {
                 let whole = ctx.tree.style(f.node).size_containment().is_some();
                 let mut ordinal = 0;
                 loop {
-                    let (k, band, column_end) = self.flow_band(start, _budget);
-                    let end = if whole { bottom } else { column_end };
+                    let (k, band, end) = self.flow_band(start, _budget);
                     #[cfg(debug_assertions)]
                     {
                         _budget.layout_work.column_position_pieces += 1;
@@ -143,7 +142,7 @@ impl Columns {
                         y: start - band - py + inner_shift - shift,
                     };
                     let height = (bottom.min(end) - start).max(ZERO);
-                    let fragment = if height == f.size.height {
+                    let fragment = if whole || height == f.size.height {
                         child.fragment
                     } else {
                         // Decorations and independent inner breaks need a separate continuation.
@@ -211,7 +210,7 @@ impl Columns {
                             place,
                         );
                     }
-                    if end >= bottom {
+                    if whole || end >= bottom {
                         break;
                     }
                     if end <= start {

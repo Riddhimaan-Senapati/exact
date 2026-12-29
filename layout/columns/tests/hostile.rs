@@ -528,18 +528,33 @@ fn size_containment_stops_break_propagation_at_the_box() {
 
 #[test]
 fn size_containment_keeps_positioned_content_in_one_column() {
-    for (parent_contained, child_contained, width, expected) in [
+    for (parent_contained, child_contained, width, height, expected) in [
         (
             true,
             false,
             LengthValue::Percent(0.5),
+            18.,
             &[(0., 20., 100., 18.)][..],
         ),
-        (false, true, LengthValue::Px(40.), &[(200., 5., 40., 18.)]),
+        (
+            false,
+            true,
+            LengthValue::Px(40.),
+            18.,
+            &[(200., 5., 40., 18.)],
+        ),
+        (
+            false,
+            true,
+            LengthValue::Px(40.),
+            33_554_420.,
+            &[(200., 5., 40., 33_554_420.)],
+        ),
         (
             false,
             false,
             LengthValue::Px(40.),
+            18.,
             &[(200., 5., 40., 10.), (400., 0., 40., 8.)],
         ),
     ] {
@@ -551,7 +566,7 @@ fn size_containment_keeps_positioned_content_in_one_column() {
             relative.size_containment_mut();
         }
         let parent = tree.insert(Some(root), relative);
-        let mut absolute = block(Some(18.));
+        let mut absolute = block(Some(height));
         absolute.position = Position::Absolute;
         absolute.inset[0] = LengthValue::Px(20.);
         absolute.inset[3] = LengthValue::Px(0.);

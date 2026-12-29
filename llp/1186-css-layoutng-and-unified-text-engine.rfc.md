@@ -800,7 +800,7 @@ A first positive margin can consume the initial column. Its excess ends at that 
 
 Button identity belongs to the box style and allocates no optional block properties. Buttons and size containment boxes keep their contents together across column boundaries. A forced break inside either box does not propagate to its outside edge. A break on the box itself still applies.
 
-An absolute child of a size-contained containing block keeps its resolved position inside that block. If the containing block fragments and the absolute child itself has size containment, the child stays whole in the column where it starts.
+An absolute child of a size-contained containing block keeps its resolved position inside that block. If the containing block fragments and the absolute child itself has size containment, reuse the whole child fragment in the column where it starts. Reconstructing its height from its bottom edge can shorten it when the sum of its offset and height saturates.
 
 Balancing a size-contained block includes the edges it cannot leave behind. The first child takes the start of its enclosing block and the last takes the end, through nested blocks. The unbroken offsets include the margins that stayed inside each block. Free space after the last child can divide before the end decoration. A 36 px block with 9 px above and 13 px below in an automatically sized wrapper needs 58 px. A 90 px content height on the wrapper lets three columns balance at 45 px.
 
