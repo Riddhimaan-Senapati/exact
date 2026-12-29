@@ -25,9 +25,11 @@ function mountedDialog([command,id/*copies{*/,copy/*}else{*//*}copies*/],key){
 
 // Public IDs address unique mounts. Keep the row ID for when a second copy appears.
 const scopedIds=new WeakMap();
-function mountedIds(ids){
+function mountedIds(ids,coverage){
   const root=r.getRootNode();
   for(const [name,{nodes}] of focusTargets){
+    // Coverage can change which copy of a repeated ID is public.
+    if(coverage&&nodes.size>1)ids.add(name);
     const live=/*covered{*/liveTargets(nodes)/*}else{*/nodes/*}covered*/;
     const target=live.size===1?live.values().next().value:null;
     for(const node of nodes){
@@ -53,8 +55,9 @@ function unlinkReference(node,raw){
     if(set?.delete(node)&&!set.size)refReaders.delete(id);
   }
 }
+let detachedReferences=false;
 function referenceSources(records){
-  let all=!records.length;
+  let coverage=false;
   const ids=new Set(),sources=new Set();
   function markId(id){
     if(!id)return;
@@ -73,7 +76,7 @@ function referenceSources(records){
       mark(target);
     }else if(attributeName){
       const i=refAttrs.indexOf(attributeName);
-      if(i<0){all=true;continue;}
+      if(i<0){coverage=true;continue;}
       unlinkReference(target,oldValue);
       if(!target.hasAttribute(attributeName))target.removeAttribute(refNames[i]);
       sources.add(target);
@@ -85,13 +88,15 @@ function referenceSources(records){
       }
     }
   }
-  // Route coverage changes which copy of each ID is public.
-  if(all){
+  // A disconnected mount cannot resolve even a unique target.
+  detachedReferences||=!r.isConnected;
+  if(!records.length||coverage&&detachedReferences){
+    detachedReferences=!r.isConnected;
     refReaders.clear();
     mountedIds();
     return r.querySelectorAll(refSelector);
-  }else if(ids.size){
-    mountedIds(ids);
+  }else if(ids.size||coverage){
+    mountedIds(ids,coverage);
     for(const id of ids)for(const node of refReaders.get(id)??[])sources.add(node);
   }
   return sources;

@@ -151,6 +151,8 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
         more.after(Object.assign(document.createElement('span'), {id:'other'}));
       }`);
       expect(await p.evaluate('reads')).toBe(0);
+      await p.evaluate("more.nextElementSibling.toggleAttribute('inert')");
+      expect(await p.evaluate('reads')).toBe(0);
       await p.evaluate("more.popoverTargetElement.id = 'away'");
       expect(await p.evaluate("more.hasAttribute('aria-controls')")).toBe(false);
       await p.evaluate("document.getElementById('away').id = 'menu-2'");
