@@ -1003,3 +1003,49 @@ if($work.derives[0]!==2||$work.derives[1]!==3)throw Error(JSON.stringify($work))
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn nested_rows_read_scalar_fields_from_the_parent_frame() {
+    let compiled = contract::compile(
+        r#"type Group = { title: string, enabled: bool }
+component App:
+  state groups = [Group(title="Fruit", enabled=true)]
+  view:
+    column:
+      for group in groups key=group.title:
+        let title = group.title
+        let enabled = group.enabled
+        if group.title != "":
+          for item in ["a","b"] key=item:
+            let label = enabled ? title : item
+            text label
+"#,
+    )
+    .unwrap();
+    for indexed in [false, true] {
+        let plan = Plan::new(&compiled);
+        plan.facts.joined.set(true).unwrap();
+        plan.facts.indexed.set(indexed).unwrap();
+        plan.facts.derive_cache.set(true);
+        let scope = Scope::at_arm(&plan, plan.derives[2].owner);
+        let title = call(&plan, 0, &scope).unwrap();
+        let enabled = call(&plan, 1, &scope).unwrap();
+        let offset = if indexed { 2 } else { 1 };
+        assert_eq!(title, format!("items[{offset}][0]"));
+        assert_eq!(enabled, format!("items[{offset}][1]"));
+        let label = call(&plan, 2, &scope).unwrap();
+        crate::tests::run_js(&format!(
+            r#"{}{}
+function read(row) {{
+    const k = 'row', items = ['a',{}row];
+    return {label};
+}}
+if (read(['Fruit', true]) !== 'Fruit' || read(['Veg', true]) !== 'Veg'
+    || read(['Veg', false]) !== 'a') throw Error('stale field');
+"#,
+            runtime(false, false, false),
+            prelude(&plan),
+            if indexed { "0," } else { "" },
+        ));
+    }
+}

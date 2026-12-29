@@ -467,6 +467,22 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
                 key = "items.parentKey??k";
             }
         }
+        // A scalar field already lives in the caller's row. Reading it there
+        // also avoids copying the outer frames into a separate argument.
+        if !plan.facts.development
+            && !plan.facts.test_hooks
+            && !scope.fixed_fields
+            && scope.uses_route_frames(plan)
+            && matches!(plan.type_(d.ty).kind, TypeKind::Bool | TypeKind::String)
+        {
+            if let Some([load, field]) = crate::plan::pair(plan, d.body) {
+                if load.op == Opcode::LoadItem && field.op == Opcode::Field {
+                    owner.record_inherited_rows(plan, d.body);
+                    let row = owner.item(plan, load.args[0]).ok_or("derive item")?;
+                    return Ok(format!("{row}[{}]", field.args[0]));
+                }
+            }
+        }
         if owner.shift() != 0 && plan.facts.flat_view.get() {
             owner.record_inherited_rows(plan, d.body);
         }
