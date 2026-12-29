@@ -32,16 +32,13 @@ else if(changed)routeBlur.restore=null;
       continue;
     }/*}else{*//*}input-gates*/
     /*refresh{*/if(forced.has(index))row.force=true;/*}else{*//*}refresh*/
-    const enabled=row.gate(),identity=enabled?JSON.stringify(row.request()):null;
+    const enabled=row.gate(),req=enabled?row.request():null,identity=enabled?JSON.stringify(req):null;
     /*gate-sweep{*/if(enabled!==row.enabled||enabled&&(identity!==row.identity/*refresh{*/||row.force/*}else{*//*}refresh*/))changed=true;/*}else{*//*}gate-sweep*/
     if(!enabled){row.pending=false;row.failed=false;row.failure=null;row.active=null;}
     else if(identity!==row.identity/*refresh{*/||row.force/*}else{*//*}refresh*/){
       row.pending=true;row.failed=false;row.failure=null;
-      /*hydrate{*/const req=row.request();
-      row.active={resource:index,request:req,forced:!!row.force||row.enabled===false};
-      keptHydrate(index,row,req);
-      /*}else{*/row.active={resource:index,request:row.request(),forced:/*refresh{*/!!row.force||/*}else{*//*}refresh*/row.enabled===false};/*}hydrate*/
-      /*refresh{*/row.force=false;/*}else{*//*}refresh*/
+      row.active={resource:index,request:req,forced:/*refresh{*/!!row.force||/*}else{*//*}refresh*/row.enabled===false};
+      /*hydrate{*/keptHydrate(index,row,req);/*}else{*//*}hydrate*//*refresh{*/row.force=false;/*}else{*//*}refresh*/
     }
     row.identity=identity;row.enabled=enabled;
   }
