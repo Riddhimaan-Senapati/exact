@@ -158,6 +158,7 @@ than the beta still needs that reason answered.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-23)
 
+- **`@exact/login-item`** (LLP 1172.008.000, owner waiver of 2026-12-23 for requested improvements). On macOS 13 and later, an app can offer Open at login, open Login Items in System Settings and tell whether it launched at login.
 - **`@exact/barcode-scanner`** (LLP 1172.008.000 §3.5, owner waiver of 2026-12-23 for requested improvements). An app can show the back or the front camera in its page, receive the codes in the picture and list the formats that the device reads on iOS, macOS, Android and the web. Decoding a still image, and the text and face detectors of `@exact/vision`, stay out.
 
 - **`@exact/shader`** (LLP 1181, owner waiver of 2026-12-23 for requested improvements). An app can draw one WGSL fragment shader in a canvas on the web and Android, with iOS, macOS and the desktops to follow. Textures as inputs, several passes and compute stay out.
@@ -372,7 +373,8 @@ than the beta still needs that reason answered.
   On the web and macOS it also covers `target`, `isPrimary`, the contact size, the
   movement and the lock keys of a `PointerEvent`. The other hosts refuse a
   read at check. The same waiver covers `PointerEvent.samples` on iOS
-  and the web, and the movement and the lock keys on Linux.
+  and the web, and `target`, the contact size, the movement and the lock
+  keys on Linux.
 
 - **Recording one process on macOS** (LLP 1172.008.003). The owner waiver
   of 2026-12-23 releases a private process tap and aggregate device for the

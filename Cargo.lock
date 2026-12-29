@@ -4736,6 +4736,7 @@ dependencies = [
  "exact-scene",
  "exact-uniform-text",
  "exact-vector",
+ "memmap2",
 ]
 
 [[package]]
@@ -8197,6 +8198,10 @@ dependencies = [
  "tiny-skia",
  "usvg",
 ]
+
+[[package]]
+name = "reversi-engine"
+version = "0.1.0"
 
 [[package]]
 name = "rfc6979"
