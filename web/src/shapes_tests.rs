@@ -352,3 +352,50 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
         assert_eq!(html.contains("exactoffset"), reads, "{body}");
     }
 }
+
+#[test]
+fn kept_rows_compare_only_the_frames_the_callback_reads() {
+    let compiled = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for a in [1, 2] key=a:
+        for b in [3, 4] key=b:
+          text `${a}/${b}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.indexed.set(true).unwrap();
+    let inner = plan
+        .regions
+        .iter()
+        .filter(|r| r.kind == exact_plan::RegionKind::Each)
+        .nth(1)
+        .unwrap();
+    let mut scope = crate::expr::Scope::at_arm(&plan, inner.arms.iter().next().unwrap());
+    scope.flat = true;
+    let mut census = Census::default();
+    let mut keep = |id: &str, body: &str| {
+        crate::bindings::keep(&plan, &scope, id, vec!["s0".into()], body, &mut census)
+    };
+    let fixed = keep("0", r#"["items",s0]"#);
+    let row = keep("1", "[items[0],indices[0],s0]");
+    let outer = keep("2", "()=>items[1]");
+    let forwarded = keep("3", "Array.from(indices)");
+    let program = format!(
+        r#"{}{}{}
+let s0;function show(value,items,indices){{s0=value;const k='a';return [{fixed},{row},{outer},{forwarded}];}}
+const a=show(0,['a','b'],[0,1]), b=show(0,['a','c'],[0,2]);
+const c=show(0,['z','c'],[0,2]), d=show(0,['z','c'],[1,2]), e=show(1,['z','c'],[1,2]);
+if(a[0]!==b[0]||a[1]!==b[1]||b[2]()!=='c'||a[2]()!=='b')throw Error('parent update');
+if(a[3][1]!==1||b[3][1]!==2)throw Error('forwarded indices');
+if(c[1].join()!=='z,0,0'||d[1].join()!=='z,1,0')throw Error('row update');
+if(e[0][1]!==1||e[1].join()!=='z,1,1')throw Error('slot update');"#,
+        crate::bindings::EQUALITY,
+        form(crate::bindings::RUNTIME, &["shaped"]),
+        census.view_functions.take(),
+    );
+    crate::tests::run_js(&program);
+}

@@ -149,7 +149,7 @@ impl ViewFunctions {
         sheet: &crate::css_sheet::Sheet,
         expr: &str,
     ) -> String {
-        self.compute(plan, scope, sheet, &format!("return {expr}"))
+        self.compute(plan, scope, sheet, &format!("return {expr}"), None)
     }
 
     pub fn compute(
@@ -158,11 +158,12 @@ impl ViewFunctions {
         scope: &crate::expr::Scope,
         sheet: &crate::css_sheet::Sheet,
         body: &str,
+        inputs: Option<&mut Vec<String>>,
     ) -> String {
         if scope.root_text {
             return self.declare("_,k", body);
         }
-        let env = environment(plan, scope);
+        let mut env = environment(plan, scope);
         // A route's text and styles can mention a row name. Treating them as
         // reads gives otherwise shared startup functions different signatures.
         let mut used: Vec<_> = env.iter().filter(|n| body.contains(*n)).cloned().collect();
@@ -177,12 +178,43 @@ impl ViewFunctions {
             debug_assert!(read.is_ok(), "{read:?} in {js}");
             used = read.unwrap_or(used);
         }
-        let locals = env
-            .iter()
-            .enumerate()
-            .filter(|(_, name)| used.contains(name))
-            .map(|(at, name)| format!("const {name}=env.at(-{});", env.len() - at))
-            .collect::<String>();
+        // A nested row can compare its parent's entire list once per
+        // sibling. Limit projection to these rows to keep simple lists
+        // compact. Regions and leaves share a fixed layout with a reader.
+        let narrow = inputs.is_some()
+            && scope.uses_route_frames(plan)
+            && [0, 1].into_iter().all(|depth| {
+                scope
+                    .frame_region(depth)
+                    .is_some_and(|id| plan.region(id).kind == exact_plan::RegionKind::Each)
+            });
+        if narrow {
+            env.retain(|name| used.contains(name));
+        }
+        let mut locals = String::new();
+        let width = env.len();
+        for (at, name) in env.iter_mut().enumerate() {
+            if !used.contains(name) {
+                continue;
+            }
+            let read = format!("env.at(-{})", width - at);
+            // Keep the whole array for any other use, including forwarding it.
+            // A name in a literal can only prevent this optimization.
+            if narrow
+                && body
+                    .split(name.as_str())
+                    .skip(1)
+                    .all(|tail| tail.starts_with("[0]"))
+            {
+                locals.push_str(&format!("const {name}=[{read}];"));
+                name.push_str("[0]");
+            } else {
+                locals.push_str(&format!("const {name}={read};"));
+            }
+        }
+        if let Some(inputs) = inputs {
+            inputs.extend(env);
+        }
         let params = if locals.is_empty() && crate::routes::joined(plan) {
             "_,k"
         } else {

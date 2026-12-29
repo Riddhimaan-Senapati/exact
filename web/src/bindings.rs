@@ -758,19 +758,22 @@ pub(crate) fn keep(
     plan: &Plan,
     scope: &Scope,
     id: &str,
-    deps: Vec<String>,
+    mut deps: Vec<String>,
     body: &str,
     census: &mut crate::census::Census,
 ) -> String {
-    let deps = crate::shapes::inputs(plan, scope, deps);
-    if scope.flat {
-        let compute = census
-            .view_functions
-            .callback(plan, scope, &census.css_sheet, body);
-        format!("kept({id},k,{deps},{compute})")
+    let compute = if scope.flat {
+        census.view_functions.compute(
+            plan,
+            scope,
+            &census.css_sheet,
+            &format!("return {body}"),
+            Some(&mut deps),
+        )
     } else {
-        format!("kept({id},k,{deps},()=>{body})")
-    }
+        format!("()=>{body}")
+    };
+    format!("kept({id},k,[{}],{compute})", deps.join(","))
 }
 
 /// The input that changes when a column opens. The route stays the same then, and the column can
