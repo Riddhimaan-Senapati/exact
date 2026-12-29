@@ -153,11 +153,8 @@ fn style(tag: &str, row: StyleId, value: &Expr, android: bool) -> Option<&'stati
             Some("put the gradient on a `view` around the element")
         }
         "background_image" => {
-            use exact_kernel_style::gradient::{BackgroundImage, GradientKind};
-            let linear = |e: &Expr| matches!(e, Expr::Str(s, _) if BackgroundImage::check(s).is_ok_and(|image| {
-                matches!(image.layers(), [g] if matches!(g.kind, GradientKind::Linear(_)) && !g.repeating)
-            }));
-            (!values::choices(value, &linear)).then_some("use one linear gradient without repetition")
+            let linear = |e: &Expr| matches!(e, Expr::Str(s, _) if exact_core_link::single_linear_gradient(s));
+            (!values::choices(value, &linear)).then_some("use one linear gradient without repetition, with automatic or percentage stops that fit a 16-stop ramp")
         }
         "object_fit" => (!values::words(value, &["fill", "contain", "cover"])).then_some("write fill, contain or cover"),
         "overflow_x" | "overflow_y" => (!values::words(value, &["visible"])).then_some("the iPhone widget does not cut a box; remove it"),
@@ -452,6 +449,7 @@ component Card:
             "link href=`/trains/${title}` aria-label=\"Train\"\n  image \"symbol:sf/train\" width=20 height=20 color=\"red\"\n  image (at > 0 ? \"assets/a.png\" : `assets/${title}.png`) width=20 height=20",
             "image \"assets/a.png\" width=20 height=20 border-radius=\"50%\"",
             "progress value=at max=2",
+            r#"view background-image="linear-gradient(to right, red 0%, blue 30%)""#,
             r#"view height=12 border-radius=6 background-image="linear-gradient(to right, #52afff, #f2c49e)""#,
             "text title font-family=(at > 0 ? \"system-ui\" : \"ui-rounded\")",
         ] {
@@ -472,6 +470,16 @@ component Card:
                 r#"text title background-image="linear-gradient(red, blue)""#,
                 6,
                 "put the gradient on a `view`",
+            ),
+            (
+                r#"view width=120 height=20 background-image="linear-gradient(to right, red 0px, blue 30px)""#,
+                6,
+                "percentage stops",
+            ),
+            (
+                r#"view background-image="linear-gradient(red, red, red, red, red, red, red, red, red, blue, blue, blue, blue, blue, blue, blue, blue)""#,
+                6,
+                "one linear gradient",
             ),
             (
                 r#"view background-image="radial-gradient(red, blue)""#,
