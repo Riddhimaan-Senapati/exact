@@ -87,6 +87,8 @@ impl Scope {
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     fn_arity: u16,
+    // A shared function takes its list counter from the action.
+    fn_steps: bool,
     /// The script lands beside the page's functions, so it can call them.
     pub(crate) shares_fns: bool,
     initializing: bool,

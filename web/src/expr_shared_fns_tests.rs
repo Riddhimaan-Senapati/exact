@@ -504,7 +504,7 @@ component App:
 
 /// An action that joins lists counts every step of its turn, also those of a function it calls.
 #[test]
-fn an_action_that_counts_its_steps_prints_the_body_in_place() {
+fn a_derive_and_action_keep_separate_list_counters() {
     let source = r#"fn marks(n: number) -> number[] = range(n).map(i => i * 7919).filter(i => i >= 0)
 
 component App:
@@ -520,12 +520,52 @@ component App:
   action add:
     samples = JOIN
 "#;
-    for (join, called) in [("marks(n)", true), ("samples.concat(marks(n))", false)] {
+    for (join, counted) in [("marks(n)", false), ("samples.concat(marks(n))", true)] {
         let html = build(&source.replace("JOIN", join)).unwrap();
         // An action refuses what a derive does not, so it calls a function of its own.
-        assert_eq!(html.contains("f0("), called, "{join}");
+        assert_eq!(shared(&html).len(), 2, "{join}");
+        assert_eq!(html.contains("=($step,$each,"), counted, "{join}");
         assert_eq!(html.matches("7919").count(), 2, "{join}");
     }
+
+    // Range, map and filter each charge n. The first concat charges n
+    // and reaches the limit. The second must also charge the stored rows.
+    let source = source.replace("JOIN", "samples.concat(marks(n))");
+    let (raw, sites) =
+        contract::compile_path_source_mapped(std::path::Path::new("app.contract"), &source)
+            .unwrap();
+    let mut plan = crate::plan::Plan::new(&raw);
+    plan.expansions = Some(sites.expansions());
+    let scope = super::Scope {
+        turns: true,
+        shares_fns: true,
+        ..Default::default()
+    };
+    let add = super::lower(&plan, raw.actions[0].body, &scope).unwrap();
+    let functions = super::fns::definitions(&plan, &[&add]);
+    assert!(functions.contains("7919"), "{add}");
+    let helpers = plan
+        .facts
+        .expr_helpers
+        .get()
+        .definitions(&plan, false, true)
+        .unwrap();
+    crate::tests::run_js(&format!(
+        r#"
+        {}{helpers}
+        {functions}
+        const s1=16384;
+        let s0=[];
+        function write(i,v){{s0=v}}
+        function add(){{{add}}}
+        add();
+        if (s0.length!==s1) throw Error("missing samples");
+        try {{ add(); throw Error("unlimited"); }}
+        catch (error) {{if(error.message!=="IterationLimit")throw error}}
+        if (s0.length!==s1) throw Error("failed update committed");
+    "#,
+        include_str!("finite.js")
+    ));
 }
 
 #[test]

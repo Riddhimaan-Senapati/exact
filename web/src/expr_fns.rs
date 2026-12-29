@@ -238,7 +238,7 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
         for (id, body) in bodies.all.iter().enumerate().rev() {
             let uses = prints[id];
             if uses > 1 {
-                let length = function(&probe, bodies, id, ordered).map_or(0, |(name, _)| {
+                let length = function(&probe, bodies, id, ordered, "").map_or(0, |(name, _)| {
                     probe.facts.printed_fns.borrow()[&name].definition.len()
                 });
                 let call = "f00(),".len() + 2 * body.params.len();
@@ -258,14 +258,28 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
 }
 
 /// The function of a selected body, printed on its first use.
-fn function(plan: &Plan, bodies: &Bodies, id: usize, ordered: bool) -> Option<(String, Function)> {
+fn function(
+    plan: &Plan,
+    bodies: &Bodies,
+    id: usize,
+    ordered: bool,
+    counter: &str,
+) -> Option<(String, Function)> {
     let place = selected(plan).get(id).copied().flatten()?;
     let body = &bodies.all[id];
-    let refuses = ordered
-        && body
-            .ops
-            .iter()
-            .any(|i| super::printer::ordered_instruction(plan, i));
+    let fn_steps = !counter.is_empty();
+    // The same function in an action and a derive has two signatures.
+    let place = if fn_steps {
+        place + bodies.all.len()
+    } else {
+        place
+    };
+    let refuses = fn_steps
+        || ordered
+            && body
+                .ops
+                .iter()
+                .any(|i| super::printer::ordered_instruction(plan, i));
     // A read that settles a refusal in place needs the checked body. Another read keeps its own.
     let name = format!("{}{place}", if refuses { "f" } else { "g" });
     if let Some(known) = plan.facts.printed_fns.borrow().get(&name) {
@@ -283,6 +297,7 @@ fn function(plan: &Plan, bodies: &Bodies, id: usize, ordered: bool) -> Option<(S
         .map(|(name, kind)| typed(name.to_string(), *kind))
         .collect();
     let scope = Scope {
+        fn_steps,
         turns: ordered,
         ordered,
         shares_fns: true,
@@ -315,7 +330,7 @@ fn function(plan: &Plan, bodies: &Bodies, id: usize, ordered: bool) -> Option<(S
         .and_then(|js| js.strip_suffix(")()"));
     let js = statements.filter(|_| refuses).unwrap_or(&js);
     let function = Function {
-        definition: format!("const {name}=({params})=>{js};"),
+        definition: format!("const {name}=({counter}{params})=>{js};"),
         helpers: used,
         traps,
         refuses,
@@ -374,12 +389,33 @@ impl Call {
         ordered: bool,
         counted: bool,
         traps: &mut bool,
-    ) -> Checked<Option<(Entry, bool)>> {
+    ) -> Checked<Option<(Entry, bool, bool)>> {
         let bodies = bodies(plan).expect("a noted call");
-        // All steps in a turn, including those in nested calls, use the caller's counter.
-        if counted && bodies.all[self.body].steps {
+        let body = &bodies.all[self.body];
+        let steps = counted && body.steps;
+        // Split reads the remaining budget before charging. Keep it next to the
+        // counter, even when it appears inside another function.
+        if steps
+            && (!ordered
+                || body
+                    .ops
+                    .iter()
+                    .any(|i| i.op == Opcode::Call && i.args[0] == Stdlib::Split as u64))
+        {
             return Ok(None);
         }
+        let callback = steps
+            && body
+                .ops
+                .iter()
+                .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter));
+        let counter = if callback {
+            "$step,$each,"
+        } else if steps {
+            "$step,"
+        } else {
+            ""
+        };
         let mut args = Vec::with_capacity(self.args.len());
         for &(op, id) in &self.args {
             args.push(match op {
@@ -394,17 +430,18 @@ impl Call {
         {
             return Ok(None);
         }
-        let Some((name, function)) = function(plan, bodies, self.body, ordered) else {
+        let Some((name, function)) = function(plan, bodies, self.body, ordered, counter) else {
             return Ok(None);
         };
         *traps |= function.traps;
         let helpers = &plan.facts.expr_helpers;
         helpers.set(helpers.get().union(function.helpers));
         let args = crate::resource::comma(args.iter().map(|arg| arg.js.as_str()));
-        let result = bodies.all[self.body].result;
+        let result = body.result;
         Ok(Some((
-            typed(format!("{name}({args})"), result),
+            typed(format!("{name}({counter}{args})"), result),
             function.refuses,
+            callback,
         )))
     }
 }
