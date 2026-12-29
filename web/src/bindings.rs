@@ -1079,6 +1079,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         &source.concat(),
         &[
             ("prior", facts.range_prior.get()),
+            ("groups", crate::derive::grouped_roots(plan)),
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),
             ("flat", facts.flat_view.get()),

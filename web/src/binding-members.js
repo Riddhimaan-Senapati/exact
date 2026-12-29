@@ -14,7 +14,7 @@ const kept=prune(child);
 (b.children??=new Map()).set(id,kept);
 if(kept!==child){changed=true;/*viewport-members{*/const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});else{b.entries?.delete('b|'+id);if(viewportRegions.has(id)){bindingCache.delete(id);viewportForget(id);}}/*}else{*/if(id.startsWith('n'))b.entries?.delete('b|'+id);else{const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});}/*}viewport-members*/}
 }
-return changed?b:a;
+/*groups{*/if(changed&&a.roots)b.roots=a.roots.slice();/*}else{*//*}groups*/return changed?b:a;
 }
 return prune(scope);}
 /*narrow{*/function cacheMembership(entry,inputs){const previous=entry.memberInputs;if(previous.length===inputs.length&&inputs.every((v,i)=>v===previous[i]))return;cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);entry.memberInputs=inputs;}/*}else{*//*}narrow*/

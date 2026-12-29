@@ -113,7 +113,7 @@ fn every_choice_in_the_cache_scripts_has_a_selection() {
         for script in [
             cache_runtime(&plan, on, false, true, on),
             scope_runtime(&plan, "", on.then_some(1)),
-            crate::derive::runtime(on, on, false),
+            crate::derive::runtime(on.then_some(&plan), on, false),
         ] {
             assert!(!script.contains("{*/"), "{script}");
         }
@@ -166,4 +166,33 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
             }
         }
     }
+}
+
+#[test]
+fn root_owners_survive_pruning_and_retire_at_the_last_read() {
+    let compiled = contract::compile(include_str!("../tests/workloads/inbox.contract")).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let scopes = scope_runtime(&plan, "", None);
+    let derives = crate::derive::runtime(Some(&plan), false, false);
+    let checks = r#"
+const ids=[0,31,32,63,1023,1024],gone='[[0,1]]';
+function read(id,k=''){return derived(id,k,[id],()=>id)}
+for(const id of ids)read(id);
+read(31,gone);
+scopeCapture('child',()=>read(31));
+const first=routeSeen;
+if(first.entries.size!==2)throw Error('expected only the high id and the keyed read');
+scopeRetire(null,first);
+const kept=scopePrune(first,['p|'+gone]);
+scopeRetire(first,kept);
+if(deriveCache.size!==ids.length||cacheRefs.get('d|31|')!==2)throw Error('lost root owner');
+routeSeen=scopeNew();
+scopeKeep('child',kept.children.get('child'));
+scopeRetire(kept,routeSeen);
+if(deriveCache.size!==1||!deriveCache.has('31|'))throw Error('lost shared read');
+scopeRetire(routeSeen,null);
+if(cacheRefs.size||deriveCache.size)throw Error('leaked root');
+"#;
+    crate::tests::run_js(&format!("{EQUALITY}{scopes}{derives}{checks}"));
 }

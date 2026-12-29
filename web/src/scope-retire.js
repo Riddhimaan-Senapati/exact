@@ -1,5 +1,17 @@
-function scopeRetire(old,next){/*fast{*/if(!old){
+/*groups{*/function diffRoots(a,b,m){
+  if(a===b)return;
+  const n=Math.max(a?.length||0,b?.length||0);
+  for(let i=0;i<n;i++){
+    const next=b?.[i];
+    for(let bits=a?.[i]^next;bits;bits&=bits-1){
+      const bit=bits&-bits,k='d|'+(32*i+31-Math.clz32(bit))+'|';
+      m.set(k,(m.get(k)||0)+(bit&next?1:-1));
+    }
+  }
+}
+/*}else{*//*}groups*/function scopeRetire(old,next){/*fast{*/if(!old){
   function addAll(s){
+    /*groups{*/diffRoots(null,s.roots,cacheRefs);/*}else{*//*}groups*/
     if(s.locals)for(const k of s.locals)scopeRefs.set(k,(scopeRefs.get(k)||0)+1);
     if(s.entries)for(const k of s.entries)cacheRefs.set(k,(cacheRefs.get(k)||0)+1);
     if(s.children)for(const c of s.children.values())addAll(c);
@@ -13,6 +25,7 @@ if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
 }
 function walk(a,b){
 if(a===b)return;
+/*groups{*/diffRoots(a?.roots,b?.roots,entries);/*}else{*//*}groups*/
 /*locals{*/diff(a?.locals,b?.locals,locals);
 /*}else{*//*}locals*/diff(a?.entries,b?.entries,entries);
 if(a?.children)for(const [id,s]of a.children)walk(s,b?.children?.get(id));

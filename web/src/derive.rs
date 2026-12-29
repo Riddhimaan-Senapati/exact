@@ -16,14 +16,29 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+// Keep small publications on the ordinary set. Cap each scope at 32 words,
+// even if the only root a row reads has a high declaration number.
+pub(crate) fn grouped_roots(plan: &Plan) -> bool {
+    !plan.facts.development
+        && plan.facts.derive_cache.get()
+        && plan
+            .derives
+            .iter()
+            .take(1024)
+            .filter(|d| d.owner.is_none())
+            .nth(7)
+            .is_some()
+}
+
+pub(crate) fn runtime(scoped: Option<&Plan>, journal: bool, root_only: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
-            ("scoped", scoped && !root_only),
+            ("scoped", scoped.is_some() && !root_only),
+            ("groups", !root_only && scoped.is_some_and(grouped_roots)),
         ],
     )
 }
