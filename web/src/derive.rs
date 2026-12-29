@@ -8,6 +8,7 @@ use exact_plan::bytecode::{
     PageProjection,
 };
 use exact_plan::{Code, Opcode, Stdlib};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(crate) type Pending = std::rc::Rc<std::cell::RefCell<VecDeque<u32>>>;
@@ -171,8 +172,10 @@ pub(crate) fn binding_inputs(
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
-    let conditional = instructions(plan.code(code))
-        .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    let conditional = LazyCell::new(|| {
+        instructions(plan.code(code))
+            .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)))
+    });
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
@@ -184,14 +187,14 @@ pub(crate) fn binding_inputs(
         if !seen.insert((code.offset, code.len, offset)) {
             continue;
         }
-        let ops = instructions(plan.code(code))
-            .map(Result::unwrap)
-            .collect::<Vec<_>>();
-        // A call following a callback consumes the map or filter result.
-        let direct = !ops
-            .iter()
-            .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter));
-        for (at, i) in ops.iter().enumerate() {
+        let body = plan.code(code);
+        // A call after a callback consumes its result. Check for callbacks only
+        // when a collection read could narrow a dependency.
+        let direct = LazyCell::new(|| {
+            !instructions(body).any(|i| matches!(i.unwrap().op, Opcode::Map | Opcode::Filter))
+        });
+        let mut ops = instructions(body).map(Result::unwrap).peekable();
+        while let Some(i) = ops.next() {
             let id = i.args[0] as u32;
             let depth = || i.args[0] + u64::from(offset);
             let value = match i.op {
@@ -224,7 +227,7 @@ pub(crate) fn binding_inputs(
                     if !effects(plan, body).nonliteral {
                         continue;
                     }
-                    if conditional
+                    if *conditional
                         || page_derive(plan, id as usize).is_some()
                         || lazy_input(plan, id)
                         || scope.component_def.is_some()
@@ -249,8 +252,9 @@ pub(crate) fn binding_inputs(
                     None => continue,
                 },
             };
-            let collection = direct && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive);
-            inputs.insert(projected(&ops[at + 1..], value, collection));
+            inputs.insert(projected(&mut ops, value, || {
+                matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive) && *direct
+            }));
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
@@ -341,22 +345,24 @@ fn check_read(plan: &Plan, id: u32) -> bool {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String {
-    let mut rest = ops;
+fn projected(
+    reads: &mut std::iter::Peekable<impl Iterator<Item = Instruction>>,
+    mut value: String,
+    collection: impl FnOnce() -> bool,
+) -> String {
     if value == "nav"
-        && rest.first().is_some_and(|i| {
-            i.op == Opcode::Call
-                && exact_plan::Stdlib::from_wire(i.args[0] as u8) == Some(exact_plan::Stdlib::Top)
-        })
+        && reads
+            .next_if(|i| {
+                i.op == Opcode::Call && Stdlib::from_wire(i.args[0] as u8) == Some(Stdlib::Top)
+            })
+            .is_some()
     {
         value = "routeTop()".into();
-        rest = &rest[1..];
     }
-    let mut reads = rest.iter().peekable();
     while let Some(i) = reads.next_if(|i| i.op == Opcode::Field) {
         value.push_str(&format!("?.[{}]", i.args[0]));
     }
-    if let Some(i) = reads.next_if(|i| collection && i.op == Opcode::Call) {
+    if let Some(i) = reads.next_if(|i| i.op == Opcode::Call && collection()) {
         match Stdlib::from_wire(i.args[0] as u8) {
             Some(Stdlib::Length | Stdlib::IsEmpty) => value.push_str("?.length"),
             Some(Stdlib::First) => value.push_str("?.[0]"),
