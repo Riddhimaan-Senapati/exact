@@ -440,3 +440,33 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn literal_collections_add_no_changing_input() {
+    let source = r#"component App:
+  state choice = "gold"
+  derive colors = ["gold", "silver"]
+  derive selected = colors.includes(choice)
+  action pick(value: string):
+    choice = value
+  view:
+    button press=pick("blue"):
+      text (selected ? "yes" : "no")
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let expr = call(&plan, 1, &Scope::default()).unwrap();
+    let plain = runtime(false, false, false);
+    let script = format!(
+        r#"{}{plain}
+let s0='gold';
+if (!{expr} || !{expr}) process.exit(1);
+s0='blue';
+if ({expr}) process.exit(2);
+if (deriveCache.size!==1 || deriveCache.get('1|').inputs.length!==1) process.exit(3);
+"#,
+        prelude(&plan)
+    );
+    assert!(execute(&script));
+}

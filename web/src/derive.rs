@@ -148,6 +148,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     let (_, start, _, _) = scope.component_def.unwrap();
                     format!("$p[{}]", id - start)
                 }
+                Opcode::LoadDerive if literal_collection(plan, id) => continue,
                 Opcode::LoadDerive
                     if !conditional
                         && page_derive(plan, id as usize).is_none()
@@ -205,6 +206,20 @@ pub(crate) fn literal_op(op: Opcode) -> bool {
         op,
         Str | Number | Bool | List | Record | None | Some | Return
     )
+}
+
+// A fixed root has no row, slot or request that can change its value.
+fn literal_collection(plan: &Plan, id: u32) -> bool {
+    let d = &plan.derives[id as usize];
+    d.owner.is_none()
+        && !d.unsettled
+        && !plan.facts.development
+        && !plan.facts.test_hooks
+        && matches!(
+            plan.type_(d.ty).kind,
+            exact_plan::TypeKind::List | exact_plan::TypeKind::Record
+        )
+        && !effects(plan, d.body).nonliteral
 }
 
 pub(crate) fn read_may_refuse(plan: &Plan, id: u32) -> bool {
@@ -370,6 +385,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 i.is_ok_and(|i| i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32))
             });
         let mut body = crate::expr::lower(plan, d.body, &declared)?;
+        if literal_collection(plan, id) {
+            finite_writes::finish_derive(plan, id, &mut body, true);
+            entry.insert(format!(
+                "let d{id}_v;function d{id}(){{return d{id}_v??={body};}}"
+            ));
+            continue;
+        }
         let thunk = crate::expr::capture_thunk(plan, d);
         let trivial_tx = (plan.facts.tx_split || plan.facts.release_single_session)
             && !plan.facts.development
