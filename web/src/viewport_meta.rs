@@ -48,12 +48,17 @@ pub(crate) fn settle_fits(compiled: &mut exact_plan::Plan, document_fit: &str, t
         }
         replaced.push(old);
     }
-    // A derive that only a replaced fit reads leaves with it, then those that only it reads.
-    while let Some(at) = unread.iter().position(|&id| !reads_derive(compiled, id)) {
+    let mut reads = remaining_reads(compiled, &unread);
+    while let Some(at) = unread.iter().position(|&id| reads[id] == 0) {
         let id = unread.swap_remove(at);
         if let Some(value) = &empty[id] {
             let body = literal(compiled, value);
-            replaced.push(std::mem::replace(&mut compiled.derives[id].body, body));
+            let old = std::mem::replace(&mut compiled.derives[id].body, body);
+            // A repeated input loses one read per occurrence.
+            for input in derives_in(compiled, old) {
+                reads[input] -= 1;
+            }
+            replaced.push(old);
         }
     }
     for old in replaced {
@@ -65,6 +70,32 @@ pub(crate) fn settle_fits(compiled: &mut exact_plan::Plan, document_fit: &str, t
             compiled.code_mut()[body].fill(Opcode::Return as u8);
         }
     }
+}
+
+// Count after replacing the fits. Start other derives at one so only a
+// candidate can reach zero. Once all candidates have a reader, none can
+// be removed and the rest of the bodies need no inspection.
+fn remaining_reads(plan: &exact_plan::Plan, candidates: &[usize]) -> Vec<usize> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut reads = vec![1usize; plan.derives.len()];
+    for &id in candidates {
+        reads[id] = 0;
+    }
+    let mut missing = candidates.len();
+    plan.each_code(&mut |code| {
+        if missing == 0 {
+            return;
+        }
+        for id in derives_in(plan, code) {
+            if reads[id] == 0 {
+                missing -= 1;
+            }
+            reads[id] += 1;
+        }
+    });
+    reads
 }
 
 fn derives_in(plan: &exact_plan::Plan, code: Code) -> impl Iterator<Item = usize> + '_ {
@@ -81,12 +112,6 @@ fn collect_derives(plan: &exact_plan::Plan, code: Code, found: &mut Vec<usize>) 
             collect_derives(plan, plan.derives[id].body, found);
         }
     }
-}
-
-fn reads_derive(plan: &exact_plan::Plan, id: usize) -> bool {
-    let mut read = false;
-    plan.each_code(&mut |code| read |= derives_in(plan, code).any(|other| other == id));
-    read
 }
 
 fn known(plan: &Plan, code: Code) -> Option<Value> {
@@ -164,4 +189,24 @@ pub(crate) fn viewport_meta(
         }
     }
     Ok(content)
+}
+
+#[test]
+fn settling_a_fit_releases_each_read_and_keeps_shared_values() {
+    let source = r#"component App:
+  state selected = "page"
+  derive page = selected == "page"
+  derive full = selected == "full"
+  derive fit = (page || full || full) ? "cover" : "auto"
+  view:
+    main viewport-fit=fit:
+      text (page ? "Page" : "Details")
+"#;
+    let mut plan = contract::compile(source).unwrap();
+    assert_eq!(plan.derives.len(), 3);
+    let before: Vec<_> = plan.derives.iter().map(|d| d.body).collect();
+    settle_fits(&mut plan, "contain", false);
+    assert_eq!(before[0], plan.derives[0].body);
+    assert_ne!(before[1], plan.derives[1].body);
+    assert_ne!(before[2], plan.derives[2].body);
 }
