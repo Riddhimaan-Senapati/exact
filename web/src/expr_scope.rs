@@ -68,13 +68,24 @@ impl Scope {
     pub(crate) fn shift(&self) -> u32 {
         self.shift
     }
+    /// A routed derive sees the caller's frame arrays starting at its own
+    /// lexical depth. Nested calls add their shift to the same base.
+    pub(crate) fn frame_index(&self, at: u64) -> String {
+        if self.pending_derives.is_none() {
+            at.to_string()
+        } else if at == 0 {
+            "o".into()
+        } else {
+            format!("o+{at}")
+        }
+    }
     pub(crate) fn values(&self, plan: &Plan) -> Vec<String> {
         self.visible_frames()
             .iter()
             .enumerate()
             .flat_map(|(i, (value, index, ..))| {
                 if self.uses_route_frames(plan) {
-                    let at = self.frames.len() - 1 - i;
+                    let at = self.frame_index((self.frames.len() - 1 - i) as u64);
                     let mut values = vec![format!("items[{at}]")];
                     if crate::expr::indexed(plan) {
                         values.push(format!("indices[{at}]"));

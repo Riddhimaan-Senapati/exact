@@ -153,12 +153,15 @@ fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let mut scope = Scope::at_arm(&plan, plan.derives[1].owner.unwrap());
     scope.turns = true;
     let expr = call(&plan, 1, &scope).unwrap();
+    let nested = call(&plan, 1, &scope.with(None, None, false)).unwrap();
     let script = format!(
         r#"{}{plain}
 const $work={{derives:{{}}}};
 function read(k,label,index){{const items=[[1,label]],indices=[index];return {expr};}}
 if([read('x','A',0),read('x','A',1),read('x','B',1),read('y','B',1)].join('')!=='AABB')process.exit(1);
-if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
+const k='y',items=[null,[1,'B']],indices=[9,1];
+items.slice=indices.slice=()=>{{throw Error('copied outer frames')}};
+if({nested}!=='B'||$work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
 "#,
         prelude(&plan)
     );

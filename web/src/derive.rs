@@ -323,13 +323,13 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     }
     let joined = d.owner.is_some() && crate::routes::joined(plan);
     let args = if joined {
-        let offset = owner.shift();
-        let slice = optional(offset != 0, || format!(".slice({offset})"));
-        if crate::expr::indexed(plan) {
-            format!("items{slice},indices{slice}")
+        let offset = scope.frame_index(owner.shift().into());
+        let frames = if crate::expr::indexed(plan) {
+            "items,indices"
         } else {
-            format!("items{slice}")
-        }
+            "items"
+        };
+        format!("{frames},{offset}")
     } else {
         owner.values(plan).join(",")
     };
@@ -386,8 +386,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             crate::shapes::environment(plan, &declared).join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
-        let mut definition = format!("function d{id}(k{comma}{params}){{");
-        definition.push_if(joined, "const v=items[0];");
+        let offset = if joined { ",o" } else { "" };
+        let mut definition = format!("function d{id}(k{comma}{params}{offset}){{");
+        definition.push_if(joined, "const v=items[o];");
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
         } else {

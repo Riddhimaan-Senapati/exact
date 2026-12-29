@@ -383,7 +383,10 @@ impl Scope {
     }
     pub(crate) fn item(&self, depth: u64, joined: bool) -> Option<String> {
         if joined && !self.fixed_fields {
-            Some(format!("items[{}]", depth + u64::from(self.shift)))
+            Some(format!(
+                "items[{}]",
+                self.frame_index(depth + u64::from(self.shift))
+            ))
         } else {
             self.frame(depth)?.0.clone()
         }
