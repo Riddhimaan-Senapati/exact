@@ -85,14 +85,19 @@ fn user_info_uses_a_new_cancellable_request_and_never_revokes_on_a_profile_error
             });
         }
     }
-    for status in [200, 302, 401] {
+    for status in [200, 302, 400, 401] {
         let gate = Arc::new(ExchangeGate::default());
         let profile = (
             "https://id.example".to_owned(),
             Url::parse("https://id.example/profile").unwrap(),
         );
-        let transport =
-            HostTransport::gated(Arc::new(Provider(status)), 7, gate.clone(), Some(profile));
+        let transport = HostTransport {
+            carrier: Arc::new(Provider(status)),
+            id: 7,
+            gate: gate.clone(),
+            profile: Some(profile),
+            service: None,
+        };
         let result =
             transport.exchange(&Url::parse("https://id.example/token").unwrap(), "code=one");
         assert_eq!(result.is_ok(), status == 200);

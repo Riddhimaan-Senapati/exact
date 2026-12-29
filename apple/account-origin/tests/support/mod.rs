@@ -73,16 +73,6 @@ fn compiled_source(port: u16, source: String) -> contract::CompiledCollection {
 /// The fixture accounts a sheet picks.
 pub const ACCOUNTS: [&str; 2] = ["acct-a", "acct-b"];
 
-fn idp(port: u16, access_ttl: Option<Duration>) -> TestIdp {
-    let config = IdpConfig {
-        allowed_callback_schemes: vec!["com.exact.notebookauth".into()],
-        accounts: ACCOUNTS.map(Into::into).to_vec(),
-        access_ttl,
-        ..IdpConfig::default()
-    };
-    TestIdp::listen(port, config).unwrap()
-}
-
 /// What a device keeps across launches: its Keychain, the lease directory beside it, the app's
 /// support directory and the provider it signs in with.
 pub struct World {
@@ -96,12 +86,12 @@ pub struct World {
 
 impl World {
     pub fn new() -> Self {
-        Self::compiled(false, None)
+        Self::with_provider(false, |_| {})
     }
 
     /// A device whose app never asks for its profile: a signed-in launch sends nothing.
     pub fn local() -> Self {
-        Self::compiled(true, None)
+        Self::with_provider(true, |_| {})
     }
 
     #[cfg(all(target_vendor = "apple", exact_root_settings))]
@@ -124,7 +114,7 @@ impl World {
 
     /// A device whose provider's access tokens last a second.
     pub fn expiring() -> Self {
-        Self::compiled(false, Some(Duration::from_secs(1)))
+        Self::with_provider(false, |idp| idp.access_ttl = Some(Duration::from_secs(1)))
     }
 
     /// A device whose app never asks for its profile and has a button `another`, which asks for a
@@ -153,11 +143,14 @@ impl World {
         self
     }
 
-    fn compiled(local: bool, access_ttl: Option<Duration>) -> Self {
-        Self::with_provider(local, idp(0, access_ttl))
-    }
-
-    pub fn with_provider(local: bool, first: TestIdp) -> Self {
+    pub fn with_provider(local: bool, configure: impl FnOnce(&mut IdpConfig)) -> Self {
+        let mut idp = IdpConfig {
+            allowed_callback_schemes: vec!["com.exact.notebookauth".into()],
+            accounts: ACCOUNTS.map(Into::into).to_vec(),
+            ..IdpConfig::default()
+        };
+        configure(&mut idp);
+        let first = TestIdp::spawn(idp).unwrap();
         let port = first.issuer().rsplit(':').next().unwrap().parse().unwrap();
         Self {
             port,
@@ -350,7 +343,6 @@ pub fn entries(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// One request the carrier took: its id, URL and headers.
-#[derive(Clone, Debug)]
 pub struct Sent {
     pub id: u64,
     pub url: String,

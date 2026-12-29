@@ -395,6 +395,27 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> AccountO
             }
         }
         door.pump();
+        let mut begin_token_exchange = |generation, attempt| {
+            let id = self.requests + 1;
+            self.requests = id + u64::from(self.profile.is_some());
+            let gate = Arc::new(ExchangeGate::default());
+            let flight = Flight {
+                generation,
+                asked: None,
+                attempt,
+                gate: Some(gate.clone()),
+            };
+            self.in_flight.insert(id, flight);
+            let transport = HostTransport {
+                carrier: self.carrier.clone(),
+                id,
+                gate,
+                profile: self.profile.clone(),
+                service: auth.token_request.clone().map(|r| (auth.issuer.clone(), r)),
+            };
+            self.inbox.owe();
+            (id, self.inbox.clone(), transport)
+        };
         for work in door.take_sign_in() {
             let ticket = work.ticket().clone();
             match work.step() {
@@ -428,22 +449,8 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> AccountO
                     );
                 }
                 SignInStep::Exchange { .. } => {
-                    self.requests += 1;
-                    let id = self.requests;
-                    let gate = Arc::new(ExchangeGate::default());
-                    let flight = Flight {
-                        generation: door.generation(),
-                        asked: None,
-                        attempt: Some(ticket.clone()),
-                        gate: Some(gate.clone()),
-                    };
-                    self.in_flight.insert(id, flight);
-                    let inbox = self.inbox.clone();
-                    self.requests += u64::from(self.profile.is_some());
-                    let transport =
-                        HostTransport::gated(self.carrier.clone(), id, gate, self.profile.clone())
-                            .configured(auth);
-                    inbox.owe();
+                    let (id, inbox, transport) =
+                        begin_token_exchange(door.generation(), Some(ticket.clone()));
                     off_main(move || match work.exchange_with(&transport) {
                         Some(done) => inbox.push(Completion::Exchanged(id, ticket, done)),
                         None => inbox.push(Completion::Unsent(id)),
@@ -452,22 +459,7 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> AccountO
             }
         }
         for step in door.take_refresh() {
-            self.requests += 1;
-            let id = self.requests;
-            let gate = Arc::new(ExchangeGate::default());
-            let flight = Flight {
-                generation: door.generation(),
-                asked: None,
-                attempt: None,
-                gate: Some(gate.clone()),
-            };
-            self.in_flight.insert(id, flight);
-            let inbox = self.inbox.clone();
-            self.requests += u64::from(self.profile.is_some());
-            let transport =
-                HostTransport::gated(self.carrier.clone(), id, gate, self.profile.clone())
-                    .configured(auth);
-            inbox.owe();
+            let (id, inbox, transport) = begin_token_exchange(door.generation(), None);
             off_main(move || {
                 let done = step.refresh_with(&transport);
                 inbox.push(Completion::Refreshed(id, step.ticket().clone(), done));

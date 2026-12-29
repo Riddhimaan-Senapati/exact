@@ -115,6 +115,15 @@ impl TokenResponse {
         Self(self.0, self.1.or(at))
     }
 
+    /// Pass the session’s original form and the content type sent to the token endpoint.
+    pub fn grant_refusal(content: &str, form: &str, status: u16, body: &[u8]) -> AuthError {
+        if status == 400 && content == "application/json" && refused_json_grant(form, body) {
+            AuthError::InvalidGrant
+        } else {
+            Self::refusal(status, body)
+        }
+    }
+
     /// The error of a token request answered `status`, with `body`: the provider's refusal
     /// of the grant itself, which no retry mends, only when a 400 or 401 names
     /// `invalid_grant` as the one `error` of an OAuth error object. Any other status or body
@@ -160,7 +169,7 @@ struct Refusal {
 
 // A JSON service can use a string code, or put the HTTP status in code and
 // the reason in error_code. Never infer a refusal from the message.
-fn refused_json_grant(endpoint: &Url, body: &[u8]) -> bool {
+fn refused_json_grant(form: &str, body: &[u8]) -> bool {
     use serde_json::Value;
 
     #[derive(Deserialize)]
@@ -196,8 +205,7 @@ fn refused_json_grant(endpoint: &Url, body: &[u8]) -> bool {
         | "session_not_found" => "refresh_token",
         _ => return false,
     };
-    endpoint
-        .query_pairs()
+    form_urlencoded::parse(form.as_bytes())
         .any(|(key, value)| key == "grant_type" && value == grant)
 }
 
@@ -350,10 +358,8 @@ fn post(
         .read_to_vec();
     if !status.is_success() {
         let body = body.unwrap_or_default();
-        if status == 400 && content == "application/json" && refused_json_grant(&endpoint, &body) {
-            return Err(AuthError::InvalidGrant);
-        }
-        return Err(TokenResponse::refusal(status.as_u16(), &body));
+        let error = TokenResponse::grant_refusal(content, form, status.as_u16(), &body);
+        return Err(error);
     }
     let body = body.map_err(|_| AuthError::InvalidTokenResponse)?;
     match service.and_then(|(r, issuer)| Some((r.subject_field.as_deref()?, issuer))) {

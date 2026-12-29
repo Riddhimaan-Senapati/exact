@@ -42,17 +42,7 @@ fn signed_out_cold(world: &World) -> Host {
 #[test]
 fn password_sheet_cancels_retries_and_rotates_after_a_401() {
     use exact_auth_oauth::{BodyFormat, Grant, TokenRequest};
-    use exact_auth_test_idp::{IdpConfig, TestIdp};
-    let world = World::with_provider(
-        false,
-        TestIdp::spawn(IdpConfig {
-            api_key: Some("public-key"),
-            accounts: ACCOUNTS.map(Into::into).to_vec(),
-            ..Default::default()
-        })
-        .unwrap(),
-    )
-    .with(
+    let world = World::with_provider(false, |idp| idp.api_key = Some("public-key")).with(
         false,
         &[(
             "  header \"Authorization\"",
@@ -79,36 +69,56 @@ fn password_sheet_cancels_retries_and_rotates_after_a_401() {
     host.sign_in("unknown");
     assert_eq!(host.account().0, "signed-out");
     assert_eq!(host.carrier.tokens.load(SeqCst), 1);
-    host.carrier.hold.store(true, SeqCst);
-    host.sign_in("acct-a");
-    assert_eq!(host.account().1, "acct-a");
-    world.provider().expire_access();
-    host.carrier.release();
-    host.settle();
-    assert_eq!(world.provider().refreshes(), 1);
-    assert_eq!(host.profile().as_deref(), Some("acct-a"));
-    assert_eq!(host.carrier.sheets(), 3);
-    let bearers = host.carrier.bearers();
-    assert_eq!(bearers.len(), 2);
-    assert_ne!(bearers[0], bearers[1]);
+    sign_in_and_rotate(&world, &mut host, 3);
     let sent = host.carrier.sent.lock().unwrap();
     assert!(sent
         .iter()
         .all(|request| request.headers.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case("apikey") && value == "public-key"
         })));
+
+    drop(sent);
+    drop(host);
+    world.provider().expire_access();
+    let reopen = |status, attempts| {
+        world.let_go();
+        world.provider().set_faults(exact_auth_test_idp::FaultConfig {
+            token_status: status,
+            token_body: Some(r#"{"code":400,"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token: Refresh Token Not Found"}"#),
+            ..Default::default()
+        });
+        let mut launch = world.launching();
+        launch.config.auth.clone_from(&read);
+        let host = world.launch_with(Startup::Active, launch);
+        assert_eq!(world.provider().refreshes(), attempts);
+        host
+    };
+    // A proxy error cannot retire this login, even with the same JSON.
+    assert_eq!(
+        reopen(Some("503 Service Unavailable"), 2).notes(),
+        ["first"]
+    );
+    assert_eq!(reopen(None, 3).profile().as_deref(), Some("acct-a"));
+    world.provider().expire_access();
+    assert_eq!(reopen(Some("400 Bad Request"), 4).account().0, "signed-out");
+    // Once the service is back, no old login returns or asks for a refresh.
+    assert_eq!(reopen(None, 4).account().0, "signed-out");
 }
 
 #[test]
 fn a_sign_in_survives_a_401_with_one_refresh() {
     let world = World::new();
     let mut host = signed_out_cold(&world);
+    sign_in_and_rotate(&world, &mut host, 1);
+}
+
+fn sign_in_and_rotate(world: &World, host: &mut Host, sheets: usize) {
     // The account signs in; its first bearer request is held until its token has expired.
     host.carrier.hold.store(true, SeqCst);
     host.sign_in("acct-a");
     assert_eq!(host.phase(), Some(Phase::Inside));
     assert_eq!(host.account(), ("signed-in".into(), "acct-a".into()));
-    assert_eq!(host.carrier.sheets(), 1);
+    assert_eq!(host.carrier.sheets(), sheets);
     assert_eq!(host.carrier.held(), 1, "the profile request is held");
     world.provider().expire_access();
     host.carrier.release();
@@ -116,8 +126,8 @@ fn a_sign_in_survives_a_401_with_one_refresh() {
     // The 401 waited on one refresh and was sent again once, with the rotated token.
     assert_eq!(world.provider().refreshes(), 1);
     let bearers = host.carrier.bearers();
-    assert_eq!(bearers.len(), 2, "{bearers:?}");
-    assert_ne!(bearers[0], bearers[1]);
+    assert_eq!(bearers.len(), 2);
+    assert!(bearers[0] != bearers[1], "the retry reused the old bearer");
     assert_eq!(host.profile().as_deref(), Some("acct-a"));
     host.add("first");
     assert_eq!(host.notes(), ["first"]);
@@ -319,9 +329,9 @@ fn signed_out_while_starting(world: &World, stale: bool) -> (Vec<String>, String
 /// After another handle signed the account out, no request left under its login, and the door
 /// shows it signed out.
 fn retired_login_law(bearers: &[String], state: &str) -> Result<(), String> {
-    match (bearers, state) {
-        ([], "signed-out") => Ok(()),
-        seen => Err(format!("a request left under a retired login: {seen:?}")),
+    match (bearers.len(), state) {
+        (0, "signed-out") => Ok(()),
+        (n, state) => Err(format!("retired login sent {n} requests and shows {state}")),
     }
 }
 

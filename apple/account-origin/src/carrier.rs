@@ -179,39 +179,19 @@ impl ExchangeGate {
 /// posted, numbered with the id the origin gave its step, and its answer read as the OAuth
 /// controller reads its own transport's.
 pub(crate) struct HostTransport {
-    carrier: Arc<dyn Carrier>,
-    id: u64,
-    gate: Arc<ExchangeGate>,
-    profile: Option<(String, Url)>,
-    service: Option<(String, Box<exact_auth_oauth::TokenRequest>)>,
+    pub(super) carrier: Arc<dyn Carrier>,
+    pub(super) id: u64,
+    pub(super) gate: Arc<ExchangeGate>,
+    pub(super) profile: Option<(String, Url)>,
+    pub(super) service: Option<(String, Box<exact_auth_oauth::TokenRequest>)>,
 }
 
 impl HostTransport {
-    pub(crate) fn gated(
-        carrier: Arc<dyn Carrier>,
-        id: u64,
-        gate: Arc<ExchangeGate>,
-        profile: Option<(String, Url)>,
-    ) -> Self {
-        Self {
-            carrier,
-            id,
-            gate,
-            profile,
-            service: None,
-        }
-    }
-
-    pub(crate) fn configured(mut self, auth: &exact_auth_oauth::AuthConfig) -> Self {
-        self.service = auth
-            .token_request
-            .clone()
-            .map(|request| (auth.issuer.clone(), request));
-        self
-    }
-
-    fn send(&self, request: Request) -> Result<Vec<u8>, AuthError> {
-        let token = request.id == self.id;
+    fn send(
+        &self,
+        request: Request,
+        refusal: impl FnOnce(u16, &[u8]) -> AuthError,
+    ) -> Result<Vec<u8>, AuthError> {
         let (answered, answer) = mpsc::sync_channel(1);
         let done: SendDone = Box::new(move |answer| {
             let _ = answered.send(answer);
@@ -228,10 +208,7 @@ impl HostTransport {
             Ok(Answer::Response {
                 status: 200, body, ..
             }) => Ok(body),
-            Ok(Answer::Response { status, body, .. }) if token => {
-                Err(TokenResponse::refusal(status, &body))
-            }
-            Ok(Answer::Response { status, .. }) => Err(AuthError::TokenHttp(status)),
+            Ok(Answer::Response { status, body, .. }) => Err(refusal(status, &body)),
             Ok(Answer::Failed { .. }) | Err(_) => Err(AuthError::TokenTransport),
         }
     }
@@ -251,13 +228,16 @@ impl TokenTransport for HostTransport {
         if let Some((_, settings)) = &self.service {
             headers.extend(settings.headers.clone());
         }
-        let body = self.send(Request {
+        let request = Request {
             id: self.id,
             picture: None,
             method: "POST".into(),
             url: url.into(),
             headers,
             body: body.into_bytes(),
+        };
+        let body = self.send(request, |status, reply| {
+            TokenResponse::grant_refusal(content, form, status, reply)
         })?;
         if let Some((issuer, settings)) = &self.service {
             if let Some(path) = &settings.subject_field {
@@ -271,7 +251,7 @@ impl TokenTransport for HostTransport {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| AuthError::InvalidTokenResponse)?;
         let tokens = TokenResponse::with_user_info(&body, issuer, |access| {
-            self.send(Request {
+            let request = Request {
                 id: self.id + 1,
                 picture: None,
                 method: "GET".into(),
@@ -281,7 +261,8 @@ impl TokenTransport for HostTransport {
                     ("Accept".into(), "application/json".into()),
                 ],
                 body: Vec::new(),
-            })
+            };
+            self.send(request, |status, _| AuthError::TokenHttp(status))
         })?;
         Ok(tokens.received_at(Some(received)))
     }
