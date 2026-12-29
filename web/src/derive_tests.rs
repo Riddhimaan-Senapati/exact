@@ -137,7 +137,9 @@ fn a_cached_derive_reads_a_visit_draft_once() {
     let compiled = contract::compile(&source).unwrap();
     let plan = Plan::new(&compiled);
     define(&plan, 0).unwrap();
-    assert_eq!(prelude(&plan).matches("routeLocal(").count(), 1);
+    let script = prelude(&plan);
+    assert_eq!(script.matches("routeLocal(").count(), 1);
+    assert!(script.contains(",items],()=>"), "{script}");
 }
 
 #[test]

@@ -409,6 +409,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 body = "$input".into();
                 "[$input]".into()
             } else {
+                // A routed call already passes the arrays cut to this owner.
+                // Compare those arrays as inputs, as a flat view does.
+                declared.flat = joined;
                 crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
