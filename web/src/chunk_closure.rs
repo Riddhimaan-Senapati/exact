@@ -184,6 +184,8 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
     missing
 }
 
+type Site = (usize, usize, Option<String>);
+
 /// The action printer already gave each large, independent branch a function
 /// scope. Use that boundary to share branches whose temporary numbers differ.
 /// The caller keeps the action's store queue and iteration budget.
@@ -191,14 +193,21 @@ fn isolated(
     source: &str,
     semantic: &oxc_semantic::Semantic,
     required: &[&str],
+    sites: &mut Vec<Site>,
     declare: &mut impl FnMut(&str, &str) -> String,
-) -> Vec<(usize, usize, Option<String>)> {
+) {
     const HEAD: &str = "const $arm=function(){";
     const END: &str = "};$arm();";
-    let mut sites = Vec::new();
-    if !source.contains(HEAD) || source.contains("$z") {
-        return sites;
+    if !source.contains(HEAD)
+        || source
+            .as_bytes()
+            .windows(2)
+            .any(|p| p[0] == b'z' && p[1].is_ascii_digit())
+    {
+        return;
     }
+    let literals = sites.len();
+    sites.sort_unstable();
     let scope = semantic.scoping();
     let nodes = semantic.nodes();
     'arms: for (index, node) in nodes.iter().enumerate() {
@@ -209,6 +218,11 @@ fn isolated(
         let start = block.span.start as usize + 1;
         let end = block.span.end as usize - 1;
         if !source[..start].ends_with(HEAD) || !source[end..].starts_with(END) {
+            continue;
+        }
+        // Keep existing sharing across route addresses and diagnostic labels.
+        let at = sites[..literals].partition_point(|site| site.0 < start);
+        if at < literals && sites[at].0 < end {
             continue;
         }
         let mut names = BTreeMap::new();
@@ -258,7 +272,7 @@ fn isolated(
                     continue 'arms;
                 }
                 let next = names.len();
-                let alias = names.entry(name).or_insert_with(|| format!("$z{next}"));
+                let alias = names.entry(name).or_insert_with(|| format!("z{next}"));
                 text.push_str(&source[at..span.start as usize]);
                 text.push_str(alias);
                 if lazy {
@@ -283,7 +297,6 @@ fn isolated(
         let call = format!("{function}({});", args.join(","));
         sites.push((start - HEAD.len(), end + END.len(), Some(call)));
     }
-    sites
 }
 
 /// Share large routed actions across state slots. Move only literal addresses
@@ -305,7 +318,7 @@ pub(crate) fn action_call(
         }
         let scope = semantic.scoping();
         let nodes = semantic.nodes();
-        let mut sites = isolated(body, semantic, required, &mut declare);
+        let mut sites = Vec::new();
         for (name, refs) in scope.root_unresolved_references() {
             let position = match name.as_str() {
                 "routeLocal" | "routeWrite" => 0,
@@ -330,6 +343,8 @@ pub(crate) fn action_call(
             }
         }
 
+        isolated(body, semantic, required, &mut sites, &mut declare);
+
         // Use first occurrence order so the same pattern shares one body. No other
         // generated name is a dollar and a digit, and a name this short rarely
         // costs a handler without a twin any bytes.
@@ -339,9 +354,6 @@ pub(crate) fn action_call(
         let mut out = String::with_capacity(body.len());
         let mut from = 0;
         for (start, end, call) in sites {
-            if start < from {
-                continue;
-            }
             if let Some(call) = call {
                 out.push_str(&body[from..start]);
                 out.push_str(&call);

@@ -383,3 +383,15 @@ fn shared_statement_arms_keep_the_callers_bindings() {
         if(String(writes)!=='4,5,8,9') throw Error(String(writes));"#
     ));
 }
+
+#[test]
+fn shared_statement_arms_keep_route_labels_and_outer_writes_in_place() {
+    let body = format!(
+        "var l0=1; if(k){{const $arm=function(){{routeWrite(7,finite(l0,'n#2'));}};$arm();}}else{{const $arm=function(){{l0++;}};$arm();}}/*{}*/",
+        " ".repeat(HOIST_THRESHOLD_BYTES)
+    );
+    let (_, args, result) = action_call(&body, &["k"], |_, _| unreachable!()).unwrap();
+    assert_eq!(args, "k,7,'n#2'");
+    assert!(result.contains("routeWrite($0,finite(l0,$1))"));
+    assert!(result.contains("l0++"));
+}
