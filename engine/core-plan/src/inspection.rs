@@ -391,9 +391,15 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                             || *placed_grid
                             || styles.and_then(|unit| (unit.grid?.tracks)(p, &b)).is_none());
                     let (mut block, mut none, mut other_display) = (false, false, false);
-                    // Only filters need the choices of a paint binding before it binds.
-                    // A fixed product also uses them to explain a missing value reader.
+                    // Dynamic readers check their own alternatives. Layout decisions, missing
+                    // environment links and fixed product diagnostics still need them here.
+                    let open = style.is_some_and(crate::computed::open_style_supported);
+                    let reader_only = open
+                        && links.product.is_none()
+                        && unchecked_environment.is_none()
+                        && !matches!(style, Some(P::DISPLAY | P::POSITION));
                     let closed = SELECT & BOUND_STYLE != 0
+                        && !reader_only
                         && (style.is_some() || filter || paint && links.product.is_some())
                         && code::guarded_values::<SELECT>(p, &b, |v| {
                             if style == Some(P::DISPLAY) {
@@ -442,9 +448,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                         && (!block || (!other_display && block_guard.is_some()))
                         && !grid_missing
                         && SELECT & BOUND_STYLE != 0
-                        && (style.is_some_and(|prop| {
-                            closed || crate::computed::open_style_supported(prop)
-                        }) || paint_ready)
+                        && (open || style.is_some() && closed || paint_ready)
                         && styles.is_some_and(|unit| {
                             unit.prepare(p, &b, paint, None, links.style_column)
                                 .is_some()

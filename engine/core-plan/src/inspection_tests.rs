@@ -530,3 +530,30 @@ fn a_fixed_product_names_the_reader_that_a_closed_paint_lacks() {
     let missing = links.admit(&plan).unwrap().missing;
     assert_eq!(missing.get("style.value-unlinked"), Some(&1), "{missing:?}");
 }
+
+#[test]
+fn a_runtime_width_leaves_the_choice_to_its_reader() {
+    let plan = contract::compile(
+        "component App:\n  state on = true\n  view:\n    view width=(on ? 30 : 60)\n",
+    )
+    .unwrap();
+    // Keep parser allocations out of the comparison.
+    const FULL: StyleUnit = StyleUnit {
+        parse: |_, _, _| Some(Declaration::Clear),
+        ..*DYNAMIC.styles.unwrap()
+    };
+    const LIMITED: StyleUnit = StyleUnit {
+        insets: None,
+        ..FULL
+    };
+    let cost = |styles| {
+        let links = Links {
+            styles: Some(styles),
+            ..DYNAMIC
+        };
+        state::work_tests::allocations(|| {
+            links.admit(&plan).unwrap().require_supported().unwrap();
+        })
+    };
+    assert!(cost(&FULL) < cost(&LIMITED));
+}
