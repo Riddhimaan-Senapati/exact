@@ -943,9 +943,16 @@ pub(crate) fn keep_with_inputs(
     census: &mut crate::census::Census,
 ) -> String {
     if scope.flat {
-        let compute = census
-            .view_functions
-            .callback(plan, scope, &census.css_sheet, body);
+        // A joined frame can serve as the input array itself.
+        let frame = deps == "[items]" && scope.uses_route_frames(plan);
+        let deps = if frame { "items" } else { deps };
+        let compute = census.view_functions.compute(
+            plan,
+            scope,
+            &census.css_sheet,
+            &format!("return {body}"),
+            frame,
+        );
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")

@@ -279,7 +279,7 @@ pub(crate) fn region(
     if scope.flat {
         let name = census
             .view_functions
-            .compute(plan, scope, &census.css_sheet, &compute);
+            .compute(plan, scope, &census.css_sheet, &compute, false);
         Ok(format!("viewportList({id},k,{inputs},{name})"))
     } else {
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))

@@ -1212,12 +1212,19 @@ component App:
             );
         }
     }
+    let row = keep(&plan, &scope, "'n1'", vec![], "items[0]", &mut census);
     crate::tests::run_js(&format!(
         r#"{EQUALITY}{}{}
 let calls=0;
 const sample=items=>{{ if(!items) throw Error("missing frame"); return ++calls; }};
 const d0=(_,items)=>items[0][0], k='sensor';
 const read=items=>[{}];
+const keepRow=items=>{row};
+const frame=[['Roof',1]];
+if (keepRow(frame)!==frame[0] || bindingCache.get('n1|sensor').inputs!==frame)
+  throw Error("the row must use its frame directly");
+if (keepRow([['Roof',1]])!==frame[0] || keepRow([['Roof',2]])[1]!==2)
+  throw Error("the row must compare every field");
 for (const [row,want] of [[['Roof',1],'1,2'],[['Roof',2],'1,3'],[['Door',2],'4,5']]) {{
   const got=read([row]).join();
   if (got!==want) throw Error(got+' expected '+want);

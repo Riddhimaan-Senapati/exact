@@ -150,7 +150,7 @@ impl ViewFunctions {
         sheet: &crate::css_sheet::Sheet,
         expr: &str,
     ) -> String {
-        self.compute(plan, scope, sheet, &format!("return {expr}"))
+        self.compute(plan, scope, sheet, &format!("return {expr}"), false)
     }
 
     pub fn compute(
@@ -159,6 +159,7 @@ impl ViewFunctions {
         scope: &crate::expr::Scope,
         sheet: &crate::css_sheet::Sheet,
         body: &str,
+        frame_input: bool,
     ) -> String {
         if scope.root_text {
             return self.declare("_,k", body);
@@ -177,6 +178,9 @@ impl ViewFunctions {
             let read = crate::chunk_api::missing_session_helpers(&js, &names);
             debug_assert!(read.is_ok(), "{read:?} in {js}");
             used = read.unwrap_or(used);
+        }
+        if frame_input && !used.is_empty() {
+            return self.declare("_,k,items", body);
         }
         let locals = env
             .iter()
