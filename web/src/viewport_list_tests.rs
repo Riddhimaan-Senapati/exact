@@ -145,15 +145,21 @@ class Set extends globalThis.Set {
         ],
     );
 }
+fn viewport_bindings() -> String {
+    crate::tests::form(crate::bindings::RUNTIME, &["viewport", "derives"])
+}
 #[test]
 fn retained_list_journals_restore_reused_versions_and_nested_publications() {
     let check = r#"
 const assert=Object.assign(value=>{if(!value)throw Error('cache assertion');},{equal:(actual,expected)=>{if(!Object.is(actual,expected))throw Error('cache assertion '+actual+' != '+expected);}});let version=0,value=0,calls=0;
 const read=id=>viewportList(id,'k',[version],()=>({value,calls:++calls}));read(0);read(1);
+let gets=0;
+const get=bindingCache.get.bind(bindingCache);
+bindingCache.get=key=>{gets++;return get(key)};
 let reads=0;
 const inputs=Object.defineProperty([],0,{get(){reads++;return 0;}});
 viewportList(0,'k',inputs,()=>{throw Error('lost version')});
-assert.equal(reads,1);
+assert.equal(reads,1);assert.equal(gets,1);
 viewportBegin();version=1;value=1;read(0);viewportBegin();read(1);viewportEnd();
 viewportRollback();cacheRefuse();version=0;value=0;viewportEnd();
 const before=calls;assert.equal(read(0).value,0);assert.equal(read(1).value,0);assert.equal(calls,before);
@@ -168,14 +174,15 @@ viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.e
             format!(
                 "{}{}{runtime}{check}",
                 crate::bindings::EQUALITY,
-                crate::bindings::tests::plain_runtime()
+                viewport_bindings()
             )
         },
         &[
+            ("cache assertion 2 != 1", "current!==old&&", ""),
             (
                 "cache assertion 2 != 1",
-                "bindingCache.get(identity)!==old&&",
-                "",
+                "let current=",
+                "bindingCache.get(identity);let current=",
             ),
             (
                 "cache assertion",
@@ -260,7 +267,7 @@ if(!Object.is(back.children[0].x,0)||back.children[3]!==mixed.children[5])throw 
         format!(
             "{}{}{RUNTIME}{src}{check}",
             crate::bindings::EQUALITY,
-            crate::bindings::tests::plain_runtime()
+            viewport_bindings()
         )
     };
     check_edits(
