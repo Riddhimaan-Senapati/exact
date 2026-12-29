@@ -272,32 +272,42 @@ impl Value {
     }
 
     #[inline]
-    fn conforms_string(&self, plan: &Plan, fields: FieldsRange) -> bool {
-        if fields.is_empty() {
-            return true;
-        }
+    fn matches_enum(&self, plan: &Plan, fields: FieldsRange) -> bool {
         let bytes = self.str_bytes().expect("matched a string");
         fields
             .iter()
             .any(|f| plan.str(plan.field(f).name).as_bytes() == bytes)
     }
 
+    // Keep the list checker's field table off the stack for each scalar field.
+    #[inline(always)]
     fn conforms_finite(&self, plan: &Plan, ty: TypesId, finite: bool) -> bool {
         let row = plan.type_(ty);
         match (row.kind, self) {
             (TypeKind::Number, Value::Number(n)) => !finite || n.is_finite(),
             (TypeKind::Bool, Value::Bool(_)) => true,
             (TypeKind::String, Value::HeapStr(_) | Value::InlineStr(_)) => {
-                self.conforms_string(plan, row.fields)
+                row.fields.is_empty() || self.matches_enum(plan, row.fields)
             }
             (TypeKind::Unit, Value::Unit) => true,
             (TypeKind::Option, Value::Option(None)) => true,
+            _ => self.conforms_nested(plan, ty, finite),
+        }
+    }
+
+    #[inline(never)]
+    fn conforms_nested(&self, plan: &Plan, ty: TypesId, finite: bool) -> bool {
+        let row = plan.type_(ty);
+        match (row.kind, self) {
             (TypeKind::Option, Value::Option(Some(v))) => {
                 row.elem.is_some_and(|e| v.conforms_finite(plan, e, finite))
             }
             (TypeKind::List, Value::List(items)) => row.elem.is_some_and(|e| {
                 if plan.list_length_violation(ty, items.len()).is_some() {
                     return false;
+                }
+                if items.is_empty() {
+                    return true;
                 }
                 let elem_row = plan.type_(e);
                 match elem_row.kind {
@@ -366,7 +376,7 @@ impl Value {
                                     (Spec::Bool, Value::Bool(_)) => true,
                                     (Spec::Str, Value::HeapStr(_) | Value::InlineStr(_)) => true,
                                     (Spec::EnumStr(r), Value::HeapStr(_) | Value::InlineStr(_)) => {
-                                        v.conforms_string(plan, r)
+                                        v.matches_enum(plan, r)
                                     }
                                     (
                                         Spec::OptStr | Spec::OptNum | Spec::OptBool,
