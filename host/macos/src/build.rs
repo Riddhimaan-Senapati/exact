@@ -350,11 +350,15 @@ fn compile_presentation(
     reject_if!(!refusals.is_empty() => presentation(plan, map, refusals));
     let used = contract::Manifest::read(app_dir)?.check_assets(app_dir, "macos", &plan);
     used.map_err(BuildError::Admission)?;
+    let packages =
+        local::macos_mapped(&plan, app_dir, Some(&map)).map_err(BuildError::Admission)?;
+    crate::admit::check_widget_account(&packages, account.is_some())
+        .map_err(BuildError::Admission)?;
     let (plan_bytes, plan_digest) = crate::bundle_plan::encode(&plan, envelope.as_deref());
     Ok(PresentedApp {
+        packages,
         map,
         resources,
-        packages: local::macos(&plan, app_dir).map_err(BuildError::Admission)?,
         plan_bytes,
         plan_digest,
         plan,
@@ -428,11 +432,7 @@ pub fn build_with_notary_defaults(
     let use_pack = release.host_pack.is_some() || release.export_host_pack;
     plan::admit_helpers(&app_dir, &options, use_pack)?;
     let compiled = compile_presented_app(&app_dir, None, options.release)?;
-    plan::check_signing(
-        &options,
-        compiled.packages.needs_profile(),
-        compiled.account.is_some(),
-    )?;
+    plan::check_signing(&options, &compiled.packages, compiled.account.is_some())?;
     signing::resolve_notary(&mut options, release, defaults)?;
     build_compiled(
         &app_dir,
@@ -528,7 +528,8 @@ fn build_compiled(
     )?;
     local::check_apple_client(plan, &manifest.json, &config.bundle_id)
         .map_err(BuildError::Admission)?;
-    let groups = plan::app_groups(&manifest);
+    let widget_group = widgets::group(&manifest, &compiled.packages, &config.bundle_id);
+    let groups = plan::app_groups(&manifest, widget_group.as_deref());
     if !matches!(product, Product::Update) {
         plan::check_groups(&groups, options, &compiled.packages)?;
     }
@@ -539,6 +540,7 @@ fn build_compiled(
         &config,
         origin.is_some(),
         options.release,
+        compiled.packages.declared_widgets(),
     )?;
     if plan::app_store(options) {
         plan::store_category(&mut config, &manifest)
@@ -702,6 +704,7 @@ fn build_compiled(
     }
     // Origin, stores, worlds and signed updates can supply app-specific host inputs.
     let local_dev = !options.release
+        && packages.declared_widgets().is_none()
         && ordinary_core
         && manifest.data_actor().is_empty()
         && selected.archive_plan.event_streams.is_empty();
@@ -722,6 +725,7 @@ fn build_compiled(
     let (mut links_h, mut links_swift) =
         crate::links::emit_with_updates(&selected, delivery_json.is_some(), ibex, framed);
     links_h.push_str(&delivery_header);
+    widgets::app_links(packages, widget_group.as_deref(), &mut links_swift);
 
     let (mut layers, mut links_source, mut _template) = (None, None, None);
     let origin_archive = if let Some(envelope) = origin {
@@ -805,19 +809,18 @@ fn build_compiled(
     swift_sources.extend(launch_sources);
     swift_sources.extend(delivery_sources);
     let driver = swift_driver(&swift_triple, &sdk);
-    let widget = if let Some(files) = &packages.mac_widgets {
-        widgets::embed(
-            files,
-            &contents_dir,
-            &config,
-            &groups,
-            &driver,
-            (work_dir, stage_root),
-            options,
-        )?
-    } else {
-        None
-    };
+    let widget = widgets::embed(
+        packages,
+        &contents_dir,
+        &config,
+        (&groups, widget_group.as_deref()),
+        &sdk,
+        (work_dir, stage_root),
+        options,
+    )?;
+    if widget_group.is_some() {
+        swift_sources.push(ws.join("apple/widgets/Values.swift"));
+    }
     let helper = stage_mcp_relay(&config, &driver, &contents_dir, work_dir, options.release)?;
     let binary =
         compiled
@@ -1159,11 +1162,14 @@ pub fn build_dev_selection(
     let compiled = compile_presentation(&app_dir, inputs.as_deref_mut(), false, preview)?;
     let mut config = MacosAppConfig::load_mapped(&app_dir, Some(&compiled.map))?;
     config.check_containers(&app_dir)?;
+    let options = MacosBuildOptions::default();
+    plan::check_widget_signing(&options, &compiled.packages)?;
     reject_if!(compiled.packages.refuses_dev_host() => BuildError::ExternalSigning);
     let manifest = mapped_manifest(&app_dir, Some(&compiled.map))?;
+    let widget_group = widgets::group(&manifest, &compiled.packages, &config.bundle_id);
     plan::check_groups(
-        &plan::app_groups(&manifest),
-        &MacosBuildOptions::default(),
+        &plan::app_groups(&manifest, widget_group.as_deref()),
+        &options,
         &compiled.packages,
     )?;
     crate::admit::warn_unsaved(&compiled.plan, generation);
@@ -1200,6 +1206,7 @@ pub fn build_dev_selection(
         &config,
         false,
         false,
+        None,
     )?
     .ibc;
 
