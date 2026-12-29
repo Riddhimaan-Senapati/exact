@@ -24,14 +24,14 @@ fn repeated_bodies_share_steps_without_merging_distinct_programs() {
     code.extend_from_slice(&yes);
 
     let bodies = Bodies::new(exact_core_eval::lower);
-    assert_eq!(bodies.cache.borrow().by_span.len(), 0);
+    assert_eq!(bodies.cache.borrow().order.len(), 0);
     let first = bodies.resolve(&plan, a).unwrap();
     // Force a collision between equal-length programs.
     bodies
         .cache
         .borrow_mut()
         .by_hash
-        .insert(plan.code_at(b).digest(), (a.offset, a.len));
+        .insert(plan.code_at(b).digest(), 0);
     let second = bodies.resolve(&plan, b).unwrap();
     let third = bodies.resolve(&plan, c).unwrap();
     assert!(!Rc::ptr_eq(&first, &second));
@@ -60,11 +60,12 @@ fn bounded_body_cache_evicts_oldest_and_relowers_identically() {
     for &span in &spans[1..] {
         let _ = bodies.resolve(&plan, span).unwrap();
     }
-    assert_eq!(bodies.cache.borrow().by_span.len(), BODY_CACHE_LIMIT);
+    assert_eq!(bodies.cache.borrow().order.len(), BODY_CACHE_LIMIT);
     let reloaded = bodies.resolve(&plan, spans[0]).unwrap();
+    assert!(!Rc::ptr_eq(&first, &reloaded));
     assert_eq!(first.len(), reloaded.len());
     assert_eq!(first[0].operand, reloaded[0].operand);
-    assert_eq!(bodies.cache.borrow().by_span.len(), BODY_CACHE_LIMIT);
+    assert_eq!(bodies.cache.borrow().order.len(), BODY_CACHE_LIMIT);
 }
 
 #[test]
@@ -96,7 +97,7 @@ fn step_budget_evicts_large_bodies_and_skips_oversized_entries() {
         let steps = bodies.resolve(&plan, sp).unwrap();
         assert_eq!(steps.len(), 42);
     }
-    let retained_entries = bodies.cache.borrow().by_span.len();
+    let retained_entries = bodies.cache.borrow().order.len();
     let retained_steps = bodies.cache.borrow().steps;
     assert!(retained_steps <= BODY_CACHE_STEP_LIMIT);
     assert!(retained_entries < spans.len());
@@ -106,16 +107,34 @@ fn step_budget_evicts_large_bodies_and_skips_oversized_entries() {
     // Oversized body resolves cleanly without flushing the hot cache.
     let big = bodies.resolve(&plan, oversized).unwrap();
     assert!(big.len() > BODY_CACHE_STEP_LIMIT);
-    assert_eq!(bodies.cache.borrow().by_span.len(), retained_entries);
+    assert_eq!(bodies.cache.borrow().order.len(), retained_entries);
     assert_eq!(bodies.cache.borrow().steps, retained_steps);
     bodies.resolve(&plan, full).unwrap();
     let cache = bodies.cache.borrow();
     assert_eq!(cache.steps, BODY_CACHE_STEP_LIMIT);
-    assert_eq!(cache.by_span.len(), 1);
+    assert_eq!(cache.order.len(), 1);
+    assert_eq!(cache.by_hash.len(), 1);
     assert!(cache.order.capacity() <= 64);
     #[cfg(not(exact_core_no_std))]
     {
-        assert!(cache.by_span.capacity() <= 64);
         assert!(cache.by_hash.capacity() <= 64);
     }
+}
+
+#[test]
+fn duplicate_spans_leave_room_for_other_programs() {
+    use exact_plan::Opcode::{Bool, Return};
+    let mut plan = Plan::default();
+    let code = plan.code.to_mut();
+    for i in 0..=BODY_CACHE_LIMIT {
+        code.extend([Bool as u8, u8::from(i == 0), Return as u8]);
+    }
+    let bodies = Bodies::new(exact_core_eval::lower);
+    let read = |offset| bodies.resolve(&plan, Code { offset, len: 3 }).unwrap();
+    let first = read(0);
+    let second = read(3);
+    for i in 2..=BODY_CACHE_LIMIT {
+        assert!(Rc::ptr_eq(&second, &read(i as u32 * 3)));
+    }
+    assert!(Rc::ptr_eq(&first, &read(0)));
 }

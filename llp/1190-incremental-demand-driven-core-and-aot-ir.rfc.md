@@ -1309,9 +1309,15 @@ allocations before render, excluding the plan. In `template_bodies`, raising
 the number of hidden rows from 1,000 to 2,000 adds no forest allocations
 during lowering, whether labels repeat or are distinct.
 
-The mounted argument cache holds at most 256 spans and 4,096 lowered
-steps. Evict the oldest spans first. A body larger than the step limit
-runs without displacing cached bodies. A direct load can select a record
+The mounted argument cache holds at most 256 distinct programs and
+4,096 lowered steps. Evict the oldest programs first. A larger body runs
+without displacing cached bodies. Each byte offset selects two candidate
+positions in a 512-byte table. A hit requires the same byte range. At a
+different offset, compare all bytes before sharing a program. With 256
+copies of one program and one other program, both stay resident
+(`duplicate_spans_leave_room_for_other_programs`).
+
+A direct load can select a record
 field using the evaluator’s field check and byte offset. Compare resource
 loads and their status reads with the evaluator in
 `direct_field_and_resource_ops_match_evaluator_without_growing_exec_body`.
