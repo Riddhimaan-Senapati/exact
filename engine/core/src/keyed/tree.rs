@@ -467,20 +467,24 @@ pub type StyleOf<V> = fn(
     Option<crate::style_ir::named::NamedStyles>,
 ) -> Option<crate::style_ir::StyleValue>;
 
-/// A role writes scene metadata without observing or changing layout. A border
-/// needs the publisher to set its edge as well as its scalar value.
+// These fields publish scene properties independently of the layout style.
+fn scene_only(field: Field) -> bool {
+    matches!(field, Field::Role | Field::HostStyle(_))
+}
+
+/// A border needs the publisher to set its edge as well as its scalar value.
 fn prepare<V>(
     turn: &Turn<'_>,
     node: &Node<V>,
     read: StyleOf<V>,
-    through_roles: bool,
+    child: bool,
 ) -> Result<(InlineStyle, usize), CoreFault> {
     let mut inline = InlineStyle::default();
     let names = turn.session.layout.names();
     let len = node
         .fields
         .iter()
-        .take_while(|(f, _)| matches!(f, Field::Style(..)) || (through_roles && *f == Field::Role))
+        .take_while(|(f, _)| matches!(f, Field::Style(..)) || (child && scene_only(*f)))
         .count();
     if matches!(node.fields.get(len), Some((Field::Border { .. }, _))) {
         return Ok(Default::default());
@@ -521,7 +525,10 @@ struct Prepared {
 
 impl Prepared {
     fn matches<V>(&self, node: &Node<V>, next: &Instances<V>, same: Same<V>) -> bool {
-        !matches!(node.fields.get(self.count), Some((Field::Role, _)))
+        !node
+            .fields
+            .get(self.count)
+            .is_some_and(|(f, _)| scene_only(*f))
             && same_prefix(node, next.fields(self.id), self.count, same)
     }
 }
@@ -558,7 +565,7 @@ fn initial_style<V>(
 }
 
 /// A publisher can opt in when it sets literal inline styles directly
-/// and writes roles independently of the computed style.
+/// and writes roles and host paint independently of the computed style.
 /// Sharing their leading block keeps the field history and permits later
 /// writes or clears to change the inline declarations on one row.
 pub fn place_prepared<V: Clone>(
@@ -1030,7 +1037,7 @@ fn descend<V: Clone>(
             let skip = skips.next().unwrap_or_default();
             // Only the style was installed at mount. Retain the full field history.
             for (field, value) in &node.fields[..skip] {
-                if *field == Field::Role {
+                if scene_only(*field) {
                     publish(*field, turn, id, value.as_ref())?;
                 }
             }

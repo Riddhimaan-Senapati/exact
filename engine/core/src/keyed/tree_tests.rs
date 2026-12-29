@@ -563,18 +563,24 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
         children: vec![],
     };
     let writes = core::cell::Cell::new(0);
-    let roles = core::cell::Cell::new(0);
+    let metadata = core::cell::Cell::new(0);
     let mut item = node("child", Some(8));
     item.fields.extend([
         (Field::Role, Some(2)),
+        (Field::HostStyle(3), Some(9)),
         (Field::Style(P::HEIGHT, true), Some(7)),
     ]);
     let mut original = item.fields.clone();
     let publish = |field: Field, t: &mut Turn<'_>, id, value: Option<&i32>| {
         if field == Field::Role {
             assert_eq!(value, Some(&2));
-            roles.set(roles.get() + 1);
+            assert_eq!(metadata.replace(1), 0);
             return t.set_role(id, value.map(|v| *v as u32));
+        }
+        if let Field::HostStyle(ordinal) = field {
+            assert_eq!(metadata.replace(2), 1);
+            assert_eq!(value, Some(&9));
+            return t.set_style_choice(id, ordinal, 9);
         }
         let Field::Style(property, _) = field else {
             unreachable!()
@@ -621,7 +627,7 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
         s.computed_style(child).unwrap().width,
         StyleValue::Length(512)
     );
-    assert_eq!(roles.get(), 1);
+    assert_eq!(metadata.get(), 2);
     assert_eq!(
         s.computed_style(child).unwrap().height,
         StyleValue::Length(448)
@@ -653,7 +659,7 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
         StyleValue::Length(1152)
     );
     // An update compares against all the original fields, including the role.
-    original[2].1 = Some(5);
+    original[3].1 = Some(5);
     s.turn(|t| {
         publish_fields(
             t,
@@ -666,7 +672,7 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
         )
     })
     .unwrap();
-    assert_eq!(roles.get(), 1);
+    assert_eq!(metadata.get(), 2);
     assert_eq!(writes.replace(0), 1);
     assert_eq!(
         s.computed_style(child).unwrap().height,
