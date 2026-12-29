@@ -973,6 +973,7 @@ fn main() {
     let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
+    #[cfg_attr(target_family = \"wasm\", inline(always))]
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
         r.consume(|bytes| {
             Some(match *bytes.split_off_first()? {
