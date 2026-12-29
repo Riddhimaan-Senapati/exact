@@ -517,6 +517,48 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.data()?.host_facts()
     }
 
+    /// A pane change refreshes just the subscribed surfaces. Roll back on refusal.
+    #[cfg(all(exact_native, not(exact_core_product)))]
+    pub fn set_presented_visits(
+        &mut self,
+        next: Vec<crate::host_facts::RouteAllocation>,
+    ) -> Result<bool, super::ActionError> {
+        let Some(data) = self.state.as_mut().and_then(|s| s.data.as_mut()) else {
+            return Ok(false);
+        };
+        let Some(facts) = data.host_facts() else {
+            return Ok(false);
+        };
+        if facts.navigation.as_deref() == Some(next.as_slice()) {
+            return Ok(false);
+        }
+        let supplied = facts
+            .surfaces
+            .contains_key(crate::host_facts::NAVIGATION_SURFACE);
+        let previous = data.replace_navigation(Some(next.into()));
+        // Clearing the host override must expose the current scene.
+        if supplied {
+            return Ok(false);
+        }
+        let mut intents = ActionIntents::default();
+        for &i in data.host_fact_rows() {
+            if crate::host_facts::is_surface(
+                &self.plan,
+                &self.plan.resources[i],
+                crate::host_facts::NAVIGATION_SURFACE,
+            ) {
+                intents.demands.insert(i, Demand::Refresh);
+            }
+        }
+        let result = self.settle_intents(intents);
+        if result.is_err() {
+            if let Some(data) = self.state.as_mut().and_then(|s| s.data.as_mut()) {
+                data.replace_navigation(previous);
+            }
+        }
+        result.map(|_| true)
+    }
+
     /// Change only the subscribed page rows. Large surface answers stay in place.
     pub fn set_window_page(
         &mut self,

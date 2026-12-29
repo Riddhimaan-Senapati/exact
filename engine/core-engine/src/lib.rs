@@ -30,6 +30,8 @@ mod covered;
 mod data;
 #[cfg(all(exact_native, any(exact_page_keyframes, not(target_os = "android"))))]
 mod page_motion;
+#[cfg(all(exact_native, not(exact_core_product)))]
+mod presented;
 pub mod sounds;
 #[cfg(not(exact_core_no_std))]
 pub use data::stream;

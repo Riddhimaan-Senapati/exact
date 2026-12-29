@@ -372,6 +372,15 @@ book! {
         self.host_facts.as_ref().map_or(&[], |h| &h.rows)
     }
 
+    #[cfg(all(exact_native, not(exact_core_product)))]
+    fn replace_navigation(
+        &mut self,
+        next: Option<alloc::sync::Arc<[host_facts::RouteAllocation]>>,
+    ) -> Option<alloc::sync::Arc<[host_facts::RouteAllocation]>> {
+        let current = &mut self.host_facts.as_mut()?.sample.navigation;
+        core::mem::replace(current, next)
+    }
+
     fn replace_window_page(
         &mut self,
         page: Option<exact_plan::page::Page>,
@@ -433,6 +442,9 @@ book! {
         facts: host_facts::HostFacts,
     ) -> Option<host_facts::HostFacts> {
         let host = self.host_facts.as_mut()?;
+        // The last accepted scene owns pane widths across unrelated host updates.
+        #[cfg(all(exact_native, not(exact_core_product)))]
+        let facts = host_facts::HostFacts { navigation: host.sample.navigation.clone(), ..facts };
         // Attaching the window counter leaves the other host resources unchanged.
         #[cfg(any(not(exact_core_product), exact_frame_counts))]
         if host.sample.frames != facts.frames {

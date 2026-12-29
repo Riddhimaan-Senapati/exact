@@ -601,3 +601,66 @@ fn a_terminal_that_refreshes_or_reloads_keeps_the_columns_its_pane_asks_for() {
     );
     assert_eq!(columns(&mut reloaded), [280, 744]);
 }
+
+#[cfg(all(exact_native, not(exact_core_product)))]
+#[test]
+fn visible_visits_track_split_changes_without_replacing_other_records() {
+    use exact_core_plan::host_facts::NAVIGATION_SURFACE;
+    let source = SIDEBAR.replace(
+        "component App:",
+        r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+component App:
+  resource visible = exactSurface("exact.navigation") as shape Visible"#,
+    );
+    let mut h = beside(&source);
+    let widths = |h: &Host, expected: &[u32]| {
+        let rows = expected
+            .iter()
+            .map(|&w| Value::record(vec![Value::Number(w.into())]))
+            .collect();
+        let sample = Value::record(vec![Value::list(rows)]);
+        assert_eq!(
+            h.engine.session.as_ref().unwrap().resource_value(0),
+            Some(&sample)
+        );
+    };
+    widths(&h, &[320, 704]);
+    assert_eq!(
+        h.engine.update_host_facts(|facts| {
+            facts.surfaces.insert("sample".into(), "x".repeat(65536));
+        }),
+        Verdict::Accepted
+    );
+    let address = |h: &Host| {
+        h.engine
+            .session
+            .as_ref()
+            .unwrap()
+            .host_facts()
+            .unwrap()
+            .surfaces["sample"]
+            .as_ptr()
+    };
+    let first = address(&h);
+    slide(&mut h, 280.);
+    h.apply(&Op::Present);
+    widths(&h, &[280, 744]);
+    assert_eq!(first, address(&h));
+    let supplied = r#"{"entries":[{"width":17}]}"#;
+    assert_eq!(
+        h.engine
+            .set_surface_record(NAVIGATION_SURFACE, Some(supplied)),
+        Verdict::Accepted
+    );
+    slide(&mut h, 400.);
+    h.apply(&Op::Present);
+    widths(&h, &[17]);
+    assert_eq!(
+        h.engine.set_surface_record(NAVIGATION_SURFACE, None),
+        Verdict::Accepted
+    );
+    widths(&h, &[400, 624]);
+    h.apply(&Op::Present);
+    assert!(h.engine.take_revision().unwrap().is_none());
+}
