@@ -516,21 +516,15 @@ pub(crate) fn scroll_session(
             "if(published&&moved&&traversing!==true/*native-pop{*/&&!target/*}else{*//*}native-pop*/)scrollTo({left:0,top:0,behavior:'instant'});",
         )
     } else {
+        let literal = !split && !retained;
+        let name = choose(literal, "routeScrollQuery", "scrollers");
+        let selector = scroll_selector(plan, kinds, literal);
+        let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
+        let key = pick(keep_rows, "const key=historyEntry().key;");
+        let ready = choose(keep_rows, "routeScrollWaiting!==key", "!scrollWait()");
         (
-            {
-                let literal = !split && !retained;
-                let name = choose(literal, "routeScrollQuery", "scrollers");
-                let selector = scroll_selector(plan, kinds, literal);
-                let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
-                crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?
-            },
-            if keep_rows {
-                format!(
-                    "let fields=focus.length?{FOCUS}:null;const key=historyEntry().key;if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/routeScrollWaiting!==key){{{scroll}}}if(fields){SAVE}(fields);"
-                )
-            } else {
-                format!("let fields=focus.length?{FOCUS}:null;if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/!scrollWait()){scroll}if(fields){SAVE}(fields);")
-            },
+            crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?,
+            format!("let fields=focus.length?{FOCUS}:null;{key}if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/{ready}){scroll}if(fields){SAVE}(fields);"),
             "routeScrollRestore(/*continuation{*/sameVisit?'same':/*}else{*//*}continuation*/true);",
             if task {
                 // A first link installs the continuation before later panes can mount.
@@ -579,6 +573,12 @@ pub(crate) fn scroll_session(
 "#,
         pick(slide, "if(slideUpdate?.arrival)return;"),
         "const node=/*shell-travel{*/routeOpener(document.activeElement,event)/*}else{*/document.activeElement/*}shell-travel*/,focus=routePath(node);",
+        // A dialog outside the visit can take focus while a navigation is pending.
+        // Keep the opener for this visit, including a path held only in memory.
+        r#"/*page-dialog{*/if(focus.length&&node.closest('dialog,[role=dialog],[role=alertdialog]')&&!node.closest('[/*frame*/]')){
+          const prior=/*private-rows{*/entryPaths/*}else{*/current/*}private-rows*/();
+          if(prior.focusFrame!=null&&prior.focusVisit===routeTop()[0])focus.length=0;
+        }/*}else{*//*}page-dialog*/"#,
         &capture,
         r#"}
 /*headings{*//*frame-walk{*/function routeHeading(within){return Array.from(r.querySelectorAll(within+/*headings*/)).find(routeVisible);}/*}else{*//*}frame-walk*//*}else{*//*}headings*/

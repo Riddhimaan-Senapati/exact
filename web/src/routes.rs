@@ -805,11 +805,7 @@ pub(crate) fn call(
             plan.facts.route_encode.set(true);
             format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\\\0]/.test(v))throw Error('PathParameter: Use a path segment without separators or NUL');return urlEncode(v)}})({})",arg(0)?)
         }
-        Select => {
-            let name = arg(1)?;
-            let nav = arg(0)?;
-            format!("routeMove('select',{nav},{name})")
-        }
+        Select => format!("routeMove('select',{},{})", arg(0)?, arg(1)?),
         Back => format!("routeMove('back',{},'')", arg(0)?),
         Stack => format!("{}.stack", arg(0)?),
         Depth | Top => {
@@ -1078,6 +1074,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     )?;
     source = select_template(&source, "overlay-scroll", overlay);
     let framed = plan.nodes.iter().any(|node| entry_frame(plan, &node));
+    let dialogs = framed && plan.nodes.iter().any(|node| props::dialog(plan, &node));
+    source = select_template(&source, "page-dialog", dialogs);
     // A list beside its detail is not on top.
     let headings = if split::selected(plan) {
         "' :is(h1,h2,h3,h4,h5,h6,[role=heading]):not([data-route-top=false] *)'"

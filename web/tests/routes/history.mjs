@@ -175,6 +175,17 @@ export function historyTests({test,tab,afterAll}){
    assert.equal(await p.evaluate("document.querySelector('[popover]').matches(':popover-open')"),true,'the destination has an open popover');
    assert.equal(await focused(p),'BODY','a displayed popover can own the interaction without a focused control');
   },
+  async 'a temporary dialog leaves the page opener in history'(p){
+   await click(p,'push-product');
+   await traverse(p,-1);
+   assert.equal(await focused(p),'push-product');
+   await dom(p,"document.querySelector('dialog').showModal()");
+   assert.equal(await focused(p),'dialog-field');
+   await navigate(p,'push-collection');
+   await dom(p,"document.querySelector('dialog').close()");
+   await traverse(p,-1);
+   assert.equal(await focused(p),'push-product','Back returns to the page control after the dialog closes');
+  },
   async 'new navigation supersedes a queued landing'(p){
    await dom(p,"node('push-product').click();node('replace').click()");
    await settle(p);
