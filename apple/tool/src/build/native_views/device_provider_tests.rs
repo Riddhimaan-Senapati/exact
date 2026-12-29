@@ -437,6 +437,22 @@ fn apple_sign_in_links_only_apple_when_called() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn app_icon_links_both_calls_on_ios() {
+    let app = root().join("modules/packages/app-icon/tests/settings");
+    let pkg = packages_for(&app, "ios");
+    let provider = &pkg.providers[0];
+    assert_eq!(provider.module, "ExactAppIcon");
+    assert!(provider
+        .sources
+        .iter()
+        .any(|s| s.ends_with("swift/AppIcon.swift")));
+    assert!(provider.bindings.contains("setAppIcon"));
+    assert!(provider.bindings.contains("appIcon"));
+    compile("ios", &pkg);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "compiles the Swift sign-in provider"]
 fn builds_the_apple_sign_in_provider_for_both_apple_hosts() {
     compile_example("sign-in/tests/apple");

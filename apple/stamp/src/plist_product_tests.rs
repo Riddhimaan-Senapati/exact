@@ -185,8 +185,10 @@ fn alternate_icons_follow_the_selected_device_families() {
     ] {
         let mut opts = ios_options(ios).unwrap();
         opts.asset_icon = Some("AppIcon".into());
-        opts.alternate_icons.push("Alt".into());
+        assert!(!render_info_plist(&opts).contains("ExactAlternateIcons"));
+        opts.alternate_icons = vec!["Paper".into(), "Alt".into()];
         let xml = render_info_plist(&opts);
+        assert!(xml.contains("<key>ExactAlternateIcons</key><array><string>Paper</string><string>Alt</string></array>"));
         assert!(xml.contains("<key>CFBundleIcons</key>"));
         assert_eq!(xml.contains("<key>CFBundleIcons~ipad</key>"), ipad);
         assert_eq!(

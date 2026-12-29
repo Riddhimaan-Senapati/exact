@@ -331,9 +331,9 @@ Each row includes the grants of the part of the package it belongs to.
 
 ### `@exact/app-icon`
 
-Let a person choose the app's icon on Android. Use a standalone app without
-collections. `exact check` refuses the package on every other host. An iOS
-build packages `alternate_icons`, but the app cannot change its icon there.
+Let a person choose the app's icon on iOS or Android. Use a standalone app
+without collections. Build iOS alternate icons with Xcode. `exact check`
+refuses the package on every other host.
 
 List the icons in `app.json`. Each needs a PNG:
 
@@ -374,8 +374,9 @@ component Settings:
 `none` for the app's own icon, and `icons` has the names from `app.json`.
 `available` is `false` for an app without `alternate_icons`.
 
-Call `setAppIcon` from a press. The app stays open, and the launcher shows the
-new icon after a few seconds. Recents keeps the app's own icon. The compiler
+Call `setAppIcon` from a press. iOS shows an alert after the change. On Android
+the launcher can take a few seconds to show the new icon and Recents keeps
+the app's own icon. The compiler
 refuses a literal name that `app.json` does not list. If the app computes the
 name, the call checks it at runtime.
 
