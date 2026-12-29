@@ -30,7 +30,7 @@ extension ExactVisionModule {
             landmarks: detail?.landmarks ?? [],
             // Vision counts a lowered head and a head leaning to its right as positive.
             pose: FacePose(
-              yaw: degrees(face.yaw), pitch: -degrees(face.pitch), roll: -degrees(face.roll)),
+              yaw: degrees(face.yaw), pitch: 0 - degrees(face.pitch), roll: 0 - degrees(face.roll)),
             faceCaptureQuality: detail?.quality)
         }, width: picture.width, height: picture.height)
     }
@@ -54,8 +54,11 @@ extension Picture {
       rate.inputFaceObservations = shapes.results
       try perform(rate)
       let size = CGSize(width: width, height: height)
+      let qualities = Dictionary(
+        (rate.results ?? []).map { ($0.uuid, $0.faceCaptureQuality.map(Double.init)) },
+        uniquingKeysWith: { first, _ in first })
       return Dictionary(
-        uniqueKeysWithValues: (rate.results ?? []).map { face in
+        (shapes.results ?? []).map { face in
           let marks = face.landmarks
           let regions: [(FaceLandmarkType, VNFaceLandmarkRegion2D?)] = [
             (.eye, marks?.leftEye), (.eye, marks?.rightEye), (.mouth, marks?.outerLips),
@@ -70,8 +73,8 @@ extension Picture {
                 })
             }
           }
-          return (face.uuid, (landmarks, face.faceCaptureQuality.map(Double.init)))
-        })
+          return (face.uuid, (landmarks, qualities[face.uuid] ?? nil))
+        }, uniquingKeysWith: { first, _ in first })
     #endif
   }
 }
