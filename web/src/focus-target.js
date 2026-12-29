@@ -107,7 +107,7 @@ function commandTargets({nodes,rows},key){
   const own=page=>page?.dataset.k?.replace(/^n[0-9]+/,'').slice(0,-1);
   const holds=page=>own(page)&&key?.startsWith(own(page));
   return only(node=>{
-    const page=node.closest('PAGE');
+    const page=key?node.closest('PAGE'):null;
     return holds(page)||!inCoveredPage(node)&&(!own(page)||![...r.querySelectorAll('COVERED')].some(holds));
   });
 }
