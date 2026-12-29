@@ -670,7 +670,7 @@ pub(crate) fn grouped_calls<'a>(
 /// Filter `keep` to a valid acyclic DAG of depth <= 16.
 ///
 /// A kept component may reference either:
-/// - another component in `keep` with no injects to resolve at the caller, or
+/// - another component in `keep` whose inputs the body can supply, or
 /// - a stateless, pure-display, slot-free component NOT in `keep` (e.g., a conditional `<svg>`
 ///   icon like `Icon`), which `expand_selective_sites` selectively inlines into the kept
 ///   component's body before lowering.
@@ -721,24 +721,7 @@ pub(crate) fn prune_nested_dag(
                     name: target, args, ..
                 } => {
                     if keep.contains(target) {
-                        let Some(&child) = by_name.get(target.as_str()) else {
-                            return false;
-                        };
-                        if child.injects.is_empty() {
-                            return false;
-                        }
-                        let root = file.components.first();
-                        return !child.injects.iter().all(|inj| {
-                            args.iter().any(|a| a.name == inj.name)
-                                || c.injects.iter().any(|ci| ci.name == inj.name)
-                                || c.props.iter().any(|p| p.name == inj.name)
-                                || c.states.iter().any(|s| s.name == inj.name)
-                                || c.actions.iter().any(|a| a.name == inj.name)
-                                || root.is_some_and(|r| {
-                                    r.provides.iter().any(|p| p.name == inj.name)
-                                        && r.states.iter().any(|s| s.name == inj.name)
-                                })
-                        });
+                        return false;
                     }
                     has_children_slot(c)
                         || !inlineable_pure_child(target)
@@ -1180,39 +1163,6 @@ pub(crate) fn is_non_literal_symbol_expr(
         }
         _ => false,
     }
-}
-
-/// Whether `value` on a `PropSyntax::Symbol` prop references a prop of `comp_name` that
-/// no `Node::Use` in `file` passes a `"symbol:..."` literal for.
-pub(crate) fn no_symbol_literal_in_uses(
-    file: &contract_syntax::File,
-    comp_name: &str,
-    value: &Expr,
-) -> bool {
-    let Expr::Ident(prop_name, _) = value else {
-        return false;
-    };
-    let mut saw_use = false;
-    for comp in &file.components {
-        for node in Node::walk(&comp.view) {
-            if let Node::Use { name, args, .. } = node {
-                if name != comp_name {
-                    continue;
-                }
-                saw_use = true;
-                if let Some(arg) = args.iter().find(|a| a.name == *prop_name) {
-                    if arg
-                        .value
-                        .walk()
-                        .any(|e| matches!(e, Expr::Str(s, _) if s.starts_with("symbol:")))
-                    {
-                        return false;
-                    }
-                }
-            }
-        }
-    }
-    saw_use
 }
 
 /// Whether every prop/derive referenced by a `StyleSyntax::Sides` attribute (`border-radius=radius`,
