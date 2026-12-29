@@ -9,9 +9,8 @@ fn contained_plan() -> exact_plan::Plan {
     contract::compile(&source).unwrap()
 }
 
-fn nested_plan() -> exact_plan::Plan {
-    contract::compile(
-        r#"type Window = { width: number }
+fn nested_plan(subject: &str) -> exact_plan::Plan {
+    let source = r#"type Window = { width: number }
 component App:
   resource vp = exactViewport() as shape Window
   view:
@@ -20,14 +19,13 @@ component App:
         for part in [item] key=part:
           input aria-label=part
       text `${vp.width}`
-"#,
-    )
-    .unwrap()
+"#;
+    contract::compile(&source.replace("[item]", subject)).unwrap()
 }
 
 #[test]
 fn seeded_list_hooks_refuse_missing_or_duplicate_anchors() {
-    let compiled = nested_plan();
+    let compiled = nested_plan("[item]");
     let plan = Plan::new(&compiled);
     for stable_focus in [false, true] {
         let hooks = crate::control_emission::RowHooks {
@@ -367,7 +365,12 @@ fn seeded_publication_hooks_require_every_anchor() {
 
 #[test]
 fn equal_lists_are_shared_only_while_their_rows_are_read() {
-    let compiled = nested_plan();
+    let independent = nested_plan(r#"["fixed"]"#);
+    let plan = Plan::new(&independent);
+    plan.facts.flat_view.set(true);
+    assert!(!compare_groups(&plan));
+
+    let compiled = nested_plan("[item]");
     let plan = Plan::new(&compiled);
     plan.facts.flat_view.set(true);
     let hooks = crate::control_emission::RowHooks::plain();

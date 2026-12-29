@@ -207,9 +207,9 @@ pub(crate) fn compare_groups(plan: &Plan) -> bool {
         && ranges(plan)
         && plan.regions.iter().enumerate().any(|(id, row)| {
             retained_region(plan, id)
-                && plan
-                    .arm_path(row.arm)
-                    .any(|(_, owner)| plan.region(owner).kind == RegionKind::Each)
+                && exact_plan::bytecode::instructions(plan.code(row.subject)).any(|op| {
+                    op.is_ok_and(|op| matches!(op.op, Opcode::LoadItem | Opcode::LoadBound))
+                })
         })
 }
 
