@@ -96,25 +96,23 @@ function liveTargets(nodes){
 }
 let commandVisit=null;
 function commandTargets({nodes,rows},key){
-  const row=focusRowTargets(rows,key,nodes);
-  const only=(keep,from=nodes)=>new Set([...from].filter(keep));
+  const only=keep=>new Set([...nodes].filter(keep));
+  const own=page=>page?.dataset.k?.replace(/^n[0-9]+/,'').slice(0,-1);
+  const holds=page=>own(page)&&key?.startsWith(own(page));
+  let covered;
+  // A command of a covered page finds nothing on the page above it.
+  const reached=only(node=>{
+    const page=node.closest('PAGE');
+    return holds(page)||!inCoveredPage(node)&&(!own(page)||!(covered??=[...r.querySelectorAll('COVERED')].some(holds)));
+  });
+  const row=focusRowTargets(rows,key,reached);
   if(commandVisit!==null&&commandVisit!==routeTop()[0]){
     const under=node=>node.closest('UNDER');
     if(row&&![...row].some(under))return row;
     const opened=only(node=>!under(node));
     if(opened.size)return opened;
   }
-  const own=page=>page?.dataset.k?.replace(/^n[0-9]+/,'').slice(0,-1);
-  const holds=page=>own(page)&&key?.startsWith(own(page));
-  let covered;
-  const mine=from=>only(node=>{
-    const page=node.closest('PAGE');
-    return holds(page)||!inCoveredPage(node)&&(!own(page)||!(covered??=[...r.querySelectorAll('COVERED')].some(holds)));
-  },from);
-  const kept=mine(row??nodes);
-  if(kept.size||!row)return kept;
-  const rest=mine(nodes);
-  return focusRowTargets(rows,key,rest)??rest;
+  return row??reached;
 }
 
 /*}else{*//*}covered*/function focusById(id,key/*control.target-arg*/){

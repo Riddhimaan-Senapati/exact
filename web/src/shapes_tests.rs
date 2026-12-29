@@ -34,6 +34,33 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn live_choices_share_their_colours_across_different_conditions() {
+    let mut source = String::from(
+        r#"component App:
+  state query = ""
+  action edit(next: string):
+    query = next
+  view:
+    column:
+      input type="text" value=query input=edit aria-label="Filter"
+      for i in range(1) key=i:
+        text query
+"#,
+    );
+    for i in 0..48 {
+        source.push_str(&format!(
+            "      text \"Row {i}\" color=(query == \"k{i}\" ? \"#113355\" : \"#bbccdd\")\n"
+        ));
+    }
+    let page = document(&app(&source), false);
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert_eq!(js.matches("color:#113355").count(), 1);
+    assert_eq!(js.matches("color:#bbccdd").count(), 1);
+    assert!(js.contains("\"k47\""));
+    assert!(!page.contains('\0'));
+}
+
+#[test]
 fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
     let source = r#"component App:
   state label = ""
@@ -352,6 +379,65 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
         let html = document(&app(&source.replace("x = e.clientX", body)), false);
         assert_eq!(html.contains("exactoffset"), reads, "{body}");
     }
+}
+
+#[test]
+fn a_shared_action_keeps_its_addresses_beside_deferred_values() {
+    let body = format!(
+        r#"var $0=routeLocal(7,k).value+1;
+           (()=>{{const $1=4;routeWrite(7,k,finite($0,"count#1")+$1+$$0);routeWrite(9,k,$0);}})();
+           /*{}*/"#,
+        "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES)
+    );
+    let (params, args, run) = crate::chunk_api::action_call(&body, &["k", "$$0"]).unwrap();
+    crate::tests::run_js(&format!(
+        r#"const k='item',$$0=3,writes=[];
+const routeLocal=slot=>({{value:slot}}),finite=(v,label)=>label==='count#1'?v:0;
+const routeWrite=(...write)=>writes.push(write);
+function action({params}){{{run}}}
+action({args});
+const wrote=JSON.stringify(writes);
+if(wrote!=='[[7,"item",15],[9,"item",8]]')throw Error(wrote);"#
+    ));
+    // A local, a nested local and a captured name are taken. `$2` is free.
+    assert_eq!(params, "$$0,k,$$$0,$$1,$2");
+}
+
+#[test]
+fn routed_handlers_share_code_without_sharing_state() {
+    let padding = "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
+    let page = document(
+        &app(&format!(
+            r#"routes nav:
+  home "/":
+    detail "/studio/:id"
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      if top(nav).name == "home":
+        First()
+        Second()
+{counters}"#,
+            counters = ["First", "Second"]
+                .map(|name| format!(
+                    r#"component {name}:
+  state label = "Ready"
+  state count = 0
+  action mark:
+    count = count + 1
+    label = label == "Ready" ? "routeWrite(42,k,{padding}" : "Ready"
+  view:
+    button label press=mark
+"#
+                ))
+                .concat()
+        )),
+        false,
+    );
+    assert_eq!(page.matches("routeWrite(42,k,").count(), 1);
+    assert!(page.contains(r#"(k,1,"count#1",0);"#) && page.contains(r#"(k,3,"count#2",2);"#));
 }
 
 #[test]

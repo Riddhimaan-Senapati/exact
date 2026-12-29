@@ -217,7 +217,7 @@ export function registerScrollCommands({modes, page, publisher, temp}) {
   for (const mode of modes)
     test(`${mode} a command does not reach a covered page, nor leave it`, async () => {
       const active = `document.activeElement.dataset.testid ?? document.activeElement.id.split('@')[0]`;
-      const nearestOnly = html => once(html, 'if(kept.size||!row)return kept;', 'return kept;');
+      const nearestOnly = html => once(html, 'focusRowTargets(rows,key,reached)', 'focusRowTargets(rows,key,nodes)');
       const unscoped = html => once(html, 'const holds=page=>', 'const holds=page=>false&&');
       const confined = html => once(html, '(!own(page)||', '(page&&');
       for (const [source, focused, seed] of [
@@ -228,7 +228,7 @@ export function registerScrollCommands({modes, page, publisher, temp}) {
         [coveredSource(plainSearch, 'shell'), 'shell'],
         [coveredSource(plainSearch, 'shell'), '', confined],
         [revealedShell, 'shell'],
-        [revealedShell, '', nearestOnly],
+        [revealedShell, 'search', nearestOnly],
       ]) {
         const image = Promise.withResolvers(), asked = Promise.withResolvers();
         await page(mode, source, async p => {

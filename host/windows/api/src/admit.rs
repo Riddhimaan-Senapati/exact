@@ -21,6 +21,8 @@ use std::collections::BTreeSet;
 pub enum Runner {
     Plain,
     Standard,
+    #[cfg(feature = "picture-cache")]
+    PictureCache,
     Script,
     /// Everything in `Script`, and WebView2 for an `iframe` (LLP 1271.009).
     Web,
@@ -31,7 +33,8 @@ pub enum Runner {
 }
 
 impl Runner {
-    pub const ALL: [Self; 6] = [
+    /// What `exact setup` asks for. `PictureCache` is installed only for the apps that name it.
+    pub const GENERAL: [Self; 6] = [
         Self::Plain,
         Self::Standard,
         Self::Script,
@@ -44,6 +47,8 @@ impl Runner {
         match self {
             Self::Plain => "plain",
             Self::Standard => "standard",
+            #[cfg(feature = "picture-cache")]
+            Self::PictureCache => "picture-cache",
             Self::Script => "script",
             Self::Web => "web",
             Self::Streams => "streams",
@@ -78,6 +83,7 @@ const ANY: &[StyleId] = {
     use StyleId::*;
     &[
         Mode,
+        TouchCallout,
         Width,
         Height,
         MinWidth,
@@ -306,6 +312,7 @@ const FIELD: &[PropId] = {
         Placeholder,
         InputMode,
         EnterKeyHint,
+        HidesNavigationBar,
         Autocapitalize,
         Autocomplete,
         Autocorrect,
@@ -379,6 +386,7 @@ const EVENTS: &[EventKind] = {
         Press,
         Key,
         Navigate,
+        Reachstart,
         Reachend,
         Hover,
         Pointerdown,
@@ -413,7 +421,10 @@ const COMMANDS: &[(&str, u64)] = &[
     ("setSelectionRange", 3),
     ("setSelectionRange", 4),
     ("preventDefault", 0),
+    ("stopPropagation", 0),
     ("scrollIntoView", 4),
+    ("scrollBy", 2),
+    ("scrollBy", 3),
     ("showModal", 1),
     ("close", 0),
     ("close", 1),
@@ -424,10 +435,12 @@ const COMMANDS: &[(&str, u64)] = &[
     ("copyText", 1),
     ("openURL", 1),
     ("saveFile", 4),
+    ("showFile", 2),
     ("setScheme", 1),
     // The engine runs it, so no host sees the command.
     ("setMode", 2),
     ("setLocale", 1),
+    (exact_plan::FORGET, 1),
     // The third argument says that it goes to an `iframe`.
     ("postMessage", 3),
     ("reload", 2),
@@ -461,14 +474,16 @@ const STANDARD: &[&str] = &[
     "packed fonts",
     "the marks of a slider",
     "pictures downloaded by TypeScript",
-    "dialog backdrops",
+    "dialog backdrops with blur",
     "fitted frames",
     "links to the browser",
     "search tabs",
     "a client header to loopback",
     "a page that asks with POST",
+    "pictures that a source answers",
     "what a scaled box holds",
     "inputmode on a surface",
+    "scrollMetrics",
 ];
 
 /// The engine compares the plan's own schema digest when it admits the plan.
@@ -489,6 +504,7 @@ struct Report<'a> {
     head: bool,
     /// Some box has a `scale`.
     scales: bool,
+    uniform: bool,
     /// The menus that buttons in the notification area open.
     menus: BTreeSet<&'a str>,
     /// The ids that `interestfor` names, and the elements that have them.
@@ -742,7 +758,9 @@ impl Report<'_> {
                 continue;
             }
             if binding.kind == BindingKind::Style && binding.id == StyleId::Fit as u16 {
-                if !exact_core_plan::shrinks_one_line(self.plan, id, &binding, leaf) {
+                let mut cache = Default::default();
+                let mounts: Mounts = Mounts::new(self.plan, &mut cache);
+                if !exact_core_plan::shrinks_one_line(&mounts, id, &binding, leaf) {
                     self.refuse(FIT.into(), Some(site));
                 }
                 continue;
@@ -912,7 +930,15 @@ impl Report<'_> {
                 let message = format!("Windows does not draw `{name}` on this element.");
                 return self.refuse(message, Some(site));
             }
+            // Each button of a uniform app has one (LLP 1172.023.007 D7). It is not drawn yet.
+            None if self.uniform && style == StyleId::PressBackgroundColor => (),
             None if !ANY.contains(&style) => {
+                if style == StyleId::SymbolScale {
+                    return self.refuse(
+                        "Remove `-exact-symbol-scale` from the Windows entry. Only iOS and macOS draw a symbol at another scale of its font.".into(),
+                        Some(site),
+                    );
+                }
                 if style == StyleId::MaxTextSize {
                     return self.refuse(
                         "Omit `-exact-max-text-size` from the Windows entry. Let the row wrap with `flex-wrap=\"wrap\"`.".into(),
@@ -924,6 +950,8 @@ impl Report<'_> {
                     message.push_str(" Remove `rotate` from the Windows entry.");
                 } else if style == StyleId::TextDecorationColor {
                     message.push_str(" Remove it from the Windows entry. `text-decoration` draws the line in the text's own colour.");
+                } else if style == StyleId::TextUnderlineOffset {
+                    message.push_str(" Remove it from the Windows entry. The underline is where the font puts it.");
                 } else if style == StyleId::SymbolEffect {
                     message.push_str(" Remove `-exact-symbol-effect` from the Windows entry.");
                 }
@@ -934,7 +962,10 @@ impl Report<'_> {
         if style == StyleId::FontFamily {
             // A name the page computes can be any installed font.
             let values = result_literals(self.plan, b.expr);
-            if !values.is_some_and(|all| all.iter().all(|v| draws_family(self.plan, v))) {
+            // A uniform app has a font of its own for its headings and buttons.
+            let title = |v: &Value| self.uniform && v.as_str() == Some("-exact-title");
+            let drawn = |v: &Value| title(v) || draws_family(self.plan, v);
+            if !values.is_some_and(|all| all.iter().all(drawn)) {
                 self.refuse(FONT.into(), Some(site));
             }
         }
@@ -1088,6 +1119,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         controls: false,
         head: false,
         scales: plan.bindings.iter().any(|b| b.is_style(StyleId::Scale)),
+        uniform: app.uniform,
         menus: plan
             .nodes
             .iter()
@@ -1179,13 +1211,33 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         outside |= matches!(
             (name, arity),
             (
-                "blur" | "copyText" | "hideWindow" | "openURL" | "saveFile" | "setScheme",
+                "blur"
+                    | "copyText"
+                    | "hideWindow"
+                    | "openURL"
+                    | "saveFile"
+                    | "showFile"
+                    | "setScheme",
                 _
             ) | ("close" | "focus", 0)
         );
         if name == "hideWindow" && !app.window.keep_running && !status {
             report.refuse(
                 "hideWindow() requires a primary window with keepRunning or a status item. Set `\"keepRunning\": true` under `host.windows.window` in app.json, or put `-exact-menu=\"status\"` on a button, so that the person can bring the window back.".into(),
+                None,
+            );
+        }
+        #[cfg(not(feature = "preview"))]
+        if name == "showFile" {
+            report.refuse(
+                "Use the standard Windows runner for `showFile`.".into(),
+                None,
+            );
+        }
+        #[cfg(feature = "preview")]
+        if name == "showFile" && app.preview_reads().next().is_none() {
+            report.refuse(
+                "`showFile` needs a read grant in app.json, such as `fs.read app:/data`.".into(),
                 None,
             );
         }
@@ -1260,7 +1312,13 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             && !(plan.type_(resource.ty).fields.len == 1
                 && exact_core_plan::visible_rows(plan, &resource).is_some())
             && !(cfg!(feature = "surfaces") && name == "exactSurface" && !plan.surfaces.is_empty())
-            && !["exactTime", "exactPage", "exactViewport"].contains(&name)
+            && ![
+                "exactTime",
+                "exactPage",
+                "exactViewport",
+                exact_plan::FRAMES,
+            ]
+            .contains(&name)
         {
             let mut message = format!("Windows does not supply `{name}()` yet.");
             if exact_core_plan::geometry_tab_presentation(plan, &resource) {
@@ -1343,7 +1401,11 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         }
         let headers = exact_linux_api::request_headers(plan, &request);
         let sent = match (method, plan.str(request.body)) {
-            ("GET", "") => headers || exact_linux_api::sends_headers(&app.streams, plan, &request),
+            ("GET", "") => {
+                headers
+                    || exact_linux_api::picture_headers(plan, &request)
+                    || exact_linux_api::sends_headers(&app.streams, plan, &request)
+            }
             ("POST" | "PATCH", "" | "json") => headers,
             _ => false,
         };
@@ -1360,6 +1422,10 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                 None,
             );
         }
+    }
+    #[cfg(feature = "picture-cache")]
+    if let Err(message) = app.check_picture_cache(plan, calls, frames) {
+        report.refuse(message, None);
     }
     if let Err(message) = app.check_id(plan) {
         report.refuse(message, None);
@@ -1379,11 +1445,12 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     }
     // The engine's own checks cover expressions, sources and layout. Only the
     // standard program links data sources and the host's facts.
-    let links = exact_core_link::dynamic(StyleColumn::Neutral);
+    const PLAIN: exact_core_plan::Links = exact_core_link::dynamic(StyleColumn::Neutral);
     let bare = exact_core_plan::Links {
+        native: Some(&const { PLAIN.native.unwrap().with_windows_display(false) }),
         data: None,
         fetches: None,
-        ..links
+        ..PLAIN.with_windows_events()
     };
     let supported = |admission: Result<_, String>| {
         admission.and_then(|a| exact_core_plan::require_supported::<{ u32::MAX }>(&a))
@@ -1403,7 +1470,8 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         || controls
         || frames
         || fonts
-        || report.scales;
+        || report.scales
+        || exact_core_plan::backdrops::has_blur(plan);
     #[cfg(feature = "modules")]
     let page = page || !plan.modules.is_empty();
     let translated = plan.locales.len() > 1 && (!plan.texts.is_empty() || plan.format.is_some());
@@ -1411,15 +1479,21 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     if plain && supported(bare.admit_selected::<false>(plan)).is_ok() {
         return Ok(Runner::Plain);
     }
-    let links = exact_core_link::dynamic_desktop(StyleColumn::Neutral)
-        .with_windows_fields(true)
-        .with_clipboard_writer(true)
-        .with_surface_errors(cfg!(feature = "surfaces") && !plan.surfaces.is_empty());
+    const DESKTOP: exact_core_plan::Links = exact_core_link::dynamic_desktop(StyleColumn::Neutral);
+    let links = exact_core_plan::Links {
+        native: Some(&const { DESKTOP.native.unwrap().with_windows_display(true) }),
+        ..DESKTOP
+    }
+    .with_windows_events()
+    .with_clipboard_writer(true)
+    .with_surface_errors(cfg!(feature = "surfaces") && !plan.surfaces.is_empty());
     match supported(links.admit_selected::<true>(plan)) {
         Ok(()) if exact_linux_api::sockets(&app.streams) => Ok(Runner::Sockets),
         Ok(()) if !app.streams.is_empty() => Ok(Runner::Streams),
         Ok(()) if frames => Ok(Runner::Web),
         Ok(()) if calls => Ok(Runner::Script),
+        #[cfg(feature = "picture-cache")]
+        Ok(()) if app.picture_cache.is_some() => Ok(Runner::PictureCache),
         Ok(()) => Ok(Runner::Standard),
         Err(message) => {
             let mut found = Vec::new();

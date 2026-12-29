@@ -152,6 +152,7 @@ pub(crate) struct Census {
     pub edit_only: bool,
     /// The build only checks the app, so the release decides which routes load separately.
     pub check_only: bool,
+    pub jobs: crate::CheckJobs,
     /// The page around an embedded module owns the fit, also while the excluded arms are checked.
     pub outer_fit: bool,
     pub keep_omitted_style_reader: bool,
@@ -161,6 +162,7 @@ pub(crate) struct Census {
     pub edit_scripts: Option<crate::tokens::EditScripts>,
     pub asset_cache: Option<std::sync::Arc<crate::assets::Cache>>,
     pub app_bundle: Option<exact_js_ts_build::AppBundleCache>,
+    pub app_code: Option<crate::app_data::code::Cache>,
     #[cfg(test)]
     pub asset_work: (usize, usize),
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
@@ -194,7 +196,6 @@ pub(crate) struct WorkerCensusDelta {
     local_turn: bool,
     input: bool,
     events_multiple: bool,
-    mode_children: bool,
     editable_button_layout: bool,
     emitted_handlers: usize,
     route_selectors: BTreeMap<(String, String), usize>,
@@ -340,7 +341,6 @@ impl Census {
             local_turn: self.local_turn,
             input: self.input,
             events_multiple: self.events_multiple,
-            mode_children: self.mode_children,
             editable_button_layout: self.editable_button_layout,
             emitted_handlers: self.emitted_handlers,
             route_selectors: self.route_selectors,
@@ -368,7 +368,6 @@ impl Census {
         self.local_turn |= other.local_turn;
         self.input |= other.input;
         self.events_multiple |= other.events_multiple;
-        self.mode_children |= other.mode_children;
         self.editable_button_layout |= other.editable_button_layout;
         self.emitted_handlers += other.emitted_handlers;
         self.route_selectors.extend(other.route_selectors);
