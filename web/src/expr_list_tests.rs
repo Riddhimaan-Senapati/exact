@@ -141,3 +141,39 @@ fn find_stops_at_the_first_match_only_for_an_unmetered_comparison() {
         assert!(lower(other, false).contains(".filter("));
     }
 }
+
+#[test]
+fn a_metered_prefix_charges_the_clipped_length_before_copying() {
+    let raw = contract::compile(
+        "component App:\n  state rows = [1, 2, 3]\n  state end = 2\n  derive take = rows.slice(0, end)\n  view:\n    text take.length.toString()\n",
+    ).unwrap();
+    let mut plan = crate::plan::Plan::new(&raw);
+    plan.facts.development = true;
+    let call = crate::expr::expr(&plan, plan.derives[0].body).unwrap();
+    assert!(call.contains("$prefix("), "{call}");
+    let script = r#"
+        let charge;
+        function take(s0, s1) {
+            charge = 0;
+            const $step = n => { charge += n; if (n > 3) throw Error('IterationLimit'); };
+            return CALL;
+        }
+        for (const end of [-Infinity, -4, -1.2, -0.2, 0, 2.9, 4, Infinity, NaN]) {
+            const want = [1,2,3].slice(0, end);
+            if (String(take([1,2,3], end)) !== String(want) || charge !== want.length)
+                throw Error('wrong prefix ' + end);
+        }
+        const rows = [1,2,3,4];
+        Object.defineProperty(rows, 0, {get(){ throw Error('copied before checking'); }});
+        try { take(rows, 4); throw Error('accepted'); }
+        catch (e) { if(e.message !== 'IterationLimit') throw e; }
+        if (take('🌍', 1) !== '\uFFFD' || charge) throw Error('text');
+    "#;
+    let helpers = plan
+        .facts
+        .expr_helpers
+        .get()
+        .definitions(&plan, true, true)
+        .unwrap();
+    crate::tests::run_js(&(helpers + &script.replace("CALL", &call)));
+}

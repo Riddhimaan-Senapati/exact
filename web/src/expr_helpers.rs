@@ -81,6 +81,11 @@ helpers! {
     Graphemes => "const $segments=s=>Array.from($clusters.segment(s),c=>[c.segment,c.index]);",
     // A page holds well-formed text, so removing a mark never joins two surrogate halves.
     FoldAccents => "const $foldAccents=s=>s.replace(/[^\\uac00-\\ud7a3]+/g,p=>p.normalize('NFD').replace(/\\p{Mn}/gu,''));",
+    Prefix => concat!(
+        "const $prefix=($step,a,n)=>{if(typeof a==='string')return a.slice(0,n).toWellFormed();",
+        "n=Math.trunc(n)||0;n=n<0?Math.max(a.length+n,0):Math.min(n,a.length);",
+        "$step(n);return a.slice(0,n)};",
+    ),
     Slice => "const $slice=(v,a,b)=>typeof v=='string'?v.slice(a,b).toWellFormed():v.slice(a,b);",
     Number => "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};",
     Parsed => include_str!("number-rows.js"),

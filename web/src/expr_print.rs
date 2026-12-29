@@ -615,6 +615,11 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
             Helper::Graphemes.require(plan);
             "const parts=$segments(a);$step(parts.length);return parts"
         }
+        // A literal zero has no work to preserve. Only the end needs clipping.
+        Slice if args[1].js == "0" => {
+            Helper::Prefix.require(plan);
+            return Ok(entry(format!("$prefix($step,{},{})", args[0].js, args[2].js), false));
+        }
         Slice => concat!(
             "if(typeof a==='string')return a.slice(b,c).toWellFormed();",
             "const index=n=>{n=Math.trunc(n)||0;return n<0?Math.max(a.length+n,0):Math.min(n,a.length)};",

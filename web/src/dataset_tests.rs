@@ -79,6 +79,7 @@ impl Helper {
             | Helper::CheckedConcat
             | Helper::CheckedText
             | Helper::CheckedJoin
+            | Helper::Prefix
             | Helper::CheckedList
             | Helper::RangeLimit
             | Helper::InvalidLength
