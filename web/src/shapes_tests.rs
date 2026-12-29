@@ -136,20 +136,6 @@ fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
         let scopes = form(include_str!("binding-scopes.js"), &["shaped", "locals"]);
         let leaf = form(include_str!("leaf-updates.js"), &["shaped"]);
         let program = r#"
-for(const n of [0,1,2,3,81,512]){
-  const a=Array.from({length:n},(_,i)=>[i,NaN,0]),b=a.map(row=>row.slice());
-  comparisons=0;
-  if(!shapeSameInputs(a,b)||comparisons!==n)throw Error('equal rows');
-  if(shapeSameInputs(a,b.concat([null])))throw Error('longer list');
-  for(const i of [0,n-1,n>>1]){
-    if(!n)break;
-    b[i][2]=-0;
-    comparisons=0;
-    if(shapeSameInputs(a,b))throw Error('missed changed row');
-    if((i===0||i===n-1)&&comparisons>2)throw Error('scanned unchanged rows');
-    b[i][2]=0;
-  }
-}
 const site=['site'],key='fixed',version=()=>[slot];
 let calls=0,slot=1;
 function compute(s,k,env){
@@ -177,6 +163,20 @@ for(const retained of [8,64]){
     throw Error('leaf refresh dropped the environment');
   if(calls!==5||comparisons>7)throw Error('leaf environment work exceeded its bound');
   console.log(JSON.stringify({retained,calls,comparisons,ms:performance.now()-start}));
+}
+for(const n of [0,1,2,3,81,512]){
+  const a=Array.from({length:n},(_,i)=>[i,NaN,0]),b=a.map(row=>row.slice());
+  comparisons=0;
+  if(!shapeSameInputs(a,b)||comparisons!==n)throw Error('equal rows');
+  if(shapeSameInputs(a,b.concat([null])))throw Error('longer list');
+  for(const i of [0,n-1,n>>1]){
+    if(!n)break;
+    b[i][2]=-0;
+    comparisons=0;
+    if(shapeSameInputs(a,b))throw Error('missed changed row');
+    if((i===0||i===n-1)&&comparisons>2)throw Error('scanned unchanged rows');
+    b[i][2]=0;
+  }
 }
 "#;
         let run = |bindings: &str, scopes: &str, leaf: &str| {
@@ -217,8 +217,8 @@ for(const retained of [8,64]){
         refused(seed, "shared environment did not repaint");
         let excess = crate::active::events::replace_once(
             &bindings,
-            "measuredEqual(a[i],b[i])",
-            "(measuredEqual(a[i],b[i]),measuredEqual(a[i],b[i]))",
+            "measuredEqual(a[n],b[n])",
+            "(measuredEqual(a[n],b[n]),measuredEqual(a[n],b[n]))",
         )
         .unwrap();
         refused(
