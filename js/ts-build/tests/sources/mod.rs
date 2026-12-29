@@ -104,6 +104,80 @@ export async function countLetters(text:string) {
 }
 
 #[test]
+fn kv_storage_example_app_ts_builds_and_compiles_to_confined_ibc() {
+    use exact_js_ts_build::build_with_hoisted_packages;
+    use std::fs;
+    if resolve_tools_or_skip("kv_storage_example_app_ts").is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().canonicalize().unwrap();
+    let module_dir = app.join("modules/kv-storage");
+    fs::create_dir_all(&module_dir).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"example.kv","name":"Kv"},"packages":["local/kv-storage"],"grants":["storage.files"]}"#, 
+    )
+    .unwrap();
+    fs::write(
+        module_dir.join("module.contract"),
+        include_str!("../../../../modules/schema/src/local/install/kv-storage/module.contract"),
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.ts"),
+        include_str!("../../../../modules/schema/src/local/install/kv-storage/app.ts"),
+    )
+    .unwrap();
+    let contract_path = app.join("app.contract");
+    fs::write(
+        &contract_path,
+        concat!(
+            "component App:\n",
+            "  resource draft = loadDraft(\"note\") as shape string\n",
+            "  resource pref = loadPreference(\"theme\") as shape string\n",
+            "  resource keys = listPreferences(\"th\") as shape string[]\n",
+            "  mutation savedDraft as shape bool\n",
+            "  mutation savedPref as shape bool\n",
+            "  mutation clearedPref as shape bool\n",
+            "  action run:\n",
+            "    send savedDraft = saveDraft(\"note\", \"hi\")\n",
+            "    send savedPref = savePreference(\"theme\", \"dark\")\n",
+            "    send clearedPref = clearPreference(\"theme\")\n",
+            "  view:\n",
+            "    column:\n",
+            "      text draft\n",
+            "      text pref\n",
+            "      text `${keys.length}`\n",
+            "      button \"Run\" press=run\n",
+        ),
+    )
+    .unwrap();
+    let (dts, expected) = compile_contract_seam(&contract_path);
+    let req = BuildRequest {
+        app_dir: &app,
+        entry_file: "app.ts",
+        contract_dts: &dts,
+        expected_sources: &expected,
+        dep_root: None,
+        grants: GrantedCapabilities::default(),
+        mode: BuildMode::Release,
+    };
+    let bundle = build_with_hoisted_packages(&req).unwrap();
+    assert!(bundle
+        .manifest
+        .exports
+        .iter()
+        .any(|n| n == "__exactLocalPump"));
+    assert!(bundle.bundle_mjs.contains("local/kv-storage#getItem"));
+    assert!(bundle.bundle_mjs.contains("local/kv-storage#setItem"));
+    assert!(bundle.bundle_mjs.contains("local/kv-storage#removeItem"));
+    assert!(bundle.bundle_mjs.contains("local/kv-storage#listKeys"));
+    assert!(!bundle.bundle_mjs.contains("globalThis"));
+    exact_js_ts_build::compile_to_ibc(&bundle).unwrap();
+}
+
+#[test]
 fn standard_package_imports_are_typed_and_leave_types_out_of_the_bundle() {
     use exact_js_ts_build::build_with_hoisted_packages;
     use std::fs;

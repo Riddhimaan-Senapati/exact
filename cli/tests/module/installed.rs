@@ -137,6 +137,57 @@ export async function countFiles(): Promise<number> {
 }
 
 #[test]
+fn seeded_kv_storage_installs_checks_and_requires_storage_files_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.kv","name":"Kv"}}"#,
+    )
+    .unwrap();
+    let out = exact_cli::run(
+        &["module".into(), "install".into(), "kv-storage".into()],
+        app,
+    );
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    fs::write(
+        app.join("app.contract"),
+        "component App:\n  resource pref = loadPreference(\"theme\") as shape string\n  view:\n    text pref\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.ts"),
+        include_str!("../../../modules/schema/src/local/install/kv-storage/app.ts"),
+    )
+    .unwrap();
+    for host in ["ios", "macos", "android", "web"] {
+        let target = match host {
+            "ios" => Target::Ios,
+            "macos" => Target::Macos,
+            "android" => Target::Android,
+            _ => Target::Web,
+        };
+        local::load(app, "local/kv-storage", target).unwrap();
+        let check = || exact_cli::run(&["check".into(), host.into()], app);
+        let grant = |approved| {
+            let grants = if approved {
+                vec!["storage.files"]
+            } else {
+                Vec::new()
+            };
+            let doc = serde_json::json!({"app":{"id":"dev.exact.kv","name":"Kv"},
+                "packages":["local/kv-storage"],"grants":grants});
+            fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        };
+        grant(true);
+        let out = check();
+        assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
+        grant(false);
+        assert_ne!(check().verdict, Verdict::Pass, "{host}");
+    }
+}
+
+#[test]
 fn seeded_window_capture_requires_its_own_grant_on_macos_and_windows() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();

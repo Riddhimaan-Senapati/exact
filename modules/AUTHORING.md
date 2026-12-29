@@ -175,6 +175,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
 | [`speech-synthesis`](#highlight-the-spoken-text) | iOS, macOS, Android, web | None | None |
 | [`group-storage`](#share-files-between-ios-apps) | iOS, macOS | `group:<id>/` | App Group |
+| [`kv-storage`](#keep-key-value-entries-per-session-or-across-launches) | iOS, macOS, Android, web | `storage.files` | None |
 | [`storage`](#keep-files-between-launches) | iOS, macOS, Android | `storage.files` | None |
 | `system-audio` | macOS 14.2+ | `device.system-audio-recording` | `NSAudioCaptureUsageDescription` |
 | [`window-capture`](#capture-one-window) | macOS 15.2+, Windows | `device.window-capture` | None |
@@ -1817,6 +1818,40 @@ when the file was already absent.
 A name has 1 to 191 ASCII letters, digits, hyphens, underscores or dots.
 Start with a character other than a dot. Ordinary apps share one directory
 across logins. Keep credentials in the account host.
+
+### Keep key-value entries per session or across launches
+
+For string key-value storage from `app.ts` without modifying runtime globals or unfreezing intrinsics, run `exact module install kv-storage` and add `"storage.files"` to `grants` in `app.json`.
+
+```ts
+import { getItem, listKeys, removeItem, setItem } from "local/kv-storage";
+
+export async function saveDraft(key: string, value: string): Promise<boolean> {
+  return setItem({ key, value, persistent: false });
+}
+
+export async function loadDraft(key: string): Promise<string> {
+  return (await getItem({ key, persistent: false })) ?? "";
+}
+
+export async function savePreference(key: string, value: string): Promise<boolean> {
+  return setItem({ key, value, persistent: true });
+}
+
+export async function loadPreference(key: string): Promise<string> {
+  return (await getItem({ key, persistent: true })) ?? "";
+}
+
+export async function clearPreference(key: string): Promise<boolean> {
+  return removeItem({ key, persistent: true });
+}
+
+export async function listPreferences(prefix: string): Promise<string[]> {
+  return listKeys({ prefix, persistent: true });
+}
+```
+
+Pass `persistent: false` for values scoped to the current session instance; two sessions never share session values, and session values are cleared on relaunch. Pass `persistent: true` for app-scoped values stored under Application Support on Apple hosts, app files on Android, and `localStorage` on the web. Keys have 1 to 191 ASCII letters, digits, dots, colons, hyphens, or underscores, starting with a letter, digit, hyphen, or underscore.
 
 ### Share files between iOS apps
 
