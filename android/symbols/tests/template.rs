@@ -22,3 +22,36 @@ fn templates_observe_the_icon_size_limit() {
     text.push(' ');
     assert!(current_color_symbol(&text).is_err());
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn the_command_prints_templates_in_order_and_reports_the_bad_file() {
+    use std::{env, fs, process};
+    let root = env::temp_dir().join(format!("template-{}", process::id()));
+    fs::create_dir(&root).unwrap();
+    let svg = r#"<svg viewBox="0 0 8 8" fill="currentColor"><path d="M0 0H8V8Z"/></svg>"#;
+    let wide = svg.replace("H8", "H7");
+    fs::write(root.join("a.svg"), svg).unwrap();
+    fs::write(root.join("b.svg"), &wide).unwrap();
+    let run = || {
+        process::Command::new(env!("CARGO_BIN_EXE_exact-android-symbols"))
+            .current_dir(&root)
+            .args(["b.svg", "a.svg"])
+            .output()
+            .unwrap()
+    };
+    let valid = run();
+    assert!(valid.status.success());
+    let encode = |text| encode_symbol(&current_color_symbol(text).unwrap()).unwrap();
+    assert_eq!(
+        String::from_utf8(valid.stdout).unwrap(),
+        format!("{}\n{}\n", encode(&wide), encode(svg))
+    );
+    fs::write(root.join("a.svg"), svg.replace("currentColor", "red")).unwrap();
+    let invalid = run();
+    fs::remove_dir_all(root).unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8(invalid.stderr)
+        .unwrap()
+        .contains("a.svg:"));
+}

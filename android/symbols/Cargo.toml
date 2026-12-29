@@ -9,7 +9,16 @@ publish = false
 [lib]
 path = "../hybrid/src/symbols.rs"
 
+[[bin]]
+name = "exact-android-symbols"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["dep:contract-lower"]
+
 [dependencies]
+contract-lower = { path = "../../contract/lower", optional = true }
 exact-schema = { path = "../../kernel/schema" }
 exact-svg-parse = { path = "../../svg-parse" }
 
