@@ -92,7 +92,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     }
     let commands = SELECT & HOST_COMMANDS != 0;
     let one_way_url = commands && url_opener(host, apple, preview);
-    // Products check even scalar bodies against the evaluator they link.
+    // Products check even a single load against the evaluator they link.
     // Charge every reference when a body is shared.
     let keep_codes = links.product.is_some() && links.body.admits.is_some();
     let mut opcodes = [0; Opcode::WIRE_COUNT];
@@ -101,7 +101,10 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     p.each_step_body(&mut |body| {
         if !keep_codes && pooled {
             let bytes = code_at(body);
-            if code::Scan::scalar(&bytes).is_some() {
+            if code::Scan::scalar(&bytes).is_some()
+                || exact_plan::bytecode::direct(&bytes, Opcode::LoadDerive).is_some()
+                || bytes.as_slice() == [Opcode::Unit as u8, Opcode::Return as u8]
+            {
                 opcodes[bytes[0] as usize] += 1;
                 opcodes[Opcode::Return as usize] += 1;
                 return;
@@ -180,5 +183,10 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
         resources::completions(p, sources, controls(), site, record);
     }
-    code_counts
+    // Only the linked evaluator checks the bodies again after inspecting the nodes.
+    if keep_codes {
+        code_counts
+    } else {
+        KeyTable::new()
+    }
 }
