@@ -496,6 +496,33 @@ fn a_forced_break_reads_the_following_margin_beyond_the_column_end() {
     );
 }
 
+#[test]
+fn a_new_sibling_changes_the_resume_offset_of_an_empty_continuation() {
+    edited_equals_fresh(
+        || {
+            let (mut tree, root) = sequential(20.);
+            let parent = tree.insert(
+                Some(root),
+                BoxStyle {
+                    position: Position::Relative,
+                    ..block()
+                },
+            );
+            let mut first = contained(10.);
+            first.margin[2] = LengthValue::Px(26.);
+            set_break(&mut first, 1, ColumnBreak::Force);
+            tree.insert(Some(parent), first);
+            let mut absolute = common::sized(10., 6.);
+            absolute.position = Position::Absolute;
+            tree.insert(Some(parent), absolute);
+            (tree, root, root)
+        },
+        |tree, root| {
+            tree.insert(Some(root), contained(4.));
+        },
+    );
+}
+
 /// A tall float first and a block beside it: the block's width changes.
 #[test]
 fn a_block_beside_a_tall_float_is_cut_again() {

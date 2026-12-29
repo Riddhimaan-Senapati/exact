@@ -671,6 +671,55 @@ fn a_positioned_child_alone_can_follow_a_forced_break() {
 }
 
 #[test]
+fn a_collapsed_margin_precedes_the_trailing_static_position() {
+    for (count, before, after, row, slice) in
+        [(4, 8, 0, 20, 20), (4, -5, 4, 20, 20), (2, 8, 4, 18, 6)]
+    {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let split = count == 4;
+        if split {
+            relative.padding[0] = LengthValue::Px(5.);
+        }
+        let parent = tree.insert(Some(root), relative);
+        let mut first = block(Some(if split { 5. } else { 10. }));
+        if split {
+            first.size_containment_mut();
+        }
+        first.margin[2] = LengthValue::Px(before as f32);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let mut absolute = block(Some(if split { 60. } else { 6. }));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        let child = tree.insert(Some(parent), absolute);
+        let mut following = block(Some(4.));
+        following.margin[0] = LengthValue::Px(after as f32);
+        let sibling = tree.insert(Some(root), following);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), row * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 0)]
+        );
+        let placed = geometry(&job, id, child);
+        assert_eq!(placed.len(), usize::from(count - 1));
+        for (i, part) in placed.iter().enumerate() {
+            assert_eq!(
+                *part,
+                (i as u32, (i as i32 + 1) * w, 0, 20 * 64, slice * 64)
+            );
+        }
+        assert_eq!(geometry(&job, id, sibling), [(0, w, after * 64, w, 4 * 64)]);
+    }
+}
+
+#[test]
 fn the_sibling_forcing_a_break_selects_the_run_for_positioned_overflow() {
     for (after, height, x, y) in [(true, 70, 300, 0), (false, 85, 0, 15)] {
         let mut tree = SimpleTree::default();

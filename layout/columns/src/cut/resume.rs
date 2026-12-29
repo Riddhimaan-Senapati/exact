@@ -11,6 +11,21 @@ impl Resume {
         at.boundary(ctx, content).map(Boundary::start)
     }
 
+    /// The empty continuation stays in the block that broke, but its
+    /// origin can depend on the first in-flow sibling after that block.
+    pub fn last_read_child(&self, ctx: &StepContext<'_>, content: &Fragment) -> Option<usize> {
+        let index = self.first_child(ctx, content)?;
+        if !self.after?.leaves_static_position() {
+            return Some(index);
+        }
+        content
+            .children
+            .iter()
+            .enumerate()
+            .skip(index + 1)
+            .find_map(|(i, c)| edges::in_flow(ctx, c.fragment).then_some(i))
+    }
+
     pub fn forced(&self) -> bool {
         self.after.is_some_and(|at| at.forced)
     }

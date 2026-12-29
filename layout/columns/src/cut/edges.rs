@@ -133,6 +133,20 @@ impl Column {
             self.next.is_none() || direct.is_some(),
             Some(overflow),
         )?;
+        if self
+            .next
+            .as_ref()
+            .and_then(|n| n.after)
+            .is_some_and(Break::leaves_static_position)
+        {
+            if let Some(last) = self.children.last() {
+                let block = ctx.arena.borrow(last.fragment);
+                let own = end_margin(ctx, content, block.node)?;
+                let strut = block.end_margin_strut;
+                let collapsed = own.max(strut.positive) + own.min(strut.negative);
+                return Ok(height.max(last.offset.y + block.size.height + collapsed));
+            }
+        }
         Ok(direct.map_or(height, |next| height.max(next.start - start)))
     }
 }
@@ -237,7 +251,7 @@ pub(super) fn attached_end(
 /// A final absolute child keeps a place after a forced break even
 /// when its fragment lives on an ancestor. A definite height or
 /// trailing space can leave more than an empty continuation.
-pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, before: FragmentId) -> bool {
+pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey) -> bool {
     let tree = ctx.tree;
     if node == ctx.node {
         return false;
@@ -256,7 +270,7 @@ pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, before: Fr
         }
         _ => style.position == Position::Absolute,
     };
-    if !positioned_last || !tree.style(ctx.arena.borrow(before).node).margin[2].is_zero_px() {
+    if !positioned_last {
         return false;
     }
     let mut current = node;
@@ -337,7 +351,7 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
             edge.map(|c| c.fragment)
         };
         if let Some(id) = edge {
-            if side == 1 && trailing_position(ctx, node, id) {
+            if side == 1 && trailing_position(ctx, node) {
                 break;
             }
             frag = ctx.arena.borrow(id);
@@ -350,7 +364,7 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
 /// A break at an empty child can discard the positive margin that
 /// collapsed through it. Negative margins still lift the whole block.
 pub(super) struct FollowingMargin {
-    full: U,
+    pub(super) full: U,
     before_empty: U,
     height: U,
     decoration: U,

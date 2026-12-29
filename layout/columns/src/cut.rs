@@ -80,6 +80,10 @@ impl Boundary {
 }
 
 impl Break {
+    fn leaves_static_position(self) -> bool {
+        self.forced && self.ordinal == u32::MAX
+    }
+
     fn boundary(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<Boundary> {
         if self.owner == frag.node {
             if self.ordinal != u32::MAX {
@@ -268,7 +272,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
         if self.done {
             return;
         }
-        if Some(candidate.at) == self.after && candidate.pos == self.start {
+        if Some(candidate.at) == self.after
+            && (candidate.pos == self.start || candidate.at.leaves_static_position())
+        {
             self.started = true;
             return;
         }
@@ -629,6 +635,16 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     false,
                 );
             } else if let Some((id, fit, holds_content)) = previous {
+                // The last in-flow margin can collapse out of the block
+                // that broke. Only the following margin survives the cut.
+                if let Some(cut) = self
+                    .candidates
+                    .last_mut()
+                    .filter(|cut| !float && cut.at.leaves_static_position() && cut.fit == fit)
+                {
+                    cut.pos = child_top - following_margin(ctx, frag, c.fragment)?.full;
+                    self.run_start = cut.pos;
+                }
                 let before = edge_break(ctx, id, 1);
                 let after = if float {
                     ColumnBreak::Auto
@@ -754,7 +770,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
         }
         if let Some((id, fit, holds_content)) = previous {
-            if edges::trailing_position(ctx, frag.node, id)
+            if edges::trailing_position(ctx, frag.node)
                 && edge_break(ctx, id, 1) == ColumnBreak::Force
             {
                 self.push(
@@ -968,7 +984,13 @@ pub fn column_in(
         .map(|c| c.pos.max(c.fit))
         .fold(end, U::max);
     let chosen = chosen.map(|(_, c)| c);
-    let stop = chosen.map(|c| c.pos.max(c.fit));
+    let stop = chosen.map(|c| {
+        if c.at.leaves_static_position() {
+            c.fit
+        } else {
+            c.pos.max(c.fit)
+        }
+    });
     let mut pieces = Pieces {
         single_row: segment.start == 0 && segment.end == content.children.len(),
         ctx,

@@ -143,7 +143,7 @@ impl Retained {
             && column.start == at.start()
             && column.reach < self.changed_top[0]
             && column.reach < self.changed_top[1]
-            && next.first_child(ctx, content)? < self.prefix)
+            && next.last_read_child(ctx, content)? < self.prefix)
             .then(|| (column.clone(), Some(next)))
     }
 

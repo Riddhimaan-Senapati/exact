@@ -72,6 +72,16 @@ impl Pieces<'_, '_> {
         }
         if !continues {
             if open.is_some() && self.ctx.tree.style(frag.node).display == Display::Block {
+                // A negative margin can put the new origin above the end
+                // of the previous piece. An empty continuation stays empty.
+                if self.after.is_some_and(Break::leaves_static_position)
+                    && children.iter().all(|c| {
+                        let child = self.ctx.arena.borrow(c.fragment);
+                        child.index > 0 && child.size.height == Z
+                    })
+                {
+                    return Ok(piece.start);
+                }
                 return edges::last_piece_end(self.ctx, frag, children, piece);
             }
             return Ok(piece.end);
@@ -381,10 +391,8 @@ impl Pieces<'_, '_> {
         } else {
             top.max(self.start)
         };
-        let ends_here = self.stop == Some(bottom)
-            && self
-                .stop_at
-                .is_some_and(|at| at.forced && at.ordinal == u32::MAX);
+        let ends_here =
+            self.stop == Some(bottom) && self.stop_at.is_some_and(Break::leaves_static_position);
         let piece_bottom = if continues && !ends_here {
             self.end.max(piece_top)
         } else {
