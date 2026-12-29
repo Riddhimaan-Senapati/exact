@@ -214,6 +214,38 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
 }
 
 #[test]
+fn release_inputs_read_current_resource_fields() {
+    let compiled = contract::compile(
+        r#"type Item = { name: string, price: number }
+type Store = { label: string, item: Item }
+component App:
+  resource store = read() as shape Store else empty()
+  derive label = `${store.label}${store.item.name}`
+  view:
+    text label
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    let code = plan.derives[0].body;
+    let read = |plan: &Plan| inputs(plan, code, &Scope::default()).unwrap().join(",");
+    let plain = read(&plan);
+    plan.facts.release_single_session = true;
+    let short = read(&plan);
+    assert!(short.len() < plain.len(), "{short}");
+    crate::tests::run_js(&format!(
+        r#"{}
+const resources=[{{}}];
+for (const value of [null,["a",null],["b",["c",1]],["b",["d",1]]]) {{
+  resources[0].value=value;
+  const expected=[{plain}], actual=[{short}];
+  if(!actual.every((v,i)=>v===expected[i])||expected.length!==actual.length) throw Error("field mismatch");
+}}"#,
+        prelude(&plan)
+    ));
+}
+
+#[test]
 fn page_dependencies_and_lengths_leave_the_prefix_lazy() {
     let compiled = contract::compile(
         r#"type Page = { items: string[3], token: string? }

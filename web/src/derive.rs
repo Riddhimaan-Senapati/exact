@@ -163,6 +163,16 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     }
                     continue;
                 }
+                Opcode::LoadResource
+                    if plan.facts.release_single_session
+                        && ops.get(at + 1).is_some_and(|op| op.op == Opcode::Field)
+                        && plan.pagination(exact_plan::ResourcesId(id)).is_none() =>
+                {
+                    crate::expr::Helper::ResourceField.require(plan);
+                    let field = ops[at + 1].args[0];
+                    inputs.insert(projected(&ops[at + 2..], format!("rf({id},{field})")));
+                    continue;
+                }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
                     None => continue,

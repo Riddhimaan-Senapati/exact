@@ -26,6 +26,8 @@ impl Helper {
             Helper::Styled => ("$styled", r#"formatNumber(count, "percent")"#),
             // A development page alone reaches it.
             Helper::ListSteps => return None,
+            // Selected by dependency collection, outside expression lowering.
+            Helper::ResourceField => return None,
             // `$graphemes` and `$segments` call its method.
             Helper::Clusters => return None,
             Helper::Range => ("$range", "range(count).length"),
