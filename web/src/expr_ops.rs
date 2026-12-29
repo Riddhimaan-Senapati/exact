@@ -84,15 +84,15 @@ impl Slots {
     }
 }
 
-/// A check at the end of an arm can initialize the result directly. When the
+/// A final check can supply the result of an arm or a return directly. When an
 /// arm uses the check in a calculation, declare its name outside the choice
 /// and keep both the assignment and the calculation on the selected path.
-fn checked_arm(
+fn inline_check(
     statements: &mut String,
     result: &mut String,
     prefix: usize,
     check: std::ops::Range<usize>,
-    names: &mut String,
+    names: Option<&mut String>,
 ) {
     if prefix + statements.len() != check.end || check.start < prefix || check.is_empty() {
         return;
@@ -108,7 +108,7 @@ fn checked_arm(
     };
     if name == result {
         *result = value.to_owned();
-    } else if start == 0 {
+    } else if let (0, Some(names)) = (start, names) {
         names.push_str(name);
         names.push(',');
         *result = format!("({name}={value},{result})");
@@ -204,12 +204,15 @@ pub(super) fn lower_ops(
         assign(&name, value, out);
         value.js = name;
     };
+    let record_check = |range| {
+        if !scope.page && scope.budget.is_none() {
+            check.set(range);
+        }
+    };
     let checked = |value: &mut Entry, out: &mut String| {
         let start = out.len();
         save(value, out);
-        if !scope.page && scope.budget.is_none() {
-            check.set(start..out.len());
-        }
+        record_check(start..out.len());
     };
     let prove_id_text = scope.proof_kind == Some(analysis::ProofKind::IdText)
         || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
@@ -278,12 +281,17 @@ pub(super) fn lower_ops(
                                         (&mut yes_statements, &mut yes.js, join.check),
                                         (&mut no_statements, &mut no.js, no_check),
                                     ] {
-                                        checked_arm(out, result, join.prefix, tail, &mut names);
+                                        let prefix = join.prefix;
+                                        inline_check(out, result, prefix, tail, Some(&mut names));
                                     }
                                 }
                                 if yes_statements.is_empty() && no_statements.is_empty() {
                                     let value = condition.select(&yes.js, &no.js);
+                                    let start = statements.len();
                                     statements.push_str(&format!("var {names}{name}={value};"));
+                                    if names.is_empty() {
+                                        record_check(start..statements.len());
+                                    }
                                     emit_branch = false;
                                 } else {
                                     if !names.is_empty() {
@@ -1419,6 +1427,9 @@ pub(super) fn lower_ops(
     let finish = || {
         if !choices.is_empty() || !joins.is_empty() {
             return Err("unclosed resource branch".into());
+        }
+        if let [result] = stack.values.as_mut_slice() {
+            inline_check(&mut statements, &mut result.js, 0, check.take(), None);
         }
         if let Some(page) = budget.filter(|_| !scope.inherits_steps) {
             statements.insert_str(0, &printer::list_budget(ops, page, each));

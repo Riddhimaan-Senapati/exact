@@ -254,3 +254,41 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
 }}"#
     ));
 }
+
+#[test]
+fn a_returned_check_runs_once_after_earlier_checks() {
+    let compiled = contract::compile(
+        r#"component App:
+  state word = "pear"
+  state enabled = true
+  derive label = word + "!"
+  derive title = (word + "-") + label
+  derive choice = enabled ? word : word + "?"
+  derive nested = enabled ? choice : (enabled ? word + "." : word + "!")
+  view:
+    text title
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    scope.ordered = true;
+    plan.facts.derive_cache.set(true);
+    let [label, title, choice, nested] =
+        [0, 1, 2, 3].map(|i| crate::expr::lower(&plan, plan.derives[i].body, &scope).unwrap());
+    assert!(!label.contains("var "), "{label}");
+    assert!(!choice.contains("var "), "{choice}");
+    assert!(!nested.contains("var "), "{nested}");
+    crate::tests::run_js(&format!(
+        r#"let s0 = "pear", s1 = true;
+const trace = [];
+const $concat = (a,b) => {{ trace.push(b); return a+b; }};
+function d0() {{ return {label}; }}
+if ({title} !== "pear-pear!" || trace.join() !== "-,!,pear!") throw Error(trace);
+trace.length = 0;
+if ({choice} !== "pear" || trace.length) throw Error("unread arm");
+s1 = false;
+if ({nested} !== "pear!" || trace.join() !== "!") throw Error(trace);"#
+    ));
+}
