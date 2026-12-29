@@ -52,8 +52,7 @@ impl InstanceSlots<'_> {
             depths.push(depth);
         }
         // Four root calls save more bytes than the turn-local path table.
-        let cache = !development
-            && plan.router.is_none()
+        let cache_paths = plan.router.is_none()
             && depths.contains(&-1)
             && plan.keyed_fills().is_empty()
             && plan
@@ -62,6 +61,8 @@ impl InstanceSlots<'_> {
                 .filter(|u| plan.caller_arm(u).is_none())
                 .nth(3)
                 .is_some();
+        let cache_keys = plan.router.is_some() && self.ordinary && plan.facts.binding_graph.get();
+        let cache = !development && (cache_paths || cache_keys);
         InstancePaths { depths, cache }
     }
 }
@@ -102,9 +103,24 @@ pub(crate) fn instances(
             .iter()
             .zip(depths)
             .all(|(&id, &depth)| depth < 0 || plan.slots[id as usize].owner.is_none());
+    if paths.cache {
+        head.push_str("let paths;");
+        if plan.router.is_some() {
+            // Keep one key per slot even when a list visits thousands of rows.
+            // A nested turn can replace the instance, so always look up its value.
+            runtime.patch(
+                "const identity=",
+                "const entry=(paths||{})[slot]??={};if(!entry.id||entry.key!==key){entry.id=",
+            )?;
+            runtime.after(
+                "routeDepth[slot])]);",
+                "entry.key=key;}const identity=entry.id;",
+            )?;
+        }
+    }
     if framed_slots {
-        let path = if paths.cache {
-            head.push_str("let paths;");
+        let cache_path = paths.cache && plan.router.is_none();
+        let path = if cache_path {
             "(paths||{})[key]??=JSON.parse(key||'[]')"
         } else {
             "JSON.parse(key||'[]')"
@@ -115,7 +131,7 @@ pub(crate) fn instances(
             (false, true) => path.to_owned(),
             (true, true) => format!("(p=>p.slice(0,p.findLastIndex(s=>s[0]==='u')+1))({path})"),
             (true, false) => format!("(p=>p.slice(0,routeDepth[slot]<0?p.findLastIndex(s=>s[0]==='u')+1:routeDepth[slot]))({path})"),
-            (false, false) if !paths.cache => format!("(routeDepth[slot]<0?{path}:{path}.slice(0,routeDepth[slot]))"),
+            (false, false) if !cache_path => format!("(routeDepth[slot]<0?{path}:{path}.slice(0,routeDepth[slot]))"),
             (false, false) => format!("(p=>routeDepth[slot]<0?p:p.slice(0,routeDepth[slot]))({path})"),
         };
         runtime.patch("JSON.parse(key||'[]').slice(0,routeDepth[slot])", &prefix)?;
