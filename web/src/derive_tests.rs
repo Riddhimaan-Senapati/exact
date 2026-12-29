@@ -189,7 +189,42 @@ function read(k){{const items=[k];return {title}+{code};}}
 if(read('a')!=='n1'||read('b')!=='n2')throw Error('initial');
 s0='used';
 if(read('b')!=='u2'||read('a')!=='u1')throw Error('changed');
-if(deriveCache.size!==6)throw Error('expected two codes and one title per component');
+if(deriveCache.size!==3)throw Error('expected two codes and one title across both components');
+"#,
+        runtime(false, false, false),
+        prelude(&plan),
+    );
+    crate::tests::run_js(&script);
+}
+
+#[test]
+fn a_projected_flag_tracks_the_row_while_an_equal_list_keeps_its_identity() {
+    let compiled = contract::compile(
+        r#"type Product = { sale: bool, tags: string[] }
+component App:
+  state products = [Product(sale=true, tags=["a"])]
+  view:
+    column:
+      for p, i in products key=i:
+        Price(sale=p.sale, tags=p.tags)
+component Price(sale: bool, tags: string[]):
+  view:
+    text `${sale ? "sale" : "stock"} ${tags.length}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let mut scope = Scope::at_arm(&plan, plan.derives[0].owner.unwrap());
+    scope.turns = true;
+    let sale = call(&plan, 0, &scope).unwrap();
+    let tags = call(&plan, 1, &scope).unwrap();
+    let script = format!(
+        r#"{}{}
+function read(s){{const k="x",indices=[0],items=[[s,["a"]]];return [{sale},{tags}];}}
+const [before,first]=read(false), [after,second]=read(true);
+if(before||!after||first!==second||deriveCache.size!==1)throw Error("projection");
 "#,
         runtime(false, false, false),
         prelude(&plan),

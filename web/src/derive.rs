@@ -7,7 +7,7 @@ use exact_plan::bytecode::{
     instructions, page_derive, page_projection, stdlib_checks_string_extent, Instruction,
     PageProjection,
 };
-use exact_plan::{Code, Opcode, Stdlib};
+use exact_plan::{Code, Opcode, Stdlib, TypeKind};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(crate) type Pending = std::rc::Rc<std::cell::RefCell<VecDeque<u32>>>;
@@ -434,6 +434,16 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
+            // A projected string or boolean is already the result. It needs
+            // neither a finite check nor a cache to preserve object identity.
+            if direct
+                && !plan.facts.development
+                && !plan.facts.test_hooks
+                && matches!(plan.type_(d.ty).kind, TypeKind::String | TypeKind::Bool)
+            {
+                entry.insert(format!("{definition}return {body};}}"));
+                continue;
+            }
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
