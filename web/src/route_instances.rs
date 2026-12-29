@@ -105,6 +105,11 @@ pub(crate) fn instances(
             .iter()
             .zip(depths)
             .all(|(&id, &depth)| depth < 0 || plan.slots[id as usize].owner.is_none());
+    // Each step in a qualified row key is an array. A separator inside a
+    // quoted value only overcounts the steps and sends us to the decoder.
+    let complete_path =
+        plan.facts.release_single_session && !framed_slots && depths.iter().any(|&depth| depth > 0);
+    let mut runtime = select_template(&runtime, "complete-path", complete_path);
     if framed_slots {
         let path = if paths.cache {
             head.push_str("let paths;");

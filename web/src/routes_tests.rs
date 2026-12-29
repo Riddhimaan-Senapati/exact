@@ -817,3 +817,33 @@ component App:
         assert_eq!(omitted(&source.replace(from, to)), None, "{to}");
     }
 }
+
+#[test]
+fn complete_row_paths_need_no_decode_even_on_the_first_read() {
+    let source = r#"component App:
+  view:
+    column:
+      for i in range(64) key=i:
+        Tally()
+component Tally:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    button `+${count}` press=add
+"#;
+    let page = crate::expr_tests::build(source).unwrap();
+    let start = page.find("const routeDepth=").unwrap();
+    let end = page[start..].find("function routeWrite(").unwrap();
+    let runtime = &page[start..start + end];
+    let checks = r#"
+const read=()=>[0],parse=JSON.parse;
+let decodes=0;
+JSON.parse=s=>{decodes++;return parse(s)};
+const owner='[[1,"a"]]',cell=routeLocal(0,owner);
+if(routeLocal(0,owner)!==cell||decodes)throw Error('decoded complete path');
+if(routeLocal(0,'[[1,"a"],[2,"b"]]')!==cell)throw Error('lost owner');
+if(routeLocal(0,'[[1,"a],[b"]]')===cell)throw Error('cut quoted key');
+"#;
+    crate::tests::run_js(&format!("{runtime}{checks}"));
+}
