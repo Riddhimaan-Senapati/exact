@@ -681,6 +681,13 @@ pub fn bar_groups(plan: &Plan, compact_only: bool) -> bool {
     })
 }
 
+/// Whether a route offers inline title editing.
+pub fn title_editor(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        literal_text(plan, &node, crate::vocab::PropId::ToolbarPlacement) == Some("title")
+    })
+}
+
 /// Whether a header reserves commands for the trailing edge or overflow.
 pub fn bar_placement(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {

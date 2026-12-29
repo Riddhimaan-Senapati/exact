@@ -145,6 +145,9 @@ func exact_snapshot_side_text(
   return data.bytes.assumingMemoryBound(to: UInt8.self)
 }
 
+typealias NativeTarget = UInt32
+enum SceneNativeEvent { case controlchange }
+
 final class Snapshot {
   func name(_ id: UInt32) -> String {
     id == 40 ? "Text size" : id == 23 ? "Restore" : id == 22 ? "Edit" : id == 60 ? "Views" : ""
@@ -175,6 +178,7 @@ final class Snapshot {
   var hidden: UInt32?
   func displayNone(_ id: UInt32) -> Bool { hidden == id }
   var labelled: Set<UInt32> = []
+  func nativeTarget(_ id: UInt32) -> NativeTarget? { id }
   var blockedTargets: Set<UInt32> = []
   var inertNodes: Set<UInt32> = []
   var authoredInertNodes: Set<UInt32> = []
@@ -295,6 +299,10 @@ final class SessionView: UIView {
   let modals = FakeModals()
   var entriesByOutlet: [UInt32: [ExactSceneEntry]] = [:]
   var entryByNode: [UInt32: ExactSceneEntry] = [:]
+  var renamed: [(UInt32, String)] = []
+  func nativeInput(_ id: NativeTarget, _ kind: SceneNativeEvent, value: String) {
+    renamed.append((id, value))
+  }
   var pressed: [(UInt32, UInt32)] = []
   var glassItems = Set<UInt32>()
   var projectedSubtitles: [String?] = []

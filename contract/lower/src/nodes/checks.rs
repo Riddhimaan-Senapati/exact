@@ -158,6 +158,12 @@ impl Lowerer<'_> {
                     sites.compact_group.get_or_insert(attr.span);
                 }
             }
+            if words.iter().any(|(word, _)| *word == "title") {
+                controls::check_title_editor(tag, parent_tag, expanded, attr)?;
+                if let Some(sites) = &mut self.sites {
+                    sites.title_editor.get_or_insert(attr.span);
+                }
+            }
             if words
                 .iter()
                 .any(|(word, _)| matches!(*word, "pinned-trailing" | "overflow"))

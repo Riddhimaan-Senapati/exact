@@ -270,6 +270,8 @@ pub struct Sites {
     pub computed_accept: Option<Span>,
     /// First named group that always opens a menu.
     pub compact_group: Option<Span>,
+    /// First editable navigation title.
+    pub title_editor: Option<Span>,
     /// First button reserved for a navigation item’s trailing edge or overflow.
     pub bar_placement: Option<Span>,
     /// First priority on a button in the iOS bottom toolbar.
