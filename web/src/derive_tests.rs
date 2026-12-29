@@ -46,6 +46,44 @@ fn run(source: &str, seed: bool) -> bool {
     execute(&script)
 }
 #[test]
+fn wide_slot_reads_are_shared_only_during_a_view() {
+    let states: String = (0..32).map(|i| format!("  state count{i} = 0\n")).collect();
+    let sum = (0..32)
+        .map(|i| format!("count{i}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let app = contract::compile(&format!(
+        "component App:\n{states}  derive total = {sum}\n  derive double = ({sum}) * 2\n  view:\n    text `${{total}} ${{double}}`\n"
+    )).unwrap();
+    let mut plan = Plan::new(&app);
+    plan.facts.release_single_session = true;
+    plan.facts.derive_cache.set(true);
+    let total = call(&plan, 0, &Scope::default()).unwrap();
+    let double = call(&plan, 1, &Scope::default()).unwrap();
+    let bindings = (0..32).map(|i| format!("let s{i}=0;")).collect::<String>();
+    let defs = prelude(&plan);
+    assert_eq!(defs.matches("$slots0()").count(), 2);
+    let script = format!(
+        r#"{bindings}{}{}{defs}
+function check(ok){{if(!ok)throw Error('unexpected slot value')}}
+$withSlots(()=>{{
+  check({total}===0 && {double}===0);
+  check(deriveCache.get('0|').inputs[0]===deriveCache.get('1|').inputs[0]);
+}});
+s31=5;
+try{{$withSlots(()=>{{check({total}===5);throw 1}})}}catch(e){{check(e===1)}}
+s0=7;
+check({total}===12);
+s31=1;
+check($withSlots(()=>{double})===16);
+"#,
+        runtime(false, false, false),
+        slot_groups(&plan),
+    );
+    assert!(execute(&script));
+}
+
+#[test]
 #[ignore = "hourly: derives pull once and equal values cut off their readers"]
 fn derives_pull_once_and_equal_values_cut_off_their_readers() {
     let source="component App\n  state n = 0\n  derive parity = n % 2\n  derive label = `${parity}`\n  action change\n    n = n + 2\n  view\n    text label\n";

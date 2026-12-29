@@ -116,6 +116,13 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
+    const GROUP_WIDTH: usize = 32;
+    let mut shared = BTreeSet::new();
+    let group = scope.pending_derives.is_some()
+        && plan.facts.release_single_session
+        && !plan.facts.tx_split
+        && !plan.facts.test_hooks
+        && plan.slots.len() >= GROUP_WIDTH;
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     // Keep instruction adjacency while traversing conditional derives. Pulling
@@ -133,13 +140,17 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
             let id = i.args[0] as u32;
             let value = match i.op {
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
-                Opcode::LoadSlot => scope.slot(
-                    plan,
-                    id,
-                    slots(plan)
+                Opcode::LoadSlot => {
+                    let index = slots(plan)
                         .binary_search(&id)
-                        .map_err(|_| crate::bindings::missing::why(plan, id, code))?,
-                ),
+                        .map_err(|_| crate::bindings::missing::why(plan, id, code))?;
+                    let read = scope.slot(plan, id, index);
+                    if group && plan.slots[id as usize].owner.is_none() {
+                        shared.insert(projected(&ops[at + 1..], read));
+                        continue;
+                    }
+                    read
+                }
                 Opcode::LoadDerive
                     if scope
                         .component_def
@@ -171,11 +182,40 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
             inputs.insert(projected(&ops[at + 1..], value));
         }
     }
+    // Only plain global reads can move together. Calls still record their
+    // scopes and charge list steps at the original read.
+    if shared.len() >= GROUP_WIDTH {
+        let mut groups = plan.facts.slot_groups.borrow_mut();
+        let next = groups.len();
+        let id = groups
+            .entry(shared.into_iter().collect::<Vec<_>>().join(","))
+            .or_insert(next);
+        inputs.insert(format!("$slots{id}()"));
+    } else {
+        inputs.extend(shared);
+    }
     // A lexical frame is an explicit input, including a row and its index.
     if !scope.flat {
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
+}
+
+pub(crate) fn slot_groups(plan: &Plan) -> String {
+    use std::fmt::Write;
+    let groups = plan.facts.slot_groups.borrow();
+    if groups.is_empty() {
+        return String::new();
+    }
+    let mut js = crate::control_emission::compact(include_str!("derive-slots.js"));
+    for (reads, id) in groups.iter() {
+        write!(
+            js,
+            "function $slots{id}(){{return $readSlots({id},()=>[{reads}])}}"
+        )
+        .unwrap();
+    }
+    js
 }
 
 // A refusing input stays at the body read. Its declared dependencies still

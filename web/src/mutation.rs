@@ -843,7 +843,7 @@ pub(crate) fn script(
         runtime =
             events::replace_once(&runtime, "/*turn.equality*/", pick(!has_derives, equality))?;
     }
-    let mut definitions = String::new();
+    let mut definitions = crate::derive::slot_groups(plan);
     if has_derives {
         definitions.push_str(equality);
         definitions.push_str(&crate::derive::runtime(scoped, journal, root_only));
@@ -1158,7 +1158,11 @@ pub(crate) fn script(
     } else {
         activation.push_str("const view=");
         let start = activation.len();
-        let _ = write!(activation, "()=>{view};");
+        if plan.facts.slot_groups.borrow().is_empty() {
+            let _ = write!(activation, "()=>{view};");
+        } else {
+            let _ = write!(activation, "()=>$withSlots(()=>{view});");
+        }
         page.activation_view = Some(start..activation.len() - 1);
     }
     if census.split_regions {

@@ -377,6 +377,7 @@ pub(crate) struct Facts {
     pub(crate) leaf_slots: OnceCell<BTreeSet<u32>>,
     /// The leaf slots that some page leaves out of its rows.
     pub(crate) leaf_row_slots: OnceCell<BTreeSet<u32>>,
+    pub(crate) slot_groups: RefCell<BTreeMap<String, usize>>,
     pub(crate) binding_graph: Cell<bool>,
     /// The page carries the function that keeps the records of an answer.
     pub(crate) keeps_records: Cell<bool>,
