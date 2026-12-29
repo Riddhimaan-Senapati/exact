@@ -909,3 +909,28 @@ fn a_part_of_a_calendar_day_is_text() {
     );
     assert_eq!(plan_warnings(&plan).len(), 0, "{:?}", plan_warnings(&plan));
 }
+
+#[test]
+fn row_trials_start_a_cycle_without_the_previous_size() {
+    let mut graph = Graph::new();
+    let state = graph.input(Input::Route);
+    let list = graph.input(Input::Clock);
+    graph.list_length(list);
+    let count = graph.pair(Op::Minimum, state, list);
+    graph.link(state, count, Input::Route);
+    let cost = graph.number(32);
+    let steps = graph.pair(Op::Product, count, cost);
+    let sources = graph.solve();
+    let mut site = SiteBound {
+        site: Site::Derive(DerivesId(0)),
+        steps: graph.bound(steps, &sources),
+        instances: Bound::AtMost(1),
+        assumptions: Assumptions::AdmittedValues,
+        remedies: Remedies::default(),
+        row_remedies: Remedies::default(),
+        rows: None,
+        repeated: None,
+    };
+    graph.row_limits(&[(0, steps)], std::slice::from_mut(&mut site));
+    assert_eq!(site.rows, Some(LIST_STEP_LIMIT / 32));
+}

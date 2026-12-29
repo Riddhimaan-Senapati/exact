@@ -395,10 +395,12 @@ impl<'a> Pass<'a> {
         }
         let sources = self.graph.solve();
         self.graph.count(self.sites.len());
-        let sites = self
+        let mut limits = Vec::new();
+        let mut sites: Vec<_> = self
             .sites
             .into_iter()
-            .map(|(site, steps, instances)| {
+            .enumerate()
+            .map(|(index, (site, steps, instances))| {
                 let mut bound = SiteBound {
                     site,
                     steps: self.graph.bound(steps, &sources),
@@ -413,12 +415,13 @@ impl<'a> Pass<'a> {
                     bound.remedies = self.graph.step_remedies(steps);
                     bound.repeated = self.graph.repeated_derive(steps);
                     if !matches!(bound.steps, Bound::AtMost(_)) {
-                        bound.rows = self.graph.rows_at_limit(steps);
+                        limits.push((index, steps));
                     }
                 }
                 bound
             })
             .collect();
+        self.graph.row_limits(&limits, &mut sites);
         let iteration_sites = self.iterations.map_or(0, |sites| sites.len());
         let coverage = self.visited.map(|visits| visits.finish(plan));
         (sites, self.graph.work, iteration_sites, coverage)

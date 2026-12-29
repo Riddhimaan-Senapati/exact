@@ -201,8 +201,6 @@ pub(super) struct Graph {
     /// Tried in this order, once a site has an unended split text.
     trials: Vec<Trial>,
     open: HashMap<Quantity, Open>,
-    /// Every estimate where each open list has 1, 2, 4 and so on up to 65,536 rows.
-    lengths: Vec<Vec<Option<u64>>>,
     /// The derive named by `repeated_derive` for each quantity.
     repeated: Vec<Option<DerivesId>>,
     causes: Vec<Cause>,
@@ -222,7 +220,6 @@ impl Graph {
             order: Vec::new(),
             trials: Vec::new(),
             open: HashMap::new(),
-            lengths: Vec::new(),
             repeated: Vec::new(),
             causes: Vec::new(),
             leaves: HashMap::new(),
@@ -426,7 +423,7 @@ impl Graph {
         if self.trials.is_empty() {
             for open in [None, Some(EXAMPLE_ROWS)] {
                 for (end, remedy) in TEXT_ENDS {
-                    let steps = self.estimates(Some(end), |_, _| open);
+                    let steps = self.estimates(Some(end), open);
                     self.trials.push((open, remedy, steps));
                 }
             }
@@ -439,20 +436,53 @@ impl Graph {
         }
     }
 
-    /// About how many rows an open list can have before the steps `q` pass the limit. `None`
-    /// where the steps also depend on a size that is not the length of such a list.
-    pub(super) fn rows_at_limit(&mut self, q: Quantity) -> Option<u64> {
-        if self.lengths.is_empty() {
-            for power in 0..=LIST_STEP_LIMIT.ilog2() {
-                let open =
-                    |g: &Self, q| (g.open.get(&q) == Some(&Open::List)).then_some(1 << power);
-                let sizes = self.estimates(None, open);
-                self.lengths.push(sizes);
+    /// Find the step limit for each site that depends on input. Reuse one table
+    /// of intermediate sizes and retain only the requested estimates across trials.
+    pub(super) fn row_limits(
+        &mut self,
+        limits: &[(usize, Quantity)],
+        sites: &mut [super::SiteBound],
+    ) {
+        if limits.is_empty() {
+            return;
+        }
+        let mut pending: Vec<_> = limits.iter().map(|&(_, q)| q).collect();
+        let mut needed = vec![false; self.terms.len()];
+        while let Some(q) = pending.pop() {
+            if !std::mem::replace(&mut needed[q], true) {
+                pending.extend(self.terms[q].inputs().into_iter().flatten());
             }
         }
-        let steps = |power: usize| self.lengths[power][q];
+        let order: Vec<_> = self.order.iter().copied().filter(|&q| needed[q]).collect();
+        const TRIALS: usize = LIST_STEP_LIMIT.ilog2() as usize + 1;
+        self.count(self.order.len() + TRIALS * order.len());
+        let mut lengths = vec![[None; TRIALS]; limits.len()];
+        let mut sizes = vec![None; self.terms.len()];
+        for power in 0..TRIALS {
+            // A cycle can read a later term before its turn. Seed every input afresh.
+            for &q in &order {
+                sizes[q] = None;
+            }
+            for (&q, kind) in &self.open {
+                if *kind == Open::List {
+                    sizes[q] = Some(1 << power);
+                }
+            }
+            self.fill(None, &order, &mut sizes);
+            for (values, &(_, q)) in lengths.iter_mut().zip(limits) {
+                values[power] = sizes[q];
+            }
+        }
+        for (values, &(site, _)) in lengths.iter().zip(limits) {
+            sites[site].rows = Self::rows_at_limit(values);
+        }
+    }
+
+    /// About how many rows an open list can have before the steps pass the limit.
+    fn rows_at_limit(lengths: &[Option<u64>]) -> Option<u64> {
+        let steps = |power: usize| lengths[power];
         steps(0)?;
-        let over = (0..self.lengths.len()).find(|&p| steps(p).is_some_and(|n| n > LIST_STEP_LIMIT));
+        let over = (0..lengths.len()).find(|&p| steps(p).is_some_and(|n| n > LIST_STEP_LIMIT));
         let Some(over) = over else {
             return Some(LIST_STEP_LIMIT);
         };
@@ -469,7 +499,7 @@ impl Graph {
     /// the steps `q`.
     pub(super) fn repeated_derive(&mut self, q: Quantity) -> Option<DerivesId> {
         if self.repeated.is_empty() {
-            let sizes = self.estimates(None, |_, _| Some(EXAMPLE_ROWS));
+            let sizes = self.estimates(None, Some(EXAMPLE_ROWS));
             let mut costs: Vec<Option<(u64, DerivesId)>> = vec![None; self.terms.len()];
             for &id in &self.order {
                 let times = |of: Quantity, by: Quantity| {
@@ -501,15 +531,16 @@ impl Graph {
         self.repeated[q]
     }
 
-    /// Every estimate where each split text ends at `end` and `open` gives each open size.
-    fn estimates(
-        &mut self,
-        end: Option<u64>,
-        open: impl Fn(&Self, Quantity) -> Option<u64>,
-    ) -> Vec<Option<u64>> {
+    /// Every estimate where each split text ends at `end` and open sizes have the same bound.
+    fn estimates(&mut self, end: Option<u64>, open: Option<u64>) -> Vec<Option<u64>> {
         self.count(self.order.len());
-        let mut sizes: Vec<_> = (0..self.terms.len()).map(|q| open(self, q)).collect();
-        for &id in &self.order {
+        let mut sizes = vec![open; self.terms.len()];
+        self.fill(end, &self.order, &mut sizes);
+        sizes
+    }
+
+    fn fill(&self, end: Option<u64>, order: &[Quantity], sizes: &mut [Option<u64>]) {
+        for &id in order {
             sizes[id] = match self.terms[id] {
                 Term::Bound(Estimate::AtMost(n)) => Some(n),
                 Term::Bound(Estimate::Missing(_)) | Term::Project(..) => sizes[id],
@@ -537,7 +568,6 @@ impl Graph {
                 },
             };
         }
-        sizes
     }
 
     pub(super) fn bound(&self, q: Quantity, causes: &Arc<[Cause]>) -> Bound {
