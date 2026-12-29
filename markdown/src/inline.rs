@@ -1133,11 +1133,7 @@ impl Scanner<'_> {
 
     /// Trims the punctuation and named character references at the end of a URL (GFM §6.9).
     fn trim(&self, lo: usize, mut end: usize, all: bool) -> usize {
-        let d = |c: &(usize, char)| isize::from(c.1 == ')') - isize::from(c.1 == '(');
-        let mut parens = usize::MAX;
-        if !all {
-            parens = self.cs[lo..end].iter().map(d).sum::<isize>().max(0) as usize;
-        }
+        let mut parens = all.then_some(usize::MAX);
         while end > lo {
             match self.ch(end - 1) {
                 ';' => {
@@ -1148,7 +1144,19 @@ impl Scanner<'_> {
                     };
                 }
                 '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"' => end -= 1,
-                ')' if parens > 0 => (parens, end) = (parens - 1, end - 1),
+                ')' => {
+                    // Before the first ')', trimming cannot change the balance.
+                    let excess = parens.get_or_insert_with(|| {
+                        let delta =
+                            |&(_, c): &(usize, char)| isize::from(c == ')') - isize::from(c == '(');
+                        self.cs[lo..end].iter().map(delta).sum::<isize>().max(0) as usize
+                    });
+                    if *excess == 0 {
+                        break;
+                    }
+                    *excess -= 1;
+                    end -= 1;
+                }
                 _ => break,
             }
         }
