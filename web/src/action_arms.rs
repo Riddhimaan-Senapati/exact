@@ -15,7 +15,7 @@ struct Call {
 }
 
 #[derive(Default)]
-pub(crate) struct Arms(BTreeMap<(String, String), Vec<Call>>);
+pub(crate) struct Arms(BTreeMap<(bool, String, String), Vec<Call>>);
 
 impl Arms {
     pub fn record(
@@ -43,76 +43,115 @@ impl Arms {
             return;
         }
         let tree = semantic.nodes();
-        let mut nodes = tree.iter().copied().peekable();
-        while let Some(node) = nodes.next() {
-            let AstKind::BlockStatement(block) = node.kind() else {
-                continue;
-            };
-            let span = block.span;
-            // Visit disjoint arms. Descend through very large dispatchers so
-            // a different outer guard does not hide their common work.
-            if !(crate::chunk_api::HOIST_THRESHOLD_BYTES..=128 * 1024)
-                .contains(&(span.size() as usize))
-                || !matches!(tree.parent_kind(node.id()), AstKind::IfStatement(_))
-                || tree.ancestor_kinds(node.id()).any(|x| {
+        // Look for whole arms first, then smaller choices inside unmatched arms.
+        // Within each pass candidates are disjoint, even on a deep tree.
+        for choice in [false, true] {
+            let mut nodes = tree.iter().copied().peekable();
+            while let Some(node) = nodes.next() {
+                let (span, last) = match (choice, node.kind()) {
+                    (false, AstKind::BlockStatement(block))
+                        if (crate::chunk_api::HOIST_THRESHOLD_BYTES..=128 * 1024)
+                            .contains(&(block.span.size() as usize))
+                            && matches!(tree.parent_kind(node.id()), AstKind::IfStatement(_)) =>
+                    {
+                        (block.span, block.body.last())
+                    }
+                    (true, AstKind::IfStatement(branch)) => {
+                        let Some(next) = following(branch.span, tree.parent_kind(node.id())) else {
+                            continue;
+                        };
+                        let pair = Span::new(branch.span.start, next.span().end);
+                        if !(256..crate::chunk_api::HOIST_THRESHOLD_BYTES)
+                            .contains(&(pair.size() as usize))
+                        {
+                            continue;
+                        }
+                        (pair, Some(next))
+                    }
+                    _ => continue,
+                };
+                if tree.ancestor_kinds(node.id()).any(|x| {
                     !matches!(
                         x,
                         AstKind::Program(_) | AstKind::IfStatement(_) | AstKind::BlockStatement(_)
                     )
-                })
-            {
-                continue;
-            }
-            let mut inside =
-                std::iter::from_fn(|| nodes.next_if(|n| span.contains_inclusive(n.span())));
-            let result = match block.body.last() {
-                Some(Statement::VariableDeclaration(v))
-                    if v.declarations.len() == 1 && v.declarations[0].init.is_some() =>
-                {
-                    Some(v.declarations[0].id.span())
+                }) {
+                    continue;
                 }
-                _ => None,
-            };
-            let mut call = Call {
-                index,
-                range: offset + span.start as usize..offset + span.end as usize,
-                assign: String::new(),
-                args: String::new(),
-            };
-            if let Some(key) = close(semantic, text, params, span, result, &mut inside, &mut call) {
-                self.0.entry(key).or_default().push(call);
+                let mut inside =
+                    std::iter::from_fn(|| nodes.next_if(|n| span.contains_inclusive(n.span())));
+                let result = match last {
+                    Some(Statement::VariableDeclaration(v))
+                        if v.declarations.len() == 1 && v.declarations[0].init.is_some() =>
+                    {
+                        Some(v.declarations[0].id.span())
+                    }
+                    _ if choice => continue,
+                    _ => None,
+                };
+                let mut call = Call {
+                    index,
+                    range: offset + span.start as usize..offset + span.end as usize,
+                    assign: String::new(),
+                    args: String::new(),
+                };
+                if let Some((params, body)) =
+                    close(semantic, text, params, span, result, &mut inside, &mut call)
+                {
+                    let body = if choice { format!("{{{body}}}") } else { body };
+                    self.0.entry((choice, params, body)).or_default().push(call);
+                }
+                inside.for_each(drop);
             }
-            inside.for_each(drop);
         }
     }
 
     pub fn emit(self, bodies: &mut Vec<String>) {
-        let mut edits = Vec::new();
-        for ((params, body), sites) in self.0 {
+        let mut edits: BTreeMap<_, (usize, String)> = BTreeMap::new();
+        // Whole arms sort first. A smaller choice must still have two
+        // copies after excluding the ranges replaced by a shared arm.
+        for ((choice, params, body), mut sites) in self.0 {
+            if choice {
+                sites.retain(|s| {
+                    edits
+                        .range(..(s.index, s.range.end))
+                        .next_back()
+                        .is_none_or(|(&(i, _), (end, _))| i != s.index || *end <= s.range.start)
+                });
+            }
             if sites.len() < 2 {
                 continue;
             }
             let name = format!("j{}", bodies.len());
             let helper = format!("function {name}({params}){body}");
             let original: usize = sites.iter().map(|s| s.range.len()).sum();
-            let before = edits.len();
+            let mut calls = Vec::with_capacity(sites.len());
             let mut bytes = helper.len();
             for site in sites {
                 let call = format!("{{{}{name}({});}}", site.assign, site.args);
                 bytes += call.len();
-                edits.push((site.index, site.range, call));
+                calls.push(((site.index, site.range.start), (site.range.end, call)));
             }
             if bytes < original {
+                edits.extend(calls);
                 bodies.push(helper);
-            } else {
-                edits.truncate(before);
             }
         }
-        edits.sort_unstable_by_key(|(i, r, _)| (*i, r.start));
-        for (i, r, call) in edits.into_iter().rev() {
-            bodies[i].replace_range(r, &call);
+        for ((index, start), (end, call)) in edits.into_iter().rev() {
+            bodies[index].replace_range(start..end, &call);
         }
     }
+}
+
+// Ordered expressions often choose a temporary in two arms, then bind
+// a local from it. The declaration gives the pair one result to return.
+fn following<'a>(span: Span, parent: AstKind<'a>) -> Option<&'a Statement<'a>> {
+    let siblings = match parent {
+        AstKind::Program(p) => &p.body,
+        AstKind::BlockStatement(block) => &block.body,
+        _ => return None,
+    };
+    siblings.get(siblings.partition_point(|s| s.span().start < span.end))
 }
 
 // Normalize bindings by first appearance, leaving session reads at their original
@@ -220,13 +259,12 @@ fn close<'a>(
     (args.len() <= 32).then(|| (params.join(","), out))
 }
 
-#[test]
-fn shared_arms_return_the_join_and_keep_each_capture() {
+#[cfg(test)]
+fn shared_handlers(handler: impl Fn(usize) -> String) -> String {
     let mut bodies = Vec::new();
     let mut arms = Arms::default();
-    let work = "value++;".repeat(512);
     for i in 0..2 {
-        let body = format!("var l{i}=p+{i};if(p){{var value=l{i};{work}var b{i}=value;}}else{{var b{i}=0;}}out.push(b{i});");
+        let body = handler(i);
         let prefix = format!("function j{i}(p){{");
         crate::chunk_api::action_helpers(&body, &["p"], |tree, params| {
             arms.record(i, prefix.len(), &body, tree, &params);
@@ -235,7 +273,15 @@ fn shared_arms_return_the_join_and_keep_each_capture() {
         bodies.push(format!("{prefix}{body}}}"));
     }
     arms.emit(&mut bodies);
-    let code = bodies.concat();
+    bodies.concat()
+}
+
+#[test]
+fn shared_arms_return_the_join_and_keep_each_capture() {
+    let work = "value++;".repeat(512);
+    let code = shared_handlers(|i| {
+        format!("var l{i}=p+{i};if(p){{var value=l{i};{work}var b{i}=value;}}else{{var b{i}=0;}}out.push(b{i});")
+    });
     assert_eq!(code.matches("++;").count(), 512);
     assert_eq!(
         crate::tests::run_js(&format!(
@@ -265,4 +311,29 @@ fn arms_with_a_shared_write_or_an_escaping_local_stay_inline() {
         .unwrap();
         assert!(arms.0.is_empty(), "{branch}");
     }
+}
+
+#[test]
+fn a_shared_choice_keeps_its_result_and_skips_an_already_shared_arm() {
+    let work = "log.push(p);".repeat(32);
+    let code = shared_handlers(|i| {
+        let choice = |n| {
+            format!(
+                "if(p){{{work}var b{n}=a{i};}}else{{var b{n}=10;}}var c{n}=b{n}+1;out.push(c{n});"
+            )
+        };
+        format!(
+            "var a{i}=p+{i};{}if(p){{{}{}}}",
+            choice(i),
+            choice(i + 2),
+            "log.push(0);".repeat(350)
+        )
+    });
+    assert_eq!(code.matches("log.push(p);").count(), 64);
+    assert_eq!(
+        crate::tests::run_js(&format!(
+            "let log=[],out=[];{code}j0(3);j1(4);j1(0);console.log(out.join(','),log.filter(Boolean).length);"
+        )),
+        b"4,4,6,6,11 128\n"
+    );
 }
