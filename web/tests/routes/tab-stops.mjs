@@ -81,6 +81,12 @@ const recovery = {
     await key(p,'Tab','red');
     await key(p,'Tab','one',8);
   },
+  async 'a tab regains focus before its earlier blur settles'(p) {
+    await focus(p,'two');
+    await p.evaluate(`${node('one')}.focus();${node('two')}.focus()`);
+    await key(p,'Enter','three');
+    await stop(p,'tablist','three');
+  },
   async 'disable the last tab'(p) {
     await focus(p,'one');
     assert.equal(await canceled(p,'End','one'),false);
