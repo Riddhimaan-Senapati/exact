@@ -347,6 +347,27 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     ))
 }
 
+// A short test of a row can be cheaper than comparing the enclosing lists
+// in its cache key. Keep calls, composite equality and reads outside the row cached.
+fn row_predicate(plan: &Plan, code: Code) -> bool {
+    use Opcode::*;
+    let mut row = false;
+    let mut branch = false;
+    for (at, step) in instructions(plan.code(code)).enumerate() {
+        if at >= 64 {
+            return false;
+        }
+        match step.unwrap().op {
+            LoadItem | LoadIndex => row = true,
+            JumpIfFalse => branch = true,
+            Field | Not | Bool | Number | Lt | Le | Gt | Ge | BindLocal | LoadLocal | DropLocal
+            | Jump | Return => {}
+            _ => return false,
+        }
+    }
+    row && branch
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -389,6 +410,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined, "const v=items[0];");
         if trivial_tx {
+            definition.push_str(&format!("return {body};"));
+        } else if joined
+            && !plan.facts.development
+            && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
+            && row_predicate(plan, d.body)
+        {
+            finite_writes::finish_derive(plan, id, &mut body, true);
             definition.push_str(&format!("return {body};"));
         } else {
             // A plain row projection reads one value, even in a deeply nested scope.

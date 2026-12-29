@@ -440,3 +440,34 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn a_short_row_predicate_reads_only_the_selected_fields_without_a_cache() {
+    let compiled = contract::compile(
+        r#"type Offer = { id: number, available: bool, count: number }
+component App:
+  state offers = [Offer(id=1, available=true, count=2)]
+  view:
+    column:
+      for offer in offers key=offer.id:
+        Badge(ready=offer.available && offer.count > 2)
+component Badge(ready: bool):
+  view:
+    text (ready ? "Ready" : "Waiting")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    define(&plan, 0).unwrap();
+    let js = prelude(&plan);
+    crate::tests::run_js(&format!(
+        r#"{js}
+const offer=[1,false];
+Object.defineProperty(offer,2,{{get(){{throw Error("unread field")}}}});
+const ready=row=>d0("same",[row]);
+if(ready(offer)||!ready([1,true,3])||ready([1,true,2]))throw Error("stale badge");
+"#
+    ));
+}
