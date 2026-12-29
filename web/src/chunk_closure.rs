@@ -5,14 +5,19 @@ use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Parses a chunk as a module, as the browser will, and reads its semantics.
-fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> Result<T, String> {
+/// Only template rewriting needs the node index for spans and parent links.
+fn module<T>(
+    source: &str,
+    index_nodes: bool,
+    read: impl FnOnce(&oxc_semantic::Semantic) -> T,
+) -> Result<T, String> {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs()).parse();
     if let Some(error) = parsed.diagnostics.first() {
         return Err(format!("A chunk does not parse as a module: {error:?}"));
     }
     let built = oxc_semantic::SemanticBuilder::new()
-        .with_build_nodes(true)
+        .with_build_nodes(index_nodes)
         .build(&parsed.program);
     Ok(read(&built.semantic))
 }
@@ -20,12 +25,12 @@ fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> R
 /// The names the first function of a session module binds in its own scope, and
 /// the subset it writes.
 pub fn session_names(session: &str) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-    module(session, |semantic| {
+    module(session, false, |semantic| {
         let scoping = semantic.scoping();
         let (mut bound, mut written) = (BTreeSet::new(), BTreeSet::new());
-        let scope = semantic.nodes().iter().find_map(|node| match node.kind() {
-            AstKind::Function(f) => f.scope_id.get(),
-            _ => None,
+        let scope = scoping.scope_descendants_from_root().find(|&id| {
+            let flags = scoping.scope_flags(id);
+            flags.is_function() && !flags.is_arrow()
         });
         for (name, &symbol) in
             scoping.get_bindings(scope.ok_or("A session module needs a function")?)
@@ -46,7 +51,7 @@ pub(super) type Free = BTreeMap<String, (bool, Vec<(usize, bool)>)>;
 
 /// Reads a chunk's free session names once.
 pub(super) fn analyse(chunk: &str, bound: &BTreeSet<String>) -> Result<Free, String> {
-    module(chunk, |semantic| {
+    module(chunk, true, |semantic| {
         let scoping = semantic.scoping();
         if scoping.symbol_names().any(|name| name == CONTEXT) {
             return Err(format!("A chunk declares the context name {CONTEXT}"));
@@ -170,7 +175,7 @@ pub fn missing_session_helpers(
     module_source: &str,
     required: &[&str],
 ) -> Result<Vec<String>, String> {
-    module(module_source, |semantic| {
+    module(module_source, false, |semantic| {
         let mut missing = Vec::new();
         for (name, _) in semantic.scoping().root_unresolved_references() {
             if required.contains(&name.as_str()) {

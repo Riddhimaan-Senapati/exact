@@ -6,6 +6,15 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
+fn session_bindings_skip_arrows_and_include_writes_from_nested_scopes() {
+    let source = "const f = x => x; function session(a) { let b; return () => { b = a; }; }";
+    let (bound, written) = session_names(source).unwrap();
+    assert_eq!(bound, BTreeSet::from(["a".into(), "b".into()]));
+    assert_eq!(written, BTreeSet::from(["b".into()]));
+    assert!(session_names("const f = x => x;").is_err());
+}
+
+#[test]
 fn seeded_nested_closure_above_4096_and_body_span_above_225_are_refused() {
     let pct = check_chunk_ratchets(
         10_000,
