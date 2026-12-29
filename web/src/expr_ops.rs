@@ -654,7 +654,10 @@ pub(super) fn lower_ops(
                     scope.record_outer_item_read(plan, i.args[0]);
                     let (name, _, failure, _) =
                         frame.filter(|f| f.0.is_some()).ok_or_else(unlowered)?;
-                    let js = if (scope.flat || scope.shift > 0 || id > 0)
+                    let js = if (scope.flat
+                        || scope.pending_derives.is_some()
+                        || scope.shift > 0
+                        || id > 0)
                         && scope.uses_route_frames(plan)
                     {
                         format!("items[{}]", id + scope.shift)

@@ -1,6 +1,5 @@
 //! The declared dependency graph is emitted data, not discovered by executing a derive.
 use crate::control_emission::{optional, select};
-use crate::events::Template;
 use crate::visit_writes::finite_writes;
 use crate::{expr::Scope, plan::Plan, resource::slots};
 use exact_plan::bytecode::{
@@ -387,7 +386,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         });
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
-        definition.push_if(joined, "const v=items[0];");
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
         } else {
