@@ -425,10 +425,15 @@ pub(super) fn lower_ops(
                     if scope.pending_derives.is_some()
                         && !callbacks.is_empty()
                         && d.owner.is_none()
-                        && !option
+                        && (!option || !plan.facts.development)
                     {
                         let name = format!("$d{id}");
-                        read = format!("({name}??={read})");
+                        // A missing option (null) is a completed read too.
+                        read = if option {
+                            format!("({name}??=[{read}])[0]")
+                        } else {
+                            format!("({name}??={read})")
+                        };
                         callback_reads.insert(name);
                     } else if let Some(reads) = &scope.range_reads {
                         if d.owner.is_none() && !option {
