@@ -51,8 +51,7 @@ pub(super) struct Activation {
     pub(super) statements: Vec<Statement>,
     pub(super) bound: BTreeMap<String, Vec<Use>>,
     pub(super) globals: Vec<(String, usize)>,
-    /// Each conditional that calls a top-level function as its first arm, `test?arm(…):…`.
-    /// The test and top-level callee of each conditional's first arm.
+    /// The test and first top-level callee of `test?arm(…):…` or `(test?arm:…)(…)`.
     pub(super) dispatches: Vec<(String, String)>,
     /// The name of every binding in the module, at any depth.
     pub(super) symbols: BTreeSet<String>,
@@ -259,13 +258,24 @@ pub(super) fn read(source: &str) -> Result<Activation, String> {
         .collect();
     let mut dispatches = vec![];
     for node in nodes.iter() {
-        let AstKind::ConditionalExpression(c) = node.kind() else {
-            continue;
+        let (c, arm) = match node.kind() {
+            AstKind::ConditionalExpression(c) => {
+                let ast::Expression::CallExpression(call) = c.consequent.without_parentheses()
+                else {
+                    continue;
+                };
+                (c, &call.callee)
+            }
+            AstKind::CallExpression(call) => {
+                let ast::Expression::ConditionalExpression(c) = call.callee.without_parentheses()
+                else {
+                    continue;
+                };
+                (c.as_ref(), &c.consequent)
+            }
+            _ => continue,
         };
-        let ast::Expression::CallExpression(arm) = c.consequent.without_parentheses() else {
-            continue;
-        };
-        let ast::Expression::Identifier(callee) = &arm.callee else {
+        let ast::Expression::Identifier(callee) = arm else {
             continue;
         };
         let top = scoping

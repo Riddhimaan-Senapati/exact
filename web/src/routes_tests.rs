@@ -6,6 +6,21 @@ use std::fmt::Write as _;
 mod activation;
 
 #[test]
+fn both_sides_of_a_row_condition_share_the_frame_arguments() {
+    let source = include_str!("../tests/workloads/routes.contract").replace(
+        "for i in range(32) key=i",
+        r#"for i, index in range(32) key=i
+            if count == i
+              text `Open ${index}`
+            else
+              text `Closed ${index}`"#,
+    );
+    let page = crate::expr_tests::build(&source).unwrap();
+    assert!(page.contains(")(k,[undefined,...items],[undefined,...indices])"));
+    assert!(!page.contains("[undefined,...indices]):j"));
+}
+
+#[test]
 fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
     let source = include_str!("../tests/workloads/routes.contract");
     let clipped = r#"      box overflow="hidden"

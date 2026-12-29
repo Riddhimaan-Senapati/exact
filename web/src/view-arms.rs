@@ -102,44 +102,44 @@ pub(super) fn emit(
             params.clone()
         }
     };
-    let mut render = |expr: &Option<String>, arm: &Scope, args: &str| {
-        let Some(expr) = expr else {
-            return "[]".to_owned();
-        };
+    let mut declare = |expr: &Option<String>, arm: &Scope| {
+        let expr = expr.as_ref()?;
         if compact && expr == "[]" {
-            return expr.clone();
+            return None;
         }
-        let names = environment(plan, arm);
         let mut params = vec!["k".to_owned()];
-        params.extend(names);
-        let name = census
-            .view_functions
-            .declare(&params.join(","), &format!("return {expr}"));
-        format!("{name}(k{args})")
+        params.extend(environment(plan, arm));
+        Some(
+            census
+                .view_functions
+                .declare(&params.join(","), &format!("return {expr}")),
+        )
     };
-    // The documents together determine the routes that can select this arm.
-    let selects = |census: &mut Census, yes: &str| {
-        if census.route_targets.contains(id) {
-            if let Some((arm, _)) = yes.split_once('(') {
-                census
-                    .route_selectors
-                    .insert((subject.into(), arm.into()), id);
-            }
-        }
+    let call = |arm: Option<String>, args: &str| {
+        arm.map_or_else(|| "[]".into(), |name| format!("{name}(k{args})"))
     };
     let got = match (kind, arms) {
         (RegionKind::When, arms) => {
             let args = frame("undefined", "undefined");
-            let mut side = |index: usize| match arms.get(index) {
-                Some((arm, scope)) => render(arm, scope, &args),
-                None => "[]".into(),
-            };
+            let mut side = |index| arms.get(index).and_then(|(expr, arm)| declare(expr, arm));
             if let Some(&branch) = plan.baked_arms().get(&RegionsId(id as u32)) {
-                side(branch)
+                call(side(branch), &args)
             } else {
                 let (yes, no) = (side(0), side(1));
-                selects(census, &yes);
-                format!("({subject}?{yes}:{no})")
+                // Module and whole-page emission must agree even without a route census.
+                if census.route_targets.contains(id) {
+                    if let Some(name) = &yes {
+                        census
+                            .route_selectors
+                            .insert((subject.into(), name.clone()), id);
+                    }
+                }
+                if joined && index.is_some() && !census.development {
+                    if let (Some(a), Some(b)) = (&yes, &no) {
+                        return Ok(format!("...({subject}?{a}:{b})(k{args})"));
+                    }
+                }
+                format!("({subject}?{}:{})", call(yes, &args), call(no, &args))
             }
         }
         (RegionKind::Match, [(some, some_scope), (none, none_scope)]) => {
@@ -149,8 +149,8 @@ pub(super) fn emit(
                 format!("{params},{item}")
             };
             let none_args = frame("undefined", "undefined");
-            let some = render(some, some_scope, &some_args);
-            let none = render(none, none_scope, &none_args);
+            let some = call(declare(some, some_scope), &some_args);
+            let none = call(declare(none, none_scope), &none_args);
             let select = census.view_functions.declare(
                 &format!("k{params},{item}"),
                 &format!("return {item}===null?{none}:{some}"),
