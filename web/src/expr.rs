@@ -96,6 +96,7 @@ pub(crate) struct Scope {
     proofs: Option<std::rc::Rc<analysis::ProofCache>>,
     proof_kind: Option<analysis::ProofKind>,
     pub(crate) pending_derives: Option<crate::derive::Pending>,
+    pub(crate) derive_inputs: Option<std::rc::Rc<std::collections::BTreeMap<String, usize>>>,
     pub(crate) gesture: bool,
     pub(crate) ordered: bool,
     pub(crate) page: bool,

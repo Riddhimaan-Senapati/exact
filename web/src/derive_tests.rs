@@ -239,6 +239,46 @@ if([0,1,2].some(id=>$work.derives[id]!==3))process.exit(1);
 }
 
 #[test]
+fn a_row_reuses_the_values_it_read_to_check_its_inputs() {
+    let compiled = contract::compile(
+        r#"component App:
+  state target = 1
+  view:
+    column:
+      for item in [1, 2] key=item:
+        let picked = item == target
+        let visible = picked == false
+        text visible.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let read = call(&plan, 1, &Scope::at_arm(&plan, plan.derives[1].owner)).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=1, calls=0;
+const picked=d0;
+d0=(...args)=>{{calls++;return picked(...args)}};
+function check(k,n,want){{
+    const items=[n],indices=[0];
+    calls=0;
+    if({read}!==want||calls!==1)throw Error('reads '+calls);
+}}
+check('a',1,false);
+check('a',1,false);
+check('b',2,true);
+s0=2;
+check('a',1,true);
+check('b',2,false);
+"#,
+        prelude(&plan),
+        runtime(false, false, false),
+    ));
+}
+
+#[test]
 #[ignore = "hourly: field paths and conservative reads keep their outcomes"]
 fn field_paths_and_conservative_reads_keep_their_outcomes() {
     let plain = runtime(false, false, false);

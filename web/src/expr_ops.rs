@@ -635,14 +635,15 @@ pub(super) fn lower_ops(
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
                     let mut read = crate::derive::call(plan, id, scope)?;
-                    // A callback changes its arguments but keeps the enclosing
-                    // row. Read lazily so an empty list or skipped branch cannot
-                    // refuse. Development charges each read of a row's list steps.
-                    if scope.pending_derives.is_some()
+                    if let Some(index) = scope.derive_inputs.as_ref().and_then(|m| m.get(&read)) {
+                        read = format!("$i[{index}]");
+                    } else if scope.pending_derives.is_some()
                         && !callbacks.is_empty()
                         && (d.owner.is_none() || !plan.facts.development)
                         && !option
                     {
+                        // A callback keeps the enclosing row. Cache other reads lazily
+                        // so an empty list or skipped branch cannot refuse.
                         let name = format!("$d{id}");
                         read = format!("({name}??={read})");
                         callback_reads.insert(name);

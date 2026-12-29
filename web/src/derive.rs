@@ -435,7 +435,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             || instructions(plan.code(d.body)).any(|i| {
                 i.is_ok_and(|i| i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32))
             });
-        let mut body = crate::expr::lower(plan, d.body, &declared)?;
         let thunk = crate::expr::capture_thunk(plan, d);
         let trivial_tx = (plan.facts.tx_split || plan.facts.release_single_session)
             && !plan.facts.development
@@ -455,14 +454,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && local, "const v=items[0];");
-        let predicate = joined
-            && local
+        let release_row = joined && local && !plan.facts.development && !plan.facts.test_hooks;
+        let predicate = release_row
             && !trivial_tx
-            && !plan.facts.development
-            && !plan.facts.test_hooks
             && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
             && row_predicate(plan.code(d.body));
         if trivial_tx || predicate {
+            let mut body = crate::expr::lower(plan, d.body, &declared)?;
             if predicate {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
@@ -481,7 +479,26 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
-            let deps = if direct {
+            let values = if direct {
+                Vec::new()
+            } else {
+                inputs(plan, d.body, &declared)?
+            };
+            // Reuse only a whole call with the same lexical arguments. Projected
+            // fields and lazy reads still need the body. Development charges each read.
+            if release_row {
+                let reads: BTreeMap<_, _> = values
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, value)| value.starts_with('d'))
+                    .map(|(index, value)| (value.clone(), index))
+                    .collect();
+                if !reads.is_empty() {
+                    declared.derive_inputs = Some(reads.into());
+                }
+            }
+            let mut body = crate::expr::lower(plan, d.body, &declared)?;
+            let mut deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
                 "[$input]".into()
@@ -495,9 +512,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                crate::shapes::inputs(plan, &declared, values)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
+            if declared.derive_inputs.is_some() && body.contains("$i[") {
+                definition.push_str(&format!("const $i={deps};"));
+                deps = "$i".into();
+            }
             // Without the counter, neither this derive nor one it reads takes a list step.
             if crate::expr::Helper::ListSteps.needed(plan) {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
