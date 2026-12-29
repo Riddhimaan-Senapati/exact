@@ -419,15 +419,20 @@ pub(super) fn lower_ops(
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
                     let mut read = crate::derive::call(plan, id, scope)?;
-                    // The root cannot change during a derive. Wait for the
-                    // first taken read so empty lists and short circuits
-                    // retain their refusal boundary.
-                    if scope.pending_derives.is_some()
+                    // Keep a root local to the scan that reads it. Another scan in
+                    // the action can follow a write. Empty lists and short circuits
+                    // must still skip the read.
+                    if (scope.pending_derives.is_some()
+                        || action && !plan.facts.development && !scope.page)
                         && !callbacks.is_empty()
                         && d.owner.is_none()
                         && !option
                     {
-                        let name = format!("$d{id}");
+                        let name = if action {
+                            format!("$d{id}_{}", callbacks[0].0)
+                        } else {
+                            format!("$d{id}")
+                        };
                         read = format!("({name}??={read})");
                         callback_reads.insert(name);
                     } else if let Some(reads) = &scope.range_reads {
