@@ -162,12 +162,22 @@ for(const retained of [8,64]){
   if(JSON.stringify(leafNodes.get('leaf|fixed').refresh().value)!=='["site","fixed",2,"After"]')
     throw Error('leaf refresh dropped the environment');
   if(calls!==5||comparisons>7)throw Error('leaf environment work exceeded its bound');
+  if(scoped){
+    const read=rows=>kept('rows',key,[rows],compute,site);
+    let visits=0;
+    const replacement=[["north"]];
+    Object.defineProperty(replacement,0,{get(){visits++;return ["north"]}});
+    const first=read([["north"]]);
+    if(read(replacement)!==first||read(replacement)!==first||visits!==1)
+      throw Error('equal replacement was compared again');
+    if(read([["south"]])===first)throw Error('changed record stayed cached');
+  }
   console.log(JSON.stringify({retained,calls,comparisons,ms:performance.now()-start}));
 }
 "#;
         let run = |bindings: &str, scopes: &str, leaf: &str| {
             let script = format!(
-                "{}let comparisons=0;const measuredEqual=(a,b)=>{{comparisons++;return cacheEqual(a,b)}};{scopes}let routeSeen=scopeNew();{bindings}{leaf}{program}",
+                "{}const scoped={scoped};let comparisons=0;const measuredEqual=(a,b)=>{{comparisons++;return cacheEqual(a,b)}};{scopes}let routeSeen=scopeNew();{bindings}{leaf}{program}",
                 crate::bindings::EQUALITY
             );
             crate::tests::bun::run(&script)
