@@ -535,15 +535,26 @@ pub fn encode_field_hints(
 /// A UTF-8 byte count bounds the UTF-16 unit count, including surrogate pairs.
 #[cfg(any(test, target_os = "android", exact_android_open_url))]
 pub(crate) fn java_units<'a>(s: &str, buf: &'a mut [u16]) -> std::borrow::Cow<'a, [u16]> {
-    if s.len() > buf.len() {
-        return s.encode_utf16().collect::<Vec<_>>().into();
+    fn collect(
+        buf: Option<&mut [u16]>,
+        units: impl Iterator<Item = u16>,
+    ) -> std::borrow::Cow<'_, [u16]> {
+        let Some(buf) = buf else {
+            return units.collect::<Vec<_>>().into();
+        };
+        let mut n = 0;
+        for unit in units {
+            buf[n] = unit;
+            n += 1;
+        }
+        (&buf[..n]).into()
     }
-    let mut n = 0;
-    for unit in s.encode_utf16() {
-        buf[n] = unit;
-        n += 1;
+    let buf = buf.get_mut(..s.len());
+    if s.is_ascii() {
+        collect(buf, s.bytes().map(u16::from))
+    } else {
+        collect(buf, s.encode_utf16())
     }
-    (&buf[..n]).into()
 }
 
 /// Bit 3 prefixes the trait words with the UTF-16 limit, including an explicit zero.
