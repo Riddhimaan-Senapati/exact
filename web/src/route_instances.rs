@@ -83,7 +83,8 @@ pub(crate) fn instances(
         .iter()
         .enumerate()
         .filter(|(_, s)| s.owner.is_some());
-    let delayed = local_slots.clone().any(|(id, _)| plan.delayed_slot(id));
+    let delayed =
+        plan.direct_local_defaults() || local_slots.clone().any(|(id, _)| plan.delayed_slot(id));
     let snapshot = slots.snapshot(plan);
     let mut runtime = kept::instances(plan, development, delayed, startup, slots);
     let own = slots.keeps();

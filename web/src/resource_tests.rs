@@ -75,3 +75,33 @@ fn empty_conditional_arms_leave_no_rows() {
         );
     }
 }
+
+#[test]
+fn a_wide_view_initializes_a_row_without_reading_the_whole_session() {
+    let mut fields = String::new();
+    let mut labels = String::new();
+    for i in 0..512 {
+        fields.push_str(&format!("  state value{i} = {i}\n"));
+        labels.push_str(&format!("      text value{i}.toString()\n"));
+    }
+    let source = format!(
+        r#"component App:
+{fields}  view:
+    column:
+{labels}      for item in [1, 2] key=item:
+        Counter()
+component Counter:
+  state count = 7
+  action increment:
+    count = count + 1
+  view:
+    button count.toString() press=increment
+"#,
+    );
+    let manifest = r#"{"name":"Rows","app":{"id":"test.rows","name":"Rows"}}"#;
+    let (dir, built) = crate::tests::build_app(manifest, &source, false);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+    assert!(html.contains("routeLocal(512,k,()=>s512)"));
+    assert!(html.contains("init?init():read()[slot]"));
+}
