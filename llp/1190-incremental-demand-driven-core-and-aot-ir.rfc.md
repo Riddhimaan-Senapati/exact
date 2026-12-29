@@ -1230,9 +1230,12 @@ one handler selection per used opcode or standard call. The product checks
 the wire bytes for membership before `lower_linked` resolves a body with
 that selection. The compiler, the product and the dynamic evaluator share
 the instruction reader, operand decoding and jump checks. Generate each
-opcode’s reads in wire order from its operand widths. The evaluator takes
-the raw bits of a number. The plan decoder puts its value in the separate
-number field and leaves the integer arguments zero.
+opcode’s reads in wire order from its operand widths. Group opcodes that
+read the same widths. Return the first operand in one word and the opcode
+and remaining operands in a second word. A short read leaves the cursor at
+the start of the missing operand. The evaluator takes the raw bits of a
+number. The plan decoder puts its value in the separate number field and
+leaves the integer arguments zero.
 
 Dynamic lowering retains only the executable steps. The compiler collects
 their symbols separately. Both resolve the same forward jumps and reject

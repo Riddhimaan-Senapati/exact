@@ -96,6 +96,14 @@ impl<'a> Reader<'a> {
         self.bytes.get(self.pos).copied()
     }
 
+    /// Read a fixed-width operand. The instruction reports a short read at its start.
+    #[inline]
+    pub(crate) fn operand<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let bytes = *self.bytes.get(self.pos..)?.first_chunk()?;
+        self.pos += N;
+        Some(bytes)
+    }
+
     /// One byte.
     #[inline]
     pub fn u8(&mut self) -> Result<u8, PlanError> {

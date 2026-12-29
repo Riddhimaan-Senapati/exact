@@ -510,6 +510,25 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn raw_send_keeps_all_operand_bits_and_stops_before_a_short_count() {
+        let mut body = Asm::new();
+        body.send(
+            crate::MutationsId(0x81234567),
+            crate::StrId(0xfedcba98),
+            0xcdef,
+        );
+        let bytes = body.finish();
+        let mut r = Reader::new(&bytes);
+        assert_eq!(
+            Opcode::read_raw(&mut r),
+            Some((Opcode::Send, [0x81234567, 0xfedcba98, 0xcdef]))
+        );
+        let mut short = Reader::new(&bytes[..r.position() - 1]);
+        assert_eq!(Opcode::read_raw(&mut short), None);
+        assert_eq!(short.position(), 9);
+    }
+
+    #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
         use stack::{Detail::Plain, Expression, Input, Resume, StackTypes};
         let builder = PlanBuilder::new(0, 0);

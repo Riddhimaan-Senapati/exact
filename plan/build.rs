@@ -973,21 +973,49 @@ fn main() {
     let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
+    #[inline]
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
-        let op = Self::from_wire(r.u8().ok()?)?;
-        let args = match op {
+        let (first, rest) = Self::read_operands(r);
+        let op = Self::from_wire(rest as u8)?;
+        Some((op, [first, (rest >> 8) as u32 as u64, rest >> 40]))
+    }
+    fn read_operands(r: &mut crate::bytes::Reader<'_>) -> (u64, u64) {
+        macro_rules! read {
+            ($kind:ident) => {{
+                let Some(bytes) = r.operand() else { return (0, u64::MAX); };
+                $kind::from_le_bytes(bytes) as u64
+            }}
+        }
+        let op = read!(u8);
+        match op {
 ",
     );
+    // Return two words. The first operand can fill a word. The other
+    // word holds the opcode, a 32-bit operand and a 16-bit operand.
+    // Reserve wire byte 255 for a missing or unlinked instruction.
+    let mut shapes = BTreeMap::new();
     for op in &schema.opcodes {
-        let mut args = vec!["0".to_owned(); 3];
+        let mut args = core::array::from_fn(|_| String::from("0u64"));
         for (i, operand) in op.operands.iter().enumerate() {
             let bits = codec_width(&parse_codec(operand)) * 8;
             assert!(bits != 64 || (op.name == "Number" && i == 0));
-            args[i] = format!("r.u{bits}().ok()? as u64");
+            assert!(bits <= [64, 32, 16][i]);
+            args[i] = format!("read!(u{bits})");
         }
-        let _ = writeln!(w, "            Self::{} => [{}],", op.name, args.join(", "));
+        assert!(op.wire_id < 255);
+        shapes
+            .entry(args)
+            .or_insert_with(Vec::new)
+            .push(op.wire_id.to_string());
     }
-    w.push_str("        };\n        Some((op, args))\n    }\n");
+    for ([first, second, third], ops) in shapes {
+        let _ = writeln!(
+            w,
+            "            {} => ({first}, op | ({second} << 8) | ({third} << 40)),",
+            ops.join(" | ")
+        );
+    }
+    w.push_str("            _ => (0, u64::MAX),\n        }\n    }\n");
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
 
