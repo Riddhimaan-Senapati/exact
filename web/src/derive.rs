@@ -129,6 +129,12 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         let ops = instructions(plan.code(code))
             .map(Result::unwrap)
             .collect::<Vec<_>>();
+        // A length after a callback reads the outer list. A paginated
+        // resource contributes a version token in place of its list.
+        let project_length = plan.resource_pages.is_empty()
+            && !ops
+                .iter()
+                .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter));
         for (at, i) in ops.iter().enumerate() {
             let id = i.args[0] as u32;
             let value = match i.op {
@@ -168,7 +174,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     None => continue,
                 },
             };
-            inputs.insert(projected(&ops[at + 1..], value));
+            inputs.insert(projected(&ops[at + 1..], value, project_length));
         }
     }
     // A lexical frame is an explicit input, including a row and its index.
@@ -251,19 +257,21 @@ fn check_read(plan: &Plan, id: u32) -> bool {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> String {
-    let mut rest = ops;
-    if value == "nav"
-        && rest.first().is_some_and(|i| {
-            i.op == Opcode::Call
-                && exact_plan::Stdlib::from_wire(i.args[0] as u8) == Some(exact_plan::Stdlib::Top)
-        })
-    {
+fn projected(mut rest: &[Instruction], mut value: String, project_length: bool) -> String {
+    fn next_call(ops: &[Instruction]) -> Option<Stdlib> {
+        let i = ops.first().filter(|i| i.op == Opcode::Call)?;
+        Stdlib::from_wire(i.args[0] as u8)
+    }
+    if value == "nav" && next_call(rest) == Some(Stdlib::Top) {
         value = "routeTop()".into();
         rest = &rest[1..];
     }
-    for i in rest.iter().take_while(|i| i.op == Opcode::Field) {
+    while let Some(i) = rest.first().filter(|i| i.op == Opcode::Field) {
         value.push_str(&format!("?.[{}]", i.args[0]));
+        rest = &rest[1..];
+    }
+    if project_length && matches!(next_call(rest), Some(Stdlib::Length | Stdlib::IsEmpty)) {
+        value.push_str("?.length");
     }
     value
 }

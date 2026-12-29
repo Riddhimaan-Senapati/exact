@@ -172,6 +172,8 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
     let prefix = "type Inner = {\n  value: number,\n}\ntype Box = {\n  inner: Inner,\n  other: number,\n  items: number[],\n}\ncomponent App:\n  state box = Box(inner=Inner(value=1), other=9, items=[3, 4])\n  state selected = true\n  state index = 0\n";
     for (body, expected, calls) in [
         ("box.inner.value", vec![1, 1, 2], 2),
+        ("box.items.length", vec![2, 2, 2], 1),
+        ("box.items.isEmpty() ? 0 : 1", vec![1, 1, 1], 1),
         ("selected ? box.inner.value : box.other", vec![1, 1, 2], 3),
         (
             "match box.items.at(index) { case some(n) => n, case none => 0 }",
