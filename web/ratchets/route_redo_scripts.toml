@@ -199,7 +199,7 @@
 "member-request-release" = [551, 238]
 "member-retire-resource-release" = [636, 12264] # The script checks arguments in bytecode order and settles cancelled edits.
 # A page whose leaving elements can hold a draft removes them after the last write (+37 bytes).
-"member-retire-window-release" = [294, 267, 14144] # The script checks arguments in bytecode order and settles cancelled edits.
+"member-retire-window-release" = [294, 267, 14192] # Ordered viewport rows retain their slot map.
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "member-routed-count-release" = [639, 13280]
 "member-routed-release" = [638, 13165] # The script checks arguments in bytecode order and settles cancelled edits.
@@ -219,7 +219,7 @@
 # The queue adds 167 bytes to the route script.
 # A page whose leaving elements can hold a draft removes them after the last write (+187 bytes).
 "member-shared-window-release" = [294, 638, 15388] # The script checks arguments in bytecode order and settles cancelled edits.
-"member-window-release" = [294, 267, 13763] # The script checks arguments in bytecode order and settles cancelled edits.
+"member-window-release" = [294, 267, 13808] # Ordered viewport rows retain their slot map.
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "members-release" = [632, 11853]
 # Notes shares the data split's modules (LLP 1191 D2.3): each document keeps its import map and
