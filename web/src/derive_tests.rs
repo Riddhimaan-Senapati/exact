@@ -337,6 +337,25 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
 }
 
 #[test]
+fn only_a_complete_set_of_record_fields_compares_the_whole_slot() {
+    let compiled = contract::compile(
+        r#"type Range = { start: number, end: number, scale: number }
+component App:
+  state span = Range(start=3, end=8, scale=2)
+  derive length = span.end - span.start
+  derive width = (span.end - span.start) * span.scale
+  view:
+    text `${length} ${width}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let deps = |i: usize| inputs(&plan, plan.derives[i].body, &Scope::default()).unwrap();
+    assert_eq!(deps(0), ["s0?.[0]", "s0?.[1]"]);
+    assert_eq!(deps(1), ["s0"]);
+}
+
+#[test]
 fn literal_membership_only_depends_on_the_selection() {
     let compiled = contract::compile(
         r#"component App:

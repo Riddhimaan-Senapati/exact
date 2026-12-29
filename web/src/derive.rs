@@ -178,6 +178,7 @@ pub(crate) fn binding_inputs(
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
     let mut forwarded = false;
+    let mut records = BTreeMap::new();
     let mut pending = vec![(code, 0)];
     let mut seen = BTreeSet::new();
     while let Some((code, offset)) = pending.pop() {
@@ -250,12 +251,35 @@ pub(crate) fn binding_inputs(
                 },
             };
             let collection = direct && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive);
-            inputs.insert(projected(&ops[at + 1..], value, collection));
+            let rest = &ops[at + 1..];
+            if i.op == Opcode::LoadSlot
+                && value.starts_with('s')
+                && rest
+                    .first()
+                    .is_some_and(|i| i.op == Opcode::Field && i.args[0] == 0)
+            {
+                let ty = plan.type_(plan.slots[id as usize].ty);
+                if ty.kind == exact_plan::TypeKind::Record && ty.fields.len > 1 {
+                    records.insert(value.clone(), ty.fields.len);
+                }
+            }
+            inputs.insert(projected(rest, value, collection));
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
+    }
+    // Comparing a record covers exactly its direct fields. A partial read must
+    // still ignore changes to siblings, including fields read only in part.
+    for (slot, count) in records {
+        let field = |i| format!("{slot}?.[{i}]");
+        if count as usize <= inputs.len() && (0..count).all(|i| inputs.contains(&field(i))) {
+            for i in 0..count {
+                inputs.remove(&field(i));
+            }
+            inputs.insert(slot);
+        }
     }
     Ok(BindingInputs {
         values: inputs.into_iter().collect(),
