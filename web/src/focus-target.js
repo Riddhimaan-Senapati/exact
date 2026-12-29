@@ -96,20 +96,21 @@ function liveTargets(nodes){
 let commandVisit=null;
 function commandTargets({nodes,rows},key){
   const row=focusRowTargets(rows,key,nodes);
-  const only=keep=>new Set([...nodes].filter(keep));
+  const only=(keep,targets=nodes)=>new Set([...targets].filter(keep));
   if(commandVisit!==null&&commandVisit!==routeTop()[0]){
     const under=node=>node.closest('UNDER');
     if(row&&![...row].some(under))return row;
     const opened=only(node=>!under(node));
     if(opened.size)return opened;
   }
-  if(row)return row;
+  // A fallback row can belong to a different page.
+  if(row&&row===rows.get(key))return row;
   const own=page=>page?.dataset.k?.replace(/^n[0-9]+/,'').slice(0,-1);
   const holds=page=>own(page)&&key?.startsWith(own(page));
   return only(node=>{
     const page=node.closest('PAGE');
     return holds(page)||!inCoveredPage(node)&&(!own(page)||![...r.querySelectorAll('COVERED')].some(holds));
-  });
+  },row);
 }
 
 /*}else{*//*}covered*/function focusById(id,key/*control.target-arg*/){
