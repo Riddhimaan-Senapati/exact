@@ -26,8 +26,8 @@ mod selection_sites;
 #[path = "style_sites.rs"]
 mod style_sites;
 
-pub(crate) use admission_sites::check_saved_host_support;
 pub use admission_sites::{binding_declarations, by_message, cache_only_image, unheeded_uses};
+pub(crate) use admission_sites::{check_saved_host_support, reorder_refusals};
 pub use component_locations::ComponentLocations;
 pub use development_table::{DevelopmentLocation, DevelopmentTable};
 
@@ -379,6 +379,17 @@ impl SourceMap {
         needed_locally: bool,
         check_secondary: bool,
     ) -> Result<Option<PublicationDeclarations>, String> {
+        self.publication_declarations_excluding(plan, needed_locally, check_secondary, &[])
+    }
+
+    /// TypeScript declarations for `app.ts`, omitting sources that compiled Rust code exports.
+    pub fn publication_declarations_excluding(
+        &self,
+        plan: &exact_plan::Plan,
+        needed_locally: bool,
+        check_secondary: bool,
+        rust_sources: &[String],
+    ) -> Result<Option<PublicationDeclarations>, String> {
         let exports = self
             .sources
             .app_design_source
@@ -404,7 +415,7 @@ impl SourceMap {
         let text = crate::typescript_exporting(
             widget_plan.as_ref().unwrap_or(plan),
             exports.as_deref(),
-            &[],
+            rust_sources,
         )?;
         Ok(Some(PublicationDeclarations {
             text,
@@ -433,7 +444,10 @@ impl SourceMap {
         let mut calls = self.sites.share_files.keys();
         let manifest = self.sources.manifest.as_ref();
         manifest
-            .filter(|_| calls.any(|&call| !skips_share(plan, call, host, true)))
+            .filter(|_| {
+                matches!(host, "ios" | "windows") && !self.sites.shown_files.is_empty()
+                    || calls.any(|&call| !skips_share(plan, call, host, true))
+            })
             .map_or_else(Default::default, |m| crate::grants::share(m))
     }
 
