@@ -1214,8 +1214,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
     const EMBED_MODAL: &str = "||!!(typeof document==='object'&&document.querySelector?.('dialog:modal')&&!r.closest?.('dialog:modal'))";
     let arrival_overlay = [pick(overlay, OVERLAY), pick(embed, EMBED_MODAL)].concat();
-    // A navigationSplit push moves focus into the detail. Adaptive columns
-    // keep focus in an interactive list while its selected detail changes.
+    // Adaptive columns keep list focus. A navigationSplit push focuses the detail.
     let bound = pick(split::bound(plan), ":not([data-route-width])");
     let except = choose(declared, ":not([data-route-list])", bound);
     let inactive = format!("[data-route-top=false]{except}");

@@ -1,6 +1,7 @@
 function routeArrive(visit/*list-focus{*/,field/*}else{*//*}list-focus*/){
   /*native-pop{*/entry/*}else{*/const entry/*}native-pop*/=historyEntry();
-  requestAnimationFrame(()=>{
+  /*list-focus{*/const retained=field?.matches('[data-route-list] [autofocus]')&&field;
+  (retained?queueMicrotask:requestAnimationFrame)/*}else{*/requestAnimationFrame/*}list-focus*/(()=>{
     const active=/*embed{*/r.getRootNode()/*}else{*/document/*}embed*/.activeElement;
     if(routeTop()!==visit||historyEntry()!==/*native-pop{*/entry/*}else{*/entry/*}native-pop*/||active?.isConnected&&!active.matches('body,[inert],[inert] */*arrival.cover*/')/*arrival.overlay*/)return;
     const pane=/*arrival.pane*/;
@@ -9,9 +10,9 @@ function routeArrive(visit/*list-focus{*/,field/*}else{*//*}list-focus*/){
       el.focus({preventScroll:true});
       if(el.matches(':focus'))return;
     }
-    /*list-focus{*/if(field?.matches('[data-route-list] [autofocus]')&&routeVisible(field)){
-      field.focus({preventScroll:true});
-      if(field.matches(':focus'))return;
+    /*list-focus{*/if(retained?.autofocus&&r.contains(retained)&&routeVisible(retained)){
+      retained.focus({preventScroll:true});
+      if(retained.matches(':focus'))return;
     }
     /*}else{*//*}list-focus*//*}else{*//*}arrival-autofocus*//*headings{*/const heading=pane?.querySelector(':scope>header :is(h1,h2,h3,h4,h5,h6,[role=heading])');
     /*}else{*//*}headings*/const node=/*headings{*/routeVisible(heading)?heading:/*}else{*//*}headings*/pane;

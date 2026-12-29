@@ -272,15 +272,13 @@ component App:
       await page.goto(url.href);
       const field = page.getByLabel('Filter');
       await field.fill(query);
-      await field.press('Enter');
+      await page.keyboard.press('Enter');
+      if (expected === 'filter') await page.keyboard.type('bc');
       await page.getByTestId('results').waitFor();
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
       expect(await read(page, 'edits')).toBe('1');
       expect(await page.getByTestId(expected).evaluate(node => node.matches(':focus'))).toBe(true);
-      if (expected === 'filter') {
-        await page.keyboard.type('bc');
-        expect(await field.inputValue()).toBe('abc');
-      }
+      if (expected === 'filter') expect(await field.inputValue()).toBe('abc');
     }
   }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out, path))) : undefined);
 }, 30000);
