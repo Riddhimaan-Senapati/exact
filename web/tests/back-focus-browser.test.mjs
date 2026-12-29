@@ -339,6 +339,18 @@ component App:
         await click('button', 'Ask');
         await visit('Emoji', '/picker');
         expect(await leave('Leave picker')).toBe('Emoji');
+        // Move focus while Back waits. The next key still edits the chosen field.
+        const other = page.getByRole('textbox', {name: 'Other'});
+        await visit('Setup', '/setup');
+        expect(await leave('Leave setup', {before: () => other.focus()})).toBe('Other');
+        await page.keyboard.type('B');
+        expect(await other.inputValue()).toBe('B');
+        // If that control loses focus, the recorded opener still wins.
+        await visit('Setup', '/setup');
+        expect(await leave('Leave setup', {before: async () => {
+          await other.fill('A');
+          await other.blur();
+        }})).toBe('Setup');
         // A later turn can ask while the traversal is pending.
         await visit('Emoji', '/picker');
         expect(await leave('Leave picker', {before: () => click('button', 'Ask')})).toBe('Draft');

@@ -47,7 +47,8 @@ else if(changed)routeBlur.restore=null;
   /*gate-sweep{*/if(changed&&++passes>resources.length)throw Error('resource gate cycle');}while(changed);/*}else{*//*}gate-sweep*/
 }/*}else{*/function routeGates(){forced.clear();}/*}route-gates*//*}else{*//*}route-delivery*/
 /*native-pop{*/function routePop({key}){
-  const request=pending={key,visit:routeTop()};requests.set(key,request);
+  const request=pending={key,visit:routeTop()/*auth-fence{*//*focus-claim{*/,generation:routeAuthGen/*}else{*//*}focus-claim*//*}else{*//*}auth-fence*/};requests.set(key,request);
+  /*focus-claim{*/queueMicrotask(()=>{if(pending===request)request.focus=r.getRootNode().activeElement;});/*}else{*//*}focus-claim*/
   const release=()=>{if(pending===request)pending=null;if(requests.get(key)===request)requests.delete(key);};
   try{
     const result=navigation.traverseTo(key);
@@ -99,6 +100,8 @@ else if(changed)routeBlur.restore=null;
       stamp(url);
       /*private-rows{*/savePaths/*}else{*/writeRecord/*}private-rows*/({focus,focusVisit,focusFrame,scroll});
     }else /*}else{*//*}shell-travel*/stamp(url/*retry-receipt{*/,false,true/*}else{*//*}retry-receipt*/);
+    /*auth-fence{*//*focus-claim{*/if(request.generation===routeAuthGen)/*}else{*//*}focus-claim*//*}else{*//*}auth-fence*/
+    /*focus-claim{*/if(active&&top===request.visit&&'focus' in request&&request.focus!==r.getRootNode().activeElement)r._claim=true;/*}else{*//*}focus-claim*/
   }else/*}else{*//*}native-pop*/{/*native-pop{*/requests.clear();pending=null;/*}else{*//*}native-pop*/
 /*continuation{*/    /*route-scroll{*/previous=routeTop();/*}else{*//*}route-scroll*/
 /*}else{*//*}continuation*/    /*slide{*/return routeSlide(()=>{
