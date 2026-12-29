@@ -89,6 +89,7 @@ impl State {
         p: &Plan,
         changes: &BTreeMap<usize, Value>,
         changed: &mut BTreeSet<usize>,
+        observed: impl Fn(usize) -> bool,
     ) {
         let base = self.graph.clock_source() + 1;
         for (&cell, current) in changes {
@@ -98,17 +99,23 @@ impl State {
                 continue;
             };
             let fields = p.type_(row.ty).fields;
+            let records = match (&self.graph.slots[cell].value, current) {
+                (Value::Record(old), Value::Record(new)) => Some((old, new)),
+                _ => None,
+            };
             for (i, field) in fields.iter().enumerate() {
-                let same = match (&self.graph.slots[cell].value, current) {
-                    (Value::Record(old), Value::Record(new)) => old
-                        .get(i)
-                        .zip(new.get(i))
-                        .is_some_and(|(a, b)| exact_core_eval::equivalent(a, b)),
-                    _ => false,
-                };
-                if !same {
-                    changed.insert(base + field.0 as usize);
+                let id = base + field.0 as usize;
+                if let Some((a, b)) = records.and_then(|(old, new)| old.get(i).zip(new.get(i))) {
+                    // Newly mounted sites read the candidate value directly.
+                    // Check for existing readers before walking a rebuilt list.
+                    if exact_core_eval::same(a, b)
+                        || !observed(id)
+                        || exact_core_eval::equivalent(a, b)
+                    {
+                        continue;
+                    }
                 }
+                changed.insert(id);
             }
         }
     }

@@ -877,7 +877,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     None
                 };
                 if DATA && state.project_fields {
-                    state.changed_fields(&self.plan, &candidate.changes, &mut changed);
+                    state.changed_fields(&self.plan, &candidate.changes, &mut changed, |id| {
+                        let field = exact_core::small_set([id]);
+                        region.reads_any(&field) || windows.is_some_and(|w| w.reads_changed(&field))
+                    });
                 }
                 let reads_changed = region.reads_any(&changed);
                 let inputs_changed =
