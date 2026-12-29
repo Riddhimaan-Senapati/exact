@@ -440,3 +440,26 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn forwarding_a_checked_derive_needs_no_temporary() {
+    let compiled = contract::compile(
+        r#"type Row = { label: string }
+component App:
+  state title = "title"
+  derive row = Row(label=title + "!")
+  derive label = row.label
+  view:
+    text label
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    assert!(read_may_refuse(&plan, 0));
+    let mut scope = Scope::default();
+    scope.turns = true;
+    scope.ordered = true;
+    let body = crate::expr::lower(&plan, plan.derives[1].body, &scope).unwrap();
+    assert_eq!(body, "d0('')[0]");
+}

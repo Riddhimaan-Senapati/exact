@@ -40,10 +40,18 @@ pub(super) fn lower_ops(
         && ops
             .iter()
             .any(|i| i.op == Opcode::Call && i.args[0] == Stdlib::FormatNumber as u64);
+    // A lone derive followed by field reads already runs once and in order.
+    let projection = || {
+        ops.first().is_some_and(|i| i.op == Opcode::LoadDerive)
+            && ops[1..]
+                .iter()
+                .all(|i| matches!(i.op, Opcode::Field | Opcode::Return))
+    };
     let ordered = scope.page
         || transactional
             && !scope.alternatives
             && (scope.ordered || action)
+            && !projection()
             && ops.iter().any(|i| printer::ordered_instruction(plan, i));
     let join_lists = ordered && ops.iter().any(printer::joins_strings);
     let counted = scope.page || action && ops.iter().any(printer::joins_lists);
