@@ -55,8 +55,10 @@ function routeSplitCleanup(){
   routeSplitObserve(null);
 }
 function splitAttribute(node,name,value){
-  const text=String(value),element=Element.prototype;
+  const text=String(value);
+  /*split-form{*/const element=Element.prototype;
   if(element.getAttribute.call(node,name)!==text)element.setAttribute.call(node,name,text);
+  /*}else{*/if(node.getAttribute(name)!==text)node.setAttribute(name,text);/*}split-form*/
 }
 const splitRouteIndex=new Map(routeRows.map((row,i)=>[row.name,i]));
 const splitStyle=node=>/*split-form{*/node instanceof HTMLFormElement?Reflect.get(HTMLElement.prototype,'style',node):/*}else{*//*}split-form*/node.style;
