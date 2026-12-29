@@ -151,15 +151,21 @@ pub(super) fn proof_read(
     option: bool,
 ) -> super::Checked<Entry> {
     let d = &plan.derives[id as usize];
-    let owner = scope.owner(plan, d.owner)?;
     let cache = &scope.proofs.as_ref().expect("proof scope").derives;
     let key = (id, kind);
-    if !cache.borrow().contains_key(&key) {
+    let mut proofs = cache.borrow();
+    let (value, id_text) = if let Some(answer) = proofs.get(&key) {
+        // Every read needs a visible owner. Only lowering needs a copy of its scope.
+        scope.owner_offset(plan, d.owner)?;
+        answer
+    } else {
+        drop(proofs);
+        let owner = scope.owner(plan, d.owner)?;
         let entry = lower_checked(plan, d.body, &owner, None, &mut false, None)?;
         cache.borrow_mut().insert(key, (entry.value, entry.id_text));
-    }
-    let proofs = cache.borrow();
-    let (value, id_text) = &proofs[&key];
+        proofs = cache.borrow();
+        &proofs[&key]
+    };
     // The short derive name hides the cost of copying its expanded ID.
     if kind == ProofKind::IdText {
         scope.spend(match id_text.as_deref() {

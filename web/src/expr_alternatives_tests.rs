@@ -395,6 +395,10 @@ component Label(target: string):
     assert_eq!(copies.len(), 4);
     let read = || crate::expr::id_text(&plan, code, &copies[3]);
     assert!(read().is_some());
+    // A cached prop still belongs to the component that declared it.
+    let mut outside = copies[3].clone();
+    outside.frames.clear();
+    assert!(crate::expr::id_text(&plan, code, &outside).is_none());
     // A derive name fits, but the cached label text does not.
     let spent = copies[0].budget.as_ref().unwrap();
     copies[0].spend(BUDGET - spent.get() - 8).unwrap();
