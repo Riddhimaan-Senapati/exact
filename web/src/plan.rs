@@ -439,7 +439,7 @@ pub(crate) struct Facts {
     mouse_offsets: OnceCell<bool>,
     pub(crate) derive_transaction: OnceCell<bool>,
     pub(crate) dynamic_setter: Cell<bool>,
-    pub(crate) changing_mode: OnceCell<bool>,
+    pub(crate) mode_pins: OnceCell<crate::mode::Pins>,
     pub(crate) mode_literals: RefCell<BTreeMap<(u32, u32), Option<String>>>,
     pub(crate) mode_tuples: RefCell<BTreeMap<u32, crate::mode::Tuples>>,
     pub(crate) window_pins: OnceCell<bool>,

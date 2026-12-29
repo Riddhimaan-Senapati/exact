@@ -42,12 +42,29 @@ fn literal_value(plan: &Plan, code: Code) -> Option<String> {
     body.writes.is_empty().then_some(pin)
 }
 
-pub(crate) fn changing(plan: &Plan) -> bool {
-    *plan.facts.changing_mode.get_or_init(|| {
-        plan.bindings
-            .iter()
-            .any(|b| pin(&b) && literal(plan, b.expr).is_none())
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Pins {
+    Absent,
+    Fixed,
+    Changing,
+}
+
+// The same pass that finds a changing mode can rule out pins on every ancestor.
+fn pins(plan: &Plan) -> Pins {
+    *plan.facts.mode_pins.get_or_init(|| {
+        let mut found = Pins::Absent;
+        for b in plan.bindings.iter().filter(pin) {
+            if literal(plan, b.expr).is_none() {
+                return Pins::Changing;
+            }
+            found = Pins::Fixed;
+        }
+        found
     })
+}
+
+pub(crate) fn changing(plan: &Plan) -> bool {
+    pins(plan) == Pins::Changing
 }
 
 pub(crate) fn retained(plan: &Plan) -> bool {
@@ -79,6 +96,9 @@ pub(crate) fn ancestry<'a>(
 }
 
 fn chain(plan: &Plan, site: NodesId) -> Vec<Pin> {
+    if pins(plan) == Pins::Absent {
+        return Vec::new();
+    }
     let mut pins = Vec::new();
     for site in ancestry(plan, Some(site)) {
         let node = plan.node(site);
@@ -113,7 +133,7 @@ pub(crate) fn control_tuples(plan: &Plan, site: NodesId) -> Tuples {
 }
 
 pub(crate) fn has_pin(plan: &Plan, site: NodesId) -> bool {
-    style(plan, &plan.node(site), StyleId::Mode).is_some()
+    pins(plan) != Pins::Absent && style(plan, &plan.node(site), StyleId::Mode).is_some()
 }
 
 pub(crate) fn inputs(plan: &Plan, site: NodesId) -> Vec<Code> {
@@ -230,6 +250,9 @@ pub(crate) fn compose(plan: &Plan, site: NodesId, scope: &Scope) -> Lowered<(Str
 // A boundary writes its scoped expression. Descendants need only its
 // possible tuples, which are independent of the current row bindings.
 pub(crate) fn view_mode(plan: &Plan, site: NodesId, scope: &Scope) -> Lowered<(String, Tuples)> {
+    if pins(plan) == Pins::Absent {
+        return compose(plan, site, scope);
+    }
     let Some(owner) = ancestry(plan, Some(site)).find(|&id| has_pin(plan, id)) else {
         return compose(plan, site, scope);
     };
