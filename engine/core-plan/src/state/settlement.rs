@@ -1123,7 +1123,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             })
             .transpose()
             .map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
-            let timer_updates = if const { SELECT & crate::TIMERS != 0 } && !state.timers.is_empty()
+            let timer_updates = if const { SELECT & crate::TIMERS != 0 }
+                && !state.timers.is_empty()
+                && (!questions.is_empty() || timers::changed(state, &candidate.changes))
             {
                 timers::gate_step::<DATA>(
                     &self.plan,
@@ -1134,7 +1136,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 )
                 .map_err(|e| refuse(e, CoreFault::InvalidPlan))?
             } else {
-                Vec::new()
+                timers::GateStep::default()
             };
             let work = if !DATA || (questions.is_empty() && mutation_changes.is_none()) {
                 None

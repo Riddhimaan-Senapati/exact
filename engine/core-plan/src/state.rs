@@ -171,6 +171,7 @@ struct State {
     #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
     stopped_key: bool,
     timers: Vec<timers::TimerSlot>,
+    timer_reads: Box<[usize]>,
     /// Each mounted framed instance's own timers (`component_def_timers`).
     instance_timers: timers::Instances,
     split_geometry: Option<exact_core_eval::routes::ViewportGeometry>,
@@ -850,7 +851,7 @@ struct PreparedEffects {
     /// For each command that names an action for its result.
     #[cfg(any(not(exact_core_product), exact_reveal_results))]
     around: Vec<reveals::Around>,
-    timer_updates: Vec<timers::TimerUpdate>,
+    timer_updates: timers::GateStep,
     instance_timers: Option<timers::Instances>,
     live_times: Option<Box<crate::live_time::LiveTimes>>,
 }
@@ -927,7 +928,7 @@ fn install<const DATA: bool, const SELECT: u32>(
                 effects.live_times,
             )
         }
-        None => (Vec::new(), Vec::new(), None, None),
+        None => (Vec::new(), timers::GateStep::default(), None, None),
     };
     #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
     {
@@ -973,7 +974,7 @@ fn install<const DATA: bool, const SELECT: u32>(
     }
     prepared.candidate.install(&mut state.graph);
     if const { SELECT & crate::TIMERS != 0 } && !timer_updates.is_empty() {
-        timers::apply(&mut state.timers, timer_updates);
+        timers::apply(state, timer_updates);
     }
     if let Some(instance_timers) = instance_timers {
         state.instance_timers = instance_timers;

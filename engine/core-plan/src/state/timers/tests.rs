@@ -324,25 +324,44 @@ fn computed_after_delay_is_read_at_arm_and_rearm_and_refuses_a_bad_value() {
 fn timers_sharing_a_gate_reuse_its_read_set() {
     let allocations = |count| {
         let mut source = String::from(
-            "component App\n  state active = false\n  action enable\n    active = true\n",
+            "component App
+  state active = false
+  state ready = false
+  action toggle
+    ready = !ready
+  action enable
+    active = true
+",
         );
         for i in 0..count {
             source.push_str(&format!(
-                "  task pulse{i} when active\n    every(100, enable)\n"
+                "  task pulse{i} when active && ready\n    every(100, enable)\n"
             ));
         }
         source.push_str("  view\n    text \"Ready\"\n");
         let p = contract::compile(&source).unwrap();
-        let s = crate::boot(&p, 1, Constraints::new(320, 240)).unwrap();
+        let mut s = crate::boot(&p, 1, Constraints::new(320, 240)).unwrap();
         let state = s.state.as_ref().unwrap();
         assert_eq!(state.timers.len(), count);
-        crate::state::work_tests::allocations(|| {
+        let shared = crate::state::work_tests::allocations(|| {
             let updates = gate_step::<true>(&p, state, &BTreeMap::new(), None, 0.).unwrap();
             assert!(updates.is_empty());
-        })
+        });
+        let toggle = ActionsId(0);
+        let unrelated = crate::state::work_tests::allocations(|| {
+            s.action(toggle, &[]).unwrap();
+        });
+        s.action(toggle, &[]).unwrap();
+        // Enabling starts reading ready, even though no timer arms yet.
+        s.action(ActionsId(1), &[]).unwrap();
+        assert_eq!(s.due(), None);
+        s.action(toggle, &[]).unwrap();
+        assert_eq!(s.due(), Some((100., crate::Due::Timer(0))));
+        (shared, unrelated)
     };
-    let one = allocations(1);
-    let many = allocations(32);
+    let (one, idle) = allocations(1);
+    let (many, idle_many) = allocations(32);
+    assert_eq!(idle, idle_many);
     assert!(
         many < 32 * one,
         "{one} allocations for one gate, {many} for 32"

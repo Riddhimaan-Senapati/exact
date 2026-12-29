@@ -106,8 +106,32 @@ pub(super) fn init<const DATA: bool>(
     let changes = BTreeMap::new();
     let updates = gate_step::<DATA>(p, state, &changes, Some(questions), now)
         .map_err(|e| format!("timer boot: {e:?}"))?;
-    apply(&mut state.timers, updates);
+    apply(state, updates);
     Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct GateStep {
+    slots: Vec<TimerUpdate>,
+    reads: Option<Box<[usize]>>,
+}
+
+impl GateStep {
+    pub(super) fn is_empty(&self) -> bool {
+        self.slots.is_empty() && self.reads.is_none()
+    }
+}
+
+// Root gates and keys share one image. If none of its inputs changed,
+// every gate takes the same branch and every armed key stays the same.
+pub(super) fn changed(state: &State, changes: &BTreeMap<usize, Value>) -> bool {
+    #[cfg(not(exact_core_no_std))]
+    if !state.pending_direct_slots.is_empty() {
+        return true;
+    }
+    let reads = |id: &usize| state.timer_reads.binary_search(id).is_ok();
+    state.now_ms != state.settled_ms && reads(&state.graph.clock_source())
+        || changes.keys().any(reads)
 }
 
 /// Evaluate gated/keyed timers against the candidate settled state inside the turn's
@@ -118,11 +142,8 @@ pub(super) fn gate_step<const DATA: bool>(
     changes: &BTreeMap<usize, Value>,
     questions: Option<&BTreeMap<usize, exact_core_data::Question>>,
     now_ms: f64,
-) -> Result<Vec<TimerUpdate>, ActionError> {
-    if state.timers.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut updates = Vec::new();
+) -> Result<GateStep, ActionError> {
+    let mut updates = GateStep::default();
     let mut scope = None;
     for (i, (row, slot)) in p.timers.iter().zip(&state.timers).enumerate() {
         if !(row.gated || row.keyed) {
@@ -134,7 +155,12 @@ pub(super) fn gate_step<const DATA: bool>(
             s
         });
         if let Some(update) = transition::<DATA>(p, state, i, slot, scope, now_ms)? {
-            updates.push(update);
+            updates.slots.push(update);
+        }
+    }
+    if let Some(scope) = scope {
+        if !scope.reads.iter().eq(state.timer_reads.iter()) {
+            updates.reads = Some(scope.reads.into_iter().collect());
         }
     }
     Ok(updates)
@@ -224,9 +250,12 @@ pub(super) fn transition<const DATA: bool>(
     }))
 }
 
-pub(super) fn apply(timers: &mut [TimerSlot], updates: Vec<TimerUpdate>) {
-    for u in updates {
-        apply_update(&mut timers[u.index], u);
+pub(super) fn apply(state: &mut State, updates: GateStep) {
+    if let Some(reads) = updates.reads {
+        state.timer_reads = reads;
+    }
+    for u in updates.slots {
+        apply_update(&mut state.timers[u.index], u);
     }
 }
 
