@@ -444,9 +444,19 @@ pub(crate) fn shared_inputs<'a>(
                         inputs.number_within |= !valid;
                     } else if !strict
                         && read.is_some()
+<<<<<<< 87f62581477a76126d4649db772844a3d9b5301a
                         && (!drawing(tag) || syntax == StyleSyntax::Motion)
                     {
                         // Each call checks the strings that it supplies.
+=======
+                        && (!drawing(tag) || syntax == values::StyleSyntax::Motion)
+                    {
+                        // Each call checks the strings that it supplies (including SVG transition templates).
+                        continue;
+                    } else if matches!(target, AttrTarget::Flex)
+                        && provably_valid_literal_flex(a, &derives, &shadowed)
+                    {
+>>>>>>> 74cb7947586f9ac8028d0db15f7fa4826416c75b
                         continue;
                     } else if let (AttrTarget::Styles(rows), Some(_)) = (&target, read) {
                         let prop = crate::components_svg_tint::direct_svg_tint_prop(
@@ -497,6 +507,7 @@ pub(crate) fn shared_inputs<'a>(
     Some(inputs)
 }
 
+<<<<<<< 87f62581477a76126d4649db772844a3d9b5301a
 /// Whether a box shorthand has one value for every side, whichever way its choices go. A string
 /// that the caller supplies can hold several, which only expansion splits. A number that is not
 /// constant must be the whole length: the web prints no other template at run time.
@@ -506,61 +517,7 @@ fn one_side(
     derives: &BTreeMap<String, Expr>,
     shadowed: &BTreeSet<&str>,
     number: &dyn Fn(&Expr) -> bool,
-) -> bool {
-    use exact_kernel_style::style::sides;
-    let hidden = |value: &Expr| {
-        let mut reads = value.walk();
-        reads.any(|e| matches!(e, Expr::Ident(id, _) if shadowed.contains(id.as_str())))
-    };
-    if hidden(value) {
-        return false;
-    }
-    let value = contract_syntax::inline::subst_values(value, derives);
-    if hidden(&value) {
-        return false;
-    }
-    let body = |name: &str| Some(&file.fns.iter().find(|f| f.name == name)?.body);
-    let one = |text: &String| sides::values(text).len() == 1 && !sides::elliptical(text);
-    // `texts` spells a live number as `x`.
-    let length = |text: &String| {
-        let unit = text.strip_prefix('-').unwrap_or(text).strip_prefix('x');
-        unit.is_some_and(|unit| unit == "%" || unit.bytes().all(|b| b.is_ascii_alphabetic()))
-    };
-    let mut results = style_results(&value);
-    results.all(
-        |result| match crate::shorthands::texts(result, &body, &|_| false) {
-            Some(constant) => constant.iter().all(one),
-            None => crate::shorthands::texts(result, &body, &|e| e.is_some_and(number))
-                .is_some_and(|live| live.iter().all(length)),
-        },
-    )
-}
-
-/// Whether an element has a `transform`, whose rows depend on what its `transition` names.
-fn transforms(attrs: &[Attr], file: &contract_syntax::File) -> bool {
-    let transform = |a: &Attr| a.name == "transform";
-    attrs.iter().any(|a| {
-        transform(a)
-            || a.name == "class" && file.styles.iter().any(|s| s.attrs.iter().any(transform))
-    })
-}
-
-/// Whether each result of a `flex` is a literal, or a derive that is one. Lowering needs the
-/// text to split it into longhands.
-fn literal_flex(value: &Expr, derives: &BTreeMap<&str, &Expr>, shadowed: &BTreeSet<&str>) -> bool {
-    crate::components_frames::scoped_style_results(value).all(|(result, bound)| {
-        let result = match result {
-            Expr::Ident(id, _)
-                if !shadowed.contains(id.as_str()) && !bound.contains(&id.as_str()) =>
-            {
-                derives.get(id.as_str()).copied().unwrap_or(result)
-            }
-            _ => result,
-        };
-        matches!(result, Expr::Str(..) | Expr::Number(..))
-    })
-}
-
+=======
 /// The most combinations of input values that one style's check tries.
 const MAX_COMBINATIONS: usize = 64;
 
@@ -659,6 +616,230 @@ impl<'a> BoundedNumbers<'a> {
                 valid(&subst_values(&value, &inputs.collect()))
             })
     }
+}
+
+/// Whether a `StyleSyntax::Sides` attribute expression is provably a single non-elliptical
+/// value on every reachable branch without reading any arbitrary string parameter.
+fn is_provable_single_value_sides_expr<'a>(
+    name: &str,
+    value: &'a Expr,
+    file: &'a contract_syntax::File,
+    props: &BTreeMap<&str, &contract_types::Ty>,
+    derives: &BTreeMap<&str, &'a Expr>,
+>>>>>>> 74cb7947586f9ac8028d0db15f7fa4826416c75b
+) -> bool {
+    use exact_kernel_style::style::sides;
+    let hidden = |value: &Expr| {
+        let mut reads = value.walk();
+        reads.any(|e| matches!(e, Expr::Ident(id, _) if shadowed.contains(id.as_str())))
+    };
+    if hidden(value) {
+        return false;
+    }
+    let value = contract_syntax::inline::subst_values(value, derives);
+    if hidden(&value) {
+        return false;
+    }
+    let body = |name: &str| Some(&file.fns.iter().find(|f| f.name == name)?.body);
+    let one = |text: &String| sides::values(text).len() == 1 && !sides::elliptical(text);
+    // `texts` spells a live number as `x`.
+    let length = |text: &String| {
+        let unit = text.strip_prefix('-').unwrap_or(text).strip_prefix('x');
+        unit.is_some_and(|unit| unit == "%" || unit.bytes().all(|b| b.is_ascii_alphabetic()))
+    };
+    let mut results = style_results(&value);
+    results.all(
+        |result| match crate::shorthands::texts(result, &body, &|_| false) {
+            Some(constant) => constant.iter().all(one),
+            None => crate::shorthands::texts(result, &body, &|e| e.is_some_and(number))
+                .is_some_and(|live| live.iter().all(length)),
+        },
+    )
+}
+
+/// Whether an element has a `transform`, whose rows depend on what its `transition` names.
+fn transforms(attrs: &[Attr], file: &contract_syntax::File) -> bool {
+    let transform = |a: &Attr| a.name == "transform";
+    attrs.iter().any(|a| {
+        transform(a)
+            || a.name == "class" && file.styles.iter().any(|s| s.attrs.iter().any(transform))
+    })
+}
+
+/// Whether each result of a `flex` is a literal, or a derive that is one. Lowering needs the
+/// text to split it into longhands.
+fn literal_flex(value: &Expr, derives: &BTreeMap<&str, &Expr>, shadowed: &BTreeSet<&str>) -> bool {
+    crate::components_frames::scoped_style_results(value).all(|(result, bound)| {
+        let result = match result {
+            Expr::Ident(id, _)
+                if !shadowed.contains(id.as_str()) && !bound.contains(&id.as_str()) =>
+            {
+                derives.get(id.as_str()).copied().unwrap_or(result)
+            }
+            _ => result,
+        };
+        matches!(result, Expr::Str(..) | Expr::Number(..))
+    })
+}
+
+<<<<<<< 87f62581477a76126d4649db772844a3d9b5301a
+/// The most combinations of input values that one style's check tries.
+const MAX_COMBINATIONS: usize = 64;
+
+/// What the numeric styles of a component can read and still have a known set of values.
+struct BoundedNumbers<'a> {
+    cx: crate::cx::LowerCx,
+    /// Each prop and state by its type.
+    inputs: BTreeMap<&'a str, &'a contract_types::Ty>,
+    /// Each derive in terms of `inputs`.
+    derives: BTreeMap<String, Expr>,
+}
+
+impl<'a> BoundedNumbers<'a> {
+    fn of(
+        c: &'a Component,
+        types: &'a contract_types::ComponentTypes,
+        props: &BTreeMap<&'a str, &'a contract_types::Ty>,
+    ) -> Self {
+        let states = c.states.iter().map(|s| s.name.as_str()).zip(&types.slots);
+        let mut inputs = props.clone();
+        inputs.extend(states);
+        let derives = contract_syntax::inline::resolved_derives(c).unwrap_or_default();
+        let mut derives: BTreeMap<_, _> = derives
+            .into_iter()
+            .map(|(d, value)| (d.name.clone(), value))
+            .collect();
+        // Below a view binder, its name is another value.
+        for (_, bound) in Node::walk(&c.view).flat_map(Node::scoped_child_lists) {
+            for name in bound.iter() {
+                inputs.remove(name);
+                derives.remove(name);
+            }
+        }
+        Self {
+            cx: crate::cx::LowerCx::default(),
+            inputs,
+            derives,
+        }
+    }
+
+    /// Whether `a` is a number that `rows` accept for every value of the inputs it reads.
+    /// Its results are constant, or its inputs are `bool`s and enums with few combinations.
+    fn are_valid(
+        &self,
+        a: &Attr,
+        name: &str,
+        rows: &[exact_kernel_style::StyleId],
+        file: &contract_syntax::File,
+        shapes: &contract_types::Shapes,
+    ) -> bool {
+        use contract_syntax::inline::subst_values;
+        use contract_types::Ty;
+        let scope = contract_types::Scope::default();
+        let valid = |value: &Expr| {
+            crate::keyframes::constant_number(value, &file.fns).is_some_and(|n| {
+                let literal = Attr {
+                    name: name.to_owned(),
+                    value: Expr::Number(n, a.span),
+                    ..a.clone()
+                };
+                let (cx, ty) = (&self.cx, &Ty::Number);
+                crate::values::check_style_value(cx, &literal, rows, ty, &[], &scope, shapes)
+                    .is_ok()
+            })
+        };
+        let value = subst_values(&a.value, &self.derives);
+        if style_results(&value).all(valid) {
+            return true;
+        }
+        let mut domains = BTreeMap::new();
+        for e in value.walk() {
+            let Expr::Ident(name, span) = e else {
+                continue;
+            };
+            let domain: Vec<_> = match self.inputs.get(name.as_str()) {
+                Some(Ty::Bool) => [false, true].map(|b| Expr::Bool(b, *span)).into(),
+                Some(Ty::Enum(words)) if !words.is_empty() => {
+                    let words = words.iter();
+                    words.map(|w| Expr::Str(w.clone(), *span)).collect()
+                }
+                Some(_) => return false,
+                // A name that the value itself binds; any other does not fold.
+                None => continue,
+            };
+            domains.insert(name, domain);
+        }
+        let sizes = domains.values().map(Vec::len);
+        let combinations = sizes.fold(1, usize::saturating_mul);
+        combinations <= MAX_COMBINATIONS
+            && (0..combinations).all(|mut nth| {
+                let inputs = domains.iter().map(|(name, domain)| {
+                    let value = domain[nth % domain.len()].clone();
+                    nth /= domain.len();
+                    ((*name).clone(), value)
+                });
+                valid(&subst_values(&value, &inputs.collect()))
+            })
+    }
+=======
+/// Whether every result leaf of a `flex` attribute is a valid literal CSS `flex` shorthand
+/// whose three longhands pass `values::flex_component` and `values::check_style_value`.
+fn provably_valid_literal_flex(
+    a: &Attr,
+    derives: &BTreeMap<&str, &Expr>,
+    shadowed: &[&str],
+) -> bool {
+    let rows = [
+        exact_kernel_style::StyleId::FlexGrow,
+        exact_kernel_style::StyleId::FlexShrink,
+        exact_kernel_style::StyleId::FlexBasis,
+    ];
+    let cx = crate::cx::LowerCx::default();
+    let empty_scope = contract_types::Scope::default();
+    let empty_shapes = contract_types::Shapes::default();
+    let mut leaves = crate::components_frames::scoped_style_results(&a.value).peekable();
+    leaves.peek().is_some()
+        && leaves.all(|(leaf, bound)| {
+            let resolved = match leaf {
+                Expr::Ident(id, _)
+                    if !shadowed.contains(&id.as_str()) && !bound.contains(&id.as_str()) =>
+                {
+                    derives.get(id.as_str()).copied().unwrap_or(leaf)
+                }
+                _ => leaf,
+            };
+            matches!(resolved, Expr::Str(..) | Expr::Number(..))
+                && rows.iter().enumerate().all(|(idx, row)| {
+                    let Ok(comp) = crate::values::flex_component(resolved, idx) else {
+                        return false;
+                    };
+                    let ty = match comp {
+                        Expr::Number(..) => contract_types::Ty::Number,
+                        Expr::Str(..) => contract_types::Ty::String,
+                        _ => return false,
+                    };
+                    if idx < 2 && ty.is_string() {
+                        return false;
+                    }
+                    let probe = Attr {
+                        name: a.name.clone(),
+                        value: comp,
+                        span: a.span,
+                        written: a.written,
+                    };
+                    crate::values::check_style_value(
+                        &cx,
+                        &probe,
+                        std::slice::from_ref(row),
+                        &ty,
+                        &[],
+                        &empty_scope,
+                        &empty_shapes,
+                    )
+                    .is_ok()
+                })
+        })
+>>>>>>> 74cb7947586f9ac8028d0db15f7fa4826416c75b
 }
 
 /// Keep literals and bare names out of the expression cache.
