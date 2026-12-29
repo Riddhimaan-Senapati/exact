@@ -103,6 +103,8 @@ pub mod sensors;
 pub mod shader;
 #[path = "../../packages/translation/src/schema.rs"]
 pub mod translation;
+#[path = "../../packages/vision/src/schema.rs"]
+pub mod vision;
 pub use maps::PACKAGE_ID as MAPS;
 #[path = "../../packages/webview/src/schema.rs"]
 pub mod webview;
@@ -666,6 +668,8 @@ pub const WEB_VAPID: &str = "web.vapidPublicKey";
 pub const VAPID_FORMAT: &str =
     "an uncompressed 65-byte P-256 public key encoded as unpadded base64url";
 pub const PUSH_EVENTS: &str = "pushEvents";
+pub const NOTIFICATION_SHOW: &str = "notificationshow";
+pub const SHOW_REFUSAL: &str = "Only the web reports that a reminder appeared. On iOS, macOS, Android and Linux, pass `tapUrl` to scheduleLocal to open a page when the person taps the reminder.";
 
 /// The uncompressed P-256 point is 65 bytes starting with 04. Check the
 /// base64url prefix and unused final bits. The browser checks the point.
@@ -704,6 +708,7 @@ impl ModuleSchema {
             "badge" => "Use iOS, macOS, Linux or the web to set the number on an icon.",
             "push" => "Use iOS, Android or the web for push registration.",
             "events" => "Remove pushEvents() or use Android or the web.",
+            "show" => SHOW_REFUSAL,
             _ => return Some(reason),
         }.into())
     }
@@ -772,6 +777,14 @@ pub fn routed_reminders(plan: &exact_plan::Plan) -> bool {
     reminds_with(plan, REMINDER_PATH)
 }
 
+/// Where the app hears that one of its reminders appeared.
+pub fn hears_reminders(plan: &exact_plan::Plan) -> Option<&exact_plan::ModuleEventsRow> {
+    plan.module_events.iter().find(|e| {
+        provider_interface(plan.str(e.package)) == NOTIFICATIONS
+            && plan.str(e.declared) == NOTIFICATION_SHOW
+    })
+}
+
 pub fn subscribes_to_push(plan: &exact_plan::Plan) -> bool {
     plan.modules.iter().any(|m| {
         provider_interface(plan.str(m.package)) == NOTIFICATIONS
@@ -811,6 +824,7 @@ pub fn provider_interface(id: &str) -> &str {
             | language_model::PACKAGE_ID
             | calls::PACKAGE_ID
             | login_item::PACKAGE_ID
+            | vision::PACKAGE_ID
             | dictionary::PACKAGE_ID
             | SIGN_IN
             | passkeys::PACKAGE_ID
@@ -865,6 +879,7 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
             | language_model::PACKAGE_ID
             | calls::PACKAGE_ID
             | login_item::PACKAGE_ID
+            | vision::PACKAGE_ID
             | dictionary::PACKAGE_ID
             | passkeys::PACKAGE_ID
             | photos::PACKAGE_ID
@@ -1005,7 +1020,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "macos" | "android" | "web"),
         (login_item::PACKAGE_ID, _, _) => target == "macos",
         (calls::PACKAGE_ID, _, _) => target == "ios",
-        (dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
+        (vision::PACKAGE_ID | dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
             matches!(target, "ios" | "macos")
         }
         (NOTIFICATIONS, "local", SCHEDULE) => {
