@@ -132,13 +132,11 @@ impl GestureRuntime {
             GestureClause::Recognizer { .. } => None,
         });
         // Programs stand in the order of their clauses.
-        for registered in self.programs.values_mut() {
-            let RegisteredProgram::Single { program, .. } = registered else {
+        for pid in super::programs_on(&self.by_gesture, node) {
+            let Some(RegisteredProgram::Single { program, .. }) = self.programs.get_mut(pid) else {
                 continue;
             };
-            if program.node != node
-                || !matches!(program.release, ReleaseRule::CommitThreshold { .. })
-            {
+            if !matches!(program.release, ReleaseRule::CommitThreshold { .. }) {
                 continue;
             }
             // The distance stays: a knee in percent has measured its element.
