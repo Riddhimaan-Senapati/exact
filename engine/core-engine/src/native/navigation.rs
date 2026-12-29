@@ -1,5 +1,6 @@
 //! The navigation tree of a scene: its routes, their bars and the controls in them.
 use super::*;
+use alloc::rc::Rc;
 
 mod items;
 #[cfg(exact_route_flights)]
@@ -45,7 +46,6 @@ pub(crate) struct NavNode {
     children: Vec<u32>,
 }
 
-#[derive(Clone)]
 pub(crate) struct NavRoute {
     node: u32,
     key: Option<u64>,
@@ -59,7 +59,7 @@ pub(crate) struct NavRoute {
 pub(crate) struct NavUpdate {
     pub(crate) props: NavProps,
     children: Option<Vec<u32>>,
-    pub(crate) route: Option<NavRoute>,
+    pub(crate) route: Option<Rc<NavRoute>>,
     #[cfg(exact_route_flights)]
     pub(crate) shared: Option<String>,
 }
@@ -68,7 +68,7 @@ pub(crate) struct NavUpdate {
 pub(crate) struct Navigation {
     column_routes: Box<[u32]>,
     pub(crate) nodes: BTreeMap<u32, NavNode>,
-    pub(crate) routes: BTreeMap<u32, NavRoute>,
+    pub(crate) routes: BTreeMap<u32, Rc<NavRoute>>,
     names: NamedNodes,
     #[cfg(exact_route_flights)]
     shared: shared::SharedNames,
@@ -222,7 +222,7 @@ impl Navigation {
                 format!("navigationBar `{mode}` is unknown; use auto, none, transparent, clear or opaque")
             })?;
             let back = owned(StringProperty::NavigationBack)?;
-            Some(NavRoute {
+            Some(Rc::new(NavRoute {
                 node,
                 key: key.and_then(|s| s.parse().ok()),
                 back,
@@ -234,7 +234,7 @@ impl Navigation {
                         _ => None,
                     }
                 }),
-            })
+            }))
         } else {
             None
         };
@@ -348,7 +348,7 @@ impl Navigation {
     fn cover_roots(&self, reader: &ReaderProjection, numbers: &NodeNumbers, sides: &mut Sides) {
         let entries = || sides.entries.values().map(|(entry, _)| entry);
         let tabbed = entries().any(|entry| entry.stack().is_some());
-        let hidden = |route: &&NavRoute| {
+        let hidden = |route: &&Rc<NavRoute>| {
             let Some((page, _)) = route.key.and_then(|key| sides.entries.get(&key)) else {
                 return false;
             };
