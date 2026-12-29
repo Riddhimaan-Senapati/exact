@@ -3,15 +3,34 @@ use super::*;
 
 pub(super) enum Transport {
     Playing(Box<Playing>),
-    /// Its inputs were refused. It stays silent until its gate closes.
-    Refused,
+    /// Its inputs were refused, or the app went to the background. It stays silent until its
+    /// gate closes.
+    Stopped,
 }
 
 pub(super) struct Playing {
-    inputs: [Value; 4],
+    pattern: Pattern,
     anchor: Segment,
     /// Where the issued hits end, ms.
     until: f64,
+}
+
+/// The committed inputs without the plan's values, so that a host may share its voices between
+/// threads.
+#[derive(PartialEq)]
+struct Pattern {
+    bpm: f64,
+    start: f64,
+    intro: Vec<Step>,
+    /// Each track's length in beats, and its steps.
+    tracks: Vec<(f64, Vec<Step>)>,
+}
+
+#[derive(PartialEq)]
+struct Step {
+    beat: f64,
+    src: String,
+    gain: f64,
 }
 
 /// What an edit keeps of the schedule it replaces.
@@ -21,8 +40,8 @@ struct Edit {
     started: f64,
 }
 
-/// One hit: its time, its beat and its step's fields.
-type Hit<'a> = (f64, f64, &'a [Value]);
+/// One hit: its time, its beat and its step.
+type Hit<'a> = (f64, f64, &'a Step);
 
 type Failure = &'static str;
 
@@ -46,25 +65,22 @@ fn fields(v: &Value) -> Result<&[Value], Failure> {
     Ok(items.as_slice())
 }
 
-impl Playing {
-    /// The hits from `from` until `end`.
-    fn hits(
-        &self,
-        plan: &Plan,
-        from: f64,
-        end: f64,
-        edit: Option<Edit>,
-    ) -> Result<Vec<Hit<'_>>, Failure> {
-        let mut hits = Vec::new();
-        let [tracks, _, start, intro] = &self.inputs;
-        let mut add = |base: f64, span: f64, steps| -> Result<(), Failure> {
+impl Pattern {
+    /// Reads every step, so that one that cannot be played is refused before the count-in.
+    fn read(plan: &Plan, [tracks, bpm, start, intro]: &[Value; 4]) -> Result<Self, Failure> {
+        let bpm = number(bpm)?;
+        let start = number(start)?;
+        if !(30. ..=300.).contains(&bpm) || !(-4. ..=0.).contains(&start) {
+            return Err("Unsupported sequence tempo or count-in");
+        }
+        let read = |span: f64, steps: &Value| -> Result<Vec<Step>, Failure> {
             let steps = list(steps)?;
             if steps.len() > 128 {
                 return Err("Too many sequence steps");
             }
+            let mut result = Vec::with_capacity(steps.len());
             for step in steps {
-                let row = fields(step)?;
-                let [beat, src, gain, group, _, _, _, _, haptic] = row else {
+                let [beat, src, gain, group, _, _, _, _, haptic] = fields(step)? else {
                     return Err("Unsupported sequence step");
                 };
                 let beat = number(beat)?;
@@ -76,14 +92,63 @@ impl Playing {
                 {
                     return Err("Unsupported sequence step");
                 }
-                number(gain)?;
+                let gain = number(gain)?;
                 if src.is_empty() {
                     continue;
                 }
                 if !plan.sounds.iter().any(|row| plan.str(row.src) == src) {
                     return Err("Undeclared sound");
                 }
-                let beat = base + beat;
+                result.push(Step {
+                    beat,
+                    src: src.to_owned(),
+                    gain,
+                });
+            }
+            Ok(result)
+        };
+        let intro = if start < 0. {
+            read(-start, intro)?
+        } else {
+            Vec::new()
+        };
+        let rows = list(tracks)?;
+        if rows.len() > 32 {
+            return Err("Too many sequence tracks");
+        }
+        let mut tracks = Vec::with_capacity(rows.len());
+        for track in rows {
+            let [beats, loops, offset, output, steps] = fields(track)? else {
+                return Err("Invalid sequence track");
+            };
+            let length = number(beats)?;
+            if length < 0.25
+                || number(loops)? != 0.
+                || number(offset)? != 0.
+                || output.as_str() != Some("")
+            {
+                return Err("Unsupported sequence track");
+            }
+            tracks.push((length, read(length, steps)?));
+        }
+        Ok(Self {
+            bpm,
+            start,
+            intro,
+            tracks,
+        })
+    }
+}
+
+impl Playing {
+    /// The hits from `from` until `end`.
+    fn hits(&self, from: f64, end: f64, edit: Option<Edit>) -> Result<Vec<Hit<'_>>, Failure> {
+        let mut hits = Vec::new();
+        let before = edit.as_ref().map_or(self.anchor, |edit| edit.anchor);
+        let mut add = |base: f64, steps| -> Result<(), Failure> {
+            let steps: &[Step] = steps;
+            for step in steps {
+                let beat = base + step.beat;
                 let mut at = self.anchor.time(beat);
                 if let Some(edit) = &edit {
                     // The new tempo can round a beat at the edit to either side of it, so the
@@ -97,38 +162,17 @@ impl Playing {
                     if hits.len() == 256 {
                         return Err("Too many sequence hits");
                     }
-                    hits.push((at, beat, row));
+                    hits.push((at, beat, step));
                 }
             }
             Ok(())
         };
-        let start = number(start)?;
-        if start < 0. {
-            add(start, -start, intro)?;
-        }
-        let tracks = list(tracks)?;
-        if tracks.len() > 32 {
-            return Err("Too many sequence tracks");
-        }
-        for track in tracks {
-            let [beats, loops, offset, output, steps] = fields(track)? else {
-                return Err("Invalid sequence track");
-            };
-            let length = number(beats)?;
-            if length < 0.25
-                || number(loops)? != 0.
-                || number(offset)? != 0.
-                || output.as_str() != Some("")
-            {
-                return Err("Unsupported sequence track");
-            }
-            let before = edit.as_ref().map_or(self.anchor, |edit| edit.anchor);
+        add(self.pattern.start, &self.pattern.intro)?;
+        for (length, steps) in &self.pattern.tracks {
             let first = (before.beat_at(from) / length).floor() as i64;
             let last = (self.anchor.beat_at(end) / length).ceil() as i64;
-            // The first loop is read during the count-in too, so that a step that cannot be played
-            // is refused at the start.
-            for k in first.saturating_sub(1).max(0)..=last.saturating_add(1).max(0) {
-                add(k as f64 * length, length, steps)?;
+            for k in first.saturating_sub(1).max(0)..=last.saturating_add(1) {
+                add(k as f64 * length, steps)?;
             }
         }
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -137,6 +181,15 @@ impl Playing {
 }
 
 impl Voices {
+    /// Says whether the app is in the background, where a sequence stops. It starts again only
+    /// after its gate has closed.
+    pub fn set_sequence_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+        if hidden && self.transport.is_some() {
+            self.transport = Some(Transport::Stopped);
+        }
+    }
+
     /// When the next [`CoreEngine::take_sounds`] is due, ms on the session clock.
     pub fn next_sequence_wake(&self) -> Option<f64> {
         match &self.transport {
@@ -173,12 +226,19 @@ impl Voices {
                 self.retract(now, true, ops);
                 return;
             }
-            (_, Some(Transport::Refused)) => return,
+            (Ok(Some(_)), None) if self.hidden => {
+                self.transport = Some(Transport::Stopped);
+                return;
+            }
+            (_, Some(Transport::Stopped)) => {
+                self.retract(now, true, ops);
+                return;
+            }
             (Ok(Some(args)), _) => self.fill(plan, now, args, ops),
             (Err(reason), _) => Err(reason),
         };
         if let Err(reason) = result {
-            self.transport = Some(Transport::Refused);
+            self.transport = Some(Transport::Stopped);
             self.retract(now, true, ops);
             ops.push(Op::Dropped(reason));
         }
@@ -191,14 +251,11 @@ impl Voices {
         inputs: [Value; 4],
         ops: &mut Vec<Op>,
     ) -> Result<(), Failure> {
-        let bpm = number(&inputs[1])?;
-        let start = number(&inputs[2])?;
-        if !(30. ..=300.).contains(&bpm) || !(-4. ..=0.).contains(&start) {
-            return Err("Unsupported sequence tempo or count-in");
-        }
+        let pattern = Pattern::read(plan, &inputs)?;
+        let bpm = pattern.bpm;
         let mut edit = None;
         let mut playing = match self.transport.take() {
-            Some(Transport::Playing(t)) if t.inputs == inputs => t,
+            Some(Transport::Playing(t)) if t.pattern == pattern => t,
             Some(Transport::Playing(mut t)) => {
                 let started = (self.voices.iter())
                     .filter(|v| v.start <= now)
@@ -212,17 +269,17 @@ impl Voices {
                     let beat = t.anchor.beat_at(now);
                     t.anchor = Segment { at: now, beat, bpm };
                 }
-                t.inputs = inputs;
+                t.pattern = pattern;
                 t.until = t.until.min(now);
                 t
             }
             _ => Box::new(Playing {
-                inputs,
                 anchor: Segment {
                     at: now,
-                    beat: start,
+                    beat: pattern.start,
                     bpm,
                 },
+                pattern,
                 until: now,
             }),
         };
@@ -230,7 +287,7 @@ impl Voices {
             let end = now + LOOKAHEAD;
             let from = playing.until.max(now - REFILL);
             let edited = edit.is_some();
-            let hits = playing.hits(plan, from, end, edit)?;
+            let hits = playing.hits(from, end, edit)?;
             if from > playing.until {
                 ops.push(Op::Dropped("Sequence fell behind its clock"));
             }
@@ -238,7 +295,11 @@ impl Voices {
                 self.retract(now, false, ops);
             }
             for (at, beat, step) in hits {
-                let args = [step[1].clone(), Value::Number(at), step[2].clone()];
+                let args = [
+                    Value::str(&step.src),
+                    Value::Number(at),
+                    Value::Number(step.gain),
+                ];
                 let prior = self.next;
                 self.apply(plan, now, None, "playSound", &args, ops);
                 if self.next != prior {
@@ -427,6 +488,37 @@ mod tests {
         assert_eq!(turn(800., beats(120., 1.)), (vec![], None));
         assert_eq!(turn(900., Ok(None)), (vec![], None));
         assert_eq!(turn(1000., beats(120., 1.)).0.len(), 2);
+    }
+
+    #[test]
+    fn a_background_stop_lasts_until_the_gate_closes() {
+        fn shared<T: Send>(_: &T) {}
+        let builder = kicks();
+        let mut voices = Voices::default();
+        shared(&voices);
+        let turn = |voices: &mut Voices, now, inputs| {
+            let mut ops = Vec::new();
+            voices.sequence(builder.plan(), now, inputs, &mut ops);
+            ops
+        };
+        assert_eq!(turn(&mut voices, 0., beats(120., 1.)).len(), 2);
+        voices.set_sequence_hidden(true);
+        assert_eq!(voices.next_sequence_wake(), None);
+        assert_eq!(
+            turn(&mut voices, 50., beats(120., 1.)),
+            [Op::End { id: 1, at: 50. }, Op::End { id: 2, at: 50. }]
+        );
+        voices.set_sequence_hidden(false);
+        assert_eq!(turn(&mut voices, 100., beats(120., 1.)), []);
+        assert_eq!(turn(&mut voices, 200., Ok(None)), []);
+        assert_eq!(turn(&mut voices, 300., beats(120., 1.)).len(), 2);
+        // A gate that opens in the background starts nothing, then or later.
+        turn(&mut voices, 400., Ok(None));
+        voices.set_sequence_hidden(true);
+        assert_eq!(turn(&mut voices, 500., beats(120., 1.)), []);
+        voices.set_sequence_hidden(false);
+        assert_eq!(turn(&mut voices, 600., beats(120., 1.)), []);
+        assert_eq!(voices.next_sequence_wake(), None);
     }
 
     #[test]

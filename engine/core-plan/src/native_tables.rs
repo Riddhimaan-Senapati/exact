@@ -840,7 +840,8 @@ impl NativeTables {
         ..Self::DYNAMIC
     };
 
-    /// A command observer that also schedules one sequence's sounds, on a portable or GTK host.
+    /// A command observer that also schedules one sequence's sounds, on a portable, GTK or
+    /// UIKit host.
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     pub const SEQUENCE_OBSERVER: Self = Self {
         sequence_observer: true,

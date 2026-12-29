@@ -40,6 +40,9 @@ pub struct Voices {
     voices: Vec<Voice>,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     transport: Option<sequence::Transport>,
+    /// Whether the app is in the background.
+    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+    hidden: bool,
 }
 
 struct Voice {
@@ -92,6 +95,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Drain after commit. Keep the table through reload and call [Voices::end] at teardown.
     pub fn take_sounds(&mut self, voices: &mut Voices) -> Vec<Op> {
         let mut ops = Vec::new();
+        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        let sample = (!self.plan.sequences.is_empty())
+            .then(|| self.read_live_now())
+            .flatten();
         if let Some(session) = self.session.as_mut() {
             let now = session.now();
             if ROUTES && voices.voices.iter().any(|v| v.page.is_some()) {
@@ -109,7 +116,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             #[cfg(not(any(exact_core_no_std, exact_core_product)))]
             if !self.plan.sequences.is_empty() || voices.transport.is_some() {
+                let now = sample.unwrap_or(now);
                 voices.sequence(&self.plan, now, session.sequence_inputs(), &mut ops);
+                self.timing.arm.sequence_at = voices.next_sequence_wake();
             }
         }
         ops
