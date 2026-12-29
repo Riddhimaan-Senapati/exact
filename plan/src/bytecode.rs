@@ -83,16 +83,17 @@ pub fn instructions(code: &[u8]) -> impl Iterator<Item = Result<Instruction, Dec
     Instructions { code, pc: 0 }
 }
 
-struct Instructions<C> {
-    code: C,
+struct Instructions<'a> {
+    code: &'a [u8],
     pc: usize,
 }
 
-impl<C: AsRef<[u8]>> Iterator for Instructions<C> {
+impl Iterator for Instructions<'_> {
     type Item = Result<Instruction, DecodeError>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let code = self.code.as_ref();
+        let code = self.code;
         if self.pc >= code.len() {
             return None;
         }
@@ -109,7 +110,7 @@ impl<C: AsRef<[u8]>> Iterator for Instructions<C> {
     // Lowering reserves one step per instruction. Count the first malformed
     // instruction too, just as next does, without reading operand values.
     fn count(mut self) -> usize {
-        let code = self.code.as_ref();
+        let code = self.code;
         let mut count = 0;
         while let Some(&byte) = code.get(self.pc) {
             count += 1;
@@ -167,7 +168,19 @@ pub fn returns_value(code: &[u8], next: usize) -> Option<bool> {
 pub fn instructions_of<'a>(
     code: crate::CodeSlice<'a>,
 ) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
-    Instructions { code, pc: 0 }
+    let mut pos = 0usize;
+    let mut failed = false;
+    core::iter::from_fn(move || {
+        let slice = code.as_slice();
+        if failed || pos >= slice.len() {
+            return None;
+        }
+        let mut r = Reader::at(slice, pos);
+        let next = decode(&mut r);
+        pos = r.position();
+        failed = next.is_err();
+        Some(next)
+    })
 }
 
 /// At the start of a filter callback, recognize `slot.includes(local)` followed
