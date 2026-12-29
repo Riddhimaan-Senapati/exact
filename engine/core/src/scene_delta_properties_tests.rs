@@ -247,3 +247,19 @@ fn recent_properties_deduplicates_sixteen_archetypes_and_shares_parts_across_uni
         "identical style parts should be shared"
     );
 }
+
+#[test]
+fn a_private_record_exposes_new_fields_after_an_in_place_write() {
+    use PropertyWrite::*;
+    let mut storage = PropertyStorage::default();
+    let mut props = storage
+        .update(&Properties::default(), &Role(Some(9)))
+        .unwrap();
+    let edits = [Role(None), Heading(Some(2)), ChoicePair(4, [7, 8])];
+    storage
+        .update_run_in_place(&mut props, edits.iter(), None)
+        .unwrap();
+    assert_eq!(props.role(), None);
+    assert_eq!(props.heading_level(), Some(2));
+    assert_eq!(props.style_choice_pair(4), Some([7, 8]));
+}

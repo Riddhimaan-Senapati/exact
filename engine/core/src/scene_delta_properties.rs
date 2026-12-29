@@ -124,15 +124,15 @@ impl Fields {
                 .map(|(_, s)| 4 + s.len())
                 .sum::<usize>()
     }
-    /// The mask, the role and level, then each string; `more` is the mask's other bits.
-    #[inline]
+    fn mask(&self) -> u16 {
+        self.strings.as_slice().iter().fold(
+            u16::from(self.role.is_some()) | u16::from(self.level.is_some()) << 1,
+            |bits, &(k, _)| bits | 1u16 << (k as u8 + 2),
+        )
+    }
     fn encode(&self, more: u16, bytes: &mut Vec<u8>) {
         let strings = self.strings.as_slice();
-        let mask = strings.iter().fold(
-            more | u16::from(self.role.is_some()) | u16::from(self.level.is_some()) << 1,
-            |bits, &(k, _)| bits | 1u16 << (k as u8 + 2),
-        );
-        bytes.extend(mask.to_le_bytes());
+        bytes.extend((self.mask() | more).to_le_bytes());
         for value in [self.role, self.level].into_iter().flatten() {
             bytes.extend(value.to_le_bytes());
         }
@@ -143,9 +143,34 @@ impl Fields {
     }
 }
 
+// On 64-bit targets the space beside the pool slot holds the ordinary wire
+// mask in the low half and one bit per optional section ID in the high half.
+// Other targets always consult the record.
+#[derive(Clone, Copy)]
+struct Presence(#[cfg(target_pointer_width = "64")] u32);
+impl Presence {
+    fn new(_record: &Retained) -> Self {
+        Self(
+            #[cfg(target_pointer_width = "64")]
+            _record.parts().iter().fold(
+                u32::from(_record.own().map_or(0, Fields::mask)),
+                |bits, p| bits | (1 << (16 + p.bit())),
+            ),
+        )
+    }
+    fn has(self, _bit: u8) -> bool {
+        #[cfg(target_pointer_width = "64")]
+        return self.0 & (1 << _bit) != 0;
+        #[cfg(not(target_pointer_width = "64"))]
+        true
+    }
+}
 #[derive(Clone, Default)]
-pub struct Properties(Option<Handle<Retained>>);
+pub struct Properties(Option<Handle<Retained, Presence>>);
 impl Properties {
+    fn field(&self, bit: u8) -> Option<&Handle<Retained, Presence>> {
+        self.0.as_ref().filter(|h| h.tag.has(bit))
+    }
     #[cfg(test)]
     pub(crate) fn identical(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -161,10 +186,10 @@ impl Properties {
         self.0.is_some()
     }
     pub fn role(&self) -> Option<u32> {
-        self.0.as_ref()?.read(|f| f.own()?.role)
+        self.field(0)?.read(|f| f.own()?.role)
     }
     pub fn heading_level(&self) -> Option<u32> {
-        self.0.as_ref()?.read(|f| f.own()?.level)
+        self.field(1)?.read(|f| f.own()?.level)
     }
     pub fn navigation_mode(text: &str) -> Result<u32, CoreFault> {
         match text {
@@ -180,20 +205,19 @@ impl Properties {
         self.with_string(field, super::owned_text).transpose()
     }
     pub fn string(&self, field: StringProperty) -> Option<Text> {
-        self.0.as_ref()?.read(|f| f.own()?.string(field).cloned())
+        self.field(field as u8 + 2)?
+            .read(|f| f.own()?.string(field).cloned())
     }
     pub(crate) fn with_string<R>(
         &self,
         field: StringProperty,
         read: impl FnOnce(&str) -> R,
     ) -> Option<R> {
-        self.0
-            .as_ref()?
+        self.field(field as u8 + 2)?
             .read(|f| f.own()?.string(field).map(|t| t.with_str(read)))
     }
     pub(crate) fn has_string(&self, field: StringProperty) -> bool {
-        self.0
-            .as_ref()
+        self.field(field as u8 + 2)
             .is_some_and(|h| h.read(|f| f.own().and_then(|o| o.string(field)).is_some()))
     }
     /// Whether the node can be a page, an outlet or a split placeholder. The column that
@@ -217,10 +241,10 @@ impl Properties {
     /// Optional wire sections are reached through the pooled field record. An
     /// ordinary property reader always takes the same path to its field.
     pub fn style_choice(&self, field: u16) -> Option<u32> {
-        self.0.as_ref()?.read(|f| f.entry::<u32, 1>(field))
+        self.field(16 + 1)?.read(|f| f.entry::<u32, 1>(field))
     }
     pub fn style_choice_pair(&self, field: u16) -> Option<[u32; 2]> {
-        self.0.as_ref()?.read(|f| f.entry::<[u32; 2], 3>(field))
+        self.field(16 + 3)?.read(|f| f.entry::<[u32; 2], 3>(field))
     }
     #[cfg(exact_moved_rows)]
     pub(super) fn moved(&self, was: &Self, field: u16) -> Option<[[u32; 2]; 2]> {
@@ -228,7 +252,7 @@ impl Properties {
         now.read(|now| was.read(|was| now.moved(was, field)))
     }
     pub fn carried(&self) -> Option<Rc<dyn columns::Set>> {
-        self.0.as_ref()?.read(columns::held)
+        self.field(16 + 2)?.read(columns::held)
     }
     pub fn flag(&self, column: u16) -> Option<bool> {
         match self.carried()?.get(column)? {
@@ -434,7 +458,7 @@ impl PropertyStorage {
         let Some(first) = writes.find(|write| !Self::is_noop(current, write)) else {
             return Ok(());
         };
-        if let Some(handle) = current.0.as_ref().filter(|h| h.sole()) {
+        if let Some(handle) = current.0.as_mut().filter(|h| h.sole()) {
             let empty = handle.write(|fields| {
                 for write in core::iter::once(first).chain(writes) {
                     Self::apply_one(fields, write)?;
@@ -444,8 +468,9 @@ impl PropertyStorage {
                     cache.dedup_parts(fields);
                 }
                 Ok::<bool, CoreFault>(fields.is_empty())
-            })?;
-            if empty {
+            });
+            handle.tag = handle.read(Presence::new);
+            if empty? {
                 *current = Properties::default();
             } else if let Some(cache) = recent.as_deref_mut() {
                 cache.dedup(current);
@@ -476,7 +501,8 @@ impl PropertyStorage {
             cache.dedup_parts(&mut fields);
         }
         let pool = self.pool.get_or_insert_with(Pool::default);
-        let next = Properties(Some(pool.put(fields)?));
+        let tag = Presence::new(&fields);
+        let next = Properties(Some(pool.put_tagged(fields, tag)?));
         if let (Some(cache), Some(hash)) = (recent, hash) {
             cache.slots.put(hash, next.clone());
         }

@@ -154,6 +154,9 @@ impl<T> Pool<T> {
         f(&self.0.borrow())
     }
     pub fn put(&self, value: T) -> Result<Handle<T>, CoreFault> {
+        self.put_tagged(value, ())
+    }
+    pub fn put_tagged<M>(&self, value: T, tag: M) -> Result<Handle<T, M>, CoreFault> {
         let mut s = self.0.borrow_mut();
         let p = match s.used[s.first_free..].iter().position(|&m| m != u16::MAX) {
             Some(off) => {
@@ -188,6 +191,7 @@ impl<T> Pool<T> {
         Ok(Handle {
             pool: self.clone(),
             slot,
+            tag,
         })
     }
     /// Scan up to `window` recent handles (plus `handles[0]` when `check_first`) under
@@ -209,11 +213,12 @@ impl<T> Pool<T> {
             .cloned()
     }
 }
-pub(crate) struct Handle<T> {
+pub(crate) struct Handle<T, M = ()> {
+    pub tag: M,
     pool: Pool<T>,
     slot: u32,
 }
-impl<T> Handle<T> {
+impl<T, M> Handle<T, M> {
     #[inline(always)]
     fn held<R>(&self, f: impl FnOnce(&Cell<u32>, &T) -> R) -> R {
         let storage = self.pool.0.borrow();
@@ -257,16 +262,17 @@ impl<T> Handle<T> {
         f(&mut self.borrow_mut())
     }
 }
-impl<T> Clone for Handle<T> {
+impl<T, M: Copy> Clone for Handle<T, M> {
     fn clone(&self) -> Self {
         self.held(|count, _| count.set(count.get().saturating_add(1)));
         Self {
             pool: self.pool.clone(),
             slot: self.slot,
+            tag: self.tag,
         }
     }
 }
-impl<T> Drop for Handle<T> {
+impl<T, M> Drop for Handle<T, M> {
     fn drop(&mut self) {
         let storage = self.pool.0.borrow();
         // A successful take already freed the consumed handle's slot.
