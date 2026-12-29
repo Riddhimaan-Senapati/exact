@@ -50,7 +50,7 @@ extension ClipboardPicture {
   static func load(_ name: String) async throws -> Data {
     #if os(macOS)
       let files = ExactAppFiles(
-        home: NSHomeDirectory(), mac: (Bundle.main.bundleIdentifier ?? "", NSTemporaryDirectory()))
+        home: NSHomeDirectory(), mac: (ExactAppFiles.macImageID(), NSTemporaryDirectory()))
     #else
       let files = ExactAppFiles(home: NSHomeDirectory(), mac: nil)
     #endif

@@ -8,15 +8,12 @@ struct ExactAppFiles {
   let mac: (id: String, temporary: String)?
 
   // Unbundled Mac tools need the same temporary root in the host and its loaded modules.
-  static func macTemporaryID() -> String {
+  static func macImageID() -> String {
     Bundle.main.bundleIdentifier ?? "exact-\(ProcessInfo.processInfo.processIdentifier)"
   }
 
   func root(_ name: String) -> (base: String, under: String)? {
     if let mac {
-      if name == "tmp", mac.id.isEmpty, Bundle.main.bundleIdentifier == nil {
-        return (mac.temporary, "/\(Self.macTemporaryID())/")
-      }
       let id = mac.id
       guard !id.isEmpty, id != ".", id != "..", !id.utf8.contains(0),
         !id.utf8.contains(UInt8(ascii: "/"))

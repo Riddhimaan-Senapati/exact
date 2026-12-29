@@ -147,7 +147,7 @@ struct Picture {
     let result = try await module.pastePicture(call, active: true, board: board.name.rawValue)
     let path = result.path!
     let app = ExactAppFiles(
-      home: NSHomeDirectory(), mac: (Bundle.main.bundleIdentifier ?? "", NSTemporaryDirectory()))
+      home: NSHomeDirectory(), mac: (ExactAppFiles.macImageID(), NSTemporaryDirectory()))
     let file = try app.open(path).file
     let image = try NSBitmapImageRep(data: file.readToEnd()!)
     try file.close()
