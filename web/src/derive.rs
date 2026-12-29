@@ -1,5 +1,5 @@
 //! The declared dependency graph is emitted data, not discovered by executing a derive.
-use crate::control_emission::{optional, select};
+use crate::control_emission::{optional, pick, select};
 use crate::events::Template;
 use crate::visit_writes::finite_writes;
 use crate::{expr::Scope, plan::Plan, resource::slots};
@@ -302,11 +302,18 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String
 
 // An instance slot needs only the key to find its value. Row reads
 // need the surrounding arrays on a joined release page.
-fn needs_frames(plan: &Plan, body: Code) -> bool {
-    plan.facts.development
-        || plan.facts.test_hooks
-        || !crate::routes::joined(plan)
-        || effects(plan, body).frames
+fn captures(plan: &Plan, d: &exact_plan::DerivesRow) -> (&'static str, bool) {
+    if d.owner.is_some() {
+        let frames = plan.facts.development
+            || plan.facts.test_hooks
+            || !crate::routes::joined(plan)
+            || effects(plan, d.body).frames;
+        if frames || effects(plan, d.body).local_slot {
+            return ("k", frames);
+        }
+    }
+    // On large pages give the reader its empty key once, at the declaration.
+    (pick(!plan.facts.release_single_session, "''"), false)
 }
 
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
@@ -362,8 +369,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             return Ok(format!("d{id}()"));
         }
     }
-    let frames = d.owner.is_some() && needs_frames(plan, d.body);
-    let local = d.owner.is_some() && (frames || effects(plan, d.body).local_slot);
+    let (key, frames) = captures(plan, d);
     let args = if !frames {
         String::new()
     } else if crate::routes::joined(plan) {
@@ -383,11 +389,8 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             define(plan, id)?;
         }
     }
-    Ok(format!(
-        "d{id}({}{}{args})",
-        if local { "k" } else { "''" },
-        if args.is_empty() { "" } else { "," }
-    ))
+    let comma = pick(!args.is_empty(), ",");
+    Ok(format!("d{id}({key}{comma}{args})"))
 }
 
 // Finite style probes replace some calls with literal CSS. Check the remaining
@@ -461,12 +464,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     literal_op(i.op) && !matches!(i.op, List | Record)
                         || matches!(i.op, LoadItem | LoadIndex | Field)
                 });
-        let frames = d.owner.is_some() && needs_frames(plan, d.body);
+        let (key, frames) = captures(plan, d);
         let params = optional(frames, || {
             crate::shapes::environment(plan, &declared).join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
-        let mut definition = format!("function d{id}(k{comma}{params}){{");
+        let param = if key.is_empty() { "k=''" } else { "k" };
+        let mut definition = format!("function d{id}({param}{comma}{params}){{");
         definition.push_if(joined && frames, "const v=items[0];");
         let predicate = joined
             && frames

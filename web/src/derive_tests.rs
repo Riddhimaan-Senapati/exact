@@ -192,12 +192,14 @@ component Label(title: string, code: string):
 "#,
     )
     .unwrap();
-    let plan = Plan::new(&compiled);
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
     plan.facts.derive_cache.set(true);
     plan.facts.joined.set(true).unwrap();
     let scope = Scope::at_arm(&plan, plan.derives[2].owner.unwrap());
     let title = call(&plan, 1, &scope).unwrap();
     let code = call(&plan, 3, &scope).unwrap();
+    assert_eq!(title, "d1()");
     let script = format!(
         r#"{}{}
 let s0="new";
@@ -205,7 +207,7 @@ function read(k){{const items=[k];return {title}+{code};}}
 if(read('a')!=='n1'||read('b')!=='n2')throw Error('initial');
 s0='used';
 if(read('b')!=='u2'||read('a')!=='u1')throw Error('changed');
-if(deriveCache.size!==6)throw Error('expected two codes and one title per component');
+if(!deriveCache.has('1|')||deriveCache.size!==6)throw Error('expected two codes and one title per component');
 "#,
         runtime(false, false, false),
         prelude(&plan),
