@@ -622,7 +622,10 @@ impl Hooks {
             hooks.other_rows = true;
             hooks.unread |= !reads;
             hooks.click |= reads && events().any(|event| event == Press);
-            match props::literal(plan, site, PropId::Type).as_deref() {
+            // Toggles publish checked state and never need the text writer.
+            let kind = props::literal(plan, site, PropId::Type);
+            hooks.typed_input |= !matches!(kind.as_deref(), Some("checkbox" | "switch"));
+            match kind.as_deref() {
                 Some("checkbox" | "switch") => hooks.checked = true,
                 Some("date" | "time" | "datetime-local") => {
                     hooks.calendar = true;

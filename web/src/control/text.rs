@@ -39,8 +39,7 @@ impl Hooks {
         if !self.text_writer {
             return Ok(String::new());
         }
-        let plain_input =
-            self.text && !self.typed_input && !self.other_rows && !self.managed_textarea;
+        let plain_input = self.text && !self.typed_input && !self.managed_textarea;
         let unsupported = if plain_input {
             "||n.selectionStart==null"
         } else {
