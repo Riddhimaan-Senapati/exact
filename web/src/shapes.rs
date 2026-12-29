@@ -263,11 +263,42 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     }
 }
 
+// Keep the first read in place. Adjacent fields of the same record
+// can use that result while keeping their separate comparisons.
+fn share_fields(inputs: &mut [String]) -> bool {
+    fn record(input: &str) -> Option<&str> {
+        let (read, _) = input.split_once("?.[")?;
+        (read.starts_with("resources[") || read.starts_with('d') && read.ends_with(')'))
+            .then_some(read)
+    }
+
+    let mut shared = false;
+    for group in inputs.chunk_by_mut(|a, b| record(a) == record(b)) {
+        let (first, rest) = group.split_first_mut().unwrap();
+        let Some(read) = record(first) else { continue };
+        // Each repeat saves the reader minus a one-byte local.
+        if rest.len() * (read.len() - 1) < "($=>)()($=)".len() {
+            continue;
+        }
+        for field in rest {
+            field.replace_range(..read.len(), "$");
+        }
+        first.replace_range(..read.len(), &format!("($={read})"));
+        shared = true;
+    }
+    shared
+}
+
 pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
     }
-    format!("[{}]", deps.join(","))
+    // Development charges each read against the list-step budget.
+    if !plan.facts.development && share_fields(&mut deps) {
+        format!("($=>[{}])()", deps.join(","))
+    } else {
+        format!("[{}]", deps.join(","))
+    }
 }
 
 pub(crate) fn capture(plan: &Plan, scope: &crate::expr::Scope) -> String {

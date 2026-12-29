@@ -440,3 +440,45 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn sibling_fields_read_the_record_once_and_keep_each_dependency() {
+    let compiled = contract::compile(
+        r#"type Fees = { net: number, tax: number, shipping: number, duty: number }
+type Size = { width: number, height: number }
+component App:
+  resource size = exactViewport() as shape Size
+  state item = Fees(net=1, tax=2, shipping=3, duty=4)
+  derive fees = Fees(net=item.net, tax=item.tax, shipping=item.shipping, duty=item.duty)
+  derive total = fees.net + fees.tax + fees.shipping + fees.duty + size.width + size.height
+  view:
+    text total.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let scope = Scope::default();
+    let read = call(&plan, 1, &scope).unwrap();
+    let fields = inputs(&plan, plan.derives[1].body, &scope).unwrap();
+    let key = crate::shapes::inputs(&plan, &scope, fields);
+    let script = format!(
+        "{}{}let s0=[1,2,3,4],reads=0,loads=0,dimensions=[20,30];
+         const resources=[{{get value(){{loads++;return dimensions}}}}];
+         const record=d0;
+         d0=k=>{{reads++;return record(k)}};
+         if({key}.length!==6||reads!==1||loads!==1)throw Error('binding inputs');
+         if({read}!==60)throw Error('initial');
+         reads=loads=0;
+         if({read}!==60||reads!==1||loads!==1)throw Error('repeated record');
+         for(let i=0;i<4;i++){{
+           s0=s0.slice();s0[i]++;
+           if({read}!==61+i)throw Error('stale field '+i);
+         }}
+         dimensions=[21,30];if({read}!==65)throw Error('width');
+         dimensions=[21,32];if({read}!==67)throw Error('height');",
+        prelude(&plan),
+        runtime(false, false, false)
+    );
+    crate::tests::run_js(&script);
+}
