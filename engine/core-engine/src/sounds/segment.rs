@@ -1,7 +1,7 @@
 /// How far ahead of its clock the runner issues a sequence's hits, ms.
 pub const LOOKAHEAD: f64 = 1000.0;
 /// A fill is due when this much of its window is left, ms: a host whose
-/// main thread stalls for up to this long loses no step.
+/// main thread stalls for up to this long loses no step. A longer stall is reported.
 pub const REFILL: f64 = 500.0;
 
 /// A stretch of one tempo: beat `beat` falls at `at`.

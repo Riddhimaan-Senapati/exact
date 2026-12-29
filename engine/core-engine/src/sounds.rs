@@ -39,13 +39,14 @@ pub struct Voices {
     next: u64,
     voices: Vec<Voice>,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-    transport: Option<Box<sequence::Transport>>,
+    transport: Option<sequence::Transport>,
 }
 
 struct Voice {
     id: u64,
+    /// The beat of the sequence step that this voice plays.
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-    sequenced: bool,
+    beat: Option<f64>,
     group: String,
     start: f64,
     cut: f64,
@@ -75,6 +76,14 @@ impl Voice {
     fn active(&self, t: f64) -> bool {
         self.start <= t && t < self.cut && self.position(t).0 > 0.
     }
+
+    /// Whether this is a sequence's step still to start, which no sound command changes.
+    fn awaits_beat(&self, _now: f64) -> bool {
+        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        return self.beat.is_some() && self.start >= _now;
+        #[cfg(any(exact_core_no_std, exact_core_product))]
+        false
+    }
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -85,10 +94,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut ops = Vec::new();
         if let Some(session) = self.session.as_mut() {
             let now = session.now();
-            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-            if !self.plan.sequences.is_empty() || voices.transport.is_some() {
-                voices.sequence(&self.plan, now, session.sequence_inputs(), &mut ops);
-            }
             if ROUTES && voices.voices.iter().any(|v| v.page.is_some()) {
                 if let Some((routes, value)) = session.route() {
                     let shown = routes.shown_visits(value, |v| session.presentation_request(v));
@@ -101,6 +106,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let route = ROUTES.then(|| session.route()).flatten();
                 let page = route.and_then(|(routes, value)| routes.top_visit(value));
                 voices.apply(&self.plan, now, page, &name, &args, &mut ops);
+            }
+            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+            if !self.plan.sequences.is_empty() || voices.transport.is_some() {
+                voices.sequence(&self.plan, now, session.sequence_inputs(), &mut ops);
             }
         }
         ops
@@ -193,7 +202,7 @@ impl Voices {
         self.voices.retain(|v| v.start > now || v.active(now));
         if !play {
             self.voices.retain_mut(|v| {
-                if group.is_some_and(|g| g != v.group) {
+                if group.is_some_and(|g| g != v.group) || v.awaits_beat(now) {
                     return true;
                 }
                 let id = v.id;
@@ -251,7 +260,7 @@ impl Voices {
         let v = Voice {
             id,
             #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-            sequenced: false,
+            beat: None,
             group: group.into(),
             start: at,
             cut,

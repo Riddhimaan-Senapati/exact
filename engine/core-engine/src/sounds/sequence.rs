@@ -1,11 +1,28 @@
 use super::segment::{Segment, LOOKAHEAD, REFILL};
 use super::*;
 
-pub(super) struct Transport {
+pub(super) enum Transport {
+    Playing(Box<Playing>),
+    /// Its inputs were refused. It stays silent until its gate closes.
+    Refused,
+}
+
+pub(super) struct Playing {
     inputs: [Value; 4],
     anchor: Segment,
+    /// Where the issued hits end, ms.
     until: f64,
 }
+
+/// What an edit keeps of the schedule it replaces.
+struct Edit {
+    anchor: Segment,
+    /// The last beat that has started.
+    started: f64,
+}
+
+/// One hit: its time, its beat and its step's fields.
+type Hit<'a> = (f64, f64, &'a [Value]);
 
 type Failure = &'static str;
 
@@ -29,17 +46,12 @@ fn fields(v: &Value) -> Result<&[Value], Failure> {
     Ok(items.as_slice())
 }
 
-impl Transport {
-    fn hits<'a>(
-        &'a self,
-        now: f64,
-        end: f64,
-        edited: bool,
-    ) -> Result<Vec<(f64, &'a [Value])>, Failure> {
+impl Playing {
+    /// The hits from `from` until `end`. After an edit, `from` is its time.
+    fn hits(&self, from: f64, end: f64, edit: Option<Edit>) -> Result<Vec<Hit<'_>>, Failure> {
         let mut hits = Vec::new();
-        let from = self.until.max(now);
         let [tracks, _, start, intro] = &self.inputs;
-        let mut add = |base: f64, span: f64, steps: &'a Value| -> Result<(), Failure> {
+        let mut add = |base: f64, span: f64, steps| -> Result<(), Failure> {
             let steps = list(steps)?;
             if steps.len() > 128 {
                 return Err("Too many sequence steps");
@@ -59,12 +71,24 @@ impl Transport {
                     return Err("Unsupported sequence step");
                 }
                 number(gain)?;
-                let at = self.anchor.time(base + beat);
-                if from <= at && at < end && !(edited && at == now) {
+                if src.as_str() == Some("") {
+                    continue;
+                }
+                let beat = base + beat;
+                let mut at = self.anchor.time(beat);
+                if let Some(edit) = &edit {
+                    // The new tempo can round a beat at the edit to either side of it, so the
+                    // former times decide which beats are still to come.
+                    if beat <= edit.started || edit.anchor.time(beat) < from {
+                        continue;
+                    }
+                    at = at.max(from);
+                }
+                if from <= at && at < end {
                     if hits.len() == 256 {
                         return Err("Too many sequence hits");
                     }
-                    hits.push((at, row));
+                    hits.push((at, beat, row));
                 }
             }
             Ok(())
@@ -101,13 +125,17 @@ impl Transport {
 }
 
 impl Voices {
+    /// When the next [`CoreEngine::take_sounds`] is due, ms on the session clock.
     pub fn next_sequence_wake(&self) -> Option<f64> {
-        self.transport.as_ref().map(|t| t.until - REFILL)
+        match &self.transport {
+            Some(Transport::Playing(t)) => Some(t.until - REFILL),
+            _ => None,
+        }
     }
 
     fn retract(&mut self, now: f64, stop: bool, ops: &mut Vec<Op>) {
         self.voices.retain(|voice| {
-            if !voice.sequenced || (!stop && voice.start <= now) {
+            if voice.beat.is_none() || (!stop && voice.start <= now) {
                 return true;
             }
             if voice.start > now || voice.active(now) {
@@ -127,16 +155,18 @@ impl Voices {
         inputs: Result<Option<[Value; 4]>, Failure>,
         ops: &mut Vec<Op>,
     ) {
-        let result = inputs.and_then(|v| match v {
-            Some(args) => self.fill(plan, now, args, ops),
-            None => {
+        let result = match (inputs, &self.transport) {
+            (Ok(None), _) => {
                 self.transport = None;
                 self.retract(now, true, ops);
-                Ok(())
+                return;
             }
-        });
+            (_, Some(Transport::Refused)) => return,
+            (Ok(Some(args)), _) => self.fill(plan, now, args, ops),
+            (Err(reason), _) => Err(reason),
+        };
         if let Err(reason) = result {
-            self.transport = None;
+            self.transport = Some(Transport::Refused);
             self.retract(now, true, ops);
             ops.push(Op::Dropped(reason));
         }
@@ -154,36 +184,58 @@ impl Voices {
         if !(30. ..=300.).contains(&bpm) || !(-4. ..=0.).contains(&start) {
             return Err("Unsupported sequence tempo or count-in");
         }
-        let mut edited = false;
-        let mut transport = match self.transport.take() {
-            Some(t) if t.inputs == inputs => t,
-            prev => {
-                edited = prev.is_some();
-                let beat = prev.map_or(start, |t| t.anchor.beat_at(now));
-                Box::new(Transport {
-                    inputs,
-                    anchor: Segment { at: now, beat, bpm },
-                    until: now,
-                })
+        let mut edit = None;
+        let mut playing = match self.transport.take() {
+            Some(Transport::Playing(t)) if t.inputs == inputs => t,
+            Some(Transport::Playing(mut t)) => {
+                let started = (self.voices.iter())
+                    .filter(|v| v.start <= now)
+                    .filter_map(|v| v.beat)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                edit = Some(Edit {
+                    anchor: t.anchor,
+                    started,
+                });
+                if bpm != t.anchor.bpm {
+                    let beat = t.anchor.beat_at(now);
+                    t.anchor = Segment { at: now, beat, bpm };
+                }
+                t.inputs = inputs;
+                t.until = now;
+                t
             }
+            _ => Box::new(Playing {
+                inputs,
+                anchor: Segment {
+                    at: now,
+                    beat: start,
+                    bpm,
+                },
+                until: now,
+            }),
         };
-        if now >= transport.until - REFILL {
+        if now >= playing.until - REFILL {
             let end = now + LOOKAHEAD;
-            let hits = transport.hits(now, end, edited)?;
+            if playing.until < now - REFILL {
+                ops.push(Op::Dropped("Sequence fell behind its clock"));
+                playing.until = now - REFILL;
+            }
+            let edited = edit.is_some();
+            let hits = playing.hits(playing.until, end, edit)?;
             if edited {
                 self.retract(now, false, ops);
             }
-            for (at, step) in hits {
+            for (at, beat, step) in hits {
                 let args = [step[1].clone(), Value::Number(at), step[2].clone()];
                 let prior = self.next;
                 self.apply(plan, now, None, "playSound", &args, ops);
                 if self.next != prior {
-                    self.voices.last_mut().unwrap().sequenced = true;
+                    self.voices.last_mut().unwrap().beat = Some(beat);
                 }
             }
-            transport.until = end;
+            playing.until = end;
         }
-        self.transport = Some(transport);
+        self.transport = Some(Transport::Playing(playing));
         Ok(())
     }
 }
@@ -273,5 +325,155 @@ mod tests {
                 Op::End { id: 11, at: 2250. }
             ]
         );
+    }
+
+    /// A sequence of one kick a beat, from beat 0.
+    fn beats(bpm: f64, gain: f64) -> Result<Option<[Value; 4]>, Failure> {
+        Ok(Some([
+            Value::list(vec![track(1., vec![step(0., "kick", gain)])]),
+            N(bpm),
+            N(0.),
+            Value::list(vec![]),
+        ]))
+    }
+
+    fn kicks() -> exact_plan::builder::PlanBuilder {
+        let mut builder = exact_plan::builder::PlanBuilder::new(0, 0);
+        builder.sound("kick", 4800, 48000, 1, "");
+        builder
+    }
+
+    #[test]
+    fn an_edit_on_a_beat_neither_repeats_nor_loses_it() {
+        let builder = kicks();
+        // Rounding puts the first new time of the beat after the edit, or before it.
+        let mut moved = [false; 2];
+        for bpm in 30..=300 {
+            for beat in 1..=20 {
+                let bpm = bpm as f64;
+                let old = Segment {
+                    at: 0.,
+                    beat: 0.,
+                    bpm,
+                };
+                let on = old.time(beat as f64);
+                for now in [on, on.next_down()] {
+                    let new = Segment {
+                        at: now,
+                        beat: old.beat_at(now),
+                        bpm: 125.,
+                    };
+                    moved[0] |= new.time(beat as f64) > now;
+                    moved[1] |= new.time(beat as f64) < now;
+                    let mut voices = Voices::default();
+                    let mut ops = Vec::new();
+                    let mut clock = 0.;
+                    voices.sequence(builder.plan(), clock, beats(bpm, 1.), &mut ops);
+                    while voices.next_sequence_wake().unwrap() < now {
+                        clock = voices.next_sequence_wake().unwrap();
+                        voices.sequence(builder.plan(), clock, beats(bpm, 1.), &mut ops);
+                    }
+                    // Two edits at one time are one edit.
+                    voices.sequence(builder.plan(), now, beats(125., 1.), &mut ops);
+                    voices.sequence(builder.plan(), now, beats(125., 0.5), &mut ops);
+                    let mut starts = Vec::new();
+                    for op in ops {
+                        match op {
+                            Op::Play { id, at, .. } => starts.push((id, at)),
+                            Op::End { id, .. } => starts.retain(|s| s.0 != id),
+                            other => panic!("{other:?}"),
+                        }
+                    }
+                    let near = starts.iter().filter(|s| (s.1 - on).abs() < 1.).count();
+                    assert_eq!(near, 1, "{bpm} bpm, beat {beat}, at {now}: {starts:?}");
+                }
+            }
+        }
+        assert_eq!(moved, [true; 2]);
+    }
+
+    #[test]
+    fn a_refused_sequence_stays_stopped_until_its_gate_closes() {
+        let builder = kicks();
+        let mut voices = Voices::default();
+        let mut turn = |now, inputs| {
+            let mut ops = Vec::new();
+            voices.sequence(builder.plan(), now, inputs, &mut ops);
+            (ops, voices.next_sequence_wake())
+        };
+        assert_eq!(turn(0., beats(120., 1.)).0.len(), 2);
+        let refused = "Unsupported sequence tempo or count-in";
+        assert_eq!(
+            turn(550., beats(0., 1.)),
+            // The kick at 500 still sounds.
+            (
+                vec![Op::End { id: 2, at: 550. }, Op::Dropped(refused)],
+                None
+            )
+        );
+        assert_eq!(turn(700., beats(0., 1.)), (vec![], None));
+        assert_eq!(turn(800., beats(120., 1.)), (vec![], None));
+        assert_eq!(turn(900., Ok(None)), (vec![], None));
+        assert_eq!(turn(1000., beats(120., 1.)).0.len(), 2);
+    }
+
+    #[test]
+    fn a_late_wake_starts_recent_hits_and_reports_a_longer_stall() {
+        let builder = kicks();
+        let mut voices = Voices::default();
+        let mut turn = |now| {
+            let mut ops = Vec::new();
+            voices.sequence(builder.plan(), now, beats(120., 1.), &mut ops);
+            ops.iter()
+                .map(|op| match op {
+                    Op::Play { at, .. } => Ok(*at),
+                    Op::Dropped(reason) => Err(*reason),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(turn(0.), [Ok(0.), Ok(500.)]);
+        assert_eq!(turn(1200.), [Ok(1200.), Ok(1500.), Ok(2000.)]);
+        assert_eq!(
+            turn(60_200.),
+            [
+                Err("Sequence fell behind its clock"),
+                Ok(60_200.),
+                Ok(60_500.),
+                Ok(61_000.)
+            ]
+        );
+    }
+
+    #[test]
+    fn sound_commands_leave_the_steps_still_to_start() {
+        let builder = kicks();
+        let mut voices = Voices::default();
+        let mut ops = Vec::new();
+        voices.sequence(builder.plan(), 0., beats(120., 1.), &mut ops);
+        ops.clear();
+        let quiet = [Value::NONE, N(0.)];
+        voices.apply(builder.plan(), 50., None, "setSounds", &quiet, &mut ops);
+        voices.apply(builder.plan(), 50., None, "stopSounds", &[], &mut ops);
+        assert!(
+            matches!(ops[..], [Op::Set { id: 1, .. }, Op::End { id: 1, .. }]),
+            "{ops:?}"
+        );
+    }
+
+    #[test]
+    fn a_step_without_a_sound_is_a_rest() {
+        let builder = kicks();
+        let mut voices = Voices::default();
+        let mut ops = Vec::new();
+        let steps = vec![step(0., "", 1.), step(0.5, "kick", 1.)];
+        let inputs = [
+            Value::list(vec![track(4., steps)]),
+            N(120.),
+            N(0.),
+            Value::list(vec![]),
+        ];
+        voices.sequence(builder.plan(), 0., Ok(Some(inputs)), &mut ops);
+        assert!(matches!(ops[..], [Op::Play { at: 250., .. }]), "{ops:?}");
     }
 }
