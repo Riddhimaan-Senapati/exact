@@ -155,7 +155,7 @@ impl Balancer {
                         U::MAX,
                         self.segment.clone(),
                         None,
-                        cut::CutPurpose::Balance,
+                        cut::CutPurpose::Measure,
                     )?;
                     let next = column.next.clone();
                     let height = column.run_height(ctx, content, from.start(), self.overflow);

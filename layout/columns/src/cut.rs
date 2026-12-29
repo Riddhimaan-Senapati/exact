@@ -757,10 +757,20 @@ pub fn tallest_unbreakable(
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) enum CutPurpose {
+    /// An unbounded cut between forced breaks.
+    Measure,
     Balance,
-    Place { balanced_tracks: bool },
+    Place {
+        balanced_tracks: bool,
+    },
     PlaceNaturalSequential,
     PlaceDefiniteSequential,
+}
+
+impl CutPurpose {
+    fn placing(self) -> bool {
+        !matches!(self, Self::Measure | Self::Balance)
+    }
 }
 
 struct Pieces<'a, 'b> {
@@ -777,8 +787,6 @@ struct Pieces<'a, 'b> {
     depth: u32,
     purpose: CutPurpose,
     band: Option<Band>,
-    /// The unbounded cut that measures a run between forced breaks.
-    measuring: bool,
     stop_forced: bool,
     stop_perfect: bool,
     /// The first column, which also holds what a negative margin lifts
@@ -924,7 +932,6 @@ pub fn column_in(
         end,
         stop,
         stop_at: chosen.map(|c| c.at),
-        measuring: purpose == CutPurpose::Balance && limit == U::MAX,
         stop_forced: chosen.is_some_and(|c| c.forced),
         stop_perfect: chosen.is_some_and(|c| c.appeal == PERFECT),
         after: resume.after,

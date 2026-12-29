@@ -53,6 +53,51 @@ impl Pieces<'_, '_> {
         Ok(children)
     }
 
+    fn piece_end(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        lines: &[LineRecord],
+        piece: std::ops::Range<U>,
+        open: Option<u32>,
+        continues: bool,
+    ) -> Result<U, LayoutRefusal> {
+        if let Some(band) = self.band.filter(|b| b.node == frag.node) {
+            let end = if continues {
+                band.piece_end
+            } else {
+                band.border_end
+            };
+            return Ok(end.max(piece.start));
+        }
+        if !continues {
+            if open.is_some() && self.ctx.tree.style(frag.node).display == Display::Block {
+                return edges::last_piece_end(self.ctx, frag, children, piece);
+            }
+            return Ok(piece.end);
+        }
+        if self.purpose == CutPurpose::Measure {
+            let start_edge = if open.is_none() {
+                frag.border.top + frag.padding.top
+            } else {
+                Z
+            };
+            let end_edge = frag.border.bottom + frag.padding.bottom;
+            let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
+            let height = edges::run_height(self.ctx, frag, children, keeps, None)?;
+            return Ok(piece.start + (start_edge + end_edge).max(height));
+        }
+        // A continuing piece extends to the bottom of any indivisible
+        // child it holds. A fixed-height block can finish before its child.
+        let held = children
+            .iter()
+            .map(|p| p.offset.y + self.ctx.arena.borrow(p.fragment).size.height)
+            .chain(lines.iter().map(|line| line.origin.y + line.height))
+            .max()
+            .map_or(piece.start, |end| piece.start + end);
+        Ok(piece.end.max(held))
+    }
+
     fn child(
         &mut self,
         c: &PlacedChild,
@@ -66,7 +111,7 @@ impl Pieces<'_, '_> {
         let absolute = positioned(style);
         if absolute
             && (parent == self.ctx.node
-                || self.purpose == CutPurpose::Balance
+                || !self.purpose.placing()
                 || self.single_row
                     && self.ctx.tree.parent(parent) == Some(self.ctx.node)
                     && crate::positioned_flow::can_place(
@@ -116,7 +161,7 @@ impl Pieces<'_, '_> {
         // A forced break after the last piece keeps a lifted sibling
         // in the following column. An unforced cut through the block
         // can leave that sibling beside its continuation.
-        if self.purpose != CutPurpose::Balance
+        if self.purpose.placing()
             && later
             && !earlier
             && top < self.start
@@ -132,14 +177,14 @@ impl Pieces<'_, '_> {
         // next column only because it crosses this one's end, is divided
         // there by the browser: refused by name.
         let pushed = later && !self.stop_forced && top >= self.start && top < self.end;
-        if self.purpose != CutPurpose::Balance
+        if self.purpose.placing()
             && pushed
             && bottom > self.end
             && !(style.establishes_columns() && style.column_style().avoid_inside)
         {
             self.refuse_crossing(&frag, style, false)?;
         }
-        if self.purpose != CutPurpose::Balance && !earlier && !absolute {
+        if self.purpose.placing() && !earlier && !absolute {
             if !later && self.overlapping_forced_flex_items(&frag, style) {
                 return Err(refuse("forced break between overlapping column flex items"));
             }
@@ -228,7 +273,7 @@ impl Pieces<'_, '_> {
         if whole && before_start {
             return Ok(None);
         }
-        if self.purpose != CutPurpose::Balance && bottom > self.end && top < self.end {
+        if self.purpose.placing() && bottom > self.end && top < self.end {
             if whole
                 && parent == self.ctx.node
                 && index == 0
@@ -263,7 +308,7 @@ impl Pieces<'_, '_> {
             self.refuse_crossing(&frag, style, continues)?;
         }
         if !before_start && (whole || !continues) && open.is_none() {
-            if self.purpose != CutPurpose::Balance
+            if self.purpose.placing()
                 && parent == self.ctx.node
                 && self.displaced_positioned_overflow(&frag)
             {
@@ -272,7 +317,7 @@ impl Pieces<'_, '_> {
                 ));
             }
             let mut fragment = c.fragment;
-            if self.purpose != CutPurpose::Balance
+            if self.purpose.placing()
                 && parent == self.ctx.node
                 && style.establishes_columns()
                 && style.column_style().fill == ColumnFill::Auto
@@ -308,7 +353,7 @@ impl Pieces<'_, '_> {
                 fragment,
             }));
         }
-        if self.purpose != CutPurpose::Balance
+        if self.purpose.placing()
             && !(self.single_row
                 && parent == self.ctx.node
                 && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node)))
@@ -322,7 +367,7 @@ impl Pieces<'_, '_> {
                 "positioned box outside its fragmented containing block",
             ));
         }
-        if self.purpose != CutPurpose::Balance
+        if self.purpose.placing()
             && continues
             && style.display == Display::Block
             && self.early_inline_overflow(&frag, top)
@@ -341,13 +386,13 @@ impl Pieces<'_, '_> {
         } else {
             bottom.max(piece_top)
         };
-        if self.purpose != CutPurpose::Balance
+        if self.purpose.placing()
             && style.column_style().clone_decorations
             && (continues || open.is_some())
         {
             return Err(refuse("a cloned box decoration across a column boundary"));
         }
-        if self.purpose != CutPurpose::Balance && continues && !self.stop_forced {
+        if self.purpose.placing() && continues && !self.stop_forced {
             if style.display == Display::Flex
                 && !self.ctx.tree.text(frag.node).is_empty()
                 && !self.empty_flex_tail(&frag, parent)
@@ -409,30 +454,8 @@ impl Pieces<'_, '_> {
         self.depth -= 1;
         self.lifted = outer;
         let children = children?;
-        let band = self.band.filter(|b| b.node == frag.node);
-        let piece_bottom = if let Some(b) = band {
-            if continues {
-                b.piece_end.max(piece_top)
-            } else {
-                b.border_end.max(piece_top)
-            }
-        } else if continues && self.measuring {
-            let start_edge = if index == 0 {
-                frag.border.top + frag.padding.top
-            } else {
-                Z
-            };
-            let end_edge = frag.border.bottom + frag.padding.bottom;
-            let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
-            let height = edges::run_height(self.ctx, &frag, &children, keeps, None)?;
-            piece_top + (start_edge + end_edge).max(height)
-        } else if !continues && open.is_some() && style.display == Display::Block {
-            edges::last_piece_end(self.ctx, &frag, &children, piece_top..piece_bottom)?
-        } else {
-            piece_bottom
-        };
         let mut baselines = Baselines::default();
-        let lines = frag.lines.map(|lines| {
+        let records = frag.lines.map(|lines| {
             let (records, kept) = line_output::cut_lines_with_baselines(
                 &self.ctx.arena.lines(lines),
                 self.start - top,
@@ -440,6 +463,17 @@ impl Pieces<'_, '_> {
                 top - piece_top,
             );
             baselines = kept;
+            records
+        });
+        let piece_bottom = self.piece_end(
+            &frag,
+            &children,
+            records.as_deref().unwrap_or_default(),
+            piece_top..piece_bottom,
+            open,
+            continues,
+        )?;
+        let lines = records.map(|records| {
             // Cutting is outside the bound on a run: a piece's lines are interned whole.
             let (mut lookup, arena) = (LineIntern::of(records), &self.ctx.arena);
             loop {
@@ -449,20 +483,7 @@ impl Pieces<'_, '_> {
             }
         });
         let cut = lines.map(|id| self.ctx.arena.lines(id));
-        // A continuing piece extends to the bottom of any indivisible
-        // child it holds. A fixed-height block can finish before its child.
-        let piece_bottom = if continues && !self.measuring && band.is_none() {
-            let lines = cut.iter().flat_map(|lines| lines.iter());
-            let held = children
-                .iter()
-                .map(|p| p.offset.y + self.ctx.arena.borrow(p.fragment).size.height)
-                .chain(lines.map(|line| line.origin.y + line.height))
-                .max()
-                .map_or(piece_top, |end| piece_top + end);
-            piece_bottom.max(held)
-        } else {
-            piece_bottom
-        };
+        let band = self.band.filter(|b| b.node == frag.node);
         let size = LayoutSize {
             width: frag.size.width,
             height: piece_bottom - piece_top,
