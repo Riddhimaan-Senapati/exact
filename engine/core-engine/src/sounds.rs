@@ -34,8 +34,10 @@ pub enum Op {
     Dropped(&'static str),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Voices {
+    #[cfg(exact_engine_development)]
+    pub(crate) impacts: Option<Vec<(u64, &'static str)>>,
     next: u64,
     voices: Vec<Voice>,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
@@ -46,6 +48,7 @@ pub struct Voices {
     stopped: bool,
 }
 
+#[derive(Clone)]
 struct Voice {
     id: u64,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]

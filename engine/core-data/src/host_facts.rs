@@ -167,6 +167,8 @@ impl PartialEq for FrameCounts {
 /// Host-supplied wall time, locale/place, delivery, activities, and surface records.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostFacts {
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    pub transport: Transport,
     pub epoch_at_zero: f64,
     pub utc_offset: f64,
     pub locale: String,
@@ -196,6 +198,8 @@ pub struct HostFacts {
 impl Default for HostFacts {
     fn default() -> Self {
         Self {
+            #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+            transport: Transport::default(),
             epoch_at_zero: 0.0,
             utc_offset: 0.0,
             locale: "en-US".into(),
@@ -221,6 +225,94 @@ impl Default for HostFacts {
 }
 
 pub type Project = fn(&Plan, &ResourcesRow, &HostFacts) -> Option<Value>;
+
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transport {
+    pub playing: bool,
+    pub counting: bool,
+    pub bpm: f64,
+    pub anchor_at: f64,
+    pub anchor_beat: f64,
+}
+
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+pub fn alarm_operation(plan: &Plan, m: &exact_plan::ModulesRow) -> bool {
+    matches!(plan.str(m.package), "@exact/alarms" | "local/@exact/alarms")
+        && match plan.str(m.declared) {
+            "alarmStatus" | "alarms" => m.live && !m.send,
+            "cancelAlarm"
+            | "scheduleAlarm"
+            | "pauseAlarm"
+            | "resumeAlarm"
+            | "requestAlarmPermission" => m.send,
+            _ => false,
+        }
+}
+
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
+    if row.args.len != 0 || row.each.len != 0 {
+        return project_with_page(plan, row, facts);
+    }
+    let t = &facts.transport;
+    match plan.str(row.source) {
+        "exactTransport" => project_record::<6>(plan, row.ty, |name, _| {
+            Some(match name {
+                "state" => Value::str(if !t.playing {
+                    "stopped"
+                } else if t.counting {
+                    "countin"
+                } else {
+                    "playing"
+                }),
+                "reason" => Value::str(if !t.playing && t.bpm != 0. {
+                    "gate"
+                } else {
+                    ""
+                }),
+                "clock" => Value::str("internal"),
+                "bpm" => Value::Number(t.bpm),
+                "anchorAt" => Value::Number(t.anchor_at),
+                "anchorBeat" => Value::Number(t.anchor_beat),
+                _ => return None,
+            })
+        }),
+        "exactMIDI" => project_record::<3>(plan, row.ty, |name, ty| match name {
+            "state" => Some(Value::str("unavailable")),
+            "inputs" | "outputs" if plan.type_(ty).kind == TypeKind::List => zero(plan, ty),
+            _ => None,
+        }),
+        source => match plan
+            .module_named(source)
+            .filter(|m| alarm_operation(plan, m))
+            .map(|m| plan.str(m.declared))
+        {
+            Some("alarmStatus") => project_record::<5>(plan, row.ty, |name, ty| match name {
+                "available" | "countdown" => Some(Value::Bool(false)),
+                "state" => Some(Value::str("unknown")),
+                "apple" | "android" if plan.type_(ty).kind == TypeKind::Option => zero(plan, ty),
+                _ => None,
+            }),
+            Some("alarms") if plan.type_(row.ty).kind == TypeKind::List => zero(plan, row.ty),
+            _ => project_with_page(plan, row, facts),
+        },
+    }
+}
+
+pub fn samples(plan: &Plan, row: &ResourcesRow, project: Project) -> bool {
+    let source = plan.str(row.source);
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    if matches!(source, "exactTransport" | "exactMIDI")
+        || plan
+            .module_named(source)
+            .is_some_and(|m| alarm_operation(plan, m))
+    {
+        return project(plan, row, &HostFacts::default()).is_some();
+    }
+    let _ = project;
+    is_host_resource(source)
+}
 
 /// Whether `source` is a host-owned resource projected by [`project`].
 pub fn is_host_resource(source: &str) -> bool {

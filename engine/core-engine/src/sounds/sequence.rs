@@ -1,13 +1,14 @@
 use super::segment::{Segment, LOOKAHEAD, REFILL};
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Transport {
     pattern: Pattern,
     anchor: Segment,
     until: f64,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Pattern {
     bpm: f64,
     start: f64,
@@ -15,8 +16,9 @@ struct Pattern {
     tracks: Vec<(f64, Vec<Step>)>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Step {
+    impact: Option<&'static str>,
     beat: f64,
     src: String,
     gain: f64,
@@ -45,7 +47,10 @@ fn fields(v: &Value) -> Result<&[Value], Failure> {
 }
 
 impl Pattern {
-    fn read([tracks, bpm, start, intro]: &[Value; 4]) -> Result<Self, Failure> {
+    fn read(
+        [tracks, bpm, start, intro]: &[Value; 4],
+        record_impacts: bool,
+    ) -> Result<Self, Failure> {
         let bpm = number(bpm)?;
         let start = number(start)?;
         if !(30. ..=300.).contains(&bpm) || !(-4. ..=0.).contains(&start) {
@@ -63,14 +68,18 @@ impl Pattern {
                     return Err("Unsupported sequence step");
                 };
                 let beat = number(beat)?;
-                if beat < 0.
-                    || beat >= span
-                    || group.as_str() != Some("")
-                    || haptic.as_str() != Some("")
-                {
+                let impact = match haptic.as_str() {
+                    Some("") => None,
+                    Some("impact-light") if record_impacts => Some("impact-light"),
+                    Some("impact-medium") if record_impacts => Some("impact-medium"),
+                    Some("impact-heavy") if record_impacts => Some("impact-heavy"),
+                    _ => return Err("Unsupported sequence haptic"),
+                };
+                if beat < 0. || beat >= span || group.as_str() != Some("") {
                     return Err("Unsupported sequence step");
                 }
                 result.push(Step {
+                    impact,
                     beat,
                     src: src.as_str().ok_or("Invalid sequence sound")?.to_owned(),
                     gain: number(gain)?,
@@ -146,6 +155,17 @@ impl Transport {
 }
 
 impl Voices {
+    #[cfg(exact_engine_development)]
+    pub(crate) fn position(&self, now: f64) -> Option<exact_core_plan::host_facts::Transport> {
+        let anchor = self.transport.as_ref()?.anchor;
+        Some(exact_core_plan::host_facts::Transport {
+            playing: true,
+            counting: anchor.beat_at(now) < 0.,
+            bpm: anchor.bpm,
+            anchor_at: anchor.at,
+            anchor_beat: anchor.beat,
+        })
+    }
     pub fn set_sequence_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
         self.stopped |= hidden && self.transport.is_some();
@@ -206,7 +226,11 @@ impl Voices {
         inputs: [Value; 4],
         ops: &mut Vec<Op>,
     ) -> Result<(), Failure> {
-        let pattern = Pattern::read(&inputs)?;
+        #[cfg(exact_engine_development)]
+        let impacts = self.impacts.is_some();
+        #[cfg(not(exact_engine_development))]
+        let impacts = false;
+        let pattern = Pattern::read(&inputs, impacts)?;
         let mut edited = false;
         let mut transport = match self.transport.take() {
             Some(t) if t.pattern == pattern => t,
@@ -239,7 +263,12 @@ impl Voices {
                 let prior = self.next;
                 self.apply(plan, now, None, "playSound", &args, ops);
                 if self.next != prior {
-                    self.voices.last_mut().unwrap().sequenced = true;
+                    let voice = self.voices.last_mut().unwrap();
+                    voice.sequenced = true;
+                    #[cfg(exact_engine_development)]
+                    if let (Some(impacts), Some(impact)) = (&mut self.impacts, step.impact) {
+                        impacts.push((voice.id, impact));
+                    }
                 }
             }
             transport.until = end;

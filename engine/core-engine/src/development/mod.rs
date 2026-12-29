@@ -24,6 +24,8 @@ mod mounts;
 mod named;
 mod offline_images;
 mod streams;
+mod transport;
+pub use transport::Hit;
 mod touch;
 mod unlaid;
 mod viewport;
@@ -276,6 +278,7 @@ impl Compiled {
 
 #[derive(Clone)]
 pub(super) struct DevState {
+    transport: Option<Box<transport::Recorder>>,
     pub(super) authored: bool,
     views: Option<Rc<BTreeMap<String, views::View>>>,
     focused: Option<Mount>,
@@ -312,6 +315,7 @@ pub(super) struct DevState {
 impl DevState {
     fn new(locations: Arc<Locations>, viewport: Viewport) -> Self {
         Self {
+            transport: None,
             authored: false,
             views: None,
             focused: None,
@@ -341,6 +345,9 @@ impl DevState {
     }
 
     pub(super) fn opened(&mut self) {
+        if let Some(recorder) = self.transport.as_mut() {
+            **recorder = Default::default();
+        }
         self.focused = None;
         if let Some(autofocus) = self.autofocus.as_mut() {
             **autofocus = Default::default();
@@ -474,6 +481,14 @@ impl CoreEngine {
             TestClock::Resume { .. } => return Err(refused.into()),
             TestClock::RealSlice(ms) => (ms, None),
         };
+        let by = self
+            .inspect
+            .dev
+            .as_ref()
+            .and_then(|d| d.transport.as_ref())
+            .and_then(|r| r.voices.next_sequence_wake())
+            .filter(|&at| seek.is_some() && at > now)
+            .map_or(by, |at| by.min(at - now));
         let input = Event::Clock { by_ms: Some(by) };
         if self.posted_len() != 0 || self.post(input) != Verdict::Queued {
             return Err(refused.into());
@@ -603,10 +618,13 @@ impl CoreEngine {
         let plan = &app.plan;
         let writer = app.clipboard_writer()?;
         let test = matches!(mode, Mode::Authored);
+        let silent = !matches!(mode, Mode::Verification) && !plan.sequences.is_empty();
         let hostless = test && exact_core_plan::lists::uses_window(plan);
         // Each configuration has an admission of its own. The plan alone decides `hostless`.
         let (tables, index) = match mode {
             Mode::Verification => (&NativeTables::UNPAINTED, 0),
+            Mode::Authored if silent => (&const { NativeTables::UNPAINTED.silent() }, 1),
+            Mode::Preview if silent => (&const { NativeTables::PREVIEW.silent() }, 2),
             Mode::Authored => (&NativeTables::UNPAINTED, 1),
             Mode::Preview => (&NativeTables::PREVIEW, 2),
         };
@@ -616,6 +634,16 @@ impl CoreEngine {
                 .with_wakelock(true)
                 .with_orientationlock(!accounts);
             links.native = Some(native);
+            if silent {
+                const SOURCES: exact_core_plan::SourceLinks = exact_core_link::DEVELOPMENT_SOURCES
+                    .with_split_reads()
+                    .with_silent_host();
+                links.data = Some(if accounts {
+                    &const { SOURCES.with_accounts() }
+                } else {
+                    &SOURCES
+                });
+            }
             if let Some(regions) = &mut links.regions {
                 regions.hostless_lists = hostless;
             }
@@ -701,6 +729,7 @@ impl CoreEngine {
         }
         let mut dev = app.dev.clone();
         dev.authored = test;
+        dev.transport = silent.then(Box::default);
         dev.unlaid = unlaid;
         if test {
             if views::packages(plan).next().is_some() {

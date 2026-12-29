@@ -4,6 +4,23 @@ use crate::support::{self, Lower};
 use alloc::collections::BTreeMap;
 use exact_plan::Plan;
 
+#[cfg(not(any(exact_core_no_std, exact_core_product)))]
+impl crate::native_tables::NativeTables {
+    pub const fn silent(mut self) -> Self {
+        self.sequence_observer = true;
+        self
+    }
+
+    pub(super) fn silent_metadata(&self, key: &str) -> bool {
+        self.sequence_observer
+            && self.preview
+            && matches!(
+                key,
+                "table.sounds" | "command.share" | "command.requestMIDIAccess"
+            )
+    }
+}
+
 impl crate::Links {
     fn controls_support<const SELECT: u32>(
         &self,
@@ -90,6 +107,13 @@ impl crate::Links {
         };
         let facts = data.host_facts.is_some();
         match row {
+            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+            ("resource" | "completion", "exactTransport" | "exactMIDI") => {
+                facts
+                    && self
+                        .native
+                        .is_some_and(|n| n.preview && n.sequence_observer)
+            }
             ("resource" | "completion", "exactViewport") => data.viewport.is_some(),
             ("resource" | "completion", "exactGeometry" | "exactNativeChain") => {
                 data.geometry.is_some()
