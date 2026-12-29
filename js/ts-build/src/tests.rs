@@ -129,6 +129,82 @@ fn tools_are_found_from_the_folder_that_holds_the_versioned_one() {
 }
 
 #[test]
+fn seeded_bun_checker_invokes_bun_check_and_maps_diagnostics() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    let tools_dir = tempfile::tempdir().unwrap();
+    let bun = tools_dir
+        .path()
+        .join("bun")
+        .with_extension(env::consts::EXE_EXTENSION);
+    fs::write(&bun, b"fake bun").unwrap();
+    let bun = bun.canonicalize().unwrap();
+
+    let app = tempfile::tempdir().unwrap();
+    let stage = app.path().canonicalize().unwrap();
+    fs::write(stage.join("app.ts"), "export const x: number = 'bad';\n").unwrap();
+    let req = BuildRequest {
+        app_dir: &stage,
+        entry_file: "app.ts",
+        contract_dts: "",
+        expected_sources: &[],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let work = Default::default();
+
+    let ok_runner = |cmd: &mut Command| {
+        assert_eq!(cmd.get_program(), bun.as_os_str());
+        let args: Vec<_> = cmd.get_args().collect();
+        let stdout = if args == ["--version"] {
+            "1.5.0\n".to_owned()
+        } else {
+            assert_eq!(
+                args,
+                [
+                    "check",
+                    "--no-script",
+                    "--no-pretty",
+                    "-p",
+                    "__exact_tsconfig.json"
+                ]
+            );
+            String::new()
+        };
+        Ok(ProcessOutput {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: stdout.into_bytes(),
+            stderr: Vec::new(),
+        })
+    };
+    let digest = check::types(&bun, &stage, &req, "", &ok_runner, None, &work).unwrap();
+    assert_eq!(digest.version, "1.5.0");
+    assert_eq!(digest.sha256, sha256_hex(b"fake bun"));
+
+    let err_runner = |cmd: &mut Command| {
+        assert_eq!(cmd.get_program(), bun.as_os_str());
+        Ok(ProcessOutput {
+            status: std::process::ExitStatus::from_raw(1 << 8),
+            stdout:
+                b"app.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+                    .to_vec(),
+            stderr: Vec::new(),
+        })
+    };
+    let err = check::types(&bun, &stage, &req, "", &err_runner, None, &work).unwrap_err();
+    assert_eq!(err.code, "contract-ts-typecheck");
+    assert!(err.message.contains("TS2322"), "{err}");
+    let loc = err.location.expect("mapped diagnostic location");
+    assert_eq!(loc.file, stage.join("app.ts"));
+    assert_eq!(loc.line, 1);
+    assert_eq!(loc.col, 14);
+}
+
+#[test]
 fn define_args_are_mode_specific_sorted_json_literals() {
     let env = PublicEnv::try_from_pairs([("Z_LAST", "tail"), ("A_FIRST", "quote\"\n\\")]).unwrap();
     assert_eq!(env.keys().collect::<Vec<_>>(), ["A_FIRST", "Z_LAST"]);

@@ -58,6 +58,33 @@ pub fn types(
     let small = work.small(req.contract_dts.len(), harness.len());
     fs::write(stage.join("__exact_check.ts"), harness)?;
     fs::write(stage.join("__exact_tsconfig.json"), config.to_string())?;
+    if checker.file_stem().and_then(|s| s.to_str()) == Some("bun") {
+        let mut command = Command::new(checker);
+        command
+            .args([
+                "check",
+                "--no-script",
+                "--no-pretty",
+                "-p",
+                "__exact_tsconfig.json",
+            ])
+            .current_dir(stage);
+        let out = output(&mut command).map_err(|error| cannot_start(checker, error))?;
+        let raw = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() {
+            return Err(diagnostic(
+                stage,
+                req,
+                source,
+                first,
+                raw.lines()
+                    .chain(String::from_utf8_lossy(&out.stderr).lines()),
+                roots,
+                &work.mounts,
+            ));
+        }
+        return tool_digest("bun", checker, output);
+    }
     let mut command = Command::new(checker);
     command
         .args([
@@ -111,6 +138,30 @@ pub fn types(
         }
     }
     tool_digest("tsc", checker, output)
+}
+
+pub(crate) fn resolve_checker_override(spec: &str) -> Result<PathBuf, BuildError> {
+    let path = Path::new(spec);
+    if path.components().count() > 1 || path.is_absolute() {
+        return path
+            .canonicalize()
+            .ok()
+            .filter(|resolved| resolved.is_file())
+            .ok_or_else(|| crate::missing_tools(&format!("missing checker `{spec}`")));
+    }
+    let name = Path::new(spec).with_extension(std::env::consts::EXE_EXTENSION);
+    if let Ok(paths) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            if let Ok(resolved) = dir.join(&name).canonicalize() {
+                if resolved.is_file() {
+                    return Ok(resolved);
+                }
+            }
+        }
+    }
+    Err(crate::missing_tools(&format!(
+        "checker `{spec}` not found on PATH"
+    )))
 }
 
 fn checker_input(line: &str, stage: &Path, checker_dir: Option<&Path>) -> Option<PathBuf> {
