@@ -492,10 +492,17 @@ impl<G: Gate> Walk<'_, G> {
         let (forest, p) = (self.forest, self.p);
         let children = forest.tree.children(at);
         // An empty arm must still retire the children it had before.
-        let parts = (!children.is_empty() || matches!(at, Group::Arm(_)))
-            .then(|| scope.siblings())
-            .flatten();
+        let node = matches!(at, Group::Node(_));
+        if node && children.is_empty() {
+            return Ok(());
+        }
+        let parts = scope.siblings();
         let split = parts.is_some();
+        // Each direct child contributes one row unless siblings can stand.
+        // A node owns its vector. Arms may append to it repeatedly.
+        if node && !split && children.iter().all(|s| matches!(s.unpack(), Site::Node(_))) {
+            rows.reserve_exact(children.len());
+        }
         if let (Group::Arm(_), Some((parts, _))) = (at, parts) {
             parts.enter_arm(&prefix);
         }
