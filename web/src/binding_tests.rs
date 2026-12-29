@@ -1001,3 +1001,41 @@ component App:
     assert_eq!(inputs(&plan, rows, &scope).unwrap(), ["d0('')?.[0]"]);
     assert_eq!(inputs(&plan, both, &scope).unwrap(), ["d0('')"]);
 }
+
+#[test]
+fn price_rows_keep_only_the_columns_they_read() {
+    let compiled = contract::compile(
+        r#"type Sheet = { currency: string, rate: number, title: string, note: string }
+component App:
+  state name = "March"
+  state rate = 2
+  derive sheet = Sheet(currency="EUR",rate=rate,title=name+" prices",note=name)
+  action rename:
+    name = "April"
+  action change:
+    rate = rate + 1
+  view:
+    column:
+      button "Rename" press=rename
+      button "Change" press=change
+      if sheet.rate > 0:
+        for item in range(10) key=item:
+          text `${sheet.currency} ${sheet.rate * item}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let (reads, _) = codes(&plan, None, None);
+    let rows = plan
+        .regions
+        .iter()
+        .find(|r| r.kind == exact_plan::RegionKind::Each)
+        .unwrap();
+    let list = Scope::at_arm(&plan, rows.arm);
+    let row = Scope::at_arm(&plan, rows.arms.iter().next().unwrap());
+    assert_eq!(
+        inputs(&plan, reads.clone(), &list).unwrap(),
+        ["(r=>[r?.[0],r?.[1]])(d0(''))"]
+    );
+    assert_eq!(inputs(&plan, reads, &row).unwrap()[0], "d0('')");
+}

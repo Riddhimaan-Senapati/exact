@@ -86,6 +86,13 @@ impl Scope {
             })
             .collect()
     }
+    pub(crate) fn inside_each(&self, plan: &Plan) -> bool {
+        self.visible_frames().iter().any(|frame| {
+            frame.3.is_some_and(|id| {
+                plan.region(exact_plan::RegionsId(id)).kind == exact_plan::RegionKind::Each
+            })
+        })
+    }
     /// Component factories bind row arguments by name, including on a routed page.
     pub(crate) fn uses_route_frames(&self, plan: &Plan) -> bool {
         self.component_def.is_none() && crate::routes::joined(plan)

@@ -512,7 +512,7 @@ fn version_inputs(
     }
     let mut router = navigation && plan.router.is_some();
     let mut pending = codes;
-    let mut derives = BTreeMap::new();
+    let mut derives = BTreeMap::<u32, Option<(String, BTreeSet<_>)>>::new();
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
@@ -528,11 +528,9 @@ fn version_inputs(
                     .peek()
                     .filter(|next| next.op == Opcode::Field)
                     .map(|next| next.args[0]);
-                let entry = derives.entry(id);
-                if let std::collections::btree_map::Entry::Occupied(mut prior) = entry {
-                    let (_, projection) = prior.get_mut();
-                    if *projection != field {
-                        *projection = None;
+                if let std::collections::btree_map::Entry::Occupied(mut prior) = derives.entry(id) {
+                    if let Some((_, fields)) = prior.get_mut() {
+                        fields.insert(field);
                     }
                     continue;
                 }
@@ -544,11 +542,14 @@ fn version_inputs(
                     }
                     None
                 } else if kind != Version::Resource || effects.resource {
-                    Some(crate::derive::call(plan, id, scope)?)
+                    Some((
+                        crate::derive::call(plan, id, scope)?,
+                        BTreeSet::from([field]),
+                    ))
                 } else {
                     None
                 };
-                derives.insert(id, (input, field));
+                derives.insert(id, input);
                 continue;
             }
             // A new request can keep the previous answer. Only the value or
@@ -585,15 +586,29 @@ fn version_inputs(
         }
     }
 
-    // A sibling field can change while a single projection stays equal.
-    // Visit masks also need the parent key when two arms read different fields.
-    for (input, field) in derives.into_values() {
-        let Some(mut value) = input else { continue };
-        if let Some(field) = field {
-            if kind == Version::Resource {
-                values.insert(value.clone());
+    for (id, input) in derives {
+        let Some((mut value, fields)) = input else {
+            continue;
+        };
+        // A missing field means the view reads the whole record. Visit masks
+        // keep the record as well, since their arms can read different fields.
+        if !fields.contains(&None) {
+            let n = fields.len();
+            let mut selected = fields.into_iter().flatten();
+            if n == 1 {
+                if kind == Version::Resource {
+                    values.insert(value.clone());
+                }
+                value.push_str(&format!("?.[{}]", selected.next().unwrap()));
+            } else if kind != Version::Resource
+                && !scope.inside_each(plan)
+                && n * 2 <= plan.type_(plan.derives[id as usize].ty).fields.len as usize
+            {
+                // Pull the record once above the rows. Repeating this array
+                // allocation in every row can cost more than it saves.
+                let parts = selected.map(|i| format!("r?.[{i}]")).collect::<Vec<_>>();
+                value = format!("(r=>[{}])({value})", parts.join(","));
             }
-            value.push_str(&format!("?.[{field}]"));
         }
         values.insert(value);
     }
