@@ -171,6 +171,46 @@ impl ConstrainedBlock {
         height.max(self.decoration)
     }
 
+    /// If the first border edge cannot start here, discard the whole
+    /// margin. The next column gets the block's full border box.
+    pub(super) fn before_block(
+        &self,
+        ctx: &StepContext<'_>,
+        from: &Resume,
+        limit: U,
+        ordinal: usize,
+    ) -> Option<Column> {
+        if from.column != 0 || limit != self.maximum {
+            return None;
+        }
+        let start = self.outer.offset.y;
+        let margin = start - from.start;
+        let block = ctx.arena.borrow(self.outer.fragment);
+        let edge = block.padding.top + block.border.top;
+        let fits = margin + edge <= limit && (margin < limit || block.size.height == Z);
+        if margin <= Z || fits {
+            return None;
+        }
+        Some(Column {
+            children: Vec::new(),
+            next: Some(Resume {
+                column: 1,
+                used: margin,
+                start,
+                after: Some(Break {
+                    owner: ctx.node,
+                    ordinal: ordinal as u32,
+                    forced: false,
+                }),
+                open: Vec::new(),
+            }),
+            shortage: None,
+            violates: false,
+            reach: start,
+            inserted: Vec::new(),
+        })
+    }
+
     /// Each column consumes at least its height. An indivisible first
     /// child can extend that distance past the column end. The block
     /// itself can finish before the child's overflow does.
@@ -180,6 +220,7 @@ impl ConstrainedBlock {
             .filter(|b| b.owner == self.node)
             .map_or(0, |b| b.ordinal);
         let block = ctx.arena.borrow(self.outer.fragment);
+        let remaining = self.bound - from.used;
         let mut extent = limit;
         let mut leading = None;
         if let Some(c) = block.children.get(ordinal as usize) {
@@ -187,18 +228,19 @@ impl ConstrainedBlock {
             let end = top + ctx.arena.borrow(c.fragment).size.height - from.start;
             // A capped row can leave the leading space behind and
             // start the child at the top of a fresh column.
-            if from.column == 0
+            if from.after.is_none_or(|at| at.owner != self.node)
                 && limit == self.maximum
                 && top > from.start
                 && end > limit
-                && (self.fixed.is_none() || self.bound > limit)
+                && (self.fixed.is_none() || remaining > limit || top - from.start > limit)
             {
                 leading = Some(top);
+                extent = extent
+                    .max(self.outer.offset.y + block.border.top + block.padding.top - from.start);
             } else {
                 extent = extent.max(end);
             }
         }
-        let remaining = self.bound - from.used;
         let inner = remaining - self.decoration;
         let past = ordinal == u32::MAX;
         let children = if past { Z } else { self.last_end - from.start };

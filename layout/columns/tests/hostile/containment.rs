@@ -1039,6 +1039,43 @@ fn capped_columns_account_for_the_size_of_each_indivisible_child() {
 }
 
 #[test]
+fn a_column_can_discard_a_start_margin_but_must_keep_the_start_padding() {
+    for (margin, padding, height, start, pieces, child_x, child_y) in [
+        (25., 0., 50., 1, &[20, 20, 10][..], 200, 0),
+        (20., 0., 50., 1, &[20, 20, 10], 200, 0),
+        (100., 0., 20., 1, &[20, 0], 200, 0),
+        (0., 25., 50., 0, &[25, 20, 20, 10], 200, 0),
+        (0., 100., 20., 0, &[100, 20, 0], 200, 0),
+        (5., 16., 50., 1, &[20, 20, 20, 6], 400, 0),
+        (25., 5., 50., 1, &[20, 20, 15], 200, 5),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Balance));
+        let mut wrapper = block(Some(height));
+        wrapper.margin[0] = LengthValue::Px(margin);
+        wrapper.padding[0] = LengthValue::Px(padding);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut child = block(Some(15.));
+        child.size_containment_mut();
+        let first = tree.insert(Some(parent), child.clone());
+        child.size[1] = LengthValue::Px(10.);
+        tree.insert(Some(parent), child);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let expected: Vec<_> = pieces
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (i as u32, (start + i as i32) * 200 * 64, 0, 200 * 64, h * 64))
+            .collect();
+        assert_eq!(geometry(&job, id, parent), expected, "{margin} {padding}");
+        assert_eq!(
+            geometry(&job, id, first),
+            [(0, child_x * 64, child_y * 64, 200 * 64, 15 * 64)]
+        );
+    }
+}
+
+#[test]
 fn capped_columns_can_separate_the_edges_from_the_first_child() {
     let mut minimum = block(None);
     minimum.min_size[1] = LengthValue::Px(100.);

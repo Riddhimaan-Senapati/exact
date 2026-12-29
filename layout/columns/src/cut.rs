@@ -1354,6 +1354,9 @@ pub fn column_in(
             return Ok(column);
         }
     }
+    if let Some(column) = block.and_then(|b| b.before_block(ctx, resume, limit, segment.start)) {
+        return Ok(column);
+    }
     let start = resume.start;
     let end = start + limit;
     let mut cutter = Cutter::new(
