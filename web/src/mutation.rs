@@ -855,8 +855,11 @@ pub(crate) fn script(
         let roots = plan.facts.view_roots.borrow();
         if scoped
             && !development
+            // Keep the view and its helpers in one script.
             && !plan.facts.tx_split
             && !census.split_regions
+            && !census.data_regions
+            && !census.region_template
             && !crate::expr::Helper::ListSteps.needed(plan)
             && !roots.is_empty()
         {
