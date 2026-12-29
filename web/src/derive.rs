@@ -418,7 +418,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     if let Some(flat) = page_derive(plan, id as usize) {
         return Ok(format!("{}.value", field_view(flat)));
     }
-    let owner = scope.owner(plan, d.owner)?;
+    let depth = scope.owner_offset(plan, d.owner)?;
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
@@ -433,14 +433,14 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     let args = if !frames {
         String::new()
     } else if crate::routes::joined(plan) {
-        let offset = owner.frame_offset(plan, 0);
-        if owner.shift() != 0 && plan.facts.flat_view.get() {
-            owner.record_inherited_rows(plan, d.body);
+        let offset = scope.frame_offset(plan, u64::from(depth));
+        if plan.facts.flat_view.get() && (scope.shift() != 0 || depth != 0) {
+            scope.record_inherited_rows(plan, d.body, depth);
         }
         let slice = optional(offset != 0, || format!(".slice({offset})"));
         format!("items{slice}")
     } else {
-        owner.values(plan).join(",")
+        crate::resource::comma(scope.named_values(depth))
     };
     if !functions.borrow().contains_key(&id) {
         if let Some(pending) = &scope.pending_derives {

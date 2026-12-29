@@ -95,13 +95,14 @@ impl Scope {
             .count();
         bound * if indexed(plan) { 2 } else { 1 }
     }
+    pub(crate) fn named_values(&self, depth: u32) -> impl Iterator<Item = &String> {
+        self.frames[..self.visible_frames().len() - depth as usize]
+            .iter()
+            .flat_map(|(value, index, ..)| value.iter().chain(index))
+    }
     pub(crate) fn values(&self, plan: &Plan) -> Vec<String> {
         if !self.uses_route_frames(plan) {
-            return self
-                .visible_frames()
-                .iter()
-                .flat_map(|(value, index, ..)| value.iter().chain(index.iter()).cloned())
-                .collect();
+            return self.named_values(0).cloned().collect();
         }
         let end = self.frame_offset(plan, self.visible_frames().len() as u64);
         (self.frame_offset(plan, 0)..end)
