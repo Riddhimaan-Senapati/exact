@@ -779,22 +779,29 @@ fn counted_actions_share_one_list_loop_and_keep_their_own_budgets() {
       kept = over.length
   action double:
     items = items.concat(items).map(x => x + 1)
+  action append:
+    let saved = items.filter(x => x > 1)
+    let added = saved.concat([5])
+    total = saved.length
+    items = added.map(x => x + 1).concat([7])
   view:
     column:
       button "Run" press=run(2)
       button "Double" press=double
+      button "Append" press=append
       text `${total}:${kept}:${items.length}`
 "#;
     let page = crate::expr_tests::build(source).unwrap();
     assert_eq!(page.matches("function $ae(").count(), 1);
-    assert_eq!(page.matches("$ae($step,").count(), 2);
+    assert_eq!(page.matches("$ae($step,").count(), 3);
+    assert_eq!(page.matches("a.push(b[0])").count(), 1);
 
     let compiled = contract::compile(source).unwrap();
     let plan = Plan::new(&compiled);
     let mut scope = Scope::default();
     scope.turns = true;
-    let [run, double] =
-        [0, 1].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    let [run, double, append] =
+        [0, 1, 2].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers.definitions(&plan, false, true).unwrap();
     crate::tests::run_js(&format!(
@@ -815,6 +822,14 @@ expect(() => run(2), '', [[2, 7], [3, 2]]);
 expect(() => run(65537), 'IterationLimit', []);
 expect(() => run(5), '', [[2, 7], [3, 5]]);
 expect(double, '', [[0, [2, 3, 4, 5, 2, 3, 4, 5]]]);
+// Appending to the saved filter result must leave its earlier length intact.
+const append = () => {{ {append} }};
+expect(append, '', [[2, 3], [0, [3, 4, 5, 6, 7]]]);
+// The filter, both joins and the map spend 4n + 4 steps when all rows pass.
+s0 = Array(16383).fill(2);
+expect(append, '', [[2, 16383], [0, Array(16383).fill(3).concat([6, 7])]]);
+s0.push(2);
+expect(append, 'IterationLimit', []);
 // Two joined lists take one step for each item, and the loop takes as many again.
 s0 = Array(16384).fill(1);
 expect(double, '', [[0, Array(32768).fill(2)]]);

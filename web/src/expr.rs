@@ -160,6 +160,9 @@ struct Entry {
     style_type: Option<StyleType>,
     // This sequence has no elements on the current expression path.
     empty: bool,
+    singleton: bool,
+    // A direct map or filter result can grow until it has a second reader.
+    fresh_list: bool,
     condition_key: Option<String>,
     condition_taken: Option<bool>,
     subject: Option<std::rc::Rc<printer::Subject>>,

@@ -608,6 +608,9 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
             ), true));
         }
         Sum => "$step(a.length);return a.reduce((s,x)=>s+x,0)",
+        Concat if args[0].fresh_list && args[1].singleton => {
+            "$step(a.length+1);a.push(b[0]);return a"
+        }
         Concat => "$step(a.length+b.length);return a.concat(b)",
         Flat => "$step(a.length);for(const list of a)$step(list.length);return a.flat()",
         Split => {
