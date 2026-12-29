@@ -625,21 +625,17 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
             "const index=n=>{n=Math.trunc(n)||0;return n<0?Math.max(a.length+n,0):Math.min(n,a.length)};",
             "$step(Math.max(0,index(c)-index(b)));return a.slice(b,c)"
         ),
-        Includes => concat!(
-            "if(typeof a==='string')return a.includes(b);",
-            "for(const x of a){$step(1);if(x===b||x!==x&&b!==b)return true}return false"
-        ),
-        IndexOf => concat!(
-            "if(typeof a==='string')return a.indexOf(b);",
-            "for(let i=0;i<a.length;i++){$step(1);if(a[i]===b)return i}return -1"
-        ),
+        Includes | IndexOf => {
+            Helper::ListSearch.require(plan);
+            return Ok(entry(
+                format!("$searchList($step,{},{},{})", args[0].js, args[1].js, f == Includes),
+                true,
+            ));
+        }
         _ => return Err(format!("unhandled stepped list function {f:?}")),
     };
     let args = comma(args.iter().map(|v| v.js.as_str()));
-    let mut value = entry(
-        format!("((a,b,c)=>{{{body}}})({args})"),
-        matches!(f, Sum | Includes | IndexOf),
-    );
+    let mut value = entry(format!("((a,b,c)=>{{{body}}})({args})"), f == Sum);
     if page && matches!(f, Concat | Flat | Split | Graphemes) {
         value.js = format!("pageValue({})", value.js);
     }

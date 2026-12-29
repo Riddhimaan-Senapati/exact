@@ -130,6 +130,18 @@ helpers! {
     // A development page stops where the native hosts stop. It counts each outermost
     // list call with what its callback does, so it never stops at work that they accept.
     ListSteps => include_str!("list-steps.js"),
+    // Above the evaluation limit, stop at the first refused step. Only includes finds NaN.
+    ListSearch => concat!(
+        "function $searchList(step,a,b,member){",
+        "if(typeof a==='string')return member?a.includes(b):a.indexOf(b);",
+        "let i=-1;",
+        "if(a.length<=65536&&b===b){",
+        "i=a.length&&a[0]===b?0:a.indexOf(b,1);",
+        "step(i<0?a.length:i+1)",
+        "}else for(let j=0;j<a.length;j++){",
+        "step(1);const v=a[j];if(v===b||member&&b!==b&&v!==v){i=j;break}}",
+        "return member?i>=0:i}",
+    ),
     // Adding a day to a positive remainder can round a fractional offset up to the next minute.
     Time => "const $time=(t,o,s)=>{const w=Math.trunc(t)+o*6e4;if(!(Math.abs(o)<=1080&&w>=-621355968e5&&w<=253402300799999))return'';const m=(w%864e5+(w<0?864e5:0))%864e5/6e4|0,h=m/60|0,d=h%12||12;return(s=='2-digit'&&d<10?'0':'')+d+':'+String(m%60).padStart(2,'0')+(h<12?' AM':' PM')};",
     Sort => "const $sort=(a,k,d)=>{const c=(x,y)=>(x=x!==x?0:x,y=y!==y?0:y,x<y?-1:x>y?1:0);return a.map((_,i)=>i).sort((i,j)=>d?c(k[j],k[i]):c(k[i],k[j])).map(i=>a[i])};",

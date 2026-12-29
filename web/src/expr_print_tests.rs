@@ -317,3 +317,39 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn list_search_charges_the_prefix_through_the_first_match_once() {
+    let compiled = Default::default();
+    let plan = Plan::new(&compiled);
+    let args = [entry("a".into(), false), entry("b".into(), true)];
+    let emit = |op| counted_list_call(&plan, op, &args, false).unwrap().js;
+    let includes = emit(Stdlib::Includes);
+    let index = emit(Stdlib::IndexOf);
+    let selected = plan.facts.expr_helpers.get();
+    let helpers = selected.definitions(&plan, false, false).unwrap();
+    crate::tests::run_js(&format!(
+        r#"
+{helpers}
+for (const [a,b,steps] of [
+  [[],1,0], [[4,7,7,8],7,2], [[1,2,3],4,3], [[-0,0],0,1],
+  [['red','blue'],'blue',2], ['abc','b',0]
+]) {{
+  let calls=0,total=0;
+  const $step=n=>{{calls++;total+=n}};
+  if({includes}!==a.includes(b)||{index}!==a.indexOf(b))throw Error('wrong result');
+  if(total!==2*steps||calls>2)throw Error('wrong search charge '+total+' in '+calls+' calls');
+}}
+{{
+  const a=Array({MAX_LIST_STEPS}+1).fill(0),b=1;
+  a.indexOf=()=>{{throw Error('unbounded scan')}};
+  const $step=n=>{{throw Error(n===1?'limit':'skipped limit')}};
+  try{{{index};throw Error('missing refusal')}}catch(e){{if(e.message!=='limit')throw e}}
+}}
+const a=[NaN,1],b=NaN;
+let left=3;
+const $step=n=>{{left-=n}};
+if(!{includes}||{index}!==-1||left!==0)throw Error('NaN equality');
+"#
+    ));
+}

@@ -78,6 +78,7 @@ impl Helper {
             | Helper::StringExtent
             | Helper::CheckedConcat
             | Helper::CheckedText
+            | Helper::ListSearch
             | Helper::CheckedJoin
             | Helper::CheckedList
             | Helper::RangeLimit
