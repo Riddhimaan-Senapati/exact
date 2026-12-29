@@ -11,6 +11,7 @@ use exact_core::SmallSort;
 use exact_scene::{Entry, Removal, Rows, Sides, Table};
 
 mod back_guards;
+mod removals;
 
 /// Where an item of a splice's new run comes from.
 enum Part {
@@ -255,13 +256,6 @@ impl Built {
         let at = self.held.partition_point(|&(start, ..)| start <= i);
         let &(start, end, j, offset) = self.held.get(at.checked_sub(1)?)?;
         (i < end).then_some((j, offset + i - start))
-    }
-    /// Whether the held item at `i` is replaced and kept by no run.
-    fn drops(&self, i: usize) -> bool {
-        // Splices do not overlap, and of two at one place the first is empty.
-        let at = self.splices.partition_point(|s| s.at <= i);
-        let within = at.checked_sub(1).is_some_and(|j| i < self.splices[j].end);
-        within && self.holder(i).is_none()
     }
     /// A held item's place in the new preorder: a kept item sits in the run that keeps
     /// it, which sits before the held item at its start, after any splice at the same
@@ -670,12 +664,8 @@ impl<const SELECT: u32> Sites<SELECT> {
     ) -> Result<Option<Built>, String> {
         let reader = core.reader();
         let held = &last.tables.items;
-        let dedup = |mut v: Vec<SlotId>| {
-            v.small_sort();
-            v.dedup();
-            v
-        };
-        let (created, removed) = (dedup(change.created), dedup(change.removed));
+        // Pending edits are visited once per slot in ascending slot order.
+        let (created, removed) = (change.created, change.removed);
         let is_created = |id: &SlotId| created.binary_search(id).is_ok();
         let is_removed = |id: &SlotId| removed.binary_search(id).is_ok();
         let at = |id: SlotId| {
@@ -906,7 +896,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         // the new preorder: no changed parent is in a run, so a parent's place is its held
         // index, and a created child's is its run's, after every held item before the run.
         type Event = ((usize, usize, usize), usize, Option<(usize, usize)>);
-        let mut events: Vec<Event> = Vec::with_capacity(runs.len() + created.len());
+        let parts: usize = runs
+            .iter()
+            .flat_map(|r| &r.splices)
+            .map(|s| s.2.len())
+            .sum();
+        let mut events: Vec<Event> = Vec::with_capacity(runs.len() + parts);
         for (r, run) in runs.iter().enumerate() {
             events.push(((2 * run.ix + 1, 0, 0), r, None));
             for (si, (at_, _, parts)) in run.splices.iter().enumerate() {
@@ -984,13 +979,9 @@ impl<const SELECT: u32> Sites<SELECT> {
             .splices
             .small_sort_by_key(|s| (s.at, core::cmp::Reverse(s.depth)));
         built.index_held();
-        // Every held item a splice drops is a removed node, and every removed node is one.
-        let replaced: usize = built.splices.iter().map(|s| s.end - s.at).sum();
-        let dropped = replaced - built.splices.iter().map(Splice::held).sum::<usize>();
-        if dropped != removed.len() || built.removed.iter().any(|&(i, ..)| !built.drops(i)) {
+        if !built.order_removals() {
             return Ok(None);
         }
-        built.removed.small_sort();
         let mut rows = change.updated;
         let by_id = |row: &TextNode| row.id;
         rows.small_sort_by_key(by_id);

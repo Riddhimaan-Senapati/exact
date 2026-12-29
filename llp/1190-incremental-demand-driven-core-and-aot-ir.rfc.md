@@ -1964,6 +1964,12 @@ move the replacement
 Layout pages likewise compare the full key when a recycled node
 shares an index with a live node.
 
+When up to eight splices remove whole runs, a row's place among the
+removals is its position within the run plus the preceding run lengths.
+Each swap puts one removal in host order. A missing, repeated or
+out-of-range position requires a whole projection
+(`removing_runs_checks_every_old_position_and_keeps_its_key`).
+
 When a list sheds rows at one end and creates rows at the other, compare
 the overlapping child numbers directly. If they match, publish the two
 end splices without computing an increasing subsequence. A single changed
