@@ -579,10 +579,13 @@ pub(crate) fn node_field(plan: &Plan, id: NodesId, kind: EventKind) -> String {
 }
 
 fn attached_field(row: Lowered) -> String {
-    format!(
-        ",event:{}",
-        serde_json::json!([row.dom, format!("{:?}", row.attachment)])
-    )
+    // An ordinary listener needs only its DOM name. A capture of the same event
+    // keeps its own entry in the element's handler table.
+    let event = match row.attachment {
+        Attachment::Listener => serde_json::json!([row.dom]),
+        mode => serde_json::json!([row.dom, format!("{mode:?}")]),
+    };
+    format!(",event:{event}")
 }
 #[path = "drops.rs"]
 pub(crate) mod drops;
@@ -842,7 +845,7 @@ fn runtime_for(
         "if(n._control&&row.event[0]==='input')return;",
     );
     out.push_str(if multi {
-        "const id=row.event.join(':');(n._events??={})[id]=row.press;"
+        "const t=row.event,id=t[1]?t.join(':'):t[0],seen=Object.hasOwn(n._events??={},id);n._events[id]=row.press;"
     } else {
         "n._eventRun=row.press;"
     });
@@ -889,13 +892,13 @@ fn runtime_for(
         out.push_if(multi, "n._eventRun=row.press;");
         out.push_str("listEdge(n,row);return;}");
     }
-    let attach = choose(
-        multi,
-        "if((n._eventAttached??=new Set()).has(id))return;n._eventAttached.add(id);",
-        "if(n._eventAttached)return;n._eventAttached=true;",
-    );
-    // A window scroll callback belongs to the list state the continuation replaces.
-    let attach = if owned && hooks.window_scroll {
+    let once = "if(n._eventAttached)return;n._eventAttached=true;";
+    let attach = choose(multi, "if(seen)return;", once);
+    // A continuation replaces the window's scroll callback. Only a scroll
+    // listener installed on the element itself counts as attached.
+    let attach = if owned && hooks.window_scroll && multi {
+        format!("if(row.event[1]!=='Frame'){{{attach}}}else if(!windowLists.get(n)?.scrollRecord){{{once}}}")
+    } else if owned && hooks.window_scroll {
         format!("if(row.event[1]!=='Frame'||!windowLists.get(n)?.scrollRecord){{{attach}}}")
     } else {
         attach.to_owned()
