@@ -16,12 +16,22 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+/// Joined release views can read the same root declaration from many keyed rows.
+/// Keep its numeric ID and use each row's tagged key for both ownership and lookup.
+pub(crate) fn shared_keys(plan: &Plan) -> bool {
+    !plan.facts.development
+        && !plan.facts.test_hooks
+        && plan.derives.iter().any(|d| d.owner.is_none())
+        && crate::routes::joined(plan)
+}
+
+pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool, shared_keys: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
+            ("shared-keys", shared_keys),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
         ],

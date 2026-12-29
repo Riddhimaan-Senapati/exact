@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn pruning_a_row_keeps_the_numeric_root_with_the_same_derive_id() {
+    let compiled = contract::compile(include_str!(
+        "../../apps/web-fixture/words-beside-live/app.contract"
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    assert!(crate::derive::shared_keys(&plan));
+    let scopes = scope_runtime(&plan, "", None);
+    let reads = crate::derive::runtime(true, false, false, true);
+    let check = r#"
+const gone='[[1,2]]', kept='[[1,20]]';
+const read=(key,value)=>derived(0,key,[value],()=>value);
+read('',1);
+read(gone,2);
+read(kept,3);
+scopeRetire(null,routeSeen);
+if(!cacheRefs.has(0)||deriveCache.get(0)?.value!==1)throw Error('expected numeric root');
+const next=scopePrune(routeSeen,['p|'+gone]);
+scopeRetire(routeSeen,next);
+if(deriveCache.size!==2||deriveCache.get(0)?.value!==1||deriveCache.get('d|0|'+kept)?.value!==3)throw Error('wrong row');
+scopeRetire(next,null);
+if(deriveCache.size||cacheRefs.size)throw Error('leaked owner');
+"#;
+    crate::tests::run_js(&format!("{EQUALITY}{scopes}{reads}{check}"));
+}
+
+#[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let compiled = contract::compile(include_str!(
         "../../apps/web-fixture/navigation-shell/app.contract"
@@ -113,7 +140,7 @@ fn every_choice_in_the_cache_scripts_has_a_selection() {
         for script in [
             cache_runtime(&plan, on, false, true, on),
             scope_runtime(&plan, "", on.then_some(1)),
-            crate::derive::runtime(on, on, false),
+            crate::derive::runtime(on, on, false, crate::derive::shared_keys(&plan)),
         ] {
             assert!(!script.contains("{*/"), "{script}");
         }

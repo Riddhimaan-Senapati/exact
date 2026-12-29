@@ -300,7 +300,11 @@ pub(super) fn emit(
                     .filter(|id| plan.facts.derive_functions.borrow().contains_key(id))
                     .map(|id| {
                         plan.facts.filtered_rows.set(true);
-                        format!(",deriveCache.get('{id}|')?.value")
+                        if crate::derive::shared_keys(plan) {
+                            format!(",deriveCache.get({id})?.value")
+                        } else {
+                            format!(",deriveCache.get('{id}|')?.value")
+                        }
                     })
                     .unwrap_or_default();
                 format!(

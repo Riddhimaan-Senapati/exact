@@ -846,7 +846,12 @@ pub(crate) fn script(
     let mut definitions = String::new();
     if has_derives {
         definitions.push_str(equality);
-        definitions.push_str(&crate::derive::runtime(scoped, journal, root_only));
+        definitions.push_str(&crate::derive::runtime(
+            scoped,
+            journal,
+            root_only,
+            crate::derive::shared_keys(plan),
+        ));
         plan.facts
             .derive_functions
             .borrow()

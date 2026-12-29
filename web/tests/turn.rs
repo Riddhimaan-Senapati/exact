@@ -98,13 +98,18 @@ fn turn_mechanisms_are_priced() {
         include_str!("../src/scope-retire.js")
     );
     let members = include_str!("../src/binding-members.js");
+    let derives = include_str!("../src/derive.js");
     let cache = ["region", "region-cache", "derives"];
     for (name, helper, on) in [
-        ("turn_derives", include_str!("../src/derive.js"), &[][..]),
+        ("turn_derives", derives, &[][..]),
+        ("turn_derives", derives, &["shared-keys"]),
         ("turn_bindings", include_str!("../src/bindings.js"), &cache),
         ("turn_scopes", scopes, &["locals"]),
+        ("turn_scopes", scopes, &["locals", "shared-keys"]),
         ("turn_members", members, &["locals"]),
         ("turn_members", members, &[]),
+        ("turn_members", members, &["locals", "shared-keys"]),
+        ("turn_members", members, &["shared-keys"]),
         ("turn_equality", include_str!("../src/cache-equal.js"), &[]),
         ("turn_numbers", numbers.as_str(), &[]),
         ("turn_leaves", include_str!("../src/leaf-updates.js"), &[]),
