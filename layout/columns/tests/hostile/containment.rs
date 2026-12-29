@@ -82,7 +82,7 @@ fn changing_the_column_height_limit_matches_a_fresh_cut() {
         let job = LayoutReleases::default().into_job(1, 1, tree, registry());
         (job, root, parent, empty)
     };
-    for (before, after) in [(20., 30.), (30., 20.)] {
+    for (before, after, height, x, y) in [(20., 30., 29., 0, 20), (30., 20., 20., 120, 0)] {
         let (mut job, root, parent, child) = scene(before);
         run(&mut job, root).0.unwrap();
         assert_eq!(
@@ -92,6 +92,11 @@ fn changing_the_column_height_limit_matches_a_fresh_cut() {
         let updated = run(&mut job, root).0.unwrap();
         let (mut cold, cold_root, cold_parent, cold_child) = scene(after);
         let fresh = run(&mut cold, cold_root).0.unwrap();
+        assert_eq!(job.arena().get(updated).size.height.to_f64(), height);
+        assert_eq!(
+            geometry(&job, updated, child),
+            [(0, x * 64, y * 64, 120 * 64, 0)]
+        );
         assert_eq!(
             geometry(&job, updated, parent),
             geometry(&cold, fresh, cold_parent)

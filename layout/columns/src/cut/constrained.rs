@@ -32,6 +32,22 @@ impl FixedStart {
     /// overflows. Otherwise the balancer tries the smallest growth that
     /// fits the child or lets the block finish at the next sibling break.
     fn shortage(&self, limit: U, bound: U) -> Option<U> {
+        if self.first.end == self.margin
+            && self.second_end.is_none()
+            && self.margin >= limit
+            && limit > Z
+            && bound > self.margin
+        {
+            // An empty child offers no growth while the margin fills
+            // the column. The last slice of the block sets the increase.
+            let size = bound - self.margin;
+            if size <= limit {
+                // Skip equal increases until the margin fits.
+                let steps = (self.margin - limit).raw() / size.raw() + 1;
+                return Some(crate::unit(i64::from(steps) * i64::from(size.raw())));
+            }
+            return Some(U::from_raw((size.raw() - 1) % limit.raw() + 1));
+        }
         if self.first.end <= limit || (bound <= limit && self.first.start <= limit) {
             return None;
         }
