@@ -1,5 +1,5 @@
 use crate::plan::Plan;
-use exact_plan::{Opcode, Stdlib, bytecode::Instruction};
+use exact_plan::{bytecode::Instruction, Opcode, Stdlib};
 
 fn shortens(f: Stdlib) -> bool {
     use Stdlib::{Back, Go, Open, Reset, Select};
