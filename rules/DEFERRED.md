@@ -156,7 +156,7 @@ than the beta still needs that reason answered.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-23)
 
-- **`@exact/barcode-scanner`** (LLP 1172.008.000 §3.5, owner waiver of 2026-12-23 for requested improvements). An app can show the back or the front camera in its page, receive the codes in the picture and list the formats that the device reads on iOS, Android and the web, with macOS to follow. Decoding a still image, and the text and face detectors of `@exact/vision`, stay out.
+- **`@exact/barcode-scanner`** (LLP 1172.008.000 §3.5, owner waiver of 2026-12-23 for requested improvements). An app can show the back or the front camera in its page, receive the codes in the picture and list the formats that the device reads on iOS, macOS, Android and the web. Decoding a still image, and the text and face detectors of `@exact/vision`, stay out.
 
 - **`@exact/shader`** (LLP 1181, owner waiver of 2026-12-23 for requested improvements). An app can draw one WGSL fragment shader in a canvas on the web and Android, with iOS, macOS and the desktops to follow. Textures as inputs, several passes and compute stay out.
 
@@ -171,7 +171,7 @@ than the beta still needs that reason answered.
 
 - **`@exact/bluetooth`** (LLP 1172.008.000 §3.6, owner waiver of 2026-12-23 for requested improvements). A page can find peripherals by service, follow a characteristic's notifications and make acknowledged writes on iOS and Android while the app is visible. Background use, characteristic reads, pairing and the other hosts stay out.
 
-- **`@exact/app-icon`** (LLP 1163, the owner's standing waiver of 2026-12-23 for requested features). A person can choose the app's icon on Android from the icons that `app.json` lists. iOS follows, then a read that answers `available = false` on macOS, the web, Linux and Windows. The chosen icon in Recents stays out.
+- **`@exact/app-icon`** (LLP 1163, the owner's standing waiver of 2026-12-23 for requested features). A person can choose the app's icon on Android and standalone iOS from the icons that `app.json` lists. A read that answers `available = false` on macOS, the web, Linux and Windows follows. The chosen icon in Recents stays out.
 - **`@exact/sensors`** (LLP 1172.008.000 §3.6, the owner's standing waiver of 2026-12-23 for requested features). A page can follow the angle and status of a hinge on iOS and Android. Motion, steps and altitude stay out.
 
 - **`@exact/dictionary`** (LLP 1172.008.000 §3.7, the owner's standing waiver of 2026-12-23 for requested features). Study cards can check for a definition and show it in the system dictionary on iOS and macOS. Android, the web, Linux and Windows stay out, because they have no system dictionary to open.
@@ -218,7 +218,8 @@ than the beta still needs that reason answered.
   2026-12-23 covers moving a string-keyed row within one grouped section
   on iOS and the web. Other sections stay fixed. It also covers moving the
   selected rows of a virtualized list together on iOS and macOS (D5), and
-  moving a tile of a mounted grid on Android and the web (D4).
+  moving a tile of a mounted grid on iOS, Android and the web (D4). The same
+  waiver covers Option-drag to copy a row within a virtualized list on macOS.
 
 - **HTTP from a stateless TypeScript mutation** (LLP 1209.001 D1).
   The owner waiver of 2026-12-23 covers text, headers, binary bodies and
@@ -405,12 +406,18 @@ than the beta still needs that reason answered.
   The owner waiver of 2026-12-23 covers simulator development with
   local Swift providers and executable reuse across compatible Contract
   edits, including providers that import one Swift library, alone or
-  with pinned dependencies (LLP 1199 D3).
+  with pinned dependencies (LLP 1199 D3). The owner also released shared
+  Swift packages under `apple/SDK/` and their macros in Swift providers
+  for iOS and macOS under that waiver.
+  The owner released the app-owned circular goal gauge for iOS and macOS
+  under the waiver of 2026-12-23.
   Under the same waiver the owner released line bounds and language hints
   in the editable scanner on iOS and macOS, and a separate example of
   choosing a line with the live iOS camera.
   The same waiver covers the app-owned folder outline in
   `apps/apple-list/outline` on iOS and macOS.
+  Under the same waiver the owner released `app.spotlight` for one Swift
+  provider to route selected items in standalone iOS and macOS apps.
   Qualify macOS independently. Keep the standard package roster locked
   and require separate service and view evidence on each app host.
 

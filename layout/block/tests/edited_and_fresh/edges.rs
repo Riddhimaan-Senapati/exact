@@ -141,8 +141,9 @@ fn new_edges_of_a_cell_move_the_baseline_of_its_table() {
     }
 }
 
-/// A flex column adds the height of a table's caption to the table's flex basis or height, also
-/// where the caption takes what the padding of a cell gives up and the content stays as high.
+/// A flex column adds the height of a table's caption to the table's flex basis, its height or the
+/// height by its ratio, also where the caption takes what the padding of a cell gives up and the
+/// content stays as high.
 #[test]
 fn a_caption_that_takes_the_padding_of_a_cell_lengthens_its_table() {
     let part = |part, height, padding| BoxStyle {
@@ -162,9 +163,15 @@ fn a_caption_that_takes_the_padding_of_a_cell_lengthens_its_table() {
     };
     let content = || node(sized(px(20.), px(10.)), vec![]);
     let auto = LengthValue::Auto;
-    for [flex_basis, height] in [[px(100.), auto], [auto, px(100.)]] {
+    let square = Some(AspectRatio::new(1., 1.));
+    for (flex_basis, height, aspect_ratio) in [
+        (px(100.), auto, None),
+        (auto, px(100.), None),
+        (auto, auto, square),
+    ] {
         let table = BoxStyle {
             part: Some(BoxPart::NestedTable),
+            aspect_ratio,
             flex_basis,
             flex_shrink: 0.,
             size: [auto, height],
@@ -181,5 +188,56 @@ fn a_caption_that_takes_the_padding_of_a_cell_lengthens_its_table() {
         );
         let column = node(flex(FlexDirection::Column), vec![table, content()]);
         assert_fresh(column, &[turn(0., 20.), turn(10., 10.), turn(0., 20.)]);
+    }
+}
+
+/// While the page has a height, the positioned box is higher than its padding. The grid keeps the
+/// layouts it made without one, where the padding alone gives the box its height.
+#[test]
+fn the_padding_of_a_positioned_box_counts_when_its_page_loses_its_height() {
+    let page = |height| {
+        let mut s = style(Display::Grid);
+        s.size = [px(300.), height];
+        s
+    };
+    let around = |display| {
+        let mut s = style(display);
+        s.position = Position::Relative;
+        s
+    };
+    let sticky = {
+        let mut s = style(Display::Block);
+        s.position = Position::Sticky;
+        s
+    };
+    for display in [Display::Flex, Display::Grid] {
+        let positioned = |top, border| BoxStyle {
+            position: Position::Absolute,
+            inset: [px(0.); 4],
+            box_sizing: BoxSizing::BorderBox,
+            padding: [px(top), px(0.), px(0.), px(0.)],
+            border: LayoutSides {
+                top: units(border),
+                ..Default::default()
+            },
+            ..style(display)
+        };
+        for [from, to] in [[2., 12.], [12., 2.]] {
+            for edited in [positioned(to, 0), positioned(from, to as i32)] {
+                for outer in [Display::Block, Display::Grid] {
+                    let boxes = vec![
+                        node(around(outer), vec![node(positioned(from, 0), vec![])]),
+                        node(sticky.clone(), vec![]),
+                    ];
+                    let edits = [
+                        Edit::Style(0, page(LengthValue::Auto)),
+                        Edit::Style(0, page(px(400.))),
+                        Edit::Style(2, edited.clone()),
+                        Edit::Style(0, page(LengthValue::Auto)),
+                    ];
+                    assert_fresh(node(page(px(400.)), boxes), &edits);
+                }
+            }
+        }
     }
 }

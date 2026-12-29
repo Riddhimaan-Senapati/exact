@@ -676,3 +676,191 @@ component App
         }
     }
 }
+
+#[test]
+fn only_the_marked_search_tab_stands_apart() {
+    let source = r#"routes nav:
+  tab home "/"
+  tab find "/find"
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}`:
+      column flex=1 navigationKey=`${top(nav).id}`:
+        text "Page"
+      row role="tablist" height=56:
+        button role="tab" press=pick("home") testId="home":
+          image "symbol:home"
+          text "Home"
+        button role="tab" rel="search" tabPlacement="separate" press=pick("find") testId="find":
+          image "symbol:search"
+          text "Find"
+"#;
+    for (source, apart) in [
+        (source.to_owned(), true),
+        (source.replace(r#" tabPlacement="separate""#, ""), false),
+    ] {
+        let mut h = Host::new(&contract::compile(&source).unwrap());
+        h.apply(&Op::Open("/"));
+        h.apply(&Op::Present);
+        let flags = ["home", "find"].map(|id| {
+            let tab = h.node(id);
+            let row = h.scene.row::<exact_scene::TabBarItem>(tab);
+            row.unwrap().0.flags & (1 << 2 | 1 << 5)
+        });
+        assert_eq!(flags, [0, 1 << 2 | u32::from(apart) << 5]);
+    }
+}
+
+#[test]
+fn sidebar_favorites_keep_the_deck_visit() {
+    use exact_scene::TabBarItem;
+    let plan =
+        contract::compile(include_str!("../../../../apps/duo-lab/favorites.contract")).unwrap();
+    let mut h = Host::new(&plan);
+    h.apply(&Op::Open("/review"));
+    h.apply(&Op::Present);
+    let link = h.node("deck-42");
+    let new = h.node("new");
+    if cfg!(exact_host_appkit) {
+        assert!(!h.scene.inert(link));
+        assert!(h.scene.row::<TabBarItem>(link).is_none());
+        assert!(h.scene.row::<TabBarItem>(new).is_none());
+        return;
+    }
+    let visit = |h: &Host| {
+        h.scene
+            .entries()
+            .into_iter()
+            .filter(|(e, _)| e.presented_stack != 0 && e.modal_group == 0)
+            .map(|(e, _)| e.visit)
+            .max()
+            .unwrap()
+    };
+    assert!(h.scene.inert(link));
+    assert!(h.scene.native_chrome_control_exposed(link));
+    use exact_engine_api::{Event, Verdict};
+    let generation = h.scene.item(link).unwrap().node.generation;
+    let event = Event::Native {
+        target: exact_scene::Target::new(h.scene.header.revision, link, generation),
+        kind: exact_scene::NativeEvent::Navigate,
+        request: 0,
+        value: h.scene.row::<exact_scene::Href>(link).unwrap().1.clone(),
+    };
+    assert_eq!(h.engine.post(event), Verdict::Queued);
+    assert_eq!(h.engine.run(), Verdict::Accepted);
+    h.apply(&Op::Present);
+    assert_eq!(h.engine.url(), "/deck/42");
+    let before = visit(&h);
+    for action in ["insert", "rename", "new", "cancel"] {
+        h.apply(&Op::Press(action));
+        h.apply(&Op::Present);
+        assert_eq!(h.node("deck-42"), link);
+        if action == "new" {
+            assert_eq!(h.engine.url(), "/new");
+            let count = h.node("count");
+            assert_eq!(
+                h.scene.row::<exact_scene::Text>(count).unwrap().1,
+                "New Deck 1"
+            );
+            assert!(!h.scene.native_chrome_control_exposed(new));
+        } else {
+            assert_eq!(h.engine.url(), "/deck/42");
+            assert_eq!(visit(&h), before);
+            assert!(h.scene.native_chrome_control_exposed(new));
+        }
+    }
+    let (row, spec) = h.scene.row::<TabBarItem>(link).unwrap();
+    assert_eq!(row.ordinal, 1);
+    assert_eq!(spec, "10:Bird calls8:/deck/420:");
+}
+
+#[test]
+fn editable_tabs_publish_the_same_keys_after_translation_and_insertion() {
+    for (version, source) in [
+        (
+            "v1",
+            include_str!("../../../../apps/apple-tabs/custom-v1.contract"),
+        ),
+        (
+            "v2",
+            include_str!("../../../../apps/apple-tabs/custom-v2.contract"),
+        ),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let mut h = Host::new(&plan);
+        h.apply(&Op::Open("/"));
+        h.apply(&Op::Present);
+        for (key, placement) in [
+            ("library", "fixed"),
+            ("history", ""),
+            ("stats", "optional"),
+            ("search", ""),
+        ] {
+            let tab = h.node(&format!("{version}-{key}"));
+            let (row, spec) = h.scene.row::<exact_scene::TabBarItem>(tab).unwrap();
+            assert!(
+                spec.ends_with(&format!(
+                    "9:workspace{}:{key}{}:{placement}",
+                    key.len(),
+                    placement.len()
+                )),
+                "{spec}"
+            );
+            assert_eq!(row.flags & 4 != 0, key == "search");
+        }
+    }
+}
+
+#[test]
+fn compact_tabs_keep_the_history_visit() {
+    use exact_scene::TabBarItem;
+    let plan =
+        contract::compile(include_str!("../../../../apps/duo-lab/compact.contract")).unwrap();
+    for initial in [1000., 390.] {
+        let mut h = Host::new(&plan);
+        h.apply(&Op::Resize(initial));
+        h.apply(&Op::Open("/history/42"));
+        let mut visits = None;
+        for width in [initial, 390., 1000.] {
+            h.apply(&Op::Resize(width));
+            h.apply(&Op::Present);
+            assert_eq!(h.engine.url(), "/history/42");
+            let id = h.node("tab-history");
+            let history = h.scene.row::<TabBarItem>(id).unwrap().0;
+            assert_eq!(history.flags & 1, 1);
+            assert_eq!(history.flags >> 16, 1);
+            let stack: Vec<_> = h
+                .scene
+                .entries()
+                .into_iter()
+                .filter(|(e, _)| e.presented_stack != 0)
+                .map(|(e, _)| e.visit)
+                .collect();
+            assert_eq!(stack.len(), 2);
+            assert_eq!(visits.get_or_insert_with(|| stack.clone()), &stack);
+        }
+        h.apply(&Op::Back);
+        assert_eq!(h.engine.url(), "/history");
+        h.apply(&Op::Press("tab-library"));
+        assert_eq!(h.engine.url(), "/");
+    }
+}
+
+#[test]
+fn compact_tabs_expose_history_while_library_is_hidden() {
+    let source = include_str!("../../../../apps/duo-lab/compact.contract").replace(
+        r#"id="library""#,
+        r#"id="library" display=(nav.tab == "history" ? "none" : "flex")"#,
+    );
+    let plan = contract::compile(&source).unwrap();
+    let mut h = Host::new(&plan);
+    for (url, parent) in [("/history/42", 0), ("/", 1)] {
+        h.apply(&Op::Open(url));
+        h.apply(&Op::Present);
+        let id = h.node("tab-history");
+        let row = h.scene.row::<exact_scene::TabBarItem>(id).unwrap().0;
+        assert_eq!(row.flags >> 16, parent);
+    }
+}
