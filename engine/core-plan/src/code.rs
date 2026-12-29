@@ -684,10 +684,7 @@ mod domain {
             _ => None,
         };
         if let Some(value) = value {
-            if !values.iter().any(|held| match (held, &value) {
-                (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-                _ => held == &value,
-            }) {
+            if !values.iter().any(|held| same(held, &value)) {
                 values.push(value);
             }
             return Some(());
@@ -750,6 +747,29 @@ mod domain {
     }
 
     #[test]
+    fn a_literal_choice_checks_both_jumps_and_preserves_signed_zero() {
+        let p = Plan::default();
+        let mut body = exact_plan::asm::Asm::new();
+        let other = body.label();
+        let end = body.label();
+        body.load_derive(exact_plan::DerivesId(0));
+        let test = body.position();
+        body.jump_if_false(other).number(0.);
+        let skip = body.position();
+        body.jump(end).place(other).number(-0.).place(end);
+        let code = body.finish();
+        let Some((Value::Number(a), Some(Value::Number(b)))) = pair(&p, &code) else {
+            panic!("expected two literal arms")
+        };
+        assert_eq!([a.to_bits(), b.to_bits()], [0, (-0f64).to_bits()]);
+        for jump in [test, skip] {
+            let mut bad = code.clone();
+            bad[jump as usize + 1] ^= 1;
+            assert!(pair(&p, &bad).is_none());
+        }
+    }
+
+    #[test]
     fn shared_derive_is_expanded_once_per_depth() {
         let p =
             contract::compile("component App:\n  derive label = \"a\"\n  view:\n    text label\n")
@@ -788,6 +808,46 @@ mod domain {
         Some(expr)
     }
 
+    // A single derive can choose two literals without a step buffer or
+    // a list of outcomes. Every other expression takes the full branch walk.
+    fn pair(p: &Plan, code: &[u8]) -> Option<(Value, Option<Value>)> {
+        use Opcode::{Jump, JumpIfFalse, LoadDerive, Return};
+        // Three opcodes with u32 operands, two literals of at most nine bytes
+        // each and a return. Leave larger or nested choices to branch.
+        if code.len() > 3 * 5 + 2 * 9 + 1 || code.get(5) != Some(&(JumpIfFalse as u8)) {
+            return None;
+        }
+        let mut r = exact_plan::bytes::Reader::new(code);
+        let (LoadDerive, _) = Opcode::read_raw(&mut r)? else {
+            return None;
+        };
+        let (JumpIfFalse, [other, ..]) = Opcode::read_raw(&mut r)? else {
+            return None;
+        };
+        let (first, a) = Opcode::read_raw(&mut r)?;
+        let (Jump, [join, ..]) = Opcode::read_raw(&mut r)? else {
+            return None;
+        };
+        if other != r.position() as u64 {
+            return None;
+        }
+        let (last, b) = Opcode::read_raw(&mut r)?;
+        if join != r.position() as u64 || r.u8().ok()? != Return as u8 || !r.is_empty() {
+            return None;
+        }
+        let a = literal(p, first, a[0])?;
+        let b = literal(p, last, b[0])?;
+        let distinct = !same(&a, &b);
+        Some((a, distinct.then_some(b)))
+    }
+
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+            _ => a == b,
+        }
+    }
+
     pub(crate) fn values<const SELECT: u32>(
         p: &Plan,
         b: &BindingsRow,
@@ -797,9 +857,27 @@ mod domain {
         mut add: impl FnMut(Value) -> Option<()>,
     ) -> Option<()> {
         let expr = value_expr(p, b)?;
-        let slot = nested_slot.or_else(|| direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId));
+        let code = p.code_at(expr);
+        let slot = nested_slot.or_else(|| direct(&code, Opcode::LoadSlot).map(SlotsId));
         let Some(slot) = slot else {
-            let (steps, ret) = decode(&p.code_at(expr))?;
+            let allows_one = |choice| {
+                allow_identical_arms
+                    || choice && b.is_style(StyleId::SafeArea)
+                    || b.is_style(StyleId::Transition)
+                    || crate::paint::rotates(b)
+                    || b.is_style(StyleId::BackgroundImage)
+                    || b.is_style(StyleId::PositionArea)
+                    || b.is_style(StyleId::PressHaptic)
+                    || b.is_style(StyleId::Filter)
+            };
+            if let Some((first, second)) = pair(p, &code) {
+                let Some(second) = second else {
+                    return if allows_one(true) { add(first) } else { None };
+                };
+                add(first)?;
+                return add(second);
+            }
+            let (steps, ret) = decode(&code)?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
                     return pair.into_iter().try_for_each(add);
@@ -807,16 +885,7 @@ mod domain {
             }
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
-            let repeated_policy = b.kind == exact_plan::BindingKind::Style
-                && (b.id == StyleId::SafeArea as u16 && steps.len() > 1
-                    || b.id == StyleId::Transition as u16);
-            let single = allow_identical_arms
-                || crate::paint::rotates(b)
-                || b.is_style(StyleId::BackgroundImage)
-                || b.is_style(StyleId::PositionArea)
-                || b.is_style(StyleId::PressHaptic)
-                || b.is_style(StyleId::Filter);
-            if values.len() < 2 && !single && !repeated_policy {
+            if values.len() < 2 && !allows_one(steps.len() > 1) {
                 return None;
             }
             return values.into_iter().try_for_each(add);
