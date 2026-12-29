@@ -408,7 +408,7 @@ fn seeded_release_forwarders_keep_independent_refusals() {
   derive ratio = 10 / n
   derive firstRead = ratio
   derive secondRead = firstRead
-  derive inverse = 1 / (secondRead - 5)
+  derive inverse = 1 / (secondRead + secondRead - (n == 1 ? secondRead : 10))
   derive directly = n
   action advance:
     n = n + 1
@@ -424,6 +424,9 @@ fn seeded_release_forwarders_keep_independent_refusals() {
     assert_eq!(call(&plan, 4, &Scope::default()).unwrap(), "s0");
     assert_eq!(call(&plan, 2, &Scope::default()).unwrap(), "d0('')");
     assert!(!prelude(&plan).contains("function d1("));
+    let inverse = plan.facts.derive_functions.borrow()[&3].clone();
+    // One read before the branch and one inside it.
+    assert_eq!(inverse.matches("d0('')").count(), 2, "{inverse}");
     assert!(execute(&format!(
         r#"{}{plain}
 let s0=1;

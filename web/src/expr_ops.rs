@@ -16,6 +16,7 @@ pub(super) fn lower_ops(
     let mut send_key = None;
     let mut choices: Vec<(Entry, _, _, _, _)> = vec![];
     let mut statements = String::new();
+    let mut last_checked_read = None;
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
     struct Join {
@@ -1166,6 +1167,23 @@ pub(super) fn lower_ops(
                 }
                 if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id)
                 {
+                    // A derive has fixed inputs. Keep branch statements because dropping
+                    // the last one can duplicate the condition at its uses.
+                    if scope.pending_derives.is_some()
+                        && !plan.facts.development
+                        && plan.resource_pages.is_empty()
+                        && !plan.derives[id as usize].unsettled
+                        && choices.is_empty()
+                        && joins.is_empty()
+                        && callbacks.is_empty()
+                    {
+                        if let Some((_, pc)) = last_checked_read.filter(|(read, _)| *read == id) {
+                            next.js = format!("$v{pc}");
+                            stack.push(next);
+                            return Ok(());
+                        }
+                        last_checked_read = Some((id, i.pc));
+                    }
                     materialize(format!("$v{}", i.pc), &mut next, &mut statements);
                 }
                 stack.push(next);
