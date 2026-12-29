@@ -966,6 +966,18 @@ pub(crate) fn field_runtime(plan: &Plan, scopes: bool) -> String {
     )
 }
 
+// Fields with the same key as their row can share its journal and lifetime.
+// Leaf updates and account changes can invalidate individual cache entries.
+fn row_fields(plan: &Plan) -> bool {
+    plan.router.is_some()
+        && plan.facts.flat_view.get()
+        && plan.facts.cache_journal.get()
+        && !plan.facts.development
+        && crate::tx_opt::fast_scopes(plan)
+        && !crate::leaf_updates::enabled(plan)
+        && !crate::admission::auth::declared(plan)
+}
+
 /// The cache of the view. A deferred view can supply the caller of a region, which `shared` says.
 pub(crate) fn cache_runtime(
     plan: &Plan,
@@ -995,6 +1007,7 @@ pub(crate) fn cache_runtime(
     let cache = select(
         RUNTIME,
         &[
+            ("fields", scoped && row_fields(plan)),
             ("prior", facts.range_prior.get()),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
@@ -1111,6 +1124,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let scopes = select(
         &source.concat(),
         &[
+            ("fields", row_fields(plan)),
             ("prior", facts.range_prior.get()),
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),

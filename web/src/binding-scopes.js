@@ -1,4 +1,4 @@
 const scopeNew=()=>({}),/*locals{*/scopeRefs=new Map(),/*}else{*//*}locals*/cacheRefs=new Map();
 function scopeUse(kind,identity){(routeSeen.entries??=new Set()).add(kind+'|'+identity);}
 function scopeKeep(identity,scope){if(scope)(routeSeen.children??=new Map()).set(identity,scope);}
-function scopeCapture(identity,compute/*shaped{*/,site,key,inputs/*prior{*/,prior/*}else{*//*}prior*//*}else{*//*}shaped*/){const parent=routeSeen,scope=scopeNew();routeSeen=scope;try{return {value:compute(/*shaped{*/site,key,inputs/*prior{*/,prior/*}else{*//*}prior*//*}else{*//*}shaped*/),scope};}finally{routeSeen=parent;scopeKeep(identity,scope);}}
+function scopeCapture(identity,compute/*shaped{*/,site,key,inputs/*prior{*/,prior/*}else{*//*}prior*//*fields{*/,fields/*}else{*//*}fields*//*}else{*//*}shaped*/){const parent=routeSeen,scope=scopeNew();/*fields{*/if(fields!==undefined){scope.key=key;scope.prior=fields;}/*}else{*//*}fields*/routeSeen=scope;try{return {value:compute(/*shaped{*/site,key,inputs/*prior{*/,prior/*}else{*//*}prior*//*}else{*//*}shaped*/),scope};}finally{/*fields{*/scope.prior=null;/*}else{*//*}fields*/routeSeen=parent;scopeKeep(identity,scope);}}

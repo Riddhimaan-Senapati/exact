@@ -167,3 +167,39 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
         }
     }
 }
+
+#[test]
+fn scalar_fields_retire_and_roll_back_with_their_row() {
+    let compiled = contract::compile(include_str!(
+        "../../apps/web-fixture/navigation-shell/app.contract"
+    ))
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.binding_graph.set(true);
+    plan.facts.flat_view.set(true);
+    plan.facts.cache_journal.set(true);
+    let scopes = scope_runtime(&plan, "", None);
+    let cache = cache_runtime(&plan, true, false, false, true);
+    let checks = r#"
+let calls=0;
+function visit(version,id,input,refuse=false) {
+  routeSeen=scopeNew();
+  cacheUndo=[];
+  const value=kept('n1','row',[version],()=>
+    kept('binding:'+id,'row',[input],()=>{calls++;return id+input}));
+  if(value!==id+input)throw Error('stale field');
+  if(refuse)cacheRefuse();
+  else{scopeRetire(acceptedScope,routeSeen);acceptedScope=routeSeen;cacheUndo=null;}
+}
+visit(1,1,2);
+visit(2,1,3,true);
+visit(3,1,2);
+if(calls!==2)throw Error('lost accepted field');
+visit(4,2,2);
+if(bindingCache.size!==1||cacheRefs.size!==1)throw Error('extra field owner');
+scopeRetire(acceptedScope,null);
+if(bindingCache.size||cacheRefs.size)throw Error('leaked row');
+"#;
+    crate::tests::run_js(&format!("{EQUALITY}{scopes}{cache}{checks}"));
+}
