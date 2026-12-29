@@ -57,15 +57,18 @@ function windowRows(node,row){
   // The browser follows the item it stopped at, so read the offset before that item moves.
   if(state.marks)state.was??=state.port.scrollTop;/*}else{*//*}snaps*/
   const before=state.next||[],keys=state.keys,changed=[];
+  // With no old keys or measured heights, the first rows need only the key index.
+  const fill=!before.length/*measured{*/&&!state.heights?.size/*}else{*//*}measured*/;
   /*discovers{*/if(!(rows._same&&before._same===rows._same)){/*}else{*//*}discovers*/for(let i=/*pages{*/rows._publish?.(before)??/*}else{*//*}pages*/0;i<rows.length;i++){
     /*work{*/node.windowRowWork.discovered++;/*}else{*//*}work*/
-    if(keys.get(rows[i].key)!==i)changed.push(i);
+    if(fill)keys.set(rows[i].key,i);
+    else if(keys.get(rows[i].key)!==i)changed.push(i);
   }
   for(let i=rows.length;i<before.length;i++)changed.push(i);
   for(const i of changed)if(i<before.length)keys.delete(before[i].key);
   for(const i of changed)if(i<rows.length)keys.set(rows[i].key,i);/*discovers{*/}/*}else{*//*}discovers*/
   state.next=rows;
-  /*end{*/const len=rows.length;if(!len||keys.get(before.at(-1)?.key)<len-(len<=before.length))state.arm=true;/*}else{*//*}end*//*measured{*/state.markKeys/*either-extent{*/?./*}else{*//*}either-extent*/(changed);/*}else{*//*}measured*//*window-kept{*/if(state.reuse){state.reuse=0;state.revise(rows);}/*}else{*//*}window-kept*/
+  /*end{*/const len=rows.length;if(!len||keys.get(before.at(-1)?.key)<len-(len<=before.length))state.arm=true;/*}else{*//*}end*//*measured{*/state.markKeys/*either-extent{*/?./*}else{*//*}either-extent*/(changed/*measured-end{*/,fill&&rows.length/*}else{*//*}measured-end*/);/*}else{*//*}measured*//*window-kept{*/if(state.reuse){state.reuse=0;state.revise(rows);}/*}else{*//*}window-kept*/
   state.shorter||=rows.length<before.length;
   /*either-items{*/if(state.patchItems){/*}else{*//*}either-items*//*patch-items{*//*staged{*/if((!state.rows||changed[0]<before.length)/*}else{*/if(changed[0]<before.length/*}staged*/&&state.slots.size)windowPatchBand(state,rows,keys);
   else for(const [i,slot]of state.slots){
