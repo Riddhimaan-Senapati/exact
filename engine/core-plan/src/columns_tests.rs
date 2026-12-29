@@ -281,3 +281,18 @@ fn a_status_button_takes_no_room_only_where_the_host_shows_it_elsewhere() {
         ((20 + 8) * 64, true)
     );
 }
+
+#[test]
+fn tabbed_admission_releases_carried_keys_in_place() {
+    let plan =
+        contract::compile("component App\n  view\n    text \"Status\" aria-busy=true\n").unwrap();
+    let mut report = Admission::default();
+    report.count_str("prop.accessibilityBusy", 1, false);
+    report.count_str("other", 2, false);
+    let allocations =
+        crate::state::work_tests::allocations(|| (TAB_COLUMNS.admit)(&plan, &mut report));
+    assert_eq!(report.missing.len(), 1);
+    assert_eq!(report.missing["other"], 2);
+    assert_eq!(report.used["prop.accessibilityBusy"], 1);
+    assert_eq!(allocations, 0);
+}
