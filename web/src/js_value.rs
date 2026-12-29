@@ -16,7 +16,29 @@ pub(crate) fn comma(items: impl IntoIterator<Item = impl std::fmt::Display>) -> 
 }
 
 pub(crate) fn quote(s: &str) -> String {
-    crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap())
+    use std::fmt::Write;
+    let json = serde_json::to_string(s).unwrap();
+    if json.is_ascii() && !json.contains(['<', '>']) {
+        return json;
+    }
+    let json = crate::sanitize::escape_inline_script(&json);
+    // One wide label can double the backing store of a large script.
+    // Keep long translated passages in UTF-8 to limit transfer growth.
+    if s.len() > 128
+        || json.is_ascii()
+        || json.encode_utf16().filter(|&u| u >= 128).nth(4).is_some()
+    {
+        return json;
+    }
+    let mut out = String::with_capacity(json.len() + 16);
+    for unit in json.encode_utf16() {
+        if unit < 128 {
+            out.push(unit as u8 as char);
+        } else {
+            write!(out, "\\u{unit:04x}").unwrap();
+        }
+    }
+    out
 }
 
 pub(crate) fn js_value(v: &Value) -> Option<String> {
@@ -43,7 +65,7 @@ fn push_js_value<const PLACEHOLDER: bool>(v: &Value, out: &mut String) -> Checke
         }
         Value::Number(n) => out.push_str(&exact_plan::bytecode::js_number(*n)),
         exact_plan::str_value!()
-            if PLACEHOLDER || v.text().contains(['<', '>', '\u{2028}', '\u{2029}']) =>
+            if PLACEHOLDER || !v.text().is_ascii() || v.text().contains(['<', '>']) =>
         {
             out.push_str(&quote(v.text()));
         }
@@ -62,4 +84,22 @@ fn push_js_value<const PLACEHOLDER: bool>(v: &Value, out: &mut String) -> Checke
         }
     }
     Ok(())
+}
+
+#[test]
+fn short_unicode_literals_keep_the_script_ascii_and_round_trip() {
+    let text = "a\\\"é☁🎯\n</script>-->\u{2028}\u{2029}";
+    let value = Value::str(text);
+    let literal = quote(text);
+    assert!(literal.is_ascii());
+    assert!(!literal.contains('<') && !literal.contains("-->"));
+    assert_eq!(script_value::<true>(&value).unwrap(), literal);
+    assert_eq!(js_value(&value).unwrap(), literal);
+    assert_eq!(serde_json::from_str::<String>(&literal).unwrap(), text);
+    assert_eq!(js_value(&Value::str("🔭")).unwrap(), r#""\ud83d\udd2d""#);
+    assert_eq!(quote("éééé").len(), 26);
+    assert_eq!(quote("ééééé"), r#""ééééé""#);
+    assert!(quote(&format!("{}日", "a".repeat(125))).is_ascii());
+    let paragraph = format!("{}日", "a".repeat(126));
+    assert!(quote(&paragraph).contains(&paragraph));
 }
