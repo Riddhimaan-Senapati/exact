@@ -135,6 +135,7 @@ fn seeded_straight_line_deferred_stores_keep_evaluation_and_write_order() {
 component App
   state count = 0
   state seen = 0
+  state empty = false
   action step
     let next = count + 1
     count = next
@@ -150,6 +151,7 @@ component App
     let next = count + 1
     count = next
     if was == 0
+      empty = was == 0
       count = 2
     nav = push(nav, path("item", `${next}`))
   view
@@ -173,8 +175,8 @@ component App
         "straight-line actions should emit deferred stores directly without $stores: {straight} / {same_slot}"
     );
     assert!(
-        branch.contains("const $stores=[];"),
-        "a branching action with deferred stores must keep the $stores list: {branch}"
+        branch.contains("$stores.push(2,"),
+        "queue a plain write as its slot and input: {branch}"
     );
     let probe = format!(
         r#"
@@ -197,9 +199,15 @@ const expectedSame = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 0, 2]];
 if (JSON.stringify(log) !== JSON.stringify(expectedSame))
   throw Error('wrong same-slot write sequence: ' + JSON.stringify(log));
 s0 = 0; s1 = 0; nav = null; log.length = 0;
-{branch}
-if (s0 !== 2 || nav !== '/items/1')
+function turn() {{ {branch} }}
+turn();
+const expectedBranch = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 2, true], ['w', 0, 2]];
+if (s0 !== 2 || nav !== '/items/1' || JSON.stringify(log) !== JSON.stringify(expectedBranch))
   throw Error('wrong branching result: ' + JSON.stringify({{ s0, nav, log }}));
+log.length = 0;
+turn();
+if (JSON.stringify(log) !== JSON.stringify([['nav', 'push', '/items/3'], ['w', 0, 3]]))
+  throw Error('replayed a skipped branch: ' + JSON.stringify(log));
 "#
     );
     crate::tests::run_js(&probe);
