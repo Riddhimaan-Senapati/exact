@@ -15,6 +15,7 @@ pub struct Held {
     order_ready: Cell<bool>,
     all: UnsafeCell<Vec<u32>>,
     all_ready: Cell<bool>,
+    place_shift: Cell<usize>,
     modal_nodes: BTreeSet<u32>,
     entries: Vec<Entry>,
     name: String,
@@ -572,9 +573,16 @@ pub unsafe extern "C" fn exact_snapshot_place(raw: *const c_void, node: u32) -> 
     if all.get(slot) == Some(&node) {
         return slot as i64;
     }
-    all.iter()
-        .position(|&id| id == node)
-        .map_or(-1, |at| at as i64)
+    // An insertion can shift a whole run by the same amount. Verify the hint even
+    // within a revision, since the next query may name a different run.
+    let shifted = slot.wrapping_add(held.place_shift.get());
+    if all.get(shifted) == Some(&node) {
+        return shifted as i64;
+    }
+    all.iter().position(|&id| id == node).map_or(-1, |at| {
+        held.place_shift.set(at.wrapping_sub(slot));
+        at as i64
+    })
 }
 
 /// # Safety
