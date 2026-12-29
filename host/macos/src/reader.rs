@@ -125,6 +125,7 @@ struct MacFrameCommands {
         format!("      if {sizes} {{\n        host.take()\n      }}\n      return true\n")
     };
     Reader {
+        illustrations: selected.illustrations.clone(),
         loads: selected.reader_loads.clone(),
         navigations: selected.reader_navigations.clone(),
         losses: selected.reader_losses.clone(),
@@ -149,4 +150,8 @@ struct MacFrameCommands {
         swift,
     );
     swift.push_str("  return true\n}\n");
+    swift_sources!(swift; selected.archive_plan.reader_fetch => [
+        include_str!("../../../modules/packages/webview/swift/reader/ReaderImages.swift"),
+        include_str!("../../../apple/reader/ReaderProvider.swift")
+    ]);
 }
