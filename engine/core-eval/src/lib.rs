@@ -739,9 +739,11 @@ impl<'a> Frame<'a> {
 }
 
 /// Temporary storage for a group of independent bindings. Share only
-/// the space left after a successful return, never values or fuel.
+/// stack capacity and one immutable collection's size after a successful
+/// return. Each binding starts with fresh budgets and reads.
 #[derive(Default)]
 pub struct Scratch {
+    sizes: bounds::Sizes,
     stack: Vec<Value>,
     locals: Vec<Value>,
 }
@@ -753,7 +755,10 @@ impl Scratch {
         plan: &Plan,
         scope: &mut dyn Scope,
     ) -> Result<Value, Trap> {
-        let mut fuel = Fuel::default();
+        let mut fuel = Fuel {
+            sizes: core::mem::take(&mut self.sizes),
+            ..Fuel::default()
+        };
         let mut frame = Frame {
             stack: core::mem::take(&mut self.stack),
             locals: core::mem::take(&mut self.locals),
@@ -764,6 +769,7 @@ impl Scratch {
         frame.locals.clear();
         self.stack = frame.stack;
         self.locals = frame.locals;
+        self.sizes = fuel.sizes;
         Ok(result)
     }
 }
