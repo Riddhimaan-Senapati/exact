@@ -525,11 +525,13 @@ fn ios_revisions_serve_immutable_paired_plan_and_bytecode_and_refuse_unknown_rev
             IosRevision {
                 revision: "run-1".into(),
                 plan: b"EXPL-plan-1".to_vec(),
+                sites: Some(b"XST\x01-sites-1".to_vec()),
                 ibc: Some(b"IBC0-code-1".to_vec()),
             },
             IosRevision {
                 revision: "run-2".into(),
                 plan: b"EXPL-plan-2".to_vec(),
+                sites: Some(b"XST\x01-sites-2".to_vec()),
                 ibc: Some(b"IBC0-code-2".to_vec()),
             },
         ],

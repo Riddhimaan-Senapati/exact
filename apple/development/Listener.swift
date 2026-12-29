@@ -6,7 +6,8 @@ import UIKit
 func sizeOpeningScene(_ host: SessionView) throws {
   guard !host.viewportCover else { return }
   var size = host.bounds.size
-  if try (liveDevPlan(for: host) ?? loadBundledPlan()).withUnsafeBytes({
+  let plan = MainActor.assumeIsolated { liveDevPlan(for: host) }
+  if try (plan ?? loadBundledPlan()).withUnsafeBytes({
     exact_host_routes($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
   }) {
     let probe = UINavigationController(rootViewController: UIViewController())

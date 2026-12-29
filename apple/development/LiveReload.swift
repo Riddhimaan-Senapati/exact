@@ -6,7 +6,15 @@ import UIKit
 struct LiveDevRevision: Equatable {
   let id: String
   let plan: Data
+  let sites: Data?
   let ibc: Data?
+
+  init(id: String, plan: Data, sites: Data? = nil, ibc: Data?) {
+    self.id = id
+    self.plan = plan
+    self.sites = sites
+    self.ibc = ibc
+  }
 }
 
 /// Polls a local Exact dev server for paired iOS plan and bytecode revisions.
@@ -15,6 +23,7 @@ struct LiveDevRevision: Equatable {
 final class LiveDevReloader {
   private static let key = unsafeBitCast(LiveDevReloader.self, to: UnsafeRawPointer.self)
   private static let planMagic: [UInt8] = [0x45, 0x58, 0x50, 0x4c]  // EXPL
+  private static let sitesMagic: [UInt8] = [0x58, 0x53, 0x54, 0x01]  // XST\x01
   private static let ibcMagic: [UInt8] = [0x49, 0x42, 0x43, 0x30]  // IBC0
 
   private weak var screen: ScreenController?
@@ -92,6 +101,7 @@ final class LiveDevReloader {
   private struct Manifest: Decodable {
     let revision: String
     let plan: String
+    let sites: String?
     let ibc: String?
   }
 
@@ -126,6 +136,13 @@ final class LiveDevReloader {
       let plan = await fetchBytes(planURL, magic: Self.planMagic)
     else { return nil }
 
+    var sites: Data? = nil
+    if let sitesPath = manifest.sites {
+      guard let sitesURL = resolvePath(base, sitesPath),
+        let bytes = await fetchBytes(sitesURL, magic: Self.sitesMagic)
+      else { return nil }
+      sites = bytes
+    }
     var ibc: Data? = nil
     if let ibcPath = manifest.ibc {
       guard let ibcURL = resolvePath(base, ibcPath),
@@ -133,7 +150,7 @@ final class LiveDevReloader {
       else { return nil }
       ibc = bytes
     }
-    return LiveDevRevision(id: manifest.revision, plan: plan, ibc: ibc)
+    return LiveDevRevision(id: manifest.revision, plan: plan, sites: sites, ibc: ibc)
   }
 
   /// Attempt one poll step. Commits `active` and invokes `onCommit` only when the full revision
@@ -192,13 +209,19 @@ final class LiveDevReloader {
   screen.flatMap { LiveDevReloader.attached(to: $0)?.currentRevision?.plan }
 }
 
-@MainActor func liveDevPlan(for view: SessionView) -> Data? {
-  let screen =
-    view.window?.rootViewController as? ScreenController
+@MainActor private func liveDevScreen(for view: SessionView) -> ScreenController? {
+  view.window?.rootViewController as? ScreenController
     ?? UIApplication.shared.connectedScenes
     .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController as? ScreenController }
     .first
-  return liveDevPlan(for: screen)
+}
+
+@MainActor func liveDevPlan(for view: SessionView) -> Data? {
+  liveDevPlan(for: liveDevScreen(for: view))
+}
+
+@MainActor func liveDevSites(for view: SessionView) -> Data? {
+  liveDevScreen(for: view).flatMap { LiveDevReloader.attached(to: $0)?.currentRevision?.sites }
 }
 
 @MainActor func liveDevIbc(for screen: ScreenController?) -> Data? {
@@ -209,6 +232,9 @@ extension ScreenController {
   @MainActor func reloadLiveDevSessions() -> Bool {
     let previous = sessions
     sessions.removeAll()
+    #if TRANSPORT
+      prepareAppTransport(self, restartingAt: location)
+    #endif
     view.setNeedsLayout()
     view.layoutIfNeeded()
     let ready = !sessions.isEmpty && sessions.allSatisfy { $0.session != nil }

@@ -58,6 +58,7 @@ pub struct RouteRow {
 struct IosRevision {
     revision: String,
     plan: Vec<u8>,
+    sites: Option<Vec<u8>>,
     ibc: Option<Vec<u8>>,
 }
 
@@ -689,12 +690,15 @@ fn compile_ios_revision(
     let entry = app_dir.join("app.contract");
     match compiler.compile_path_ported_for_target(&entry, "ios") {
         Ok(contract::PortCompiled::Ordinary(ios_plan, ios_map)) => {
+            let plan = ios_plan.encode();
+            let sites = ios_map.development_table(&plan, &app_dir).ok();
             match exact_apple_tool::build::resolve_app_bytecode(
                 &app_dir, &ios_plan, &ios_map, true, false,
             ) {
                 Ok(ibc) => Some(IosRevision {
                     revision: revision.to_owned(),
-                    plan: ios_plan.encode(),
+                    plan,
+                    sites,
                     ibc,
                 }),
                 Err(err) => {
@@ -720,6 +724,10 @@ fn resolve_ios_revision(revisions: &[IosRevision], raw_path: &str) -> Option<Res
     let rev = revisions.iter().rev().find(|r| r.revision == rev_id)?;
     match artifact {
         "manifest.json" => {
+            let sites = rev
+                .sites
+                .as_ref()
+                .map(|_| format!("/__exact_dev/ios/{rev_id}/ios.sites"));
             let ibc = rev
                 .ibc
                 .as_ref()
@@ -727,6 +735,7 @@ fn resolve_ios_revision(revisions: &[IosRevision], raw_path: &str) -> Option<Res
             let body = serde_json::json!({
                 "revision": rev.revision,
                 "plan": format!("/__exact_dev/ios/{rev_id}/ios.plan"),
+                "sites": sites,
                 "ibc": ibc,
             })
             .to_string()
@@ -742,6 +751,10 @@ fn resolve_ios_revision(revisions: &[IosRevision], raw_path: &str) -> Option<Res
             "application/octet-stream",
             rev.plan.clone(),
         )),
+        "ios.sites" => rev
+            .sites
+            .as_ref()
+            .map(|bytes| Resolved::Inline(200, "application/octet-stream", bytes.clone())),
         "ios.ibc" => rev
             .ibc
             .as_ref()

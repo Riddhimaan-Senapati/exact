@@ -382,11 +382,18 @@ final class SessionView: UIView {
   }
   #if DEVELOPMENT
     private static let showDiagnostics = true
-    static func installDevelopmentSites(_ raw: UnsafeMutableRawPointer) throws {
-      guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else {
-        throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1)
+    static func installDevelopmentSites(_ raw: UnsafeMutableRawPointer, table override: Data? = nil)
+      throws
+    {
+      let sites: Data
+      if let override {
+        sites = override
+      } else {
+        guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else {
+          throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1)
+        }
+        sites = try Data(contentsOf: table)
       }
-      let sites = try Data(contentsOf: table)
       try requireSession(
         raw,
         sites.withUnsafeBytes {
@@ -526,7 +533,11 @@ final class SessionView: UIView {
         enableListPlacement(raw)
         try prepareButtonMetrics(self, raw, openAtCreation)
         #if DEVELOPMENT
-          try Self.installDevelopmentSites(raw)
+          if let liveSites = liveDevSites(for: self) {
+            try Self.installDevelopmentSites(raw, table: liveSites)
+          } else if liveDevPlan(for: self) == nil {
+            try Self.installDevelopmentSites(raw)
+          }
         #endif
         #if NOTES && !RESIDENT
           if !CommandLine.arguments.contains("--notes-suite") {
@@ -1082,6 +1093,7 @@ private func prepareDeliveryHost(_: some UIView) {}
 
 private func loadDeliveryPlan(_: some UIView) -> Data? { nil }
 @MainActor private func liveDevPlan(for _: some UIView) -> Data? { nil }
+@MainActor private func liveDevSites(for _: some UIView) -> Data? { nil }
 
 /// `Moments.swift` has the functions of this kind for what an app links.
 private func closeLinkedHosts(_: some UIView) {}
