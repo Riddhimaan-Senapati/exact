@@ -454,6 +454,48 @@ fn edited_equals_fresh(
     work
 }
 
+fn contained(height: f32) -> BoxStyle {
+    let mut style = common::sized(100., height);
+    style.size_containment_mut();
+    style
+}
+
+#[test]
+fn a_forced_break_after_a_lifted_child_moves_the_next_sibling() {
+    edited_equals_fresh(
+        || {
+            let (mut tree, root) = sequential(20.);
+            let mut first = contained(10.);
+            set_break(&mut first, 1, ColumnBreak::Force);
+            tree.insert(Some(root), first);
+            let mut lifted = contained(7.);
+            lifted.margin[0] = LengthValue::Px(-20.);
+            let node = tree.insert(Some(root), lifted);
+            tree.insert(Some(root), contained(8.));
+            (tree, root, node)
+        },
+        |tree, node| restyle(tree, node, |s| set_break(s, 1, ColumnBreak::Force)),
+    );
+}
+
+#[test]
+fn a_forced_break_reads_the_following_margin_beyond_the_column_end() {
+    edited_equals_fresh(
+        || {
+            let (mut tree, root) = sequential(20.);
+            let mut first = contained(21.);
+            first.margin[2] = LengthValue::Px(3.);
+            tree.insert(Some(root), first);
+            let mut second = contained(7.);
+            second.margin[0] = LengthValue::Px(2.);
+            set_break(&mut second, 0, ColumnBreak::Force);
+            let node = tree.insert(Some(root), second);
+            (tree, root, node)
+        },
+        |tree, node| restyle(tree, node, |s| s.margin[0] = LengthValue::Px(31.)),
+    );
+}
+
 /// A tall float first and a block beside it: the block's width changes.
 #[test]
 fn a_block_beside_a_tall_float_is_cut_again() {

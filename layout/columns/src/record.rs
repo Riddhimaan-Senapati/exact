@@ -1,17 +1,14 @@
 //! Columns an edit left alone, taken back from the container's record of
 //! its last cut (LLP 1186 §2). Each recorded column names the band of the
 //! unbroken content its cut read, from its start to the farthest break
-//! point it weighed. A cut reads only the boxes that reach that band, so a
-//! column is the same when every top-level child reaching the band is the
-//! same fragment at the same place:
+//! point it weighed. A forced break also reads the following child's
+//! margin, which can put the whole child outside the band.
 //!
-//! - before the change, column `j` is taken back when it resumes where the
-//!   record's column `j` did and no changed child, in the old content or
-//!   the new, reaches its band;
-//! - after the change, once a cut column's continuation is a recorded one
-//!   moved by the unchanged tail's offset, and no child before the tail
-//!   reaches the column it starts, in either content, every later column is
-//!   the recorded one moved by that offset.
+//! - A column in the unchanged prefix must resume at the recorded break
+//!   and end within the prefix. No changed child may reach its band.
+//! - Reuse the tail once the break falls in it and matches a recorded
+//!   continuation shifted by the tail's offset. No earlier child may
+//!   reach a later band in either layout.
 //!
 //! A child's reach is its border box joined with its overflow.
 use super::*;
@@ -19,6 +16,7 @@ use std::rc::Rc;
 
 pub(super) struct Retained {
     record: Rc<ColumnRecord>,
+    prefix: usize,
     /// The topmost reach of any changed child, new and old: a child from
     /// the first that is not the same fragment at the same place.
     changed_top: [U; 2],
@@ -115,6 +113,7 @@ impl Retained {
         };
         Some(Self {
             record,
+            prefix,
             changed_top,
             suffix,
             before_tail,
@@ -125,7 +124,13 @@ impl Retained {
 
     /// Column `j` of the record, when it resumes at `at`, as the record's
     /// did, and no changed child reaches the band its cut read.
-    pub fn prefix_column(&self, j: usize, at: &Resume) -> Option<(RecordedColumn, Option<Resume>)> {
+    pub fn prefix_column(
+        &self,
+        ctx: &StepContext<'_>,
+        content: &Fragment,
+        j: usize,
+        at: &Resume,
+    ) -> Option<(RecordedColumn, Option<Resume>)> {
         let column = self.record.columns.get(j)?;
         let previous = match j.checked_sub(1) {
             Some(previous) => resume(&self.record.columns[previous].next)??,
@@ -135,7 +140,8 @@ impl Retained {
         (previous == *at
             && column.start == at.start()
             && column.reach < self.changed_top[0]
-            && column.reach < self.changed_top[1])
+            && column.reach < self.changed_top[1]
+            && next.first_child(ctx, content)? < self.prefix)
             .then(|| (column.clone(), Some(next)))
     }
 
@@ -143,13 +149,21 @@ impl Retained {
     /// when `next`, the continuation of a column just cut, is a recorded
     /// continuation moved by the tail's offset and no child before the tail
     /// reaches a column from there on, in the new content or the old.
-    pub fn converge(&self, next: &Resume, root: NodeKey) -> Option<usize> {
+    pub fn converge(
+        &self,
+        ctx: &StepContext<'_>,
+        content: &Fragment,
+        next: &Resume,
+    ) -> Option<usize> {
         let (first_new, first_old, delta) = self.suffix?;
+        if next.first_child(ctx, content)? < first_new {
+            return None;
+        }
         let shift = first_new as i64 - first_old as i64;
         let m = (1..self.record.columns.len()).find(|&m| {
             resume(&self.record.columns[m - 1].next)
                 .flatten()
-                .is_some_and(|old| next.moved_from(&old, delta, root, shift))
+                .is_some_and(|old| next.moved_from(&old, delta, ctx.node, shift))
         })?;
         let clear = self.record.columns[m..].iter().all(|column| {
             let [new, old] = &self.before_tail;

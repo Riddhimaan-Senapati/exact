@@ -951,7 +951,12 @@ impl Columns {
 
     /// Places a column taken back from the record, if the record holds the
     /// current one.
-    fn take_back(&mut self, ctx: &StepContext<'_>, budget: &mut Budget) -> Option<FrameStep> {
+    fn take_back(
+        &mut self,
+        ctx: &StepContext<'_>,
+        content: &Fragment,
+        budget: &mut Budget,
+    ) -> Option<FrameStep> {
         let retained = self.retained.as_mut()?;
         let (column, next) = match retained.tail {
             Some(m) => {
@@ -959,7 +964,7 @@ impl Columns {
                 retained.column(m, ctx.node)?
             }
             None if !retained.prefix_done => {
-                retained.prefix_column(self.column as usize, &self.resume)?
+                retained.prefix_column(ctx, content, self.column as usize, &self.resume)?
             }
             None => return None,
         };
@@ -1044,7 +1049,7 @@ impl SolverFrame for Columns {
                 if segment.is_empty() {
                     return self.end_row(ctx, budget);
                 }
-                if let Some(step) = self.take_back(ctx, budget) {
+                if let Some(step) = self.take_back(ctx, &content, budget) {
                     return step;
                 }
                 if let Some(retained) = &mut self.retained {
@@ -1095,7 +1100,7 @@ impl SolverFrame for Columns {
                 });
                 column.release(&ctx.arena);
                 if let (Some(retained), Some(next)) = (&mut self.retained, &next) {
-                    retained.tail = retained.converge(next, ctx.node);
+                    retained.tail = retained.converge(ctx, &content, next);
                 }
                 match next {
                     Some(next) => {

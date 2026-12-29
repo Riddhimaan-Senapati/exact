@@ -4,6 +4,10 @@ impl Resume {
     /// The first top-level child whose in-flow content can still contribute.
     pub fn first_child(&self, ctx: &StepContext<'_>, content: &Fragment) -> Option<usize> {
         let at = self.after?;
+        // An edit can remove the owner of a recorded break.
+        if !ctx.tree.contains(at.owner) {
+            return None;
+        }
         at.boundary(ctx, content).map(Boundary::start)
     }
 
