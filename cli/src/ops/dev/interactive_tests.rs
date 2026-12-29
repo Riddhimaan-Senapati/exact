@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(target_os = "macos")]
 use std::thread;
 
 #[test]
