@@ -654,3 +654,36 @@ fn shortcut_labels_match_the_page_cases() {
         }
     }
 }
+
+#[test]
+fn route_choices_check_the_common_segment_once() {
+    let source = r#"
+routes nav
+  tab start "/"
+    apple "/apple/:id"
+    berry "/berry/:id"
+    cherry "/cherry/:id"
+
+component App
+  state name = "apple"
+  action choose(segment: string, other: string)
+    let url = name == "apple" ? path("apple", segment) : name == "berry" ? path("berry", segment) : path("cherry", segment)
+    nav = push(nav, url)
+  view
+    button press=choose("pear", "plum")
+      text top(nav).url
+"#;
+    let body = |input: &str| {
+        let raw = contract::compile(input).unwrap();
+        let plan = Plan::new(&raw);
+        let mut scope = Scope::default();
+        scope.turns = true;
+        crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap()
+    };
+    let shared = body(source);
+    assert_eq!(shared.matches("urlEncode(").count(), 1, "{shared}");
+    let (prefix, _) = shared.split_once("urlEncode(").unwrap();
+    assert!(prefix.contains("/berry/"), "{shared}");
+    let mixed = body(&source.replace(r#"path("berry", segment)"#, r#"path("berry", other)"#));
+    assert_eq!(mixed.matches("urlEncode(").count(), 3, "{mixed}");
+}

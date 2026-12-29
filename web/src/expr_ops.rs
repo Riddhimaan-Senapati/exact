@@ -1,10 +1,88 @@
 use super::*;
+use exact_plan::bytecode::Instruction;
+
+// The publisher folds the literal prefix. Only the checked segment reads
+// and the separators between them can be shared across different routes.
+fn segments(arm: &[Instruction]) -> Option<&[Instruction]> {
+    use Opcode::{Call, Concat, LoadLocal, LoadParam, Str};
+    if arm.first()?.op != Str {
+        return None;
+    }
+    let mut suffix = None;
+    let mut i = 1;
+    while i < arm.len() {
+        match arm[i].op {
+            Str => (),
+            LoadLocal | LoadParam
+                if arm.get(i + 1)?.op == Call
+                    && arm[i + 1].args[0] == Stdlib::EncodeRouteSegment as u64 =>
+            {
+                suffix.get_or_insert(&arm[i..]);
+                i += 1;
+            }
+            _ => return None,
+        }
+        if arm.get(i + 1)?.op != Concat {
+            return None;
+        }
+        i += 2;
+    }
+    suffix
+}
+
+// Work from the innermost choice out. Each successful match leaves
+// the last arm's segment checks after the join, in their original order.
+fn shared_segments(ops: &[Instruction]) -> Vec<(usize, usize, usize)> {
+    use Opcode::{Eq, Jump, JumpIfFalse, LoadLocal, LoadParam, LoadSlot, Str};
+    let target = |pc| ops.binary_search_by_key(&pc, |i| i.pc as u64).ok();
+    let mut nested = None;
+    let mut cuts = Vec::new();
+    for at in (3..ops.len()).rev() {
+        if ops[at].op != JumpIfFalse
+            || ops[at - 1].op != Eq
+            || ops[at - 2].op != Str
+            || !matches!(ops[at - 3].op, LoadLocal | LoadParam | LoadSlot)
+        {
+            continue;
+        }
+        let Some(after) = target(ops[at].args[0]) else {
+            continue;
+        };
+        if after <= at + 2 || ops[after - 1].op != Jump {
+            continue;
+        }
+        let Some(tail) = segments(&ops[at + 1..after - 1]) else {
+            continue;
+        };
+        let Some(end) = target(ops[after - 1].args[0]) else {
+            continue;
+        };
+        if end <= after + tail.len() {
+            continue;
+        }
+        let shared = end - tail.len();
+        if nested != Some((after, shared, end))
+            && segments(&ops[after..end]).is_none_or(|other| other.len() != tail.len())
+        {
+            continue;
+        }
+        if tail
+            .iter()
+            .zip(&ops[shared..end])
+            .all(|(a, b)| a.op == b.op && a.args == b.args)
+        {
+            nested = Some((at - 3, shared, end));
+            cuts.push((after - 1 - tail.len(), after - 1, ops[shared].pc));
+        }
+    }
+    cuts
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_ops(
     plan: &Plan,
     code: Code,
-    ops: &[exact_plan::bytecode::Instruction],
+    ops: &[Instruction],
     calls: &[fns::Call],
     mut locals: Vec<Entry>,
     scope: &Scope,
@@ -63,7 +141,27 @@ pub(super) fn lower_ops(
     // Keep branch, opcode and result temporaries off the stack while
     // recursively lowering the body of an uncached derive.
     let mut remaining = ops.iter().enumerate().peekable();
-    while let Some((at, i)) = remaining.next() {
+    let mut shared = if ordered
+        && action
+        && calls.is_empty()
+        && navigation.is_none()
+        && scope.budget.is_none()
+    {
+        shared_segments(ops)
+    } else {
+        Vec::new()
+    };
+    // The recognized arms contain only jumps to this same join.
+    let mut prefix_at = None;
+    while let Some((mut at, mut i)) = remaining.next() {
+        // Keep all reads in the original code for local lifetime analysis.
+        if let Some(&(start, jump, end)) = shared.last() {
+            if at == start {
+                (at, i) = remaining.nth(jump - start - 1).unwrap();
+                prefix_at = Some(end);
+                shared.pop();
+            }
+        }
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
         let mut close_branches = || -> Checked<()> {
             loop {
@@ -182,6 +280,12 @@ pub(super) fn lower_ops(
             }
         };
         close_branches()?;
+        if prefix_at == Some(i.pc) {
+            // Run the choice before checking the first shared segment.
+            let value = stack.last_mut().ok_or("path prefix")?;
+            materialize(format!("b{}", i.pc), value, &mut statements);
+            prefix_at = None;
+        }
         if let Some(shared) = fns::Call::at(plan, calls, i.pc) {
             if let Some((mut value, refuses)) = shared.print(plan, &locals, ordered, traps)? {
                 if refuses {
@@ -306,7 +410,7 @@ pub(super) fn lower_ops(
                     };
                     let yes_statements = statements.split_off(prefix);
                     joins.push(Join {
-                        end: id as usize,
+                        end: prefix_at.unwrap_or(id as usize),
                         callbacks: callbacks.len(),
                         test: condition,
                         value: yes,
