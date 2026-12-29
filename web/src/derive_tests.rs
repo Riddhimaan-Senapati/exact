@@ -440,3 +440,51 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn release_reads_status_flags_without_cache_entries() {
+    let compiled = contract::compile(
+        r#"source stock() -> string:
+  url "https://stock.example/inventory"
+component App:
+  resource reply = stock() as shape string
+  mutation saved as shape string
+  derive reading = pending(reply) || failed(reply)
+  derive writing = pending(saved) || failed(saved)
+  derive label = pending(reply) ? "wait" : reply
+  derive many = pending(reply) || failed(reply) || pending(saved)
+  view:
+    text label
+"#,
+    )
+    .unwrap();
+    for (development, hooks) in [(true, false), (false, true), (false, false)] {
+        let mut plan = Plan::new(&compiled);
+        plan.facts.development = development;
+        plan.facts.release_single_session = true;
+        plan.facts.test_hooks = hooks;
+        plan.facts.derive_cache.set(true);
+        for id in 0..4 {
+            call(&plan, id, &Scope::default()).unwrap();
+        }
+        let js = prelude(&plan);
+        for id in 0..4 {
+            assert_eq!(
+                js.contains(&format!("derived({id},")),
+                development || hooks || id >= 2,
+                "{js}"
+            );
+        }
+        assert!(execute(&format!(
+            r#"{js}{}
+const $work={{derives:{{}}}},resources=[{{}}],mutations=[{{}}];
+for(const pending of [false,true,false])for(const failed of [true,false]){{
+  resources[0]={{pending,failed,value:"item"}};
+  mutations[0]={{pending:!pending,failure:failed?null:"bad"}};
+  if(d0('')!==(pending||failed)||d1('')!==(!pending||!failed)||
+    d2('')!==(pending?"wait":"item")||d3('')!==true)throw Error("status");
+}}"#,
+            runtime(false, false, false)
+        )));
+    }
+}

@@ -347,6 +347,25 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     ))
 }
 
+// The key would read the same flags as the body. A short boolean test
+// cannot refuse or allocate a value whose identity the cache must keep.
+fn status_test(plan: &Plan, body: Code) -> bool {
+    use Opcode::*;
+    let mut flag = false;
+    for (i, op) in instructions(plan.code(body)).enumerate() {
+        if i >= 16 {
+            return false;
+        }
+        match op.unwrap().op {
+            PendingResource | FailedResource | PendingMutation | FailedMutation => flag = true,
+            // Short-circuit operators bind their left operand once.
+            Bool | Not | JumpIfFalse | Jump | BindLocal | LoadLocal | DropLocal | Return => {}
+            _ => return false,
+        }
+    }
+    flag
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -371,10 +390,11 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             });
         let mut body = crate::expr::lower(plan, d.body, &declared)?;
         let thunk = crate::expr::capture_thunk(plan, d);
-        let trivial_tx = (plan.facts.tx_split || plan.facts.release_single_session)
+        let release = (plan.facts.tx_split || plan.facts.release_single_session)
             && !plan.facts.development
             && !d.unsettled
-            && !thunk
+            && !thunk;
+        let trivial_tx = release
             && instructions(plan.code(d.body))
                 .map(Result::unwrap)
                 .all(|i| {
@@ -388,7 +408,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined, "const v=items[0];");
-        if trivial_tx {
+        if trivial_tx
+            || release && d.owner.is_none() && !plan.facts.test_hooks && status_test(plan, d.body)
+        {
             definition.push_str(&format!("return {body};"));
         } else {
             // A plain row projection reads one value, even in a deeply nested scope.
