@@ -956,8 +956,6 @@ pub(super) fn measure_points<const SELECT: u32>(
         AxisOffer, Direction, FontStyle, Language, OverflowWrap, Paragraph, TextAlign,
         TextMeasureRequest, TextOverflow, TextRun, TextStyle, TextWrapStyle, WhiteSpace,
     };
-    let base = measure_style();
-    let plain = measure_paragraph(base);
     Rc::new(move |r: &TextRequest<'_>| {
         #[cfg(exact_host_appkit)]
         if let Some((kind, size)) = r.control {
@@ -975,6 +973,8 @@ pub(super) fn measure_points<const SELECT: u32>(
         if r.slider {
             return [0., platform.slider_height(), 0.];
         }
+        let base = measure_style();
+        let plain = measure_paragraph(base);
         let style = TextStyle {
             font_size: r.size,
             font_weight: r.weight,
