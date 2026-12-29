@@ -18,6 +18,7 @@ pub(super) fn lower_ops(
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
+    let mut default_field = None;
     struct Join {
         end: usize,
         callbacks: usize,
@@ -491,6 +492,16 @@ pub(super) fn lower_ops(
                     }
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
                     let mut list = entry(format!("[{}]", items.join(",")), false);
+                    if i.op == Opcode::Record
+                        && !scope.page
+                        && !scope.alternatives
+                        && !joins.is_empty()
+                    {
+                        // Inline functions drop their parameters between the record and its use.
+                        let next = ops[at + 1..].iter().find(|i| i.op != Opcode::DropLocal);
+                        default_field = printer::literal_field(plan, TypesId(id), &values, next)
+                            .map(|field| (list.js.clone(), field));
+                    }
                     list.style_type = values.iter().find_map(|v| v.style_type);
                     list.empty = i.op == Opcode::List && n == 0;
                     list.picture = values.iter().find_map(|v| {
@@ -782,7 +793,11 @@ pub(super) fn lower_ops(
                     }
                     let known = (record.value.is_some() || scope.credential_alternatives.is_some())
                         .then(|| alternatives::field(&record, id as usize));
-                    let printed = record.project(plan, id);
+                    let direct = record.default_projection(id, default_field.take());
+                    let mut printed = record.project(plan, id);
+                    if let Some(js) = direct {
+                        printed.js = js;
+                    }
                     Some(match known {
                         Some(value) => alternatives::attach(printed, value),
                         None => printed,

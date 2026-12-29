@@ -44,6 +44,43 @@ impl Entry {
     }
 }
 
+// A missing record can supply just the next field. All the other fields
+// must be literals, and a present record must never supply a null there.
+pub(super) fn literal_field(
+    plan: &Plan,
+    ty: exact_plan::TypesId,
+    values: &[Entry],
+    next: Option<&Instruction>,
+) -> Option<String> {
+    let field = next.filter(|i| i.op == Opcode::Field)?.args[0] as usize;
+    let kind = plan.type_(plan.field_type(ty, field)?).kind;
+    if !matches!(kind, TypeKind::String | TypeKind::Number | TypeKind::Bool)
+        || !values
+            .iter()
+            .all(|v| v.js == "null" || v.value.as_ref().and_then(literal).as_ref() == Some(&v.js))
+    {
+        return None;
+    }
+    Some(values.get(field)?.js.clone())
+}
+
+impl Entry {
+    pub(super) fn default_projection(
+        &self,
+        id: u32,
+        field: Option<(String, String)>,
+    ) -> Option<String> {
+        let (record, value) = field?;
+        let (test, yes, no) = self.choice.as_deref()?;
+        let subject = test.subject.as_ref()?;
+        (test.taken.is_none()
+            && yes.js == subject.name
+            && no.js == record
+            && self.js == test.select(&yes.js, &no.js))
+        .then(|| format!("({}?.[{id}]??{value})", subject.argument))
+    }
+}
+
 pub(super) struct Subject {
     name: String,
     argument: String,

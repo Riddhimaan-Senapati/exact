@@ -96,3 +96,40 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn project_only_a_required_field_of_a_literal_default() {
+    let compiled = contract::compile(
+        r#"type Product = {
+  label: string,
+  note: string?,
+}
+fn product(label: string, note: string?) -> Product = Product(label=label, note=note)
+
+component App:
+  state products: Product[] = []
+  derive label = (first(products) ?? product("Missing", none)).label
+  derive note = (first(products) ?? Product(label="Missing", note=some("fallback"))).note
+  action load:
+    products = [Product(label="Ready", note=none)]
+  view:
+    button press=load:
+      text label
+      text (note ?? "empty")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let label = crate::expr::expr(&plan, plan.derives[0].body).unwrap();
+    let note = crate::expr::expr(&plan, plan.derives[1].body).unwrap();
+    assert!(label.contains("?.[0]"), "{label}");
+    crate::tests::run_js(&format!(
+        r#"for (const [s0, label, note] of [
+    [[], "Missing", "fallback"],
+    [[["", null]], "", null],
+    [[["Ready", "New"]], "Ready", "New"]
+]) {{
+    if ({label} !== label || {note} !== note) throw Error("field");
+}}"#
+    ));
+}
