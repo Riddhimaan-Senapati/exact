@@ -78,32 +78,38 @@ fn order(v: &mut dyn Elements) {
         return;
     };
     // Only a strict descent can be reversed without disturbing equal keys.
-    if first == 1 && len > 16 && (2..len).all(|i| v.less(i, i - 1)) {
-        for i in 0..len / 2 {
-            v.swap(i, len - i - 1);
+    if first == 1 && len > 16 {
+        let end = (2..len).find(|&i| !v.less(i, i - 1)).unwrap_or(len);
+        for i in 0..end / 2 {
+            v.swap(i, end - i - 1);
         }
-        return;
-    }
-    // A run of adjacent swaps and one longer insertion take linear work.
-    // Switch to merging at the next inversion after that insertion.
-    loop {
-        let mut at = first;
-        loop {
-            v.swap(at, at - 1);
-            at -= 1;
-            if at == 0 || !v.less(at, at - 1) {
-                break;
-            }
-        }
-        let Some(next) = (first + 1..len).find(|&j| v.less(j, j - 1)) else {
+        let Some(next) = (end..len).find(|&i| v.less(i, i - 1)) else {
             return;
         };
-        let far = first - at > 1;
         first = next;
-        if far && len > 16 {
-            break;
-        }
     }
+    // Adjacent swaps take linear work, and so does one longer insertion. That insertion is
+    // made only when it finishes the sort, because it would split a run the merge can use.
+    let next = loop {
+        // Inserting `first` moves the element before it to `first`.
+        let next =
+            (first + 1..len).find(|&i| v.less(i, if i == first + 1 { first - 1 } else { i - 1 }));
+        let mut further = first > 1 && v.less(first, first - 2);
+        match next {
+            Some(next) if further && len > 16 => break next,
+            _ => v.swap(first, first - 1),
+        }
+        let mut at = first - 1;
+        while further {
+            v.swap(at, at - 1);
+            at -= 1;
+            further = at > 0 && v.less(at, at - 1);
+        }
+        let Some(next) = next else {
+            return;
+        };
+        first = next;
+    };
     // The merges move places, not elements. They begin with the runs already in order, so a
     // few elements out of place cost a few passes. One allocation holds the places, the
     // places of the next pass and the end of each run.
@@ -115,7 +121,8 @@ fn order(v: &mut dyn Elements) {
     }
     ends[0] = first;
     let mut runs = 1;
-    for i in first + 1..len {
+    // The elements from `first` up to `next` are in order.
+    for i in next..len {
         if v.less(i, i - 1) {
             ends[runs] = i;
             runs += 1;

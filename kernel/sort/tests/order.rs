@@ -40,7 +40,15 @@ fn nearly_ordered_and_descending_rows_keep_equal_keys_in_order() {
         last_first.rotate_right(1);
         first_last.rotate_left(1);
         let swapped: Vec<usize> = (0..len).map(|at| (at ^ 1) / 3).collect();
-        for keys in [up, down, last_first, first_last, swapped] {
+        // A descent that ends early, two batches, and an insertion before a later swap.
+        let (mut descent, mut batches, mut both) = (up.clone(), up.clone(), up.clone());
+        descent[..len / 2].copy_from_slice(&(0..len / 2).rev().collect::<Vec<_>>());
+        batches.rotate_left(len / 2);
+        both[..len / 2].rotate_right(1);
+        both.swap(len - 1, len - 3);
+        for keys in [
+            up, down, last_first, first_last, swapped, descent, batches, both,
+        ] {
             let mut rows: Vec<_> = keys.into_iter().zip(0..).collect();
             let mut expected: Vec<(usize, i32)> = rows.clone();
             expected.sort_by_key(|row| row.0);
@@ -50,7 +58,7 @@ fn nearly_ordered_and_descending_rows_keep_equal_keys_in_order() {
     }
 }
 
-/// A comparison can count its calls or be slow, so a pair the search has seen is not asked again.
+/// A comparison can be slow, so these orders must not cost more calls than the counts here.
 #[test]
 fn ordered_and_nearly_ordered_rows_avoid_repeated_comparisons() {
     let calls = |rows: &mut [u32]| {
@@ -71,8 +79,14 @@ fn ordered_and_nearly_ordered_rows_avoid_repeated_comparisons() {
     assert_eq!(calls(&mut rows), 100);
     rows.reverse();
     assert_eq!(calls(&mut rows), 99);
-    // One rise in a descent leaves many long insertions, which must become merges.
+    // A tie ends the descent, and only the rows after it are left to place.
     rows.reverse();
-    rows.swap(98, 99);
-    assert!(calls(&mut rows) < 1_000);
+    rows[99] = 1;
+    assert_eq!(calls(&mut rows), 198);
+    // Two batches merge as they stand. An insertion first would split the second one.
+    let mut rows: Vec<_> = (50..100).chain(0..50).collect();
+    assert_eq!(calls(&mut rows), 151);
+    // Pairs of equal keys in descending order need many long insertions, so they must merge.
+    let mut rows: Vec<_> = (0..100).rev().map(|at| at / 2).collect();
+    assert_eq!(calls(&mut rows), 367);
 }
