@@ -315,9 +315,13 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
-            functions.borrow_mut().entry(id).or_insert_with(|| {
-                format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}")
-            });
+            functions
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| Definition {
+                    js: format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}"),
+                    inputs: None,
+                });
             return Ok(format!("d{id}()"));
         }
     }
@@ -386,7 +390,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             crate::shapes::environment(plan, &declared).join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
-        let mut definition = format!("function d{id}(k{comma}{params}){{");
+        let signature = format!("k{comma}{params}");
+        let mut definition = format!("function d{id}({signature}){{");
+        let mut site = None;
         definition.push_if(joined, "const v=items[0];");
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
@@ -412,10 +418,12 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
+            let mut local = direct;
             // Read each visit's slot once. The body can use it for every row of a list.
             for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
                 if plan.instance_value(slot) {
                     if let Ok(i) = slots(plan).binary_search(&slot) {
+                        local = true;
                         definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
                     }
                 }
@@ -427,14 +435,64 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             } else {
                 definition.push_str("return ");
             }
-            definition.push_str(&format!("derived({id},k,{deps},()=>{body});"));
+            definition.push_str(&format!("derived({id},k,"));
+            // A shared reader can only see the arguments and the page. Keep
+            // each visit's local slots and direct projections in this function.
+            if !local && !plan.facts.development && !plan.facts.test_hooks {
+                site = Some((signature, definition.len()..definition.len() + deps.len()));
+            }
+            definition.push_str(&format!("{deps},()=>{body});"));
         }
         definition.push('}');
-        entry.insert(definition);
+        entry.insert(Definition {
+            js: definition,
+            inputs: site,
+        });
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
     Ok(())
+}
+
+pub(crate) struct Definition {
+    js: String,
+    inputs: Option<(String, std::ops::Range<usize>)>,
+}
+
+// Count only the derives that reached this script. Each reader takes the
+// same arguments as its caller and builds a new input list on every read.
+pub(crate) fn emit(plan: &Plan, out: &mut String) {
+    let functions = plan.facts.derive_functions.borrow();
+    let mut readers = BTreeMap::new();
+    for (&id, f) in functions.iter() {
+        if let Some((args, range)) = &f.inputs {
+            let key = (args, &f.js[range.clone()]);
+            readers.entry(key).or_insert((id, 0usize)).1 += 1;
+        }
+    }
+    let mut calls = BTreeMap::new();
+    for (key @ (args, inputs), (id, count)) in readers {
+        if count < 2 {
+            continue;
+        }
+        let call = format!("$di{id}({args})");
+        let reader = format!("function {call}{{return {inputs}}}");
+        if inputs.len().saturating_sub(call.len()) * count > reader.len() {
+            out.push_str(&reader);
+            calls.insert(key, call);
+        }
+    }
+    for f in functions.values() {
+        if let Some((args, range)) = &f.inputs {
+            if let Some(call) = calls.get(&(args, &f.js[range.clone()])) {
+                out.push_str(&f.js[..range.start]);
+                out.push_str(call);
+                out.push_str(&f.js[range.end..]);
+                continue;
+            }
+        }
+        out.push_str(&f.js);
+    }
 }
 
 // A trusted browser source runs after commit. Its prior reply may feed a

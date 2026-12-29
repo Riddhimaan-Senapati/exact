@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    emit(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -106,6 +101,46 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
     assert!(!accepts(
         &crate::bindings::EQUALITY.replace("Object.is(a,b)", "(a===b)")
     ));
+}
+
+#[test]
+fn repeated_inputs_share_code_and_observe_the_next_write() {
+    let source = r#"type Costs = {
+  base: number,
+  tax: number,
+  fee: number,
+}
+component App:
+  state price = Costs(base=1, tax=2, fee=3)
+  derive first = price.base + price.tax + price.fee
+  derive second = price.base + price.tax + price.fee + 1
+  derive third = price.base + price.tax + price.fee + 2
+  derive fourth = price.base + price.tax + price.fee + 3
+  view:
+    text first.toString()
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    for id in 0..4 {
+        define(&plan, id).unwrap();
+    }
+    let code = prelude(&plan);
+    let inputs = "[s0?.[0],s0?.[1],s0?.[2]]";
+    assert_eq!(code.matches(inputs).count(), 1);
+    let plain = runtime(false, false, false);
+    let accepts = |readers: &str| {
+        execute(&format!(
+            r#"{readers}{plain}
+let s0=[1,2,3];
+function read(){{return [d0(''),d1(''),d2(''),d3('')].join()}}
+if(read()!=='6,7,8,9')throw Error('initial');
+s0=[1,4,3];
+if(read()!=='8,9,10,11')throw Error('stale');"#
+        ))
+    };
+    assert!(accepts(&code));
+    assert!(!accepts(&code.replace(inputs, "[1,2,3]")));
 }
 
 #[test]
@@ -259,7 +294,7 @@ fn seeded_callback_read_is_lazy_and_local_to_one_evaluation() {
     plan.facts.derive_cache.set(true);
     let read = call(&plan, 1, &Scope::default()).unwrap();
     let functions = plan.facts.derive_functions.borrow();
-    let body = &functions[&1];
+    let body = &functions[&1].js;
     let check = r#"
 function verify(items, wanted, expected, n) {
     s0=items;
