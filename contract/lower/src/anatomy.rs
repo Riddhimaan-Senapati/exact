@@ -120,6 +120,7 @@ pub(crate) fn surviving<'a>(class: &'a [Attr], own: &[Attr]) -> Vec<&'a Attr> {
                 .iter()
                 .filter(|o| layer(&o.name) == layer(&a.name))
                 .flat_map(rows_of)
+                .copied()
                 .collect();
             let by_name = own.iter().any(|o| o.name == a.name);
             !(by_name || !ids.is_empty() && ids.iter().all(|id| set.contains(id)))
@@ -189,12 +190,9 @@ fn classes(attrs: &[Attr]) -> Vec<(&str, Span)> {
 
 /// The style rows an attribute writes, a state part's as its row's
 /// (`:disabled background-color` is `background-color`'s).
-pub(crate) fn rows_of(a: &Attr) -> Vec<StyleId> {
+pub(crate) fn rows_of(a: &Attr) -> &'static [StyleId] {
     let row = contract_syntax::state::state_of(&a.name).map_or(a.name.as_str(), |(_, row)| row);
-    tags::rows(&Attr {
-        name: row.to_string(),
-        ..a.clone()
-    })
+    tags::style_rows(row, &a.value)
 }
 
 /// Each refusal of `c`'s anatomy, its styles found in `file`.
