@@ -24,6 +24,7 @@ pub(crate) struct Call {
 /// A body whose parameters are its first locals and whose offsets start at zero.
 struct Body {
     ops: Vec<Instruction>,
+    steps: bool,
     params: Vec<TypeKind>,
     result: TypeKind,
     /// The calls inside it, in order of their starts, an outer one before those inside it.
@@ -63,8 +64,10 @@ fn closed(i: &Instruction) -> bool {
         | JumpIfNone | Unwrap | Pop | BindLocal | DropLocal | LoadLocal | CallFn | Map | Filter => {
             true
         }
-        Call => Stdlib::from_wire(i.args[0] as u8)
-            .is_some_and(|f| matches!(super::function(f), super::Disposition::Lowered(_))),
+        Call => Stdlib::from_wire(i.args[0] as u8).is_some_and(|f| {
+            f == Stdlib::EncodeRouteSegment
+                || matches!(super::function(f), super::Disposition::Lowered(_))
+        }),
         _ => false,
     }
 }
@@ -117,6 +120,7 @@ impl Body {
             })
             .collect::<Option<_>>()?;
         Some(Self {
+            steps: super::printer::takes_steps(ops),
             ops: body,
             params: note.params.iter().map(|p| p.2).collect(),
             result: note.result,
@@ -368,8 +372,14 @@ impl Call {
         plan: &Plan,
         locals: &[Entry],
         ordered: bool,
+        counted: bool,
         traps: &mut bool,
     ) -> Checked<Option<(Entry, bool)>> {
+        let bodies = bodies(plan).expect("a noted call");
+        // All steps in a turn, including those in nested calls, use the caller's counter.
+        if counted && bodies.all[self.body].steps {
+            return Ok(None);
+        }
         let mut args = Vec::with_capacity(self.args.len());
         for &(op, id) in &self.args {
             args.push(match op {
@@ -384,7 +394,6 @@ impl Call {
         {
             return Ok(None);
         }
-        let bodies = bodies(plan).expect("a noted call");
         let Some((name, function)) = function(plan, bodies, self.body, ordered) else {
             return Ok(None);
         };

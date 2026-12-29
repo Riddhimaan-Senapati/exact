@@ -469,6 +469,39 @@ component App:
     assert_eq!(script.matches("are more than three").count(), 1, "{script}");
 }
 
+#[test]
+fn a_list_write_can_share_an_address_without_sharing_its_step_counter() {
+    let source = r#"routes nav:
+  home "/"
+    book "/books/:id"
+    photo "/photos/:id"
+  notfound render=build
+
+fn address(photo: bool, id: string) -> string =
+  photo ? path("photo", id) : path("book", id)
+
+component App:
+  state seen: string[] = []
+  state id = "1"
+  action edit(value: string):
+    id = value
+  action open:
+    let photo = seen.length > 0
+    seen = seen.concat([address(photo, id), address(!photo, id)])
+    nav = push(nav, address(photo, id))
+  view:
+    column:
+      input value=id input=edit aria-label="Id"
+      button "Open" press=open
+      text top(nav).url
+      text `${seen.length}`
+"#;
+    let html = build(source).unwrap();
+    assert_eq!(shared(&html).len(), 1);
+    assert!(html.contains("PathParameter:"));
+    assert!(html.contains("$step(a.length+b.length)"));
+}
+
 /// An action that joins lists counts every step of its turn, also those of a function it calls.
 #[test]
 fn an_action_that_counts_its_steps_prints_the_body_in_place() {

@@ -47,8 +47,6 @@ pub(super) fn lower_ops(
             && ops.iter().any(|i| printer::ordered_instruction(plan, i));
     let join_lists = ordered && ops.iter().any(printer::joins_strings);
     let counted = scope.page || action && ops.iter().any(printer::joins_lists);
-    // One count covers every list step of the turn, so its functions print in place.
-    let calls = if counted { &[] } else { calls };
     let budget = counted.then_some(scope.page);
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
@@ -183,7 +181,9 @@ pub(super) fn lower_ops(
         };
         close_branches()?;
         if let Some(shared) = fns::Call::at(plan, calls, i.pc) {
-            if let Some((mut value, refuses)) = shared.print(plan, &locals, ordered, traps)? {
+            if let Some((mut value, refuses)) =
+                shared.print(plan, &locals, ordered, counted, traps)?
+            {
                 if refuses {
                     materialize(format!("$v{}", i.pc), &mut value, &mut statements);
                 }
