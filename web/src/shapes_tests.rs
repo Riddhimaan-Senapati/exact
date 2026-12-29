@@ -136,6 +136,19 @@ fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
         let scopes = form(include_str!("binding-scopes.js"), &["shaped", "locals"]);
         let leaf = form(include_str!("leaf-updates.js"), &["shaped"]);
         let program = r#"
+const rows=Array(256).fill(0),answer=rows.slice();
+let reads=0;
+const probe=new Proxy(rows,{get(a,k){if(k!=='length')reads++;return a[k]}});
+answer[255]=-0;
+if(shapeSameInputs(probe,answer))throw Error('negative zero');
+reads=0;
+if(shapeSameInputs(probe,answer)||reads!==1)throw Error('repeated mismatch');
+answer[255]=0;
+answer[17]=[NaN];
+if(shapeSameInputs(probe,answer))throw Error('earlier change');
+rows[17]=[NaN];
+if(!shapeSameInputs(probe,answer))throw Error('equal list');
+
 const site=['site'],key='fixed',version=()=>[slot];
 let calls=0,slot=1;
 function compute(s,k,env){
