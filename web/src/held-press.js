@@ -5,7 +5,9 @@
   /*disable{*/const watch=new MutationObserver(()=>h=true);/*}else{*//*}disable*/
   for(const t of ['pointerdown','mousedown','click'])r.addEventListener(t,e=>{
     if(!e.isTrusted||e.button)return;
-    const n=e.target.closest?.('button');
+    const target=e.target;
+    const n=target.localName==='button'?target:
+      target.parentNode?.localName==='button'?target.parentNode:target.closest?.('button');
     if(t==='pointerdown'){
       if(!e.isPrimary)return;
       h=n&&(n._h={});
