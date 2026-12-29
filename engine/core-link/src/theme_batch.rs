@@ -1,8 +1,11 @@
 //! A dynamic parse pass borrows one immutable plan. Keep its table for the
 //! pass, but bind it only during the row setter, just as for a single parse.
 use exact_kernel_style::style::theme::{self, typeface};
-use exact_plan::Plan;
+use exact_kernel_style::style::wide::{self, Colors};
+use exact_kernel_style::StyleProps;
+use exact_plan::{BindingsRow, Plan, Value};
 use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// How the table has a colour that follows a dial.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -17,6 +20,8 @@ pub(super) enum Read {
 
 struct Batch {
     plan: *const Plan,
+    patches: Vec<Option<Patch>>,
+    misses: u16,
     /// The tuple of modes the pass reads now, and the table of each it has read.
     now: (usize, Read),
     tables: Vec<((usize, Read), theme::Table)>,
@@ -41,6 +46,8 @@ pub(crate) fn enter(plan: &Plan) -> Option<Guard> {
         plan,
         now: Default::default(),
         tables: Vec::new(),
+        patches: Vec::new(),
+        misses: 0,
     };
     (!ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|b| std::ptr::eq(b.plan, plan))))
         .then(|| Guard(ACTIVE.replace(Some(batch()))))
@@ -49,6 +56,83 @@ pub(crate) fn enter(plan: &Plan) -> Option<Guard> {
 pub(crate) fn run(plan: &Plan, parse: &mut dyn FnMut()) {
     let _guard = enter(plan);
     parse();
+}
+
+struct Patch {
+    id: u16,
+    written: bool,
+    value: Value,
+    rows: StyleProps,
+}
+
+/// The setter sees the property, its authorship and the evaluated scalar.
+/// Keep expression-specific checks at the caller. A themed parse must still
+/// record every token it reads.
+pub(super) fn patch(plan: &Plan, binding: &BindingsRow, value: &Value) -> Result<StyleProps, ()> {
+    let read = || {
+        let mut rows = StyleProps::default();
+        super::set_binding_style(&mut rows, binding, value, plan)?;
+        Ok(rows)
+    };
+    if !plan.theme.is_empty() || theme::bound() {
+        return read();
+    }
+    fn key(v: &Value) -> (Option<u64>, Option<&str>) {
+        (v.as_number().map(f64::to_bits), v.as_str())
+    }
+    ACTIVE.with_borrow_mut(|active| {
+        let Some(batch) = active.as_mut().filter(|b| std::ptr::eq(b.plan, plan)) else {
+            return read();
+        };
+        // Stop paying for lookups on runs of distinct values. Two full
+        // tables give a repeated row a chance to return before we stop.
+        if batch.misses == 512 {
+            return read();
+        }
+        let scalar = key(value);
+        if scalar.0.is_none() && scalar.1.is_none_or(|text| text.len() > 64) {
+            return read();
+        }
+        // Keep short passes small and cap the number of retained rows.
+        let slots = plan.bindings.len().clamp(1, 256);
+        if batch.patches.is_empty() {
+            batch.patches.resize_with(slots, || None);
+        }
+        let mut hash = DefaultHasher::new();
+        (binding.id, scalar).hash(&mut hash);
+        let slot = &mut batch.patches[hash.finish() as usize % slots];
+        if let Some(hit) = slot {
+            if hit.id == binding.id && hit.written == binding.written && key(&hit.value) == scalar {
+                batch.misses = 0;
+                return Ok(hit.rows.clone());
+            }
+        }
+        batch.misses += 1;
+        // An unthemed plan can still read a base length from the platform.
+        let (result, names) = theme::recorded(read);
+        if !names.is_empty() {
+            for name in names {
+                theme::note(&name);
+            }
+            return result;
+        }
+        let rows = result?;
+        // Wide colour ids can be reclaimed. A cached row must hold none.
+        if !rows.mask.intersect(wide::coloured()).is_empty() {
+            let mut mark = wide::WideMark::default();
+            rows.colors(&mut mark);
+            if !mark.is_empty() {
+                return Ok(rows);
+            }
+        }
+        *slot = Some(Patch {
+            id: binding.id,
+            written: binding.written,
+            value: value.clone(),
+            rows: rows.clone(),
+        });
+        Ok(rows)
+    })
 }
 
 pub(crate) fn bind(plan: &Plan) -> theme::ThemeScope {

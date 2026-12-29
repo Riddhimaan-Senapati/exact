@@ -726,8 +726,7 @@ fn set(
         return Some(Declaration::Clear);
     }
     math::link_segments();
-    let mut patch = StyleProps::default();
-    if set_binding_style(&mut patch, binding, value, plan).is_err() {
+    let Ok(patch) = theme_batch::patch(plan, binding, value) else {
         if id == K::PlaceholderColor {
             return None;
         }
@@ -735,7 +734,7 @@ fn set(
             &id.name().replace('_', "-"),
             value,
         ));
-    }
+    };
     if !patch.mask.has(id) {
         return None;
     }

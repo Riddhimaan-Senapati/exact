@@ -498,7 +498,6 @@ pub(super) fn parse(
             _ => None,
         };
     }
-    let mut patch = StyleProps::default();
     let resolved = v
         .as_str()
         .filter(|s| !allow_roles.keeps_name(p, s))
@@ -518,7 +517,7 @@ pub(super) fn parse(
     }) {
         return None;
     }
-    super::set_binding_style(&mut patch, b, v, p).ok()?;
+    let patch = super::theme_batch::patch(p, b, v).ok()?;
     if let Some((unit, n)) = patch.relative.get(k) {
         use exact_kernel_style::style::relative::Unit;
         let PaintField::Corner(i) = f else {

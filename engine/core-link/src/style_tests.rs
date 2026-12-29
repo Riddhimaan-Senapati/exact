@@ -297,3 +297,22 @@ fn a_fixed_theme_length_can_replace_a_base_name_without_reading_the_process_scal
         parse(&plan, &binding, &Value::Number(32.))
     );
 }
+
+#[test]
+fn repeated_lengths_still_record_their_base_name() {
+    use exact_plan::{builder::PlanBuilder, BindingKind, Code};
+    let plan = PlanBuilder::new(0, 0).finish().unwrap();
+    let gap = BindingsRow {
+        kind: BindingKind::Style,
+        id: StyleId::RowGap as u16,
+        expr: Code::default(),
+        written: true,
+    };
+    let value = Value::str("space.xl");
+    assert_eq!(parse(&plan, &gap, &value), None);
+    theme_batch::run(&plan, &mut || {
+        for _ in 0..2 {
+            assert_eq!(parse(&plan, &gap, &value), None);
+        }
+    });
+}

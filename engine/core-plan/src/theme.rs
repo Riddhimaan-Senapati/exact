@@ -429,11 +429,7 @@ pub const FULL_THEME: ThemeLink = ThemeLink {
 
 /// Generated products already have the parser's answers and skip this hook.
 pub(crate) fn in_batch<R>(links: &Links, plan: &Plan, parse: impl FnOnce() -> R) -> R {
-    let Some(batch) = links
-        .theme
-        .and_then(|theme| theme.batch)
-        .filter(|_| !plan.theme.is_empty())
-    else {
+    let Some(batch) = links.theme.and_then(|theme| theme.batch) else {
         return parse();
     };
     let mut parse = Some(parse);
