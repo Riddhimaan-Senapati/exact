@@ -442,12 +442,14 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
         }
         Expr::Binary(op, a, b, _) => {
             let (va, vb) = (eval_ast_expr(arena, ctx, a)?, eval_ast_expr(arena, ctx, b)?);
-            // The compiler keeps the left operand when it decides the result.
             Ok(match op {
-                BinOp::And => arena.mk_ternary(va, vb, va),
+                BinOp::And => {
+                    let no = arena.mk(DagNode::Bool(false));
+                    arena.mk_ternary(va, vb, no)
+                }
                 BinOp::Or => {
-                    let negated = arena.mk(DagNode::Unary(1, va));
-                    arena.mk_ternary(negated, vb, va)
+                    let yes = arena.mk(DagNode::Bool(true));
+                    arena.mk_ternary(va, yes, vb)
                 }
                 BinOp::Add if ctx.is_str(arena, va) || ctx.is_str(arena, vb) => {
                     arena.mk(DagNode::Concat(va, vb))

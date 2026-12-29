@@ -101,7 +101,7 @@ fn reads(plan: &Plan, ops: &[Instruction], field: &str) -> Option<usize> {
 }
 
 /// The `exactAccount()` that must be signed in for `code` to be true: it starts with that
-/// comparison, or with a derive of it, and only `&&` follows.
+/// comparison, or with a derive of it, and a false comparison forces a false result.
 fn signed_in(plan: &Plan, code: Code) -> Option<usize> {
     let ops = ops(plan, code);
     let (account, mut rest) = match &ops[..] {
@@ -119,22 +119,19 @@ fn signed_in(plan: &Plan, code: Code) -> Option<usize> {
         }
         _ => return None,
     };
-    // Follow what a false comparison does. A false side of `&&` jumps to where it is loaded again.
-    while let [bind, load, jump, after @ ..] = rest {
-        if [bind.op, load.op, jump.op]
-            != [Opcode::BindLocal, Opcode::LoadLocal, Opcode::JumpIfFalse]
-        {
+    // A signed-out account must take the false arm at every join.
+    while let [jump, after @ ..] = rest {
+        if jump.op != Opcode::JumpIfFalse {
+            break;
+        }
+        let target = after.iter().position(|op| op.pc as u64 == jump.args[0])?;
+        let [value, end @ ..] = &after[target..] else {
+            return None;
+        };
+        if value.op != Opcode::Bool || value.args[0] != 0 {
             return None;
         }
-        let target = after.iter().position(|op| op.pc as u64 == jump.args[0]);
-        rest = match target.map(|at| &after[at..]) {
-            Some([load, drop, end @ ..])
-                if [load.op, drop.op] == [Opcode::LoadLocal, Opcode::DropLocal] =>
-            {
-                end
-            }
-            _ => return None,
-        };
+        rest = end;
     }
     ends(rest).then_some(account)
 }
