@@ -144,3 +144,46 @@ fn apple_gestures_builds_on_static_web_with_motion_runtime() {
         "{html}"
     );
 }
+
+#[test]
+fn a_height_can_read_a_cached_number_directly() {
+    let compiled = contract::compile(
+        r#"component App:
+  state zoom = 0
+  derive stride = 32 + zoom
+  view:
+    column height=stride:
+      for i in range(2) key=i:
+        let extent = stride + i
+        box height=extent
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.binding_graph.set(true);
+    let css = |index, flat, development| {
+        let (id, height) = plan
+            .bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.kind == exact_plan::BindingKind::Style && b.id == StyleId::Height as u16
+            })
+            .nth(index)
+            .unwrap();
+        let id = exact_plan::BindingsId(id as u32);
+        let mut scope = crate::expr::Scope::at_arm(&plan, plan.derives[index].owner);
+        scope.flat = flat;
+        let mut census = crate::census::Census::default();
+        census.development = development;
+        dynamic_style(&plan, id, &height, &scope, false, &mut census, "height")
+            .unwrap()
+            .unwrap()
+    };
+    assert!(css(0, true, false).contains("kept("));
+    plan.facts.derive_cache.set(true);
+    assert!(css(0, true, true).contains("kept("));
+    assert!(css(0, false, false).contains("kept("));
+    assert!(css(1, true, false).contains("kept("));
+    assert_eq!(css(0, true, false), "$mcss('height',d0(''),'px')");
+}

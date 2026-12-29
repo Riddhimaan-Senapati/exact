@@ -906,7 +906,22 @@ pub(crate) fn dynamic_style(
     } else {
         format!("$mcss('{prop}',{value},'{unit}')")
     };
-    let expr = if shaped {
+    // A motion style can read a shared number directly. Keep the separate
+    // binding for a local number so that an unrelated edit can skip the row read.
+    let cached_number = !census.development
+        && scope.flat
+        && plan.facts.derive_cache.get()
+        && !scope.alternatives
+        && scope.visit.is_none()
+        && crate::plan::direct(plan, b.expr)
+            .filter(|op| op.op == exact_plan::Opcode::LoadDerive)
+            .is_some_and(|op| {
+                let d = &plan.derives[op.args[0] as usize];
+                d.owner.is_none()
+                    && plan.type_(d.ty).kind == exact_plan::TypeKind::Number
+                    && !crate::expr::capture_thunk(plan, d)
+            });
+    let expr = if shaped || cached_number {
         expr
     } else {
         crate::bindings::value(plan, b.expr, scope, id, expr, census)?
