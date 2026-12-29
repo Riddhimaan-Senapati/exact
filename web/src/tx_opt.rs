@@ -117,22 +117,49 @@ pub(crate) fn cancellation_refreshes(plan: &Plan) -> bool {
 }
 
 /// Slot writes invalidate pending work only when the plan declares mutations.
-pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
-    if plan.mutations.is_empty() {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);}"
-    } else if !plan.conditional_mutations().is_empty() && cancellation_refreshes(plan) {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'&&withdraw(m))ended.add(writes[i]);}}"
-    } else if !plan.conditional_mutations().is_empty() {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')withdraw(m);}}"
-    } else if newest_only_no_resources(plan, development) {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;m.active=[];}}"
-    } else if no_resources(plan, development)
-        || !plan.mutation_failures.is_empty() && !cancellation_refreshes(plan)
-    {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')m.active=[];}}"
-    } else {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}"
+pub(crate) fn apply_write(plan: &Plan, development: bool) -> String {
+    const COPY: &str = "const a=read();a[i]=v;restore(a);";
+    let mut out = "function applyWrite(i,v){".to_owned();
+    let slots = crate::resource::slots(plan);
+    // A large page can have many component defaults and only a few writable
+    // root slots. Leave writes from outside the selected handlers on the
+    // general path. Both paths must cancel superseded requests in order.
+    let mut cases = String::new();
+    if !development && slots.len() >= 256 {
+        let writes = active::writable(plan);
+        for (i, id) in slots.iter().enumerate() {
+            if plan.slots[*id as usize].owner.is_none() && writes.contains(id) {
+                write!(cases, "case {i}:s{i}=v;break;").unwrap();
+            }
+        }
     }
+    // Bound the cases to two bytes per reached slot on average.
+    if cases.is_empty() || cases.len() > slots.len() * 2 {
+        out.push_str(COPY);
+    } else {
+        write!(out, "switch(i){{{cases}default:{COPY}}}").unwrap();
+    }
+    if !plan.mutations.is_empty() {
+        out.push_str("if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;");
+        out.push_str(
+            if !plan.conditional_mutations().is_empty() && cancellation_refreshes(plan) {
+                "if(m.mode==='newest'&&withdraw(m))ended.add(writes[i]);"
+            } else if !plan.conditional_mutations().is_empty() {
+                "if(m.mode==='newest')withdraw(m);"
+            } else if newest_only_no_resources(plan, development) {
+                "m.active=[];"
+            } else if no_resources(plan, development)
+                || !plan.mutation_failures.is_empty() && !cancellation_refreshes(plan)
+            {
+                "if(m.mode==='newest')m.active=[];"
+            } else {
+                "if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}"
+            },
+        );
+        out.push('}');
+    }
+    out.push('}');
+    out
 }
 
 /// The function that reads a mutation's answer. app.ts and HTTP can answer the same mutation, so

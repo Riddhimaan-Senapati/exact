@@ -1328,3 +1328,33 @@ fn routed_key_uses_the_current_row_and_the_parent_frame() {
          if(key([7,2],['', ['b',1]])!=='b/1/7/2')throw Error('row key');"
     ));
 }
+
+#[test]
+fn sparse_edits_leave_the_rest_of_a_large_page_in_place() {
+    let mut source = "component App:\n".to_owned();
+    for i in 0..256 {
+        source.push_str(&format!("  state count{i} = {i}\n"));
+    }
+    let counts = (0..256).map(|i| format!("count{i}")).collect::<Vec<_>>();
+    source.push_str(&format!(
+        r#"  derive counts = [{}]
+  action swap:
+    let first = count0
+    count0 = count255
+    count255 = first
+  view:
+    button "Swap" press=swap
+"#,
+        counts.join(",")
+    ));
+    let compiled = contract::compile(&source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let helper = super::apply_write(&plan, false);
+    crate::tests::run_js(&format!(
+        "let s0=0,s255=255;
+         function read(){{throw Error('copied all slots')}}
+         {helper}
+         applyWrite(0,255);applyWrite(255,0);applyWrite(0,42);
+         if(s0!==42||s255!==0)throw Error('lost edit');"
+    ));
+}

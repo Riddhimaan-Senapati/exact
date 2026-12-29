@@ -416,7 +416,7 @@ pub(crate) fn script(
         js.push_str(&helpers);
     }
     let write_start = js.len();
-    js.push_str(crate::tx_opt::apply_write(plan, development));
+    js.push_str(&crate::tx_opt::apply_write(plan, development));
     let write_span = write_start..js.len();
     let direct = routed && !launch && crate::routes::requests::scalar_reads(plan);
     reply_source |= crate::tx_opt::emit_source_tables(
