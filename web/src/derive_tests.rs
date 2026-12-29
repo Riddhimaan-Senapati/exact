@@ -440,3 +440,47 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn shared_row_computations_keep_each_key_and_refusal() {
+    let compiled = contract::compile(
+        r#"component App:
+  state prices = [3]
+  view:
+    column:
+      for price in prices key=price:
+        Offer(price=price)
+
+component Offer(price: number):
+  derive adult = price * 2
+  derive child = price * 2
+  view:
+    text (adult + child).toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    for id in 0..plan.derives.len() {
+        define(&plan, id as u32).unwrap();
+    }
+    let mut script = String::new();
+    definitions(&plan, &mut script);
+    assert_eq!(script.matches("*2").count(), 1, "{script}");
+    let verify = r#"
+if(d0('a',[2])!==4||d1('a',[3])!==6||d1('b',[4])!==8)throw Error('rows');
+for(const key of ['0|a','1|a','1|b'])if(!deriveCache.has(key))throw Error(key);
+for(const [read,label] of [[d0,'adult'],[d1,'child']]){
+  try{read('a',[1e308]);throw Error('accepted')}
+  catch(e){if(!e.message.includes(label))throw e}
+}
+"#;
+    let plain = runtime(false, false, false);
+    let check = format!(
+        "{}{}{plain}{script}{verify}",
+        crate::bindings::EQUALITY,
+        include_str!("finite.js")
+    );
+    assert!(execute(&check), "{script}");
+}

@@ -437,6 +437,65 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// A joined row can have the same inputs and calculation at many sites.
+/// Share the code, keeping the cache key and the name in a refusal local
+/// to each site. Keep callers together so the repeated text compresses.
+pub(crate) fn definitions(plan: &Plan, out: &mut String) {
+    use std::collections::{HashMap, HashSet};
+
+    let functions = plan.facts.derive_functions.borrow();
+    if plan.facts.development
+        || functions.len() < 2
+        || !crate::routes::joined(plan)
+        || !crate::resource::guarded(plan, None)
+    {
+        out.extend(functions.values().map(String::as_str));
+        return;
+    }
+    let args = if crate::expr::indexed(plan) {
+        "k,items,indices"
+    } else {
+        "k,items"
+    };
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    // Match only the complete prologue and checked tail from define.
+    // Local slots, captured reads and list budgets keep their own code.
+    for (&id, source) in functions.iter() {
+        let row = &plan.derives[id as usize];
+        if crate::expr::capture_thunk(plan, row) {
+            continue;
+        }
+        let head = format!("function d{id}({args}){{const v=items[0];return derived({id},k,");
+        let Some(rest) = source.strip_prefix(&head) else {
+            continue;
+        };
+        let name = crate::resource::quote(plan.str(row.name));
+        if let Some(body) = rest.strip_suffix(&format!(",{name}));}}")) {
+            groups.entry(body).or_default().push((id, name));
+        }
+    }
+    groups.retain(|_, sites| sites.len() > 1);
+    let shared: HashSet<_> = groups.values().flatten().map(|(id, _)| *id).collect();
+    for (id, source) in functions.iter() {
+        if !shared.contains(id) {
+            out.push_str(source);
+        }
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_unstable_by_key(|(_, sites)| sites[0].0);
+    let mut callers = String::new();
+    for (body, sites) in groups {
+        let (first, label) = &sites[0];
+        out.push_str(&format!("function d{first}({args},$i={first},$n={label}){{const v=items[0];return derived($i,k,{body},$n));}}"));
+        for (id, name) in &sites[1..] {
+            callers.push_str(&format!(
+                "function d{id}({args}){{return d{first}({args},{id},{name})}}"
+            ));
+        }
+    }
+    out.push_str(&callers);
+}
+
 // A trusted browser source runs after commit. Its prior reply may feed a
 // different read on the next turn. Only cut those edges if the full graph
 // cycles. Pending flags, joins, pages and derive edges still impose order.
