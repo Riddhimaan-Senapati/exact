@@ -30,6 +30,10 @@ func sizeOpeningScene(_ host: SessionView) throws {
 }
 
 extension SessionView {
+  var interactiveLocation: String {
+    session.map { session in stringBytes { exact_session_url(session, $0) } } ?? ""
+  }
+
   func openInteractive(_ location: String) {
     guard let session else { return }
     do { try sizeOpeningScene(self) } catch { return refuse(String(describing: error)) }
@@ -201,8 +205,7 @@ final class HostListener {
     guard buffer.count >= 4 else { return }
     let length = buffer.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
     if length == 0, buffer.count == 4 {
-      let url = host.session.map { session in stringBytes { exact_session_url(session, $0) } } ?? ""
-      send(["url": url])
+      send(["url": host.interactiveLocation])
       return disconnect()
     }
     guard length > 0, buffer.count <= length + 4 else {

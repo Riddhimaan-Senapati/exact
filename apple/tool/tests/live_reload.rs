@@ -34,7 +34,7 @@ fn start_mock_dev_server() -> (u16, Arc<Mutex<ServerState>>) {
             let path = target.split('?').next().unwrap_or("/");
             let rev = shared.lock().unwrap().current_revision.clone();
             let (status, content_type, body): (u16, &str, Vec<u8>) = match path {
-                "/__exact_dev/version" => (200, "text/plain", rev.into_bytes()),
+                "/__exact_dev/ios/version" => (200, "text/plain", rev.into_bytes()),
                 "/__exact_dev/ios/rev-1/manifest.json" => (
                     200,
                     "application/json",
@@ -101,25 +101,52 @@ fn live_reload_refuses_partial_revision_and_recovers_on_complete_revision() {
             r#"import Foundation
 import UIKit
 
+func argument(_ name: String) -> String? {{ name == "--host-socket" ? "driver" : nil }}
+
 final class SessionView: UIView {{
-  var session: UnsafeMutableRawPointer?
+  var session = UnsafeMutableRawPointer(bitPattern: 1)
   var failure: String?
   var disposed = false
+  var refusesOpen = false
+  var interactiveLocation = ""
+  var transport = NSObject()
+  func openInteractive(_ path: String) {{
+    if refusesOpen {{ failure = "open refused" }}
+    else {{ interactiveLocation = path }}
+  }}
   func dispose() {{ disposed = true }}
 }}
 
 class ScreenController: UIViewController {{
   var sessions: [SessionView] = []
   let location = "/"
+  var launches = 0
+  var refuse = true
+  var candidate: SessionView?
+  var launchTransports: [NSObject] = []
+
   override func viewDidLayoutSubviews() {{
-    let refused = SessionView()
-    refused.session = UnsafeMutableRawPointer(bitPattern: 1)
-    refused.failure = "open refused"
-    sessions = [refused]
+    guard sessions.isEmpty, !view.bounds.isEmpty else {{ return }}
+    launches += 1
+    mountSessions(0..<1, location: location) {{ _ in view.bounds }}
+    sessions.first?.openInteractive(location)
+  }}
+
+  func mountSessions(_ indices: Range<Int>, location: String, frame: (Int) -> CGRect) {{
+    for i in indices {{
+      let next = SessionView(frame: frame(i))
+      next.transport = launchTransports.removeLast()
+      next.refusesOpen = refuse
+      sessions.append(next)
+      view.addSubview(next)
+      candidate = next
+    }}
   }}
 }}
 
-@MainActor func prepareAppTransport(_ screen: ScreenController, restartingAt: String) {{}}
+@MainActor func prepareAppTransport(_ screen: ScreenController, restartingAt: String) {{
+  screen.launchTransports = [NSObject()]
+}}
 
 @main
 struct LiveReloadCheck {{
@@ -154,15 +181,41 @@ struct LiveReloadCheck {{
     // 3. Switch server to rev-3 (complete pair). Must recover and commit rev-3.
     _ = try! await URLSession.shared.data(from: URL(string: "http://127.0.0.1:{port}/__test/set/rev-3")!)
     let screen = ScreenController()
-    let old = SessionView()
+    var failures: [String] = []
+    func check(_ ok: Bool, _ message: String) {{
+      if !ok {{ failures.append(message) }}
+    }}
+    precondition(LiveDevReloader.serverBaseURL() != nil, "missing stamped origin")
+    startLiveDevReloader(screen)
+    check(LiveDevReloader.attached(to: screen) == nil, "socket session started polling")
+    stopLiveDevReloader(screen)
+
+    let old = SessionView(frame: CGRect(x: 0, y: 0, width: 300, height: 500))
+    old.interactiveLocation = "/detail?q=1"
+    let transport = old.transport
     screen.sessions = [old]
+    screen.view.addSubview(old)
+    screen.view.bounds = .zero
+    check(!screen.reloadLiveDevSessions(), "opened without a viewport")
+    check(screen.launchTransports.isEmpty, "left a launch transport on the screen")
+    screen.view.frame = old.frame
     let refused = await reloader.pollOnce(base: base) {{ _ in screen.reloadLiveDevSessions() }}
-    precondition(!refused && screen.sessions.first === old && !old.disposed, "lost previous session")
-    precondition(reloader.currentRevision?.id == "rev-1")
+    check(!refused && screen.sessions.first === old && !old.disposed, "lost previous session")
+    check(old.superview === screen.view && old.transport === transport, "lost old transport or view")
+    check(screen.candidate?.failure == "open refused", "missed the refusal after allocation")
+    check(screen.candidate?.disposed == true && screen.candidate?.superview == nil, "kept refused view")
+    check(screen.launchTransports.isEmpty, "kept unused transport after refusal")
+    check(reloader.currentRevision?.id == "rev-1", "lost previous revision")
+    screen.refuse = false
     let ok3 = await reloader.pollOnce(base: base) {{ rev in
       commits.append(rev)
-      return true
+      return screen.reloadLiveDevSessions()
     }}
+    check(screen.launches == 0, "repeated launch work")
+    check(screen.sessions.first?.interactiveLocation == "/detail?q=1", "lost current page")
+    check(screen.sessions.first?.transport !== transport, "reused retired transport")
+    check(old.disposed && old.superview == nil, "kept replaced session")
+    precondition(failures.isEmpty, failures.joined(separator: ", "))
     precondition(ok3, "rev-3 should recover and commit")
     precondition(commits.count == 2, "expected 2 commits total after rev-3")
     precondition(reloader.currentRevision?.id == "rev-3")
@@ -189,6 +242,11 @@ struct LiveReloadCheck {{
     let sdk_path = String::from_utf8(sdk.stdout).unwrap().trim().to_owned();
 
     let binary = dir.path().join("live_reload_check");
+    let info = dir.path().join("Info.plist");
+    std::fs::write(
+        &info,
+        format!(r#"<plist version="1.0"><dict><key>ExactLiveDevServer</key><string>http://127.0.0.1:{port}</string></dict></plist>"#),
+    ).unwrap();
     let live_reload = root().join("apple/development/LiveReload.swift");
     let cache = root().join("target/swift-cache");
     let s = |p: &Path| p.display().to_string();
@@ -204,6 +262,14 @@ struct LiveReloadCheck {{
             &sdk_path,
             "-module-cache-path",
             &s(&cache),
+            "-Xlinker",
+            "-sectcreate",
+            "-Xlinker",
+            "__TEXT",
+            "-Xlinker",
+            "__info_plist",
+            "-Xlinker",
+            &s(&info),
             "-o",
             &s(&binary),
             &s(&live_reload),
@@ -297,7 +363,6 @@ fn stamped_resident_host_live_reloads_refuses_partial_and_recovers() {
         rev2_plan: Vec<u8>,
         rev2_sites: Vec<u8>,
         rev3: (Vec<u8>, Vec<u8>, Vec<u8>),
-        rev2_ibc_404_hits: usize,
     }
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -322,7 +387,6 @@ fn stamped_resident_host_live_reloads_refuses_partial_and_recovers() {
         rev2_plan,
         rev2_sites,
         rev3,
-        rev2_ibc_404_hits: 0,
     }));
     let (tx, rx) = mpsc::channel::<String>();
     let shared = Arc::clone(&state);
@@ -359,13 +423,7 @@ fn stamped_resident_host_live_reloads_refuses_partial_and_recovers() {
             } else {
                 let mut guard = shared.lock().unwrap();
                 match path {
-                    "/__exact_dev/version" => {
-                        if guard.revision.is_empty() {
-                            (404, "text/plain", b"none".to_vec())
-                        } else {
-                            (200, "text/plain", guard.revision.as_bytes().to_vec())
-                        }
-                    }
+                    "/__exact_dev/ios/version" => (200, "text/plain", guard.revision.as_bytes().to_vec()),
                     "/__exact_dev/ios/rev-1/manifest.json" => (
                         200,
                         "application/json",
@@ -382,7 +440,8 @@ fn stamped_resident_host_live_reloads_refuses_partial_and_recovers() {
                     "/__exact_dev/ios/rev-2/ios.plan" => (200, "application/octet-stream", guard.rev2_plan.clone()),
                     "/__exact_dev/ios/rev-2/ios.sites" => (200, "application/octet-stream", guard.rev2_sites.clone()),
                     "/__exact_dev/ios/rev-2/ios.ibc" => {
-                        guard.rev2_ibc_404_hits += 1;
+                        guard.revision = "rev-3".into();
+                        let _ = tx.send("missing bytecode".into());
                         (404, "text/plain", b"Not Found".to_vec())
                     }
                     "/__exact_dev/ios/rev-3/manifest.json" => (
@@ -435,22 +494,12 @@ fn stamped_resident_host_live_reloads_refuses_partial_and_recovers() {
 
     // 2. Publish rev-2 (plan 200, ibc 404): host must refuse and NOT post any mixed/new write.
     state.lock().unwrap().revision = "rev-2".into();
-    let deadline = std::time::Instant::now() + Duration::from_secs(6);
-    while state.lock().unwrap().rev2_ibc_404_hits == 0 && std::time::Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        state.lock().unwrap().rev2_ibc_404_hits > 0,
-        "host never polled rev-2"
-    );
-    let unexpected = rx.recv_timeout(Duration::from_millis(1500));
-    assert!(
-        unexpected.is_err(),
-        "rev-2 with 404 ibc must not reload, but observed write: {unexpected:?}"
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(15)).unwrap(),
+        "missing bytecode"
     );
 
-    // 3. Publish rev-3 (complete pair): host recovers, reloads, and posts "V3-r3".
-    state.lock().unwrap().revision = "rev-3".into();
+    // The server offered revision 3 as soon as it refused the bytecode. Its write must be next.
     let v3 = rx
         .recv_timeout(Duration::from_secs(15))
         .expect("rev-3 did not recover and post");

@@ -71,6 +71,17 @@ struct ActiveState {
     error_html: Option<String>,
 }
 
+impl ActiveState {
+    fn version(&self, ios: bool) -> &str {
+        if ios {
+            // A web build can finish without publishing an iOS manifest.
+            self.ios_revisions.last().map_or("", |r| &r.revision)
+        } else {
+            &self.revision
+        }
+    }
+}
+
 struct Publication {
     active: Mutex<Arc<ActiveState>>,
     changed: Condvar,
@@ -635,21 +646,22 @@ fn handle_connection(mut stream: TcpStream, bound: SocketAddr, state: &Publicati
     let head = request.head;
     let raw_target = request.target.as_str();
     let (path, previous) = raw_target.split_once('?').unwrap_or((raw_target, ""));
-    let version = path == "/__exact_dev/version";
+    let ios = path == "/__exact_dev/ios/version";
+    let version = ios || path == "/__exact_dev/version";
     let state = {
         let mut active = state.active.lock().unwrap();
         if version && !head {
             (active, _) = state
                 .changed
                 .wait_timeout_while(active, Duration::from_millis(400), |s| {
-                    s.revision == previous
+                    s.version(ios) == previous
                 })
                 .unwrap();
         }
         active.clone()
     };
     if version {
-        return write_text(&mut stream, 200, &state.revision, head);
+        return write_text(&mut stream, 200, state.version(ios), head);
     }
     let revision = &state.revision;
     let _ = match resolve_request(&state, raw_target) {

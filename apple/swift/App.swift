@@ -337,7 +337,8 @@ class ScreenController: WindowScreen {
         let sessionId = appDelegate?.allocateSessionId() ?? UInt64(i + 1)
         session = SessionView(
           frame: frame(i), identity: sessionId, openAtCreation: false,
-          exactApp: sharedApp, isPrimary: isPrimaryScene && i == 0, rooted: rootedLaunch, screen: self
+          exactApp: sharedApp, isPrimary: isPrimaryScene && i == 0, rooted: rootedLaunch,
+          screen: self
         )
       }
       recordSession(&sessions, i, session)

@@ -143,7 +143,7 @@ final class LiveDevReloader {
   ) async -> Bool {
     let prev = active?.id ?? ""
     let query = prev.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-    guard let versionURL = URL(string: "\(base.absoluteString)/__exact_dev/version?\(query)"),
+    guard let versionURL = URL(string: "\(base.absoluteString)/__exact_dev/ios/version?\(query)"),
       let data = await fetchBytes(versionURL),
       let rev = String(data: data, encoding: .utf8)?.trimmingCharacters(
         in: .whitespacesAndNewlines),
@@ -179,7 +179,7 @@ final class LiveDevReloader {
 }
 
 @MainActor func startLiveDevReloader(_ screen: ScreenController) {
-  guard LiveDevReloader.serverBaseURL() != nil else { return }
+  guard argument("--host-socket") == nil, LiveDevReloader.serverBaseURL() != nil else { return }
   LiveDevReloader.attach(to: screen).startIfConfigured()
 }
 
@@ -203,24 +203,31 @@ final class LiveDevReloader {
 
 extension ScreenController {
   @MainActor func reloadLiveDevSessions() -> Bool {
+    guard !sessions.isEmpty, !view.bounds.isEmpty else { return false }
     let previous = sessions
     sessions.removeAll()
-    prepareAppTransport(self, restartingAt: location)
-    view.setNeedsLayout()
-    view.layoutIfNeeded()
-    let ready = !sessions.isEmpty && sessions.allSatisfy { $0.session != nil && $0.failure == nil }
-    if ready {
-      for s in previous {
-        s.dispose()
-        s.removeFromSuperview()
+    // A layout with no sessions would run launch handlers and deliver shared text again.
+    for (index, old) in previous.enumerated() {
+      let current = old.interactiveLocation
+      let path = current.isEmpty ? location : current
+      prepareAppTransport(self, restartingAt: path)
+      mountSessions(index..<(index + 1), location: path) { _ in old.frame }
+      let next = sessions[index]
+      if next.failure == nil { next.openInteractive(path) }
+      if next.session == nil || next.failure != nil {
+        retire(sessions)
+        sessions = previous
+        return false
       }
-      return true
     }
-    for s in sessions {
-      s.dispose()
-      s.removeFromSuperview()
+    retire(previous)
+    return true
+  }
+
+  private func retire(_ views: [SessionView]) {
+    for session in views {
+      session.dispose()
+      session.removeFromSuperview()
     }
-    sessions = previous
-    return false
   }
 }

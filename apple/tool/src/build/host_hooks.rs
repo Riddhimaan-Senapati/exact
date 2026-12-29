@@ -463,7 +463,8 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
                 out.push_str(
                     "  func prepareIbexCarrier() -> AnyObject? {\n\
     if let rev = LiveDevReloader.attached(to: self)?.currentRevision {\n\
-      return rev.ibc.map { IbexCarrierHost(plan: rev.plan, ibc: $0) }\n\
+      guard rev.ibc != nil || hasAppCode else { return nil }\n\
+      return IbexCarrierHost(plan: rev.plan, ibc: rev.ibc ?? Data())\n\
     }\n\
     return (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) }\n\
   }\n",
