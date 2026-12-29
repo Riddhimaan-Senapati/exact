@@ -141,6 +141,24 @@ fn a_cached_derive_reads_a_visit_draft_once() {
 }
 
 #[test]
+fn a_record_input_covers_its_fields_but_not_its_siblings() {
+    let compiled = contract::compile(
+        r#"type Point = { x: number, y: number }
+type Line = { start: Point, end: Point }
+component App:
+  state line = Line(start=Point(x=0, y=1), end=Point(x=2, y=3))
+  derive width = line.start == Point(x=0, y=0) ? 0 : line.end.x - line.start.x
+  view:
+    text width.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let deps = inputs(&plan, plan.derives[0].body, &Scope::default()).unwrap();
+    assert_eq!(deps, ["s0?.[0]", "s0?.[1]?.[0]"]);
+}
+
+#[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let plain = runtime(false, false, false);
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";

@@ -175,7 +175,15 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
     if !scope.flat {
         inputs.extend(scope.values(plan));
     }
-    Ok(inputs.into_iter().collect())
+    // The cache compares every field of a record. In sorted order a record
+    // can cover a run of its projections, including nested fields.
+    let mut paths: Vec<_> = inputs.into_iter().collect();
+    paths.dedup_by(|field, record| {
+        field
+            .strip_prefix(record.as_str())
+            .is_some_and(|suffix| suffix.starts_with("?.["))
+    });
+    Ok(paths)
 }
 
 // A refusing input stays at the body read. Its declared dependencies still
