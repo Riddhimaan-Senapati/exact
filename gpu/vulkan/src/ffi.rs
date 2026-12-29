@@ -118,13 +118,23 @@ unsafe extern "system" fn diagnostic(
     data: *mut std::ffi::c_void,
 ) -> vk::Bool32 {
     // SAFETY: Vulkan supplies a live message and Instance retains the callback log.
-    let (log, message) = unsafe {
+    let (log, id, message) = unsafe {
         (
             &*data.cast::<Diagnostics>(),
+            (*info).message_id_name_as_c_str(),
             CStr::from_ptr((*info).p_message),
         )
     };
+    // Some layers supply the rule only in pMessageIdName. Keep the bracketed
+    // form that callers also receive from older layers.
     let message = message.to_string_lossy();
+    let id = id.and_then(|s| s.to_str().ok()).filter(|s| !s.is_empty());
+    let message = match id {
+        Some(name) if !message.contains(&format!("[ {name} ]")) => {
+            format!("[ {name} ] {message}").into()
+        }
+        _ => message,
+    };
     // Plain queues reset completed buffers individually while their peers are in flight;
     // the boundary tests assert exact flags for both kinds of pool directly.
     if severity == vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
@@ -137,6 +147,31 @@ unsafe extern "system" fn diagnostic(
         log.push(format!("{severity:?}: {message}"));
     }
     vk::FALSE
+}
+
+#[test]
+fn diagnostics_keep_the_rule_when_the_layer_omits_it_from_the_text() {
+    let log = Diagnostics::default();
+    let id = c"SYNC-HAZARD-READ-AFTER-WRITE";
+    let plain = vk::DebugUtilsMessengerCallbackDataEXT::default().message(c"hazard");
+    let named = plain.message_id_name(id);
+    for info in [
+        plain,
+        named,
+        named.message(c"[ SYNC-HAZARD-READ-AFTER-WRITE ] hazard"),
+    ] {
+        // SAFETY: The strings, callback data and log live through the call.
+        unsafe {
+            diagnostic(
+                vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
+                vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION,
+                &info,
+                (&raw const log).cast_mut().cast(),
+            );
+        }
+    }
+    let named = "ERROR: [ SYNC-HAZARD-READ-AFTER-WRITE ] hazard";
+    assert_eq!(log.into_inner().unwrap(), ["ERROR: hazard", named, named]);
 }
 
 impl Instance {
@@ -232,6 +267,9 @@ impl Instance {
         };
         let enabled = [
             setting(c"validate_sync"),
+            // The corpus drops shader-read barriers to check that sync validation sees them.
+            #[cfg(all(test, feature = "corpus"))]
+            setting(c"syncval_shader_accesses_heuristic"),
             setting(c"validate_best_practices"),
         ];
         let mut settings = vk::LayerSettingsCreateInfoEXT::default().settings(&enabled);
