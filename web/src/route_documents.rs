@@ -7,6 +7,7 @@ use crate::control_emission::pick;
 use exact_plan::RenderPolicy;
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// What every route of one publication reads.
 pub(crate) struct Shared<'a> {
@@ -237,7 +238,7 @@ pub(crate) fn project(
         without_drawing,
         readers,
     } = alone;
-    let mut development_scripts = BTreeMap::<String, Vec<&str>>::new();
+    let mut development_scripts = BTreeMap::<Arc<String>, Vec<&str>>::new();
     let mut tab_cache = BTreeMap::new();
     let mut list_hint_cache = list_hint::Cache::default();
     let can_share_url_reader =
@@ -258,7 +259,7 @@ pub(crate) fn project(
     let pages = (selected.iter())
         .flat_map(|selected| selected.pages(whole, shared, census))
         .collect::<Vec<_>>();
-    let mut last_reader: Option<(String, String)> = None;
+    let mut last_reader: Option<(Arc<String>, Arc<String>)> = None;
     // Parameterized pages share derive values and handler facts by route shape.
     let mut split_facts = std::collections::HashMap::new();
     // A page with data of its own folds what only another page's data changes.
@@ -611,7 +612,9 @@ pub(crate) fn project(
                     &page.request_head.html,
                     &page.ground.script,
                     &page.shape_data,
-                    page.edit_activation.as_deref().unwrap_or(page.activation.as_str()),
+                    page.edit_activation
+                        .as_deref()
+                        .unwrap_or(page.activation.as_str()),
                 ],
                 out.tabs_by_document.get(file).copied(),
             );
@@ -652,7 +655,7 @@ pub(crate) fn project(
         // Group the finished scripts. Control hooks and launch code can differ by route.
         if census.defer_activation() {
             development_scripts
-                .entry(std::sync::Arc::unwrap_or_clone(std::mem::take(&mut page.activation)))
+                .entry(std::mem::take(&mut page.activation))
                 .or_default()
                 .push(file);
         }
@@ -664,15 +667,15 @@ pub(crate) fn project(
         if share_url_reader && !page.activation.is_empty() {
             if last_reader
                 .as_ref()
-                .is_none_or(|(js, _)| js.as_str() != page.activation.as_str())
+                .is_none_or(|(js, _)| js != &page.activation)
             {
                 last_reader = output::session_asset(&page.activation).map(|(path, tag, script)| {
                     out.files.entry(path).or_insert_with(|| script.to_vec());
-                    (page.activation.as_str().to_owned(), tag)
+                    (Arc::clone(&page.activation), Arc::new(tag))
                 });
             }
             if let Some((_, tag)) = &last_reader {
-                page.activation = tag.clone().into();
+                page.activation = Arc::clone(tag);
             }
         }
         page.boot.widget_press = out.tabs_by_document.get(file).is_some_and(|s| s.press);

@@ -785,7 +785,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     js.push_str(";patch(r,view());");
     js.push_str(&follow);
     js.push_str("})();</script>");
-    page.activation = crate::expr::script(plan, js, false, prelude_encodes(plan), census, &[])?.into();
+    page.activation =
+        crate::expr::script(plan, js, false, prelude_encodes(plan), census, &[])?.into();
     Ok(())
 }
 // Match exact_location::search_param_url, including form encoding and first match.
