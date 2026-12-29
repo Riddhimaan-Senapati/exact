@@ -40,6 +40,7 @@ private final class MacRectNotifications {
 private final class MacRectAnchor: NSObject {
   private weak var source: NSView?
   let rect: CGRect
+  var isRange: Bool { rect.size.width == -.infinity }
   private var layoutFrame: CGRect?
   private var restore: [() -> Void] = []
   var moved: (() -> Void)?
@@ -63,6 +64,7 @@ private final class MacRectAnchor: NSObject {
       layoutFrame = place.frame
     }
     guard holder.window != nil else { return false }
+    if isRange && moved != nil && holder !== source { return false }
     if holder !== source {
       stop()
       source = holder
@@ -73,7 +75,14 @@ private final class MacRectAnchor: NSObject {
 
   func watch() {
     guard let source else { return }
-    for view in sequence(first: source, next: \.superview) {
+    let editor = isRange ? macPopoverEditor(source) : nil
+    if let editor {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(move), name: NSText.didChangeNotification, object: editor)
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(move), name: NSText.didEndEditingNotification, object: editor)
+    }
+    for view in sequence(first: editor as NSView? ?? source, next: \.superview) {
       if let reset = MacRectNotifications.enable(view) { restore.append(reset) }
       for event in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
         NotificationCenter.default.addObserver(
@@ -93,8 +102,13 @@ private final class MacRectAnchor: NSObject {
   @objc private func move() { moved?() }
 
   func visible() -> MacPopoverHost.Anchor? {
-    guard let source, let surface = source.window?.contentView, !source.isHiddenOrHasHiddenAncestor,
-      [rect.origin.x, rect.origin.y, rect.width, rect.height].allSatisfy(\.isFinite),
+    guard let source, let surface = source.window?.contentView, !source.isHiddenOrHasHiddenAncestor
+    else { return nil }
+    if isRange {
+      guard let box = macPopoverFragment(source, rect, surface) else { return nil }
+      return (surface, box)
+    }
+    guard [rect.origin.x, rect.origin.y, rect.width, rect.height].allSatisfy(\.isFinite),
       rect.size.width > 0, rect.size.height > 0
     else { return nil }
     let bounds = layoutFrame ?? source.bounds
@@ -115,6 +129,13 @@ func applyMacSourceRect(
   guard let track = MacRectAnchor(host, source, snapshot, rect),
     let anchor = track.visible()
   else {
+    if rect.size.width == -.infinity {
+      NSLog(
+        "Exact refused selectionStart and selectionEnd. Give a visible, nonempty UTF-16 range in a plain text editor."
+      )
+      if dialogs.isOpenDialog(id) { dialogs.dismissDialog(id, notifyClose: true) }
+      return true
+    }
     NSLog(
       "Exact refused sourceRect. Give a finite rectangle with positive size visible in the source.")
     return true
@@ -135,8 +156,12 @@ func applyMacSourceRect(
     dialogs.retargetPopover(command)
     moveMacPopover(snapshot, id, source, anchor, edge, overlay, panel)
   }
-  track.moved = { [weak host, weak track, weak panel, weak overlay] in
-    guard let next = host?.snapshot, let box = track?.visible() else { return }
+  track.moved = { [weak host, weak dialogs, weak track, weak panel, weak overlay] in
+    guard let next = host?.snapshot, let track else { return }
+    guard let box = track.visible() else {
+      if track.isRange { dialogs?.dismissDialog(id, notifyClose: true) }
+      return
+    }
     let preferred = macPopoverEdge(next, id, source, box.view)
     if overlay != nil || preferred != edge || surface !== box.view {
       (surface, edge) = (box.view, preferred)
@@ -157,3 +182,8 @@ func applyMacSourceRect(
   track.watch()
   return true
 }
+
+@inline(__always) private func macPopoverFragment(_: some Any, _: CGRect, _: NSView) -> CGRect? {
+  nil
+}
+@inline(__always) private func macPopoverEditor(_: some Any) -> NSTextView? { nil }

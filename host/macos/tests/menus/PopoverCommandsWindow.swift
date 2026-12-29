@@ -174,6 +174,53 @@ extension ExactMacAppDelegate {
       dialogs.dismissDialog(sheet, notifyClose: true)
       until("closed dialog") { dialogs.openDialogIds.isEmpty }
     }
+    let sentence = find("sentence")
+    let reading = find("reading")
+    let scroll = host.views[sentence] as! NSScrollView
+    let area = scroll.documentView as! NSTextView
+    let surface = window.contentView!
+    let word = NSRange(location: 5, length: 2)
+    func expected() -> CGRect {
+      let line = area.firstRect(forCharacterRange: word, actualRange: nil)
+      let local = area.convert(window.convertFromScreen(line), from: nil)
+      return area.convert(local.intersection(area.visibleRect), to: surface)
+    }
+    func readingPanel() -> NSPopover? { dialogs.nativePopovers.panel(reading) }
+    func checkRange(_ label: String) {
+      until(label) {
+        guard let rect = readingPanel()?.positioningRect else { return false }
+        let box = expected()
+        return !box.isEmpty && abs(rect.midX - box.midX) < 1 && abs(rect.midY - box.midY) < 1
+          && abs(rect.width - box.width) < 1 && abs(rect.height - box.height) < 1
+      }
+    }
+    dialogs.applyDialogCommands([
+      MacDialogCommand(
+        target: reading, action: 4, generation: scene.node(reading)!.generation,
+        source: sentence, sourceGeneration: scene.node(sentence)!.generation &+ 1,
+        sourceRect: CGRect(x: 5, y: 7, width: -CGFloat.infinity, height: 0))
+    ])
+    precondition(readingPanel() == nil)
+    press("readWord")
+    checkRange("second occurrence")
+    let initial = expected()
+    scroll.setFrameSize(NSSize(width: 80, height: 66))
+    scroll.layoutSubtreeIfNeeded()
+    followAppNamedBoxes(host, host.snapshot!)
+    checkRange("reflow")
+    precondition(expected() != initial)
+    let line = area.convert(expected(), from: surface)
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: ceil(line.midY)))
+    checkRange("partial clipping")
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: ceil(line.maxY + 5)))
+    until("offscreen") { readingPanel() == nil }
+    scroll.contentView.scroll(to: .zero)
+    press("readWord")
+    checkRange("reopen")
+    host.views[sentence] = NSScrollView()
+    followAppNamedBoxes(host, host.snapshot!)
+    precondition(readingPanel() == nil)
+    host.views[sentence] = scroll
     window.resignKey()
     precondition(menu() == nil)
   }

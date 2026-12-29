@@ -90,6 +90,14 @@ extension ExactMacAppDelegate {
     inspect(box.offsetBy(dx: 0, dy: -80))
     outer.contentView.scroll(to: .zero)
     inspect(box)
+    let dialogs = host.dialogHostStorage as! MacDialogHost
+    let target = find("wave")!
+    press("point")
+    until("field editor anchor") {
+      guard let anchor = dialogs.nativePopovers.panel(target)?.positioningRect else { return false }
+      return abs(anchor.midX - host.convert(box, to: window.contentView).midX) < 1
+    }
+    dialogs.dismissDialog(target, notifyClose: true)
     press("mask")
     until("unfocused password") { secure.stringValue == "ax" }
     precondition(field.activeEditor?.selectedRange() == wave)
