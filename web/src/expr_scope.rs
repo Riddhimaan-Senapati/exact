@@ -82,15 +82,17 @@ impl Scope {
     pub(crate) fn shift(&self) -> u32 {
         self.shift
     }
-    /// Joined routes store the innermost frame first. Every arm counts toward
-    /// lexical depth, but only an arm that binds a value has a place in `items`.
-    /// If any row reads its index, the slot after each value holds it.
+    /// A child appends its item and optional index. This keeps every outer
+    /// binding at the same offset in the parent, its children and their keys.
     pub(crate) fn frame_offset(&self, plan: &Plan, depth: u64) -> usize {
+        self.frame_size(plan, depth as usize + 1)
+    }
+    pub(crate) fn frame_size(&self, plan: &Plan, skip: usize) -> usize {
         let bound = self
-            .frames
+            .visible_frames()
             .iter()
             .rev()
-            .take(self.shift as usize + depth as usize)
+            .skip(skip)
             .filter(|frame| frame.0.is_some())
             .count();
         bound * if indexed(plan) { 2 } else { 1 }
@@ -103,9 +105,7 @@ impl Scope {
                 .flat_map(|(value, index, ..)| value.iter().chain(index.iter()).cloned())
                 .collect();
         }
-        let end = self.frame_offset(plan, self.visible_frames().len() as u64);
-        (self.frame_offset(plan, 0)..end)
-            .rev()
+        (0..self.frame_size(plan, 0))
             .map(|at| format!("items[{at}]"))
             .collect()
     }
@@ -113,7 +113,8 @@ impl Scope {
     /// A condition takes no position in it.
     pub(crate) fn key_arguments(mut self) -> Self {
         self.named_key = true;
-        let outer = self.frames.iter_mut().rev().skip(1);
+        let (_, parents) = self.frames.split_last_mut().expect("a key binds its row");
+        let outer = parents.iter_mut();
         for (i, (value, index, ..)) in outer.filter(|frame| frame.0.is_some()).enumerate() {
             *value = Some(format!("a[{}]", i * 2));
             if let Some(name) = index {

@@ -759,28 +759,30 @@ component App:
         let (_, rest) = js.split_once("items.map((v,i)=>i===")?;
         rest.split_once("?undefined:v)")?.0.parse::<usize>().ok()
     };
-    assert_eq!(omitted(source), Some(0));
-    // A loop between them moves the group by one item and its index.
+    assert_eq!(omitted(source), Some(4));
+    // A loop inside the group leaves the tab, page and group in place.
     let between = source.replace(
         "              if group.id > 0:",
         "              for part in range(2) key=part:",
     );
-    assert_eq!(omitted(&between), Some(2));
+    assert_eq!(omitted(&between), Some(4));
     assert_eq!(
         omitted(&between.replace("change(i)", "change(item)")),
-        Some(1)
+        Some(2)
     );
     let alias = source
         .replace("group.rows", "label")
         .replace("group.id + 1", "group.rows")
         .replace("change(i)", "change(item)");
-    assert_eq!(omitted(&alias), Some(0));
+    assert_eq!(omitted(&alias), Some(2));
     let projected = "v.map((x,j)=>j===0?x:undefined)";
     assert!(emit(&source.replace("change(i)", "change(group.id)")).contains(projected));
     let named = source
         .replace("group.id + 1", "group.id")
         .replace("change(i)", "change(label)");
-    assert!(emit(&named).contains(projected));
+    let js = emit(&named);
+    assert!(js.contains(projected));
+    assert!(!js.contains("items.slice("));
     let list = named
         .replace("label = group.id", "label = group.rows")
         .replace("change(label)", "change(label.length)");

@@ -651,7 +651,7 @@ const source = d0;
 let reads = 0;
 d0 = (...args) => {{ reads++; return source(...args) }};
 function check(n, flag) {{
-    const k = "row", items = [n, flag];
+    const k = "row", items = [flag, n];
     if ({read} !== !flag) throw Error("stale flag");
 }}
 check(1, true);
@@ -767,7 +767,7 @@ component Show(name: string, first: bool):
         plan.facts.indexed.set(true).unwrap();
         define(&plan, 2).unwrap();
         let args = if joined {
-            "[extra,,item,i]"
+            "[item,i,extra,undefined]"
         } else {
             "item,i,extra"
         };
@@ -818,7 +818,7 @@ component App:
         r#"{}{}
 const $work={{derives:{{}}}};
 function check(item,line,extra,group,position,expected,other=0,fee=0) {{
-    const items=[item,line,[1,[extra,other],"Goods"],undefined,[1,[group,fee],String(other)],position];
+    const items=[[1,[group,fee],String(other)],position,[1,[extra,other],"Goods"],undefined,item,line];
     const k='row';
     if ({read} !== expected) throw Error("stale amount");
 }}

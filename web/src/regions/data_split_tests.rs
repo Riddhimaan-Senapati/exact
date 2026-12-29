@@ -1166,11 +1166,11 @@ component App
     let panel = gates(source);
     assert_eq!(panel.len(), 1);
     // The panel binds an item between the visit and its tab. The condition binds none.
-    assert!(panel[0].contains("nav[0]===items[1][0]||items[1][1].some("));
+    assert!(panel[0].contains("nav[0]===items[0][0]||items[0][1].some("));
     let indexed = source
         .replace("for panel in", "for panel, i in")
         .replace("text visit.name", "text `${visit.name} ${i}`");
-    assert!(gates(&indexed)[0].contains("nav[0]===items[2][0]||items[2][1].some("));
+    assert!(gates(&indexed)[0].contains("nav[0]===items[0][0]||items[0][1].some("));
     let visible = source.replace(" role=\"tabpanel\"", "");
     assert!(
         gates(&visible).is_empty(),

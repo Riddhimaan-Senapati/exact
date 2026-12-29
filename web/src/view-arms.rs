@@ -187,7 +187,7 @@ pub(super) fn emit(
         (RegionKind::Match, [(some, some_scope), (none, none_scope)]) => {
             let some_args = if joined {
                 let position = choose(index.is_some(), ",undefined", "");
-                format!(",[{item}{position},...items]")
+                format!(",[...items,{item}{position}]")
             } else {
                 format!("{params},{item}")
             };
@@ -212,11 +212,11 @@ pub(super) fn emit(
             };
             let row = RegionsId(id as u32);
             let parent = if joined && scope.instances && unused_tab(plan, scope, row) {
-                // Only the tab index may still be read in this visit.
+                // Keep the slot for the tab. This visit can still read its index.
                 choose(
                     index.is_some(),
                     ",items.map((v,i)=>i%2?v:undefined)",
-                    ",[],",
+                    ",[void 0]",
                 )
                 .into()
             } else if joined && scope.flat && lazy.is_none() {
@@ -233,7 +233,7 @@ pub(super) fn emit(
             };
             let frames = optional(joined, || {
                 let position = index.map_or_else(String::new, |i| format!(",{i}"));
-                format!("const items=[{item}{position},...a];")
+                format!("const items=[...a,{item}{position}];")
             });
             // Match the lowered expression so a guard or a projection on an
             // outer frame can never be dropped with the unused parameters.
@@ -561,9 +561,9 @@ pub(super) fn regions(
                     }
                     (RegionKind::Each, [a]) => {
                         let (names, values) = if indexed {
-                            ("items", "[v,x,...items]")
+                            ("items", "[...items,v,x]")
                         } else if joined {
-                            ("items", "[v,...items]")
+                            ("items", "[...items,v]")
                         } else {
                             ("", "")
                         };
@@ -594,10 +594,13 @@ pub(super) fn regions(
                             format!("...each({subject},{key},({row},key)=>{open}{{const k='r{id}:'+key;return {a}}}{close})")
                         }
                     }
-                    (RegionKind::Match, [a, b]) if indexed => format!(
-                        "...(({v})=>{v}===null?{b}:((items)=>{a})([{v},undefined,...items]))({subject})"
-                    ),
-                    (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
+                    (RegionKind::Match, [a, b]) if joined => {
+                        let position = choose(indexed, ",undefined", "");
+                        format!("...(({v})=>{v}===null?{b}:((items)=>{a})([...items,{v}{position}]))({subject})")
+                    }
+                    (RegionKind::Match, [a, b]) => {
+                        format!("...(({v})=>{v}===null?{b}:{a})({subject})")
+                    }
                     _ => return Err("resource region beyond keyed each and option match".into()),
                 })
             };

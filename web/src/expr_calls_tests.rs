@@ -561,7 +561,7 @@ fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() 
         "the index follows the item in the captured frame"
     );
     assert!(
-        !indexed_page.contains("[undefined,...items]"),
+        !indexed_page.contains("[...items,undefined"),
         "a condition binds no item and can reuse the enclosing row"
     );
     assert!(

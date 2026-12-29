@@ -1,6 +1,5 @@
 //! The declared dependency graph is emitted data, not discovered by executing a derive.
 use crate::control_emission::{optional, select};
-use crate::events::Template;
 use crate::visit_writes::finite_writes;
 use crate::{expr::Scope, plan::Plan, resource::slots};
 use exact_plan::bytecode::{
@@ -433,12 +432,10 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     let args = if !frames {
         String::new()
     } else if crate::routes::joined(plan) {
-        let offset = owner.frame_offset(plan, 0);
         if owner.shift() != 0 && plan.facts.flat_view.get() {
             owner.record_inherited_rows(plan, d.body);
         }
-        let slice = optional(offset != 0, || format!(".slice({offset})"));
-        format!("items{slice}")
+        "items".into()
     } else {
         owner.values(plan).join(",")
     };
@@ -533,7 +530,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         });
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
-        definition.push_if(joined && frames, "const v=items[0];");
+        if joined && frames {
+            let at = declared.frame_offset(plan, 0);
+            definition.push_str(&format!("const v=items[{at}];"));
+        }
         let predicate = joined
             && frames
             && !trivial_tx

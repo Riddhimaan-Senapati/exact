@@ -146,9 +146,9 @@ pub(super) fn tree(
         // A body that reads no row needs no frame.
         let joined = joined && body.contains("items");
         if joined && indexed {
-            format!("((items)=>{body})([{value},{index},...items])")
+            format!("((items)=>{body})([...items,{value},{index}])")
         } else if joined {
-            format!("((items)=>{body})([{value},...items])")
+            format!("((items)=>{body})([...items,{value}])")
         } else {
             body.to_owned()
         }
@@ -231,7 +231,7 @@ pub(super) fn tree(
                     (subject, v.clone())
                 };
                 // Only a key that reads the row itself can drop the joined frame.
-                let key = if joined && key == "items[0]" {
+                let key = if joined && key == format!("items[{}]", scope.frame_size(plan, 0)) {
                     v
                 } else {
                     frame(Some(&key), "v", "x")
@@ -253,9 +253,9 @@ pub(super) fn tree(
                     Some(a) => {
                         let body = format!("['p|'+k,...{a}]");
                         if joined && indexed {
-                            format!("((items,k)=>{body})([v,x,...items],{path})")
+                            format!("((items,k)=>{body})([...items,v,x],{path})")
                         } else if joined {
-                            format!("((items,k)=>{body})([v,...items],{path})")
+                            format!("((items,k)=>{body})([...items,v],{path})")
                         } else {
                             format!("(k=>{body})({path})")
                         }
