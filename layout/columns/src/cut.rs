@@ -152,6 +152,8 @@ struct Cutter<'a, 'b> {
     band: Option<Band>,
     done: bool,
     tallest: U,
+    /// The current run can start above or below the row's origin.
+    run_start: U,
     /// Whether the content holds a nested multi-column container.
     nested: bool,
     /// The break this column starts after, and whether the scan has passed
@@ -245,6 +247,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             end,
             done: false,
             tallest: Z,
+            run_start: start,
             nested: false,
             after,
             started: after.is_none(),
@@ -565,7 +568,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             let enclosing = attached.filter(|_| !float);
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
-            let mut leading = (child_top - self.start).min(Z);
+            let mut leading = (child_top - self.run_start).min(Z);
             let at = Break {
                 owner: frag.node,
                 ordinal: index as u32,
@@ -604,6 +607,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     // box can still move past it, truncating it.
                     let kept = following_margin(ctx, c.fragment, margin.top)?;
                     let pos = child_top - kept;
+                    self.run_start = pos;
                     leading = kept;
                     if !keeps_edges && monolithic(ctx.tree, child.node) {
                         self.tallest = self.tallest.max(kept + child.size.height);
@@ -888,14 +892,15 @@ impl Pieces<'_, '_> {
                 None => bottom <= self.start && top < self.start && !self.first && !self.lifted,
             };
         let after_break = !absolute && start.is_some_and(|bound| index as usize >= bound.end());
-        // What follows a cut box goes into the next column with the rest of it (CSS Fragmentation
-        // 3 §3), though a negative margin starts it above the break. Columns are filled by
-        // position, so an earlier one holds it, and the column after this break would again.
+        // A forced break after the last piece keeps a lifted sibling
+        // in the following column. An unforced cut through the block
+        // can leave that sibling beside its continuation.
         if self.purpose != CutPurpose::Balance
             && later
             && !earlier
             && top < self.start
-            && !(after_break && self.after.is_some_and(|at| at.ordinal != u32::MAX)
+            && !(after_break
+                && (self.stop_forced || self.after.is_some_and(|at| at.ordinal != u32::MAX))
                 || self.first
                 || self.lifted)
             && self.stop_at.is_some_and(|at| at.owner == parent)
