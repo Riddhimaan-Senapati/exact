@@ -378,6 +378,7 @@ pub(crate) struct Facts {
     /// The leaf slots that some page leaves out of its rows.
     pub(crate) leaf_row_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) binding_graph: Cell<bool>,
+    pub(crate) checked_roots: Cell<bool>,
     /// The page carries the function that keeps the records of an answer.
     pub(crate) keeps_records: Cell<bool>,
     pub(crate) passive_lists: OnceCell<bool>,

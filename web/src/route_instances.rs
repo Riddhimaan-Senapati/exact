@@ -175,5 +175,8 @@ pub(crate) fn instances(
         }
         "new Set()"
     };
+    if plan.facts.checked_roots.get() {
+        return Ok(format!("{{const prev=$roots;$roots=new Map();try{{routeSeen={scope};return {view}}}finally{{$roots=prev}}}}"));
+    }
     Ok(format!("{{routeSeen={scope};return {view}}}"))
 }

@@ -110,6 +110,7 @@ fn every_choice_in_the_cache_scripts_has_a_selection() {
         plan.facts.cache_journal.set(on);
         plan.facts.route_blur.set(on);
         plan.facts.flat_view.set(on);
+        plan.facts.checked_roots.set(on);
         for script in [
             cache_runtime(&plan, on, false, true, on),
             scope_runtime(&plan, "", on.then_some(1)),
@@ -165,5 +166,74 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn shared_root_reads_keep_every_owner_and_retry_after_refusal() {
+    let tabs = include_str!("../../apps/web-fixture/tabs/app.contract");
+    let roots = (1..=8)
+        .map(|i| format!("  derive x{i} = count / {i}\n"))
+        .collect::<String>();
+    let source = tabs
+        .replace("  derive entry", &format!("{roots}  derive entry"))
+        .replace("Home ${count}", "Home ${x1}");
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.binding_graph.set(true);
+    let mut scope = Scope::default();
+    scope.flat = true;
+    scope.instances = true;
+    let codes = plan
+        .nodes
+        .iter()
+        .filter(|node| node.arm.is_none())
+        .flat_map(|node| crate::plan::bindings(&plan, &node))
+        .map(|b| b.expr)
+        .collect();
+    let deps = inputs(&plan, codes, &scope).unwrap();
+    assert!(deps.iter().any(|d| d.starts_with("$(d")), "{deps:?}");
+    let runtime = scope_runtime(&plan, "", None);
+    let exercise = r#"
+const deriveCache=new Map();
+let reads=0,answer=null;
+function read(key) {
+  if(key!=='')throw Error('wrong owner');
+  reads++;
+  scopeUse('d','1|');scopeUse('d','2|');
+  if(reads===1)throw Error('refused');
+  for(const id of ['1|','2|'])deriveCache.set(id,answer);
+  return answer;
+}
+$roots=new Map();
+const before=routeSeen;
+try{$(read)}catch(error){if(error.message!=='refused')throw error}
+if(routeSeen!==before||$roots.size)throw Error('leaked refusal');
+for(const id of ['a','b'])scopeCapture(id,()=>{
+  if($(read)!==null)throw Error('unexpected value');
+});
+if(reads!==2)throw Error('repeated read');
+scopeRetire(null,before);
+routeSeen=scopeNew();
+scopeKeep('b',before.children.get('b'));
+scopeRetire(before,routeSeen);
+if(deriveCache.size!==2||cacheRefs.size!==2)throw Error('lost dependency');
+scopeRetire(routeSeen,null);
+if(deriveCache.size||cacheRefs.size)throw Error('leaked dependency');
+$roots=null;answer=42;
+if($(read)!==42)throw Error('stale deferred read');
+"#;
+    for (seed, expected) in [
+        (runtime.clone(), ""),
+        (runtime.replace("if(!hit){", "if(true){"), "repeated read"),
+        (
+            runtime.replace("target.add(entry);", "break;"),
+            "lost dependency",
+        ),
+    ] {
+        let result = crate::tests::bun::run(&format!("{seed}{exercise}"));
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.success(), expected.is_empty(), "{error}");
+        assert!(error.contains(expected), "{error}");
     }
 }

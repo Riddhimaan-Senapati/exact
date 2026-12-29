@@ -531,7 +531,25 @@ fn version_inputs(
                         pending.push(body);
                     }
                 } else if kind != Version::Resource || effects.resource {
-                    values.insert(crate::derive::call(plan, id, scope)?);
+                    let read = crate::derive::call(plan, id, scope)?;
+                    // A checked root can occur in every row. Keep the call short and
+                    // choose it for the whole plan. A visit matches the names in
+                    // the resource subset against those in the full input set.
+                    if scope.flat
+                        && scope.instances
+                        && !plan.facts.development
+                        && !plan.facts.test_hooks
+                        && !plan.facts.tx_split
+                        && plan.derives.len() >= 8
+                        && scoped(plan)
+                        && crate::routes::joined(plan)
+                        && read == format!("d{id}('')")
+                    {
+                        plan.facts.checked_roots.set(true);
+                        values.insert(format!("$(d{id})"));
+                    } else {
+                        values.insert(read);
+                    }
                 }
                 continue;
             }
@@ -1079,6 +1097,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         &source.concat(),
         &[
             ("prior", facts.range_prior.get()),
+            ("checked-roots", facts.checked_roots.get()),
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),
             ("flat", facts.flat_view.get()),
