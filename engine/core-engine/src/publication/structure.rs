@@ -12,6 +12,23 @@ use exact_scene::{Entry, Removal, Rows, Sides, Table};
 
 mod back_guards;
 
+/// Adjacent slots in a sorted batch share the same offset from their index.
+/// A hole changes the offset. Always check the generation, even on a hit.
+fn slot_lookup(ids: &[SlotId]) -> impl Fn(&SlotId) -> bool + '_ {
+    let offset = core::cell::Cell::new(ids.first().map_or(0, |id| id.slot));
+    move |id| {
+        let guess = id.slot.wrapping_sub(offset.get()) as usize;
+        if ids.get(guess) == Some(id) {
+            return true;
+        }
+        let Ok(index) = ids.binary_search(id) else {
+            return false;
+        };
+        offset.set(id.slot.wrapping_sub(index as u32));
+        true
+    }
+}
+
 /// Where an item of a splice's new run comes from.
 enum Part {
     /// Held items, a moved child's whole subtree.
@@ -676,8 +693,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             v
         };
         let (created, removed) = (dedup(change.created), dedup(change.removed));
-        let is_created = |id: &SlotId| created.binary_search(id).is_ok();
-        let is_removed = |id: &SlotId| removed.binary_search(id).is_ok();
+        let is_created = &slot_lookup(&created);
+        let is_removed = slot_lookup(&removed);
         let at = |id: SlotId| {
             last.rows
                 .index(id)
@@ -906,7 +923,13 @@ impl<const SELECT: u32> Sites<SELECT> {
         // the new preorder: no changed parent is in a run, so a parent's place is its held
         // index, and a created child's is its run's, after every held item before the run.
         type Event = ((usize, usize, usize), usize, Option<(usize, usize)>);
-        let mut events: Vec<Event> = Vec::with_capacity(runs.len() + created.len());
+        // Only subtree roots get events. Descendants are staged with their root.
+        let roots: usize = runs
+            .iter()
+            .flat_map(|run| &run.splices)
+            .map(|(_, _, parts)| parts.len())
+            .sum();
+        let mut events: Vec<Event> = Vec::with_capacity(runs.len() + roots.min(created.len()));
         for (r, run) in runs.iter().enumerate() {
             events.push(((2 * run.ix + 1, 0, 0), r, None));
             for (si, (at_, _, parts)) in run.splices.iter().enumerate() {
@@ -963,7 +986,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 core,
                 numbers,
                 &mut staged,
-                &created,
+                is_created,
                 c,
                 n,
                 &mut scratch_pending,
@@ -1104,7 +1127,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         core: &exact_core_plan::paint::Reader<'_>,
         numbers: &NodeNumbers,
         staged: &mut StagedNumbers,
-        created: &[SlotId],
+        is_created: impl Fn(&SlotId) -> bool,
         id: SlotId,
         n: u32,
         pending: &mut Vec<(SlotId, u32)>,
@@ -1116,7 +1139,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         pending.clear();
         pending.push((id, n));
         while let Some((id, node)) = pending.pop() {
-            if created.binary_search(&id).is_err() {
+            if !is_created(&id) {
                 return Ok(None);
             }
             let row = reader.get(id).ok_or("a created node is not mounted")?;

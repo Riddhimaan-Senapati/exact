@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn slot_lookup_checks_gaps_and_reused_slots_in_both_directions() {
+    let ids = [3, 4, 5, 12, 13, 14, 28].map(|slot| SlotId {
+        slot,
+        generation: 2,
+    });
+    for batch in [&ids[..], &ids[..1], &ids[..0]] {
+        let contains = slot_lookup(batch);
+        for slot in (0..30).chain((0..30).rev()) {
+            for generation in [2, 1, 3] {
+                let id = SlotId { slot, generation };
+                assert_eq!(contains(&id), batch.contains(&id), "{id:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn removals_follow_the_entire_generated_side_catalogue() {
     struct SidesInOrder(Vec<Removal>);
     impl exact_scene::Visit for SidesInOrder {
