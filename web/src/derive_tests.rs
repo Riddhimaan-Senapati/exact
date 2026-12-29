@@ -440,3 +440,46 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn a_routed_derive_captures_only_the_frames_its_argument_reads() {
+    for (arg, frames, expected) in [
+        ("count", "k", "444"),
+        ("row", "k,items", "223"),
+        ("i", "k,indices", "122"),
+        ("row + i", "k,items,indices", "234"),
+    ] {
+        let compiled = contract::compile(&format!(
+            r#"component App:
+  state count = 3
+  view:
+    column:
+      for row, i in range(count) key=row:
+        Label(value={arg})
+component Label(value: number):
+  derive next = value + 1
+  view:
+    text next.toString()
+"#
+        ))
+        .unwrap();
+        let plan = Plan::new(&compiled);
+        plan.facts.derive_cache.set(true);
+        plan.facts.joined.set(true).unwrap();
+        plan.facts.indexed.set(true).unwrap();
+        let id = plan.derives.len() - 1;
+        let scope = Scope::at_arm(&plan, plan.derives[id].owner.unwrap());
+        let expr = call(&plan, id as u32, &scope).unwrap();
+        assert_eq!(expr, format!("d{id}({frames})"), "{arg}");
+        let script = format!(
+            r#"{}{}
+const k='a',s0=3;
+function read(row,i){{const items=[row],indices=[i];return {expr};}}
+if([read(1,0),read(1,1),read(2,1)].join('')!=='{expected}')process.exit(1);
+"#,
+            prelude(&plan),
+            runtime(false, false, false)
+        );
+        assert!(execute(&script), "{arg}: {script}");
+    }
+}

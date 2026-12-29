@@ -171,8 +171,9 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
             inputs.insert(projected(&ops[at + 1..], value));
         }
     }
-    // A lexical frame is an explicit input, including a row and its index.
-    if !scope.flat {
+    if scope.pending_derives.is_some() && scope.uses_route_frames(plan) {
+        inputs.extend(scope.route_values(frame_names(plan, code)));
+    } else if !scope.flat {
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
@@ -268,6 +269,18 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
     value
 }
 
+// A derive must pass along the frames its callees read. The same set determines
+// the function signature, the arguments at each call and the cache inputs.
+fn frame_names(plan: &Plan, code: Code) -> &'static [&'static str] {
+    let reads = effects(plan, code);
+    match (reads.item, reads.index) {
+        (true, true) => &["items", "indices"],
+        (true, false) => &["items"],
+        (false, true) => &["indices"],
+        (false, false) => &[],
+    }
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -323,12 +336,12 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     }
     let joined = d.owner.is_some() && crate::routes::joined(plan);
     let args = if joined {
+        let names = frame_names(plan, d.body);
         let offset = owner.shift();
-        let slice = optional(offset != 0, || format!(".slice({offset})"));
-        if crate::expr::indexed(plan) {
-            format!("items{slice},indices{slice}")
+        if offset == 0 {
+            names.join(",")
         } else {
-            format!("items{slice}")
+            crate::resource::comma(names.iter().map(|name| format!("{name}.slice({offset})")))
         }
     } else {
         owner.values(plan).join(",")
@@ -382,12 +395,16 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     literal_op(i.op) && !matches!(i.op, List | Record)
                         || matches!(i.op, LoadItem | LoadIndex | Field)
                 });
-        let params = optional(d.owner.is_some(), || {
-            crate::shapes::environment(plan, &declared).join(",")
-        });
+        let params = if joined {
+            frame_names(plan, d.body).join(",")
+        } else {
+            optional(d.owner.is_some(), || {
+                crate::shapes::environment(plan, &declared).join(",")
+            })
+        };
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
-        definition.push_if(joined, "const v=items[0];");
+        definition.push_if(joined && effects(plan, d.body).item, "const v=items[0];");
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
         } else {
@@ -683,6 +700,8 @@ fn candidate(plan: &Plan, id: u32) -> bool {
 /// Reachable refusal triggers. Route-specific decisions stay with the caller.
 #[derive(Default, Copy, Clone)]
 pub(crate) struct Effects {
+    item: bool,
+    index: bool,
     pub nonliteral: bool,
     pub arithmetic: bool,
     pub resource: bool,
@@ -707,6 +726,8 @@ fn summarize(plan: &Plan, code: Code) -> Effects {
         e.nonliteral = true;
         match i.op {
             _ if arithmetic(&i) => e.arithmetic = true,
+            Opcode::LoadItem | Opcode::LoadBound => e.item = true,
+            Opcode::LoadIndex => e.index = true,
             Opcode::Concat => e.concat = true,
             Opcode::Call => match Stdlib::from_wire(i.args[0] as u8) {
                 Some(Stdlib::Range) => e.range = true,

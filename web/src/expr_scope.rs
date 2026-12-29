@@ -69,21 +69,24 @@ impl Scope {
         self.shift
     }
     pub(crate) fn values(&self, plan: &Plan) -> Vec<String> {
+        if self.uses_route_frames(plan) {
+            let names: &[&str] = if crate::expr::indexed(plan) {
+                &["items", "indices"]
+            } else {
+                &["items"]
+            };
+            return self.route_values(names);
+        }
         self.visible_frames()
             .iter()
-            .enumerate()
-            .flat_map(|(i, (value, index, ..))| {
-                if self.uses_route_frames(plan) {
-                    let at = self.frames.len() - 1 - i;
-                    let mut values = vec![format!("items[{at}]")];
-                    if crate::expr::indexed(plan) {
-                        values.push(format!("indices[{at}]"));
-                    }
-                    values
-                } else {
-                    value.iter().chain(index.iter()).cloned().collect()
-                }
-            })
+            .flat_map(|(value, index, ..)| value.iter().chain(index))
+            .cloned()
+            .collect()
+    }
+    pub(crate) fn route_values(&self, names: &[&str]) -> Vec<String> {
+        (self.shift as usize..self.frames.len())
+            .rev()
+            .flat_map(|at| names.iter().map(move |name| format!("{name}[{at}]")))
             .collect()
     }
     /// Component factories bind row arguments by name, including on a routed page.
