@@ -1236,7 +1236,11 @@ number field and leaves the integer arguments zero.
 
 Dynamic lowering retains only the executable steps. The compiler collects
 their symbols separately. Both resolve the same forward jumps and reject
-targets inside operands. Build a trap only when a read fails. A numeric
+targets inside operands. Until a jump resolves, its operand holds its
+wire target and the previous pending step. The reader replaces both
+with the destination step index. Crossing jumps still report the first
+invalid target in source order (`crossing_and_shared_jump_targets_keep_their_order`).
+Build a trap only when a read fails. A numeric
 binary operation can replace its left operand once both reads succeed.
 Check short stacks before operand types, at the operator's wire position.
 

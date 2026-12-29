@@ -32,8 +32,9 @@ fn resolve(
     mut handler: impl FnMut(Opcode, Option<Stdlib>) -> Result<Handler, String>,
 ) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::with_capacity(exact_plan::bytecode::instructions(bytes).count());
-    let mut jumps = Vec::new();
+    let mut steps = Vec::<Step>::with_capacity(exact_plan::bytecode::instructions(bytes).count());
+    let mut pending = 0usize;
+    let mut invalid = None;
     while !r.is_empty() {
         let pc = r.position();
         let (op, args) = instruction(&mut r).map_err(|e| format!("{e:?}"))?;
@@ -50,13 +51,32 @@ fn resolve(
             call
         };
         let run = handler(op, link)?;
-        if matches!(
-            op,
-            Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
-        ) {
-            jumps.push(steps.len());
+        // Resolve nested arms as their ends arrive, before adding the jump over
+        // the next arm. The high word links to the previous pending step, plus one.
+        while pending != 0 {
+            let index = pending - 1;
+            let operand = steps[index].operand;
+            if operand as u32 as usize != r.position() {
+                break;
+            }
+            steps[index].operand = (steps.len() + 1) as u64;
+            pending = (operand >> 32) as usize;
         }
         let operand = match op {
+            Opcode::Jump
+            | Opcode::JumpIfFalse
+            | Opcode::JumpIfNone
+            | Opcode::Map
+            | Opcode::Filter => {
+                // A forward target is a wire u32, so the one-based step index fits too.
+                if args[0] as usize <= pc || invalid.is_some() {
+                    invalid.get_or_insert((pc, args[0] as usize));
+                    args[0]
+                } else {
+                    let previous = core::mem::replace(&mut pending, steps.len() + 1);
+                    args[0] | ((previous as u64) << 32)
+                }
+            }
             // Preserve the field step and its trap. The high word tells a reader
             // which field follows, plus one so a plain load still carries zero.
             Opcode::LoadResource => match bytes.get(r.position()..r.position() + 3) {
@@ -75,19 +95,26 @@ fn resolve(
         };
         steps.push(Step { run, pc, operand });
     }
-    for index in jumps {
-        let target = steps[index].operand as usize;
-        if target <= steps[index].pc {
-            return Err(format!("backward jump at {}", steps[index].pc));
-        }
-        let next = if target == bytes.len() {
-            steps.len()
+    // Crossing jumps may remain. Walk back to the first error in source order.
+    while pending != 0 {
+        let index = pending - 1;
+        let operand = steps[index].operand;
+        pending = (operand >> 32) as usize;
+        let target = operand as u32 as usize;
+        if target == bytes.len() {
+            steps[index].operand = steps.len() as u64;
+        } else if let Ok(next) = steps.binary_search_by_key(&target, |s| s.pc) {
+            steps[index].operand = next as u64;
         } else {
-            steps
-                .binary_search_by_key(&target, |s| s.pc)
-                .map_err(|_| format!("invalid jump target {target}"))?
-        };
-        steps[index].operand = next as u64;
+            invalid = Some((steps[index].pc, target));
+        }
+    }
+    if let Some((pc, target)) = invalid {
+        return Err(if target <= pc {
+            format!("backward jump at {pc}")
+        } else {
+            format!("invalid jump target {target}")
+        });
     }
     Ok(steps)
 }
