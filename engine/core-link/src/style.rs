@@ -212,7 +212,9 @@ pub(crate) fn parse_with_roles(
     value: &Value,
     allow_roles: Roles,
 ) -> Option<Declaration> {
-    parse_with_roles_and_themes(plan, binding, value, allow_roles).map(|(decl, _)| decl)
+    theme_batch::scalar(plan, binding, value, allow_roles, || {
+        parse_with_roles_and_themes(plan, binding, value, allow_roles).map(|(decl, _)| decl)
+    })
 }
 
 /// `value` as `column` has it, where a column decides it: a metric the compiler names on
@@ -289,7 +291,7 @@ pub(super) fn in_column(
 }
 
 /// The colour roles that a declaration keeps. The link step gives any other role its pair.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Roles {
     /// The scene names every role.
     Scene,

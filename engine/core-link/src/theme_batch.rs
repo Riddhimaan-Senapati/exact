@@ -1,8 +1,12 @@
 //! A dynamic parse pass borrows one immutable plan. Keep its table for the
 //! pass, but bind it only during the row setter, just as for a single parse.
+use super::{Declaration, Roles};
+use exact_core_plan::BindingKey;
 use exact_kernel_style::style::theme::{self, typeface};
-use exact_plan::Plan;
+use exact_kernel_style::StyleId;
+use exact_plan::{BindingsRow, InlineStr, Plan, Value};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// How the table has a colour that follows a dial.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -15,8 +19,16 @@ pub(super) enum Read {
     Mark(bool),
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum Scalar {
+    Number(u64),
+    Pixels(InlineStr),
+    Pair(exact_plan::HeapStr),
+}
+
 struct Batch {
     plan: *const Plan,
+    scalars: HashMap<(u16, bool, Roles, Scalar), Declaration>,
     /// The tuple of modes the pass reads now, and the table of each it has read.
     now: (usize, Read),
     tables: Vec<((usize, Read), theme::Table)>,
@@ -41,6 +53,7 @@ pub(crate) fn enter(plan: &Plan) -> Option<Guard> {
         plan,
         now: Default::default(),
         tables: Vec::new(),
+        scalars: HashMap::new(),
     };
     (!ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|b| std::ptr::eq(b.plan, plan))))
         .then(|| Guard(ACTIVE.replace(Some(batch()))))
@@ -49,6 +62,58 @@ pub(crate) fn enter(plan: &Plan) -> Option<Guard> {
 pub(crate) fn run(plan: &Plan, parse: &mut dyn FnMut()) {
     let _guard = enter(plan);
     parse();
+}
+
+// The metric column has already selected the value. Keep repeated sizes and
+// literal colour pairs for this pass. Percentages can depend on whether the
+// binding is closed, and named colours on whether the binding occurs in SVG.
+pub(super) fn scalar(
+    plan: &Plan,
+    b: &BindingsRow,
+    value: &Value,
+    roles: Roles,
+    parse: impl FnOnce() -> Option<Declaration>,
+) -> Option<Declaration> {
+    use StyleId::*;
+    if !plan.theme.is_empty() || theme::bound() {
+        return parse();
+    }
+    let scalar = match (b.style_id(), value) {
+        (Some(Width | Height | MinWidth | MinHeight | MaxWidth | MaxHeight), v) => match v {
+            Value::Number(n) => Scalar::Number(n.to_bits()),
+            Value::InlineStr(s) if v.text().ends_with("px") => Scalar::Pixels(*s),
+            _ => return parse(),
+        },
+        (Some(TextColor | BackgroundColor), Value::HeapStr(s))
+            if value.text_len() <= 64 && value.text().starts_with("light-dark(#") =>
+        {
+            Scalar::Pair(s.clone())
+        }
+        _ => return parse(),
+    };
+    let key = (b.id, b.written, roles, scalar);
+    let hit = ACTIVE.with_borrow(|active| {
+        let batch = active.as_ref().filter(|b| std::ptr::eq(b.plan, plan))?;
+        batch.scalars.get(&key).cloned()
+    });
+    if hit.is_some() {
+        return hit;
+    }
+    let answer = parse()?;
+    if matches!(
+        answer,
+        Declaration::Set(super::StyleValue::Length(_) | super::StyleValue::ColorPair(_))
+            | Declaration::Paint(_)
+    ) {
+        ACTIVE.with_borrow_mut(|active| {
+            if let Some(batch) = active.as_mut().filter(|b| std::ptr::eq(b.plan, plan)) {
+                if batch.scalars.len() < 512 {
+                    batch.scalars.insert(key, answer.clone());
+                }
+            }
+        });
+    }
+    Some(answer)
 }
 
 pub(crate) fn bind(plan: &Plan) -> theme::ThemeScope {
