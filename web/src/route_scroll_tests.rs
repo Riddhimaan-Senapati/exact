@@ -320,15 +320,22 @@ component App:
 
 #[test]
 fn many_scroll_boxes_share_key_prefix_tests() {
-    let boxes = "      scroll height=80\n        text \"Options\"\n".repeat(80);
+    let boxes = "      scroll height=80\n        button \"Options\"\n".repeat(80);
     let source = format!("component App\n  view\n    column\n{boxes}");
     let compiled = contract::compile(&source).unwrap();
     let plan = plan::Plan::new(&compiled);
     let sites = route_scroll::scroll_kinds(&plan);
     let selector = route_scroll::scroll_selector(&plan, &sites, false);
+    assert!(selector.starts_with(":not(button,svg,img):is("));
     assert!(selector.contains("[data-k^=n1]:is("));
     for site in sites {
         let term = route_scroll::scroll_selector(&plan, &[site], false);
         assert!(selector.contains(&term), "{term}");
     }
+    let mixed = source + "      button \"Options\" overflow-x=\"auto\"\n";
+    let compiled = contract::compile(&mixed).unwrap();
+    let plan = plan::Plan::new(&compiled);
+    let sites = route_scroll::scroll_kinds(&plan);
+    assert_eq!(sites.len(), 81);
+    assert!(!route_scroll::scroll_selector(&plan, &sites, false).contains(":not(button"));
 }

@@ -293,12 +293,10 @@ pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
 /// The scroll boxes that the app places itself, or the others.
 fn boxes(plan: &Plan, manual: bool) -> Vec<usize> {
     let id = exact_kernel_style::PropId::ScrollRestoration;
-    let word = |site| crate::projection::props::direct(plan, site, id);
+    let own = |site| crate::projection::props::direct(plan, site, id) == Some("manual");
     let nodes = plan.nodes.iter().enumerate();
     nodes
-        .filter(|(site, node)| {
-            (word(*site) == Some("manual")) == manual && is_scroller(plan, *site, node)
-        })
+        .filter(|(i, node)| own(*i) == manual && is_scroller(plan, *i, node))
         .map(|(site, _)| site)
         .collect()
 }
@@ -458,10 +456,12 @@ pub(crate) fn scroll_selector(plan: &Plan, kinds: &[usize], literal: bool) -> St
     if keys.len() >= MIN_SCROLL_GROUP {
         keys.sort_unstable();
     }
-    let selector = if keys.is_empty() {
-        ":not(*)".to_owned()
-    } else {
-        scroll_keys(&keys, 2)
+    let selector = match keys.len() {
+        0 => ":not(*)".to_owned(),
+        n if n == kinds.len() && crate::projection::nodes::skip_buttons_and_images(plan, kinds) => {
+            format!(":not(button,svg,img):is({})", scroll_keys(&keys, 2))
+        }
+        _ => scroll_keys(&keys, 2),
     };
     if literal {
         format!(":is({selector}):not([hidden],[inert],:scope :is([hidden],[inert]) *)")

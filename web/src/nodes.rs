@@ -467,6 +467,20 @@ pub(crate) fn controlled(plan: &crate::plan::Plan) -> bool {
     *plan.facts.controlled.get_or_init(|| has_writer(plan, true))
 }
 
+// Short key lists and pages with few buttons or images cost more with the extra tag tests.
+// Use the default element even for a button that might become a link.
+pub(crate) fn skip_buttons_and_images(plan: &crate::plan::Plan, sites: &[usize]) -> bool {
+    use Disposition::Element;
+    let control = |node: &NodesRow| {
+        let tag = NodeType::from_wire(node.node_type).map(disposition);
+        matches!(tag, Some(Element("button" | "svg" | "img", _)))
+    };
+    let mut controls = plan.nodes.iter().filter(control);
+    sites.len() >= 64
+        && sites.iter().all(|&i| !control(&plan.nodes.get(i).unwrap()))
+        && controls.nth(plan.nodes.len() / 5).is_some()
+}
+
 pub(crate) fn textarea(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
     node.node_type == NodeType::TextInput as u8
         && plan_element(plan, node).is_ok_and(|(tag, _)| tag == "textarea")
