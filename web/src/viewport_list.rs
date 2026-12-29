@@ -1,6 +1,6 @@
 //! Retain list regions as DOM ranges without wrapping their rows.
 use crate::active::{placement, reads_resource, view_inputs};
-use crate::control_emission::{choose, optional, pick};
+use crate::control_emission::{optional, pick};
 use crate::events::Template;
 use crate::{expr::Scope, plan::Plan};
 use exact_plan::{Opcode, RegionKind};
@@ -285,23 +285,56 @@ pub(crate) fn region(
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))
     }
 }
-// A full patch installs the new slot map before removing anything
-// from the old one. The ordered path keeps its map and skips removal.
-const DOM_HOOKS:&[(&str,&str)]=&[
-        ("let cursor=parent.firstElementChild", "let cursor=viewportCursor(parent,parent.firstChild)"),
-        ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
-        ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
-        ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
-    ];
+// A matching sequence of keys keeps its slot map. Both paths update
+// text, controls, events and attributes through the same writer.
+// An inline callback that closes over the old rows would keep them
+// alive in the scope shared with the installed event handlers.
+const DOM_HOOKS: &[(&str,&str)]=&[
+    ("parent._rows=rows;", concat!(
+        "const before=parent._rows,ordered=viewportOrdered(parent,before,rows);",
+        "parent._rows=rows;let position=0;"
+    )),
+    ("let cursor=parent.firstElementChild", "let cursor=ordered?null:viewportCursor(parent,parent.firstChild)"),
+    ("for(const row of rows){", concat!(
+        "for(const row of rows){if(ordered&&before[position++]===row)continue;",
+        "if(row.group){let unit=old.get(row.key);const fresh=!unit;",
+        "if(!ordered){old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);}",
+        "patch(unit,row.children);if(ordered)continue;",
+        "if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"
+    )),
+    ("const fresh=!node;old.delete(row.key);", "const fresh=!node;if(!ordered&&node){old.delete(row.key);next.set(row.key,node);}"),
+    ("node.dataset.k=row.key;}", "node.dataset.k=row.key;next.set(row.key,node);}"),
+];
+// Compared rows can supply the exact subset that changed.
+const CHANGES_HOOKS: &[(&str, &str)] = &[
+    (
+        "function patch(parent,rows",
+        "function patch(parent,rows,changes",
+    ),
+    (
+        "ordered=viewportOrdered(",
+        "ordered=changes||viewportOrdered(",
+    ),
+    (
+        "for(const row of rows){if(ordered&&before",
+        "for(const row of changes||rows){if(ordered&&!changes&&before",
+    ),
+];
+
 pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<String> {
     if !enabled(plan) {
         return Ok(source);
     }
     let hook = crate::active::events::replace_once;
     crate::control_emission::replace_claim(&mut source, |_| {
-        "const old=viewportOld(parent),next=new Map();parent._slots=next;".into()
+        "const old=viewportOld(parent),next=ordered?old:new Map();parent._slots=next;".into()
     })?;
     source.patch_all(DOM_HOOKS)?;
+    let place = "if(node===cursor||";
+    if source.matches(place).count() != 2 {
+        return Err("ordered viewport rows need both placement hooks".into());
+    }
+    source = source.replace(place, &format!("if(ordered)continue;{place}"));
     let focused = source.contains("parent.firstChild),focus;");
     let anchor = "cursor=node.nextElementSibling";
     if source.matches(anchor).count() != 2 {
@@ -342,6 +375,7 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
     runtime.push_if(moved, "function viewportHolds(unit,node){return node&&unit.start.compareDocumentPosition(node)&4&&unit.end.compareDocumentPosition(node)&2;}\n");
     if !plan.facts.compared_rows.borrow().is_empty() {
         use crate::resource::range_rows::{ATTRIBUTE_KEYS, PRESS, WRITE_KEY};
+        source.patch_all(CHANGES_HOOKS)?;
         source.patch_all(&[
             (
                 ATTRIBUTE_KEYS.0,
@@ -361,8 +395,8 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         let mut compared = compared_rows(plan.facts.filtered_rows.get())?;
         if source.contains(&format!("if(!node._door){{{PRESS}}}")) {
             source.patch(
-                "function patch(parent,rows){",
-                "function patch(parent,rows,batch){",
+                "function patch(parent,rows,changes){",
+                "function patch(parent,rows,changes,batch){",
             )?;
             source.patch("let node=old.get(row.key);",
                 concat!(
@@ -455,7 +489,7 @@ pub(crate) fn preserve(
     }
     let platforms = crate::resource::sources::platforms(plan);
     // As in `CLAIM_ROWS`, elements without a row leave before the first row is placed.
-    let anchor = "let cursor=viewportCursor(parent,parent.firstChild)";
+    let anchor = "let cursor=ordered?null:viewportCursor(parent,parent.firstChild)";
     let wanted = concat!(
         "const wanted=new Set();",
         "for(const item of rows){",
@@ -468,7 +502,6 @@ pub(crate) fn preserve(
         plan.facts.development && platforms,
         "$work.patchRows+=rows.length;$work.domScans+=old.size;",
     );
-    let reuse = !plan.facts.compared_rows.borrow().is_empty();
     // A range of options leaves its select at once, as one option does (`RowHooks::remove`).
     let select = optional(hooks.select, || {
         format!(
@@ -482,62 +515,13 @@ pub(crate) fn preserve(
         "node.remove();".into()
     };
     let retire = pick(!hooks.holds_leaving, hooks.retire.as_str());
-    let open = choose(reuse, "if(!ordered&&old.size){", "if(old.size){");
-    let source = crate::active::events::replace_once(
+    crate::active::events::replace_once(
         &source,
         anchor,
         &format!(
-            "{open}{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
+            "if(!ordered&&old.size){{{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
         ),
-    )?;
-    if reuse {
-        ordered(source)
-    } else {
-        Ok(source)
-    }
-}
-
-// The accepted slot map already names each element and group. Reuse it
-// only when every child key stays in place. Both paths share one writer
-// for text, controls, events and attributes.
-const ORDERED_HOOKS: &[(&str, &str)] = &[
-    (
-        "function patch(parent,rows",
-        "function patch(parent,rows,changes",
-    ),
-    (
-        "parent._rows=rows;const old=viewportOld(parent),next=new Map();parent._slots=next;",
-        concat!(
-            "const before=parent._rows,ordered=changes||viewportOrdered(parent,before,rows);",
-            "parent._rows=rows;let position=0;",
-            "const old=ordered?parent._slots:viewportOld(parent),next=ordered?old:new Map();",
-            "parent._slots=next;"
-        ),
-    ),
-    (
-        "let cursor=viewportCursor(parent,parent.firstChild)",
-        "let cursor=ordered?null:viewportCursor(parent,parent.firstChild)",
-    ),
-    (
-        "for(const row of rows){if(row.group){",
-        concat!(
-            "for(const row of changes||rows){if(ordered&&!changes&&before[position++]===row)continue;",
-            "if(row.group){if(ordered){viewportGroup(old.get(row.key),row);continue;}"
-        ),
-    ),
-    (
-        "if(node)next.set(row.key,node);const fresh=!node;old.delete(row.key);",
-        "const fresh=!node;if(!ordered&&node){old.delete(row.key);next.set(row.key,node);}",
-    ),
-    ("}next.set(row.key,node);", "next.set(row.key,node);}"),
-];
-fn ordered(mut source: String) -> Checked<String> {
-    source.patch_all(ORDERED_HOOKS)?;
-    let place = "if(node===cursor||";
-    if source.matches(place).count() != 2 {
-        return Err("ordered viewport rows need both placement hooks".into());
-    }
-    Ok(source.replace(place, &format!("if(ordered)continue;{place}")))
+    )
 }
 
 // A passive subtree can reuse its descriptor on the first platform turn.
@@ -807,10 +791,6 @@ function viewportGroup(unit,row){
   }
   patch(unit,row.children);
 }
-function viewportOrdered(parent,before,rows){
-  return parent._slots&&before&&before.length===rows.length&&
-    rows.every((row,i)=>row.key===before[i].key);
-}
 "#;
 const RUNTIME: &str = r#"
 const viewportRegions=new Map(),viewportJournals=[];
@@ -823,6 +803,11 @@ function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+
 
 function viewportFlatten(rows){/*viewport.flatten*/return rows.flatMap(row=>row.group?viewportFlatten(row.children):[row]);}
 function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
+function viewportOrdered(parent,before,rows){
+  if(before?.length!==rows.length||parent._slots?.size!==rows.length)return false;
+  for(let i=0;i<rows.length;i++)if(rows[i].key!==before[i].key)return false;
+  return true;
+}
 function viewportOld(parent){if(parent._slots)return parent._slots;const old=new Map();for(const node of parent.children){/*viewport.scan*/if(!node.dataset.k)continue;old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);}return old;}
 function viewportMove(parent,unit,cursor){viewportNodes(unit,node=>parent.insertBefore(node,cursor));}
 function viewportNodes(unit,visit){let node=unit.start;while(node){const next=node===unit.end?null:node.nextSibling;/*viewport.range*/visit(node);node=next;}}
