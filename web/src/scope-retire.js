@@ -8,8 +8,8 @@ if(a)for(const k of a){
   else if(!b?.has(k))removed.push(k);
 }
 for(;key!=null;key=it.next().value)if(!a?.has(key))m.set(key,(m.get(key)||0)+1);
-/*}else{*/if(a)for(const k of a)if(!b?.has(k))removed.push(k);
-if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
+/*}else{*/if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
+if(a)for(const k of a)if(!b?.has(k))removed.push(k);
 /*}fast*/}
 function walk(a,b){
 if(a===b)return;
