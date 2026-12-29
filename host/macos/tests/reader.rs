@@ -751,15 +751,7 @@ component App:
     assert!(linked.contains("WKURLSchemeHandler"));
     let plain = links(&frame(r#""data:text/html,Book" sandbox="""#));
     assert!(!plain.contains("exact-reader") && !plain.contains("WKURLSchemeHandler"));
-    // An app that reads the bytes in TypeScript carries nothing for a reader.
-    let script = root.join("app.ts");
-    std::fs::write(&script, "import {illustration} from 'local/library';").unwrap();
-    let called = compile("component App:\n  view:\n    text \"Book\"\n", declaration).unwrap();
-    assert_eq!(called.modules.len(), 1);
-    let substitute = called.str(called.modules[0].substitute);
-    assert!(!substitute.contains("readerArguments"), "{substitute}");
-    std::fs::remove_file(script).unwrap();
-    for platform in ["web", "android", "linux", "windows"] {
+    for platform in ["web", "android", "linux", "windows", "ios"] {
         let host = Some(platform);
         let errors = contract::CompileSession::for_target(host)
             .check_target(&root.join("app.contract"), host, &mut Default::default())
@@ -815,6 +807,13 @@ component App:
             .iter()
             .any(|e| e.message.contains("fetch"))
     );
+    // An app that reads the bytes in TypeScript carries nothing for a reader.
+    let script = root.join("app.ts");
+    std::fs::write(&script, "import {illustration} from 'local/library';").unwrap();
+    let called = compile("component App:\n  view:\n    text \"Book\"\n", declaration).unwrap();
+    assert_eq!(called.modules.len(), 1);
+    let substitute = called.str(called.modules[0].substitute);
+    assert!(!substitute.contains("readerArguments"), "{substitute}");
 }
 
 #[cfg(target_os = "macos")]
