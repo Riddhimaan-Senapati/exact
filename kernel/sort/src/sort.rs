@@ -92,33 +92,44 @@ fn order(v: &mut dyn Elements) {
     // The merges move places, not elements. They begin with the runs already in order, so a
     // few elements out of place cost a few passes. One allocation holds the places, the
     // places of the next pass and the end of each run.
-    let mut buffers = alloc::vec![0; len * 3];
+    let mut buffers = alloc::vec![0; len * 2 + len.div_ceil(2)];
     let (mut from, rest) = buffers.split_at_mut(len);
     let (mut into, ends) = rest.split_at_mut(len);
     for (at, place) in from.iter_mut().enumerate() {
         *place = at;
     }
-    ends[0] = first;
-    let mut runs = 1;
-    for i in first + 1..len {
-        if v.less(i, i - 1) {
-            ends[runs] = i;
-            runs += 1;
+    // Each run except the last holds at least two places. Reverse only
+    // strict descents so equal elements keep their original order.
+    let (mut runs, mut start, mut end) = (0, 0, first);
+    loop {
+        if end < len && end == start + 1 {
+            end += 1;
+            while end < len && v.less(end, end - 1) {
+                end += 1;
+            }
+            from[start..end].reverse();
+        }
+        ends[runs] = end;
+        runs += 1;
+        if end == len {
+            break;
+        }
+        start = end;
+        end += 1;
+        while end < len && !v.less(end, end - 1) {
+            end += 1;
         }
     }
-    ends[runs] = len;
-    runs += 1;
     while runs > 1 {
         let (mut start, mut merged) = (0, 0);
         for pair in (0..runs).step_by(2) {
             let (middle, end) = (ends[pair], ends[(pair + 1).min(runs - 1)]);
-            let (mut a, mut b) = (start, middle);
-            for place in &mut into[start..end] {
-                let right = a == middle || (b < end && v.less(from[b], from[a]));
-                let next = if right { &mut b } else { &mut a };
-                *place = from[*next];
-                *next += 1;
-            }
+            merge(
+                v,
+                &from[start..middle],
+                &from[middle..end],
+                &mut into[start..end],
+            );
             ends[merged] = end;
             merged += 1;
             start = end;
@@ -138,4 +149,43 @@ fn order(v: &mut dyn Elements) {
             at = next;
         }
     }
+}
+
+fn merge<'a>(
+    v: &mut dyn Elements,
+    mut left: &'a [usize],
+    mut right: &'a [usize],
+    mut dest: &mut [usize],
+) {
+    while let (Some(&a), Some(&b)) = (left.first(), right.first()) {
+        let right_first = v.less(b, a);
+        let next = if right_first { &mut right } else { &mut left };
+        // Probe once per eight places, then double the span while its last
+        // place still precedes the other run. The left run wins ties.
+        let mut n = 1;
+        if next.len().is_multiple_of(8) {
+            let mut span = 8;
+            while span <= next.len() {
+                let last = next[span - 1];
+                let ahead = if right_first {
+                    v.less(last, a)
+                } else {
+                    !v.less(b, last)
+                };
+                if !ahead {
+                    break;
+                }
+                n = span;
+                span *= 2;
+            }
+        }
+        if n == 1 {
+            dest[0] = next[0];
+        } else {
+            dest[..n].copy_from_slice(&next[..n]);
+        }
+        dest = &mut dest[n..];
+        *next = &next[n..];
+    }
+    dest.copy_from_slice(if left.is_empty() { right } else { left });
 }

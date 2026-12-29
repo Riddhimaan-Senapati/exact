@@ -46,3 +46,19 @@ fn a_short_slice_compares_as_insertion_does() {
     assert_eq!(calls(&mut [3, 2, 1]), 3);
     assert_eq!(calls(&mut (0..100).collect::<Vec<_>>()), 99);
 }
+
+#[test]
+fn a_long_descent_and_a_rotation_take_one_scan_and_a_few_probes() {
+    for mut rows in [
+        (0..1024).rev().collect::<Vec<_>>(),
+        (512..1024).chain(0..512).collect(),
+    ] {
+        let mut calls = 0;
+        rows.small_sort_by(|a, b| {
+            calls += 1;
+            a.cmp(b)
+        });
+        assert!(rows.into_iter().eq(0..1024));
+        assert!(calls <= 1040, "{calls} comparisons");
+    }
+}
