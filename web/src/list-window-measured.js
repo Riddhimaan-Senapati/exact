@@ -127,7 +127,11 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
   // The same inputs draw the same content. A row the view already drew is its own input.
   function contentOf(row,known){
     const w=row._w,inputs=/*lazy{*/w?windowInputs(row):/*}else{*//*}lazy*/row;
-    if(inputs&&known?.inputs&&(w?cacheEqual(inputs,known.inputs):inputs===known.inputs))return known;
+    if(inputs&&known?.inputs&&(w?cacheEqual(inputs,known.inputs):inputs===known.inputs))/*lazy{*/{
+      // After a refresh, compare against the equal replacement by identity.
+      known.inputs=inputs;
+      return known;
+    }/*}else{*/return known;/*}lazy*/
     /*list.preview*/
     return {inputs,signature:signature(row)/*section-gaps{*/,bare:signature(unlabelled(row))/*}else{*//*}section-gaps*/};
   }

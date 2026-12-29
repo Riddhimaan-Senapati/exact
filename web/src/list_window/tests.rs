@@ -699,3 +699,49 @@ fn a_list_that_holds_its_end_selects_the_code_for_it() {
         .unwrap()
         .contains("windowHold"));
 }
+
+#[test]
+fn measured_rows_compare_an_equal_replacement_only_once() {
+    let runtime = release(
+        false,
+        Selection {
+            lazy: true,
+            row_content: true,
+            patch_items: true,
+            measured_element: true,
+            ..selection(true)
+        },
+    );
+    let globals =
+        "const r={addEventListener(){}},document={fonts:r},addEventListener=r.addEventListener;";
+    let check = r#"
+const node={},rail={},state={rail,node,port:node,pitch:24,keys:new Map(),slots:new Map()};
+measuredWindowExtent(state,{},node,{},r);
+function render(data){
+  state.next=windowEach([[data,0]],()=>0,([value])=>[{text:value.join()}],[''],'n',0,true,([value])=>[value]);
+  state.keys.set(state.next[0].key,0);
+  state.revise(state.next);
+}
+render(['green']);
+const slot={parentElement:rail,firstElementChild:{dataset:{k:state.next[0].key}}};
+state.resize([{target:slot,contentRect:{height:54}}]);
+state.revise(state.next);
+let reads=0;
+const copy=['green'];
+Object.defineProperty(copy,0,{get(){reads++;return 'green'}});
+render(copy);
+render(copy);
+if(reads!==1||state.offsetAt(1)!==54)throw Error('redundant comparison or lost height');
+render(['blue']);
+if(state.offsetAt(1)!==24)throw Error('stale height');
+render(copy);
+if(state.offsetAt(1)!==54)throw Error('lost height');
+"#;
+    let script = format!("{globals}{}{runtime}{check}", crate::bindings::EQUALITY);
+    let output = crate::tests::bun::run(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
