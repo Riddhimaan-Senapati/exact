@@ -48,7 +48,7 @@ This RFC explicitly amends `LLP 1172.013` and `LLP 1209.009` D2 (per owner autho
 
 Slate v1 is strictly a **syntax cutover** over the existing `contract_syntax::File` AST semantics — every existing construct in `contract_syntax::File` (and **only** constructs already owned by `contract_syntax::File`, never moving `app.json` manifest items like `widget`/`activity`/`watch` into `.contract`) has one canonical Slate v1 spelling:
 
-While parsing a source file, keep identifier spellings as slices of its text. Keywords and lookahead then need no per-word allocation. The lexer’s public tokens and the returned AST own their names, with the same source spans and diagnostics as the borrowed tokens.
+During parsing and formatting, keep identifier spellings as slices of the source text. Keywords and lookahead then need no per-word allocation. The lexer’s public tokens and the returned AST own their names, with the same source spans and diagnostics as the borrowed tokens.
 
 Migration reads each template interpolation as an expression. A state named `open` or `tap` can be an operand there. Literal template text and property assertions such as `expect state open == not old` keep their spelling. The type parser identifies where `T?` can replace `option<T>`. In expressions, a variable named `option` keeps its comparison operators.
 

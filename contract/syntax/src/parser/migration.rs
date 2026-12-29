@@ -9,7 +9,7 @@ pub(crate) fn shorten_optional_types(src: String) -> String {
         return src;
     }
     let (tokens, _) = Lexer::tokenize_recovering(&src, Span::point(1, 1));
-    let mut parser = Parser::borrowed(tokens, &src);
+    let mut parser = Parser::for_file(tokens, &src);
     parser.canonical_option_edits = Some(Vec::new());
     let _ = parser.file_all_raw();
     match parser.canonical_option_edits {
@@ -19,7 +19,7 @@ pub(crate) fn shorten_optional_types(src: String) -> String {
 }
 
 impl<'src> Parser<'src> {
-    pub(super) fn new(tokens: Vec<WordToken<'src>>) -> Self {
+    pub(super) fn new(tokens: Vec<Token<'src>>) -> Self {
         Self {
             source: "",
             lines: Vec::new(),
@@ -55,17 +55,7 @@ impl<'src> Parser<'src> {
         }
     }
 
-    pub(super) fn for_file(tokens: Vec<Token>, source: &'src str) -> Self {
-        Self::borrowed(
-            tokens
-                .into_iter()
-                .map(|t| t.map_ident(Cow::Owned))
-                .collect(),
-            source,
-        )
-    }
-
-    pub(super) fn borrowed(tokens: Vec<WordToken<'src>>, source: &'src str) -> Self {
+    pub(super) fn for_file(tokens: Vec<Token<'src>>, source: &'src str) -> Self {
         Self {
             source,
             ..Self::new(tokens)
@@ -163,7 +153,7 @@ pub(crate) fn parsed_with_edits_mode(
             ..Span::point(1, 1)
         },
     );
-    let mut p = Parser::borrowed(tokens, src);
+    let mut p = Parser::for_file(tokens, src);
     let mut parsed = if normalize {
         p.file_all()
     } else {
@@ -241,14 +231,8 @@ pub(crate) fn parsed_with_edits_mode(
 
 /// The end of one already-parsed attribute value, including closing delimiters.
 /// Migration uses the expression grammar so following positionals remain on the node.
-pub(crate) fn attribute_value_end(tokens: &[Token], start: usize) -> R<Span> {
-    let mut p = Parser::new(
-        tokens
-            .iter()
-            .cloned()
-            .map(|t| t.map_ident(Cow::Owned))
-            .collect(),
-    );
+pub(crate) fn attribute_value_end(tokens: &[Token<'_>], start: usize) -> R<Span> {
+    let mut p = Parser::new(tokens.to_vec());
     p.pos = start + 2;
     p.attr_value()?;
     Ok(p.tokens[p.pos - 1].span)
@@ -305,7 +289,7 @@ mod spelling_tests {
                 let (tokens, errors) = Lexer::tokenize_recovering(&source, Span::point(1, 1));
                 assert!(errors.is_empty());
                 let count = tokens.len();
-                let mut parser = Parser::borrowed(tokens, &source);
+                let mut parser = Parser::for_file(tokens, &source);
                 if seeded {
                     collect_after_every_bracket(&mut parser);
                 }

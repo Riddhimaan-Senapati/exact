@@ -79,10 +79,14 @@ impl Parser<'_> {
             _ => None,
         };
         let persona = if self.at_ident("as") {
-            self.next();
-            match self.peek().clone().map_ident(Cow::into_owned).kind {
-                TokenKind::Ident(w) | TokenKind::Str(w) if !w.is_empty() => {
-                    self.next();
+            self.bump();
+            match self.peek_kind().clone() {
+                TokenKind::Ident(w) if !w.is_empty() => {
+                    self.bump();
+                    Some(w.into_owned())
+                }
+                TokenKind::Str(w) if !w.is_empty() => {
+                    self.bump();
                     Some(w)
                 }
                 other => {

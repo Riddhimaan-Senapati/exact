@@ -323,7 +323,7 @@ impl Parser<'_> {
 /// where the line names them (`timer t interval=1000 running=on tick=step`,
 /// `timer t every 1000 when on then step`), so the repair keeps the timer
 /// (LLP 1116.018: three repairs deleted it).
-pub(super) fn timer_hint(word: &str, line: &[WordToken<'_>]) -> String {
+pub(super) fn timer_hint(word: &str, line: &[Token<'_>]) -> String {
     let (mut ms, mut gate, mut action) = (None, None, None);
     let mut i = 0;
     while i < line.len() {

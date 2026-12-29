@@ -1,4 +1,4 @@
-use super::WordToken;
+use super::Token;
 use super::{
     duplicate, CollectionDecl, CollectionFieldPath, CollectionForm, CollectionOp, CollectionWrite,
     Expr, Parser, ServedFrom, Span, Stmt, SyntaxError, TokenKind, R,
@@ -66,12 +66,12 @@ impl Parser<'_> {
         // The declaration can follow the view that reads it.
         let (tuple, pair) = (TUPLE, PAIR);
         let tokens = &self.tokens[self.pos..];
-        let ident = |token: &WordToken<'_>| matches!(&token.kind, TokenKind::Ident(_));
+        let ident = |token: &Token<'_>| matches!(&token.kind, TokenKind::Ident(_));
         for (i, header) in tokens.windows(7).enumerate() {
             let [word, target, colon, shape, tail @ ..] = header else {
                 unreachable!("seven tokens");
             };
-            let word_is = |token: &WordToken<'_>, expected| matches!(&token.kind, TokenKind::Ident(w) if w == expected);
+            let word_is = |token: &Token<'_>, expected| matches!(&token.kind, TokenKind::Ident(w) if w == expected);
             if word.span.col != 1
                 || !word_is(word, "collection")
                 || !word_is(target, name)

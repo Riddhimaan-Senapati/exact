@@ -48,28 +48,6 @@ pub struct Token<I = String> {
     pub(crate) raw_idx: Option<u32>,
 }
 
-impl<I> Token<I> {
-    pub(crate) fn map_ident<J>(self, f: impl FnOnce(I) -> J) -> Token<J> {
-        let kind = match self.kind {
-            TokenKind::Ident(s) => TokenKind::Ident(f(s)),
-            TokenKind::Str(s) => TokenKind::Str(s),
-            TokenKind::Template(s) => TokenKind::Template(s),
-            TokenKind::Number(n) => TokenKind::Number(n),
-            TokenKind::Unit(n, u) => TokenKind::Unit(n, u),
-            TokenKind::Punct(t) => TokenKind::Punct(t),
-            TokenKind::Newline => TokenKind::Newline,
-            TokenKind::Indent => TokenKind::Indent,
-            TokenKind::Dedent => TokenKind::Dedent,
-            TokenKind::Eof => TokenKind::Eof,
-        };
-        Token {
-            kind,
-            span: self.span,
-            raw_idx: self.raw_idx,
-        }
-    }
-}
-
 /// A lexing failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexError {
@@ -88,6 +66,8 @@ enum Delim {
     Brace,
 }
 
+pub(crate) type SourceToken<'a> = Token<std::borrow::Cow<'a, str>>;
+
 /// Tokenizes one source text.
 pub struct Lexer;
 
@@ -95,6 +75,17 @@ impl Lexer {
     /// Tokenize `src`, starting line numbers at `first_line`.
     pub fn tokenize(src: &str, first_line: u32) -> Result<Vec<Token>, LexError> {
         Self::tokenize_at(src, Span::point(first_line, 1))
+    }
+
+    pub(crate) fn source_tokens(
+        src: &str,
+        first_line: u32,
+    ) -> Result<Vec<SourceToken<'_>>, LexError> {
+        let (tokens, errors) = Self::tokenize_recovering(src, Span::point(first_line, 1));
+        match errors.into_iter().next() {
+            Some(err) => Err(err),
+            None => Ok(tokens),
+        }
     }
 
     /// Tokenize source starting at `origin`, retaining its file identity.

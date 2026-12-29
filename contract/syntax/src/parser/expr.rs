@@ -737,9 +737,9 @@ impl Parser<'_> {
     }
 
     #[inline(never)]
-    fn primary_ident(&mut self, word: String, span: Span) -> R<Expr> {
+    fn primary_ident(&mut self, word: Cow<'_, str>, span: Span) -> R<Expr> {
         // `none(value=1)`: a reserved word names no shape (LLP 1088 D5).
-        if matches!(word.as_str(), "true" | "false" | "none") && self.at_punct("(") {
+        if matches!(word.as_ref(), "true" | "false" | "none") && self.at_punct("(") {
             return Err(SyntaxError {
                 id: "syntax-keyword-as-value",
                 message: format!(
@@ -749,7 +749,7 @@ impl Parser<'_> {
                 span,
             });
         }
-        match word.as_str() {
+        match word.as_ref() {
             "true" => Ok(Expr::Bool(true, span)),
             "false" => Ok(Expr::Bool(false, span)),
             "none" => Ok(Expr::None(span)),
@@ -765,8 +765,8 @@ impl Parser<'_> {
                 ),
                 span,
             }),
-            _ if self.eat_punct("(") => self.call_expression(word, span),
-            _ => Ok(Expr::Ident(word, span)),
+            _ if self.eat_punct("(") => self.call_expression(word.into_owned(), span),
+            _ => Ok(Expr::Ident(word.into_owned(), span)),
         }
     }
 
@@ -1018,7 +1018,7 @@ impl Parser<'_> {
 
 #[cold]
 #[inline(never)]
-fn expected_expression(kind: &TokenKind, span: Span) -> SyntaxError {
+fn expected_expression(kind: &WordKind<'_>, span: Span) -> SyntaxError {
     // `press={() => add()}`: a JSX handler.
     let hint = if matches!(kind, TokenKind::Punct("{")) {
         "; Contract has no `{…}`: a handler names an action (`press=add`, `press=add(item)`) and a value is written directly (`width=10`)"
@@ -1066,7 +1066,7 @@ mod extent_work {
         for count in [10, 100, 1_000] {
             let input = format!("fn f() -> string = `{}`\n", "${(0)}".repeat(count));
             let started = std::time::Instant::now();
-            let tokens = Lexer::tokenize(&input, 1).unwrap();
+            let tokens = Lexer::source_tokens(&input, 1).unwrap();
             let mut parser = Parser::for_file(tokens, &input);
             let file = parser.file().unwrap();
             let Expr::Template(parts, _) = &file.fns[0].body else {

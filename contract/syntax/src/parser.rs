@@ -5,7 +5,7 @@
 //! in the first column, so one run reports each declaration's first error.
 
 use crate::ast::*;
-use crate::lexer::{escape, template_expr_end, LexError, Lexer, Token, TokenKind};
+use crate::lexer::{escape, template_expr_end, LexError, Lexer, SourceToken as Token, TokenKind};
 use crate::members::Deferred;
 use crate::Span;
 use std::borrow::Cow;
@@ -133,25 +133,18 @@ pub fn parse_source_partial_raw(src: &str, source_id: u32) -> Result<File, Parti
 }
 
 /// Return the original tokens and, for layout, the grammar events from the same parse.
-pub(crate) fn parse_tokens(
-    src: &str,
-    tokens: Vec<Token>,
+pub(crate) fn parse_tokens<'s>(
+    src: &'s str,
+    tokens: Vec<Token<'s>>,
     normalize: bool,
     emit_cst: bool,
-) -> Result<(File, Vec<Token>, Vec<blocks::CstEvent>), SyntaxError> {
+) -> Result<(File, Vec<Token<'s>>, Vec<blocks::CstEvent>), SyntaxError> {
     let mut p = Parser::for_file(tokens, src);
     p.cst = emit_cst.then(blocks::CstSink::default);
     let file = p
         .declarations(false, normalize)
         .map_err(|mut partial| partial.errors.swap_remove(0))?;
-    Ok((
-        file,
-        p.tokens
-            .into_iter()
-            .map(|t| t.map_ident(Cow::into_owned))
-            .collect(),
-        p.cst.map_or_else(Vec::new, |s| s.events),
-    ))
+    Ok((file, p.tokens, p.cst.map_or_else(Vec::new, |s| s.events)))
 }
 
 /// Parse `src` with the zero-cost CST event sink enabled, returning the lossless
@@ -160,16 +153,13 @@ pub(crate) fn parse_cst_events(
     src: &str,
 ) -> (Vec<crate::lex_raw::RawToken>, Vec<blocks::CstEvent>) {
     let (tokens, raw, _lex_errors) = Lexer::tokenize_with_raw(src, Span::point(1, 1));
-    let mut p = Parser::borrowed(tokens, src);
+    let mut p = Parser::for_file(tokens, src);
     p.cst = Some(blocks::CstSink::default());
     let _ = p.file_all();
     let events = p.cst.map_or_else(Vec::new, |s| s.events);
     (raw, events)
 }
 
-// Formatters keep their owned tokens. File parsing can borrow names until
-// a declaration or expression needs its own copy.
-type WordToken<'a> = Token<Cow<'a, str>>;
 type WordKind<'a> = TokenKind<Cow<'a, str>>;
 struct Parser<'src> {
     source: &'src str,
@@ -178,7 +168,7 @@ struct Parser<'src> {
     spelling_work: migration::SpellingWork,
     #[cfg(test)]
     expression_work: usize,
-    tokens: Vec<WordToken<'src>>,
+    tokens: Vec<Token<'src>>,
     pos: usize,
     last_content_span: Option<Span>,
     names: NameSpans,
@@ -261,7 +251,7 @@ impl<'src> Parser<'src> {
         Ok(name)
     }
 
-    fn peek(&self) -> &WordToken<'src> {
+    fn peek(&self) -> &Token<'src> {
         &self.tokens[self.pos.min(self.tokens.len() - 1)]
     }
 
@@ -273,7 +263,7 @@ impl<'src> Parser<'src> {
         &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind
     }
 
-    fn is_content(token: &WordToken<'_>) -> bool {
+    fn is_content(token: &Token<'_>) -> bool {
         !matches!(
             token.kind,
             TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
@@ -301,8 +291,8 @@ impl<'src> Parser<'src> {
         span
     }
 
-    fn next(&mut self) -> Token {
-        let token = self.peek().clone().map_ident(Cow::into_owned);
+    fn next(&mut self) -> Token<'src> {
+        let token = self.peek().clone();
         self.bump();
         token
     }
@@ -1326,7 +1316,7 @@ impl<'src> Parser<'src> {
     }
 }
 
-fn describe(k: &TokenKind<impl std::fmt::Display>) -> String {
+fn describe(k: &WordKind<'_>) -> String {
     match k {
         TokenKind::Ident(w) => format!("`{w}`"),
         TokenKind::Number(n) => format!("number {n}"),

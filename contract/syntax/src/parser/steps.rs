@@ -426,7 +426,7 @@ impl Parser<'_> {
             TokenKind::Punct("-") if matches!(self.peek_kind(), TokenKind::Number(n) if n.is_finite()) => {
                 format!("-{}", self.step_number("a number")?)
             }
-            TokenKind::Ident(w) if w == "true" || w == "false" || w == "null" => w,
+            TokenKind::Ident(w) if w == "true" || w == "false" || w == "null" => w.into_owned(),
             other => {
                 return Err(SyntaxError {
                     id: "syntax-expected-step",
@@ -481,7 +481,8 @@ impl Parser<'_> {
                     name.push_str(&self.ident()?.0);
                 }
                 let value = match self.next() {
-                    Token { kind: TokenKind::Ident(value) | TokenKind::Str(value), .. } => value,
+                    Token { kind: TokenKind::Ident(value), .. } => value.into_owned(),
+                    Token { kind: TokenKind::Str(value), .. } => value,
                     token => return Err(SyntaxError {
                         id: "syntax-expected-step",
                         message: "`prefer` takes a preference, `root-font-size` or a module's permission and its value, as `prefer prefers-color-scheme dark`, `prefer root-font-size \"24\"` or `prefer permission.notifications granted`".into(),
