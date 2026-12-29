@@ -27,7 +27,7 @@ final class AlarmsModule: ExactModule {
     guard packaged else {
       throw ModuleCallError.declaredRefusal(reason: "Alarm countdown is not packaged.")
     }
-    // The app can enter the background while AlarmKit is asking for permission.
+    // The system permission alert can briefly leave the foreground app inactive.
     if activated
       && !(call.foreground && call.userActivation && call.origin == .userGesture
         && UIApplication.shared.applicationState != .background)
@@ -107,7 +107,10 @@ final class AlarmsModule: ExactModule {
   ) async throws -> String {
     try admit(call)
     guard #available(iOS 26.0, *) else { throw unsupported }
-    if authorization == "prompt" { _ = try await AlarmManager.shared.requestAuthorization() }
+    if authorization == "prompt" {
+      _ = try await AlarmManager.shared.requestAuthorization()
+      try admit(call)
+    }
     publish()
     return authorization
   }
@@ -208,7 +211,7 @@ final class AlarmsModule: ExactModule {
     if manager.authorizationState == .notDetermined { _ = try await manager.requestAuthorization() }
     try admit(call)
     guard manager.authorizationState == .authorized else {
-      throw ModuleCallError.grantDenied(capability: "device.alarms")
+      throw ModuleCallError.permissionDenied(detail: "Alarms are off for this app.")
     }
     guard at.map({ $0 > nowMs() }) ?? true else {
       throw ModuleCallError.invalidArgument(field: "at", detail: "Alarm time has passed.")
@@ -312,6 +315,16 @@ final class AlarmsModule: ExactModule {
       throw ModuleCallError.declaredRefusal(reason: "No matching countdown.")
     }
     var record = records[tag] ?? [:]
+    // Capture the system time before the transition changes the Live Activity.
+    let mode = Activity<AlarmAttributes<ExactAlarmMetadata>>.activities
+      .first { $0.content.state.alarmID == id }?.content.state.mode
+    switch mode {
+    case .paused(let p)? where resume:
+      record["remaining"] = (p.totalCountdownDuration - p.previouslyElapsedDuration) * 1000
+    case .countdown(let c)? where !resume:
+      record["at"] = c.fireDate.timeIntervalSince1970 * 1000
+    default: break
+    }
     if resume {
       try AlarmManager.shared.resume(id: id)
       let left = record["remaining"] as? Double ?? 0

@@ -11,6 +11,20 @@ fn alarm_countdowns_require_the_apps_grant_and_a_user_gesture() {
         app.file(&format!("modules/alarms/{path}"), &source);
     }
     let schema = load(&app.0, id, Target::Ios).unwrap();
+    let mut builder = exact_plan::builder::PlanBuilder::new(0, 0);
+    assert!(!alarm_countdown(&app.0, builder.plan()).unwrap());
+    let ty = builder.primitive(exact_plan::TypeKind::String);
+    let source = builder.source("alarmReport", &[], ty);
+    builder.module(
+        source,
+        ("alarms", id),
+        "alarmReport",
+        false,
+        true,
+        "",
+        "",
+        "",
+    );
     assert_eq!(schema.streams[0].name, "alarmReport");
     assert_eq!(schema.operations.len(), 5);
     for op in &schema.operations {
@@ -33,9 +47,13 @@ fn alarm_countdowns_require_the_apps_grant_and_a_user_gesture() {
     for blank in [Value::Null, "  ".into()] {
         doc["apple"]["permissions"][key] = blank;
         assert!(release(&doc).unwrap_err().contains(key));
+        assert!(alarm_countdown(&app.0, builder.plan())
+            .unwrap_err()
+            .contains(key));
     }
     doc["apple"]["permissions"][key] = "Ring when practice ends.".into();
     let first = release(&doc).unwrap();
+    assert!(alarm_countdown(&app.0, builder.plan()).unwrap());
     doc["apple"]["permissions"]["NSCameraUsageDescription"] = "Unrelated.".into();
     assert_eq!(release(&doc).unwrap(), first);
     doc["apple"]["permissions"][key] = "Ring after a break.".into();
