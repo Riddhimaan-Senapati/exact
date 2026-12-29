@@ -136,6 +136,7 @@ pub(super) fn lower_ops(
     // One count covers every list step of the turn, so its functions print in place.
     let calls = if counted { &[] } else { calls };
     let budget = counted.then_some(scope.page);
+    let mut searches = printer::Searches::default();
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
@@ -975,7 +976,7 @@ pub(super) fn lower_ops(
                             function,
                             traps,
                             ordered,
-                            budget,
+                            budget.map(|page| (page, &mut searches)),
                             known.as_ref(),
                         )?
                     };
@@ -1284,7 +1285,9 @@ pub(super) fn lower_ops(
             return Err("unclosed resource branch".into());
         }
         if let Some(page) = budget {
-            statements.insert_str(0, &printer::list_budget(ops, page, each));
+            let mut setup = printer::list_budget(ops, page, each);
+            searches.emit(&mut setup);
+            statements.insert_str(0, &setup);
         }
         if !callback_reads.is_empty() {
             let declarations = callback_reads

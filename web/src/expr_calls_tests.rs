@@ -654,3 +654,47 @@ fn shortcut_labels_match_the_page_cases() {
         }
     }
 }
+
+#[test]
+fn action_searches_share_labels_and_charge_the_first_match() {
+    let source = r#"component App:
+  state seen = ["start"]
+  state hit = false
+  action check(a: string, b: string):
+    seen = seen.concat([a])
+    hit = ["é", "😀", "é"].includes(a) && ["é", "😀", "é"].includes(b)
+  view:
+    button "Check" press=check("é", "😀")
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope {
+        turns: true,
+        ..Scope::default()
+    };
+    let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert_eq!(body.matches("😀").count(), 1, "{body}");
+    let helpers = plan
+        .facts
+        .expr_helpers
+        .get()
+        .definitions(&plan, false, false)
+        .unwrap();
+    let limit = exact_plan::bytecode::MAX_LIST_STEPS;
+    let script = format!(
+        r#"{helpers}
+const assert = require("node:assert/strict");
+function check(p0,p1,n) {{
+    const s0=Array(n);
+    let result;
+    function write(i,v) {{ if (i === 1) result=v }}
+    {body}
+    return result
+}}
+for (const [a,b,cost,hit] of [["é","😀",3,true],["😀","x",5,false],["é","é",3,false]]) {{
+    assert.equal(check(a,b,{limit}-cost-1),hit);
+    assert.throws(()=>check(a,b,{limit}-cost),/IterationLimit/);
+}}"#
+    );
+    crate::tests::run_js(&script);
+}

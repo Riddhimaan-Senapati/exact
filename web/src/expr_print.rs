@@ -582,20 +582,59 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
     Ok(value)
 }
 
+/// Reuse a short string test within an action, including its nested callbacks.
+/// Its first match sets the exact number of steps. A miss consumes the whole list.
+#[derive(Default)]
+pub(super) struct Searches(std::collections::BTreeMap<Vec<String>, usize>);
+
+impl Searches {
+    fn includes(&mut self, args: &[Entry]) -> Option<Entry> {
+        let list = &args[0].js;
+        if args[1].value.is_some() || !list.starts_with("[\"") {
+            return None;
+        }
+        // Accept only a complete literal. A computed item or a runtime check must still run.
+        let labels: Vec<String> = serde_json::from_str(list).ok()?;
+        // Longer chains can cost more bytes than the loop they replace.
+        if labels.len() > 8 {
+            return None;
+        }
+        let next = self.0.len();
+        let id = self.0.entry(labels).or_insert(next);
+        Some(entry(format!("$has{id}({})", args[1].js), true))
+    }
+
+    pub(super) fn emit(self, out: &mut String) {
+        use std::fmt::Write;
+        for (labels, id) in self.0 {
+            write!(out, "const $has{id}=x=>{{const i=").unwrap();
+            for (at, label) in labels.iter().enumerate() {
+                write!(out, "x==={}?{}:", quote(label), at + 1).unwrap();
+            }
+            write!(out, "0;$step(i||{});return !!i}};", labels.len()).unwrap();
+        }
+    }
+}
+
 /// A standard call, folded where its arguments are constant, else printed by its disposition.
-/// With a `budget`, a call on a list counts its steps; the flag is that of [`list_budget`].
+/// A budget carries the page flag for [`list_budget`] and the action’s shared tests.
 pub(super) fn call(
     plan: &Plan,
     stack: &mut Vec<Entry>,
     f: Stdlib,
     traps: &mut bool,
     ordered: bool,
-    budget: Option<bool>,
+    budget: Option<(bool, &mut Searches)>,
     analysed: Option<&Entry>,
 ) -> Checked<Entry> {
     let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
-    if let Some(page) = budget.filter(|_| stdlib_list_stepped(f)) {
+    if let Some((page, searches)) = budget.filter(|_| stdlib_list_stepped(f)) {
         *traps = true;
+        if !page && f == Stdlib::Includes {
+            if let Some(test) = searches.includes(&args) {
+                return Ok(test);
+            }
+        }
         return counted_list_call(plan, f, &args, page);
     }
     let folded = match analysed {
