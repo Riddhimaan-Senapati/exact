@@ -567,6 +567,68 @@ fn a_split_containing_block_counts_each_positioned_box_in_its_run() {
 }
 
 #[test]
+fn each_positioned_piece_after_a_forced_break_uses_a_step() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(257, None, ColumnFill::Balance));
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    let parent = tree.insert(Some(root), relative);
+    let mut first = block(Some(1.));
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let mut absolute = block(Some(256.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(1.);
+    let child = tree.insert(Some(parent), absolute);
+    tree.insert(Some(root), block(Some(1.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let space = ConstraintSpace::root(
+        [
+            Available::Definite(LayoutUnit::from_raw(600 * 64)),
+            Available::MaxContent,
+        ],
+        EnvRevision(0),
+    );
+    #[cfg(debug_assertions)]
+    {
+        let mut retained = Vec::new();
+        for partial in [4, 129] {
+            job.start(root, space.clone(), Solver::Block).unwrap();
+            let mut count = 0;
+            while count < partial {
+                let mut unit = Budget::new(1);
+                assert!(matches!(job.step(&mut unit), Poll::Yielded));
+                count += unit.layout_work.column_position_pieces;
+            }
+            assert_eq!(count, partial);
+            job.cancel();
+            while job.drain_releases(256) != 0 {}
+            assert!(job.accepted_root().is_none());
+            retained.push(job.arena().fragment_count());
+        }
+        assert_eq!(retained[0], retained[1]);
+    }
+    job.start(root, space, Solver::Block).unwrap();
+    let id = loop {
+        let mut unit = Budget::new(1);
+        let poll = job.step(&mut unit);
+        #[cfg(debug_assertions)]
+        assert!(
+            unit.layout_work.column_position_pieces <= unit.spent,
+            "{unit:?}"
+        );
+        match poll {
+            Poll::Done(a) => break a.root,
+            Poll::Yielded => (),
+            other => panic!("{other:?}"),
+        }
+    };
+    let pieces = geometry(&job, id, child);
+    assert_eq!(pieces.len(), 256);
+    assert!(pieces.iter().all(|&(_, _, y, _, h)| y == 0 && h == 64));
+}
+
+#[test]
 fn a_positioned_child_alone_can_follow_a_forced_break() {
     for (following, boxless) in [(true, false), (false, false), (false, true)] {
         let mut tree = SimpleTree::default();

@@ -189,8 +189,9 @@ enum Phase {
     Measure,
     Balance,
     Column,
+    Flow(Box<positioned_flow::Placement>),
     Spanner,
-    Position,
+    Position(U),
     Release,
 }
 
@@ -233,9 +234,8 @@ struct Columns {
     refs: Vec<FragmentId>,
     arena: Option<FragmentArena>,
     scroll: ScrollContent,
-    /// A scrolling container's placed children, folded into its scroll
-    /// bounds at publication.
-    scrolled: Vec<(LayoutRect, LayoutPoint)>,
+    /// The final scrollport determines which child rectangles are reachable.
+    scrolled: std::collections::VecDeque<(LayoutRect, LayoutPoint)>,
     baselines: Baselines,
     root: Option<FragmentId>,
 }
@@ -522,16 +522,26 @@ impl Columns {
         };
         let starts = self.static_starts(ctx);
         if !self.placed_containers.is_empty() {
-            if let Err(reason) = self.positioned_in_flow(ctx, shift, used, &starts, _budget) {
-                return FrameStep::Refuse(reason);
-            }
+            self.phase = Phase::Flow(Box::new(positioned_flow::Placement::new(
+                starts, used, shift,
+            )));
+            return FrameStep::Continue;
         }
+        self.finish_row(ctx, shift, used, &starts, _budget)
+    }
+
+    fn finish_row(
+        &mut self,
+        ctx: &StepContext<'_>,
+        shift: U,
+        used: U,
+        starts: &positioned_flow::StaticStarts,
+        _budget: &mut Budget,
+    ) -> FrameStep {
+        let style = ctx.tree.style(ctx.node);
         if shift != ZERO {
             for placed in &mut self.children {
                 placed.offset.y = placed.offset.y + shift;
-            }
-            for (_, offset) in &mut self.scrolled {
-                offset.y = offset.y + shift;
             }
             self.baselines.first = self.baselines.first.map(|b| b + shift);
             self.baselines.last = self.baselines.last.map(|b| b + shift);
@@ -584,7 +594,7 @@ impl Columns {
         let segment = self.segments[self.segment].clone();
         let content = ctx.arena.borrow(self.content.unwrap());
         let Some(spanner) = content.children.get(segment.end) else {
-            return self.start_positioning(ctx, &content, row_origin, &starts, _budget);
+            return self.start_positioning(ctx, &content, row_origin, shift, starts, _budget);
         };
         let node = ctx.arena.borrow(spanner.fragment).node;
         let style = ctx.tree.style(node);
@@ -700,7 +710,6 @@ impl Columns {
                 }
             }
         }
-        let style = ctx.tree.style(ctx.node);
         if child_style.position == Position::Relative
             && self.flow_containers.contains_key(&fragment.node)
         {
@@ -708,10 +717,12 @@ impl Columns {
                 .push((self.children.len() - 1, self.column));
             return;
         }
-        if style.is_scroll_container() {
-            // The scrollport needs the final size, known once the last row
-            // ends: the contribution is folded in at publication.
-            self.scrolled.push((rect, offset));
+        self.include_overflow(ctx, rect, offset);
+    }
+
+    fn include_overflow(&mut self, ctx: &StepContext<'_>, rect: LayoutRect, offset: LayoutPoint) {
+        if ctx.tree.style(ctx.node).is_scroll_container() {
+            self.scrolled.push_back((rect, offset));
         } else {
             self.scroll.include(rect, offset);
         }
@@ -724,6 +735,7 @@ impl Columns {
         ctx: &StepContext<'_>,
         content: &Fragment,
         row_origin: U,
+        shift: U,
         starts: &positioned_flow::StaticStarts,
         _budget: &mut Budget,
     ) -> FrameStep {
@@ -833,7 +845,7 @@ impl Columns {
             }
             self.positioned.push_back(e);
         }
-        self.phase = Phase::Position;
+        self.phase = Phase::Position(shift);
         FrameStep::Continue
     }
 
@@ -888,11 +900,6 @@ impl Columns {
         let style = ctx.tree.style(ctx.node);
         if let Err(reason) = scope::column_baseline(ctx, &self.record) {
             return FrameStep::Refuse(reason);
-        }
-        let reverse = style.writing.reversed_physical_axes();
-        for (rect, offset) in std::mem::take(&mut self.scrolled) {
-            let port = style.scrollport(self.size);
-            self.scroll.include_reachable(rect, offset, port, reverse);
         }
         let width = self.tracks.as_ref().unwrap().width;
         if width == ZERO && self.column != 0 {
@@ -1114,8 +1121,24 @@ impl SolverFrame for Columns {
                     None => self.end_row(ctx, budget),
                 }
             }
+            Phase::Flow(_) => self.place_flow_child(ctx, budget),
             Phase::Spanner => self.place_spanner(ctx, budget),
-            Phase::Position => self.position_step(ctx, budget),
+            Phase::Position(shift) => {
+                if let Some((rect, mut offset)) = self.scrolled.pop_front() {
+                    offset.y = offset.y + shift;
+                    self.scroll.include_reachable(
+                        rect,
+                        offset,
+                        style.scrollport(self.size),
+                        style.writing.reversed_physical_axes(),
+                    );
+                    return FrameStep::Continue;
+                }
+                // Boxes positioned against the final scrollport already
+                // include the row alignment in their static positions.
+                self.phase = Phase::Position(ZERO);
+                self.position_step(ctx, budget)
+            }
             Phase::Release => {
                 if let Some(id) = self.refs.pop() {
                     ctx.arena.release(id);
