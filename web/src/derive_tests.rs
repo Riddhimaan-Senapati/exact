@@ -37,9 +37,8 @@ fn run(source: &str, seed: bool) -> bool {
     let call = call(&plan, 1, &Scope::default()).unwrap();
     let prelude = prelude(&plan);
     let runtime = if seed {
-        let hit = "if(inputs.length===";
-        assert_eq!(plain.matches(hit).count(), 1);
-        plain.replace(hit, "if(false&&inputs.length===")
+        assert_eq!(plain.matches("if(old&&").count(), 1);
+        plain.replace("if(old&&", "if(false&&old&&")
     } else {
         plain
     };
@@ -107,6 +106,21 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
     assert!(!accepts(
         &crate::bindings::EQUALITY.replace("Object.is(a,b)", "(a===b)")
     ));
+}
+
+#[test]
+fn a_replacement_list_is_compared_by_content_only_once() {
+    let plain = runtime(false, false, false);
+    let equality = crate::bindings::EQUALITY;
+    assert!(execute(&format!(
+        r#"{equality}{plain}
+let reads=0, calls=0;
+const read=list=>derived(0,'',[list],()=>{{calls++;return list}});
+const first=read([1]), copy=[1];
+Object.defineProperty(copy,0,{{get(){{reads++;return 1;}}}});
+if(read(copy)!==first||read(copy)!==first||reads!==1||calls!==1)process.exit(1);
+if(read([2])[0]!==2||calls!==2)process.exit(2);"#
+    )));
 }
 
 #[test]
@@ -461,12 +475,16 @@ function scopeUse(kind,id){{seen.push(kind+'|'+id)}}
 function read(key,value){{return d0(key,[[1,value]])}}
 const first=read("a",["red"]);
 const old=deriveCache.get("0|a");
-if("inputs" in old||first!==read("a",["red"])||deriveCache.get("0|a")!==old)throw Error("hit");
+let reads=0;
+const copy=["red"];
+Object.defineProperty(copy,0,{{get(){{reads++;return "red"}}}});
+if("inputs" in old||read("a",copy)!==first||deriveCache.get("0|a")!==old)throw Error("hit");
+if(read("a",copy)!==first||read("a",first)!==first||reads!==1)throw Error("repeat");
 const v=read("b","blue");
 let refused=false;
 try{{read("b",Infinity)}}catch(e){{refused=e.message.includes("NonFiniteValue")}}
 if(!refused||v!=="blue"||deriveCache.get("0|b").value!==v)throw Error("refusal");
-if(read("a","green")!=="green"||seen.join()!=="d|0|a,d|0|a,d|0|b,d|0|b,d|0|a")throw Error("owner");
+if(read("a","green")!=="green"||seen.join()!=="d|0|a,d|0|a,d|0|a,d|0|a,d|0|b,d|0|b,d|0|a")throw Error("owner");
 if(derived(0,"a",["next"],()=>"next")!=="next"||read("a","next")!=="next")throw Error("shared");
 "#,
         runtime(true, false, false)
