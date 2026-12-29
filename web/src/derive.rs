@@ -395,22 +395,38 @@ pub(crate) fn define_used(plan: &Plan, pending: Pending, js: &str) -> Result<(),
     Ok(())
 }
 
-// A short predicate can cost less than comparing its enclosing list.
-// An ordering can read two long strings unless one operand is numeric.
-fn row_predicate(body: &[u8]) -> bool {
+// A short row expression can cost less than comparing its enclosing list.
+// Only compare with an empty string before any branch. A jump could
+// otherwise bypass the literal and compare two long values.
+fn direct_row_value(plan: &Plan, row: &exact_plan::DerivesRow) -> bool {
+    use exact_plan::TypeKind;
     use Opcode::*;
+    let label = match plan.type_(row.ty).kind {
+        TypeKind::Bool => false,
+        TypeKind::String => true,
+        _ => return false,
+    };
     let mut numeric = false;
-    instructions(body).enumerate().all(|(at, op)| {
-        let op = op.unwrap().op;
-        let cheap = match op {
+    let mut empty = false;
+    let mut branch = false;
+    for (at, step) in instructions(plan.code(row.body)).enumerate() {
+        let step = step.unwrap();
+        if at >= 64 {
+            return false;
+        }
+        match step.op {
             LoadItem | LoadIndex | Field | Bool | Number | Not | BindLocal | LoadLocal
-            | DropLocal | Jump | JumpIfFalse | Return => true,
-            Lt | Gt | Le | Ge => numeric,
-            _ => false,
-        };
-        numeric = matches!(op, Number | LoadIndex);
-        at < 64 && cheap
-    })
+            | DropLocal | Return => {}
+            Jump | JumpIfFalse => branch = true,
+            Lt | Gt | Le | Ge if numeric => {}
+            Str if label => {}
+            Eq | Ne if empty && !branch => {}
+            _ => return false,
+        }
+        numeric = matches!(step.op, Number | LoadIndex);
+        empty = step.op == Str && plan.str(exact_plan::StrId(step.args[0] as u32)).is_empty();
+    }
+    !label || branch
 }
 
 // A body needs only the names of its callees. Queue them in read order so
@@ -455,15 +471,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && local, "const v=items[0];");
-        let predicate = joined
+        let direct_row = joined
             && local
             && !trivial_tx
             && !plan.facts.development
             && !plan.facts.test_hooks
-            && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
-            && row_predicate(plan.code(d.body));
-        if trivial_tx || predicate {
-            if predicate {
+            && direct_row_value(plan, d);
+        if trivial_tx || direct_row {
+            if direct_row {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             definition.push_str(&format!("return {body};"));
