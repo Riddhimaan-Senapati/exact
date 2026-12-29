@@ -1601,6 +1601,54 @@ component Words:
 - `exact test` has no layout. `scroll` is `none` there.
 - `exact check` refuses `visibleKeys` for iOS, macOS, Linux and Windows. On iOS, macOS and Linux, put [`intersect`](#know-when-an-element-comes-into-view) on each row. On Linux, the `scroll` event also reports the first row as `firstVisibleKey`.
 
+### Restore a virtualized list after opening a row
+
+Save the first visible row's key and the offset within it. The key still identifies the same row when earlier rows are inserted. On Linux and the web, a `resize` action can place the saved row once the list has a height.
+
+```contract
+component Entries:
+  state keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24].map(i => `entry-${i}`)
+  state inserted = 0
+  state detail = ""
+  state anchor: string? = none
+  state within = 0
+  state restoring = false
+
+  action remember(x: number, y: number, e: ScrollEvent):
+    if !restoring:
+      anchor = e.firstVisibleKey
+      within = e.firstVisibleOffset
+
+  action openEntry(key: string):
+    detail = key
+
+  action back:
+    let next = inserted + 1
+    inserted = next
+    keys = [`new-${next}`].concat(keys)
+    restoring = true
+    detail = ""
+
+  action restore(width: number, height: number):
+    if restoring && height > 0:
+      let key = match anchor { case some(saved) => saved, case none => "" }
+      if keys.includes(key):
+        scrollIntoView("entries", key, block="start", offset=within, behavior="instant")
+      restoring = false
+
+  view:
+    column:
+      if detail == "":
+        list id="entries" virtualized=true listStyle="none" height=240 estimated-item-height=40 scroll=remember resize=restore:
+          for key in keys key=key:
+            button key height=40 press=openEntry(key)
+      else:
+        text detail
+        button "Back and add a row" press=back
+```
+
+Scroll partway into a row, open a visible entry, then press Back and add a row. The list returns to the saved row and offset even though a new row is above it. While placement is pending, ignore the scroll events from mounting the list. If the saved key has been removed, the newly mounted list opens at the start.
+
 ### Let people swipe a card to delete it
 
 `delete` also works on a card in a page of your own layout. The card keeps its place, its spacing and its corners:
