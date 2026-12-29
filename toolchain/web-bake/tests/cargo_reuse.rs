@@ -297,16 +297,17 @@ fn caltrain_session(app: &Path, module: Module) {
         panic!("expected the Caltrain app")
     };
     let mut queries = module.resource_queries(&plan);
-    for name in ["nextTrains", "exactTime"] {
+    // The host answers `exactTime`; the module must not.
+    assert!(matches!(
+        queries.query("exactTime", &[]),
+        Err(DataError::UnknownSource(_))
+    ));
+    for name in ["board", "nextTrains"] {
         assert!(matches!(
             queries.query(name, &[]),
-            Err(DataError::UnknownSource(_))
+            Err(DataError::Interface(_))
         ));
     }
-    assert!(matches!(
-        queries.query("board", &[]),
-        Err(DataError::Interface(_))
-    ));
     let mut inputs = caltrain::host_inputs();
     inputs.column = exact_core_plan::StyleColumn::Ios;
     let mut engine = CoreEngine::new(plan, 1, inputs).unwrap();
