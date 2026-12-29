@@ -1226,6 +1226,9 @@ fn finish(
         scope,
         split,
     } = view;
+    // A flat arm can pass a sole spread straight to its caller. Component
+    // calls and slot fills below keep their own spread at each use site.
+    let forward = scope.flat && parent.is_none() && arm.is_some() && !rows.is_empty();
     for (use_idx, u) in plan.uses_at(parent, arm) {
         let call = crate::component_factories::emit_use_call(
             plan,
@@ -1245,7 +1248,8 @@ fn finish(
     }
     rows.sort_by_key(|r| r.0);
     let root = parent.is_none() && arm.is_none();
-    let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
+    let single = forward && rows.len() == 1;
+    let rows = comma(rows.into_iter().map(|r| r.1));
     let initializers = if let Some(owner) = arm.filter(|_| parent.is_none()) {
         view_arms::initializers(plan, owner, census, scope)
     } else if root
@@ -1261,10 +1265,10 @@ fn finish(
     if !initializers.is_empty() {
         return Ok(format!("({},[{rows}])", initializers.join(",")));
     }
-    Ok(if lazy_window && rows.starts_with("windowEach(") {
-        rows
-    } else {
-        format!("[{rows}]")
+    Ok(match rows.strip_prefix("...") {
+        Some(body) if single => body.to_owned(),
+        _ if lazy_window && rows.starts_with("windowEach(") => rows,
+        _ => format!("[{rows}]"),
     })
 }
 
