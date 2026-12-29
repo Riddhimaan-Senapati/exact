@@ -53,12 +53,16 @@ pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
 fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
-    // A flat row already reads the cached condition. Neither literal adds
-    // another input, so the choice needs no cache entry of its own.
+    // A flat row can reuse the cached condition when it is the only input.
     if cached_condition && ops[0].op == Opcode::LoadDerive {
         use Opcode as Op;
         let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
         let (end, body) = ops[1..].split_last()?;
+        // ARIA attributes can take the flag itself or its inverse.
+        if end.op == Op::Return && (body.is_empty() || matches!(body, [op] if op.op == Op::Not)) {
+            let flag = plan.derives.get(ops[0].args[0] as usize)?;
+            return (plan.type_(flag.ty).kind == TypeKind::Bool).then_some(());
+        }
         let choice = match body {
             // An inlined function can bind its argument to a local.
             [bind, read, inner @ .., drop]
