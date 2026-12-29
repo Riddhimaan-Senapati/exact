@@ -102,10 +102,10 @@ pub(super) fn hint_values(entry: &Entry, hints: &mut BTreeSet<String>) {
 // a callback is repeated even when it occurs only once in the bytecode.
 pub(super) fn reused(ops: &[exact_plan::bytecode::Instruction], id: usize) -> bool {
     let (mut depth, mut reads) = (0, 0);
-    let mut callbacks = Vec::new();
+    // Offsets increase, so the farthest end tells us if any callback covers a read.
+    let mut callback_end = 0;
     let mut branches = Vec::new();
     for i in ops {
-        callbacks.retain(|end| *end > i.pc);
         match i.op {
             // Both arms of a short circuit drop the same temporary. Start the
             // second arm at the depth before the first, or its drop can hide later reads.
@@ -114,10 +114,10 @@ pub(super) fn reused(ops: &[exact_plan::bytecode::Instruction], id: usize) -> bo
             Opcode::BindLocal => depth += 1,
             Opcode::DropLocal if depth == 0 => break,
             Opcode::DropLocal => depth -= 1,
-            Opcode::Map | Opcode::Filter => callbacks.push(i.args[0] as usize),
+            Opcode::Map | Opcode::Filter => callback_end = callback_end.max(i.args[0] as usize),
             Opcode::LoadLocal if i.args[0] as usize == id => {
                 reads += 1;
-                if reads > 1 || !callbacks.is_empty() {
+                if reads > 1 || i.pc < callback_end {
                     return true;
                 }
             }
