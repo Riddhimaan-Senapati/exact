@@ -60,7 +60,7 @@ struct WidgetContent: View {
         .widgetURL(items.lazy.compactMap(\.link).first)
       } else {
         ZStack(alignment: .topLeading) {
-          ForEach(items) { WidgetItemView(item: $0, date: entry.date) }
+          ForEach(items) { WidgetItemView(item: $0, date: entry.date, container: true) }
           if !small {
             ForEach(items.filter { $0.link != nil }) { WidgetLink(item: $0) }
           }
@@ -73,6 +73,7 @@ struct WidgetContent: View {
           } else {
             Rectangle().fill(.background)
           }
+          items.first?.gradient?.fill(scheme)
         }
       }
     } else {
@@ -109,15 +110,45 @@ private func colour(_ light: UInt32, _ dark: UInt32, _ scheme: ColorScheme) -> C
     blue: Double(rgba >> 8 & 255) / 255, opacity: Double(rgba & 255) / 255)
 }
 
+/// Copy the stops before the scene is released. Only boxes with a gradient keep ramps.
+struct WidgetGradient: Sendable {
+  let start, end: UnitPoint
+  let light, dark: [Gradient.Stop]
+
+  init(_ row: ExactSceneLinearGradient) {
+    func stops(_ ramp: ExactSceneGradientRamp) -> [Gradient.Stop] {
+      withUnsafeBytes(of: ramp.stops) { bytes in
+        bytes.bindMemory(to: ExactSceneGradientStop.self).prefix(Int(ramp.count)).map {
+          Gradient.Stop(color: colour($0.rgba, $0.rgba, .light), location: CGFloat($0.at))
+        }
+      }
+    }
+    start = UnitPoint(x: CGFloat(row.start_x), y: CGFloat(row.start_y))
+    end = UnitPoint(x: CGFloat(row.end_x), y: CGFloat(row.end_y))
+    light = stops(row.light)
+    dark = stops(row.dark)
+  }
+
+  func fill(_ scheme: ColorScheme) -> LinearGradient {
+    LinearGradient(stops: scheme == .dark ? dark : light, startPoint: start, endPoint: end)
+  }
+}
+
 struct WidgetItemView: View {
   let item: WidgetItem
   let date: Date
+  var container = false
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
     ZStack(alignment: .topLeading) {
       // The system draws the first box's background to the widget's edge.
-      if let paint = item.paint { WidgetPaint(paint: paint, ground: !item.root) }
+      if let paint = item.paint {
+        WidgetPaint(
+          paint: paint, ground: !item.root, gradient: item.root && container ? nil : item.gradient)
+      } else if !(item.root && container) {
+        item.gradient?.fill(scheme)
+      }
       if let picture = item.picture {
         WidgetPictureView(picture: picture, size: item.frame.size)
           .clipShape(WidgetOutline(radii: item.paint?.radii ?? []))
@@ -319,12 +350,16 @@ extension ExactScenePaint {
 private struct WidgetPaint: View {
   let paint: ExactScenePaint
   let ground: Bool
+  let gradient: WidgetGradient?
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
     let radii = paint.radii
     WidgetOutline(radii: radii)
       .fill(ground ? colour(paint.background_light, paint.background_dark, scheme) : .clear)
+      .overlay {
+        if let gradient { WidgetOutline(radii: radii).fill(gradient.fill(scheme)) }
+      }
       .overlay {
         // The compiler admits one border for all four sides.
         if paint.top > 0 {

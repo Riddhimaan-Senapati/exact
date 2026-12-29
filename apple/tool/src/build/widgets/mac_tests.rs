@@ -211,7 +211,7 @@ fn mac_packages_a_callable_refresh_only_for_the_kind_without_a_saved_value() {
     let plan = Plan::decode_snapshot(refresh.strip_prefix(b"daily\0").unwrap(), "daily").unwrap();
     let source = plan.source(plan.snapshot_refresh.unwrap());
     assert_eq!(plan.str(source.name), "tomorrow");
-    let bytes = fs::read(resources.join("daily.ibc")).unwrap();
+    let bytes = fs::read(resources.join("widget.ibc")).unwrap();
     let mut carrier =
         exact_js_ibex::IbexAppCarrier::from_plan(plan, bytes, Default::default()).unwrap();
     let args = Value::list(vec![Value::Number(1234.0)]).to_bytes();
@@ -257,6 +257,20 @@ fn standalone_widgets_share_app_exports_and_only_save_offered_rows() {
         assert_eq!(selected.saves_values(), chooses);
         assert_eq!(selected.app_swift().contains("city.rows"), chooses);
         assert_eq!(selected.app_swift().is_empty(), !chooses);
+        let resources = app.join("Resources");
+        selected
+            .module(
+                &app.join("work"),
+                &resources,
+                "SDK",
+                "arm64-apple-macos14.0",
+            )
+            .unwrap();
+        assert!(resources.join("widget.ibc").is_file());
+        for kind in ["daily", "weather"] {
+            assert!(resources.join(format!("{kind}.refresh")).is_file());
+            assert!(!resources.join(format!("{kind}.ibc")).exists());
+        }
         let sources = selected.source_plan(&plan).unwrap();
         let mut exports = exact_core_plan::app_sources(&sources);
         exports.sort();
@@ -326,7 +340,7 @@ fn mac_packages_an_authenticated_refresh_without_calling_it() {
         .unwrap();
     assert!(selected.requires_secrets());
     assert!(selected.saves_values());
-    let code = &selected.refreshes["daily"];
+    let code = &selected.refreshes.as_ref().unwrap().code;
     assert_eq!(
         exact_js_ibex::secret_grants(code).unwrap(),
         ["secret.keep token"]

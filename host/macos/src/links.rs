@@ -9,6 +9,14 @@ use exact_apple_tool::swift_sources;
 use exact_scene::state::{DISPLAYNONE, VALUED};
 use std::fmt::Write;
 
+pub(crate) const CONTROL_METRICS: &str = r#"
+@_cdecl("exact_mac_control_metrics")
+func macControlMetrics(
+  _ kind: UInt32, _ size: UInt32, _ inset: UnsafeMutablePointer<Float>,
+  _ height: UnsafeMutablePointer<Float>, _ font: UnsafeMutablePointer<Float>
+) {
+"#;
+
 // The implementation and its inline fallback share one Swift signature.
 // Give a single statement or a complete Swift block in brackets.
 // Omit the fallback for a no-op.
@@ -137,15 +145,7 @@ class MacMenuView: SceneSelectView {
 "#] else "typealias MacMenuView = SceneSelectView\n");
     }
     if selected.styled_measure && selected.account.is_none() {
-        swift.push_str(
-            r#"
-@_cdecl("exact_mac_control_metrics")
-func macControlMetrics(
-  _ kind: UInt32, _ size: UInt32, _ inset: UnsafeMutablePointer<Float>,
-  _ height: UnsafeMutablePointer<Float>, _ font: UnsafeMutablePointer<Float>
-) {
-"#,
-        );
+        swift.push_str(CONTROL_METRICS);
         use exact_schema::text::ControlSample;
         for (enabled, kind, samples) in [
             (

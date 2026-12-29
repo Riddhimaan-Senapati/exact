@@ -181,6 +181,7 @@ pub fn mac_widget_archive(
     }
     let mut flags = Vec::new();
     catalogue_flags(&mut flags, "rust-native", true);
+    flags.extend(["--cfg", "exact_host_appkit"]);
     flags.extend(cfgs([
         (authenticated, "exact_app_http"),
         (authenticated, "exact_app_secrets"),

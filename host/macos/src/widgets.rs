@@ -103,6 +103,10 @@ pub(super) fn embed(
             let settings = generated.join("WidgetGroup.swift");
             let value = group.map_or("nil".into(), |id| format!("{id:?}"));
             let mut swift = format!("let macWidgetGroup: String? = {value}\n");
+            // The AppKit style reader shares the app's measurement ABI. A widget
+            // contains no native form controls, so there are no samples to supply.
+            swift.push_str(crate::links::CONTROL_METRICS);
+            swift.push_str("}\n");
             if declared.requires_secrets() {
                 args.extend(strings(&["-D", "EXACT_WIDGET_AUTH"]));
                 args.extend(path_args([

@@ -34,6 +34,7 @@ struct WidgetItem: Identifiable, Sendable {
   let frame: CGRect
   let root: Bool
   let paint: ExactScenePaint?
+  let gradient: WidgetGradient?
   let paragraph: WidgetParagraph?
   let picture: WidgetPicture?
   /// How much of a `progress` is done, from 0 to 1.
@@ -117,6 +118,8 @@ private func items(
     items.append(
       WidgetItem(
         id: id, frame: frame, root: root, paint: row(snapshot, id, .paint),
+        gradient: (row(snapshot, id, .lineargradient) as ExactSceneLinearGradient?).map(
+          WidgetGradient.init),
         paragraph: kind == .text ? paragraph(session, snapshot, id, body) : nil,
         picture: picture(snapshot, id),
         progress: kind == .progress ? Double(authored?.value ?? 0) / 1_000_000 : nil,

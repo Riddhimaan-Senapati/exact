@@ -2,15 +2,21 @@
 use super::{Entries, IntentTarget, INTENTS, NAME};
 use exact_plan::Plan;
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
+use std::{fs, path::Path};
 
 #[derive(Debug)]
 pub struct MacWidgets {
     entries: Entries,
     kinds: Vec<contract::EntityKind>,
-    refreshes: BTreeMap<String, Arc<[u8]>>,
+    refreshes: Option<Refreshes>,
     requires_secrets: bool,
     app_swift: String,
+}
+
+#[derive(Debug)]
+struct Refreshes {
+    kinds: Vec<String>,
+    code: Vec<u8>,
 }
 
 /// Compile only the entries the Mac can display, before linking either executable.
@@ -68,8 +74,9 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
     } else {
         super::values_swift(&widgets, saved, offered)
     };
-    let mut refreshes = BTreeMap::new();
-    if !standalone.is_empty() {
+    let refreshes = if standalone.is_empty() {
+        None
+    } else {
         let names = standalone
             .iter()
             .map(|w| {
@@ -98,7 +105,7 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
              Alternatively, set `refresh` to the name of a root app value."
             )
         })?;
-        for widget in standalone {
+        for widget in &standalone {
             check_refresh(&entries[&widget.kind].plan, &code, requires_secrets).map_err(|why| {
                 let failure = if requires_secrets {
                     "has an invalid signature"
@@ -111,9 +118,15 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
                     widget.kind, widget.refresh, widget.props
                 )
             })?;
-            refreshes.insert(widget.kind.clone(), Arc::clone(&code));
         }
-    }
+        Some(Refreshes {
+            kinds: standalone
+                .into_iter()
+                .map(|widget| widget.kind.clone())
+                .collect(),
+            code,
+        })
+    };
     Ok(Some(MacWidgets {
         entries,
         kinds: manifest.entity_kinds(&widgets)?,
@@ -128,7 +141,7 @@ fn compile_refreshes(
     entries: &Entries,
     app: &Plan,
     authenticated: Option<&contract::Manifest>,
-) -> Result<Arc<[u8]>, String> {
+) -> Result<Vec<u8>, String> {
     use exact_js_ts_build::{
         build_app, calls, check_app_grants, compile_to_ibc, BuildMode, BuildRequest,
     };
@@ -163,7 +176,7 @@ fn compile_refreshes(
         let mut carried = exact_js_ibex::secret_grants(&bytes).map_err(|e| e.to_string())?;
         carried.extend(exact_js_ibex::fetch_grants(&bytes).map_err(|e| e.to_string())?);
         check_widget_grants(&carried.join("\n"))?;
-        return Ok(bytes.into());
+        return Ok(bytes);
     }
     if !grants.trim().is_empty() {
         return Err("Remove the grants from app.ts.".into());
@@ -183,7 +196,7 @@ fn compile_refreshes(
     if bundle.needs_host_capabilities() {
         return Err("Remove host capabilities and exact: imports from app.ts.".into());
     }
-    Ok(compile_to_ibc(&bundle)?.into())
+    Ok(compile_to_ibc(&bundle)?)
 }
 
 fn check_widget_grants(lines: &str) -> Result<(), String> {
@@ -256,7 +269,7 @@ impl MacWidgets {
     }
 
     pub fn has_refresh(&self) -> bool {
-        !self.refreshes.is_empty()
+        self.refreshes.is_some()
     }
 
     pub fn requires_secrets(&self) -> bool {
@@ -281,14 +294,16 @@ impl MacWidgets {
         triple: &str,
     ) -> Result<(Vec<String>, bool), String> {
         super::write_plans(resources, &self.entries).map_err(|e| e.to_string())?;
-        for (kind, code) in &self.refreshes {
-            // The drawing session opens an ordinary plan. Only the refresh reader
-            // admits a snapshot, and checks its entry against the prefixed kind.
-            let mut snapshot = format!("{kind}\0").into_bytes();
-            snapshot.extend(self.entries[kind].plan.encode());
-            fs::write(resources.join(format!("{kind}.refresh")), snapshot)
-                .map_err(|e| e.to_string())?;
-            fs::write(resources.join(format!("{kind}.ibc")), code).map_err(|e| e.to_string())?;
+        if let Some(refreshes) = &self.refreshes {
+            fs::write(resources.join("widget.ibc"), &refreshes.code).map_err(|e| e.to_string())?;
+            for kind in &refreshes.kinds {
+                // The drawing session opens an ordinary plan. Only the refresh reader
+                // admits a snapshot, and checks its entry against the prefixed kind.
+                let mut snapshot = format!("{kind}\0").into_bytes();
+                snapshot.extend(self.entries[kind].plan.encode());
+                fs::write(resources.join(format!("{kind}.refresh")), snapshot)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         let (mut args, choices) =
             super::module(work, &self.entries, &self.kinds, "macosx", sdk, triple)
