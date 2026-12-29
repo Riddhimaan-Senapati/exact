@@ -11,6 +11,10 @@ impl Resume {
         at.boundary(ctx, content).map(Boundary::start)
     }
 
+    pub fn forced(&self) -> bool {
+        self.after.is_some_and(|at| at.forced)
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let after = self.after;

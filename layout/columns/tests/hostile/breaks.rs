@@ -1,6 +1,81 @@
 use super::*;
 
 #[test]
+fn static_positions_follow_the_sibling_that_forced_the_break() {
+    for relative in [false, true] {
+        let mut tree = SimpleTree::default();
+        let mut outer = container(3, Some(30.), ColumnFill::Auto);
+        outer.position = Position::Relative;
+        let root = tree.insert(None, outer);
+        let parent = if relative {
+            let mut inner = block(None);
+            inner.position = Position::Relative;
+            tree.insert(Some(root), inner)
+        } else {
+            root
+        };
+        let mut absolute = block(Some(10.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(10.);
+        tree.insert(Some(parent), block(Some(5.)));
+        let before = tree.insert(Some(parent), absolute.clone());
+        let mut forced = block(Some(5.));
+        forced.margin[2] = LengthValue::Px(-40.);
+        forced.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), forced);
+        let after = tree.insert(Some(parent), absolute);
+        tree.insert(Some(parent), block(Some(10.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, before),
+            [(0, 0, 5 * 64, 10 * 64, 10 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, after),
+            [(0, 200 * 64, 0, 10 * 64, 10 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_definite_inset_uses_the_column_height_across_forced_breaks() {
+    for margin in [-40., 0., 15.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(30.), ColumnFill::Auto));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        for i in 0..3 {
+            let mut child = block(Some(10.));
+            if i < 2 {
+                child.column_style_mut().breaks[1] = ColumnBreak::Force;
+            }
+            if i == 1 {
+                child.margin[2] = LengthValue::Px(margin);
+            }
+            tree.insert(Some(parent), child);
+        }
+        let mut abs = block(Some(20.));
+        abs.position = Position::Absolute;
+        abs.inset[0] = LengthValue::Px(15.);
+        abs.inset[3] = LengthValue::Px(0.);
+        abs.size[0] = LengthValue::Px(10.);
+        let node = tree.insert(Some(parent), abs);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, node),
+            [
+                (0, 0, 15 * 64, 10 * 64, 15 * 64),
+                (1, 200 * 64, 0, 10 * 64, 5 * 64),
+            ],
+            "{margin}"
+        );
+    }
+}
+
+#[test]
 fn a_forced_break_between_empty_blocks_keeps_the_row_empty() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(2, None, ColumnFill::Balance));

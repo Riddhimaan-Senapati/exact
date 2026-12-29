@@ -225,6 +225,7 @@ struct Columns {
     position: Option<exact_layout_block::positioned::PositionedBox>,
     exported: Vec<OutOfFlow>,
     record: Vec<RecordedColumn>,
+    forced: bool,
     children: Vec<PlacedChild>,
     flow_containers: std::collections::HashMap<NodeKey, PlacedChild>,
     placed_containers: Vec<(usize, u32)>,
@@ -513,8 +514,9 @@ impl Columns {
             let space = self.metrics.used(1, used) - self.metrics.edges[1];
             U::from_raw((space - used).max(ZERO).raw() / divisor)
         };
+        let starts = self.static_starts(ctx);
         if !self.placed_containers.is_empty() {
-            if let Err(reason) = self.positioned_in_flow(ctx, shift, used, _budget) {
+            if let Err(reason) = self.positioned_in_flow(ctx, shift, used, &starts, _budget) {
                 return FrameStep::Refuse(reason);
             }
         }
@@ -576,7 +578,7 @@ impl Columns {
         let segment = self.segments[self.segment].clone();
         let content = ctx.arena.borrow(self.content.unwrap());
         let Some(spanner) = content.children.get(segment.end) else {
-            return self.start_positioning(ctx, &content, row_origin, _budget);
+            return self.start_positioning(ctx, &content, row_origin, &starts, _budget);
         };
         let node = ctx.arena.borrow(spanner.fragment).node;
         let style = ctx.tree.style(node);
@@ -716,6 +718,7 @@ impl Columns {
         ctx: &StepContext<'_>,
         content: &Fragment,
         row_origin: U,
+        starts: &positioned_flow::StaticStarts,
         _budget: &mut Budget,
     ) -> FrameStep {
         self.size.height = self.metrics.used(1, self.row);
@@ -784,36 +787,38 @@ impl Columns {
                     && tree
                         .parent(e.node)
                         .is_some_and(|p| tree.style(p).display == Display::Block);
-                let column = if plain || block_static {
-                    self.record
+                let (column, local) = if self.forced {
+                    let Some(anchor) = starts.get(&e.node) else {
+                        return refuse_step(
+                            "static position inside a block split by a forced break",
+                        );
+                    };
+                    anchor.resolve(&self.record, y)
+                } else {
+                    let i = self
+                        .record
                         .partition_point(|r| {
                             #[cfg(debug_assertions)]
                             {
                                 _budget.layout_work.column_static_probes += 1;
                             }
-                            r.start < y
+                            r.start < y || (r.start == y && !plain && !block_static)
                         })
-                        .saturating_sub(1)
-                } else {
-                    #[cfg(debug_assertions)]
-                    {
-                        _budget.layout_work.column_static_probes += 1;
-                    }
-                    if self.record.get(1).is_some_and(|r| y >= r.start) {
-                        return refuse_step(
-                            "static position of a nested box or subtree past the first column",
-                        );
-                    }
-                    0
+                        .saturating_sub(1);
+                    (i as u32, y - self.record.get(i).map_or(ZERO, |r| r.start))
                 };
-                let start = self.record.get(column).map_or(ZERO, |r| r.start);
-                let step = tracks.offset(column as u32);
+                if column > 0 && !plain && !block_static {
+                    return refuse_step(
+                        "static position of a nested box or subtree past the first column",
+                    );
+                }
+                let step = tracks.offset(column);
                 let x = match style.writing.direction {
                     Direction::Ltr => step,
                     Direction::Rtl => self.metrics.inner(0).unwrap() - tracks.width - step,
                 };
                 e.static_position.x = e.static_position.x + origin.x + x;
-                e.static_position.y = y + origin.y + row_origin - start;
+                e.static_position.y = origin.y + row_origin + local;
             }
             if let Some(cb) = &mut e.containing_block {
                 cb.padding_box.x = cb.padding_box.x + origin.x;
@@ -1038,6 +1043,7 @@ impl SolverFrame for Columns {
                 if segment.is_empty() {
                     return self.end_row(ctx, budget);
                 }
+                self.forced |= self.resume.forced();
                 if let Some(step) = self.take_back(ctx, &content, budget) {
                     return step;
                 }

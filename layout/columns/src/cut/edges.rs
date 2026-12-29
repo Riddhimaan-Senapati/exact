@@ -135,7 +135,7 @@ pub(super) fn attached_end(
 /// The break property a box carries at its block-start (`side` 0) or
 /// block-end edge, with what its first or last in-flow child carries there
 /// (CSS Fragmentation 3 §3.1): a forced value wins, then avoid.
-pub(super) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> ColumnBreak {
+pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> ColumnBreak {
     let mut value = ColumnBreak::Auto;
     let mut frag = ctx.arena.borrow(id);
     let mut current = Some(frag.node);

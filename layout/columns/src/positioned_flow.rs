@@ -1,5 +1,5 @@
-//! A positioned descendant of an in-flow containing block follows the
-//! column containing its own aligned block offset, including overflow columns.
+//! Place positioned descendants from their containing block's first
+//! column and the physical height of each track.
 use super::*;
 
 pub(super) fn can_place(style: &BoxStyle, outer: &BoxStyle) -> bool {
@@ -44,7 +44,80 @@ pub(super) fn aligned_leaf(ctx: &StepContext<'_>, parent: &Fragment) -> Option<P
         .then_some(child)
 }
 
+pub(super) type StaticStarts = std::collections::HashMap<NodeKey, StaticStart>;
+
+#[derive(Clone, Copy)]
+pub(super) enum StaticStart {
+    In(u32),
+    After(u32),
+}
+
+impl StaticStart {
+    pub fn resolve(self, columns: &[RecordedColumn], y: U) -> (u32, U) {
+        match self {
+            Self::In(k) => (k, y - columns[k as usize].start),
+            Self::After(k) => (k + 1, ZERO),
+        }
+    }
+}
+
 impl Columns {
+    // Forced breaks can reverse the order of column offsets. Index the
+    // last piece of each sibling once, then read static anchors in tree order.
+    pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
+        let mut starts = StaticStarts::new();
+        if !self.forced
+            || self.segments.len() != 1
+            || (self.placed_containers.is_empty()
+                && ctx
+                    .arena
+                    .borrow(self.content.unwrap())
+                    .out_of_flow
+                    .is_empty())
+        {
+            return starts;
+        }
+        let mut last = std::collections::HashMap::new();
+        let mut note = |column: u32, c: &PlacedChild| {
+            let f = ctx.arena.borrow(c.fragment);
+            let style = ctx.tree.style(f.node);
+            if style.float == FloatSide::None && !exact_layout_block::positioned(style) {
+                last.insert(f.node, (column, c.fragment));
+            }
+        };
+        for (k, r) in self.record.iter().enumerate() {
+            for c in &r.pieces {
+                note(k as u32, c);
+                let parent = ctx.arena.borrow(c.fragment);
+                if self.flow_containers.contains_key(&parent.node) {
+                    for p in parent.children.iter() {
+                        note(k as u32, p);
+                    }
+                }
+            }
+        }
+        for parent in std::iter::once(ctx.node).chain(self.flow_containers.keys().copied()) {
+            let mut previous = None;
+            for &node in ctx.tree.children(parent) {
+                if let Some(&entry) = last.get(&node) {
+                    previous = Some(entry);
+                } else if exact_layout_block::positioned(ctx.tree.style(node)) {
+                    if let Some((k, id)) = previous {
+                        let start = if cut::edge_break(ctx, id, 1) == ColumnBreak::Force {
+                            StaticStart::After(k)
+                        } else {
+                            StaticStart::In(k)
+                        };
+                        starts.insert(node, start);
+                    } else if parent == ctx.node {
+                        starts.insert(node, StaticStart::In(0));
+                    }
+                }
+            }
+        }
+        starts
+    }
+
     fn track_x(&self, column: u32, direction: Direction) -> U {
         let tracks = self.tracks.as_ref().unwrap();
         let advance = tracks.offset(column);
@@ -55,29 +128,14 @@ impl Columns {
             }
     }
 
-    fn flow_band(&self, top: U, _budget: &mut Budget) -> (u32, U, U) {
-        let i = self
-            .record
-            .partition_point(|c| {
-                #[cfg(debug_assertions)]
-                {
-                    _budget.layout_work.column_position_probes += 1;
-                }
-                c.start <= top
-            })
-            .saturating_sub(1);
-        let start = self.record[i].start;
-        if let Some(next) = self.record.get(i + 1) {
-            return (i as u32, start, next.start);
-        }
+    /// Definite insets count from the containing block's first placed
+    /// piece. Forced breaks in normal flow can leave a track half empty.
+    fn flow_band(&self, original: u32, top: U) -> (u32, U, U) {
         let pitch = self.available_block;
-        let extra = (top - start).max(ZERO).raw() / pitch.raw();
-        let start = start + unit(i64::from(extra) * i64::from(pitch.raw()));
-        (
-            (i as u32).saturating_add(extra as u32),
-            start,
-            start + pitch,
-        )
+        let advance = i64::from(top.raw().div_euclid(pitch.raw())).max(-i64::from(original));
+        let column = (i64::from(original) + advance).min(i64::from(u32::MAX)) as u32;
+        let start = unit(advance * i64::from(pitch.raw()));
+        (column, start, start + pitch)
     }
 
     pub(super) fn positioned_in_flow(
@@ -85,6 +143,7 @@ impl Columns {
         ctx: &StepContext<'_>,
         shift: U,
         used: U,
+        starts: &StaticStarts,
         _budget: &mut Budget,
     ) -> Result<(), LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
@@ -125,13 +184,25 @@ impl Columns {
                     children.push(child);
                     continue;
                 }
-                let top = original_parent.offset.y + child.offset.y + shift;
+                let inset = ctx.tree.style(f.node).inset;
+                let auto = inset[0].is_auto() && inset[2].is_auto();
+                let (anchor, local) = match starts.get(&f.node).filter(|_| auto) {
+                    Some(start) => {
+                        #[cfg(debug_assertions)]
+                        if matches!(start, StaticStart::In(_)) {
+                            _budget.layout_work.column_position_probes += 1;
+                        }
+                        start.resolve(&self.record, original_parent.offset.y + child.offset.y)
+                    }
+                    None => (original, py + child.offset.y),
+                };
+                let top = local + shift;
                 let mut start = top;
                 let bottom = top + f.size.height;
                 let whole = ctx.tree.style(f.node).size_containment().is_some();
                 let mut ordinal = 0;
                 loop {
-                    let (k, band, end) = self.flow_band(start, _budget);
+                    let (k, band, end) = self.flow_band(anchor, start);
                     #[cfg(debug_assertions)]
                     {
                         _budget.layout_work.column_position_pieces += 1;

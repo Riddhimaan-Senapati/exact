@@ -557,6 +557,34 @@ fn each_positioned_column_piece_searches_once() {
     }
 }
 
+fn geometry(job: &LayoutJob, id: FragmentId, node: NodeKey) -> Vec<(u32, i32, i32, i32, i32)> {
+    let mut pending = vec![(id, LayoutPoint::default())];
+    let mut pieces = Vec::new();
+    while let Some((id, at)) = pending.pop() {
+        let f = job.arena().get(id);
+        if f.node == node {
+            pieces.push((
+                f.index,
+                at.x.raw(),
+                at.y.raw(),
+                f.size.width.raw(),
+                f.size.height.raw(),
+            ));
+        }
+        for p in f.children.iter() {
+            pending.push((
+                p.fragment,
+                LayoutPoint {
+                    x: at.x + p.offset.x,
+                    y: at.y + p.offset.y,
+                },
+            ));
+        }
+    }
+    pieces.sort();
+    pieces
+}
+
 #[test]
 fn positioned_continuations_survive_restart_and_refusal() {
     let scene = |align| {
@@ -580,33 +608,6 @@ fn positioned_continuations_survive_restart_and_refusal() {
             root,
             child,
         )
-    };
-    let geometry = |job: &LayoutJob, id, node| {
-        let mut pending = vec![(id, LayoutPoint::default())];
-        let mut pieces = Vec::new();
-        while let Some((id, at)) = pending.pop() {
-            let f = job.arena().get(id);
-            if f.node == node {
-                pieces.push((
-                    f.index,
-                    at.x.raw(),
-                    at.y.raw(),
-                    f.size.width.raw(),
-                    f.size.height.raw(),
-                ));
-            }
-            for p in f.children.iter() {
-                pending.push((
-                    p.fragment,
-                    LayoutPoint {
-                        x: at.x + p.offset.x,
-                        y: at.y + p.offset.y,
-                    },
-                ));
-            }
-        }
-        pieces.sort();
-        pieces
     };
     let (mut live, root, child) = scene(AlignContent::Start);
     let first = run(&mut live, root).0.unwrap();
