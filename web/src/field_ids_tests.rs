@@ -183,3 +183,28 @@ fn a_reference_beside_a_component_finds_a_field_with_a_suffix() {
     assert_eq!(ids, ["children@field", "email", "phone"]);
     assert!(page.contains(r#"aria-controls="children@field""#));
 }
+
+#[test]
+fn row_suffixes_follow_list_ids_and_dialog_copies() {
+    use super::{authored, Plan};
+    for (view, repeated) in [
+        ("      button \"Go\" id=\"go\" press=flip", false),
+        (
+            "      for i in [1, 2] key=i:\n        button \"Go\" id=\"go\" press=flip",
+            true,
+        ),
+        (
+            "      for i in [1, 2] key=i:\n        button \"Go\" press=flip",
+            false,
+        ),
+    ] {
+        let compiled = contract::compile(&source(view)).unwrap();
+        let plan = Plan::new(&compiled);
+        assert_eq!(authored(&plan).is_some(), repeated);
+        plan.facts
+            .dialog_row_ids
+            .borrow_mut()
+            .insert(0, "go".into());
+        assert!(authored(&plan).is_some());
+    }
+}
