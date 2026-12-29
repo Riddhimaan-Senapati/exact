@@ -578,6 +578,11 @@ fn row_ids_share_an_encoding_until_the_row_returns_or_throws() {
           text "Four" id="d"
           text "Five" id="e"
 "#;
+    let mixed = source.replace(r#"id="e""#, "id=`e-${i}`");
+    let mixed = contract::compile(&mixed).unwrap();
+    let mixed = crate::plan::Plan::new(&mixed);
+    assert!(!props::idref::shared_suffix(&mixed));
+
     let plan = contract::compile(source).unwrap();
     let plan = crate::plan::Plan::new(&plan);
     let each = crate::resource::RUNTIME

@@ -454,8 +454,11 @@ fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
             };
             // Computed IDs and row keys still need the current scope's proof.
             let repeated = repeated_site(plan, site);
-            declarations.row_ids += usize::from(repeated);
-            if repeated || crate::routes::split::literal_value(plan, id.expr).is_none() {
+            let literal = crate::plan::literal_string(plan, id.expr).is_some();
+            if repeated && literal && plan.baked_site(&node) {
+                declarations.row_ids += 1;
+            }
+            if repeated || !literal {
                 declarations.dynamic.push(site);
             }
             let scope = ids.clone().in_arms(&proof, node.arm);
