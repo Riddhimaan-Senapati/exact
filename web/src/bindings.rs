@@ -1314,6 +1314,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),
             ),
             ("binding-only", facts.binding_only.get()),
+            ("paths", crate::derive::path_index(plan)),
             ("viewport", viewport),
             (
                 "viewport-members",

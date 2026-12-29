@@ -210,3 +210,43 @@ fn covered_rows_extend_the_encoded_owner_path() {
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
+
+#[test]
+fn row_derives_share_a_path_map_until_the_last_owner_leaves() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.tx_split = true;
+    let scopes = scope_runtime(&plan, "", None);
+    let runtime = crate::derive::for_page(&plan, true, true, false);
+    let journal = crate::tests::form(include_str!("binding-journal.js"), &["journal"]);
+    let script = r#"
+const read=(key,n=0)=>derived(0,key,[n],()=>[key,n]);
+const one='[[1,"a|b"]]',two='[[1,"a"]]';
+try{derived(2,one,[],()=>{throw Error('refused')})}
+catch(e){if(e.message!=='refused')throw e}
+if(deriveCache.size)throw Error('allocated on refusal');
+routeSeen=scopeNew();
+const a=read(one),b=read(two),root=read('');
+const first=routeSeen;
+scopeRetire(null,first);
+cacheUndo=[];
+routeSeen=scopeNew();
+read(two,1);
+derived(1,one,[],()=>0);
+cacheRefuse();
+routeSeen=scopeNew();
+if(read(two)!==b||read(one)!==a||read('')!==root)throw Error('lost value');
+if(deriveCache.size!==2)throw Error('expected one root and one row map');
+routeSeen=scopeNew();
+if(read(one)!==a)throw Error('lost hit');
+scopeRetire(first,routeSeen);
+const second=routeSeen;
+routeSeen=scopeNew();
+if(read(one)!==a||read(two)===b||read('')===root)throw Error('wrong retirement');
+scopeRetire(second,routeSeen);
+scopeRetire(routeSeen,null);
+if(deriveCache.size||cacheRefs.size)throw Error('leaked row map');
+"#;
+    crate::tests::run_js(&format!("{EQUALITY}{journal}{scopes}{runtime}{script}"));
+}

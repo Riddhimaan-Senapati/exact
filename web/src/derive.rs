@@ -47,16 +47,34 @@ fn group_lists(plan: &Plan) -> bool {
     }
 }
 
+// Wide sessions can read the same paths across many declarations. Leave
+// the compact key and retirement code in smaller documents.
+pub(crate) fn path_index(plan: &Plan) -> bool {
+    plan.facts.tx_split || plan.facts.release_single_session && plan.derives.len() >= 16
+}
+
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        path_index(plan),
+    )
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    indexed: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
@@ -65,6 +83,7 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            ("paths", indexed && scoped && !root_only),
         ],
     )
 }
