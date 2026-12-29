@@ -49,18 +49,26 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(None, scoped, journal, root_only)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(Some(plan), scoped, journal, root_only)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(plan: Option<&Plan>, scoped: bool, journal: bool, root_only: bool) -> String {
+    let recent = scoped
+        && !root_only
+        && plan.is_some_and(|plan| {
+            plan.facts.release_single_session
+                && !plan.facts.test_hooks
+                && plan.derives.iter().any(|d| d.owner.is_none())
+        });
     select(
         include_str!("derive.js"),
         &[
-            ("groups", groups),
+            ("groups", plan.is_some_and(group_lists)),
+            ("recent", recent),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),

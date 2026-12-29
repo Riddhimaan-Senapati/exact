@@ -210,3 +210,34 @@ fn covered_rows_extend_the_encoded_owner_path() {
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
+
+#[test]
+fn a_row_registers_a_repeated_root_once_in_the_current_block() {
+    let compiled = contract::compile(
+        "component App\n  state count = 0\n  derive total = count + 1\n  view\n    text `${total}`\n",
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    let scopes = scope_runtime(&plan, "", None);
+    let derives = crate::derive::for_page(&plan, true, false, false);
+    let checks = r#"
+let adds=0;
+class Set extends globalThis.Set {add(k){adds++;return super.add(k)}}
+const read=(id,key,x)=>derived(id,key,[x],()=>x);
+for(const row of ['a','b'])scopeCapture(row,()=>{
+  for(const id of [0,31,0,32,32,0])if(read(id,'',row)!==row)throw Error('lost value');
+  read(0,row,row);
+});
+if(adds!==10)throw Error('registrations: '+adds);
+const all=routeSeen;
+scopeRetire(null,all);
+routeSeen=scopeNew();
+scopeKeep('b',all.children.get('b'));
+scopeRetire(all,routeSeen);
+if(deriveCache.size!==4||deriveCache.has('0|a'))throw Error('wrong owner');
+scopeRetire(routeSeen,null);
+if(deriveCache.size||cacheRefs.size)throw Error('leaked root');
+"#;
+    crate::tests::run_js(&format!("{EQUALITY}{scopes}{derives}{checks}"));
+}
