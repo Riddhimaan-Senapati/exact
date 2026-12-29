@@ -137,17 +137,24 @@ component App:
         [End { id: 8, .. }, End { id: 9, .. }]
     ));
     assert!(turn(Input::Clock(2000.)).is_empty());
-    std::fs::write(
-        &file,
-        source.replace("bpm=rate", "bpm=rate, clock=\"external\""),
-    )
-    .unwrap();
-    let external = contract::compile_path(&file).unwrap();
-    let host = crate::failure_tests::test_host(DEFAULT_VIEWPORT);
-    let Err(reason) = CoreEngine::selected(&external, 8, host, links) else {
-        panic!("the silent scheduler accepted a MIDI clock")
-    };
-    assert!(reason.contains("sequence.unsupported"), "{reason}");
+    let play = "    play(tracks, bpm=rate";
+    let head = "  sequence click when playing";
+    let second = format!("  sequence other when playing:\n{play})\n  view:");
+    for (from, to) in [
+        ("bpm=rate", "bpm=rate, clock=\"external\""),
+        ("bpm=rate", "bpm=rate, clockOut=\"synth\""),
+        ("bpm=rate", "bpm=rate, ended=toggle"),
+        (head, &format!("{head} key=rate")),
+        ("  view:", &second),
+    ] {
+        std::fs::write(&file, source.replace(from, to)).unwrap();
+        let other = contract::compile_path(&file).unwrap();
+        let host = crate::failure_tests::test_host(DEFAULT_VIEWPORT);
+        let Err(reason) = CoreEngine::selected(&other, 8, host, links) else {
+            panic!("the scheduler accepted {to}")
+        };
+        assert!(reason.contains("sequence.unsupported"), "{to}: {reason}");
+    }
 }
 
 #[test]

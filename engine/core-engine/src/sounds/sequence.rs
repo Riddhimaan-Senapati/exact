@@ -47,7 +47,7 @@ fn fields(v: &Value) -> Result<&[Value], Failure> {
 }
 
 impl Playing {
-    /// The hits from `from` until `end`. After an edit, `from` is its time.
+    /// The hits from `from` until `end`.
     fn hits(&self, from: f64, end: f64, edit: Option<Edit>) -> Result<Vec<Hit<'_>>, Failure> {
         let mut hits = Vec::new();
         let [tracks, _, start, intro] = &self.inputs;
@@ -113,9 +113,12 @@ impl Playing {
             {
                 return Err("Unsupported sequence track");
             }
-            let first = (self.anchor.beat_at(from) / length).floor() as i64;
+            let before = edit.as_ref().map_or(self.anchor, |edit| edit.anchor);
+            let first = (before.beat_at(from) / length).floor() as i64;
             let last = (self.anchor.beat_at(end) / length).ceil() as i64;
-            for k in first.saturating_sub(1).max(0)..=last.saturating_add(1) {
+            // The first loop is read during the count-in too, so that a step that cannot be played
+            // is refused at the start.
+            for k in first.saturating_sub(1).max(0)..=last.saturating_add(1).max(0) {
                 add(k as f64 * length, length, steps)?;
             }
         }
@@ -201,7 +204,7 @@ impl Voices {
                     t.anchor = Segment { at: now, beat, bpm };
                 }
                 t.inputs = inputs;
-                t.until = now;
+                t.until = t.until.min(now);
                 t
             }
             _ => Box::new(Playing {
@@ -459,6 +462,87 @@ mod tests {
             matches!(ops[..], [Op::Set { id: 1, .. }, Op::End { id: 1, .. }]),
             "{ops:?}"
         );
+    }
+
+    #[test]
+    fn an_edit_at_a_late_wake_keeps_the_missed_hits_and_reports_a_stall() {
+        let builder = kicks();
+        let turn = |voices: &mut Voices, now, bpm, gain| {
+            let mut ops = Vec::new();
+            voices.sequence(builder.plan(), now, beats(bpm, gain), &mut ops);
+            ops.iter()
+                .map(|op| match op {
+                    Op::Play { at, .. } => Ok(*at),
+                    Op::Dropped(reason) => Err(*reason),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut voices = Voices::default();
+        assert_eq!(turn(&mut voices, 0., 120., 1.), [Ok(0.), Ok(500.)]);
+        assert_eq!(
+            turn(&mut voices, 1200., 120., 0.5),
+            [Ok(1200.), Ok(1500.), Ok(2000.)]
+        );
+        assert_eq!(
+            turn(&mut voices, 60_200., 120., 1.),
+            [
+                Err("Sequence fell behind its clock"),
+                Ok(60_200.),
+                Ok(60_500.),
+                Ok(61_000.)
+            ]
+        );
+        // Beats 5 to 7 are due before a wake at beat 7.5, which also slows the tempo.
+        let mut voices = Voices::default();
+        assert_eq!(turn(&mut voices, 0., 300., 1.).len(), 5);
+        assert_eq!(turn(&mut voices, 1500., 30., 1.), [Ok(1500.); 3]);
+    }
+
+    #[test]
+    fn a_step_out_of_reach_is_refused_when_the_count_in_starts() {
+        let builder = kicks();
+        let mut grouped = step(0., "kick", 1.);
+        let Value::Record(fields) = &grouped else {
+            unreachable!()
+        };
+        let mut fields = fields.as_slice().to_vec();
+        let panned = Value::record([&fields[..], &[N(1.), N(0.)]].concat());
+        fields[3] = Value::str("pad");
+        grouped = Value::record(fields);
+        for bad in [grouped, panned] {
+            let mut voices = Voices::default();
+            let mut ops = Vec::new();
+            let inputs = [
+                Value::list(vec![track(0.25, vec![bad])]),
+                N(30.),
+                N(-4.),
+                Value::list(vec![]),
+            ];
+            voices.sequence(builder.plan(), 0., Ok(Some(inputs)), &mut ops);
+            assert_eq!(ops, [Op::Dropped("Unsupported sequence step")]);
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_session_ends_the_schedule() {
+        let builder = kicks();
+        let mut voices = Voices::default();
+        voices.sequence(builder.plan(), 0., beats(120., 1.), &mut Vec::new());
+        assert_eq!(voices.next_sequence_wake(), Some(500.));
+        assert_eq!(voices.end(50.).len(), 2);
+        assert_eq!(voices.next_sequence_wake(), None);
+    }
+
+    #[test]
+    fn sound_commands_reach_a_step_that_starts_now() {
+        let builder = kicks();
+        let mut voices = Voices::default();
+        let mut ops = Vec::new();
+        voices.sequence(builder.plan(), 0., beats(120., 1.), &mut ops);
+        ops.clear();
+        voices.apply(builder.plan(), 0., None, "stopSounds", &[], &mut ops);
+        assert_eq!(ops, [Op::End { id: 1, at: 0. }]);
     }
 
     #[test]

@@ -80,7 +80,7 @@ impl Voice {
     /// Whether this is a sequence's step still to start, which no sound command changes.
     fn awaits_beat(&self, _now: f64) -> bool {
         #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-        return self.beat.is_some() && self.start >= _now;
+        return self.beat.is_some() && self.start > _now;
         #[cfg(any(exact_core_no_std, exact_core_product))]
         false
     }
