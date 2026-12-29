@@ -34,6 +34,20 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn colliding_view_functions_share_only_identical_parameters_and_bodies() {
+    let mut functions = ViewFunctions::default();
+    let body = r#"return "café""#;
+    assert_eq!(functions.declare_hashed(0, "a", body), "j0");
+    assert_eq!(functions.declare_hashed(0, "b", body), "j1");
+    assert_eq!(functions.declare_hashed(0, "b", "return b"), "j2");
+    assert_eq!(functions.declare_hashed(0, "b", body), "j1");
+    assert_eq!(
+        functions.take(),
+        r#"function j0(a){return "café"}function j1(b){return "café"}function j2(b){return b}"#
+    );
+}
+
+#[test]
 fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
     let source = r#"component App:
   state label = ""

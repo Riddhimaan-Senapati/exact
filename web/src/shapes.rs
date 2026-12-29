@@ -9,6 +9,8 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     fmt::Write,
+    hash::BuildHasher,
+    ops::Range,
 };
 
 #[derive(Clone, Copy)]
@@ -34,10 +36,16 @@ pub(crate) struct Shapes {
 pub(crate) struct ViewFunctions {
     code: String,
     count: usize,
-    interned: HashMap<(String, String), usize>,
+    interned: HashMap<u64, Vec<Declaration>>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
+}
+
+struct Declaration {
+    id: usize,
+    params: Range<usize>,
+    body: Range<usize>,
 }
 
 impl ViewFunctions {
@@ -52,6 +60,8 @@ impl ViewFunctions {
         if !std::mem::take(&mut self.literals) {
             return;
         }
+        // This view is complete. Literal substitution changes the byte offsets.
+        self.interned.clear();
         let mut counts = BTreeMap::new();
         for body in [&self.code, &*view] {
             for value in body.split('\0').skip(1).step_by(2) {
@@ -99,16 +109,34 @@ impl ViewFunctions {
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
-        let id = self
+        let hash = self.interned.hasher().hash_one((params, body));
+        self.declare_hashed(hash, params, body)
+    }
+
+    // The hash selects candidates. Only matching both spans permits reuse.
+    fn declare_hashed(&mut self, hash: u64, params: &str, body: &str) -> String {
+        let bucket = self
             .interned
-            .entry((params.to_owned(), body.to_owned()))
-            .or_insert_with(|| {
-                let id = self.count;
-                write!(self.code, "function j{id}({params}){{{body}}}").unwrap();
-                self.count += 1;
-                id
-            });
-        format!("j{id}")
+            .entry(hash)
+            .or_insert_with(|| Vec::with_capacity(1));
+        for f in bucket.iter() {
+            if &self.code[f.params.clone()] == params && &self.code[f.body.clone()] == body {
+                return format!("j{}", f.id);
+            }
+        }
+        let id = self.count;
+        let name = format!("j{id}");
+        write!(self.code, "function {name}(").unwrap();
+        let start = self.code.len();
+        write!(self.code, "{params}){{{body}}}").unwrap();
+        let end = self.code.len() - 1;
+        bucket.push(Declaration {
+            id,
+            params: start..start + params.len(),
+            body: end - body.len()..end,
+        });
+        self.count += 1;
+        name
     }
 
     pub fn declare_named(&mut self, name: &str, params: &str, body: &str) {
