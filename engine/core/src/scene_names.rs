@@ -305,6 +305,22 @@ impl<T: Copy> NumberIndex<T> {
         None
     }
 
+    fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        self.0.retain_mut(|page| {
+            let Some(first) = page.iter().position(|(_, v)| !keep(v)) else {
+                return true;
+            };
+            if first == 0 && !page[1..].iter().any(|(_, v)| keep(v)) {
+                return false;
+            }
+            let entries = Arc::make_mut(page);
+            entries.retain(|(_, v)| keep(v));
+            shrink_vec(entries);
+            true
+        });
+        shrink_vec(&mut self.0);
+    }
+
     fn from_sorted(items: &[(u32, T)]) -> Self {
         Self(
             items
@@ -538,6 +554,54 @@ impl NodeNumbers {
         }
         Ok(id)
     }
+    /// Retire numbers in publication order. For a large splice, mark the departing
+    /// slots first so that each index page is compacted at most once.
+    pub fn retire_many(
+        &mut self,
+        nodes: impl ExactSizeIterator<Item = u32>,
+        mut removed: impl FnMut(SlotId),
+    ) -> Result<(), CoreFault> {
+        if nodes.len() < NUMBER_PAGE
+            || self
+                .reused
+                .as_ref()
+                .is_none_or(|r| nodes.len() < r.rebound.0.len() * (NUMBER_PAGE / 4))
+        {
+            for node in nodes {
+                removed(self.retire(node)?);
+            }
+            return Ok(());
+        }
+        // A reused slot has one current generation. Its initial number may
+        // still be retired independently, so only mark reused numbers.
+        let mut gone = alloc::vec![0u64; crate::slot::SLOT_LIMIT as usize / 64];
+        let bit = |id: SlotId| (id.slot as usize / 64, 1u64 << (id.slot % 64));
+        let result = nodes.into_iter().try_for_each(|node| {
+            let id = self.id(node).ok_or(CoreFault::StaleSlot)?;
+            if id.generation != 0 {
+                let (word, mask) = bit(id);
+                if gone[word] & mask != 0 {
+                    return Err(CoreFault::StaleSlot);
+                }
+                gone[word] |= mask;
+            }
+            self.remember_offset(id, 0.);
+            removed(id);
+            Ok(())
+        });
+        let live = |id: SlotId| {
+            let (word, mask) = bit(id);
+            gone[word] & mask == 0
+        };
+        let reused = Arc::make_mut(self.reused.as_mut().unwrap());
+        reused.rebound.retain(|&(id, _)| live(id));
+        reused.by_number.retain(|&id| live(id));
+        if reused.rebound.0.is_empty() {
+            self.reused = None;
+        }
+        result
+    }
+
     pub fn resolve(&self, reader: &ReaderProjection, number: u32) -> Option<SlotId> {
         reader.resolve(number)
     }

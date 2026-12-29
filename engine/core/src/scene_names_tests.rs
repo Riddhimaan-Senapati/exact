@@ -37,6 +37,25 @@ fn node_numbers_retire_and_walk_prunes_unmounted_reused_slots() {
     assert!(numbers.reused.is_some());
     assert_eq!(numbers.scroll_offset(reused[0]), 42.0);
 
+    // A stale number ends a batch after its valid prefix. The other generation
+    // of a slot has its own number and must survive the initial number's removal.
+    let mut batch = numbers.clone();
+    let mut single = numbers.clone();
+    let mut departing = alloc::vec![reused[399].slot + 1];
+    departing.extend_from_slice(&host_nums[..300]);
+    departing.extend([host_nums[0], host_nums[399]]);
+    let mut visits = Vec::new();
+    assert_eq!(
+        batch.retire_many(departing.into_iter(), |id| visits.push(id)),
+        Err(CoreFault::StaleSlot)
+    );
+    assert_eq!(visits[0], SlotId::initial(reused[399].slot));
+    assert_eq!(visits[1..], reused[..300]);
+    for &num in &host_nums[..300] {
+        single.retire(num).unwrap();
+    }
+    assert_eq!(batch, single);
+
     // Direct retirement removes single entries and drops the reused table once empty.
     let mut direct = numbers.clone();
     for (&id, &num) in reused.iter().zip(&host_nums) {

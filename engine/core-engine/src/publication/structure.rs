@@ -469,15 +469,20 @@ impl Built {
                     .remove_nodes(&removed.iter().map(|&(_, n, _)| n).collect());
             }
         }
-        for &(i, node, _) in &self.removed {
-            let id = numbers.retire(node).map_err(fault)?;
-            debug_assert_eq!(last.rows.index(id), Some(i));
-            #[cfg(test)]
-            if self.defects.stale_index {
-                continue;
-            }
-            last.rows.remove(id);
-        }
+        debug_assert!(self.removed.iter().all(|&(i, node, _)| {
+            numbers
+                .id(node)
+                .is_none_or(|id| last.rows.index(id) == Some(i))
+        }));
+        numbers
+            .retire_many(self.removed.iter().map(|&(_, node, _)| node), |id| {
+                #[cfg(test)]
+                if self.defects.stale_index {
+                    return;
+                }
+                last.rows.remove(id);
+            })
+            .map_err(fault)?;
         for (node, keyed) in self.keyed {
             last.keyed.put(node, keyed);
         }
