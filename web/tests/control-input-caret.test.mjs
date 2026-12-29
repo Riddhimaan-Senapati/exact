@@ -147,6 +147,14 @@ test('single-line text.js controlPublish preserves caret on focused <input type=
   expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([2, 2, 'forward']);
 });
 
+test('an accent that extends the selection moves the caret past the entire replacement', () => {
+  const { controlPublish } = buildTextRepair();
+  const field = makeControl({ tag: 'textarea', value: 'cafe menu' });
+  field.setSelectionRange(3, 4, 'backward');
+  controlPublish(field, 'cafe\u0301s menu');
+  expect([field.selectionStart, field.selectionEnd]).toEqual([6, 6]);
+});
+
 test('single-line text.js controlPublish preserves caret after inserted prefix', () => {
   const { controlPublish } = buildTextRepair();
   const input = makeControl({ tag: 'input', type: 'text', value: 'world', active: true });
