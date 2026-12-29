@@ -1,6 +1,8 @@
 import AppKit
 import QuartzCore
 
+enum MacScrollerStyle: String { case system, overlay, legacy }
+
 @MainActor func updateAppScrollExtent(
   _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
   extentDirty: Bool = true, place: () -> Void = {}
@@ -149,6 +151,9 @@ extension NSClipView {
 
 /// Clamp only subpixel drift at either native limit, preserving elastic overscroll.
 final class RangeClipView: MacGeometryClip {
+  /// Whether it is moving what it holds.
+  fileprivate(set) var moving = false
+
   override func scroll(to newOrigin: NSPoint) {
     guard documentView != nil else { return super.scroll(to: newOrigin) }
     let eps = scrollPixel
@@ -162,6 +167,8 @@ final class RangeClipView: MacGeometryClip {
       p.y = closing ? (range.minY / eps).rounded(.up) * eps : range.minY
     }
     if p.y > range.maxY && p.y < range.maxY + eps { p.y = range.maxY }
+    moving = true
+    defer { moving = false }
     super.scroll(to: p)
   }
 }
@@ -336,7 +343,6 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     hasVerticalScroller = true
     hasHorizontalScroller = true
     autohidesScrollers = true
-    scrollerStyle = .overlay
     lineScroll = NSEvent.macWheelLine
     automaticallyAdjustsContentInsets = false
     flippedDoc.translatesAutoresizingMaskIntoConstraints = false
@@ -410,10 +416,33 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     axHidden ? nil : super.accessibilityVerticalScrollBar()
   }
 
-  // AppKit reapplies the system style when input devices change. The scene uses the full width.
+  private var fixedStyle: NSScroller.Style?
+
+  // AppKit reapplies the preference when the input device changes.
   override var scrollerStyle: NSScroller.Style {
     get { super.scrollerStyle }
-    set { super.scrollerStyle = .overlay }
+    set { super.scrollerStyle = fixedStyle ?? newValue }
+  }
+
+  func setScrollerStyle(overlay: Bool, launch: MacScrollerStyle?) {
+    switch launch {
+    case .system: fixedStyle = nil
+    case .legacy: fixedStyle = .legacy
+    case .overlay: fixedStyle = .overlay
+    case nil: fixedStyle = overlay ? .overlay : nil
+    }
+    let requested = fixedStyle ?? NSScroller.preferredScrollerStyle
+    if scrollerStyle != requested { scrollerStyle = requested }
+  }
+
+  // NSScrollView tiles both axes together. Content insets affect travel separately.
+  var tiledGutters: SIMD2<UInt8> {
+    guard scrollerStyle == .legacy else { return .zero }
+    let clip = contentView.bounds.size
+    func halfPoints(_ delta: CGFloat) -> UInt8 {
+      UInt8(clamping: Int((delta * 2).rounded()))
+    }
+    return SIMD2(halfPoints(bounds.width - clip.width), halfPoints(bounds.height - clip.height))
   }
 
   func setIndicators(hidden: Bool, thin: Bool) {
@@ -679,9 +708,33 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     fitRoundedClip()
   }
 
+  /// AppKit asks a scroll view for layout whenever one around it moves it, and then walks every view
+  /// between them. Only what `laidOut` has changes the layout of one that reads no inset.
+  override var needsLayout: Bool {
+    get { super.needsLayout }
+    set {
+      if newValue, !primary, laidOut == layoutInput, isMoving { return }
+      super.needsLayout = newValue
+    }
+  }
+  /// Whether its own content or something around it is being scrolled.
+  private var isMoving: Bool {
+    let around = sequence(first: contentView as NSView, next: \.superview)
+    return around.contains { ($0 as? RangeClipView)?.moving == true }
+  }
+  private struct LayoutInput: Equatable {
+    let size: CGSize
+    let document: CGRect
+  }
+  private var layoutInput: LayoutInput { LayoutInput(size: frame.size, document: flippedDoc.frame) }
+  private var laidOut: LayoutInput?
+
   override func layout() {
     geometryDepth += 1
-    defer { geometryDepth -= 1 }
+    defer {
+      geometryDepth -= 1
+      laidOut = layoutInput
+    }
     let automatic = primary && automaticallyAdjustsContentInsets
     let fixed = automatic && pendingPolicy == .none && scrollPolicy?.automaticIndicators == false
     let safe = fixed ? scrollClearance : nil
@@ -1343,24 +1396,26 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   // Clip at the padding edge.
-  func applyRoundedClip(radius: CGFloat, border: NSEdgeInsets) {
+  func applyRoundedClip(radius: CGFloat, border: NSEdgeInsets, margin: CGSize = .zero) {
     guard radius > 0 else {
       if roundedClip != nil {
         layer?.mask = nil
         roundedClip = nil
       }
+      applyScrollPaint(self, margin, border)
       return
     }
     if let clip = roundedClip, clip.radius == radius, NSEdgeInsetsEqual(clip.border, border) {
       return
     }
+    applyScrollPaint(self, .zero, border)
     roundedClip = (roundedClip?.mask ?? MacBoxBorder.suppress(CAShapeLayer()), radius, border)
     fitRoundedClip(styleChanged: true)
   }
 
   // Configuration can precede the first placement or describe the previous row's size.
   private func fitRoundedClip(styleChanged: Bool = false) {
-    guard let (mask, radius, border) = roundedClip else { return }
+    guard let (mask, radius, border) = roundedClip else { return fitScrollPaint(self) }
     if let layer, layer.mask !== mask { layer.mask = mask }
     if let window {
       let scale = macRasterScale(self, window.backingScaleFactor)
@@ -1379,6 +1434,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   override func hitTest(_ point: NSPoint) -> NSView? {
     // Hiding a scroll view from accessibility alone leaves pointer input enabled.
     if axHidden, host?.snapshot?.inert(nodeId) == true { return nil }
+    if inScrollMargin(self, point) { return frame.contains(point) ? self : nil }
     if let path = roundedClip?.mask.path {
       let local = convert(point, from: superview)
       let inMask = CGPoint(x: local.x - bounds.minX, y: local.y - bounds.minY)
@@ -1388,6 +1444,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   func resetForRecycle(oldId: UInt32, newId: UInt32, host: SessionView?) {
+    setScrollerStyle(overlay: false, launch: nil)
+    resetPhotoZoom(self)
     MacScrollDrag.discard(self)
     swipe.reset(self)
     pull?.remove()
@@ -1417,3 +1475,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     applyRoundedClip(radius: 0, border: NSEdgeInsets())
   }
 }
+
+@inline(__always) private func resetPhotoZoom(_: some NSScrollView) {}
+@inline(__always) private func applyScrollPaint(_: some NSScrollView, _: CGSize, _: NSEdgeInsets) {}
+@inline(__always) private func fitScrollPaint(_: some NSScrollView) {}
+@inline(__always) private func inScrollMargin(_: some NSScrollView, _: NSPoint) -> Bool { false }

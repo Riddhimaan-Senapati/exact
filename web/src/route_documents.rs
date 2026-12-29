@@ -104,8 +104,7 @@ pub(crate) fn sheets(
     } else {
         pick(routes::joined(plan), "html,body{height:100%}")
     };
-    let accent =
-        crate::tint::sheet(plan, census.fragment.is_some()).map_err(projection::unsupported)?;
+    let accent = crate::tint::sheet(plan, census).map_err(projection::unsupported)?;
     let whole = census.embed.is_none() && census.fragment.is_none();
     let mut sides = page.sides;
     sides |= control_sides;
@@ -588,6 +587,7 @@ pub(crate) fn project(
                     .as_ref()
                     .unwrap_or_else(|| plan.viewport_reads()),
                 page.autofocus,
+                crate::mutation::large_view(plan),
             )
             .map_err(|why| diagnostic::unsupported(why, "Preserve the platform activation guard"))?
         } else {

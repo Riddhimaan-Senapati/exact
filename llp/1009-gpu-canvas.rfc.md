@@ -64,6 +64,9 @@ macOS, and an app can have both there. The adapter links no game session. `toolc
 - `Gpu` holds the declared pipelines and writes a `gpu/device` `Frame`. k bytes written are k bytes
   uploaded.
 - When the display skips a picture, the adapter presents it again. The author does not see it.
+- On iOS and macOS the page shows through transparent pixels of an app surface. A pass that
+  clears to `[0.0; 4]` leaves the page visible wherever nothing draws. The iOS surface opts
+  into compositing when it attaches, even when the app uses no appearance styles.
 
 A canvas passes numbers, strings and booleans by name. The build checks each known type against
 `ARGS`. Native hosts and the web worker encode a boolean as one byte, 0 for false or 1 for true.
@@ -263,8 +266,9 @@ canvas has its own thread and device. In both the software and Direct3D paths th
 its latest picture in document order, clipped as an image. The program of an app without these
 canvases links neither the worker nor the library.
 
-A press focuses the canvas. The drawer hears physical keys, including Tab. Ctrl+Tab and
-Ctrl+Shift+Tab leave the canvas in either direction. A failed canvas takes no input or focus.
+A press focuses the canvas. Windows accepts `inputmode="text"` and `inputmode="none"` on a
+surface. Neither hint opens a software keyboard. The drawer hears physical keys, including Tab.
+Ctrl+Tab and Ctrl+Shift+Tab leave the canvas in either direction. A failed canvas takes no input or focus.
 The page's pointer and `keydown` handlers still run. A wheel step goes only to the drawer unless
 `touch-action` leaves that axis to the page. DirectWrite shapes each cluster on the surface thread.
 Direct2D draws its colour layers on transparent black. A white glyph gives the drawer an alpha

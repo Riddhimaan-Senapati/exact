@@ -44,7 +44,7 @@ fn ios_once_reports_the_stamped_target_and_discards_the_bundle() {
 }
 
 #[test]
-fn ios_preflight_warns_when_the_resident_omits_a_split() {
+fn ios_preflight_accepts_the_resident_split_presenter() {
     let temp = tempfile::Builder::new()
         .prefix("Split Preview ")
         .tempdir()
@@ -56,20 +56,7 @@ fn ios_preflight_warns_when_the_resident_omits_a_split() {
         r#"{"app":{"id":"org.example.inbox","name":"Inbox"}}"#,
     )
     .unwrap();
-    let split = r#"routes nav:
-  home "/" split List width=290 minWidth=700 empty=Detail:
-    item "/item" Detail
-component App:
-  view:
-    main navigationKey=`${top(nav).id}` width="100%" height="100%":
-      outlet
-component List:
-  view:
-    link "Open" href="/item"
-component Detail:
-  view:
-    text "Detail"
-"#;
+    let split = SPLIT;
     let mut ios = IosRunner::new(dir.to_owned());
     let mut preview = |source: &str| -> exact_apple_tool::Result<String> {
         fs::write(&entry, source)?;
@@ -79,33 +66,84 @@ component Detail:
     };
     let plain = split.replace(" split List width=290 minWidth=700 empty=Detail", " List");
     assert!(preview(&plain).unwrap().is_empty());
-    let message = preview(split).unwrap();
-    assert!(
-        message.contains("split presenter") && message.contains("one column"),
-        "{message}"
-    );
-    let path = exact_diag::render_argv(&[entry.display().to_string()]);
-    let command =
-        format!("cargo run --locked -p exact-apple-tool -- build simulator --app {path} core");
-    assert!(message.lines().any(|line| line == command), "{message}");
     assert!(preview(split).unwrap().is_empty());
-    assert!(preview(&plain).unwrap().is_empty());
-    assert_eq!(preview(split).unwrap(), message);
-
     let reader = split.replace(
         r#"text "Detail""#,
         r#"text `${splitCollapsed(nav, "home")}`"#,
     );
-    if cfg!(target_os = "macos") {
-        let reason = preview(&reader).unwrap();
-        assert!(reason.contains("splitCollapsed"), "{reason}");
-        assert!(preview(&reader).unwrap().is_empty());
-        let host = Resident::preflight_interactive(DEV_SESSION, dir).unwrap();
-        assert!(matches!(host.host, InteractiveHost::Standalone(_)));
-    } else {
-        let err = preview(&reader).unwrap_err();
-        assert!(err.to_string().contains("splitCollapsed"), "{err}");
+    assert!(preview(&reader).unwrap().is_empty());
+    let preview = Resident::preflight_interactive(DEV_SESSION, dir).unwrap();
+    assert!(preview.uses_split);
+    assert!(matches!(preview.host, InteractiveHost::Resident));
+}
+
+const SPLIT: &str = include_str!("../../../tests/fixtures/split.contract");
+
+#[test]
+fn ios_preflight_checks_the_installed_split_presenter() {
+    use exact_apple_stamp::{
+        host_manifest::{HostPackManifest, HOST_MANIFEST_REL_PATH},
+        SdkTarget,
+    };
+    let Some(root) = std::env::var_os("EXACT_TEST_SPLIT_PACK") else {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env("EXACT_TOOLCHAIN_ROOT", dir.path())
+            .env("EXACT_TEST_SPLIT_PACK", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = PathBuf::from(root);
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.inbox","name":"Inbox"}}"#,
+    )
+    .unwrap();
+    let path = root.join(HOST_MANIFEST_REL_PATH);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut pack = HostPackManifest::default_for(SdkTarget::Simulator);
+    let mut ios = IosRunner::new(app.clone());
+    ios.modules.installed = Some((root, None, None));
+    let reader = SPLIT.replace(
+        r#"text "Detail""#,
+        r#"text `${splitCollapsed(nav, "home")}`"#,
+    );
+    let mut warnings = Vec::new();
+    for presenter in [true, false] {
+        pack.hosts[0].split_presenter = presenter;
+        fs::write(&path, serde_json::to_vec(&pack).unwrap()).unwrap();
+        fs::write(app.join("app.contract"), &reader).unwrap();
+        let result = ios.preflight(&mut warnings);
+        if presenter {
+            assert!(matches!(result.unwrap(), InteractiveHost::Modules));
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("splitCollapsed") && error.contains("pack-dev-sim"),
+                "{error}"
+            );
+        }
+        assert!(warnings.is_empty());
     }
+    fs::write(app.join("app.contract"), SPLIT).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            ios.preflight(&mut warnings).unwrap(),
+            InteractiveHost::Modules
+        ));
+    }
+    assert_eq!(
+        String::from_utf8(warnings)
+            .unwrap()
+            .matches("pack-dev-sim ../ios-host-simulator")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -666,9 +704,33 @@ fn a_mac_app_keeps_running_until_an_edit_changes_it() {
     let bundles = || fs::read_dir(&runner.cache_dir).unwrap().flatten();
     let kept = bundles().filter(|entry| entry.file_name().to_string_lossy().contains(".gen-"));
     assert_eq!(kept.count(), 1);
-    write("app.contract", &view("Second"));
+    write(
+        "app.contract",
+        "use { Caption } from \"./label.contract\" by platform\ncomponent App:\n  view:\n    Caption()\n",
+    );
+    let caption = |text| view(text).replace("component App:", "component Caption:");
+    write("label.contract", &caption("Base caption"));
     runner.reload(&mut inputs).unwrap();
     assert_ne!(pid(&runner), first);
+    let mut expect = |label: &str| {
+        inputs.rebuild(false, |inputs| runner.reload(inputs).unwrap());
+        let path = runner
+            .current_bundle
+            .as_ref()
+            .unwrap()
+            .join("Contents/Resources/plan.bin");
+        let plan = fs::read(path).unwrap();
+        assert!(
+            plan.windows(label.len())
+                .any(|part| part == label.as_bytes()),
+            "{label}"
+        );
+    };
+    expect("Base caption");
+    write("label.macos.contract", &caption("Native caption"));
+    expect("Native caption");
+    fs::remove_file(app.path().join("label.macos.contract")).unwrap();
+    expect("Base caption");
 }
 
 #[test]
@@ -946,4 +1008,238 @@ fn dev_preview_respects_the_string_table_read_limit() {
         .err()
         .unwrap();
     assert_eq!(errors[0].id, "strings-table", "{errors:?}");
+}
+
+#[test]
+fn ios_follows_the_drawers_current_path_dependencies() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let data = app.join("data");
+    let sibling = temp.path().join("palette");
+    for dir in [&data, &sibling] {
+        fs::create_dir_all(dir.join("src")).unwrap();
+    }
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.colors","name":"Colors"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    canvas surface=rectangle(2) width=12 height=12\n",
+    )
+    .unwrap();
+    fs::write(
+        sibling.join("Cargo.toml"),
+        "[package]\nname='palette'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    let color = sibling.join("src/lib.rs");
+    fs::write(&color, "pub const COLOR:u32=1;").unwrap();
+    let manifest = "[package]\nname='drawing'\nversion='0.1.0'\n[workspace]\n[package.metadata.exact]\ndata-source='Drawing'\n";
+    fs::write(
+        data.join("Cargo.toml"),
+        format!("{manifest}[dependencies]\npalette={{path='../../palette'}}\n"),
+    )
+    .unwrap();
+    fs::write(data.join("src/lib.rs"), "pub use palette::COLOR;").unwrap();
+    let mut watch = InputWatch::new(&app);
+    watch.opens(Some("ios"));
+    watch.rebuild(true, |inputs| observe_ios(inputs, &app));
+    let mut poll = || {
+        let mut builds = 0;
+        watch.rebuild(false, |inputs| {
+            builds += 1;
+            observe_ios(inputs, &app);
+        });
+        builds
+    };
+    assert_eq!(poll(), 0);
+    fs::write(&color, "pub const COLOR:u32=2;").unwrap();
+    assert_eq!(poll(), 1);
+    fs::write(data.join("Cargo.toml"), manifest).unwrap();
+    fs::write(data.join("src/lib.rs"), "pub const COLOR:u32=3;").unwrap();
+    assert_eq!(poll(), 1);
+    fs::write(color, "pub const COLOR:u32=4;").unwrap();
+    assert_eq!(poll(), 0);
+}
+
+#[test]
+fn a_web_refresh_keeps_the_missing_ios_override_under_observation() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().canonicalize().unwrap();
+    fs::create_dir(app.join(".parts")).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.caption","name":"Caption"}}"#,
+    )
+    .unwrap();
+    fs::write(app.join("app.contract"),"use { Caption } from \"./.parts/label.contract\" by platform\ncomponent App:\n  view:\n    Caption()\n").unwrap();
+    let caption = "component Caption:\n  view:\n    text \"Base\"\n";
+    fs::write(app.join(".parts/label.contract"), caption).unwrap();
+    let mut inputs = InputWatch::new(&app);
+    let refresh = |inputs: &mut InputWatch| {
+        observe_ios(inputs, &app);
+        inputs.observe(SourceTarget::Web, vec![], true);
+    };
+    inputs.rebuild(true, refresh);
+    let path = app.join(".parts/label.ios.contract");
+    for add in [true, false] {
+        if add {
+            fs::write(&path, caption.replace("Base", "Native")).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        let mut rebuilt = false;
+        inputs.rebuild(false, |inputs| {
+            rebuilt = true;
+            refresh(inputs);
+        });
+        assert!(rebuilt, "adding override = {add}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "links a standalone app with the Simulator SDK"]
+fn a_standalone_link_compares_swift_settings_across_label_edits() {
+    const INSIDE: &str = "EXACT_TEST_SWIFT_SETTINGS";
+    if std::env::var_os(INSIDE).is_none() {
+        let test = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--nocapture", "--exact"])
+            .arg(thread::current().name().unwrap())
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8(test.stderr).unwrap();
+        assert!(test.status.success(), "{log}");
+        let builds = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("exact (iOS): "))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            builds,
+            [
+                "linking the app: no earlier link to keep",
+                "the app keeps its linked executable",
+                "linking the app: Swift package manifest changed",
+                "linking the app: @exact/clipboard uses C headers outside the Swift snapshot",
+            ],
+            "{log}"
+        );
+        return;
+    }
+    let app = meter();
+    let dir = app.path();
+    let provider = dir.join("modules/meter/ios/Meter.swift");
+    let kit = provider.parent().unwrap().join("SDK/MeterKit");
+    fs::create_dir_all(kit.join("Sources/MeterKit")).unwrap();
+    let setting = |flag| {
+        fs::write(
+            kit.join("Package.swift"),
+            format!(
+                r#"// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "MeterKit",
+  products: [.library(name: "MeterKit", targets: ["MeterKit"])],
+  targets: [.target(name: "MeterKit", swiftSettings: [.define("{flag}")])])
+"#
+            ),
+        )
+        .unwrap();
+    };
+    setting("FIRST");
+    fs::write(
+        kit.join("Sources/MeterKit/Reading.swift"),
+        "#if FIRST\npublic let reading = 1\n#else\npublic let reading = 2\n#endif\n",
+    )
+    .unwrap();
+    let swift = fs::read_to_string(&provider)
+        .unwrap()
+        .replace("\"ready\"", "String(reading)");
+    fs::write(&provider, format!("import MeterKit\n{swift}")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let snapshot = out.path().join("swift-snapshot");
+    fs::create_dir(&snapshot).unwrap();
+    fs::write(snapshot.join("Old.swift"), "invalid").unwrap();
+    let database = dir.join(".exact/build/ios/work/ExactEditor/compile_commands.json");
+    let authored = provider.canonicalize().unwrap();
+    let link = || {
+        exact_apple_tool::build::actor::link_interactive(dir, out.path()).unwrap();
+        assert!(!snapshot.exists());
+        let commands = fs::read_to_string(&database).unwrap();
+        assert!(!commands.contains("swift-snapshot"), "{commands}");
+        let entries: Vec<Value> = serde_json::from_str(&commands).unwrap();
+        assert!(
+            entries.iter().any(|e| e["file"] == json!(authored)),
+            "{commands}"
+        );
+    };
+    link();
+    let entry = dir.join("app.contract");
+    let source = fs::read_to_string(&entry).unwrap();
+    fs::write(&entry, source.replace("\"Read\"", "\"Read again\"")).unwrap();
+    link();
+    setting("SECOND");
+    link();
+
+    let manifest = dir.join("app.json");
+    let mut app: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    app["packages"] = json!(["local/meter", "@exact/clipboard"]);
+    app["grants"] = json!(["clipboard.write"]);
+    fs::write(manifest, app.to_string()).unwrap();
+    let copy = source
+        .replace(
+            "  action start:",
+            "  mutation copied as shape string\n  action start:",
+        )
+        .replace(
+            "    send answer",
+            "    send copied = writeHtml(html=\"<b>Read</b>\")\n    send answer",
+        );
+    fs::write(
+        entry,
+        format!("use writeHtml from \"@exact/clipboard\"\n{copy}"),
+    )
+    .unwrap();
+    link();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "installs Hello on the Simulator named by EXACT_SIM"]
+fn ios_literal_save_keeps_the_process_and_refuses_a_new_tree() {
+    let sim = std::env::var("EXACT_SIM").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    fs::write(
+        dir.path().join("app.json"),
+        r#"{"app":{"id":"org.example.livesave","name":"Live Save"}}"#,
+    )
+    .unwrap();
+    let hello = include_str!("../../../../apps/hello/app.contract");
+    fs::write(&entry, hello).unwrap();
+    let mut ios = IosRunner::new(dir.path().to_owned());
+    let host = ios.choose(Some(&sim), false, None).unwrap();
+    ios.stamp_and_launch(host).unwrap();
+    let pid = ios.launched_pid.unwrap();
+    let original = ios.running.clone().unwrap();
+    let changed = hello.replace("Hello world", "Hello again");
+    fs::write(&entry, &changed).unwrap();
+    ios.reload().unwrap();
+    assert_eq!(ios.launched_pid, Some(pid));
+    let saved = ios.running.clone().unwrap();
+    assert_ne!(original, saved);
+    fs::write(
+        &entry,
+        changed.replace("    text", "    column:\n      text"),
+    )
+    .unwrap();
+    assert!(ios.reload().unwrap_err().to_string().contains("rebuild"));
+    assert_eq!(ios.running.as_ref(), Some(&saved));
+    fs::write(&entry, hello).unwrap();
+    ios.reload().unwrap();
+    assert_eq!(ios.running.as_ref(), Some(&original));
+    assert_eq!(ios.launched_pid, Some(pid));
+    assert!(pid_alive(pid));
 }

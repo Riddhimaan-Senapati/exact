@@ -234,6 +234,25 @@ fn status_bar_declarations_select_only_the_optional_controller_source() {
 }
 
 #[test]
+fn position_alone_links_paint_order() {
+    for (position, linked) in [
+        (r#""static""#, false),
+        (r#""relative""#, true),
+        (r#""absolute""#, true),
+        (r#"(raised ? "relative" : "static")"#, true),
+    ] {
+        let source = format!(
+            "component App:\n  state raised = true\n  view:\n    column:\n      box position={position}:\n        text \"Front\"\n      text \"Back\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut sources = Vec::new();
+        let enabled = SwiftHooks::default().select_appearance(&plan, false, &mut sources);
+        assert_eq!(enabled, linked, "{position}");
+        assert_eq!(sources.iter().any(|p| p.ends_with("Style.swift")), linked);
+    }
+}
+
+#[test]
 fn blur_links_only_the_renderers_the_product_can_use() {
     let active = r#"(q.trim().isEmpty() ? "none" : "blur(2px)")"#;
     let quiet = r#"(q.trim().isEmpty() ? "none" : "blur(0px)")"#;
@@ -627,14 +646,14 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         ("Hello", "ExactHello")
     );
 
-    manifest.name = "Plant Life".into();
-    let app = ProductNames::for_build(&manifest, false).unwrap();
-    assert_eq!(
-        (app.product.as_str(), app.module.as_str()),
-        ("Plant Life", "Plant_Life")
-    );
-    assert_eq!(app.bundle_dir(), "Plant Life.app");
-    assert_eq!(app.display_name, None);
+    for name in ["Symbols", "Charts", "Plant Life"] {
+        manifest.name = name.into();
+        let app = ProductNames::for_build(&manifest, false).unwrap();
+        assert_eq!(app.product, name);
+        assert_eq!(app.bundle_dir(), format!("{name}.app"));
+        assert_eq!(app.module, "ExactHost");
+        assert_eq!(app.display_name, None);
+    }
 
     let shared = ProductNames::for_build(&manifest, true).unwrap();
     assert_eq!(
@@ -647,7 +666,7 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
     let sanitized = ProductNames::for_build(&manifest, false).unwrap();
     assert_eq!(
         (sanitized.product.as_str(), sanitized.module.as_str()),
-        ("24x7 App", "_4x7_App")
+        ("24x7 App", "ExactHost")
     );
     assert_eq!(sanitized.display_name.as_deref(), Some("24x7: App"));
 
@@ -735,8 +754,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
     local_manifest.json["short_name"] = "Foo Short".into();
     let resolved = ProductNames::for_build(&local_manifest, false)
         .unwrap()
-        .with_resolved_module(|m| matches!(m, "LocalFoo" | "LocalFooApp"));
-    assert_eq!(resolved.module, "LocalFooAppApp");
+        .with_resolved_module(|m| matches!(m, "ExactHost" | "ExactHostApp"));
+    assert_eq!(resolved.module, "ExactHostAppApp");
     let mut local_opts = super::publication::plist_options(
         "org.exact.localfoo",
         &resolved.product,
@@ -750,7 +769,7 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
     let local_xml = exact_apple_stamp::plist::render_info_plist(&local_opts);
     assert!(local_xml.contains("<key>CFBundleDisplayName</key><string>Foo Short</string>"));
     assert!(local_xml.contains(
-        "<key>UISceneDelegateClassName</key><string>LocalFooAppApp.SceneDelegate</string>"
+        "<key>UISceneDelegateClassName</key><string>ExactHostAppApp.SceneDelegate</string>"
     ));
 }
 
@@ -1089,6 +1108,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
 
 #[test]
 fn native_tabs_link_only_the_behavior_the_list_uses() {
+    use crate::build::{core_archive_recipe, core_product::Selected, BuildAction};
     let page = |tabs: &str| {
         format!(
             r#"
@@ -1112,6 +1132,7 @@ component App:
     let selects = |source: &str, dynamic_core| {
         let mut sources = Vec::new();
         let plan = contract::compile(source).unwrap();
+        let mut own = Selected::of(&BuildAction::Link);
         let hooks = select_opt_in_hosts(
             &plan,
             &super::root().join("apps/hello"),
@@ -1119,14 +1140,34 @@ component App:
             false,
             dynamic_core,
             &mut sources,
-            &super::core_product::Selected::of(&super::BuildAction::Link),
+            &own,
         )
         .unwrap();
+        own.config.select_controls(&hooks);
+        let core = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+        let args = core_archive_recipe("out", &core, Some("links.rs")).unwrap();
         let linked = |name: &str| sources.iter().any(|s| s.ends_with(name));
         assert_eq!(
             linked("tabs/TabBarLayout.swift"),
             linked("tabs/TabBarHost.swift")
         );
+        let enabled = |flag: &str| args.iter().any(|arg| arg.contains(flag));
+        let sections = dynamic_core || source.contains(r#"toolbarPlacement="sidebar""#);
+        let compact = dynamic_core || source.contains("compact-in(");
+        let separate = dynamic_core || source.contains("tabPlacement");
+        assert_eq!(
+            linked("tabs/TabPresentation.swift"),
+            dynamic_core || source.contains("tabBarPlacement")
+        );
+        assert_eq!(linked("tabs/SidebarSections.swift"), sections);
+        assert_eq!(linked("tabs/TabPages.swift"), sections || compact);
+        assert_eq!(linked("tabs/CompactTabs.swift"), compact);
+        assert_eq!(enabled("exact_compact_tabs"), compact);
+        assert_eq!(linked("tabs/SeparateTab.swift"), separate);
+        assert_eq!(enabled("exact_tab_placement"), separate);
+        let custom = dynamic_core || source.contains("sidebar-adaptable customizable");
+        assert_eq!(linked("tabs/CustomizableTabs.swift"), custom);
+        assert_eq!(enabled("exact_tab_customization"), custom);
         (
             linked("tabs/TabBarHost.swift"),
             linked("tabs/InertTabs.swift"),
@@ -1138,9 +1179,18 @@ component App:
                 ),
         )
     };
+    let editable = include_str!("../../../../apps/apple-tabs/custom-v1.contract");
+    assert!(selects(editable, false).0);
+    let compact = include_str!("../../../../apps/duo-lab/compact.contract");
+    assert!(selects(compact, false).0);
+    let favorites = include_str!("../../../../apps/duo-lab/favorites.contract");
+    assert!(selects(favorites, false).0);
     assert_eq!(selects(&page(""), false), (true, false, false));
     assert_eq!(selects(&page(""), true), (true, true, true));
     let plain = page("");
+    let separate = r#"role="tab" rel="search" tabPlacement="separate""#;
+    let search = plain.replace("role=\"tab\"", separate);
+    assert_eq!(selects(&search, false), (true, false, false));
     let plan = contract::compile(&plain).unwrap();
     assert!(!crate::selection::tab_fade(&plan, false, true));
     let (prefix, row) = plain.split_once("      row").unwrap();
@@ -1435,4 +1485,15 @@ fn device_push_entitlement_tracks_the_signing_environment() {
             .plist(false)
             .contains(&format!("<string>{expected}</string>")));
     }
+}
+
+#[test]
+fn activity_press_parameters_keep_reflection_in_release() {
+    use crate::build::{core_product::Selected, BuildAction};
+    let mut own = Selected::of(&BuildAction::Link);
+    own.activity_presses = true;
+    let flags = super::macos_release_swift_flags(own.has_intent_parameters());
+    assert!(!flags
+        .iter()
+        .any(|flag| flag == "-disable-reflection-metadata"));
 }

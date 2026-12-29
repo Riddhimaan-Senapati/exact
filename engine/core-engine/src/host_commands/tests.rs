@@ -31,6 +31,8 @@ fn only_sharing_requires_a_unique_command_target() {
       button id="shared" testId="second"
         text "Second"
       image "symbol:star" id="anchor" testId="anchor"
+      for i in range(64) key=i
+        text `Choice ${i}`
 "#,
     )
     .unwrap();
@@ -51,6 +53,7 @@ fn only_sharing_requires_a_unique_command_target() {
             text: "item".into(),
             url: None,
             pictures: vec![id.into()],
+            paths: vec![],
             html: "<b>item</b>".into(),
             preview: preview.map(str::to_owned),
         })))
@@ -67,7 +70,21 @@ fn only_sharing_requires_a_unique_command_target() {
         share("anchor", None),
         share("anchor", Some("anchor")),
     ]);
+    #[cfg(debug_assertions)]
+    let reads = |h: &Host| {
+        h.engine
+            .session
+            .as_ref()
+            .unwrap()
+            .core()
+            .counters()
+            .reader_row_reads
+    };
+    #[cfg(debug_assertions)]
+    let before = reads(&host);
     let commands = host.engine.take_host_commands();
+    #[cfg(debug_assertions)]
+    assert!(reads(&host) - before < 32, "looked up unrelated rows");
     assert_eq!(commands.len(), 7);
     assert_eq!(commands[0], HostCommand::Focus(first));
     assert_eq!(commands[1], Reveal(first, position));
@@ -80,6 +97,41 @@ fn only_sharing_requires_a_unique_command_target() {
             matches!(command, HostCommand::Share(Some(item)) if item.pictures == [anchor] && item.html == "<b>item</b>" && item.preview == preview)
         );
     }
+}
+
+#[test]
+fn a_share_keeps_paths_between_their_pictures() {
+    let files = |path: &str| {
+        let none = || Value::Option(None);
+        let list = ["#first", path, "#second"].map(Value::str);
+        share(
+            &[none(), Value::str("CSV"), none(), Value::list(list.into())],
+            None,
+        )
+    };
+    for bad in [
+        "",
+        "#",
+        "file:///words.csv",
+        "/data/words.csv",
+        "app:/data/x\0y",
+    ] {
+        assert!(files(bad).is_none(), "{bad:?}");
+    }
+    let request = files("app:/data/words.csv").unwrap();
+    assert_eq!(request.pictures, ["first", "second"]);
+    assert_eq!(request.paths, [(1, "app:/data/words.csv".to_owned())]);
+
+    let path = |bytes: usize| format!("app:/data/{}", "a".repeat(bytes - "app:/data/".len()));
+    assert!(files(&path(4096)).is_some());
+    assert!(files(&path(4097)).is_none());
+    let copies = |count| {
+        let none = || Value::Option(None);
+        let list = vec![Value::str("app:/data/words.csv"); count];
+        share(&[none(), none(), none(), Value::list(list.into())], None)
+    };
+    assert_eq!(copies(20).unwrap().paths.len(), 20);
+    assert!(copies(21).is_none());
 }
 
 #[test]
@@ -154,7 +206,7 @@ mod modal_blur {
         let generation = host.scene.item(opener).unwrap().node.generation;
         host.apply(&Op::Press("open"));
         assert_eq!(
-            host.engine.take_host_commands(),
+            settled(&mut host),
             [
                 ShowPicker {
                     id: target,
@@ -165,7 +217,7 @@ mod modal_blur {
             ]
         );
         assert_eq!(host.engine.clock_due(Some(16.)), Some(Verdict::Accepted));
-        assert_eq!(host.engine.take_host_commands(), [Blur]);
+        assert_eq!(settled(&mut host), [Blur]);
     }
 
     #[test]
@@ -176,12 +228,12 @@ mod modal_blur {
             let opener = host.node("prime");
             let generation = host.scene.item(opener).unwrap().node.generation;
             host.apply(&Op::Press("prime"));
-            assert_eq!(host.engine.take_host_commands(), [Blur]);
+            assert_eq!(settled(&mut host), [Blur]);
             assert_eq!(
                 host.engine.clock_due(Some(delay as f64)),
                 Some(Verdict::Accepted)
             );
-            let commands = host.engine.take_host_commands();
+            let commands = settled(&mut host);
             if delay < 5000 {
                 assert_eq!(
                     commands,
@@ -209,7 +261,7 @@ mod modal_blur {
                     std::time::Duration::from_secs(5);
             }
             assert_eq!(host.engine.clock_due(Some(16.)), Some(Verdict::Accepted));
-            let commands = host.engine.take_host_commands();
+            let commands = settled(&mut host);
             assert_eq!(
                 matches!(
                     &commands[..],
@@ -232,15 +284,21 @@ mod modal_blur {
             let file = host.node("files");
             host.apply(&Op::Press(button));
             if button == "prime" {
-                assert_eq!(host.engine.take_host_commands(), [Blur]);
+                assert_eq!(settled(&mut host), [Blur]);
                 assert_eq!(host.engine.clock_due(Some(16.)), Some(Verdict::Accepted));
             }
-            let commands = host.engine.take_host_commands();
+            let commands = settled(&mut host);
             assert!(
                 matches!(&commands[..], [ShowPicker { id, .. }] if *id == file),
                 "{first}: {commands:?}"
             );
         }
+    }
+
+    /// The commands of a turn that changes nothing the host shows.
+    fn settled(host: &mut Host) -> Vec<HostCommand> {
+        assert!(host.engine.take_revision().unwrap().is_none());
+        host.engine.take_host_commands()
     }
 
     fn open(action: &str) -> Host {
@@ -402,6 +460,36 @@ component App:
             assert_eq!(result.len(), 2);
         }
     }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn appkit_passes_over_a_picker_that_is_no_file_input() {
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  action pick:
+    showPicker("clock")
+    showPicker("files")
+  view:
+    column:
+      input id="clock" type="time" aria-label="Time" testId="clock"
+      input id="files" type="file" aria-label="Documents" testId="files"
+      button "Open" press=pick testId="open"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.apply(&Op::Open("/"));
+    host.apply(&Op::Present);
+    let target = host.node("files");
+    host.apply(&Op::Press("open"));
+    assert!(host.engine.take_revision().unwrap().is_none());
+    let commands = host.engine.take_host_commands();
+    assert!(
+        matches!(&commands[..], [ShowPicker { id, .. }] if *id == target),
+        "{commands:?}"
+    );
 }
 
 #[test]
@@ -573,4 +661,100 @@ component Entry(tag: string, remove: action()):
     host.apply(&Op::Present);
     let stale = host.engine.take_host_commands();
     assert_eq!((focus, stale), (vec![HostCommand::Focus(second)], vec![]));
+}
+
+#[cfg(exact_apple_motion)]
+#[test]
+fn only_the_committed_restore_skips_transitions() {
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  state picked = false
+  state divisor = 0
+  action restore:
+    motion(transition="none")
+    picked = true
+  action refuse:
+    motion(transition="none")
+    divisor = 1 / divisor
+  action reset:
+    picked = false
+  view:
+    column:
+      button "Restore" press=restore testId="restore"
+      button "Reset" press=reset testId="reset"
+      button "Refuse" press=refuse testId="refuse"
+      text `${picked} ${divisor}`
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.apply(&Op::Open("/"));
+    host.apply(&Op::Present);
+    for (id, expected) in [
+        ("restore", Some(true)),
+        ("restore", None),
+        ("reset", Some(false)),
+        ("restore", Some(true)),
+        ("refuse", None),
+        ("reset", Some(false)),
+    ] {
+        let node = host.node(id);
+        host.engine.post(Event::Press { node });
+        assert_eq!(host.engine.run() == Verdict::Accepted, id != "refuse");
+        let revision = host.engine.take_revision().unwrap();
+        assert_eq!(
+            revision.as_ref().map(|r| r.still_transitions),
+            expected,
+            "{id}"
+        );
+        if let Some(revision) = revision {
+            let h = revision.header;
+            let shown = Acknowledgement::new(h.session, h.revision, h.generation);
+            assert_eq!(host.engine.acknowledge(shown), Verdict::Accepted);
+        }
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn focus_follows_moved_and_renamed_rows_before_and_after_publication() {
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  state rows = ["a", "b"]
+  state rename = false
+  action swap:
+    rows = ["b", "a"]
+  action change:
+    rename = true
+  view:
+    column:
+      dialog id="help":
+        text "Help"
+      button "Swap" press=swap testId="swap"
+      button "Rename" press=change testId="rename"
+      for row in rows key=row:
+        input id=(rename && row=="b" ? "other" : "field") testId=row aria-label=row
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.apply(&Op::Open("/"));
+    host.apply(&Op::Present);
+    let a = host.node("a");
+    let b = host.node("b");
+    let check = |h: &Host, node, unique| {
+        let target = h.engine.command_target("field", &[]).unwrap();
+        assert_eq!((target.node, target.unique), (node, unique));
+        let target = &h.engine.command_targets()["field"];
+        assert_eq!((target.node, target.unique), (node, unique));
+    };
+    check(&host, a, false);
+    for (action, node, unique) in [("swap", b, false), ("rename", a, true)] {
+        host.apply(&Op::Press(action));
+        check(&host, node, unique);
+        host.apply(&Op::Present);
+        check(&host, node, unique);
+    }
 }

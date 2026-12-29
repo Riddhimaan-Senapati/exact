@@ -71,7 +71,8 @@ mod ground;
 mod grouped;
 pub(crate) mod head;
 mod height_drag;
-pub(crate) mod img_dims;
+pub(crate) mod image_fade;
+mod img_dims;
 mod keyframes;
 mod known_values;
 pub(crate) mod leaf_updates;
@@ -313,6 +314,7 @@ fn prepare_inner(
         return Err(last.into());
     }
     let authored = compiled;
+    census.restored = web_persist::restored(compiled);
     let mut compiled = compiled.clone();
     lower_plan(&mut compiled, admitted, !options.development)?;
     let mut expansions = std::borrow::Cow::Borrowed(map.expansions());
@@ -499,7 +501,10 @@ fn prepare_inner(
     if census.embed.is_none() && census.fragment.is_none() && routes::declared(&plan).reset {
         let key = route_window::app_id_hash(&plan, census.app_id.as_deref());
         let script = concat!("<script>", include_str!("past-page.js"), "</script>");
+        let drop = web_persist::drop_restored(census);
+        let script = web_persist::with_drop(script, drop.as_deref());
         plan.facts.route_options.fresh = Some(script.replace("/*app.key*/", &key));
+        plan.facts.route_options.restored = drop;
     }
     if standalone {
         plan.facts.route_options.sheets = map.declared_modals().iter().cloned().collect();
@@ -621,9 +626,14 @@ fn prepare_inner(
     census.modules.address(&mut assets);
     plan.facts.modules = census.modules.clone();
     world::link_host_records(&mut plan, standalone && snapshot.is_none());
+    if manifest["web_routes"]["report_visible_visits"] == true {
+        world::link_navigation_record(&mut plan).map_err(diagnostic::input_error(
+            r#"Use a routed host page that reads exactSurface("exact.navigation"), or remove web_routes.report_visible_visits"#,
+        ))?;
+    }
     census.worlds = plan.facts.worlds.clone();
     // The pages' policy then lets the canvases' worker start.
-    plan.facts.modules.local_workers |= plan.facts.worlds.has_workers();
+    plan.facts.modules.workers.own |= plan.facts.worlds.has_workers();
     app_module.attach(&mut plan, &mut assets);
     let motion_warning = motion::check(&plan, map, app, census);
     motion::Motion::init(app, &mut plan, census, &mut assets, &mut external_inputs)
@@ -1153,7 +1163,7 @@ fn prepare_inner(
             &document_files,
             &mut files,
             expr::dataset::has_custom_properties(&plan),
-            plan.facts.modules.local_workers,
+            plan.facts.modules.workers,
         )
         .map_err(|why| refusal(diagnostic::STATIC, why, "Restore SDUI publication"))?;
     }
@@ -1292,7 +1302,7 @@ fn prepare_inner(
                 &import_map,
                 false,
                 false,
-                plan.facts.modules.local_workers,
+                plan.facts.modules.workers,
                 &collected.head_sources,
             )
             .map_err(input_error("Check host.web.head in app.json"))?,
@@ -1316,7 +1326,7 @@ fn prepare_inner(
     Ok(Prepared {
         server,
         head_policies,
-        local_workers: plan.facts.modules.local_workers,
+        local_workers: plan.facts.modules.workers.own,
         regions: census.regions.clone(),
         reader_policies,
         statuses: document_statuses,

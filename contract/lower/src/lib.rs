@@ -90,6 +90,7 @@ mod headings;
 mod icon_svg;
 pub mod icons;
 mod identity;
+mod image_fade;
 mod images;
 mod intersect;
 mod keyframes;
@@ -117,6 +118,7 @@ mod popover_surface;
 mod region_nodes;
 mod resource_args;
 mod roles;
+pub use roles::applied as applied_role;
 mod root_names;
 mod route_parts;
 mod routes;
@@ -506,10 +508,15 @@ fn lower_with_sites(
     if !ex.task_frames.is_empty() {
         return Err(file.components.iter().filter_map(|c| {
             let &span = ex.task_frames.get(&c.name)?;
+            let role = if components_frames::placed_role(c) {
+                " Move `role` from the component to an element around this use, or move"
+            } else {
+                " Move"
+            };
             Some(LowerError {
                 id: "syntax-child-request-place",
                 message: format!(
-                    "`{}` owns task `{}`. This use cannot keep a component frame. Move the task to the parent and pass the value as a prop.",
+                    "`{}` owns task `{}`. This use cannot keep a component frame.{role} the task to the parent and pass the value as a prop.",
                     c.declared_name(), c.tasks[0].name
                 ),
                 span,
@@ -534,7 +541,7 @@ fn lower_with_sites(
         field_defaults: file.names.vnext().map(|vn| &vn.field_defaults),
         theme: Vec::new(),
         inherited_dials: Vec::new(),
-        sites: capture.is_mapped().then(|| Box::new(Sites::declared(file, ex, capture))),
+        sites: capture.is_mapped().then(|| Box::new(Sites::declared(file, ex, full_ex.page_task, capture))),
         text_styles,
         origin: origin.map(|origin| &mut origin.state),
         types,
@@ -724,6 +731,9 @@ fn lower_body<'a>(
         let ty = l.ty_id(&root_types.slots[i])?;
         let id = l.b.slot(&s.name, ty, placeholder);
         l.b.set_slot_persist(id, root.persists(&s.name));
+        if root.persist.iter().any(|p| p.restore && p.name == s.name) {
+            l.b.restore_slot(id);
+        }
         l.slots.push(id);
     }
     l.declare_routes(file);
@@ -1042,6 +1052,7 @@ fn lower_body<'a>(
         )?;
     }
     let view = l.scene_view(view);
+    l.list_menus(&view, &scope)?;
     l.nodes(&view, None, None, &scope, 0, None);
     if !l.errors.is_empty() {
         // Row slots name regions a refused element may not have lowered.

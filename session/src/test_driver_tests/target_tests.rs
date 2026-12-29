@@ -84,9 +84,20 @@ fn a_target_chooses_the_file_and_the_page_answer_together() {
     assert_eq!(passed.text, "macos: 1 tests, 0 failed");
     // Without the package's file, the statement names a call that the program does not have.
     let web = on(&dir, None, &["web"]);
-    assert!(web.findings[0]
-        .message
-        .contains("undeclared app source \"openBrowser\""));
+    let why = &web.findings[0].message;
+    assert!(why.contains("undeclared app source \"openBrowser\""));
+    let remedy = "The app has this call on macos: add `--target macos`";
+    assert!(why.contains(remedy), "{why}");
+    let misspelt = on(
+        &app(&MACOS.replace("\"openBrowser\"", "\"openBrwser\""), &[]),
+        None,
+        &["macos"],
+    );
+    let why = &misspelt.findings[0].message;
+    assert!(
+        why.contains("openBrwser") && !why.contains("--target"),
+        "{why}"
+    );
 
     // A failure looks for the name in the files of its own platform.
     let closed = MACOS.replace("  tap \"impl\"\n", "");
@@ -484,4 +495,38 @@ fn fold_drives_the_hinge_stream_while_the_page_is_mounted() {
             "{target}: {errors:?}"
         );
     }
+}
+
+#[test]
+fn capture_uses_the_hosts_component_and_page_on_each_build() {
+    use exact_engine_api::{Answered, Engine, Question};
+    let dir = app("", &[]);
+    let mac = crate::core_engine_for_capture(&dir.0, &dir.0, "macos");
+    let check = |mut engine: exact_core_engine::CoreEngine, platform: &str, label: &str| {
+        engine.open("/").unwrap();
+        for (id, expected) in [("impl", label), ("page-platform", platform)] {
+            let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id: id.into() })
+            else {
+                panic!("missing {id}")
+            };
+            let Ok(Answered::Texts(parts)) = engine.sync(Question::Text { node }) else {
+                panic!("missing text {id}")
+            };
+            assert_eq!(parts.concat(), expected);
+        }
+    };
+    let file = dir.0.join("links.macos.contract");
+    std::fs::remove_file(&file).unwrap();
+    check(mac().unwrap(), "macos", "shared");
+    for label in ["native", "edited"] {
+        std::fs::write(&file, SHARED.replace("shared", label)).unwrap();
+        check(mac().unwrap(), "macos", label);
+    }
+    std::fs::remove_file(file).unwrap();
+    check(mac().unwrap(), "macos", "shared");
+    check(
+        crate::core_engine_for_capture_session(&dir.0, 1, "ios")().unwrap(),
+        "ios",
+        "shared",
+    );
 }

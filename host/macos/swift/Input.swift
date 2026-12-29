@@ -349,6 +349,8 @@ extension SessionView {
         }
         take()
         return true
+      } else if !macCoreOffMain {
+        take()
       }
     }
     return toWorld && forwardMacWorldKey(self, event: event, down: true)
@@ -408,24 +410,33 @@ extension SessionView {
         "\(p.x),\(p.y),\(macPointerModifiers(mouse, device: macPressPointer)),\(mouse.clickCount),\(local.x - box.minX),\(local.y - box.minY)"
     }
     addMacPressRange(self, id, to: &mouseValue)
-    if macosHasDialogs && handleAppDialogPress(self, id, snapshot, mouseValue) { return done() }
-    if macosHasHrefs && followAppHref(self, id, snapshot) { return done() }
+    if let done = takeMacListKeys(self, snapshot, node, shortcut: shortcut) {
+      return done || queuedGeneration != nil
+    }
+    if macosHasDialogs, let delivered = handleAppDialogPress(self, id, snapshot, mouseValue) {
+      return delivered && done()
+    }
+    if macosHasHrefs, let followed = followAppHref(self, id, snapshot) { return followed && done() }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: id, generation: node.generation)
     let activation = editorData.textExport.activation(self)
+    let delivered: Bool
     if shortcut && (macOrderedKeys || activation == 0 && mouseValue.isEmpty) {
-      guard shortcutInput.post(self, target, snapshot, activation, mouseValue) else {
-        return false
-      }
+      delivered = shortcutInput.post(self, target, snapshot, activation, mouseValue)
     } else if let kind = macMouseActivation, !mouseValue.isEmpty || activation != 0 {
-      guard postAppNativeEventWithRequest(session, target, kind, activation, mouseValue, snapshot)
-      else { return false }
-    } else if !postAppPress(session, target, snapshot) {
-      return false
+      delivered = postAppNativeEventWithRequest(
+        session, target, kind, activation, mouseValue, snapshot)
+    } else {
+      delivered = postAppPress(session, target, snapshot)
     }
-    activateNativeModules(self)
-    take()
-    return done()
+    return finishActivation(delivered) && done()
+  }
+
+  // A direct run can publish a timer even when the input lost its target.
+  @discardableResult func finishActivation(_ delivered: Bool) -> Bool {
+    if delivered { activateNativeModules(self) }
+    if delivered || !macCoreOffMain { take() }
+    return delivered
   }
 }
 

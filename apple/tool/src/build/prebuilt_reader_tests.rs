@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Swift that an app's own build links and the device template leaves out, for an app that the
 /// template accepts. Each row says why the app does not need it there, or what it goes without.
-const OWN_BUILD_ONLY: [(&str, &str); 20] = [
+const OWN_BUILD_ONLY: [(&str, &str); 19] = [
     ("apple/row-raster/", "draws rows ahead of a fast scroll"),
     (
         "apple/controls/SwitchHolder",
@@ -21,10 +21,6 @@ const OWN_BUILD_ONLY: [(&str, &str); 20] = [
     (
         "apple/worker/",
         "runs the engine of a simple app off the main thread",
-    ),
-    (
-        "apple/panes/SplitHost",
-        "shows a split; the template opens its routes as a stack (LLP 1212.000 D2)",
     ),
     ("apple/panes/ContentPane", "holds a pane of a split"),
     ("apple/panes/Inspector", "shows the inspector of a split"),
@@ -64,7 +60,7 @@ const OWN_BUILD_ONLY: [(&str, &str); 20] = [
 ];
 
 /// Files that stand in for a reader the app does not use.
-const STAND_INS: [&str; 11] = [
+const STAND_INS: [&str; 12] = [
     "apple/accessibility/FlatAccessibility.swift",
     "apple/excerpt/Plain.swift",
     "apple/fonts/FaceOptionsStub.swift",
@@ -76,6 +72,7 @@ const STAND_INS: [&str; 11] = [
     "apple/swift/NoLeftwardScrolls.swift",
     "apple/swift/NoTestIdentifiers.swift",
     "apple/swift/TextMeasureLabel.swift",
+    "apple/title/NoBackTitle.swift",
 ];
 
 /// An app that reads the frames of the bars and the keyboard.
@@ -212,6 +209,7 @@ fn the_device_template_links_the_readers_of_every_app_it_accepts() {
     let options = Options::development(false);
     let template = BuildAction::LinkOwn(Own::DynamicCore);
     let template = Linked::of(template, options, &placeholder, &included).unwrap();
+    assert!(template.names.contains("apple/panes/SplitHost.swift"));
     let host = HostPackManifest::default_for(SdkTarget::Device);
 
     let app = tempfile::tempdir().unwrap();
@@ -286,6 +284,84 @@ fn the_module_sdk_links_the_hooks_of_the_device_template() {
         "func recordTextInputSink",
     ];
     assert_eq!(left_out, expected);
+}
+
+#[test]
+fn a_press_can_read_elapsed_time_without_a_wake() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"org.example.clock","name":"Clock"}}"#,
+    )
+    .unwrap();
+    let wall = "resource time = exactTime()";
+    let timer = "task tick mount:\n    every(1000, sample)";
+    for (resource, read, task, elapsed_only) in [
+        (wall, "time.epochAtZero + performanceNow()", "", true),
+        ("", "performanceNow()", "", true),
+        (wall, "time.epochAtZero", "", false),
+        ("", "performanceNow()", timer, false),
+    ] {
+        fs::write(
+            &source,
+            format!(
+                r#"component App:
+  {resource}
+  state sampled = 0
+  action sample:
+    sampled = {read}
+  {task}
+  view:
+    column:
+      button "Read clock" press=sample
+      text sampled
+"#
+            ),
+        )
+        .unwrap();
+        let build = BuildAction::LinkOwn(Own::Core);
+        let linked = Linked::of(build, Options::release(true), &source, &Included::new()).unwrap();
+        assert_eq!(
+            linked
+                .links
+                .contains("exact_session_install_elapsed_clock(session)"),
+            elapsed_only,
+            "{read} {task}"
+        );
+        assert_eq!(
+            linked.names.contains("apple/swift/Wake.swift"),
+            !task.is_empty()
+        );
+    }
+}
+
+/// @ref LLP 1016.004 D8
+#[test]
+fn an_app_that_signs_in_reads_a_replys_protocol_only_for_a_live_read() {
+    let release = root().join("apps/notes/release");
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    fs::copy(release.join("app.json"), app.path().join("app.json")).unwrap();
+    let page = fs::read_to_string(release.join("app.contract")).unwrap();
+    let token = "  header \"Authorization\" \"Bearer {secret:auth.access_token}\"\n";
+    assert_eq!(page.matches(token).count(), 1);
+    for live in ["", "  live\n"] {
+        fs::write(&source, page.replace(token, &format!("{token}{live}"))).unwrap();
+        let linked = Linked::of(
+            BuildAction::Link,
+            Options::release(true),
+            &source,
+            &Included::new(),
+        )
+        .unwrap();
+        for file in [
+            "apple/account-origin/swift/AccountOriginProtocol.swift",
+            "apple/transport/ReplyProtocol.swift",
+        ] {
+            assert_eq!(linked.names.contains(file), !live.is_empty(), "{file}");
+        }
+    }
 }
 
 #[test]
@@ -411,6 +487,22 @@ component App:
 }
 
 #[test]
+fn only_an_editable_title_links_rename() {
+    for (app, editor) in [
+        ("apple-navigation", false),
+        ("apple-navigation/title-editor", true),
+    ] {
+        let source = root().join("apps").join(app).join("app.contract");
+        let build = BuildAction::LinkOwn(Own::Core);
+        let linked = Linked::of(build, Options::release(false), &source, &Included::new()).unwrap();
+        assert_eq!(
+            linked.names.contains("apple/title/TitleEditor.swift"),
+            editor
+        );
+    }
+}
+
+#[test]
 fn only_segmented_controls_link_repeat_taps() {
     let tests = root().join("apple/tool/tests");
     for (source, radio, title) in [
@@ -481,3 +573,89 @@ fn tab_menu_readers_follow_the_presentation_and_action() {
 
 #[path = "../../tests/appearance/hit.rs"]
 mod hit;
+
+#[test]
+fn only_a_restore_with_transitions_links_the_motion_transaction() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    for (command, timing) in [(true, true), (true, false), (false, true)] {
+        let policy = if command {
+            "motion(transition=\"none\")\n    "
+        } else {
+            ""
+        };
+        let style = if timing {
+            "scale=(picked ? 1.2 : 1) transition=\"scale 200ms ease\""
+        } else {
+            ""
+        };
+        fs::write(
+            &source,
+            format!(
+                r#"component App:
+  state picked = false
+  action restore:
+    {policy}picked = true
+  view:
+    column:
+      button "Restore" press=restore
+      box width=48 height=48 {style}
+"#
+            ),
+        )
+        .unwrap();
+        let build = BuildAction::LinkOwn(Own::Core);
+        let linked = Linked::of(build, Options::release(false), &source, &Included::new()).unwrap();
+        assert_eq!(
+            linked
+                .names
+                .contains("apple/transform/MotionTransaction.swift"),
+            command && timing,
+        );
+    }
+}
+
+#[test]
+fn only_motion_actions_override_vector_timing_after_creation() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    let host = include_str!("../../../vectors/Host.swift");
+    let (creation, update) = host.split_once("guard let vector = view.vector").unwrap();
+    assert_eq!(creation.matches("vector.animation =").count(), 1);
+    assert!(!update.contains("vector.animation ="));
+    for policy in ["", "motion(transition=\"none\")\n    "] {
+        fs::write(
+            &source,
+            format!(
+                r#"component App:
+  state radius = 2
+  action grow:
+    {policy}radius = 4
+  view:
+    column:
+      button "Grow" press=grow
+      svg width=9 height=9:
+        circle r=radius transition="r 1s"
+"#
+            ),
+        )
+        .unwrap();
+        let linked = Linked::of(
+            BuildAction::LinkOwn(Own::Core),
+            Options::release(false),
+            &source,
+            &Included::new(),
+        )
+        .unwrap();
+        assert!(linked.names.contains("apple/vectors/Timing.swift"));
+        assert_eq!(
+            linked.links.contains("vector.animation ="),
+            !policy.is_empty()
+        );
+        // A build with the image archive reads the policy from that archive's revision.
+        let link = BuildAction::LinkOwn(Own::Seed);
+        let linked = Linked::of(link, Options::release(false), &source, &Included::new()).unwrap();
+        let reader = "let exact_revision_still = exact_images_revision_still";
+        assert_eq!(linked.links.contains(reader), !policy.is_empty());
+    }
+}

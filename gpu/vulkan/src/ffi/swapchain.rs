@@ -2,6 +2,8 @@
 use super::*;
 mod chain;
 mod surface;
+#[cfg(target_os = "windows")]
+pub use surface::OwnedWindow;
 #[cfg(all(test, feature = "surface-tests"))]
 #[path = "surface_tests.rs"]
 mod surface_tests;
@@ -259,6 +261,11 @@ impl Context {
             return at;
         }
         crate::monotonic_ns()
+    }
+
+    /// The index of the queue's family.
+    pub fn family(&self) -> u32 {
+        self.family
     }
 
     pub fn platform(&self) -> Option<SurfacePlatform> {

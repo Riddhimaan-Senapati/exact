@@ -195,7 +195,10 @@ fn direct_apk_link_uses_manifest_and_ci_versions_but_play_ignores_overrides() {
     )
     .unwrap();
     std::os::unix::fs::symlink("/bin/echo", app.join("aapt2")).unwrap();
-    let script = include_str!("../../hybrid/build.sh");
+    let script = concat!(
+        include_str!("../../hybrid/build.sh"),
+        include_str!("../../hybrid/host-sources.sh")
+    );
     let settings =
         &script[script.find("format=apk").unwrap()..script.find("android_recipe()").unwrap()];
     let link = include_str!("../../hybrid/package-apk.sh");
@@ -204,7 +207,7 @@ fn direct_apk_link_uses_manifest_and_ci_versions_but_play_ignores_overrides() {
     let probe = format!(
         r#"set -eu
 host_tool() {{ shift; "$tool" "$@"; }}
-pkg= app_name= app_dir=. stage=. nv_stage=. build_tools=. android_jar=android.jar
+all_features=0 installed=0 export_kit= pkg= app_name= app_dir=. stage=. nv_stage=. build_tools=. android_jar=android.jar
 {settings}
 printf '%s:%s\n' "$pkg" "$app_name"
 {link}"#
@@ -213,6 +216,7 @@ printf '%s:%s\n' "$pkg" "$app_name"
     command
         .current_dir(app)
         .args(["-c", &probe])
+        .env("root", concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .env("tool", env!("CARGO_BIN_EXE_exact-android-tool"))
         .env("play_input", "")
         .env_remove("EXACT_VERSION")

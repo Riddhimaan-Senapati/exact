@@ -362,10 +362,10 @@ fn validate(schema: &Schema) {
                 i > base_len
                     && !matches!(
                         t.name.as_str(),
-                        "page_targets" | "time_zones" | "scalar_counts" | "date_styles" | "send_keys" | "dials" | "surface_colors"
+                        "page_targets" | "time_zones" | "scalar_counts" | "date_styles" | "send_keys" | "dials" | "surface_colors" | "restoration_state"
                     )
             ),
-            "only list_maxima, page_targets, time_zones, scalar_counts, date_styles, send_keys, dials and surface_colors extend the base decoder"
+            "only list_maxima, page_targets, time_zones, scalar_counts, date_styles, send_keys, dials, surface_colors and restoration_state extend the base decoder"
         );
         assert!(!t.component_frames_extension || t.component_extension);
         assert!(
@@ -548,6 +548,7 @@ fn main() {
         send_keys,
         dials,
         surface_colors,
+        restoration_state,
         ..
     } = product::selected(".");
     if flat {
@@ -618,6 +619,9 @@ fn main() {
     }
     if !dials {
         schema.tables.retain(|t| t.name != "dials");
+    }
+    if !restoration_state {
+        schema.tables.retain(|t| t.name != "restoration_state");
     }
     if !surface_colors {
         schema.tables.retain(|t| t.name != "surface_colors");
@@ -1012,7 +1016,12 @@ fn main() {
                 w,
                 "impl rows::Row for {p}Row {{ const WIDTH: usize = {width};"
             );
-            let _ = writeln!(w, "    #[inline] fn read(bytes: &[u8]) -> Self {{ Self {{");
+            let _ = writeln!(w, "    #[inline] fn read(bytes: &[u8]) -> Self {{");
+            let _ = writeln!(
+                w,
+                "        let bytes: &[u8; {width}] = bytes.try_into().expect(\"complete row\");"
+            );
+            let _ = writeln!(w, "        Self {{");
             let mut offset = 0;
             for f in &t.fields {
                 let codec = parse_codec(&f.codec);
@@ -1200,8 +1209,7 @@ fn main() {
     codec::write_encode_and_structure(&mut w, &schema);
     codec::write_decode_and_validate(&mut w, &schema);
 
-    let table_names: Vec<&str> = schema.tables.iter().map(|t| t.name.as_str()).collect();
-    check_code::write_check_code(&mut w, &all_enums, &table_names);
+    check_code::write_check_code(&mut w, &schema.opcodes);
     let _ = writeln!(w, "}}");
     writeln!(w, "pub const IBEX_DIGEST: bool = {ibex_digest};").unwrap();
     for (name, binding, linked) in [

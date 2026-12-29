@@ -53,6 +53,7 @@ mod heif;
 mod height;
 mod hint;
 mod inline;
+mod keydown;
 pub(crate) mod language;
 mod layers;
 #[cfg(feature = "commands")]
@@ -164,6 +165,8 @@ struct WindowState {
     commands: Option<commands::Menus>,
     #[cfg(feature = "commands")]
     workspace: Option<workspace::Workspace>,
+    #[cfg(feature = "commands")]
+    unshown: forms::files::UnshownDialog,
     #[cfg(feature = "tray")]
     tray: Option<tray::Tray>,
     gesture: Option<gesture::Attach>,
@@ -276,6 +279,7 @@ impl WindowState {
     }
 
     fn present(&mut self, frame: Frame) -> Result<(), String> {
+        self.mounts.finish_edit();
         #[cfg(feature = "origin")]
         if !self.mount_collection(&frame) {
             return Ok(());
@@ -541,7 +545,8 @@ impl WindowState {
                         disabled: false,
                         ..
                     })
-                ) || matches!(c.kind, Kind::Pressable | Kind::Button | Kind::Field))
+                ) || matches!(c.kind, Kind::Pressable | Kind::Button | Kind::Field)
+                    || c.kind == Kind::Box && c.meta.tab_index == Some(0))
             {
                 order.push((u64::from(target.node), native.widget.clone()));
             }
@@ -630,6 +635,9 @@ impl WindowState {
         if let Some(menus) = self.commands.as_mut() {
             menus.update(frame.commands, &self.widgets, frame.dialog.is_some());
         }
+        #[cfg(feature = "commands")]
+        self.unshown
+            .follow(&self.window, frame.unshown, &self.input);
         #[cfg(feature = "providers")]
         if self.window.is_active() && frame.dialog.is_none() {
             for mut command in frame.view_commands {
@@ -718,6 +726,14 @@ impl WindowState {
                 announce(&native.widget, &message, if urgent { High } else { Medium });
             }
         }
+        #[cfg(feature = "commands")]
+        if frame.unselect {
+            let labels = self
+                .widgets
+                .values()
+                .filter_map(|n| inline::label(&n.widget));
+            labels.for_each(|label| label.select_region(0, 0));
+        }
         ground.aim.replace(native::aim::mount(
             &self.widgets,
             &self.editors,
@@ -759,13 +775,13 @@ pub use origin::run_script_product as run_origin_script;
 mod start;
 #[cfg(feature = "surfaces")]
 mod surface;
-#[cfg(feature = "providers")]
-pub use start::run_providers;
 #[cfg(feature = "queries")]
 pub use start::run_queries;
 #[cfg(feature = "sends")]
 pub use start::run_sends;
 pub use start::{present, run};
+#[cfg(feature = "providers")]
+pub use start::{present_providers, run_providers, Embedded};
 
 include!("desktop_window.rs");
 
@@ -779,15 +795,26 @@ async fn session(
     #[cfg(feature = "world-trial")]
     let game = options.game;
     #[cfg(feature = "commands")]
-    let (window, input, events, port, kept) = match options.member {
-        Some(m) => (m.window, m.input, m.events, Some(m.port), m.kept),
+    let (window, input, events, port, kept, closing) = match options.member {
+        Some(m) => (
+            m.window,
+            m.input,
+            m.events,
+            Some(m.port),
+            m.kept,
+            Some(m.closing),
+        ),
         None => {
             let (input, events) = mpsc::channel();
-            (new_window(&name), input, events, None, Rc::default())
+            (new_window(&name), input, events, None, Rc::default(), None)
         }
     };
     #[cfg(not(feature = "commands"))]
     let window = new_window(&name);
+    #[cfg(feature = "providers")]
+    if let Some((width, height)) = options.size {
+        window.set_default_size(width, height);
+    }
     let ground: Ground = glib::Object::new();
     ground.set_size_request(320, 360);
     let fixed = Fixed::new();
@@ -823,6 +850,8 @@ async fn session(
         .as_ref()
         .and_then(|p| p.workspace.as_ref())
         .map(|spec| workspace::Workspace::new(&window, &fixed, input.clone(), spec));
+    #[cfg(feature = "commands")]
+    let page = options.commands.as_ref().is_some_and(|p| p.page);
     #[cfg(feature = "commands")]
     let commands = options.commands.map(|policy| {
         commands::Menus::attach(
@@ -907,7 +936,7 @@ async fn session(
         source
     });
     #[cfg(feature = "commands")]
-    if port.as_ref().is_some_and(|p| p.page) {
+    if page {
         let tx = input.clone();
         window.connect_is_active_notify(move |w| {
             let _ = tx.send(Action::Active(w.is_active()));
@@ -915,13 +944,23 @@ async fn session(
     }
     #[cfg(all(feature = "commands", not(feature = "tray")))]
     drop(kept);
+    let asks = options.before_unload.clone();
+    let (page, tx) = (ground.downgrade(), input.clone());
+    let request = Rc::new(move || {
+        let shown = page.upgrade().is_some_and(|page| page.imp().first.get());
+        if !(asks.get() && shown && tx.send(Action::RequestClose).is_ok()) {
+            #[cfg(feature = "commands")]
+            if let Some(closing) = &closing {
+                closing.store(true, std::sync::atomic::Ordering::Release);
+            }
+            let _ = close.unbounded_send(Ok(()));
+        }
+    });
     // Before the handler that closes the window, so that this one can hide it.
     #[cfg(feature = "tray")]
     let tray = options.tray.map(|spec| {
-        let close = close.clone();
-        let quit: Box<dyn Fn()> = Box::new(move || {
-            let _ = close.unbounded_send(Ok(()));
-        });
+        let request = request.clone();
+        let quit: Box<dyn Fn()> = Box::new(move || request());
         #[cfg(feature = "commands")]
         let quit = port.as_ref().map_or(quit, |port| Box::new(port.quit()));
         #[cfg(not(feature = "commands"))]
@@ -936,7 +975,7 @@ async fn session(
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.
     window.connect_close_request(move |_| {
-        let _ = close.unbounded_send(Ok(()));
+        request();
         glib::Propagation::Stop
     });
     let context = window.pango_context();
@@ -961,6 +1000,7 @@ async fn session(
     let (send, mut frames) = unbounded();
     let system = appearance::current(&window);
     let observer = std::cell::OnceCell::new();
+    let mut keyboard = None;
     #[cfg(feature = "commands")]
     let ticket = windows::Ticket::for_port(port.as_ref());
     let drain_on_close = options.drain_on_close || options.settings.is_some();
@@ -1009,6 +1049,8 @@ async fn session(
         projected,
         #[cfg(feature = "commands")]
         workspace,
+        #[cfg(feature = "commands")]
+        unshown: Default::default(),
         #[cfg(feature = "tray")]
         tray,
         #[cfg(feature = "transfers")]
@@ -1124,7 +1166,7 @@ async fn session(
                     }
                 }
                 let _ = receipt_tx.send(Action::Presented(receipt));
-                if dev && !clock.first.replace(true) {
+                if !clock.first.replace(true) && dev {
                     println!("ready")
                 }
             }
@@ -1192,6 +1234,7 @@ async fn session(
             if let Some(tray) = &state.tray {
                 tray.release();
             }
+            options.before_unload.set(false);
             window.close();
             continue;
         }
@@ -1217,7 +1260,7 @@ async fn session(
             event => event,
         };
         // The worker needs its viewport before it can accept preference changes.
-        if let Either::Right((Some(Ok(frame)), _)) = &event {
+        let keys = if let Either::Right((Some(Ok(frame)), _)) = &event {
             #[cfg(feature = "notifications")]
             if let Some(receiver) = reminders.take() {
                 listener = Some(receiver.listen(&window, state.input.clone()));
@@ -1232,7 +1275,14 @@ async fn session(
                 screen.fill(full);
                 continue;
             }
-        }
+            let listen = keyboard.is_some() || frame.watch_keys == Some(true);
+            // A drawing observes the field directly in projected.watch.
+            #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+            let listen = listen && options.canvas_exit.is_none();
+            listen.then(|| (keydown::Mount::read(frame), &screen.escape))
+        } else {
+            None
+        };
         match event {
             Either::Left((reason, _)) => break reason.unwrap_or(Ok(())),
             #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -1245,7 +1295,9 @@ async fn session(
             #[cfg(feature = "signed-live")]
             Either::Right((Some(Ok(frame)), _)) if display.is_some() => {
                 if let Some(display) = &display {
-                    display.present(frame, &mut state);
+                    if !display.present(frame, &mut state) {
+                        continue;
+                    }
                 }
             }
             #[cfg(feature = "commands")]
@@ -1266,7 +1318,11 @@ async fn session(
             }
             Either::Right((None, _)) => break Err("desktop worker closed".to_string()),
         }
+        if let Some((keys, escape)) = keys {
+            keys.apply(&state, &mut keyboard, escape);
+        }
     };
+    drop(keyboard);
     // The app no longer answers its icon or a later launch.
     #[cfg(feature = "tray")]
     drop(state.tray.take());
@@ -1286,6 +1342,7 @@ async fn session(
     state.receipt.set(Receipt::default());
     #[cfg(feature = "origin")]
     state.ground.imp().stop_opening();
+    state.mounts.finish_edit();
     let _ = state.input.send(Action::End);
     state.ground.imp().pending.take();
     gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&Widget>);
