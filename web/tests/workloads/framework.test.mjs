@@ -405,7 +405,7 @@ test('fixed quotes share keys and static attributes while the current text chang
             return keys(value);
           };
           Map.prototype.get = function(key) {
-            if (key === 0) lookups++;
+            if (key === '0|') lookups++;
             if (typeof key === 'string' && key.startsWith('binding:')) bindings++;
             return get.call(this, key);
           };
@@ -428,7 +428,7 @@ test('fixed quotes share keys and static attributes while the current text chang
             update(1);
             update(2);
             const work = [reads, ranges, lookups, arrays, bindings];
-            new Map().get(0);
+            new Map().get('0|');
             new Map().get('binding:extra|');
             Object.keys(quote._row.attrs);
             quote.getAttribute('data-testid');

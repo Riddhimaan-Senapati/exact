@@ -313,10 +313,10 @@ export function registerChangingHeights({
   test('checking measured rows leaves only the derives of a fresh window', async () => {
     const selection = '-row-note-derives';
     changeDocument('element-release' + selection, '-probe', html => once(html,
-      'function derived(id,key,inputs,compute){', `
+      'function derived(identity,inputs,compute){', `
         window.readsInAcceptedScope = 0;
         window.deriveCount = () => deriveCache.size;
-        function derived(id,key,inputs,compute){
+        function derived(identity,inputs,compute){
           if (routeSeen === acceptedScope) window.readsInAcceptedScope++;
       `));
     const journey = async sizes => {

@@ -1,2 +1,2 @@
-const /*scoped{*/deriveRoots=[],/*}else{*//*}scoped*/deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal*/;
-function derived(id,key,inputs,compute){const identity=/*root{*/id/*}else{*//*scoped{*/key===''?(deriveRoots[id]??=id+'|'):/*}else{*//*}scoped*/id+'|'+key/*}root*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);if(old&&cacheEqual(inputs,old.inputs))return old.value;const next=compute(),value=old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value});return value;}
+const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal*/;
+function derived(identity,inputs,compute){/*scoped{*/scopeUse('d',identity);/*}else{*//*}scoped*/const old=deriveCache.get(identity);if(old&&cacheEqual(inputs,old.inputs))return old.value;const next=compute(),value=old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value});return value;}
