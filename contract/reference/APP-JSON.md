@@ -623,14 +623,22 @@ component Workout:
         text "Done"
 ```
 
-- The watch app draws `column`, `row`, `text`, and `button` with one `text`. `if`, `match` and
-  `for` work. It scrolls the whole view.
+- The watch app draws `column`, `row`, `text`, and `button` with one `text`. A plain `list` scrolls
+  with the whole view. Use `if`, `match` and `for` to choose its rows.
 - A `button` shows the platform's button. Choose between its texts with `if`. Set its size,
   `margin` and `padding`, and put other layout on a `column` around it.
-- Set `font-size` on `text`. Lay out boxes with sizes, `padding`, `margin`, `gap`, flex and grid.
-  Colours and other styles follow the system.
-- `exact check ios` refuses anything else at its line and names what to write. For `list`, write
-  a `column` and a `for`. For `progress`, show the value as text.
+- Set `font-size`, `font-weight` and `color` on `text`. Lay out boxes with sizes, `padding`, `margin`,
+  `gap`, flex and grid.
+- Show a system symbol with a literal name and a progress bar with a value. For example, with
+  `step` counting completed sets and `total` counting all sets, write
+
+  ```contract
+  list gap=4:
+    text "Sets" font-weight=700 color="#ff7700"
+    image "symbol:heart.fill" alt="Heart" width=20 height=20
+    progress value=step max=total height=10
+  ```
+
 - Mark a root state `persist` to keep it when the app closes. A value whose JSON text is over
   256 KiB is not saved.
 - watchOS draws a button up to 56 points high, centred in its box. Leave at least 16 points
@@ -682,22 +690,24 @@ exact build ios --sdk simulator
 
 `Watch/<Name>.app` in the iPhone app then has the bundle id `<id>.watchkitapp`, the iPhone app's
 name and versions, and `<id>` as its companion. It runs on watchOS 26 or later on an arm64 watch.
+For a watch icon, include a 1024 by 1024 PNG in `icons` with `"sizes": "1024x1024"`.
+The embedded watch app gets its own catalog compiled from the primary artwork.
+
 Install the iPhone app on a simulator and its `Watch/<Name>.app` on the paired watch simulator with
 `xcrun simctl install`. `exact open ios` runs the iPhone app without the watch app.
 
 From a checkout, `exact dev ios` also starts the watch app if the iPhone simulator is paired with a
 booted watch simulator. Pair them once with `xcrun simctl pair <watch udid> <iPhone udid>`, and
 start the watch with `xcrun simctl boot <watch udid>`. After an edit of the watch app, a save
-builds and starts it again. The prebuilt development host does not exchange `watch.sync` state, so the watch
-app then shows its own initial values.
+builds and starts it again. With `watch.sync`, the checkout builds the phone app with its
+own bundle ID so the two apps can exchange saved state. This takes longer on the first build.
 
 For a watch, run `rustup target add aarch64-apple-watchos` and
 `exact build ios --sdk device --unsigned`. `<id>.watchkitapp` needs a provisioning profile of its
 own. Sign `Watch/<Name>.app` with that profile and `watch-entitlements.plist`, then sign the iPhone
 app with `entitlements.plist`. Both files are beside the iPhone app. For the App Store, build with
 `mobile_worker.py ios-payload` or your own archive, sign it, and import it with
-[`ios-archive`](../../toolchain/guides/store.md#prepare-on-a-mac). The build gives the watch app no
-icon of its own.
+[`ios-archive`](../../toolchain/guides/store.md#prepare-on-a-mac).
 
 ### Tool metadata on iOS
 
@@ -710,7 +720,7 @@ Each `intents.tools` key names a Contract `tool`. Its entry requires a nonempty 
 - `apple.openOnFailure` defaults to `false`. Set it to `true` to offer to open the app when the tool’s `fails when` condition is true after the action.
 - `confirm` is what a web page asks the person before a `destroys` tool runs. It takes a `message` and an optional `cancel`, the label of the button that refuses.
 
-A standalone single-window iOS app targeting iOS 17 or later can offer a local action with one string argument and a numeric result. Use `"doors": ["apple"]` and an `apple` object. Remove `apple.tool` if present.
+A standalone single-window iOS app targeting iOS 17 or later can offer a local action with one or more arguments. Each argument can be a string, a finite number, a safe integer or an entity offered by a declared widget. The result is optional and must be numeric when present. Use `"doors": ["apple"]` and an `apple` object. Remove `apple.tool` if present.
 
 With a valid tool and its metadata, `exact build ios --plan --json` exits 0 with `stampable: false`. The `native_reasons` list identifies two blockers.
 
@@ -824,7 +834,7 @@ For an [app-owned iOS call transport](../../modules/AUTHORING.md#bring-a-call-tr
 
 For an [iOS or web provider that reads recordings](../../modules/PACKAGES.md#exactmedia), declare `requires fs.read` in the local module and list `"fs.read app:/tmp"` in `app.json` grants. To delete a clip, declare `requires fs.write` and grant `"fs.write app:/tmp"`.
 
-To [run a command-line tool](../../modules/AUTHORING.md#run-a-command-line-tool) from a Linux app, install `local/process` and name each program in `grants`, as in `"process.run git node"`. A call of any other program is refused.
+To [run a command-line tool](../../modules/AUTHORING.md#run-a-command-line-tool) from a Mac or Linux app, install `local/process` and name each program in `grants`, as in `"process.run git node"`. A call of any other program is refused.
 
 To [open a route from a Spotlight result](../../modules/AUTHORING.md#open-a-link-in-the-app) on iOS or macOS, declare `requires app.spotlight` in the `module.contract` of one Swift module and list `"app.spotlight"` in `grants`. The app must declare `routes`, and only one of its modules can require this grant. Build a standalone app without collections. On iOS, also omit Canvas drawers in `data/`, `surfaces` and `worlds`.
 
@@ -879,7 +889,7 @@ If the app uses a Rust data crate instead, return the literal from `grants()` in
 | `net.fetch https://*.example.com` | `*` as the leftmost label of a domain with at least two labels | `fetch` to every host strictly under the domain. |
 | `net.fetch https:` | A scheme alone | `fetch` to every origin of the scheme. |
 | `net.fetch local-network` | The word `local-network` | `fetch` to devices on the local network. From `app.ts`, [also in plain HTTP](../../docs/site/pages/typescript.md#talk-to-a-device-on-the-local-network). |
-| `net.websocket wss://feed.example.com` | The same four forms, with `ws` and `wss` | Allows a [declared WebSocket stream](docs/recipes/socket-ticket.md) on the web, iOS, macOS, Android, Linux and Windows. Use `ws:` only for loopback in a development build, and not on Android. |
+| `net.websocket wss://feed.example.com` | The same four forms, with `ws` and `wss` | Allows a [declared WebSocket stream](docs/recipes/socket-ticket.md) on the web, iOS, macOS, Android, Linux and Windows. In `app.ts`, allows the [`WebSocket` of a session actor](../../docs/site/pages/typescript.md#share-typescript-state-across-calls). Use `ws:` only for loopback in a development build, and not on Android. |
 | `net.dns-sd _wled._tcp` | A DNS-SD service type | Discovering that service on the local network. |
 | `net.listen unix:/tmp/app` | `unix:` or `unix:<absolute path prefix>` | Listening on a Unix domain socket with `exactListen` on desktop hosts. |
 | `fs.read app:/`, `fs.write doc:/` | An absolute path, `app:/`, `doc:/`, `home:/<folder>` or, for `fs.read` only, `bundle:/` (JSON-quote a path with spaces) | Reading or writing files under the path. `home:/` needs a folder under it. |
@@ -1234,7 +1244,7 @@ Switches for `exact --static-web build`. See the [web reference](../../web/REFER
 |---|---|---|
 | `web` | `{ url_states, snapshots }` | The finite URL states a static build publishes and their snapshots; see [URL snapshots](../../web/REFERENCE.md#url-snapshots). |
 | `web_host` | `patterns` or `exact-path` | Whether the host that serves the build routes by pattern (`patterns`, default) or only by exact path (`exact-path`). A single client shell needs `patterns`. |
-| `web_routes` | object | `client_shell` publishes one document for all routes, none of which can use `render=build`. With it, set `transition` to `"fade"` to [cross-fade every page change](../../web/REFERENCE.md#fade-between-pages-in-one-document). In a web app with one stack, `"slide"` [slides between visits](../../web/REFERENCE.md#slide-between-pages-in-one-document). Other hosts ignore `transition`. For another site on this origin, list non-root prefixes in `external_paths` and individual paths in `external_exact`. Matching root-relative links use browser navigation and stay out of static publication. See [paths another site serves](#paths-another-site-serves). With `reserved_literals`, the literals of a table without typed parameters and redirects can have characters other than lowercase ASCII letters, digits and `-` on the web. [Overlapping routes](../../web/REFERENCE.md#overlapping-routes) need no option. `preserve_query_order` keeps query keys in order. `numbered_queries` lists keys that also accept a suffix such as `-1`. `separate` names routes that must load on their own; see [routes that load separately](#routes-that-load-separately). |
+| `web_routes` | object | `client_shell` publishes one document for all routes, none of which can use `render=build`. With it, set `transition` to `"fade"` to [cross-fade every page change](../../web/REFERENCE.md#fade-between-pages-in-one-document). In a web app with one stack, `"slide"` [slides between visits](../../web/REFERENCE.md#slide-between-pages-in-one-document). Other hosts ignore `transition`. For another site on this origin, list non-root prefixes in `external_paths` and individual paths in `external_exact`. Matching root-relative links use browser navigation and stay out of static publication. See [paths another site serves](#paths-another-site-serves). With `reserved_literals`, the literals of a table without typed parameters and redirects can have characters other than lowercase ASCII letters, digits and `-` on the web. [Overlapping routes](../../web/REFERENCE.md#overlapping-routes) need no option. `preserve_query_order` keeps query keys in order. `numbered_queries` lists keys that also accept a suffix such as `-1`. `separate` names routes that must load on their own; see [routes that load separately](#routes-that-load-separately). Set `report_visible_visits` to true to let the browser [report each visible pane](../../web/INTERACTIONS.md#find-the-width-of-a-visible-pane) through `exact.navigation`. Leave it off when the linked module supplies that record. |
 | `web_entries` | list of paths | Paths to pre-render beyond `/`. |
 | `web_closure_limit` | integer from 1 to 4096 | The most URLs the build pre-renders as cold documents. Default: 512. |
 | `web_drawers` | object | Canvas 2D drawers by name, each `{ wasm, memory_pages }`: a WebAssembly file inside the app and its fixed memory, 1 to 65536 pages. |

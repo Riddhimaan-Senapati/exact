@@ -76,6 +76,16 @@ func measurePlainTextMac(
   }
 }
 
+@inline(__always) private func verticalMetrics<T>(
+  _: T, _: NSAttributedString, _: @autoclosure () -> CTFont, _: CGFloat?, _: Float
+) -> ExactSceneMetrics? { nil }
+
+@inline(__always) func orientReader<T>(_: NSTextView, _: T, _: CGRect) {}
+@inline(__always) func drawsColumns<T>(_: T) -> Bool { false }
+@inline(__always) private func drawColumns<T>(
+  _: T, _: NSAttributedString, _: CGRect, _: CGContext
+) {}
+
 /// Session-free CoreText measurement helper for `ExactStyledMeasure` (`LLP 1252` D4).
 func measureStyledTextMac(
   _ runs: UnsafePointer<ExactSceneMeasureRun>?, _ count: Int,
@@ -119,6 +129,10 @@ func measureStyledTextMac(
       let content = CFAttributedStringCreate(nil, text as CFString, attrs)! as NSAttributedString
       let label = strutted(
         inLanguage(content, run, arena), font as CTFont, field: p.field != 0)
+      if let metrics = verticalMetrics(p, label, runFont(p.strut), lineHeight, offer) {
+        out.pointee = metrics
+        return
+      }
       let width = fittingWidth(offer, label, p.wrap, &breaks)
       let measured = measureMacLabel(
         text, label, font: font, spacing: run.style.spacing,
@@ -140,6 +154,10 @@ func measureStyledTextMac(
     }
     holdRooms(composed)
     adviseAtoms(composed)
+    if let metrics = verticalMetrics(p, composed, runFont(p.strut), lineHeight, offer) {
+      out.pointee = metrics
+      return
+    }
     let width = fittingWidth(offer, composed, p.wrap, &breaks)
     answer(
       measureAttributedMac(
@@ -779,7 +797,7 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
       .font: label.font, .foregroundColor: color, .paragraphStyle: style,
     ]
     if label.spacing != 0 { attrs[.kern] = CGFloat(label.spacing) }
-    if macosHasTypography && label.decoration != 0 {
+    if macosHasTypography && label.decoration != 0 && !drawsColumns(label) {
       for (k, v) in macTextDecoration(label.decoration) { attrs[k] = v }
     }
     let content = NSAttributedString(string: label.text, attributes: attrs)
@@ -802,6 +820,7 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
     if let reader = MacParagraph.reader(self), let label {
       let rect = label.contentRect(bounds)
       if reader.frame != rect { reader.frame = rect }
+      orientReader(reader, label, rect)
       edgeLayers?.layout(self)
     }
     inlineToolTips.sync(self)
@@ -947,6 +966,13 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
           ctx?.clip(to: clip)
         }
         return ctx
+      }
+      if drawsColumns(label) {
+        guard let ctx = bitmap(bounds.width) else { return nil }
+        var area = rect
+        area.origin.y = bitmapHeight - rect.maxY
+        drawColumns(label, makeAttributed(label, ink), area, ctx)
+        return ctx.makeImage()
       }
       let ascii =
         boxPaint == nil && label.decoration == 0 && label.runs.joined == nil

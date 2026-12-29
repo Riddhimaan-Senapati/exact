@@ -132,6 +132,7 @@ fn build_at(
     own.config.app_http = app_http;
     own.config.app_upload = app_upload;
     own.config.app_download = app_download;
+    own.config.app_socket = app_socket(app_bytecode.as_deref(), &own.config.data_actor);
     own.config.app_secrets = ibex_carrier && app_secrets(app_bytecode.as_deref());
     let (dedicated, mut session_archive) = own.select_session_archive(
         compiled.as_ref().map(|((plan, _), _, _)| plan),
@@ -396,7 +397,9 @@ fn build_at(
         own.config.share_preview = commands.share_preview;
         own.config.show_picker = commands.show_picker;
         own.config.motion_transaction = enabled(exact_core_plan::uses_motion_transaction);
-        own.config.reveal_results = commands.reveal_results || commands.selection_results;
+        own.config.motion_results = commands.motion_results;
+        own.config.reveal_results =
+            commands.reveal_results || commands.selection_results || commands.motion_results;
         own.config.text_ranges = commands.text_ranges;
         hooks.field = commands.field;
         own.config.range_frames = enabled(exact_core_plan::uses_range_frame);
@@ -456,6 +459,10 @@ fn build_at(
         // A development host for a canvas links the key route only for an app that hears keys.
         let key_surface = hooks.field_keys && (key_canvas || enabled(selection::key_box));
         sources.disclosure(disclosures, hooks.field || key_surface);
+        sources.swift(
+            disclosures && enabled(exact_core_plan::presentation::has_section_disclosures),
+            "panes/SectionDisclosure",
+        );
         let keys = hooks.field_keys || separator_keys;
         let media = hooks.video || own.config.playback.audio;
         sources.swift(
@@ -567,8 +574,14 @@ fn build_at(
         let mut delivery_header = String::new();
         delivery_json =
             delivery::prepare(app_dir, &mut delivery_header, &mut sources, &own.packages)?;
-        delivery_json =
-            delivery::record_ios_needs(&bundle, delivery_json, &plan, app_dir, &manifest)?;
+        delivery_json = delivery::record_ios_needs(
+            &bundle,
+            delivery_json,
+            &plan,
+            app_dir,
+            &manifest,
+            own.config.app_secrets || origin.as_ref().is_some_and(|app| app.account_secrets),
+        )?;
         own.config.uikit.delivery_check = delivery_json.is_some();
         if let Some(archive) = &mut session_archive {
             archive.update_script = ibex_carrier && delivery_json.is_some();
@@ -724,6 +737,7 @@ fn build_at(
             app_http,
             app_upload,
             app_download,
+            app_socket: own.config.app_socket,
             account_view: account,
             account_windows: origin.as_ref().is_some_and(|o| o.account_windows),
             ..hooks
@@ -852,6 +866,7 @@ fn build_at(
                 &mut header,
                 &mut registry,
                 captured_inputs::LinkSelection {
+                    motion: hooks.motion,
                     native: own.native_inputs(native_hints, worker_engine),
                     reports,
                     development,
@@ -1186,6 +1201,15 @@ fn build_at(
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
         let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);
         if own.config.uikit.delivery_check {
+            if worker_engine || canvas {
+                header += "size_t exact_apple_check_update(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t);\n";
+                let kinds = if canvas {
+                    exact_core_link::kinds(&plan)?.join(" ")
+                } else {
+                    String::new()
+                };
+                registry += &format!("private let deliveryCanvasKinds = {kinds:?}\n");
+            }
             delivery::link_checks(prefix, &mut header, &mut registry);
         }
         hooks.select_foreground_blur(&plan, reloadable, &mut registry, &mut sources);
@@ -1245,6 +1269,10 @@ fn build_at(
         );
         if let Some(target) = app_target {
             share_target::link(&target.json, &identifier, &mut registry, &mut sources);
+        }
+        if own.config.motion_results && hooks.gestures {
+            header += "bool exact_gesture_style_active(void *, uint64_t, uint32_t);\n";
+            sources.swift(true, "motion/GestureResults");
         }
         if own.config.motion_transaction
             && (hooks.transform || hooks.gestures || hooks.vector_motion)
