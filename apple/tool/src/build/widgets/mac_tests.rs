@@ -55,6 +55,7 @@ fn mac_compiles_only_desktop_widgets_and_saves_their_values_and_rows() {
     let plan = contract::compile(APP).unwrap();
     let selected = select(app, &plan).unwrap().unwrap();
     assert!(!selected.has_refresh());
+    assert!(!selected.requires_secrets());
     assert!(selected.saves_values());
     assert!(selected
         .app_swift()
@@ -99,7 +100,7 @@ fn mac_skips_a_bundle_with_no_desktop_family_before_loading_sources() {
 }
 
 #[test]
-fn mac_refuses_an_unavailable_keychain_or_invalid_saved_values() {
+fn mac_refuses_keychain_access_or_invalid_shapes_for_saved_values() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("app.contract"), APP).unwrap();
     let plan = contract::compile(APP).unwrap();
@@ -150,15 +151,23 @@ fn mac_static_widget_needs_no_app_intent_sources_or_metadata() {
     assert!(!selected.app_swift().contains(".rows"));
 }
 
-fn standalone() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn standalone_manifest() -> Value {
     let mut json = manifest();
     json["widgets"][1] = json!({
         "kind": "daily", "families": ["systemMedium"], "component": "Plain",
         "props": "Props", "refresh": "tomorrow", "preview": {"title": "Tomorrow"}
     });
+    json
+}
+
+fn standalone() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("app.contract"), APP).unwrap();
-    fs::write(dir.path().join("app.json"), json.to_string()).unwrap();
+    fs::write(
+        dir.path().join("app.json"),
+        standalone_manifest().to_string(),
+    )
+    .unwrap();
     dir
 }
 
@@ -178,6 +187,7 @@ fn mac_packages_a_callable_refresh_only_for_the_kind_without_a_saved_value() {
         .unwrap()
         .unwrap();
     assert!(selected.has_refresh());
+    assert!(!selected.requires_secrets());
     assert!(selected.saves_values());
     assert!(!selected.app_swift().contains("daily.values"));
     assert!(selected.app_swift().contains("weather.values"));
@@ -290,4 +300,119 @@ fn mac_refuses_missing_mistyped_or_privileged_refreshes_before_linking() {
         error.contains("Unix time zero") && error.contains("no epoch"),
         "{error}"
     );
+}
+
+const AUTHENTICATED: &str = r#"import { read } from "exact:secrets"
+import { fetch } from "exact:http"
+export const grants = `secret.keep token
+net.fetch https://api.example.test`
+export async function tomorrow(now: number) {
+    const token = await read("token")
+    if (token === null) throw new Error("Sign in")
+    const reply = fetch("https://api.example.test/daily", { headers: { Authorization: "Bearer " + token } })
+    return [{date: now, props: {title: String(reply.status)}}]
+}"#;
+
+#[test]
+fn mac_packages_an_authenticated_refresh_without_calling_it() {
+    let dir = standalone();
+    let app = dir.path();
+    let mut manifest = standalone_manifest();
+    manifest["widgets"][1]["requiresSecrets"] = json!(true);
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    fs::write(app.join("app.ts"), AUTHENTICATED).unwrap();
+    let selected = select(app, &contract::compile(APP).unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(selected.requires_secrets());
+    assert!(selected.saves_values());
+    let code = &selected.refreshes["daily"];
+    assert_eq!(
+        exact_js_ibex::secret_grants(code).unwrap(),
+        ["secret.keep token"]
+    );
+    assert_eq!(
+        exact_js_ibex::fetch_grants(code).unwrap(),
+        ["net.fetch https://api.example.test"]
+    );
+}
+
+#[test]
+fn mac_restricts_the_shared_module_to_explicit_authenticated_refreshes() {
+    let dir = standalone();
+    let app = dir.path();
+    let plan = contract::compile(APP).unwrap();
+    let mut manifest = standalone_manifest();
+    manifest["widgets"][1]["requiresSecrets"] = json!(true);
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    for (from, to) in [
+        ("secret.keep token", ""),
+        ("net.fetch https://api.example.test", ""),
+        ("secret.keep token", "secret.keep token user-presence"),
+        ("secret.keep token", "secret.keep token\nclock"),
+        ("secret.keep token", "secret.keep token\nfs.read /data"),
+        ("https://api.example.test", "https:"),
+        ("https://api.example.test", "https://*.example.test"),
+        ("https://api.example.test", "http://api.example.test"),
+        ("https://api.example.test", "local-network"),
+        ("https://api.example.test", "https://127.0.0.1"),
+        ("https://api.example.test", "https://printer.local"),
+    ] {
+        fs::write(app.join("app.ts"), AUTHENTICATED.replacen(from, to, 1)).unwrap();
+        let error = select(app, &plan).unwrap_err();
+        let expected = if from == "secret.keep token" && to.is_empty() {
+            "missing a secret.keep grant"
+        } else {
+            "requiresSecrets"
+        };
+        assert!(error.contains(expected), "{from} -> {to}: {error}");
+    }
+    fs::write(
+        app.join("app.ts"),
+        AUTHENTICATED.replace("now: number", "now: string"),
+    )
+    .unwrap();
+    let error = select(app, &plan).unwrap_err();
+    assert!(
+        error.contains("string") && error.contains("number"),
+        "{error}"
+    );
+
+    fs::write(
+        app.join("app.ts"),
+        "export const grants = `secret.keep token\nnet.fetch https://api.example.test`
+         export function tomorrow(now: number) { return [{date: now, props: {title: 'Today'}}] }",
+    )
+    .unwrap();
+    let error = select(app, &plan).unwrap_err();
+    assert!(error.contains("requiresSecrets"), "{error}");
+
+    fs::write(app.join("app.ts"), AUTHENTICATED).unwrap();
+    let with_header = format!(
+        r#"source account() -> string:
+  url "https://api.example.test/account"
+  header "Authorization" "Bearer {{secret:token}}"
+{APP}"#
+    );
+    let with_header = with_header.replace(
+        "  state label",
+        "  resource me = account() as shape string\n  state label",
+    );
+    let header_plan = contract::compile(&with_header).unwrap();
+    let error = select(app, &header_plan).unwrap_err();
+    assert!(error.contains("reserved by a request header"), "{error}");
+
+    let mut actor = manifest.clone();
+    actor["dataActor"] = json!({"scope": "session-reset", "sources": ["tomorrow"]});
+    fs::write(app.join("app.json"), actor.to_string()).unwrap();
+    let error = select(app, &plan).unwrap_err();
+    assert!(error.contains("dataActor"), "{error}");
+
+    manifest["widgets"][0]["refresh"] = json!("tomorrow");
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    let error = select(app, &plan).unwrap_err();
+    assert!(error.contains("share app.ts"), "{error}");
+    manifest["widgets"][0]["requiresSecrets"] = json!(true);
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    assert!(select(app, &plan).unwrap().unwrap().requires_secrets());
 }

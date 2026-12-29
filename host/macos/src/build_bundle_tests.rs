@@ -906,3 +906,84 @@ component Reading:
         "{error}"
     );
 }
+
+#[test]
+fn a_standalone_widget_only_needs_a_second_profile_for_its_own_grants() {
+    use crate::{build::record_signing_plan, MacosBuildOptions};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut app = serde_json::json!({
+        "app":{"name":"Shelf", "id":"org.example.shelf"},
+        "host":{"macos":{"appGroups":["group.org.example.unrelated"]}},
+        "widgets":[{"kind":"reading","families":["systemSmall"],"component":"Book",
+          "props":"Props","refresh":"reading","preview":{"title":"Book"}}]
+    });
+    fs::write(
+        dir.join("app.contract"),
+        r#"type Props = { title: string }
+component App
+  view
+    text "Shelf"
+component Book
+  props
+    title: string
+  view
+    text title
+"#,
+    )
+    .unwrap();
+    let plan = |app: &serde_json::Value, options: &MacosBuildOptions| {
+        fs::write(dir.join("app.json"), app.to_string()).unwrap();
+        let mut plan = serde_json::json!({});
+        let mut blockers = Vec::new();
+        record_signing_plan(&mut plan, dir, options, false, &mut blockers).unwrap();
+        (plan["entitlements"].as_str().unwrap().to_owned(), blockers)
+    };
+    let profile = MacosBuildOptions {
+        release: true,
+        signing_identity: Some("A".repeat(64)),
+        provisioning_profile: Some("Mac.provisionprofile".into()),
+        ..Default::default()
+    };
+    fs::write(
+        dir.join("app.ts"),
+        "export function reading(now: number) { return [{date: now, props: {title:'Book'}}] }",
+    )
+    .unwrap();
+    let (xml, blockers) = plan(&app, &profile);
+    assert!(blockers.is_empty(), "{blockers:?}");
+    assert!(xml.contains("group.org.example.unrelated"));
+    assert!(!xml.contains("keychain-access-groups") && !xml.contains("org.example.shelf.widgets"));
+
+    app.as_object_mut().unwrap().remove("host");
+    app["widgets"][0]["requiresSecrets"] = true.into();
+    fs::write(dir.join("app.ts"), r#"import { read } from "exact:secrets"
+import { fetch } from "exact:http"
+export const grants = `secret.keep token
+net.fetch https://api.example.test`
+export async function reading(now: number) {
+  const token = await read("token")
+  if (!token) return []
+  const reply = fetch("https://api.example.test/book", {headers: {Authorization: "Bearer " + token}})
+  return [{date: now, props: {title: String(reply.status)}}]
+}"#).unwrap();
+    let (_, blockers) = plan(&app, &profile);
+    assert!(
+        blockers.iter().any(|b| b.contains("two profiles")),
+        "{blockers:?}"
+    );
+    let (xml, blockers) = plan(
+        &app,
+        &MacosBuildOptions {
+            release: true,
+            unsigned: true,
+            ..Default::default()
+        },
+    );
+    assert!(blockers.is_empty(), "{blockers:?}");
+    assert!(
+        xml.contains("keychain-access-groups")
+            && xml.contains("$(AppIdentifierPrefix)org.example.shelf")
+    );
+    assert!(!xml.contains("application-groups") && !xml.contains("network.client"));
+}

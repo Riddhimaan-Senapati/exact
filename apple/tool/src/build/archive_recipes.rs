@@ -166,8 +166,11 @@ pub fn mac_widget_archive(
     minimum_os: &str,
     release: bool,
     refresh: bool,
+    authenticated: bool,
 ) -> Result<PathBuf> {
-    let directory = if refresh {
+    let directory = if authenticated {
+        "target/mac-widget-auth"
+    } else if refresh {
         "target/mac-widget-ibex"
     } else {
         "target/mac-widget"
@@ -178,6 +181,10 @@ pub fn mac_widget_archive(
     }
     let mut flags = Vec::new();
     catalogue_flags(&mut flags, "rust-native", true);
+    flags.extend(cfgs([
+        (authenticated, "exact_app_http"),
+        (authenticated, "exact_app_secrets"),
+    ]));
     flags.extend_from_slice(release_size_flags(target, !release));
     push_rustflags(&mut args, &flags);
     push_quick(&mut args, !release);

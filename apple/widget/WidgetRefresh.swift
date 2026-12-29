@@ -11,10 +11,16 @@ func refreshWidget(_ kind: String, at date: Date) -> String? {
   let capacity = output.count
   let count = plan.withUnsafeBytes { plan in
     ibc.withUnsafeBytes { ibc in
-      exact_widget_refresh(
-        plan.bindMemory(to: UInt8.self).baseAddress, plan.count,
-        ibc.bindMemory(to: UInt8.self).baseAddress, ibc.count, date.timeIntervalSince1970 * 1000,
-        &output, capacity)
+      let source = plan.bindMemory(to: UInt8.self).baseAddress
+      let code = ibc.bindMemory(to: UInt8.self).baseAddress
+      let now = date.timeIntervalSince1970 * 1000
+      #if EXACT_WIDGET_AUTH
+        return exact_widget_refresh_signed(
+          source, plan.count, code, ibc.count, now, &output, capacity, startIbexHTTP,
+          controlIbexHTTP)
+      #else
+        return exact_widget_refresh(source, plan.count, code, ibc.count, now, &output, capacity)
+      #endif
     }
   }
   guard count >= 0 else {

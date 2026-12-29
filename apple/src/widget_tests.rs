@@ -139,8 +139,7 @@ fn the_state_of_an_activity_is_its_json() {
     }
 }
 
-#[test]
-fn standalone_refresh_uses_the_declared_source_and_only_the_supplied_clock() {
+fn departures(requires_secrets: bool) -> Vec<u8> {
     let widget = contract::Widget {
         kind: "departures".into(),
         title: None,
@@ -150,7 +149,7 @@ fn standalone_refresh_uses_the_declared_source_and_only_the_supplied_clock() {
         component: "Card".into(),
         props: "Props".into(),
         refresh: "nextTrains".into(),
-        requires_secrets: false,
+        requires_secrets,
         preview: serde_json::json!({"title": "Preview"}),
         configuration: None,
     };
@@ -167,6 +166,12 @@ component Card:
     let snapshot = contract::snapshot::compile(source, &widget).unwrap();
     let mut plan = b"departures\0".to_vec();
     plan.extend(snapshot.encode());
+    plan
+}
+
+#[test]
+fn standalone_refresh_uses_the_declared_source_and_only_the_supplied_clock() {
+    let plan = departures(false);
     let module = exact_js_ibex_compile::compile_module(
         "widget.ts",
         r#"export function nextTrains(now: number) {
@@ -204,4 +209,99 @@ component Card:
     assert!(call(&plan, 100., &mut out[..1]) < 0);
     assert!(call(&plan[1..], 100., &mut out) < 0);
     assert_eq!(out, [0; 128]);
+}
+
+#[test]
+fn signed_standalone_refresh_reads_only_declared_secrets_and_cannot_change_them() {
+    use exact_js_ibex::capsec_carriers::{CarrierError, HttpRequest, HttpResponse, HttpTransport};
+    use exact_js_ibex::capsec_secrets::SecretStore;
+    use std::net::IpAddr;
+    use std::sync::Arc;
+
+    struct Store;
+    impl SecretStore for Store {
+        fn read(&self, name: &str) -> Result<Option<String>, String> {
+            assert_eq!(name, "token");
+            Ok(Some("fake-credential".into()))
+        }
+
+        fn write(&self, _: &str, _: Option<Option<&str>>, _: Option<&str>) -> Result<bool, String> {
+            panic!("a widget changed a secret")
+        }
+
+        fn protect(&self, _: &str, _: &str) -> bool {
+            panic!("a widget requested user presence")
+        }
+    }
+
+    struct Server;
+    impl HttpTransport for Server {
+        fn resolve_ips(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+            assert_eq!(host, "api.example.test");
+            Ok(vec![IpAddr::from([93, 184, 216, 34])])
+        }
+
+        fn send_hop(
+            &self,
+            request: &HttpRequest,
+            _: IpAddr,
+            reserve: &mut dyn FnMut(usize) -> Result<(), CarrierError>,
+        ) -> Result<HttpResponse<Box<dyn std::io::Read>>, CarrierError> {
+            assert_eq!(request.url, "https://api.example.test/next");
+            assert!(request.headers.iter().any(|(key, value)| {
+                key.eq_ignore_ascii_case("authorization") && value == "Bearer fake-credential"
+            }));
+            reserve(3)?;
+            Ok(HttpResponse {
+                status: 203,
+                headers: vec![],
+                body: Box::new(std::io::empty()),
+            })
+        }
+    }
+
+    let source = r#"import { read, write, remove } from "exact:secrets";
+import { fetch } from "exact:http";
+async function nextTrains(now) {
+    const token = await read("token");
+    if (now === 1) return [{date: now, props: {title: token}}];
+    try { await write("token", "changed"); return []; }
+    catch (e) { if (e.code !== "CAP_DENIED") throw e; }
+    try { await remove("token"); return []; }
+    catch (e) { if (e.code !== "CAP_DENIED") throw e; }
+    try { await read("other"); return []; }
+    catch (e) { if (e.code !== "CAP_DENIED") throw e; }
+    const reply = fetch("https://api.example.test/next", {headers: {Authorization: "Bearer " + token}});
+    return [{date: now, props: {title: String(reply.status)}}];
+}
+export { nextTrains };"#;
+    let range = source.rfind("export {").unwrap()..source.len();
+    let exports = [("nextTrains".into(), "nextTrains".into())];
+    let input = exact_js_ibex_compile::BundleInput::admit(source, range.clone(), &exports)
+        .unwrap()
+        .with_http()
+        .with_secrets();
+    let module =
+        exact_js_ibex_compile::compile_bundle("app.bundle.mjs", &input, Some(range)).unwrap();
+    let plan = departures(true);
+    let run = |now, fetch: &str, secret: &str| {
+        let module = module
+            .clone()
+            .with_fetch_grants(&[fetch.into()])
+            .with_secret_grants(&[secret.into()])
+            .confined_stateless();
+        assert!(refresh(&plan, &module.bytes, now).is_none());
+        auth::signed_refresh(&plan, &module.bytes, now, Arc::new(Store), Arc::new(Server))
+    };
+    let https = "net.fetch https://api.example.test";
+    let keep = "secret.keep token";
+    assert_eq!(
+        run(100., https, keep).as_deref(),
+        Some("100 [\"{title:s,}\",[\"203\"]]\n")
+    );
+    assert!(run(1., https, keep).is_none());
+    assert!(run(100., https, "secret.keep token user-presence").is_none());
+    assert!(run(100., "net.fetch https://*.example.test", keep).is_none());
+    assert!(run(100., "net.fetch http://api.example.test", keep).is_none());
+    assert!(run(100., "net.fetch https://other.example.test", keep).is_none());
 }

@@ -9,6 +9,7 @@ pub struct MacWidgets {
     entries: Entries,
     kinds: Vec<contract::EntityKind>,
     refreshes: BTreeMap<String, Arc<[u8]>>,
+    requires_secrets: bool,
     app_swift: String,
 }
 
@@ -38,20 +39,30 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
     object.remove("live_activities");
     object.remove("watch");
     let widgets = manifest.widgets()?;
-    if let Some(widget) = widgets.iter().find(|w| w.requires_secrets) {
-        return Err(format!(
-            "Widget {} requires secrets. Mac widgets cannot access the app's keychain. \
-             Remove this widget or use a refresh that needs no secrets and omit requiresSecrets.",
-            widget.kind
-        ));
-    }
     let entries = super::entries(app_dir, &manifest).map_err(|e| e.to_string())?;
     let (saved, offered) =
         super::saved_values(&entries, &manifest, plan).map_err(|e| e.to_string())?;
-    let standalone: Vec<_> = widgets
-        .iter()
-        .filter(|w| !saved.iter().any(|row| row.kind == w.kind))
-        .collect();
+    let mut standalone = Vec::new();
+    for widget in &widgets {
+        if !saved.iter().any(|row| row.kind == widget.kind) {
+            standalone.push(widget);
+        } else if widget.requires_secrets {
+            return Err(format!(
+                "Widget {} reads a saved app value. Remove requiresSecrets. Only a standalone \
+                 app.ts refresh can request keychain access.",
+                widget.kind
+            ));
+        }
+    }
+    // Every standalone kind runs the same module with the same grants.
+    let requires_secrets = standalone.iter().any(|w| w.requires_secrets);
+    if requires_secrets && standalone.iter().any(|w| !w.requires_secrets) {
+        return Err(
+            "All standalone Mac widgets share app.ts. Set requiresSecrets on every \
+            standalone widget or remove it and the grants from app.ts."
+                .into(),
+        );
+    }
     let app_swift = if saved.is_empty() && offered.is_empty() {
         String::new()
     } else {
@@ -69,18 +80,34 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let code = compile_refreshes(app_dir, &entries, plan).map_err(|why| {
+        let code = compile_refreshes(
+            app_dir,
+            &entries,
+            plan,
+            requires_secrets.then_some(&manifest),
+        )
+        .map_err(|why| {
+            let limits = if requires_secrets {
+                ""
+            } else {
+                " without grants, network access or secrets"
+            };
             format!(
-                "Mac widget refresh {names}: {why} Export the refresh from app.ts without grants, \
-             network access or secrets. Use Unix milliseconds for both times. \
+                "Mac widget refresh {names}: {why} Export the refresh from app.ts{limits}. \
+             Use Unix milliseconds for both times. \
              Alternatively, set `refresh` to the name of a root app value."
             )
         })?;
         for widget in standalone {
-            probe(&entries[&widget.kind].plan, &code).map_err(|why| {
+            check_refresh(&entries[&widget.kind].plan, &code, requires_secrets).map_err(|why| {
+                let failure = if requires_secrets {
+                    "has an invalid signature"
+                } else {
+                    "failed at Unix time zero"
+                };
                 format!(
-                    "Mac widget {}: `{}` in app.ts failed at Unix time zero. \
-                 Return the declared list of dated {} values. {why}",
+                    "Mac widget {}: `{}` in app.ts {failure}. \
+                     Return the declared list of dated {} values. {why}",
                     widget.kind, widget.refresh, widget.props
                 )
             })?;
@@ -91,27 +118,62 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
         entries,
         kinds: manifest.entity_kinds(&widgets)?,
         refreshes,
+        requires_secrets,
         app_swift,
     }))
 }
 
-fn compile_refreshes(dir: &Path, entries: &Entries, app: &Plan) -> Result<Arc<[u8]>, String> {
-    use exact_js_ts_build::{build_app, check_app_grants, compile_to_ibc, BuildMode, BuildRequest};
+fn compile_refreshes(
+    dir: &Path,
+    entries: &Entries,
+    app: &Plan,
+    authenticated: Option<&contract::Manifest>,
+) -> Result<Arc<[u8]>, String> {
+    use exact_js_ts_build::{
+        build_app, calls, check_app_grants, compile_to_ibc, BuildMode, BuildRequest,
+    };
     let text =
         fs::read_to_string(dir.join("app.ts")).map_err(|e| format!("Cannot read app.ts: {e}."))?;
-    if check_app_grants(&text)
+    let grants = check_app_grants(&text)
         .map_err(|e| e.message)?
-        .is_some_and(|g| !g.lines.trim().is_empty())
-    {
+        .map(|g| g.lines)
+        .unwrap_or_default();
+    let sources = contract::snapshot::source_plan(entries, app)?;
+    let declarations = contract::typescript(&sources)?;
+    let expected = exact_core_plan::app_sources(&sources);
+    if let Some(manifest) = authenticated {
+        if !manifest.data_actor().is_empty() {
+            return Err("Remove dataActor to run a stateless widget refresh.".into());
+        }
+        check_widget_grants(&grants)?;
+        let reserved = calls::Reservations {
+            auth: manifest.auth()?.map(|auth| auth.secret),
+            headers: exact_core_plan::secret_header_names(app),
+        };
+        let bytes = calls::compile_app_keeping_secrets(
+            dir,
+            &declarations,
+            &expected,
+            true,
+            &Default::default(),
+            &[],
+            &reserved,
+        )?;
+        // The compiler drops unused capabilities and names reserved by the app.
+        let mut carried = exact_js_ibex::secret_grants(&bytes).map_err(|e| e.to_string())?;
+        carried.extend(exact_js_ibex::fetch_grants(&bytes).map_err(|e| e.to_string())?);
+        check_widget_grants(&carried.join("\n"))?;
+        return Ok(bytes.into());
+    }
+    if !grants.trim().is_empty() {
         return Err("Remove the grants from app.ts.".into());
     }
-    let sources = contract::snapshot::source_plan(entries, app)?;
     let bundle = build_app(
         &BuildRequest {
             app_dir: dir,
             entry_file: "app.ts",
-            contract_dts: &contract::typescript(&sources)?,
-            expected_sources: &exact_core_plan::app_sources(&sources),
+            contract_dts: &declarations,
+            expected_sources: &expected,
             dep_root: None,
             grants: Default::default(),
             mode: BuildMode::Release,
@@ -124,7 +186,38 @@ fn compile_refreshes(dir: &Path, entries: &Entries, app: &Plan) -> Result<Arc<[u
     Ok(compile_to_ibc(&bundle)?.into())
 }
 
-fn probe(plan: &Plan, code: &[u8]) -> Result<(), String> {
+fn check_widget_grants(lines: &str) -> Result<(), String> {
+    use exact_grants::{is_cloud_metadata, is_local_network, line_presence, Grant, GrantSet};
+    let mut secret = false;
+    let mut fetch = false;
+    let allowed = "Declare only secret.keep names without a presence policy and net.fetch \
+        grants for explicit, non-local HTTPS origins. A widget with requiresSecrets needs both.";
+    if lines.lines().any(|line| line_presence(line).is_some()) {
+        return Err(allowed.into());
+    }
+    for grant in GrantSet::parse(lines)
+        .map_err(|why| format!("{why}. {allowed}"))?
+        .iter()
+    {
+        match grant {
+            Grant::SecretKeep(_) => secret = true,
+            Grant::Fetch(origin)
+                if origin.scheme == "https"
+                    && !is_local_network(&origin.host, true)
+                    && !is_cloud_metadata(&origin.host) =>
+            {
+                fetch = true
+            }
+            _ => return Err(allowed.into()),
+        }
+    }
+    if !secret || !fetch {
+        return Err(allowed.into());
+    }
+    Ok(())
+}
+
+fn check_refresh(plan: &Plan, code: &[u8], requires_secrets: bool) -> Result<(), String> {
     use exact_js_ibex::{signatures_from_plan, IbexRuntime};
     let source = plan.source(
         plan.snapshot_refresh
@@ -134,6 +227,10 @@ fn probe(plan: &Plan, code: &[u8]) -> Result<(), String> {
     let name = plan.str(source.name);
     if !signatures.contains_key(name) {
         return Err("Choose a refresh name outside the reserved `exact` prefix.".into());
+    }
+    // A build has neither the user's keychain nor permission to send a request.
+    if requires_secrets {
+        return Ok(());
     }
     let config = exact_js_api::EngineConfig {
         memory_limit_bytes: 8 << 20,
@@ -160,6 +257,10 @@ impl MacWidgets {
 
     pub fn has_refresh(&self) -> bool {
         !self.refreshes.is_empty()
+    }
+
+    pub fn requires_secrets(&self) -> bool {
+        self.requires_secrets
     }
 
     pub fn saves_values(&self) -> bool {

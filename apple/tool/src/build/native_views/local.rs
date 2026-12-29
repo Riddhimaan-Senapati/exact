@@ -998,7 +998,11 @@ impl Packages {
 
     /// A Mac app needs a provisioning profile for these entitlements.
     pub fn needs_profile(&self) -> bool {
-        self.refuses_dev_host() || self.passkey_domain.is_some()
+        self.refuses_dev_host()
+            || self.passkey_domain.is_some()
+            || self
+                .declared_widgets()
+                .is_some_and(|w| w.requires_secrets())
     }
 
     pub fn can_reuse_host(&self) -> bool {

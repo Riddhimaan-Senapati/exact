@@ -99,16 +99,13 @@ pub unsafe extern "C" fn exact_widget_choose(
 }
 
 #[cfg(any(feature = "ibex-carrier", test))]
-fn refresh(plan: &[u8], ibc: &[u8], now_ms: f64) -> Option<String> {
-    use exact_js_api::EngineConfig;
-    use exact_js_ibex::{signatures_from_plan, IbexRuntime};
-    use exact_plan::{Plan, TypeKind, Value};
+fn refresh_plan(plan: &[u8]) -> Option<exact_plan::Plan> {
+    use exact_plan::{Plan, TypeKind};
 
     let mut parts = plan.splitn(2, |byte| *byte == 0);
     let kind = std::str::from_utf8(parts.next()?).ok()?;
     let plan = Plan::decode_snapshot(parts.next()?, kind).ok()?;
     let source = plan.source(plan.snapshot_refresh?);
-    let name = plan.str(source.name);
     let param = plan.source_param(source.params.iter().next()?);
     if source.params.len != 1 || plan.type_(param.ty).kind != TypeKind::Number {
         return None;
@@ -134,20 +131,41 @@ fn refresh(plan: &[u8], ibc: &[u8], now_ms: f64) -> Option<String> {
     {
         return None;
     }
-    let signatures = signatures_from_plan(&plan).ok()?;
-    let config = EngineConfig {
+    Some(plan)
+}
+
+#[cfg(any(feature = "ibex-carrier", test))]
+fn refresh_config() -> exact_js_api::EngineConfig {
+    exact_js_api::EngineConfig {
         memory_limit_bytes: 8 << 20,
         runaway_timeout_ms: 500,
         grant_limit: Some(Default::default()),
         ..Default::default()
-    };
-    let mut runtime =
-        IbexRuntime::from_bytecode("widget.ibc", ibc.to_vec(), signatures, config).ok()?;
-    let value = runtime.call(name, &[Value::Number(now_ms)]).ok()?;
-    if !value.conforms(&plan, source.ty) {
+    }
+}
+
+#[cfg(any(feature = "ibex-carrier", test))]
+fn timeline(plan: &exact_plan::Plan, value: exact_plan::Value) -> Option<String> {
+    let ty = plan.source(plan.snapshot_refresh?).ty;
+    if !value.conforms(plan, ty) {
         return None;
     }
-    exact_plan_observe::save_widget_value(&plan, source.ty, &value)
+    exact_plan_observe::save_widget_value(plan, ty, &value)
+}
+
+#[cfg(any(feature = "ibex-carrier", test))]
+fn refresh(plan: &[u8], ibc: &[u8], now_ms: f64) -> Option<String> {
+    use exact_js_ibex::{signatures_from_plan, IbexRuntime};
+    let plan = refresh_plan(plan)?;
+    let name = plan.str(plan.source(plan.snapshot_refresh?).name);
+    let signatures = signatures_from_plan(&plan).ok()?;
+    let mut runtime =
+        IbexRuntime::from_bytecode("widget.ibc", ibc.to_vec(), signatures, refresh_config())
+            .ok()?;
+    let value = runtime
+        .call(name, &[exact_plan::Value::Number(now_ms)])
+        .ok()?;
+    timeline(&plan, value)
 }
 
 /// Run the snapshot's refresh without an app session. The plan follows the NUL-terminated
@@ -167,12 +185,31 @@ pub unsafe extern "C" fn exact_widget_refresh(
     out: *mut u8,
     capacity: usize,
 ) -> isize {
+    run_refresh(
+        (plan, plan_len),
+        (ibc, ibc_len),
+        now_ms,
+        out,
+        capacity,
+        refresh,
+    )
+}
+
+#[cfg(any(feature = "ibex-carrier", test))]
+unsafe fn run_refresh(
+    (plan, plan_len): (*const u8, usize),
+    (ibc, ibc_len): (*const u8, usize),
+    now_ms: f64,
+    out: *mut u8,
+    capacity: usize,
+    run: impl FnOnce(&[u8], &[u8], f64) -> Option<String>,
+) -> isize {
     if plan.is_null() || ibc.is_null() || out.is_null() || !now_ms.is_finite() {
         return -1;
     }
     let plan = std::slice::from_raw_parts(plan, plan_len);
     let ibc = std::slice::from_raw_parts(ibc, ibc_len);
-    let Some(text) = refresh(plan, ibc, now_ms) else {
+    let Some(text) = run(plan, ibc, now_ms) else {
         return -1;
     };
     if text.len() > capacity {
@@ -181,6 +218,18 @@ pub unsafe extern "C" fn exact_widget_refresh(
     out.copy_from_nonoverlapping(text.as_ptr(), text.len());
     text.len() as isize
 }
+
+#[cfg(any(
+    test,
+    all(
+        feature = "ibex-carrier",
+        exact_app_http,
+        exact_app_secrets,
+        target_os = "macos"
+    )
+))]
+#[path = "widget_auth.rs"]
+mod auth;
 
 #[cfg(test)]
 #[path = "widget_tests.rs"]

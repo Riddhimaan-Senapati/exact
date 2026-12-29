@@ -103,6 +103,13 @@ pub(super) fn embed(
             let settings = generated.join("WidgetGroup.swift");
             let value = group.map_or("nil".into(), |id| format!("{id:?}"));
             let mut swift = format!("let macWidgetGroup: String? = {value}\n");
+            if declared.requires_secrets() {
+                args.extend(strings(&["-D", "EXACT_WIDGET_AUTH"]));
+                args.extend(path_args([
+                    exact_apple_tool::root().join("apple/native-views/HttpSender.swift")
+                ]));
+                swift.push_str(exact_apple_tool::build::http_reader_link(false));
+            }
             if declared.has_refresh() {
                 args.extend(path_args([
                     exact_apple_tool::root().join("apple/widget/WidgetRefresh.swift")
@@ -116,6 +123,7 @@ pub(super) fn embed(
                 &config.minimum_os,
                 options.release,
                 declared.has_refresh(),
+                declared.requires_secrets(),
             )
             .map_err(|e| e.to_string())?;
             args.extend(path_args([settings, archive]));
@@ -155,7 +163,25 @@ pub(super) fn embed(
     }
     let mut grants = local::Packages::default();
     grants.entitlements.insert("com.apple.security.app-sandbox");
-    let plist = crate::plist::module_entitlements(&grants, &id, !options.release, groups);
+    let authenticated = packages
+        .declared_widgets()
+        .is_some_and(|w| w.requires_secrets());
+    if authenticated {
+        grants
+            .entitlements
+            .insert("com.apple.security.network.client");
+        // The Apple HTTP sender connects URLSession to a single-use loopback relay.
+        grants
+            .entitlements
+            .insert("com.apple.security.network.server");
+    }
+    let plist = crate::plist::bundle_entitlements(
+        &grants,
+        &id,
+        !options.release,
+        groups,
+        authenticated.then_some(config.bundle_id.as_str()),
+    );
     let path = if options.unsigned {
         resources.join("ExactWidgets.entitlements")
     } else {

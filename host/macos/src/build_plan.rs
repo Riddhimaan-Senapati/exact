@@ -209,6 +209,10 @@ pub(super) fn check_groups(
     options: &MacosBuildOptions,
     packages: &local::Packages,
 ) -> Result<(), BuildError> {
+    let widgets = packages.declared_widgets();
+    if widgets.is_some_and(|w| w.requires_secrets()) && (!options.unsigned || !options.release) {
+        return Err(BuildError::GroupProfile("A widget that reads the Keychain needs two profiles. Build with --release --unsigned and sign both bundles externally.".into()));
+    }
     let Some(first) = groups.first() else {
         return Ok(());
     };
@@ -225,10 +229,18 @@ pub(super) fn check_groups(
     }
     let identity = package::identity(options.signing_identity.as_deref());
     if let Some(group) = groups.iter().find(|id| id.starts_with("group.")) {
-        if packages.declared_widgets().is_some() && (!options.unsigned || identity.is_some()) {
+        if widgets.is_some_and(|w| w.saves_values())
+            && !groups.iter().any(|id| !id.starts_with("group."))
+            && (!options.unsigned || identity.is_some())
+        {
             return Err(BuildError::GroupProfile(format!("Mac widgets need a shared App Group. Set host.macos.appGroups to include a team-prefixed group and sign with that team, or build with --release --unsigned and sign both bundles with profiles for {group}.")));
         }
-        if options.provisioning_profile.is_some() && packages.mac_widgets.is_some() {
+        if options.provisioning_profile.is_some()
+            && matches!(
+                packages.mac_widgets.as_deref(),
+                Some(local::MacWidgets::Own(_))
+            )
+        {
             return Err(BuildError::GroupProfile(format!(
                 "host.macos.widgetBundle needs its own provisioning profile for App Group {group}. Build with --unsigned and sign the widget and app externally."
             )));
