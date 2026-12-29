@@ -203,7 +203,7 @@ function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
     (skip?.isConnected?', [data-k='+pane(skip)+']':'');
   /*}else{*/if(r.inert||r.hidden)return[];/*}split-top*/
   /*single-scroller{*/const n=r.querySelector(routeScrollQuery);return n?[n]:[];/*}else{*/
-  /*svg-scroll{*/const nodes=/*}else{*/return /*}svg-scroll*//*site-filter{*/Array.from(r.querySelectorAll('[data-k]')).filter(node=>{
+  /*svg-scroll{*/const nodes=/*}else{*/return /*}svg-scroll*//*site-filter{*/Array.prototype.filter.call(r.querySelectorAll('[data-k]'),node=>{
     if(!routeSites.test(Element.prototype.getAttribute.call(node,'data-k')))return false;
     const parent=Element.prototype.closest.call(node,blocked);
     return parent===r||!r.contains(parent);
