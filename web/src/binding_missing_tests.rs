@@ -62,6 +62,11 @@ fn seeded_missing_dependency_names_its_reader() {
             contract::compile_path_mapped_with_omissions(&entry, true).unwrap();
         let runner = crate::projection::boot(compiled, "/").unwrap();
         let plan = Plan::new(runner.plan());
+        {
+            // An unrelated refusal must not inspect any reader's slot dependencies.
+            let _slots = plan.facts.slot_reads.borrow_mut();
+            assert!(range(&plan, &map, &request.app, "unknown image").is_none());
+        }
         let slot = plan.slots.iter().position(|row| plan.str(row.name) == "pick");
         let mut published = crate::active::reached(&plan).slots.clone();
         published.retain(|&id| Some(id as usize) != slot);
