@@ -2,9 +2,24 @@ use super::segment::{Segment, LOOKAHEAD, REFILL};
 use super::*;
 
 pub(super) struct Transport {
-    inputs: [Value; 4],
+    pattern: Pattern,
     anchor: Segment,
     until: f64,
+}
+
+#[derive(PartialEq)]
+struct Pattern {
+    bpm: f64,
+    start: f64,
+    intro: Vec<Step>,
+    tracks: Vec<(f64, Vec<Step>)>,
+}
+
+#[derive(PartialEq)]
+struct Step {
+    beat: f64,
+    src: String,
+    gain: f64,
 }
 
 type Failure = &'static str;
@@ -29,21 +44,19 @@ fn fields(v: &Value) -> Result<&[Value], Failure> {
     Ok(items.as_slice())
 }
 
-impl Transport {
-    fn hits<'a>(
-        &'a self,
-        now: f64,
-        end: f64,
-        edited: bool,
-    ) -> Result<Vec<(f64, &'a [Value])>, Failure> {
-        let mut hits = Vec::new();
-        let from = self.until.max(now);
-        let [tracks, _, start, intro] = &self.inputs;
-        let mut add = |base: f64, span: f64, steps: &'a Value| -> Result<(), Failure> {
+impl Pattern {
+    fn read([tracks, bpm, start, intro]: &[Value; 4]) -> Result<Self, Failure> {
+        let bpm = number(bpm)?;
+        let start = number(start)?;
+        if !(30. ..=300.).contains(&bpm) || !(-4. ..=0.).contains(&start) {
+            return Err("Unsupported sequence tempo or count-in");
+        }
+        let read = |span: f64, steps: &Value| -> Result<Vec<Step>, Failure> {
             let steps = list(steps)?;
             if steps.len() > 128 {
                 return Err("Too many sequence steps");
             }
+            let mut result = Vec::with_capacity(steps.len());
             for step in steps {
                 let row = fields(step)?;
                 let [beat, src, gain, group, _, _, _, _, haptic] = row else {
@@ -52,31 +65,34 @@ impl Transport {
                 let beat = number(beat)?;
                 if beat < 0.
                     || beat >= span
-                    || src.as_str().is_none()
                     || group.as_str() != Some("")
                     || haptic.as_str() != Some("")
                 {
                     return Err("Unsupported sequence step");
                 }
-                number(gain)?;
-                let at = self.anchor.time(base + beat);
-                if from <= at && at < end && !(edited && at == now) {
-                    if hits.len() == 256 {
-                        return Err("Too many sequence hits");
-                    }
-                    hits.push((at, row));
-                }
+                result.push(Step {
+                    beat,
+                    src: src.as_str().ok_or("Invalid sequence sound")?.to_owned(),
+                    gain: number(gain)?,
+                });
             }
-            Ok(())
+            Ok(result)
         };
-        let start = number(start)?;
-        if start < 0. {
-            add(start, -start, intro)?;
-        }
+        let intro = if start < 0. {
+            read(-start, intro)?
+        } else {
+            Vec::new()
+        };
         let tracks = list(tracks)?;
         if tracks.len() > 32 {
             return Err("Too many sequence tracks");
         }
+        let mut pattern = Self {
+            bpm,
+            start,
+            intro,
+            tracks: Vec::with_capacity(tracks.len()),
+        };
         for track in tracks {
             let [beats, loops, offset, output, steps] = fields(track)? else {
                 return Err("Invalid sequence track");
@@ -89,10 +105,39 @@ impl Transport {
             {
                 return Err("Unsupported sequence track");
             }
+            pattern.tracks.push((length, read(length, steps)?));
+        }
+        Ok(pattern)
+    }
+}
+
+impl Transport {
+    fn hits<'a>(
+        &'a self,
+        now: f64,
+        end: f64,
+        edited: bool,
+    ) -> Result<Vec<(f64, &'a Step)>, Failure> {
+        let mut hits = Vec::new();
+        let from = self.until.max(now);
+        let mut add = |base: f64, steps: &'a [Step]| -> Result<(), Failure> {
+            for step in steps {
+                let at = self.anchor.time(base + step.beat);
+                if from <= at && at < end && !(edited && at == now) {
+                    if hits.len() == 256 {
+                        return Err("Too many sequence hits");
+                    }
+                    hits.push((at, step));
+                }
+            }
+            Ok(())
+        };
+        add(self.pattern.start, &self.pattern.intro)?;
+        for (length, steps) in &self.pattern.tracks {
             let first = (self.anchor.beat_at(from) / length).floor() as i64;
             let last = (self.anchor.beat_at(end) / length).ceil() as i64;
             for k in first.saturating_sub(1).max(0)..=last.saturating_add(1) {
-                add(k as f64 * length, length, steps)?;
+                add(k as f64 * length, steps)?;
             }
         }
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -101,6 +146,11 @@ impl Transport {
 }
 
 impl Voices {
+    pub fn set_sequence_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+        self.stopped |= hidden && self.transport.is_some();
+    }
+
     pub fn next_sequence_wake(&self) -> Option<f64> {
         self.transport.as_ref().map(|t| t.until - REFILL)
     }
@@ -127,12 +177,19 @@ impl Voices {
         inputs: Result<Option<[Value; 4]>, Failure>,
         ops: &mut Vec<Op>,
     ) {
-        let result = inputs.and_then(|v| match v {
-            Some(args) => self.fill(plan, now, args, ops),
-            None => {
-                self.transport = None;
-                self.retract(now, true, ops);
-                Ok(())
+        let result = inputs.and_then(|v| {
+            if v.is_none() {
+                self.stopped = false;
+            } else if self.hidden {
+                self.stopped = true;
+            }
+            match v.filter(|_| !self.stopped) {
+                Some(args) => self.fill(plan, now, args, ops),
+                None => {
+                    self.transport = None;
+                    self.retract(now, true, ops);
+                    Ok(())
+                }
             }
         });
         if let Err(reason) = result {
@@ -149,20 +206,20 @@ impl Voices {
         inputs: [Value; 4],
         ops: &mut Vec<Op>,
     ) -> Result<(), Failure> {
-        let bpm = number(&inputs[1])?;
-        let start = number(&inputs[2])?;
-        if !(30. ..=300.).contains(&bpm) || !(-4. ..=0.).contains(&start) {
-            return Err("Unsupported sequence tempo or count-in");
-        }
+        let pattern = Pattern::read(&inputs)?;
         let mut edited = false;
         let mut transport = match self.transport.take() {
-            Some(t) if t.inputs == inputs => t,
+            Some(t) if t.pattern == pattern => t,
             prev => {
                 edited = prev.is_some();
-                let beat = prev.map_or(start, |t| t.anchor.beat_at(now));
+                let beat = prev.map_or(pattern.start, |t| t.anchor.beat_at(now));
                 Box::new(Transport {
-                    inputs,
-                    anchor: Segment { at: now, beat, bpm },
+                    anchor: Segment {
+                        at: now,
+                        beat,
+                        bpm: pattern.bpm,
+                    },
+                    pattern,
                     until: now,
                 })
             }
@@ -174,7 +231,11 @@ impl Voices {
                 self.retract(now, false, ops);
             }
             for (at, step) in hits {
-                let args = [step[1].clone(), Value::Number(at), step[2].clone()];
+                let args = [
+                    Value::str(&step.src),
+                    Value::Number(at),
+                    Value::Number(step.gain),
+                ];
                 let prior = self.next;
                 self.apply(plan, now, None, "playSound", &args, ops);
                 if self.next != prior {
