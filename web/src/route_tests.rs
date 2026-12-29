@@ -485,6 +485,25 @@ fn route_projection_threads_share_one_index_and_routing_table() {
 
 #[test]
 #[cfg(debug_assertions)]
+fn pages_without_route_conditions_share_keyboard_selection() {
+    let (prepared, work) = project_on_four_threads(
+        r#"component App
+  view
+    column
+      text top(nav).name
+      row role="tablist"
+        button "A" role="tab"
+        button "B" role="tab"
+"#,
+    );
+    assert_eq!(work.tab_scans.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(std::str::from_utf8(&prepared.files["r15/index.html"])
+        .unwrap()
+        .contains("ArrowRight"));
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn route_projection_threads_share_constant_guards() {
     let (prepared, work) = project_on_four_threads(
         r#"component App

@@ -180,6 +180,11 @@ fn own_arrows(plan: &Plan, site: usize, node: &NodesRow) -> bool {
 }
 
 pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Selection {
+    #[cfg(all(test, debug_assertions))]
+    if let Some(work) = &plan.facts.publication_work.routing {
+        work.tab_scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     if !crate::plan::has_prop(plan.bindings.iter(), PropId::AccessibilityRole)
         && !crate::plan::has_prop(plan.bindings.iter(), PropId::AccessibilityElementsHidden)
     {

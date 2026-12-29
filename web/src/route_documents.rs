@@ -371,6 +371,8 @@ pub(crate) fn project(
                 let tabs = if all_tabs.script.is_some()
                     && plan.router.is_some()
                     && (!can_change_route || shared.tx_split)
+                    // The site already selected the whole plan without route choices.
+                    && (selected.is_some() || !route_arms.is_empty())
                 {
                     tab_cache
                         .entry(route_arms.clone())
