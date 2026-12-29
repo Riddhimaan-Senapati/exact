@@ -49,18 +49,22 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(None, scoped, journal, root_only)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(Some(plan), scoped, journal, root_only)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(plan: Option<&Plan>, scoped: bool, journal: bool, root_only: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
-            ("groups", groups),
+            ("groups", plan.is_some_and(group_lists)),
+            (
+                "projected",
+                plan.is_some_and(|p| p.facts.projected_derive.get()),
+            ),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
@@ -628,7 +632,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
-                "[$input]".into()
+                // Only a projection returns its input. A miss already proves
+                // the result differs from the last one, even for a nested list.
+                plan.facts.projected_derive.set(true);
+                body.clone()
             } else {
                 // A projection above already read its source's slots to produce $input.
                 // Other bodies can reuse one local read across every row of a list.

@@ -687,6 +687,39 @@ component App:
 }
 
 #[test]
+fn a_changed_row_projection_compares_its_payload_once() {
+    let compiled = contract::compile(
+        r#"type Row = { id: number, scores: number[] }
+component App:
+  view:
+    column:
+      for row in [Row(id=1, scores=[0])] key=row.id:
+        let scores = row.scores
+        text `${scores.length}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 0).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const read = scores => d0('row', [[1, scores]]);
+const old = read([0]);
+if (read([0]) !== old) throw Error('lost equal row');
+let visits = 0;
+const changed = [0];
+Object.defineProperty(changed, 0, {{ get() {{ visits++; return -0 }} }});
+if (read(changed) !== changed || visits !== 1) throw Error('payload visits ' + visits);
+if (read([0]) === changed) throw Error('lost sign');
+"#,
+        prelude(&plan),
+        for_page(&plan, false, false, false)
+    ));
+}
+
+#[test]
 fn a_nested_row_reads_its_negated_flag_once() {
     let compiled = contract::compile(
         r#"component App:
