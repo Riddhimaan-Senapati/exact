@@ -227,6 +227,42 @@ fn static_positions_follow_the_sibling_that_forced_the_break() {
 }
 
 #[test]
+fn an_inline_placeholder_in_an_empty_block_keeps_its_static_position() {
+    for lead in [0, 5] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(60.), ColumnFill::Auto));
+        if lead > 0 {
+            tree.insert(Some(root), block(Some(lead as f32)));
+        }
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let mut inline = block(None);
+        inline.display = Display::Inline;
+        let span = tree.insert(Some(parent), inline);
+        let mut absolute = block(Some(10.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(10.);
+        let child = tree.insert(Some(span), absolute);
+        let mut before = block(Some(20.));
+        before.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(root), before);
+        let last = tree.insert(Some(root), block(Some(10.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run_with_shaping(&mut job, root).unwrap();
+        assert_eq!(geometry(&job, id, parent), [(0, 0, lead * 64, 200 * 64, 0)]);
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, 0, lead * 64, 10 * 64, 10 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, last),
+            [(0, 200 * 64, 0, 200 * 64, 10 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_break_inside_a_monolithic_box_cannot_move_a_static_position() {
     for (contained, local) in [(true, true), (true, false), (false, true), (false, false)] {
         let mut tree = SimpleTree::default();

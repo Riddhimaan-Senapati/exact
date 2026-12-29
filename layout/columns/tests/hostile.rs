@@ -287,6 +287,15 @@ fn a_container_with_only_its_own_text_is_refused() {
     tree.set_text(root, "hello world".into());
     let releases = LayoutReleases::default();
     let mut job = releases.job(1, 1, tree, registry());
+    assert_eq!(
+        run_with_shaping(&mut job, root),
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "the multi-column container's own text"
+        ))
+    );
+}
+
+fn run_with_shaping(job: &mut LayoutJob, root: NodeKey) -> Result<FragmentId, LayoutRefusal> {
     let space = ConstraintSpace::root(
         [
             Available::Definite(LayoutUnit::from_raw(600 * 64)),
@@ -295,7 +304,7 @@ fn a_container_with_only_its_own_text_is_refused() {
         EnvRevision(0),
     );
     job.start(root, space, Solver::Block).unwrap();
-    let outcome = loop {
+    loop {
         match job.step(&mut Budget::new(64)) {
             Poll::Yielded => (),
             Poll::NeedsShaping(batch) => {
@@ -304,16 +313,10 @@ fn a_container_with_only_its_own_text_is_refused() {
                     job.deliver_shaping(ticket, Ok(shaped)).unwrap();
                 }
             }
-            Poll::Done(_) => break Ok(()),
-            Poll::Refused(reason) => break Err(reason),
+            Poll::Done(layout) => return Ok(layout.root),
+            Poll::Refused(reason) => return Err(reason),
         }
-    };
-    assert_eq!(
-        outcome,
-        Err(LayoutRefusal::UnsupportedFragmentation(
-            "the multi-column container's own text"
-        ))
-    );
+    }
 }
 
 /// B7: a tall first child, a second lifted by a negative margin to end
