@@ -238,6 +238,11 @@ fn symbol_replacement_shares_the_rendering_word_only_on_symbols() {
     paint.symbol_replace = true;
     assert!(style(paint.symbol(1)).is_none());
     assert_eq!(style(paint.symbol(2)).unwrap().symbol_rendering, 4);
+    paint.symbol_replace = false;
+    paint.symbol_scale = 3;
+    assert!(style(paint.symbol(1)).is_none());
+    assert_eq!(style(paint.symbol(2)).unwrap().symbol_rendering, 24);
+    paint.symbol_replace = true;
     paint.symbol_rendering = 2;
     paint.symbol_palette = Some([[1, 2, 0], [3, 4, 0]].into());
     paint.symbol_value = 1f32.to_bits() + 1;
@@ -249,6 +254,6 @@ fn symbol_replacement_shares_the_rendering_word_only_on_symbols() {
             row.palette_count & 3,
             row.palette_2_light
         ),
-        (6, 2, 3)
+        (30, 2, 3)
     );
 }

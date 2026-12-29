@@ -236,7 +236,8 @@ extension SessionView {
     view.configure(
       source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,
       label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy,
-      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil, symbolValue: symbolValue(style)
+      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil, symbolValue: symbolValue(style),
+      symbolScale: symbolScale(style)
     ) { [weak self, weak view] size in
       guard let self = self, let view = view, self.views[id] === view else { return }
       // Clearing a source can reset intrinsic size. A nonempty source
@@ -335,6 +336,7 @@ extension SessionView {
 ) -> (() -> Void)? { nil }
 
 private func symbolValue<T>(_ style: T?) -> UInt32 { 0 }
+private func symbolScale<T>(_ style: T?) -> UInt32 { 0 }
 private func variableButtonSymbol<T>(_ name: String, _ style: T?) -> UIImage? { nil }
 private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
   .SymbolConfiguration?

@@ -237,6 +237,22 @@ extension MacImageLoader {
     view.symbolPaintConfiguration = nil
     configure(2)
     precondition(pixels() == red, "symbol kept the old paint mode")
+    let plain = reports.last!
+    func scaled(_ scale: UInt32) -> CGSize {
+      view.symbolScale = scale
+      configure(2)
+      return reports.last!
+    }
+    let config = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize, weight: .regular)
+    for (raw, scale) in [(3, NSImage.SymbolScale.large), (1, .small), (2, .medium)] {
+      let native = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)!
+        .withSymbolConfiguration(config.applying(.init(scale: scale)))!
+      let size = scaled(UInt32(raw))
+      precondition(size.width == native.size.width, "scale \(raw) reported \(size)")
+    }
+    precondition(scaled(3).width > scaled(2).width && scaled(2).width > scaled(1).width)
+    precondition(scaled(0) == plain && pixels() == red, "symbol kept the old scale")
+    reports = [plain]
     let retained = view.currentImage
     generation += 1
     configure(2)

@@ -2,6 +2,15 @@ import UIKit
 
 private func variableSymbol<T>(_: String, _: T, _: UIImage.SymbolConfiguration?) -> UIImage? { nil }
 
+/// The scale picks another drawing of the symbol. The font keeps its point size.
+func scaledSymbol(_ font: UIImage.SymbolConfiguration?, _ scale: UInt32)
+  -> UIImage.SymbolConfiguration?
+{
+  guard scale != 0, let scale = UIImage.SymbolScale(rawValue: Int(scale)) else { return font }
+  let scaled = UIImage.SymbolConfiguration(scale: scale)
+  return font?.applying(scaled) ?? scaled
+}
+
 final class SceneImageView: UIImageView {
   #if IMAGE_CONTROL_HIT
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -17,6 +26,7 @@ final class SceneImageView: UIImageView {
   var edgeBindings: [NSLayoutConstraint] = []
   private var backdrop: (UIView, UIImageView)?
   private var symbolValue: UInt32 = 0
+  private var symbolScale: UInt32 = 0
   var imageEdges: UInt32 = 0 {
     didSet { if imageEdges != oldValue { remountEdges() } }
   }
@@ -253,7 +263,8 @@ final class SceneImageView: UIImageView {
   func configure(
     source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
     loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,
-    symbolFont: UIFont? = nil, symbolValue: UInt32 = 0, onNatural: ((CGSize?) -> Void)? = nil
+    symbolFont: UIFont? = nil, symbolValue: UInt32 = 0, symbolScale: UInt32 = 0,
+    onNatural: ((CGSize?) -> Void)? = nil
   ) {
     self.lazyLoading = lazy
     let refit = self.fit != fit
@@ -289,11 +300,14 @@ final class SceneImageView: UIImageView {
       }
       if source.isEmpty { onNatural?(nil) }
     }
-    let fontChanged = kind == 2 && self.symbolFont != symbolFont
+    let fontChanged =
+      kind == 2 && (self.symbolFont != symbolFont || self.symbolScale != symbolScale)
     if kind == 2, !source.isEmpty, changed || fontChanged || self.symbolValue != symbolValue {
       self.symbolFont = symbolFont
       self.symbolValue = symbolValue
-      let configuration = symbolFont.map { UIImage.SymbolConfiguration(font: $0) }
+      self.symbolScale = symbolScale
+      let configuration = scaledSymbol(
+        symbolFont.map { UIImage.SymbolConfiguration(font: $0) }, symbolScale)
       func symbol() -> UIImage? {
         symbolNamed(source) {
           variableSymbol($0, symbolValue, configuration)

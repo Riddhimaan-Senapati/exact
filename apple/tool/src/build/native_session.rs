@@ -413,6 +413,7 @@ impl Host {
         hooks.text_size_limit = exact_core_plan::text_size_limit(plan);
         hooks.symbol_variants = selection::symbol_variants(plan);
         hooks.symbol_value = hooks.images && selection::symbol_value(plan);
+        hooks.symbol_scale = hooks.images && selection::symbol_scale(plan);
         hooks.symbol_replace = hooks.images && selection::symbol_replace(plan);
         hooks.owner.scroll_geometry = selection::geometry_scroll(plan);
         hooks.owner.scroll_phase = exact_core_plan::geometry_scroll_phase(plan);

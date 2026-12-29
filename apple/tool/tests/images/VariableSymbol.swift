@@ -4,6 +4,42 @@ extension ImageLoadMain {
     checkSymbol("star", variable: false)
   }
 
+  /// A scale draws the symbol larger or smaller around the same line, and keeps the text style
+  /// that makes the symbol follow the reader's text size.
+  static func checkSymbolScale() {
+    let font = UIFont.preferredFont(forTextStyle: .body)
+    let config = UIImage.SymbolConfiguration(font: font)
+    func image(_ scale: UInt32) -> UIImage {
+      let view = SceneImageView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+      let host = SessionView(frame: view.bounds)
+      host.addSubview(view)
+      host.views[1] = view
+      let snap = host.snapshot!
+      snap.nodes[1] = ExactSceneNode(node: 1, generation: 1)
+      snap.setSource(1, kind: 2, source: "star")
+      snap.fonts[1] = font
+      snap.styles[1] = ExactSceneImageStyle(symbol_rendering: 3 << 3 & ~(scale << 3))
+      host.imageFace(1)
+      snap.styles[1] = ExactSceneImageStyle(symbol_rendering: scale << 3)
+      host.imageFace(1)
+      return view.displayedImage!
+    }
+    let plain = image(0)
+    check(plain.symbolConfiguration == UIImage(systemName: "star", withConfiguration: config)!
+      .symbolConfiguration, "an omitted scale changed the symbol")
+    let middle = { (image: UIImage) in image.size.height / 2 - image.baselineOffsetFromBottom! }
+    for (raw, scale) in [(1, UIImage.SymbolScale.small), (2, .medium), (3, .large)] {
+      let shown = image(UInt32(raw))
+      let native = UIImage(
+        systemName: "star", withConfiguration: UIImage.SymbolConfiguration(font: font, scale: scale))!
+      check(shown.size == native.size && shown.pngData() == native.pngData(), "wrong scale \(raw)")
+      check(shown.symbolConfiguration == native.symbolConfiguration, "scale \(raw) lost its font")
+      check(abs(middle(shown) - middle(plain)) <= 0.5, "scale \(raw) moved from the baseline")
+    }
+    check(image(1).size.height < image(2).size.height, "small is not smaller")
+    check(image(2).size.height < image(3).size.height, "large is not larger")
+  }
+
   static func checkSymbol(_ name: String, variable: Bool) {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
     let snap = host.snapshot!

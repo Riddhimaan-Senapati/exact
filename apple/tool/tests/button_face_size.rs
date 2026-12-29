@@ -134,6 +134,7 @@ final class ImageLoader {
   weak var landing: UIScrollView?
   var landingBounds = CGRect.zero
 }
+func scaledSymbol(_ font: UIImage.SymbolConfiguration?, _ scale: UInt32) -> UIImage.SymbolConfiguration? { font }
 final class SceneImageView: UIView {
   var checks = 0
   var hasDeferredLazyLoad: Bool {
@@ -157,7 +158,7 @@ final class SceneImageView: UIView {
   func configure(
     source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
     loader: ImageLoader, initialSize: CGSize?, lazy: Bool, symbolFont: UIFont?, symbolValue: UInt32,
-    onNatural: @escaping (CGSize?) -> Void
+    symbolScale: UInt32, onNatural: @escaping (CGSize?) -> Void
   ) {
     if symbolFace.superview == nil { addSubview(symbolFace) }
     if symbolSource != source || symbolFont != nil {
