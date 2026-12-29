@@ -284,7 +284,7 @@ pub(crate) struct ViewIndex {
     session_fieldset: OnceLock<bool>,
     /// Whether the window scrolls a page of the app, and whether one has a header.
     pub(crate) page_scroll: OnceLock<(bool, bool)>,
-    pub(crate) scroll_sites: OnceLock<Vec<usize>>,
+    scroll_sites: OnceLock<ScrollSites>,
     pub(crate) dialog_rows: OnceLock<crate::commands::DialogRows>,
     baked_arms: OnceLock<BTreeMap<exact_plan::RegionsId, usize>>,
     pub(crate) row_labels:
@@ -628,7 +628,38 @@ pub(crate) struct ColdRegion {
 
 pub(crate) use exact_plan_analysis::arguments::stack_effect;
 
+#[derive(Default)]
+pub(crate) struct ScrollSites {
+    pub(crate) automatic: Vec<usize>,
+    pub(crate) manual: Vec<usize>,
+}
+
 impl<'p> Plan<'p> {
+    /// Projection and the live patch use the same sites as route capture.
+    pub(crate) fn scroll_sites(&self) -> &ScrollSites {
+        self.facts.view.scroll_sites.get_or_init(|| {
+            let mut sites = ScrollSites::default();
+            for (site, node) in self.nodes.iter().enumerate() {
+                if crate::route_scroll::is_scroller(self, site, &node) {
+                    match crate::projection::props::direct(self, site, PropId::ScrollRestoration) {
+                        Some("manual") => sites.manual.push(site),
+                        _ => sites.automatic.push(site),
+                    }
+                }
+            }
+            sites
+        })
+    }
+
+    // A long selector tests each mounted element against the sites of every page.
+    pub(crate) fn mark_scrollers(&self) -> bool {
+        self.router.is_some() && self.scroll_sites().automatic.len() >= 8
+    }
+
+    pub(crate) fn marked_scroller(&self, site: usize) -> bool {
+        self.mark_scrollers() && self.scroll_sites().automatic.binary_search(&site).is_ok()
+    }
+
     pub(crate) fn route_entry_type(&self) -> Option<TypesId> {
         self.types
             .iter()

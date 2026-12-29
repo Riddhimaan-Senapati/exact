@@ -94,7 +94,7 @@ pub(super) fn open(
         live.then(|| {
             let mut key = format!(" data-k=\"{prefix}{}{suffix}\"", site.0);
             key.push_if(
-                prefix == 'n' && crate::route_scroll::marked(plan, site.0 as usize),
+                prefix == 'n' && plan.marked_scroller(site.0 as usize),
                 " data-exact-scroll",
             );
             key
