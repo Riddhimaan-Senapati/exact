@@ -496,57 +496,40 @@ fn the_assembler_resolves_forward_jumps() {
 
 #[test]
 fn control_flow_is_forward_only_and_instruction_aligned() {
-    let plan = sample();
-    // A backward jump (`Jump 0; Return`) would loop forever at boot.
-    let mut looping = plan.clone();
-    let start = looping.code.len() as u32;
-    looping.code.to_mut().extend_from_slice(&[
-        Opcode::Jump as u8,
-        0,
-        0,
-        0,
-        0,
-        Opcode::Return as u8,
-    ]);
-    looping.slots[0].init = Code {
-        offset: start,
-        len: 6,
-    };
-    assert!(matches!(
-        looping.validate(),
-        Err(PlanError::BadCode {
-            error: CodeError::BadJump { pc: 0, target: 0 },
-            ..
-        })
-    ));
-    // A jump into the middle of an instruction.
-    let mut misaligned = plan.clone();
-    let start = misaligned.code.len() as u32;
-    // Jump 7 lands inside the Number operand (Number is at 5, 9 bytes long).
-    let mut body = vec![Opcode::Jump as u8, 7, 0, 0, 0, Opcode::Number as u8];
-    body.extend_from_slice(&1.0f64.to_le_bytes());
-    body.push(Opcode::Return as u8);
-    let len = body.len() as u32;
-    misaligned.code.to_mut().extend_from_slice(&body);
-    misaligned.slots[0].init = Code { offset: start, len };
-    assert!(matches!(
-        misaligned.validate(),
-        Err(PlanError::BadCode {
-            error: CodeError::BadJump { pc: 0, target: 7 },
-            ..
-        })
-    ));
-    // A forward jump to the Return is fine.
-    let mut fine = plan.clone();
-    let start = fine.code.len() as u32;
-    fine.code
-        .to_mut()
-        .extend_from_slice(&[Opcode::Jump as u8, 5, 0, 0, 0, Opcode::Return as u8]);
-    fine.slots[0].init = Code {
-        offset: start,
-        len: 6,
-    };
-    assert_eq!(fine.validate(), Ok(()));
+    for number in [false, true] {
+        let mut plan = sample();
+        let mut asm = Asm::new();
+        let end = asm.label();
+        asm.jump(end);
+        if number {
+            asm.number(1.0);
+        }
+        asm.place(end);
+        let body = asm.finish();
+        let offset = plan.code.len();
+        let len = body.len() as u32;
+        plan.code.to_mut().extend_from_slice(&body);
+        plan.slots[0].init = Code {
+            offset: offset as u32,
+            len,
+        };
+
+        // The optional number spans two bytes of the jump bitmap.
+        for target in 0..=len + 1 {
+            plan.code.to_mut()[offset + 1..offset + 5].copy_from_slice(&target.to_le_bytes());
+            let expected = if target == 5 || target == len - 1 || target == len {
+                Ok(())
+            } else {
+                Err(PlanError::BadCode {
+                    table: "slots",
+                    row: 0,
+                    field: "init",
+                    error: CodeError::BadJump { pc: 0, target },
+                })
+            };
+            assert_eq!(plan.validate(), expected, "target {target}");
+        }
+    }
 }
 
 #[test]

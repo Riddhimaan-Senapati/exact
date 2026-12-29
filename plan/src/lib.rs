@@ -221,10 +221,9 @@ pub mod generated {
     use alloc::{string::String, vec, vec::Vec};
     include!(concat!(env!("OUT_DIR"), "/format.rs"));
 
-    // Reused across a validation pass. Each bit marks an instruction
-    // end in the current body, including a jump to its end.
+    // A set bit marks a byte that a jump must not enter in this body.
     struct JumpChecks {
-        boundaries: Vec<u64>,
+        blocked: Vec<u8>,
         jumps: Vec<(usize, u32)>,
         bodies: Vec<(usize, usize)>,
         validated: [u64; 512],
@@ -233,7 +232,7 @@ pub mod generated {
     impl Default for JumpChecks {
         fn default() -> Self {
             Self {
-                boundaries: Vec::new(),
+                blocked: Vec::new(),
                 jumps: Vec::new(),
                 bodies: Vec::new(),
                 validated: [0; 512],

@@ -41,10 +41,10 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         let mut last = 0;
         #[cfg(exact_send_keys)]
         let mut keyed = None;
-        let JumpChecks { boundaries, jumps, bodies, validated } = scratch;
+        let JumpChecks { blocked, jumps, bodies, validated } = scratch;
         jumps.clear();
         bodies.clear();
-        boundaries.clear();
+        blocked.clear();
         while let Some(&b) = bytes.get(at) {
             last = b;
             let pc = at;
@@ -76,6 +76,9 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
     // Emit only linked wire bytes. The schema gives each operand its
     // type and table, so the reader never dispatches on a table name.
     for op in opcodes {
+        // A mask covers up to three eight-byte operands, one keyed send
+        // and up to seven bits of alignment.
+        assert!(op.operands.len() <= 3);
         let _ = writeln!(w, "                {} => {{", op.wire_id);
         for operand in &op.operands {
             write_operand(w, op, parse_codec(operand));
@@ -85,20 +88,29 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
     w.push_str(
         r#"                _ => return Err(CodeError::UnknownOpcode { pc, byte: b }),
             }
-            // A forward jump can only target instruction ends from here on.
-            // A branch must not enter the send after skipping its key.
+            // After the first jump, mark operand bytes in one write. A
+            // keyed send cannot be entered without its preceding key.
             #[cfg(exact_send_keys)]
-            if keyed.is_some() {
-                continue;
-            }
-            if !boundaries.is_empty() {
-                boundaries[at / 64] |= 1 << (at % 64);
+            let end = at + usize::from(keyed.is_some());
+            #[cfg(not(exact_send_keys))]
+            let end = at;
+            let start = pc + 1;
+            if !blocked.is_empty() && end > start {
+                let byte = start / 8;
+                let mask = ((1u32 << (end - start)) - 1) << (start % 8);
+                let word: &mut [u8; 4] = (&mut blocked[byte..byte + 4]).try_into().unwrap();
+                *word = (u32::from_le_bytes(*word) | mask).to_le_bytes();
             }
         }
         if last != Opcode::Return as u8 { return Err(CodeError::NoReturn); }
+        for &(pc, target) in jumps.iter() {
+            let t = target as usize;
+            if t <= pc || t > bytes.len() || blocked[t / 8] & (1 << (t % 8)) != 0 {
+                return Err(CodeError::BadJump { pc, target });
+            }
+        }
 "#,
     );
-    let _ = writeln!(w, "        for &(pc, target) in jumps.iter() {{ let t = target as usize; if t <= pc || t > bytes.len() || boundaries[t / 64] & (1 << (t % 64)) == 0 {{ return Err(CodeError::BadJump {{ pc, target }}); }} }}");
     // @ref LLP 1017.003 D5: a `Map`/`Filter` callback body runs from its
     // opcode to its end once per item. No jump leaves a body, none lands
     // inside one from outside (its end is fine: a branch around it), and
@@ -140,7 +152,7 @@ fn write_operand(w: &mut String, op: &Opcode, codec: Codec) {
         Codec::U16 => w.push_str("                    let _ = read!(u16);\n"),
         Codec::U32 if matches!(name, "Jump" | "JumpIfFalse" | "JumpIfNone" | "Map" | "Filter") => {
             w.push_str(r#"                    let target = read!(u32);
-                    if boundaries.is_empty() { boundaries.resize(bytes.len() / 64 + 1, 0); }
+                    if blocked.is_empty() { blocked.resize(bytes.len() / 8 + 4, 0); }
                     jumps.push((pc, target));
 "#);
             if matches!(name, "Map" | "Filter") {
