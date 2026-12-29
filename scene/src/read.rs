@@ -292,7 +292,11 @@ impl Snapshot {
             if self.modal_root(node) {
                 return self.inert(node);
             }
-            if self.covered_at(node, node, None, None) {
+            #[cfg(exact_native)]
+            if self.bar_replaces(node) {
+                return true;
+            }
+            if self.covered.contains(&node) {
                 return true;
             }
         } else if !self.has_authored_inert() {
@@ -310,14 +314,10 @@ impl Snapshot {
     }
 
     pub(crate) fn inert_reading(&self, node: u32, facts: Option<&Facts>, inherits: bool) -> bool {
-        self.inert_reading_skipping(
-            node,
-            facts,
-            inherits,
-            self.has_coverage(),
-            None,
-            Self::inert_boundary,
-        )
+        if !inherits && !self.has_coverage() {
+            return false;
+        }
+        self.inert_reading_skipping(node, facts, inherits, true, None, Self::inert_boundary)
     }
 
     fn inert_reading_skipping(
@@ -326,13 +326,27 @@ impl Snapshot {
         facts: Option<&Facts>,
         mut inherits: bool,
         coverage: bool,
-        skip_table_cover: Option<u32>,
+        _skip_table_cover: Option<u32>,
         boundary: impl Fn(&Self, u32) -> bool,
     ) -> bool {
+        let entries = coverage && !self.covered.is_empty();
+        #[cfg(exact_native)]
+        let mut bars = coverage && self.has_covered();
+        #[cfg(not(exact_native))]
+        let bars = false;
         let mut at = Some(node);
-        while let Some(id) = at.filter(|_| coverage || inherits) {
-            if coverage && self.covered_at(node, id, facts, skip_table_cover) {
+        while let Some(id) = at.filter(|_| entries || bars || inherits) {
+            if entries && input_read(facts, || self.covered.contains(&id)) {
                 return true;
+            }
+            #[cfg(exact_native)]
+            if bars && _skip_table_cover != Some(id) && input_read(facts, || self.bar_replaces(id))
+            {
+                if !self.layer_between(node, id, facts) {
+                    return true;
+                }
+                // The layer is also inside every bar above this one.
+                bars = false;
             }
             if inherits {
                 let own = input_read(facts, || {
@@ -396,7 +410,7 @@ impl Snapshot {
                 node,
                 None,
                 self.has_authored_inert(),
-                self.has_coverage(),
+                true,
                 None,
                 |s, id| if id == node { modal } else { s.inert_boundary(id) },
             )
@@ -471,20 +485,6 @@ impl Snapshot {
         self.has_covered() || !self.covered.is_empty()
     }
 
-    /// Whether a cover that starts at `id` reaches `node`, which is `id` or inside it.
-    fn covered_at(&self, node: u32, id: u32, facts: Option<&Facts>, _skip: Option<u32>) -> bool {
-        #[cfg(exact_native)]
-        if _skip != Some(id)
-            && (facts.is_some() || self.has_covered())
-            && input_read(facts, || self.bar_replaces(id))
-            && !self.layer_between(node, id, facts)
-        {
-            return true;
-        }
-        let _ = node;
-        input_read(facts, || self.covered.contains(&id))
-    }
-
     /// Whether a native bar draws in place of `id`.
     #[cfg(exact_native)]
     pub(crate) fn bar_replaces(&self, id: u32) -> bool {
@@ -555,7 +555,7 @@ impl Snapshot {
                         id,
                         facts,
                         self.authored_inert != 0,
-                        self.has_coverage(),
+                        true,
                         if item.flags & 256 != 0 {
                             // A sidebar link or action sits under its section's cover.
                             input_read(facts, || self.parent(id))
@@ -589,7 +589,7 @@ impl Snapshot {
                         id,
                         facts,
                         self.authored_inert != 0,
-                        self.has_coverage(),
+                        true,
                         Some(item.header),
                         Self::inert_boundary,
                     );
@@ -1392,11 +1392,13 @@ mod authored_inert_tests {
             assert!(!scene.counted_inert(6, &work));
             work.get()[2]
         };
-        let covered = reads(&scene);
-        scene.sides.covered.clear();
-        scene.covered.insert(99);
-        // The dialog row and the parent of the button, its box and the layer.
-        assert_eq!(covered - reads(&scene), 6);
+        // Four bar and parent reads, then the dialog and parent of each
+        // node from the button through the layer.
+        assert_eq!(reads(&scene), 4 * 2 + 3 * 2);
+        scene.sides.covered.insert(1, (Covered::new(1, 1), String::new()));
+        assert_eq!(reads(&scene), 4 * 2 + 3 * 2);
+        scene.covered.insert(1);
+        assert!(scene.inert(6));
     }
 
     #[test]
