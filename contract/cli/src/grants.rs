@@ -178,6 +178,7 @@ fn literal_grants(root: &Path) -> Option<String> {
 }
 
 impl crate::SourceMap {
+    /// Whether this app's literal data grants name the device for authored tests.
     pub fn declares_device(&self, name: &str) -> bool {
         let root = self.compiled_app_root();
         if ["app.ts", "data", "data/src", "data/src/lib.rs"]
