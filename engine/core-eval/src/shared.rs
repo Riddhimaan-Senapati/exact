@@ -123,19 +123,17 @@ mod cache {
     pub struct Shareable(RefCell<Vec<Option<bool>>>);
 
     impl Shareable {
-        pub(crate) fn seed(&self, count: usize, bits: &[u8]) {
-            let mut found = self.0.borrow_mut();
-            if found.is_empty() && bits.len() == count.div_ceil(8) {
-                found.extend(
-                    (0..count).map(|i| (bits[i / 8] & (1 << (i % 8)) == 0).then_some(false)),
-                );
-            }
-        }
-
-        fn get(&self, plan: &Plan, derive: u32) -> bool {
+        fn get(&self, plan: &Plan, derive: u32, bits: &[u8]) -> bool {
             let mut found = self.0.borrow_mut();
             if found.is_empty() {
-                *found = readers(plan);
+                let count = plan.derives.len();
+                if bits.len() == count.div_ceil(8) {
+                    found.extend(
+                        (0..count).map(|i| (bits[i / 8] & (1 << (i % 8)) == 0).then_some(false)),
+                    );
+                } else {
+                    *found = readers(plan);
+                }
             }
             *found[derive as usize].get_or_insert_with(|| candidate(plan, derive))
         }
@@ -163,8 +161,10 @@ mod cache {
         builder.derive("total", number, sum);
         let plan = builder.finish().unwrap();
         let cache = Shareable::default();
-        cache.seed(plan.derives.len(), &reader_mask(&plan).unwrap());
-        assert_eq!(*cache.0.borrow(), readers(&plan));
+        let bits = reader_mask(&plan).unwrap();
+        for i in 0..11 {
+            assert_eq!(cache.get(&plan, i, &bits), i % 3 == 1);
+        }
     }
 
     /// A window observes the frame inputs actually read, including through another
@@ -216,9 +216,14 @@ mod cache {
         derive: u32,
         region: Option<u32>,
         cut: u16,
+        bits: &[u8],
         body: impl FnOnce(&mut Frame<'_>) -> Result<Value, Trap>,
     ) -> Result<Value, Trap> {
-        if !f.scope.shareable().is_some_and(|s| s.get(f.plan, derive)) {
+        if !f
+            .scope
+            .shareable()
+            .is_some_and(|s| s.get(f.plan, derive, bits))
+        {
             return body(f);
         }
         if let Some(value) = kept(f, derive, region, cut) {

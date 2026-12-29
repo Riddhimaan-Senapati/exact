@@ -920,22 +920,19 @@ pub mod op {
     }
     /// The step for a plan in which no derive [`shares`](super::shares) its value.
     pub fn load_derive(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        load::<false>(f, s)
+        load(f, s, None)
     }
     pub fn load_shared_derive(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        load::<true>(f, s)
+        load(f, s, Some(&[]))
     }
-    /// A large fixed product supplies its reader counts at link time.
+    /// A large fixed product supplies the reader mask at link time.
     #[cfg(exact_shared_derives)]
     pub fn load_shared_derive_linked(f: &mut Frame<'_>, s: &Step, bits: &[u8]) -> Result<(), Trap> {
-        if let Some(cache) = f.scope.shareable() {
-            cache.seed(f.plan.derives.len(), bits);
-        }
-        load_shared_derive(f, s)
+        load(f, s, Some(bits))
     }
-    fn load<const SHARE: bool>(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    fn load(f: &mut Frame<'_>, s: &Step, readers: Option<&[u8]>) -> Result<(), Trap> {
         let derive = f.index(s, f.plan.derives.len())?;
-        let value = derive_value::<SHARE>(f, derive, s.pc)?;
+        let value = derive_value(f, derive, s.pc, readers)?;
         f.stack.push(value);
         Ok(())
     }
@@ -953,13 +950,14 @@ pub mod op {
         }
         let mut frame = Frame::new(&[], plan, scope, &mut fuel);
         frame.depth = depth;
-        derive_value::<false>(&mut frame, id, 0)
+        derive_value(&mut frame, id, 0, None)
     }
 
-    fn derive_value<const SHARE: bool>(
+    fn derive_value(
         f: &mut Frame<'_>,
         derive: u32,
         pc: usize,
+        _readers: Option<&[u8]>,
     ) -> Result<Value, Trap> {
         if let Some(row) = f.plan.unsettled_body(derive) {
             // Only a component has props. A scope with an index can answer other derives.
@@ -977,8 +975,10 @@ pub mod op {
                 .filter(|cut| *cut >= f.cut)
                 .ok_or(Trap::BadScope { pc, depth: 0 })?;
             #[cfg(exact_shared_derives)]
-            if SHARE {
-                return shared::read(f, derive, region, cut, |f| derive_body(f, derive, cut, pc));
+            if let Some(bits) = _readers {
+                return shared::read(f, derive, region, cut, bits, |f| {
+                    derive_body(f, derive, cut, pc)
+                });
             }
             derive_body(f, derive, cut, pc)
         } else {
