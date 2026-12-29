@@ -26,7 +26,7 @@ component App:
   view:
     column:
       button "Tap" press=tap
-      text \`${taps} taps\` testId="taps"
+      text \`\${taps} taps\` testId="taps"
       text note testId="note"
       text path testId="path"
       input type="file" aria-label="Clip" change=choose testId="file"
