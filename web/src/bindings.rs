@@ -518,7 +518,7 @@ fn version_inputs(
         if !seen.insert((code.offset, code.len)) {
             continue;
         }
-        for i in crate::active::instructions(plan, code).iter() {
+        for i in exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap) {
             let id = i.args[0] as u32;
             if i.op == Opcode::LoadDerive {
                 if !derives.insert(id) {

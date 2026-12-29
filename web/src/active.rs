@@ -896,8 +896,8 @@ fn decode_body(plan: &Plan, code: Code) -> Rc<[Instruction]> {
         .collect()
 }
 
-// Input collectors choose their own edges. Return the cache before they
-// follow a read, which can start another activation walk.
+// The derive input collector follows its own edges. Return the cache
+// before it follows a read, which can start another activation walk.
 pub(crate) fn instructions(plan: &Plan, code: Code) -> Rc<[Instruction]> {
     let bodies = plan.facts.bodies.take();
     let decoded = bodies.decoded.get(&code).map(|(_, ops, _)| ops.clone());
