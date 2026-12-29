@@ -26,7 +26,8 @@ function refreshFocusTarget(node){
     if(!rowNodes)group.rows.set(key,rowNodes=new Set());
     rowNodes.add(node);
   }
-  group.nodes.add(node);
+  /*aliases{*/if(row?.[0])group.alias=id;
+  /*}else{*//*}aliases*/group.nodes.add(node);
   focusEntries.set(node,{id,key,group,rowNodes});
 }
 

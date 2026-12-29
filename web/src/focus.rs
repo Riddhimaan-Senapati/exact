@@ -256,6 +256,7 @@ pub(crate) fn runtime(
         target = target.replace("ROW_BLOCKED", &blocked);
     }
     target = crate::routes::select_template(&target, "focus-claim", claims);
+    target = crate::routes::select_template(&target, "aliases", plan.facts.mounted_refs);
     if let Some(pages) = pages {
         target = target
             .replace("COVERED", pages.covered)
