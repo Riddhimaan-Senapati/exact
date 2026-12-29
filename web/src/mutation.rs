@@ -846,7 +846,8 @@ pub(crate) fn script(
     let mut definitions = String::new();
     if has_derives {
         definitions.push_str(equality);
-        definitions.push_str(&crate::derive::runtime(scoped, journal, root_only));
+        let shaped = f.binding_graph.get() && crate::shapes::shared(plan);
+        definitions.push_str(&crate::derive::runtime(scoped, journal, root_only, shaped));
         plan.facts
             .derive_functions
             .borrow()

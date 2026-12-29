@@ -16,12 +16,13 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool, shaped: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
+            ("shaped", shaped),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
         ],
