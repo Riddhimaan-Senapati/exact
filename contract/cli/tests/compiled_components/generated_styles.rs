@@ -369,7 +369,7 @@ component Badge
 }
 
 /// Each keyword that a component keeps in a derive styles its elements as the keyword does where
-/// the call is expanded.
+/// the call is expanded, and a native host admits the same words.
 #[test]
 fn a_keyword_in_a_derive_keeps_the_meaning_of_the_literal() {
     let mut shared = 0;
@@ -398,6 +398,16 @@ fn a_keyword_in_a_derive_keeps_the_meaning_of_the_literal() {
                     continue;
                 };
                 shared += usize::from(!framed.component_defs.is_empty());
+                let [ours, theirs] = [framed, inline].map(|plan| {
+                    let host = exact_core_plan::AdmissionHost::UIKit;
+                    let admitted = exact_core_link::DYNAMIC.admit_on(host, plan, |_, _| {});
+                    let glyphs = exact_core_plan::needs_tier2_text(plan);
+                    (
+                        admitted.map(|a| a.missing.into_keys().collect::<Vec<_>>()),
+                        glyphs,
+                    )
+                });
+                assert_eq!(ours, theirs, "{name}");
                 let [framed, inline] = [framed, inline]
                     .map(|plan| Some(snap_tree(&boot(plan.redecode().unwrap()).ok()?)));
                 assert_eq!(framed, inline, "{name}");

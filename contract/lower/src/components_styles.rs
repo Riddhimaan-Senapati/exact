@@ -514,7 +514,9 @@ impl<'a> Lowerer<'a> {
                     self.check_tokens(&given)?;
                     check_style_value(&self.cx, &given, rows, &Ty::String, &[], scope, shapes)
                         .map_err(|e| LowerError { span, ..e })?;
-                    self.check_animation(tag, &given, attrs)?;
+                    let class = self.class_rows(attrs)?.map(|(_, rows)| rows);
+                    let attrs = [attrs, class.unwrap_or_default().as_slice()].concat();
+                    self.check_animation(tag, &given, &attrs)?;
                 }
             }
         }

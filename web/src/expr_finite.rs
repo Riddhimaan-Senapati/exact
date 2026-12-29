@@ -313,22 +313,6 @@ fn numeric_css(
         return Ok(format!("((v)=>v?{before}\"+v+\"{after}:{none})({count})"));
     }
     let free = !crate::bindings::styles::checked(id);
-    // A `ch` is a column of a terminal, and an `lh` that layout does not resolve is a row.
-    // No browser unit has these sizes, so the page writes pixels.
-    let cells = value.template.as_deref().filter(|t| {
-        let lines = exact_kernel_style::style::cells::admits_lines(id);
-        (free || length) && (t.shape == "#ch" || t.shape == "#lh" && !lines)
-    });
-    let cells = cells.and_then(|t| {
-        let scale = exact_kernel_style::style::cells::parse(&t.shape.replace('#', "1"))?;
-        Some(format!("({})*{scale}", t.slots[0]))
-    });
-    // A shared body writes the text of the other styles as its caller composed it.
-    if let Some(template) = value.template.as_ref().filter(|t| free && !t.untyped) {
-        map(&Value::str(&template.shape.replace('#', "1")))?;
-        let text = cells.map_or_else(|| value.js.clone(), |cells| format!("{cells}+'px'"));
-        return Ok(format!("('{prop}:'+{text}+';')"));
-    }
     let checked =
         |js: &str, signed| checked_in(plan, value, js, prop, if signed { "" } else { "||v<0" });
     let (mut css, end) = if gutter {
@@ -340,7 +324,7 @@ fn numeric_css(
     let length_template = value
         .template
         .as_deref()
-        .filter(|_| length || id == LineHeight);
+        .filter(|_| length || free || id == LineHeight);
     if id == LineHeight && length_template.is_some_and(|t| t.shape != "#px") {
         return Err("line-height needs a number or one numeric slot followed by px".into());
     }
@@ -411,6 +395,11 @@ fn numeric_css(
             {
                 return Err(error());
             }
+            // A literal writes these units in pixels. The browser gives them another size.
+            let mut words = shape.split(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+            if free && words.any(|word| exact_kernel_style::style::cells::parse(word).is_some()) {
+                return Err(format!("{prop} needs its `ch` and `lh` lengths in pixels"));
+            }
             if !template.direct_divisors() {
                 return Err(format!(
                     "{prop} needs a nonzero number or a single numeric slot as each divisor"
@@ -437,37 +426,56 @@ fn numeric_css(
         Ok(format!("({css}+{tail}+'{end}')"))
     } else {
         use crate::bindings::styles::{inset, margin};
-        let signed = free
-            || inset(id)
-            || margin(id)
-            || matches!(id, Scale | Order | Rotate | X | Y | Cx | Cy);
-        let (number, unit) = match (id, length_template) {
-            (_, Some(_)) if cells.is_some() => (cells.as_deref().unwrap_or_default(), "px"),
-            (_, Some(template)) => {
-                let unit = match template.shape.strip_prefix('#') {
-                    Some("px") => "px",
-                    // The row checks one probe in the unit, as for a literal: a percent
-                    // alternative on the document root selects its viewport basis.
-                    Some(unit)
-                        if (unit == "%" || unit.bytes().all(|b| b.is_ascii_alphabetic()))
-                            && !unit.is_empty()
-                            && map(&Value::str(&format!("1{unit}"))).is_ok() =>
-                    {
-                        unit
-                    }
-                    _ => {
-                        return Err(format!(
-                            "{prop} needs a number or a numeric slot followed by a unit that it accepts"
-                        ))
-                    }
-                };
-                (template.slots[0].as_str(), unit)
+        let signed =
+            inset(id) || margin(id) || matches!(id, Scale | Order | Rotate | X | Y | Cx | Cy);
+        let Some(template) = length_template else {
+            let unit = match id {
+                FlexGrow | FlexShrink | Scale | Order | LineHeight | AspectRatio => "",
+                Rotate => "deg",
+                _ => "px",
+            };
+            let signed = if free {
+                map(&Value::Number(1.0))?;
+                map(&Value::Number(-1.0)).is_ok()
+            } else {
+                signed
+            };
+            return Ok(format!(
+                "({css}+{}+'{unit}{end}')",
+                checked(&value.js, signed)
+            ));
+        };
+        // The row checks one probe in the unit, as for a literal: a percent alternative on the
+        // document root selects its viewport basis.
+        let (sign, unit) = template
+            .shape
+            .split_once('#')
+            .filter(|(sign, unit)| {
+                matches!(*sign, "" | "-")
+                    && (*unit == "%"
+                        || !unit.is_empty() && unit.bytes().all(|b| b.is_ascii_alphabetic()))
+                    && map(&Value::str(&format!("{sign}1{unit}"))).is_ok()
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{prop} needs a number or a numeric slot followed by a unit that it accepts"
+                )
+            })?;
+        // `--1px` is no length, so a number after a minus sign is not negative.
+        let signed =
+            sign.is_empty() && (signed || free && map(&Value::str(&format!("-1{unit}"))).is_ok());
+        if !sign.is_empty() {
+            css.push_str("+'-'");
+        }
+        // A `ch` is a column of a terminal, and an `lh` that layout does not resolve is a row.
+        // No browser unit has these sizes, so the page writes pixels.
+        use exact_kernel_style::style::cells;
+        let slot = &template.slots[0];
+        let (number, unit) = match cells::parse(&format!("1{unit}")) {
+            Some(scale) if !unit.eq_ignore_ascii_case("lh") || !cells::admits_lines(id) => {
+                (&format!("({slot})*{scale}"), "px")
             }
-            (FlexGrow | FlexShrink | Scale | Order | LineHeight | AspectRatio, _) => {
-                (value.js.as_str(), "")
-            }
-            (Rotate, _) => (value.js.as_str(), "deg"),
-            _ => (value.js.as_str(), "px"),
+            _ => (slot, unit),
         };
         Ok(format!("({css}+{}+'{unit}{end}')", checked(number, signed)))
     }

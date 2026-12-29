@@ -806,18 +806,54 @@ fn pick(points: number) -> string = points >= 16 ? "1rem" : `${{points}}%`
             "text-indent=`${points}ch`",
             ["text-indent:96px;", "text-indent:160px;"],
         ),
+        (
+            "letter-spacing=`${points - 40}px`",
+            ["letter-spacing:-28px;", "letter-spacing:-20px;"],
+        ),
+        (
+            "letter-spacing=`-${points}ch`",
+            ["letter-spacing:-96px;", "letter-spacing:-160px;"],
+        ),
+        (
+            "scroll-padding-top=`calc(1px * ${points})`",
+            [
+                "scroll-padding-top:calc(1px * 12);",
+                "scroll-padding-top:calc(1px * 20);",
+            ],
+        ),
     ];
-    for (style, expected) in cases {
+    // The style of a shared body, computed from `$p`.
+    let printed = |style: &str| {
         let js = extract_scripts(&build(style).unwrap());
         assert!(js.contains("function _c0("), "{style} must be shared");
         assert!(!js.contains("$slice"), "{style} folds its slice");
         let before_text = js.split_once(r#"},text:"Sample""#).unwrap().0;
         let value = before_text.rsplit_once("attrs:{style:").unwrap().1;
+        value.to_owned()
+    };
+    for (style, expected) in cases {
+        let value = printed(style);
         let output = crate::tests::run_js(&format!(
             "console.log(JSON.stringify([12, 20].map(points => (($p) => {value})([points]))))"
         ));
         let actual: [String; 2] = serde_json::from_slice(&output).unwrap();
         assert_eq!(actual, expected, "{style}");
+    }
+    // The page keeps its last valid style at a number that the style cannot take.
+    for (style, number) in [
+        ("border-top-width=`${points}px`", "-1"),
+        ("outline-width=`${points}px`", "NaN"),
+        ("letter-spacing=`${points}px`", "Infinity"),
+        ("letter-spacing=`-${points}px`", "-1"),
+        ("font-stretch=`${points}%`", "-1"),
+        ("scroll-padding-top=`calc(100% / ${points})`", "0"),
+    ] {
+        let value = printed(style);
+        let output = crate::tests::run_js(&format!(
+            "try {{ console.log((($p) => {value})([{number}])) }} catch (e) {{ console.log(e.message) }}"
+        ));
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.starts_with("Invalid "), "{style}: {output}");
     }
     for (style, refusal) in [
         (
@@ -825,6 +861,7 @@ fn pick(points: number) -> string = points >= 16 ? "1rem" : `${{points}}%`
             "FontSize",
         ),
         ("letter-spacing=`${points}cqw`", "LetterSpacing"),
+        ("scroll-padding-top=`calc(${points}px + 1ch)`", "in pixels"),
     ] {
         let error = build(style).expect_err(style);
         assert!(error.contains(refusal), "{style}: {error}");

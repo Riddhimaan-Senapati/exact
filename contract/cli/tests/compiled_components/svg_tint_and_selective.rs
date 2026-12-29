@@ -707,7 +707,7 @@ fn with_style_reaches_a_component_used_under_it() {
 
 /// Two calls of a `Card(v, on)` whose view is `view`, after `derives`.
 fn two_cards((ty, one, two): (&str, &str, &str), derives: &str, view: &str) -> String {
-    format!("keyframes fade\n  from opacity=0\n  to opacity=1\nfn pad(n: number) -> string = n == 1 ? \"4px\" : \"8px\"\ncomponent App\n  view\n    column\n      Card(v={one}, on=true)\n      Card(v={two}, on=false)\ncomponent Card(v: {ty}, on: bool)\n{derives}  view\n    {view}\n")
+    format!("style Timed\n  animation-timeline=\"--drag\"\nkeyframes fade\n  from opacity=0\n  to opacity=1\nfn pad(n: number) -> string = n == 1 ? \"4px\" : \"8px\"\ncomponent App\n  view\n    column\n      Card(v={one}, on=true)\n      Card(v={two}, on=false)\ncomponent Card(v: {ty}, on: bool)\n{derives}  view\n    {view}\n")
 }
 
 /// Whether the two calls share a body, which must then draw what expansion does.
@@ -835,16 +835,31 @@ fn a_shorthand_that_a_derive_supplies_shares_the_body_when_lowering_can_split_it
 }
 
 /// A page with a call that has a key compiles again and shares more bodies. The other calls keep
-/// the words, the animations and the tokens that only expansion can read.
+/// the words, the animations and the tokens that only expansion, or a native host, can read.
 #[test]
 fn a_page_that_keeps_keyed_calls_still_expands_what_needs_a_literal() {
     let design = "forma app\n\ntheme\n  duration.fast = 120ms\n  card-min = 90px\n";
     for (one, two, view, shared) in [
         (
-            "center",
-            "flex-end",
-            "column align-items=v\n      text \"x\"",
+            "1px",
+            "2px",
+            "column outline-width=v\n      text \"x\"",
             true,
+        ),
+        // A host refuses this word, and must see it.
+        (
+            "self-start",
+            "center",
+            "column align-items=v\n      text \"x\"",
+            false,
+        ),
+        // Only a literal selects the renderer that can justify the text.
+        ("justify", "center", "text \"x\" text-align=v", false),
+        (
+            "pan-x",
+            "none",
+            "column touch-action=v\n      text \"x\"",
+            false,
         ),
         ("flex", "none", "column display=v\n      text \"x\"", false),
         (
@@ -912,6 +927,11 @@ fn a_call_with_a_key_supplies_motion_and_tracks() {
             "nofade 1s",
             "column animation=v\n      text \"x\"",
             Some(("lower-animation-name", "keyframes nofade")),
+        ),
+        (
+            "fade 1s infinite",
+            "column animation=v class=Timed\n      text \"x\"",
+            Some(("lower-timeline-endless", "")),
         ),
         (
             "wide 1s",

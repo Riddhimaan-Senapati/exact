@@ -168,7 +168,6 @@ pub(crate) fn run_time_words(rows: &[StyleId]) -> bool {
                 | TextAlign
                 | TextTransform
                 | TextWrapStyle
-                | TouchAction
                 | WhiteSpace
         )
     };

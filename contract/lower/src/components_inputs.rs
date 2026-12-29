@@ -374,8 +374,13 @@ pub(crate) fn shared_inputs<'a>(
                 // a design token. A call with a key cannot expand, and checks what it supplies.
                 let framed = match syntax {
                     StyleSyntax::Value => true,
+                    // A native host reads the words that the calls supply only as literals.
                     StyleSyntax::EnumKeywords => {
-                        values::run_time_words(rows) || keyed && values::box_words(rows)
+                        let own = |read: &BTreeSet<&str>| {
+                            !read.iter().any(|name| props.contains_key(name))
+                        };
+                        read.as_ref().is_some_and(own)
+                            && (values::run_time_words(rows) || keyed && values::box_words(rows))
                     }
                     StyleSyntax::Grid => keyed,
                     StyleSyntax::Motion => keyed && !transforms(attrs, file),
