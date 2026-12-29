@@ -1,6 +1,6 @@
 {
- "chrome": "Chrome/159.0.8154.113",
- "script": "a3cb93740fd28afccc265b5d27d7c28224a163a66604f803d8f2e381fba064a0",
+ "chrome": "HeadlessChrome/159.0.8154.6",
+ "script": "6477cfa915e9338ab4f167733994a99be90c2283d8aa41241b27248352acc732",
  "texts": {
   "c0-a": "1.5",
   "c1-a": "0",
