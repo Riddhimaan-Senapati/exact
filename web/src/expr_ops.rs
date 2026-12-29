@@ -18,6 +18,7 @@ pub(super) fn lower_ops(
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
+    let mut search_at = None;
     struct Join {
         end: usize,
         callbacks: usize,
@@ -215,6 +216,15 @@ pub(super) fn lower_ops(
                         value
                     }),
                 Opcode::Number => known(Value::Number(i.number)),
+                Opcode::Bool if search_at == Some(i.pc) => {
+                    let (_, call) = remaining.next().ok_or("predicate search")?;
+                    let result = pop(&mut stack)?;
+                    Some(Entry {
+                        style_type: (call.args[0] == Stdlib::IndexOf as u64)
+                            .then_some(StyleType::Number),
+                        ..entry(result.js, true)
+                    })
+                }
                 Opcode::Bool => known(Value::Bool(id != 0)),
                 Opcode::Unit => Some(entry("undefined".into(), true)),
                 Opcode::BindLocal => {
@@ -359,6 +369,14 @@ pub(super) fn lower_ops(
                         let helpers = &plan.facts.expr_helpers;
                         helpers.set(helpers.get().with_mapped_range());
                         format!("$range({count},")
+                    } else if let Some(method) = printer::boolean_search(
+                        &ops[at + 1..],
+                        id as usize,
+                        joins.last().map(|j| j.end),
+                        callbacks.last().map(|c| c.0),
+                    ) {
+                        search_at = Some(id as usize);
+                        format!("{list}.{method}(")
                     } else {
                         format!("{list}.map(")
                     };

@@ -207,3 +207,36 @@ fn selection_count_shares_a_length_with_another_branch() {
     ));
     assert_eq!(run.stdout, b"2 3\n", "{js}");
 }
+
+#[test]
+fn boolean_searches_stop_at_the_first_match_without_skipping_checks() {
+    let source = r#"component Inventory:
+  state ids = [4, 2, 2]
+  derive found = ids.some(x => x == 2)
+  derive index = ids.map(x => x == 2).indexOf(true)
+  derive checked = ids.some(x => 10 / x > 1)
+  derive joined = (ids.length == 0 ? [true] : ids.map(x => x == 2)).includes(true)
+  view:
+    text index.toString()
+"#;
+    let raw = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&raw);
+    let read = |i: usize| super::expr(&plan, raw.derives[i].body).unwrap();
+    let (found, index, joined) = (read(0), read(1), read(3));
+    crate::tests::run_js(&format!(
+        r#"const lookup=s0=>[{found},{index}];
+const ids=[4,2,2];
+Object.defineProperty(ids,2,{{get(){{throw Error("visited a later match")}}}});
+for(const [rows,want] of [[ids,"true,1"],[[1],"false,-1"],[[],"false,-1"]])
+  if(String(lookup(rows))!==want)throw Error("lookup");
+if(!((s0)=>{joined})([]))throw Error("other branch");"#
+    ));
+    assert!(read(2).contains(".map("));
+    let paged = super::Scope {
+        page: true,
+        ..Default::default()
+    };
+    assert!(super::lower(&plan, raw.derives[0].body, &paged)
+        .unwrap()
+        .contains("$each("));
+}

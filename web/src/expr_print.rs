@@ -393,6 +393,43 @@ pub(super) fn membership_count(visible: &str, selected: &str, budget: Option<boo
     }
 }
 
+// The runner evaluates the whole predicate list. A browser may stop early
+// only if each comparison is total and belongs to the same expression.
+pub(super) fn boolean_search(
+    ops: &[Instruction],
+    end: usize,
+    join: Option<usize>,
+    callback: Option<usize>,
+) -> Option<&'static str> {
+    use Opcode::*;
+    let (body, tail) = ops.split_at(ops.partition_point(|i| i.pc < end));
+    let [needle, call, ..] = tail else {
+        return Option::None;
+    };
+    if needle.pc != end
+        || needle.op != Bool
+        || needle.args[0] != 1
+        || call.op != Call
+        || join.is_some_and(|pc| pc <= call.pc)
+        || callback.is_some_and(|pc| pc <= call.pc)
+        || !matches!(body.last()?.op, Eq | Ne | Lt | Le | Gt | Ge | Not)
+    {
+        return Option::None;
+    }
+    for i in body {
+        match i.op {
+            LoadLocal | LoadParam | LoadSlot | LoadItem | LoadIndex | LoadBound | Field | Str
+            | Number | Bool | Eq | Ne | Lt | Le | Gt | Ge | Not => (),
+            _ => return Option::None,
+        }
+    }
+    match Stdlib::from_wire(call.args[0] as u8)? {
+        Stdlib::Includes => Option::Some("some"),
+        Stdlib::IndexOf => Option::Some("findIndex"),
+        _ => Option::None,
+    }
+}
+
 pub(super) fn joins_strings(instruction: &Instruction) -> bool {
     instruction.op == Opcode::Call && instruction.args[0] == Stdlib::Join as u64
 }
