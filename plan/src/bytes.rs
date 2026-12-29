@@ -67,14 +67,16 @@ impl<'a> Reader<'a> {
     }
 
     /// Take `n` bytes.
-    #[inline]
+    #[inline(always)]
     pub fn bytes(&mut self, n: usize) -> Result<&'a [u8], PlanError> {
         // Overflow puts the end before the start, so get rejects the range.
         let end = self.pos.wrapping_add(n);
-        let out = self.bytes.get(self.pos..end).ok_or(PlanError::Truncated {
-            needed: n,
-            available: self.remaining(),
-        })?;
+        let Some(out) = self.bytes.get(self.pos..end) else {
+            return Err(PlanError::Truncated {
+                needed: n,
+                available: self.remaining(),
+            });
+        };
         self.pos = end;
         Ok(out)
     }
