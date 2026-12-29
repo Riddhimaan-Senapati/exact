@@ -54,6 +54,43 @@ pub(super) fn initializers(
     initializers
 }
 
+// A single keyed row can compare the value returned by its initializer.
+// Require the first input so initialization still precedes every other read.
+// The enclosing list keeps the version that covers writes at any key.
+pub(super) fn local_row(
+    plan: &Plan,
+    owner: ArmsId,
+    scope: &Scope,
+    init: &str,
+    rows: &str,
+) -> Option<String> {
+    use exact_plan::TypeKind;
+    let &[(index, slot)] = plan.local_slots(owner) else {
+        return None;
+    };
+    if plan.facts.development
+        || !scope.instances
+        || scope.component_def.is_some()
+        || scope.visit.is_some()
+        || !plan.repeated(Some(owner))
+        || plan.conditional_mutations().contains_key(&slot)
+        || !matches!(
+            plan.type_(plan.slots[slot as usize].ty).kind,
+            TypeKind::Bool | TypeKind::Number | TypeKind::String
+        )
+    {
+        return None;
+    }
+    let ([id], []) = plan.sole_children(None, Some(owner))? else {
+        return None;
+    };
+    let start = format!("kept('n{id}',k,[");
+    let rest = rows
+        .strip_prefix(&start)?
+        .strip_prefix(&format!("$bv[{index}]"))?;
+    Some(format!("[{start}{init}.value{rest}]"))
+}
+
 // A sibling push replaces the tab's stack. A visit that reads no tab item
 // can keep its descriptor and membership inputs on the same lexical values.
 fn unused_tab(plan: &Plan, scope: &Scope, visit: RegionsId) -> bool {

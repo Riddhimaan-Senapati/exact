@@ -1353,3 +1353,47 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
         .values()
         .any(|file| String::from_utf8_lossy(file).contains(guard)));
 }
+
+#[test]
+fn a_keyed_card_keeps_its_sibling_until_the_list_closes() {
+    use crate::component_factories::component_dom;
+    let page = crate::expr_tests::build(
+        r#"component App:
+  state showing = true
+  action toggle:
+    showing = !showing
+  view:
+    column:
+      button press=toggle:
+        text "Cards"
+      if showing:
+        for name in ["East", "West"] key=name:
+          Card(name=name)
+
+component Card(name: string):
+  state label = name
+  action pick:
+    label = "Chosen"
+  view:
+    button press=pick:
+      text label
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const [toggle, east, west] = buttons(root);
+const before = east._row;
+assert.ok(before);
+west.onclick(ev());
+assert.deepEqual(walk(root), ['Cards','East','Chosen']);
+assert.equal(buttons(root)[1]._row, before);
+toggle.onclick(ev());
+assert.deepEqual(walk(root), ['Cards']);
+toggle.onclick(ev());
+assert.deepEqual(walk(root), ['Cards','East','West']);
+"#,
+    );
+}

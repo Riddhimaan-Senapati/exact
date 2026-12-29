@@ -1246,7 +1246,13 @@ fn finish(
         .collect::<Vec<_>>()
         .join(",");
     let initializers = if let Some(owner) = arm.filter(|_| parent.is_none()) {
-        view_arms::initializers(plan, owner, census, scope)
+        let init = view_arms::initializers(plan, owner, census, scope);
+        if let [local] = init.as_slice() {
+            if let Some(row) = view_arms::local_row(plan, owner, scope, local, &rows) {
+                return Ok(row);
+            }
+        }
+        init
     } else if root && sources::delayed_roots(plan).next().is_some() {
         vec!["initialize()".into()]
     } else {
