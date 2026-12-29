@@ -6,7 +6,7 @@ function writeTextarea(n,value){
   let i=0,end=old.length,to=value.length;
   while(i<end&&old[i]===value[i])i++;
   for(;end>i&&to>i&&old[end-1]===value[to-1];end--)to--;
-  let {selectionStart:a,selectionEnd:b,selectionDirection}=n;
+  let {selectionStart:a,selectionEnd:b,selectionDirection:d}=n;
   if(b>i){
     // Shift a selection in the unchanged suffix. Drop a selection over new text.
     b=Math.max(b,end)-end+to;
@@ -21,5 +21,5 @@ function writeTextarea(n,value){
   }
 /*atoms{*/  if(n._styled)return n._styled.rewrite(value,a,b);
 /*}else{*//*}atoms*/  n.setRangeText(i===to?'':value.slice(i,to),i,end);
-  n.setSelectionRange(a,b,selectionDirection)
+  n.setSelectionRange(a,b,d)
 }
