@@ -2,14 +2,23 @@ const refNames=['aria-actions','aria-details','aria-controls','aria-describedby'
 const refAttrs=refNames.map(name=>'data-exact-ref-'+name);
 const refSelector=refAttrs.map(name=>'['+name+']').join(',');
 
+// A second eligible node makes the reference ambiguous.
+function mountedNode(nodes,row/*copies{*/,copy/*}else{*//*}copies*/){
+  let match;
+  for(const node of row??nodes){
+    /*covered{*/if(!row&&nodes.size>1&&inCoveredPage(node))continue;
+    /*}else{*//*}covered*//*copies{*/if(copy!=null&&/^n\d+/.exec(node.dataset.k)?.[0]!=='n'+copy)continue;
+    /*}else{*//*}copies*/if(match)return;
+    match=node;
+  }
+  return match;
+}
 function mountedTarget(id,key,command/*copies{*/,copy/*}else{*//*}copies*/){
   const group=focusTargets.get(id);
   if(!group||!r.isConnected)return;
-  /*copies{*/let/*}else{*/const/*}copies*/ targets=/*covered{*/command?commandTargets(group,key):/*}else{*//*}covered*/focusRowTargets(group.rows,key)??/*covered{*/liveTargets(group.nodes)/*}else{*/group.nodes/*}covered*/;
-  /*copies{*/// Each copy of a component names its own dialog. The number is the dialog's place in the app.
-  if(copy!=null)targets=new Set([...targets].filter(node=>/^n\d+/.exec(node.dataset.k)?.[0]==='n'+copy));
-  /*}else{*//*}copies*/if(targets.size!==1)return;
-  const node=targets.values().next().value;
+  const row=/*covered{*/command?commandTargets(group,key):/*}else{*//*}covered*/focusRowTargets(group.rows,key);
+  const node=mountedNode(group.nodes,row/*copies{*/,copy/*}else{*//*}copies*/);
+  if(!node)return;
   /*covered{*/if(command&&inCoveredPage(node))return;
   /*}else{*//*}covered*/if(r.getRootNode().getElementById(node.id)===node)return node;
 }
@@ -28,8 +37,7 @@ const scopedIds=new WeakMap();
 function mountedIds(){
   const root=r.getRootNode();
   for(const [/*form{*/name/*}else{*/id/*}form*/,{nodes}] of focusTargets){
-    const live=/*covered{*/liveTargets(nodes)/*}else{*/nodes/*}covered*/;
-    const target=live.size===1?live.values().next().value:null;
+    const target=mountedNode(nodes);
     for(const node of nodes){
       const scoped=scopedIds.get(node);
       if(scoped&&node!==target){node.id=scoped;scopedIds.delete(node);}

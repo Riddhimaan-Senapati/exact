@@ -90,9 +90,6 @@ function focusRowTargets(rows,key,nodes){
 }
 
 /*covered{*/const inCoveredPage=node=>node.closest('COVERED');
-function liveTargets(nodes){
-  return nodes.size<2?nodes:new Set([...nodes].filter(node=>!inCoveredPage(node)));
-}
 let commandVisit=null;
 function commandTargets({nodes,rows},key){
   const row=focusRowTargets(rows,key,nodes);
