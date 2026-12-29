@@ -173,7 +173,15 @@ fn root_owners_survive_pruning_and_retire_at_the_last_read() {
     let compiled = contract::compile(include_str!("../tests/workloads/inbox.contract")).unwrap();
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
+    plan.facts.cache_journal.set(true);
+    plan.facts.route_blur.set(true);
     let scopes = scope_runtime(&plan, "", None);
+    let count = r#"
+let cacheUndo,reads=0;
+class Map extends globalThis.Map {
+  get(key){if(key==='d|31|')reads++;return super.get(key)}
+}
+"#;
     let derives = crate::derive::runtime(Some(&plan), false, false);
     let checks = r#"
 const ids=[0,31,32,63,1023,1024],gone='[[0,1]]';
@@ -184,6 +192,7 @@ scopeCapture('child',()=>read(31));
 const first=routeSeen;
 if(first.entries.size!==2)throw Error('expected only the high id and the keyed read');
 scopeRetire(null,first);
+if(reads>2)throw Error('looked up the shared root per owner');
 const kept=scopePrune(first,['p|'+gone]);
 scopeRetire(first,kept);
 if(deriveCache.size!==ids.length||cacheRefs.get('d|31|')!==2)throw Error('lost root owner');
@@ -192,7 +201,11 @@ scopeKeep('child',kept.children.get('child'));
 scopeRetire(kept,routeSeen);
 if(deriveCache.size!==1||!deriveCache.has('31|'))throw Error('lost shared read');
 scopeRetire(routeSeen,null);
+routeSeen=scopeNew();
+read(63);
+cacheUndo={via:[routeSeen]};
+scopeRetire(scopeNew(),scopeNew());
 if(cacheRefs.size||deriveCache.size)throw Error('leaked root');
 "#;
-    crate::tests::run_js(&format!("{EQUALITY}{scopes}{derives}{checks}"));
+    crate::tests::run_js(&format!("{count}{EQUALITY}{scopes}{derives}{checks}"));
 }
