@@ -13,7 +13,10 @@ struct ExactSegmentRect {
   var x, y, width, height: Float
 }
 
+precondition(MemoryLayout<ExactScrollMeasurement>.size == 52)
+
 struct ExactScrollMeasurement {
+  var phase: UInt8 = 0
   var adjusted = ExactSafeAreaInsets(top: 0, right: 0, bottom: 0, left: 0)
   var frame = ExactSegmentRect(x: 0, y: 0, width: 0, height: 0)
   var content = ExactSegmentRect(x: 0, y: 0, width: 0, height: 0)
@@ -21,6 +24,7 @@ struct ExactScrollMeasurement {
 
 final class SceneScrollView {
   var window: Bool? = true
+  var isLiveScrolling = false
   var reads = 0
   var top: CGFloat = 0
   var contentView: SceneScrollView { self }
@@ -167,6 +171,11 @@ let macCoreOffMain = true
     precondition(h.content?.height == Float(frame.height))
     precondition(h.content?.x == (axis & 32 == 0 ? 0 : Float(frame.minX)))
     precondition(h.content?.y == (axis & 64 == 0 ? 0 : Float(frame.minY)))
+    h.port(127).isLiveScrolling = true
+    h.geometry.schedule(h, node: 127, fields: 4)
+    h.drain()
+    precondition(h.content?.y == 0, "a gesture moved the content")
+    h.port(127).isLiveScrolling = false
   }
 }
 

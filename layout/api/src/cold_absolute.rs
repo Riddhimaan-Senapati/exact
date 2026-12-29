@@ -21,8 +21,12 @@ pub struct AbsoluteBox {
     pub room: [U; 2],
     /// Whether its width is its content's, so its parent depends on more than its layout.
     pub shrinks: bool,
+    /// The widths of its content, where they give its own. A minimum within the room can be less
+    /// than the true one. A box without content has none on record.
+    widths: Option<MinMaxSizes>,
     insets: [Option<U>; 4],
     margin: [U; 4],
+    auto_margin: [bool; 4],
     padding: LayoutSides,
     /// Padding and border together, in each axis.
     edges: [U; 2],
@@ -64,10 +68,12 @@ impl AbsoluteParent {
         let cb = self.containing_block;
         let [width, height] = [cb.width, cb.height].map(Some);
         let (mut insets, mut margin) = ([Some(U::ZERO); 4], [U::ZERO; 4]);
+        let mut auto_margin = [false; 4];
         let mut room = [cb.width.max(U::ZERO), cb.height.max(U::ZERO)];
         if !all_zero_edges(&style.inset) || !all_zero_edges(&style.margin) {
             insets = resolve_lengths(style.inset, [height, width, height, width], calc).ok()?;
             margin = resolve_signed_edges(&style.margin, width, calc).ok()?;
+            auto_margin = style.margin.map(|m| m.is_auto());
             room = simple_positioned_room(cb, insets, margin);
         }
         let (padding, edges) = pad_and_edges(&style.padding, style.border, width, calc).ok()?;
@@ -85,7 +91,7 @@ impl AbsoluteParent {
                     let offer = static_entry.static_offer(axis, origin, extent).max(U::ZERO);
                     room[axis] = (offer - margin[low] - margin[high]).max(U::ZERO);
                 }
-                (Some(_), Some(_)) if style.size[axis] == LengthValue::Auto => {
+                (Some(_), Some(_)) if style.size[axis].is_auto() => {
                     let [min, max] = space.border_limits(style, axis, edges[axis], calc).ok()?;
                     let size = room[axis].min(max).max(min);
                     space.fixed[axis] = Some((size, Definite(true)));
@@ -95,11 +101,13 @@ impl AbsoluteParent {
         }
         space.available = room.map(Available::Definite);
         Some(AbsoluteBox {
-            shrinks: style.size[0] == LengthValue::Auto && space.fixed[0].is_none(),
+            shrinks: style.size[0].is_auto() && space.fixed[0].is_none(),
+            widths: None,
             space,
             room,
             insets,
             margin,
+            auto_margin,
             padding: physical_sides(padding),
             edges,
             static_entry,
@@ -120,6 +128,18 @@ impl AbsoluteParent {
             insets[low],
             insets[high],
         ) {
+            (Some(start), Some(end)) if child.auto_margin != [false; 4] => {
+                let spare = (extent - start - end).max(U::ZERO) - size - margin[low] - margin[high];
+                // Between two insets, automatic margins share the space that is left.
+                let shift = match [child.auto_margin[low], child.auto_margin[high]] {
+                    [true, true] if axis == 1 || spare >= U::ZERO => {
+                        abspos_margin_share(spare, false)
+                    }
+                    [true, false] => spare,
+                    _ => U::ZERO,
+                };
+                origin + start + margin[low] + shift
+            }
             (Some(inset), _) => origin + inset + margin[low],
             (None, Some(inset)) => origin + extent - inset - size - margin[high],
             (None, None) => {
@@ -134,6 +154,39 @@ impl AbsoluteParent {
 }
 
 impl ColdContext<'_> {
+    /// Offers an absolute child that holds boxes the width that fits its content. For `used`, see
+    /// `try_answer`.
+    #[inline(never)]
+    pub fn shrink_absolute(
+        &mut self,
+        ctx: &StepContext<'_>,
+        (node, info): (NodeKey, &NodeInfo<'_>),
+        child: &mut AbsoluteBox,
+        used: u8,
+        budget: &mut Budget,
+    ) -> Option<()> {
+        // A minimum within the room does not show (CSS 2 §10.3.7).
+        let (input, room) = (
+            child.space.intrinsic_input(info.epoch, HeightKnown::First),
+            child.room[0],
+        );
+        let display = info.style.display;
+        let mut find = |cold: &mut Self| {
+            cold.try_widths(display, input, room, &ctx.cold_child(node), used, budget)
+        };
+        let follows = info.deps.reads_basis(0, false) || info.hints.intrinsic_depends_on_block != 0;
+        let sizes = if follows || !(self.resizes() || self.edits()) {
+            find(self)
+        } else {
+            self.kept_widths(node, room, false, find)
+        }?;
+        // The question on record does not name the height that insets give, and no width found here
+        // follows one: the solvers leave those to their general path.
+        child.widths = Some(sizes);
+        child.space.available[0] = Available::Definite(sizes.fit(child.space.available[0]));
+        Some(())
+    }
+
     /// Lays out an absolute child without children: an empty box, or a leaf whose natural
     /// block size is final. Returns its run.
     #[inline(never)]
@@ -169,16 +222,27 @@ impl ColdContext<'_> {
         if info.has_leaf {
             let source = tree.leaf_source(node).flatten()?.as_ref();
             // The baseline of any other leaf can follow a height that its style sets.
-            if !source.natural_block_is_final() {
+            if !is_simple_leaf(style, source) && !is_absolute_image_of_given_size(style, source) {
                 return None;
             }
             let memos = &mut *self.leaf_memos;
             if child.shrinks {
                 let (height, given) = used(1, U::ZERO)?;
-                let known = [None, given.then(|| height - edges[1])];
-                let (min, max, ..) =
-                    measure_leaf_cached(tree, node, source, space.env, known, memos)?;
-                let fit = used(0, max)?.0.min(child.room[0]).max(used(0, min)?.0);
+                let (min, max) = if given {
+                    let known = [None, Some(height - edges[1])];
+                    let sizes = measure_leaf_cached(tree, node, source, space.env, known, memos)?;
+                    (sizes.0, sizes.1)
+                } else {
+                    // A minimum within the room does not show (CSS 2 §10.3.7).
+                    let room = child.room[0] - edges[0];
+                    measure_leaf_over(tree, node, source, space.env, room, memos)?
+                };
+                let sizes = MinMaxSizes {
+                    min_content: used(0, min)?.0,
+                    max_content: used(0, max)?.0,
+                };
+                child.widths = Some(sizes);
+                let fit = sizes.max_content.min(child.room[0]).max(sizes.min_content);
                 space.available[0] = Available::Definite(fit);
             }
             let ([width, height], baseline, proof) =
@@ -233,8 +297,19 @@ impl ColdContext<'_> {
     ) -> PlacedChild {
         if self.recording_obs() && !(parent.run.1 && in_slot) {
             let parent = (parent.node, parent.solver, parent.run.0);
+            // As wide as its room, a box has content that only allows that. Otherwise one of the
+            // two widths is its own.
+            let room = child.room[0];
+            let allows = |w: &MinMaxSizes| w.min_content <= room && room < w.max_content;
+            let allows = child.widths.as_ref().is_some_and(allows);
             self.record_obs(ColdObs {
-                ineligible: child.shrinks,
+                ineligible: child.shrinks && child.widths.is_none(),
+                intrinsic_sizes: match allows {
+                    true => Some(MinMaxSizes::fixed(room)),
+                    false => child.widths,
+                },
+                max_content_only: child.widths.is_some_and(|w| w.max_content <= room),
+                allows,
                 ..ColdObs::layout(parent, (node, solver, run), fragment)
             });
         }

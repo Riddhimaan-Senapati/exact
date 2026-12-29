@@ -16,14 +16,24 @@ fn opcode_diagnostics_use_the_declared_wire_names() {
     let schema = table();
     let opcodes = schema["opcodes"].as_array().unwrap();
     let functions = cfg!(exact_functions);
+    let scalars = cfg!(exact_count_scalars);
+    let keys = cfg!(exact_send_keys);
+    assert!(!product::Selection::fixed(".with_failures()").send_keys);
+    assert!(product::Selection::fixed(product::code_links::SEND_KEYS).send_keys);
     assert_eq!(exact_plan::table_id::FUNCTION_MASK != 0, functions);
     assert_eq!(
         opcodes.len(),
-        exact_plan::Opcode::ALL.len() + usize::from(!functions)
+        exact_plan::Opcode::ALL.len()
+            + usize::from(!functions)
+            + usize::from(!scalars)
+            + 2 * usize::from(!keys)
     );
     for (byte, row) in opcodes.iter().enumerate() {
         let op = exact_plan::Opcode::from_wire(byte as u8);
-        if !functions && row["format_extension"] == "functions" {
+        if !functions && row["format_extension"] == "functions"
+            || !scalars && row["format_extension"] == "scalar_counts"
+            || !keys && row["format_extension"] == "send_keys"
+        {
             assert!(op.is_none());
             continue;
         }
@@ -84,6 +94,7 @@ fn format7_table_masks_partition_tables_and_optional_edits_preserve_core_digest(
             | table_id::FAILURE_MASK
             | table_id::REFUSAL_MASK
             | table_id::LIVE_MASK
+            | table_id::TIMEOUT_MASK
             | table_id::TIMER_MASK
             | table_id::DEFAULT_MASK,
         table_id::ALL_MASK
@@ -138,6 +149,60 @@ fn paginated_opcodes_negotiate_with_their_table() {
         format_digest::core_abi_digest(value.clone()),
         exact_plan::FORMAT_DIGEST
     );
+}
+
+#[test]
+fn origin_archives_select_the_date_reader_by_use() {
+    let plan = exact_plan::Plan::default();
+    let linked = plan.section_counts().contains(&("table.date_styles", 0));
+    assert_eq!(linked, cfg!(exact_date_styles));
+    if let Some(code) = option_env!("EXACT_ORIGIN_CODE") {
+        assert_eq!(linked, code.contains("+dates"));
+    }
+}
+
+#[test]
+fn the_archive_and_the_plan_reader_agree_on_each_optional_feature() {
+    use exact_plan::code_links::{Archive, FIXED_BOXES};
+    for code in ["flat", "paged"] {
+        assert!(!Archive::parse(code).unwrap().links(FIXED_BOXES));
+    }
+    if let Some(code) = option_env!("EXACT_ORIGIN_CODE") {
+        assert_eq!(cfg!(exact_route_results), code.contains("+route-results"));
+        assert_eq!(cfg!(exact_send_keys), code.contains("+send-keys"));
+    }
+    for bits in (0..524288).chain([524288, 1048576, 1572864, 2097152, 4194304, 8388608]) {
+        let code = Archive {
+            paged: bits & 1 != 0,
+            defaults: bits & 2 != 0,
+            functions: bits & 4 != 0,
+            live: bits & 8 != 0,
+            rereads: bits & 16 != 0,
+            shared_derives: bits & 32 != 0,
+            timeouts: bits & 64 != 0,
+            scalars: bits & 128 != 0,
+            dates: bits & 256 != 0,
+            full_dates: bits & 512 != 0,
+            first_day: bits & 1024 != 0,
+            locale_choice: bits & 2048 != 0,
+            route_results: bits & 4096 != 0,
+            file_sizes: bits & 8192 != 0,
+            shared_answers: bits & 32768 != 0,
+            send_keys: bits & 16384 != 0,
+            run_room: bits & 65536 != 0,
+            text_language: bits & 131072 != 0,
+            accent_roles: bits & 262144 != 0,
+            theme_modes: bits & 524288 != 0,
+            dials: bits & 1048576 != 0,
+            text_size_limit: bits & 2097152 != 0,
+            decoration_ink: bits & 4194304 != 0,
+            numerals: bits & 8388608 != 0,
+        };
+        assert_eq!(Archive::parse(&code.to_string()), Some(code));
+    }
+    for bad in ["flat+shared+live", "paged+shared+shared", "paged+other"] {
+        assert_eq!(Archive::parse(bad), None);
+    }
 }
 
 #[test]
@@ -387,4 +452,110 @@ fn field_defaults_validate_enum_members_and_optional_empty_lists() {
     bad.field_defaults[0].kind = TypeKind::Option;
     bad.field_defaults[0].literal = bad.field_defaults[1].literal;
     assert!(Plan::decode(&bad.encode()).is_err());
+}
+
+#[test]
+#[cfg(exact_count_scalars)]
+fn scalar_counts_require_their_extension_and_leave_unused_digests_alone() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, table_id, Plan, TypeKind};
+    let mut before = table();
+    let marker = before["tables"][table_id::SCALAR_COUNTS as usize].clone();
+    assert_ne!(
+        format_digest::table_digest(&marker, &serde_json::json!([])),
+        table_id::table_digest(table_id::SCALAR_COUNTS)
+    );
+    before["opcodes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|op| op["name"] != "CountScalars");
+    before["tables"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|t| t["name"] != "scalar_counts");
+    assert_eq!(
+        format_digest::core_abi_digest(before.clone()),
+        exact_plan::FORMAT_DIGEST
+    );
+    // Tables and instructions added later take the places after its own.
+    let earlier = table_id::SCALAR_COUNTS as usize;
+    for (i, row) in before["tables"].as_array().unwrap()[..earlier]
+        .iter()
+        .enumerate()
+    {
+        if table_id::ALL_MASK & (1 << i) != 0 {
+            assert_eq!(
+                format_digest::table_digest(row, &before["opcodes"]),
+                table_id::table_digest(i as u8)
+            );
+        }
+    }
+    let mut b = PlanBuilder::new(0, 0);
+    let ty = b.primitive(TypeKind::Number);
+    let mut asm = Asm::new();
+    asm.str(b.str("𠮷"));
+    b.count_scalars(&mut asm);
+    let code = b.code(asm);
+    b.slot("count", ty, code);
+    let mut plan = b.finish().unwrap();
+    assert!(plan.counts_scalars());
+    let bytes = plan.encode();
+    assert_eq!(Plan::decode(&bytes).unwrap(), plan);
+    const WITHOUT: u128 = table_id::ALL_MASK & !(1 << table_id::SCALAR_COUNTS);
+    assert!(matches!(
+        Plan::decode_admitted::<WITHOUT>(&bytes),
+        Err(exact_plan::PlanError::UnadmittedTable {
+            id: table_id::SCALAR_COUNTS,
+            ..
+        })
+    ));
+    plan.scalar_counts.push(exact_plan::ScalarCountsRow {});
+    assert!(Plan::decode(&plan.encode()).is_err());
+    plan.scalar_counts.clear();
+    assert!(Plan::decode(&plan.encode()).is_err());
+}
+
+#[test]
+fn sheet_placements_require_ordered_modal_routes_and_logical_positions() {
+    use exact_plan::{builder::PlanBuilder, table_id, Plan, PlanError, RoutePresentation};
+    let mut builder = PlanBuilder::new(12, 34);
+    let home = builder.route("home", "/", None, false, false);
+    let first = builder.route("first", "/first", Some(home), false, false);
+    let second = builder.route("second", "/second", Some(home), false, false);
+    for (route, word) in [(first, "leading"), (second, "trailing")] {
+        builder.set_route_presentation(route, RoutePresentation::Sheet, "");
+        builder.route_sheet_placement(route, word);
+    }
+    let plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    assert_eq!(Plan::decode(&bytes).unwrap(), plan);
+    assert!(matches!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK }>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::ROUTE_SHEET_PLACEMENTS,
+            ..
+        })
+    ));
+    let reject = |p: Plan| {
+        assert!(matches!(
+            Plan::decode(&p.encode()),
+            Err(PlanError::BadReference {
+                table: "route_sheet_placements",
+                ..
+            })
+        ));
+    };
+    let mut unknown = plan.clone();
+    unknown.route_sheet_placements[0].placement = plan.routes[0].name;
+    reject(unknown);
+    for route in [home, second] {
+        let mut invalid = plan.clone();
+        invalid.route_sheet_placements[0].route = route;
+        reject(invalid);
+    }
+    let mut unordered = plan.clone();
+    unordered.route_sheet_placements.reverse();
+    reject(unordered);
+    let mut inspector = PlanBuilder::from_plan(plan);
+    inspector.route_inspector(first);
+    assert!(inspector.finish().is_err());
 }

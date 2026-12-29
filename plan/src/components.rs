@@ -8,6 +8,7 @@ use super::{
 };
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{vec, vec::Vec};
+use exact_sort::SmallSort;
 
 const EMPTY_REGION: u32 = u32::MAX;
 
@@ -36,7 +37,7 @@ impl RegionMap {
         if let Self::Sparse(pairs) = &mut self {
             // Keep the last owner of a repeated region, as the dense map does.
             pairs.reverse();
-            pairs.sort_by_key(|&(k, _)| k);
+            pairs.small_sort_by_key(|&(k, _)| k);
             pairs.dedup_by_key(|pair| pair.0);
         }
         self
@@ -204,6 +205,70 @@ impl Plan {
         self.takes_event_record(super::EventKind::Press, 0)
     }
 
+    /// A direct projection only needs the fields it reads. Any other use can
+    /// forward the whole record to another action.
+    fn reads_field(&self, id: ActionsId, field: impl Fn(u32) -> bool) -> bool {
+        let action = self.action(id);
+        let event = action.params.len - 1;
+        let mut code = crate::bytecode::instructions_of(self.code_at(action.body))
+            .flatten()
+            .peekable();
+        while let Some(op) = code.next() {
+            if op.op == crate::Opcode::LoadParam
+                && op.args[0] as u32 == event
+                && !code.peek().is_some_and(|next| {
+                    next.op == crate::Opcode::Field && !field(next.args[0] as u32)
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a native press must supply a pointer sample.
+    pub fn reads_mouse_record(&self) -> bool {
+        let presses = self
+            .handlers
+            .iter()
+            .filter(|h| h.event == super::EventKind::Press);
+        self.takes_record(presses, 0, |id| self.reads_field(id, |_| true))
+    }
+
+    /// Whether this handler uses the local point or forwards the whole record.
+    pub fn reads_mouse_offsets(&self, handler: &super::HandlersRow) -> bool {
+        handler.event == super::EventKind::Press
+            && self.takes_record(core::iter::once(handler), 0, |id| {
+                self.reads_field(id, |field| (7..9).contains(&field))
+            })
+    }
+
+    /// Whether this handler uses the files of a paste or forwards the whole record.
+    pub fn reads_paste_files(&self, handler: &super::HandlersRow) -> bool {
+        handler.event == super::EventKind::Paste
+            && self.takes_record(core::iter::once(handler), 0, |id| {
+                self.reads_field(id, |field| field == 1)
+            })
+    }
+
+    /// Whether an `input` handler uses `isComposing` or forwards the whole record.
+    pub fn reads_composing(&self) -> bool {
+        let inputs = self
+            .handlers
+            .iter()
+            .filter(|h| h.event == super::EventKind::Input);
+        self.takes_record(inputs, 1, |id| self.reads_field(id, |field| field == 8))
+    }
+
+    /// Whether a focus handler uses `relatedTarget` or `within`, or forwards the whole record.
+    pub fn reads_focus_pairs(&self) -> bool {
+        use super::EventKind::{Blur, Focus, Focusin, Focusout};
+        let focus = |h: &&super::HandlersRow| matches!(h.event, Focus | Blur | Focusin | Focusout);
+        self.takes_record(self.handlers.iter().filter(focus), 0, |id| {
+            self.reads_field(id, |field| field >= 1)
+        })
+    }
+
     /// Whether the host needs to project recognized taps into local coordinates.
     pub fn uses_tap_positions(&self) -> bool {
         self.takes_event_record(super::EventKind::Dblclick, 0)
@@ -217,12 +282,59 @@ impl Plan {
 
     /// Whether pointer events have `characterRange`: only an app that reads the field has it.
     pub fn names_character(&self) -> bool {
+        self.pointer_has("characterRange")
+    }
+
+    /// Whether pointer events have `isPrimary`: only an app that reads the field has it.
+    pub fn names_primary(&self) -> bool {
+        self.pointer_has("isPrimary")
+    }
+
+    /// Whether the pointer record includes a list of measured points.
+    pub fn names_samples(&self) -> bool {
+        self.pointer_has("samples")
+    }
+
+    /// Whether this handler uses `isPrimary` or forwards the whole record of a pointer event.
+    pub fn reads_primary(&self, handler: &super::HandlersRow) -> bool {
+        use super::EventKind::{Pointercancel, Pointerdown, Pointermove, Pointerup};
+        matches!(
+            handler.event,
+            Pointerdown | Pointermove | Pointerup | Pointercancel
+        ) && self.names_primary()
+            && self.takes_record(core::iter::once(handler), 0, |id| {
+                self.reads_field(id, |field| field == 13)
+            })
+    }
+
+    /// The fields of an event record after the ones that every app has, in the order of its type.
+    /// An app that reads none of them has no such fields.
+    pub fn optional_fields<'a>(&'a self, record: &'a str) -> impl Iterator<Item = &'a str> {
+        let always = match record {
+            "KeyboardEvent" => 8,
+            "MouseEvent" => 9,
+            _ => 13,
+        };
+        let row = self.types.iter().find(|ty| self.str(ty.name) == record);
+        row.into_iter()
+            .flat_map(move |ty| ty.fields.iter().skip(always))
+            .map(|field| self.str(self.field(field).name))
+    }
+
+    /// Whether an action reads a field of a key or a press that only such an app has.
+    pub fn reads_event_facts(&self) -> bool {
+        ["KeyboardEvent", "MouseEvent"]
+            .iter()
+            .any(|record| self.optional_fields(record).next().is_some())
+    }
+
+    fn pointer_has(&self, field: &str) -> bool {
         self.types.iter().any(|ty| {
             self.str(ty.name) == "PointerEvent"
                 && ty
                     .fields
                     .iter()
-                    .any(|f| self.str(self.field(f).name) == "characterRange")
+                    .any(|f| self.str(self.field(f).name) == field)
         })
     }
 
@@ -365,7 +477,50 @@ impl Plan {
         Err(())
     }
 
+    /// Whether this plan needs visit-owned route result dispatch.
+    pub fn has_route_results(&self) -> bool {
+        #[cfg(exact_route_results)]
+        {
+            !self.route_results.is_empty()
+        }
+        #[cfg(not(exact_route_results))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn validate_components(&self) -> Result<(), PlanError> {
+        #[cfg(exact_route_results)]
+        for (i, row) in self.route_results.iter().enumerate() {
+            let navigation = self.action(row.action);
+            let valid = navigation.writes.len == 1
+                && navigation
+                    .writes
+                    .iter()
+                    .all(|w| Some(self.write(w).slot) == self.router)
+                && i.checked_sub(1)
+                    .is_none_or(|j| self.route_results[j].action.0 < row.action.0)
+                && match row.receiver {
+                    None => row.args.len == 1,
+                    Some(id) => {
+                        let receiver = self.action(id);
+                        row.args.is_empty()
+                            && receiver.params.len == 1
+                            && !receiver.writes.is_empty()
+                            && receiver
+                                .writes
+                                .iter()
+                                .all(|w| self.slot(self.write(w).slot).owner.is_some())
+                    }
+                };
+            if !valid {
+                return Err(PlanError::BadReference {
+                    table: "route_results",
+                    row: i as u32,
+                    field: "action",
+                });
+            }
+        }
         for (i, input) in self.visit_inputs.iter().enumerate() {
             let owner = self.slot(input.slot).owner;
             let previous = i.checked_sub(1).map(|j| &self.visit_inputs[j]);

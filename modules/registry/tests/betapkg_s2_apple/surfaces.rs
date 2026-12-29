@@ -26,7 +26,7 @@ pub const PROBES: &[Probe] = &[
         swift: "device.swift",
         support: &[],
         rust_core: None,
-        checks: 13,
+        checks: 14,
     },
     Probe {
         name: "clipboard",
@@ -35,7 +35,7 @@ pub const PROBES: &[Probe] = &[
         swift: "clipboard.swift",
         support: &[],
         rust_core: Some("exact-pkg-clipboard"),
-        checks: 16,
+        checks: 27,
     },
     Probe {
         name: "webview-partitioned",
@@ -162,8 +162,7 @@ pub const SEEDS: &[Seed] = &[
         dir: "device",
         file: "ExactDevice.swift",
         edits: &[("      state.settled = true\n", "")],
-        // Unsettled, the platform monitor's first callback no longer answers a read either.
-        message: "the platform path monitor did not settle the network within the bound",
+        message: "a new observer did not get the settled network",
     },
     Seed {
         tag: "device-unsubscribe",
@@ -210,7 +209,7 @@ pub const SEEDS: &[Seed] = &[
         tag: "clipboard-plain-text-escapes",
         probe: "clipboard",
         dir: "clipboard",
-        file: "ExactClipboard.swift",
+        file: "Sanitizer.swift",
         edits: &[(
             "return String(decoding: bytes, as: UTF8.self)",
             "return String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: \"&\", with: \"&amp;\")",
@@ -221,7 +220,7 @@ pub const SEEDS: &[Seed] = &[
         tag: "clipboard-plain-text-scalars",
         probe: "clipboard",
         dir: "clipboard",
-        file: "ExactClipboard.swift",
+        file: "Sanitizer.swift",
         edits: &[(
             "return String(decoding: bytes, as: UTF8.self)",
             "let text = String(decoding: bytes, as: UTF8.self)\n    return String(text.drop(while: { $0.unicodeScalars.first?.properties.generalCategory == .nonspacingMark }))",
@@ -232,7 +231,7 @@ pub const SEEDS: &[Seed] = &[
         tag: "clipboard-plain-text-opening-blocks",
         probe: "clipboard",
         dir: "clipboard",
-        file: "ExactClipboard.swift",
+        file: "Sanitizer.swift",
         edits: &[(
             "switch exactClipboardSanitize(html, with: exact_clipboard_plain_text)",
             "let source = String(decoding: html, as: UTF8.self).replacingOccurrences(of: \"<p>\", with: \"\")\n  switch exactClipboardSanitize(Array(source.utf8), with: exact_clipboard_plain_text)",
@@ -243,7 +242,7 @@ pub const SEEDS: &[Seed] = &[
         tag: "clipboard-plain-text-explicit-breaks",
         probe: "clipboard",
         dir: "clipboard",
-        file: "ExactClipboard.swift",
+        file: "Sanitizer.swift",
         edits: &[(
             "return String(decoding: bytes, as: UTF8.self)",
             "var plain = String(decoding: bytes, as: UTF8.self)\n    while plain.hasSuffix(\"\\n\") { plain.removeLast() }\n    return plain",
@@ -331,10 +330,7 @@ pub const SEEDS: &[Seed] = &[
         probe: "webview-partitioned",
         dir: "webview",
         file: "ExactWebViewPartitioned.swift",
-        edits: &[(
-            "  ) async throws -> [PartitionSummary] {\n    try args.validate()\n    guard context.sessionId == sessionId, context.generation == generation else {\n      throw ModuleCallError.staleLease(leaseId: context.requestId)\n    }\n    guard hasAdminGrant else {",
-            "  ) async throws -> [PartitionSummary] {\n    try args.validate()\n    guard context.sessionId == sessionId, context.generation == generation else {\n      throw ModuleCallError.staleLease(leaseId: context.requestId)\n    }\n    guard hasAdminGrant || true else {",
-        )],
+        edits: &[("guard hasAdminGrant else {", "guard hasAdminGrant || true else {")],
         message: "a list without the admin grant was served",
     },
     Seed {
@@ -372,7 +368,7 @@ pub const SEEDS: &[Seed] = &[
         probe: "webview-embed",
         dir: "webview",
         file: "ExactWebView.swift",
-        edits: &[("    if url.user != nil || url.password != nil {\n      return false\n    }\n", "")],
+        edits: &[("url.user == nil, url.password == nil", "true")],
         message: "a URL outside the allowlist passed: https://user:pw@example.com/",
     },
     Seed {
@@ -396,7 +392,7 @@ pub const SEEDS: &[Seed] = &[
         probe: "webview-embed",
         dir: "webview",
         file: "ExactWebViewEmbed.swift",
-        edits: &[("      guard sessionId == self.sessionId else { return }\n      await MainActor.run {", "      await MainActor.run {")],
+        edits: &[("      guard sessionId == self.sessionId else { return }\n", "")],
         message: "a destroy naming another session ended this one",
     },
 ];

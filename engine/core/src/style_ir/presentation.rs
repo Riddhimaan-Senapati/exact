@@ -35,6 +35,11 @@ impl TextPresentation {
     pub fn paired_ink(self) -> bool {
         self.presence & 32 != 0
     }
+    /// The same text in a light and dark colour that a host found for its role.
+    pub fn with_pair(mut self) -> Self {
+        self.presence = self.presence & !16 | 32;
+        self
+    }
     pub(crate) fn ink_flags(self) -> u8 {
         (self.presence & (16 | 32)) >> 1
     }
@@ -66,6 +71,7 @@ impl TextPresentation {
         written: u64,
         kind: crate::layout_seam::LayoutKind,
         appearance: u8,
+        at_body: bool,
         inherits: &mut u16,
     ) {
         use crate::layout_seam::LayoutKind as K;
@@ -79,18 +85,20 @@ impl TextPresentation {
         };
         let bit = |p: StylePropId| 1u64 << (p.0 - 1);
         let stopped = |p: StylePropId| control && written & bit(p) == 0;
-        let unauthored =
-            |p: StylePropId, bounded: bool| implied & bit(p) != 0 || (bounded && stopped(p));
+        let unauthored = |p: StylePropId| implied & bit(p) != 0 || stopped(p);
         // A label paints the resolved colour, including a grouped header's
         // default. Only a native control needs to supply its own ink.
         if stopped(P::COLOR) {
             self.presence &= !(2 | 16 | 32);
             *inherits &= !INHERITS_COLOR;
         }
-        if unauthored(P::FONT_SIZE, true) {
+        // A host draws a text without a size row at its body size. Any other
+        // implied size is sent, or the text would wrap at another size than
+        // the one it is measured at.
+        if stopped(P::FONT_SIZE) || (at_body && implied & bit(P::FONT_SIZE) != 0) {
             self.presence &= !1;
         }
-        if unauthored(P::WEIGHT, true) {
+        if unauthored(P::WEIGHT) {
             self.weight = 0;
         }
         if stopped(P::WEIGHT) {
@@ -108,7 +116,7 @@ impl TextPresentation {
         let button = kind == K::ButtonBox || (kind == K::Link && self.alignment == 2);
         if written & align != 0 || (button && implied & align != 0) {
             self.presence |= 64;
-        } else if unauthored(P::TEXT_ALIGN, true) {
+        } else if unauthored(P::TEXT_ALIGN) {
             self.presence &= !64;
         }
         if stopped(P::TEXT_ALIGN) {
@@ -125,19 +133,23 @@ impl TextPresentation {
             *inherits &= !(1 << 7);
         }
         if stopped(P::FONT_VARIANT_NUMERIC) {
-            self.face.numeric = 0;
+            self.face.numeric &= !1;
             *inherits &= !(1 << 8);
         }
         if stopped(P::FONT_FAMILY) {
             self.face.family = 0;
             *inherits &= !(1 << 9);
         }
-        if unauthored(P::DIRECTION, false) {
-            self.presence &= !4;
-        }
     }
     pub fn size(self, fixed: i32) -> f32 {
         range::points(fixed, self.precise_size)
+    }
+    /// This text drawn at another size, which the row then states in layout units.
+    #[cfg(exact_text_fit)]
+    pub(crate) fn resized(mut self) -> Self {
+        self.presence |= 1;
+        self.precise_size = 0;
+        self
     }
     pub fn scene_weight(self, heading: bool) -> u16 {
         if heading {

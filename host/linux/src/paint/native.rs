@@ -1,6 +1,6 @@
 //! What a platform's painter supplies: labels, focus marks and faces drawn elsewhere.
 use super::{Palette, Quad, Run, View};
-#[cfg(feature = "dialogs")]
+#[cfg(any(feature = "dialogs", feature = "artwork"))]
 use crate::font;
 #[cfg(feature = "native-fields")]
 use crate::frame::inner;
@@ -47,6 +47,11 @@ impl Label<'_> {
 }
 
 pub trait Native {
+    /// Additional visible boxes that expose the same system backdrop as the panel.
+    fn is_backdrop(&self, _node: u32) -> bool {
+        false
+    }
+
     /// Return `Some(Glass::Filter)` to soften the current CPU frame or
     /// `Some(Glass::Canvas)` when effects are off. `None` ignores the material.
     #[cfg(feature = "glass")]
@@ -70,6 +75,10 @@ pub trait Native {
     fn grid(&self) -> Grid {
         Grid::ONE
     }
+
+    /// Draw on another grid from here on.
+    #[cfg(feature = "frames")]
+    fn set_grid(&mut self, _grid: Grid) {}
 
     /// A separate surface takes the whole face.
     fn delegate(&mut self, _id: u32, _kind: Kind, _rect: Rect) -> bool {
@@ -115,18 +124,35 @@ pub trait Native {
         false
     }
 
-    /// The width of a caption on one line, to centre it with the symbol beside it.
+    /// The width and height of a caption on one line, to centre it with its symbol.
     #[cfg(feature = "artwork")]
-    fn caption_width(&self, _view: &View<'_>, _button: u32, text: &str) -> f32 {
-        font::width(text) as f32
+    fn caption_size(&self, _view: &View<'_>, _button: u32, text: &str) -> (f32, f32) {
+        (font::width(text) as f32, font::LINE as f32)
     }
 
     fn pending(&self) -> bool {
         false
     }
 
+    /// Labels cost this painter less when it draws several together. The walk records its fills
+    /// and labels up to each thing that only the CPU draws, replays them there, and records again
+    /// after it.
+    fn records(&self) -> bool {
+        false
+    }
+
     /// The delegate shows every box, so this walk paints none of them.
     fn composes(&self) -> bool {
+        false
+    }
+
+    /// The host lays the colour of a dialog's `::backdrop` over the page, so the frame has none.
+    fn veils(&self) -> bool {
+        false
+    }
+
+    /// The delegate shows the last node it took as one picture with all that is in it.
+    fn blends(&self) -> bool {
         false
     }
 
@@ -140,18 +166,27 @@ impl<F: FnMut(u32, Kind, Rect) -> bool> Native for F {
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) struct Scoped<F> {
+pub(crate) struct Scoped<'a, F> {
     pub composes: bool,
+    pub blends: &'a std::cell::Cell<bool>,
     pub delegate: F,
 }
 
 #[cfg(feature = "desktop")]
-impl<F: FnMut(u32, Kind, Rect, Palette) -> bool> Native for Scoped<F> {
+impl<F: FnMut(u32, Kind, Rect, Palette) -> bool> Native for Scoped<'_, F> {
     fn delegate_scoped(&mut self, id: u32, kind: Kind, rect: Rect, palette: Palette) -> bool {
         (self.delegate)(id, kind, rect, palette)
     }
 
     fn composes(&self) -> bool {
         self.composes
+    }
+
+    fn veils(&self) -> bool {
+        true
+    }
+
+    fn blends(&self) -> bool {
+        self.blends.get()
     }
 }

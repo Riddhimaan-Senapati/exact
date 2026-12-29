@@ -20,16 +20,9 @@ fn passive_box_excludes_text_without_selecting_a_presenter() {
     assert!(!exact_core_plan::uses_text_selection(&plan));
     assert!(exact_core_plan::presentation::resolve(&plan).is_empty());
     for other in [
-        CAPTION.replace("column", "column tabindex=0"),
-        CAPTION.replace("column", "column autofocus=true"),
-        CAPTION.replace("column", "column href=\"/open\""),
-        CAPTION
-            .replace(
-                "  view:",
-                "  state seen = false\n  action mark:\n    seen = true\n  view:",
-            )
-            .replace("column", "column focus=mark"),
         CAPTION.replace("none", "all"),
+        "component App:\n  view:\n    input aria-label=\"Field\" user-select=\"none\"\n"
+            .to_string(),
     ] {
         let invalid = compile(&other);
         let err = exact_core_link::admit_ios(&invalid, false).err().unwrap();
@@ -353,6 +346,126 @@ fn selectable_paragraph_requires_a_native_apple_presenter() {
 }
 
 #[test]
+fn appkit_reads_a_selectable_paragraph_from_its_runs() {
+    let with = |runs: &str, mark: &str| {
+        let source = format!(
+            r#"type Run = {{ key: string, text: string, url: string }}
+component App:
+  state runs: Run[] = []
+  state gone = 0
+  action go:
+    gone = gone + 1
+  view:
+    column:
+      text user-select="text":
+{}
+component Mark(url: string):
+  view:
+    text url href=url{mark}
+component Wrap:
+  slot
+  view:
+    text:
+      children
+"#,
+            runs.lines()
+                .map(|line| ["  ", line, "\n"].concat())
+                .collect::<String>()
+        );
+        contract::compile_at_tier(&source, contract::ComponentTier::Frames)
+            .unwrap_or_else(|e| panic!("{runs}: {e:?}"))
+    };
+    let compile = |runs: &str| with(runs, "");
+    let refused =
+        |plan: &Plan| exact_core_link::emit_appkit(plan, false, false, true, false).is_err();
+    // A run ends in `@` where the second half of the test adds to it.
+    let looped = r#"      text "Read "@
+      for r in runs key=r.key:
+        if r.url != "":
+          text r.text href=r.url@
+        else:
+          text font-weight=700@:
+            text r.text color="red"@
+      strong "bold"@
+      em "slanted"@
+      text "骨" lang="ja"@
+      text "small" font="-exact-footnote"@
+      text "code" testId="word" font-family="monospace" font-variant-numeric="tabular-nums"@
+      text "all" letter-spacing="1px" text-decoration="underline" text-transform="uppercase"@
+      text "a  b" white-space="pre"@
+      text "pill" background-color="red" border-radius=4 padding="0 4px"@
+      text "start" padding-inline-start=4@
+      text "edge" border="1px solid red"@
+      text "tap" role="button" press=go"#;
+    let called = r#"      text "Read "@
+      Mark(url="https://example.org/")"#;
+    let slotted = r#"      Wrap():
+        text "Read "@
+        text "more" href="https://example.org/"@"#;
+    for runs in [looped, called, slotted] {
+        let plain = runs.replace('@', "");
+        exact_core_link::emit_appkit(&compile(&plain), false, false, true, false).unwrap();
+        // UIKit draws the runs in one label, and selects them as a group of one paragraph.
+        let plan = compile(&plain);
+        exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        assert!(exact_core_link::emit_uikit(&plan, false, false, false, false).is_err());
+        assert!(exact_core_plan::uses_selection_group(&plan, true));
+        assert!(!exact_core_plan::uses_selection_group(&plan, false));
+        assert!(!exact_core_plan::uses_selectable_paragraph(&plan, UIKit));
+        for more in [
+            r#" user-select="none""#,
+            r#" overflow-wrap="anywhere""#,
+            r#" display="none""#,
+            r#" border-left="1px dashed red""#,
+            r#" role="heading""#,
+        ] {
+            if runs == called {
+                assert!(refused(&with(&plain, more)), "Mark {more}");
+            }
+            for (at, _) in runs.match_indices('@') {
+                let run = [&runs[..at], more, &runs[at + 1..]].concat();
+                let plan = compile(&run.replace('@', ""));
+                assert!(refused(&plan), "{run}");
+                // A label cannot leave a run out of its selection, or draw what the glyph renderer
+                // has to.
+                let uikit = exact_core_link::emit_uikit(&plan, false, false, true, false);
+                if more.contains("none\"") && more.contains("select") || more.contains("wrap") {
+                    assert!(uikit.is_err(), "{run}");
+                }
+            }
+        }
+        for beside in [
+            // Once any paragraph needs the glyph renderer, it also draws the ones with runs.
+            r#"    text "Beside" overflow-wrap="anywhere""#,
+            "      time datetime=0 format=\"date-medium\":\n        text \"Unknown\"",
+            "      text \"Own\":\n        text \"run\"",
+            "      text \"Tap\" role=\"button\" press=go tabindex=0",
+            "      text \"Scroll\" wheel=go",
+            "      text \"Reset\" font=\"inherit\"",
+            "      text \"Tall\" line-height=\"20px\"",
+            "      text \"Nested\" user-select=\"text\"",
+            "      image \"assets/a.png\" width=4 height=4 aria-label=\"Dot\"",
+        ] {
+            let runs = [&plain, "\n", beside].concat();
+            assert!(refused(&compile(&runs)), "{runs}");
+        }
+    }
+    let owner = compile("      text \"run\"");
+    assert!(!refused(&owner));
+    let owner = contract::compile(
+        "component App:\n  view:\n    text \"Own\" user-select=\"text\":\n      text \"run\"\n",
+    );
+    assert!(refused(&owner.unwrap()));
+    // The label of the paragraph draws the words of an element inside it.
+    let inner = contract::compile(
+        "component App:\n  view:\n    text:\n      text user-select=\"text\":\n        text \"run\" color=\"red\"\n",
+    )
+    .unwrap();
+    assert!(refused(&inner));
+    assert!(exact_core_link::emit_uikit(&inner, false, false, true, false).is_err());
+}
+
+#[test]
 fn selectable_paragraph_checks_every_component_mount_and_slot() {
     for (use_site, definition) in [
         ("      Reader()\n      column:\n        view:\n          Reader()", r#"component Reader:
@@ -397,7 +510,7 @@ fn uikit_selection_groups_share_only_inherited_paragraphs() {
         exact_core_link::admit_ios(&plan, false).unwrap();
         exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
         assert!(exact_core_link::emit_uikit(&plan, false, false, false, false).is_err());
-        assert!(exact_core_plan::uses_selection_group(&plan));
+        assert!(exact_core_plan::uses_selection_group(&plan, true));
         let declared: Vec<_> = exact_core_plan::presentation::resolve(&plan)
             .iter()
             .filter_map(|(_, row)| row.selection)
@@ -412,7 +525,7 @@ fn uikit_selection_groups_share_only_inherited_paragraphs() {
         let plain = compile(&format!(
             "component App:\n  view:\n    text \"Hello\" user-select=\"{value}\"\n"
         ));
-        assert!(!exact_core_plan::uses_selection_group(&plain));
+        assert!(!exact_core_plan::uses_selection_group(&plain, true));
         assert!(exact_core_plan::presentation::resolve(&plain).is_empty());
     }
     for body in [
@@ -460,5 +573,43 @@ fn appkit_admits_literal_user_select_none_on_unselectable_nodes() {
             exact_core_link::emit_appkit(&plan, false, false, true, false).is_err(),
             "{body}"
         );
+    }
+}
+
+#[test]
+fn uikit_admits_caret_color_resize_none_and_user_select_none() {
+    for body in [
+        r##"    input aria-label="Query" caret-color="#123456""##,
+        r#"    input aria-label="Query" caret-color="auto""#,
+        r#"    input aria-label="Query" caret-color=ink"#,
+        r#"    textarea aria-label="Note" resize="none""#,
+        "    column user-select=\"none\":\n      text \"Chrome\"",
+        "    button press=toggle user-select=\"none\":\n      text \"Press\"",
+        "    button press=toggle:\n      text \"Press\" user-select=\"none\"",
+        "    text \"Open\" href=\"/open\" user-select=\"none\"",
+        "    text \"Read\" tabindex=0 user-select=\"none\"",
+        "    column tabindex=0 user-select=\"none\":\n      text \"Caption\"",
+        "    column autofocus=true user-select=\"none\":\n      text \"Caption\"",
+        "    column href=\"/open\" user-select=\"none\":\n      text \"Caption\"",
+        "    column focus=toggle user-select=\"none\":\n      text \"Caption\"",
+    ] {
+        let plan = compile(&format!(
+            "component App:\n  state on = true\n  state ink = \"#146428\"\n  action toggle():\n    on = !on\n  view:\n{body}\n"
+        ));
+        exact_core_link::admit_ios(&plan, false).unwrap_or_else(|e| panic!("{body}: {e}"));
+        exact_core_link::emit_uikit(&plan, false, false, true, true)
+            .unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+    for body in [
+        r#"    input aria-label="Field" user-select="none""#,
+        r#"    text "One" user-select="all""#,
+        r#"    textarea aria-label="Note" resize="vertical""#,
+        r#"    input aria-label="Query" resize="none""#,
+        "    column user-select=(on ? \"none\" : \"text\"):\n      text \"Hello\"",
+    ] {
+        let plan = compile(&format!(
+            "component App:\n  state on = true\n  action toggle():\n    on = !on\n  view:\n{body}\n"
+        ));
+        assert!(exact_core_link::admit_ios(&plan, false).is_err(), "{body}");
     }
 }

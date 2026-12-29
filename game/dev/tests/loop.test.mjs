@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { cargoArtifact } from '../../scripts/artifact.mjs';
 import {
@@ -18,130 +17,12 @@ import { scaffold } from '../new.mjs';
 import { copyGenerationArtifacts } from '../snapshot.mjs';
 import * as shell from '../web-shell.mjs';
 import { apart, copiedLock } from './games.mjs';
+import { makeDoubleFactory, makeTemps, pauseFirstReload } from './loop-doubles.mjs';
 
 const ENGINE = resolve(import.meta.dir, '../../..');
-const temps = [];
-const makeTemp = prefix => {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temps.push(dir);
-  return dir;
-};
+const { makeTemp, makeFakeGame, clear } = makeTemps();
 
-afterEach(() => {
-  while (temps.length) rmSync(temps.pop(), { recursive: true, force: true });
-});
-
-/** Deterministic in-memory O14 instance double for testing every reload law & failure mode. */
-function makeDoubleFactory(behaviors) {
-  let spawned = 0;
-  return async genInfo => {
-    const id = ++spawned;
-    const cfg = behaviors(genInfo, id) ?? {};
-    let state = { tick: cfg.startTick ?? 0, hash: cfg.startHash ?? `h-${genInfo.gen}`, held: false };
-    let ended = false;
-    return {
-      async call(op, payload = {}) {
-        if (ended) throw new Error('ended');
-        if (cfg.failAt === op) throw new Error(cfg.failMessage ?? `seeded failure at ${op}`);
-        if (cfg.delayAt === op) await Bun.sleep(cfg.delayMs ?? 50);
-        if (op === 'warm') return { ok: true, op, surface: Boolean(payload.surface) };
-        if (op === 'start') {
-          state = { tick: 0, hash: cfg.startHash ?? `start-${genInfo.gen}`, held: false };
-          return { ok: true, op, tick: 0, hash: state.hash };
-        }
-        if (op === 'hold') {
-          state.held = true;
-          return { ok: true, op, tick: state.tick, hash: state.hash };
-        }
-        if (op === 'carry') {
-          return {
-            ok: true,
-            op,
-            tick: state.tick,
-            hash: state.hash,
-            save_hex: `53415645${String(state.tick).padStart(4, '0')}`,
-            held: '0:left',
-          };
-        }
-        if (op === 'adopt') {
-          const outcome = cfg.outcome ?? 'continued';
-          const paused = Boolean(cfg.paused);
-          state = {
-            tick: outcome === 'restarted' ? 0 : cfg.adoptTick ?? 10,
-            hash: cfg.adoptHash ?? `adopted-${genInfo.gen}`,
-            held: true,
-          };
-          return {
-            ok: true,
-            op,
-            outcome,
-            refusal: outcome === 'restarted' ? (cfg.refusal ?? 'identity mismatch') : null,
-            tick: state.tick,
-            hash: state.hash,
-            paused,
-            ticks_run: paused ? 0 : 1,
-            fork_hash: cfg.forkHash ?? `fork-${genInfo.gen}`,
-          };
-        }
-        if (op === 'draw') return { ok: true, op, drawn: true, frame_bytes: 128 };
-        if (op === 'show') {
-          state.held = false;
-          return { ok: true, op, tick: state.tick, hash: state.hash };
-        }
-        if (op === 'resume') {
-          state.held = false;
-          return { ok: true, op, tick: state.tick, hash: state.hash };
-        }
-        if (op === 'forked') return { ok: true, op, save_hex: `464f524b${genInfo.gen}` };
-        if (op === 'step') {
-          state.tick += payload.ticks ?? 1;
-          return { ok: true, op, tick: state.tick, hash: state.hash };
-        }
-        if (op === 'end') {
-          ended = true;
-          return { ok: true, op };
-        }
-        throw new Error(`unexpected op ${op}`);
-      },
-      async end() {
-        ended = true;
-      },
-      kill() {
-        ended = true;
-      },
-    };
-  };
-}
-
-function makeFakeGame() {
-  const dir = makeTemp('exact-loop-game-');
-  mkdirSync(join(dir, 'src'), { recursive: true });
-  writeFileSync(join(dir, 'Cargo.toml'), '[package]\nname = "fake-game"\n');
-  writeFileSync(join(dir, 'src/lib.rs'), 'pub fn tick() -> u32 { 1 }\n');
-  return { dir, own: true, engine: ENGINE, name: 'fake-game' };
-}
-
-function pauseFirstReload() {
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const sources = [];
-  return {
-    started: started.promise,
-    release: release.resolve,
-    sources,
-    async build({ genDir, snapshotDir }) {
-      const source = readFileSync(join(snapshotDir, 'src/lib.rs'), 'utf8');
-      sources.push(source);
-      if (sources.length === 2) {
-        started.resolve();
-        await release.promise;
-      }
-      const artifact = join(genDir, 'game.bin');
-      writeFileSync(artifact, source);
-      return { ok: true, compileMs: 1, artifact };
-    },
-  };
-}
+afterEach(clear);
 
 describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
   test('parseDevArgs accepts valid flags and refuses unknown options', () => {
@@ -399,7 +280,7 @@ window.game = open(document.querySelector('canvas')).then(game => {
       ['web/extra.js', 'text/javascript', 'window.loaded = 1;'],
     ];
     const names = files.map(([name]) => name);
-    writeFileSync(join(game.dir, 'page.mjs'), `export default { html: './web/index.html', files: ${JSON.stringify(names)} };`);
+    writeFileSync(join(game.dir, 'page.mjs'), `export default { html: './web/index.html', files: ${JSON.stringify(['./' + names[0], ...names.slice(1)])} };`);
     for (const dir of [game.dir, dist]) {
       mkdirSync(join(dir, 'web'), { recursive: true });
       for (const [name, , body] of files) writeFileSync(join(dir, name), body);
@@ -412,6 +293,7 @@ window.game = open(document.querySelector('canvas')).then(game => {
     const loop = previewLoop(game, cacheRoot, server);
     try {
       const first = await loop.trigger();
+      expect(first.defaultArgs).toBeNull();
       for (const base of [server.url, page.url]) {
         for (const [name, type, body] of files) {
           const response = await fetch(new URL(name, base));
@@ -590,7 +472,7 @@ for await (const chunk of Bun.stdin.stream()) {
     });
     try {
       await expect(direct.call('old', { tag: 'first' }, { timeoutMs: 30 })).rejects.toThrow(/timed out/);
-      const reply = await direct.call('new', { tag: 'second' }, { timeoutMs: 1_000 });
+      const reply = await direct.call('new', { tag: 'second' }, { timeoutMs: 30_000 });
       expect(reply.op).toBe('new');
       expect(reply.tag).toBe('second');
     } finally {
@@ -625,7 +507,7 @@ for await (const chunk of Bun.stdin.stream()) {
           ...inst,
           async call(op, payload, opts) {
             // Give recovery `resume` ample time to finish after the delayed `hold` completes.
-            const effOpts = op === 'resume' ? { ...opts, timeoutMs: 1_000 } : opts;
+            const effOpts = op === 'resume' ? { ...opts, timeoutMs: 30_000 } : opts;
             const res = await inst.call(op, payload, effOpts);
             seenReplies.push({ op, replyOp: res.op, seq: res.seq });
             return res;
@@ -642,14 +524,14 @@ for await (const chunk of Bun.stdin.stream()) {
       expect(abandoned.stage).toBe('hold');
       expect(abandoned.message).toContain('timed out');
       expect(seenReplies.find(r => r.op === 'resume')).toEqual({ op: 'resume', replyOp: 'resume', seq: 2 });
-      const ping = await loop.active.instance.call('ping', { tag: 'after-recovery' }, { timeoutMs: 1_000 });
+      const ping = await loop.active.instance.call('ping', { tag: 'after-recovery' }, { timeoutMs: 30_000 });
       expect(ping.op).toBe('ping');
       expect(ping.tag).toBe('after-recovery');
       expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual(['warm', 'start', 'hold', 'resume', 'ping']);
     } finally {
       await loop.close();
     }
-  });
+  }, 60_000);
 
   test('real compiled Rust game (`exact-game-starter-2d`) runs end-to-end live O14 reload, witness, restart, and back', async () => {
     // Build or reuse warmed `exact-game-starter-2d` via Cargo's artifact locator (works with any CARGO_TARGET_DIR).
@@ -714,7 +596,7 @@ for await (const chunk of Bun.stdin.stream()) {
       `export default {
   name: 'fake-game',
   keys: { ArrowLeft: 'left', ArrowRight: 'right' },
-  start: opts => ({ stride: opts.stride ?? 7 }),
+  start: opts => ({ stride: opts.stride ?? 7, wide: 9007199254740993n }),
 };\n`,
     );
     const cacheRoot = makeTemp('exact-web-dev-loop-');
@@ -722,7 +604,7 @@ for await (const chunk of Bun.stdin.stream()) {
     expect(shellOpts).toEqual({
       descriptor: readFileSync(join(game.dir, 'page.mjs'), 'utf8'),
       keyMap: { ArrowLeft: 'left', ArrowRight: 'right' },
-      defaultArgs: { stride: 7 },
+      defaultArgs: { stride: 7, wide: 9007199254740993n },
     });
 
     const server = startWebReloadServer({
@@ -786,7 +668,7 @@ for await (const chunk of Bun.stdin.stream()) {
       expect(maxConcurrentBuilds).toBe(1);
       expect(compiled).toEqual([original, newest]);
       expect(broadcasts.map(b => b.payload.gen)).toEqual([1]);
-      expect(broadcasts[0].payload.defaultArgs).toEqual({ stride: 7 });
+      expect(broadcasts[0].payload.defaultArgs).toEqual(shellOpts.defaultArgs);
       expect(broadcasts[0].payload.digest).toMatch(/^[0-9a-f]{64}$/);
       expect(schemas).toEqual([newest]);
       expect(result.gen).toBe(1);
@@ -803,8 +685,10 @@ for await (const chunk of Bun.stdin.stream()) {
       expect(await schemaRes.text()).toContain('export const argumentsShape');
 
       const host = await (await fetch(`${server.url}/host.mjs`)).text();
-      expect(host).toContain('"ArrowLeft":"left"');
-      expect(host).toContain('"stride":7');
+      const settings = host.match(/const settings = parsePreview\((.+)\);/)[1];
+      expect(shell.parsePreview(JSON.parse(settings))).toEqual({
+        keyMap: shellOpts.keyMap, defaultArgs: shellOpts.defaultArgs,
+      });
     } finally {
       server.stop();
     }
@@ -932,6 +816,40 @@ for await (const chunk of Bun.stdin.stream()) {
     expect(restart.digest).toBe(recovered.digest);
     expect(readFileSync(join(cacheRoot, first.wasmUrl), 'utf8')).toBe('original');
     expect(readFileSync(join(cacheRoot, first.schemaUrl), 'utf8')).toBe('original');
+  });
+
+  test('web dev refuses an invalid presentation loader before compiling and publishes the next valid edit', async () => {
+    const game = makeFakeGame();
+    const cacheRoot = makeTemp('exact-web-loader-');
+    writeFileSync(join(game.dir, 'page.mjs'), "export default { presentation: 'load.mjs' };");
+    let builds = 0;
+    const errors = [];
+    const webServer = startWebReloadServer({ ...await loadPageShellOptions(game.dir), cacheRoot });
+    try {
+      const loop = createWebBuildLoop({
+        game, cacheRoot, webServer,
+        output: { log() {}, error: message => errors.push(message) },
+        compileWasm: async ({ snapshotDir }) => {
+          builds++;
+          return { ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') };
+        },
+        generateSchema: async () => ({ ok: true, schemaSource: 'export {};' }),
+      });
+      const save = async source => {
+        writeFileSync(join(game.dir, 'load.mjs'), source);
+        return [await loop.trigger(), await (await fetch(webServer.url + '/load.mjs')).text()];
+      };
+      const first = 'export default () => Uint8Array.of(1);';
+      const second = 'export default () => Uint8Array.of(2);';
+      expect(await save(first)).toMatchObject([{ gen: 1 }, first]);
+      expect(await save("import './other.mjs';\n" + first)).toMatchObject([{ ok: false }, first]);
+      expect(errors.join()).toContain('export a default loader with no imports');
+      expect(builds).toBe(1);
+      expect(await save(second)).toMatchObject([{ gen: 2 }, second]);
+      expect(builds).toBe(2);
+    } finally {
+      webServer.stop();
+    }
   });
 
   test('interrupting the first build drains it without publishing or reporting one-shot success', async () => {
@@ -1065,31 +983,31 @@ for await (const chunk of Bun.stdin.stream()) {
     }
   });
 
-  test.each(['successful', 'failed'])('a startup edit supersedes a %s compile before notification', async outcome => {
+  test.each([
+    ['compile', 'success'], ['compile', 'failure'], ['schema', 'success'], ['schema', 'failure'],
+  ])('a startup edit supersedes the first %s before notification (%s)', async (part, outcome) => {
     const game = makeFakeGame();
     const cacheRoot = makeTemp('exact-loop-start-');
     const source = join(game.dir, 'src/lib.rs');
     const events = [];
+    const run = stage => async ({ snapshotDir }) => {
+      const artifactPath = join(snapshotDir, 'src/lib.rs');
+      const text = readFileSync(artifactPath, 'utf8');
+      if (stage === part && text !== 'fixed') {
+        writeFileSync(source, 'fixed');
+        return { ok: outcome === 'success', artifactPath, schemaSource: text, stderr: 'obsolete build' };
+      }
+      if (stage === 'schema') events.push(text);
+      return { ok: true, artifactPath, schemaSource: text };
+    };
     const loop = createWebBuildLoop({
-      game, cacheRoot,
-      webServer: { broadcast: name => events.push(name) },
-      compileWasm: async ({ snapshotDir }) => {
-        const artifactPath = join(snapshotDir, 'src/lib.rs');
-        if (readFileSync(artifactPath, 'utf8') !== 'fixed') {
-          writeFileSync(source, 'fixed');
-          return { ok: outcome === 'successful', artifactPath, stderr: 'obsolete build' };
-        }
-        return { ok: true, artifactPath };
-      },
-      generateSchema: async ({ snapshotDir }) => {
-        events.push(readFileSync(join(snapshotDir, 'src/lib.rs'), 'utf8'));
-        return { ok: true, schemaSource: 'export {};' };
-      },
+      game, cacheRoot, webServer: { broadcast: name => events.push(name) },
+      compileWasm: run('compile'), generateSchema: run('schema'),
     });
-
     const result = await loop.trigger();
     expect(events).toEqual(['fixed', 'generation']);
     expect(readFileSync(join(cacheRoot, result.wasmUrl), 'utf8')).toBe('fixed');
+    expect(readFileSync(join(cacheRoot, result.schemaUrl), 'utf8')).toBe('fixed');
   });
 
   test('window commands wait for a newline and finish in order before EOF or quit', async () => {

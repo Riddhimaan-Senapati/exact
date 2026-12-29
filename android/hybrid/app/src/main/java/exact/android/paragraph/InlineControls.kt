@@ -98,16 +98,18 @@ internal fun SceneState.inlineHit(node: SceneNode, x: Float, y: Float, accessibl
 }
 
 internal fun CanvasHitResult.pressInline(
-    scene: SceneState, node: SceneNode, sx: Float, sy: Float, x: Float, y: Float,
+    scene: SceneState, node: SceneNode, sx: Float, sy: Float, x: Float, y: Float, height: Float,
 ): Boolean {
     if (node.kind != KIND_TEXT || node.children.isEmpty() || node.inert || node.isPointerNone || node.isDisabled) return false
-    if (node.clipEnabled && (x !in node.clipX..node.clipX + node.shownClipW || y !in node.clipY..node.clipY + node.shownClipH)) return false
     val (action, rect) = scene.inlineHit(node, x, y, accessible = false) ?: return false
     press(action, sx + rect.left, sy + rect.top, x - rect.left, y - rect.top, rect.height())
     pressableW = rect.width()
+    pressableBoxX = rect.left
+    pressableBoxY = rect.top
+    if (TEXT_SELECTION && scene.selectable(node)) textId = node.id
     hitAny = true
-    include(action)
-    include(node)
+    include(action, x - rect.left, y - rect.top, rect.height())
+    include(node, x, y, height)
     return true
 }
 
@@ -132,7 +134,7 @@ internal fun CanvasAccessibility.collectInline(
         if (!pixels.intersect(clip)) return@inlineFragments
         if (scene.coveredByLaterSibling(
                 node.id, pixels.left / density, pixels.top / density, pixels.right / density, pixels.bottom / density,
-                view::gestureTransform, view.height / density, view.renderRootOverride, forAccessibility = true,
+                view::restingTransform, view.height / density, view.renderRootOverride, forAccessibility = true,
                 hiddenReorderRowId = view.hiddenReorderRowId(),
             )
         ) return@inlineFragments

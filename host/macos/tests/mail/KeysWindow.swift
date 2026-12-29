@@ -268,6 +268,15 @@ extension ExactMacAppDelegate {
     guard text("editor-log") == "KeyIKeyN" else {
       fatalError("field missed typing: \(text("editor-log"))")
     }
+    for (code, typed, expected) in [
+      (18, "1", "1\nDigit1"), (83, "1", "1\nNumpad1"),
+      (36, "\r", "Enter\nEnter"), (76, "\u{3}", "Enter\nNumpadEnter"),
+    ] {
+      let event = stroke(typed, UInt16(code), [])
+      let payload = macKeyboardPayload(
+        host.macKeyFocus, find("query-field")!, event, composing: false)
+      precondition(payload == expected + "\nfalse\nfalse", payload)
+    }
     // A fast user can already be composing when the window reaches its first idle editor pass.
     guard let editor = window.firstResponder as? NSTextView else { fatalError("missing editor") }
     editor.setMarkedText(
@@ -277,7 +286,7 @@ extension ExactMacAppDelegate {
     let selection = editor.selectedRange()
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     guard window.firstResponder === editor, editor.hasMarkedText(), editor.markedRange() == marked,
-      editor.selectedRange() == selection, editor.string == "inあ", text("query") == "in"
+      editor.selectedRange() == selection, editor.string == "inあ", text("query") == "inあ"
     else { fatalError("idle preparation disturbed the active composition") }
     type("\u{f701}", 125)
     until("composing key") { text("editor-log") == "KeyIKeyNM" }
@@ -353,16 +362,15 @@ extension ExactMacAppDelegate {
       for (name, code) in [("y", UInt16(16)), ("d", 2), ("g", 5), ("u", 32)] {
         press("show", "palette", "Close")
         let before = text("log")
-        guard let session = host.session, let snapshot = host.snapshot,
-          let id = find("show"), let node = snapshot.node(id)
+        guard let snapshot = host.snapshot, let id = find("show"), let node = snapshot.node(id)
         else { fatalError("missing palette toggle") }
         var close = ExactSceneTarget(
           revision: snapshot.header.revision, node: id, generation: node.generation)
-        precondition(host.shortcutInput.post(session, close, snapshot))
+        precondition(host.shortcutInput.post(host, close, snapshot))
         if name == "u" {
           // The same slot now belongs to another generation.
           close.generation &-= 1
-          precondition(host.shortcutInput.post(session, close, snapshot))
+          precondition(host.shortcutInput.post(host, close, snapshot))
         } else {
           shortcut(name, code)
         }

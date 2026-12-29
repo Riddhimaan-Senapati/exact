@@ -12,10 +12,9 @@ use std::process::Command;
 pub(super) fn check_snapshot(
     tools: &Tools,
     req: &BuildRequest<'_>,
-    snapshot: &mut snapshot::Snapshot,
+    snapshot: &snapshot::Snapshot,
     roots: Option<&snapshot::PackageRoots>,
 ) -> Result<PathBuf, BuildError> {
-    snapshot.work.allow_ts_extensions = true;
     let stage = snapshot.path().canonicalize()?;
     let source = fs::read_to_string(snapshot::input(&stage, req.entry_file)?)?;
     fs::write(stage.join("app.contract.d.ts"), req.contract_dts)?;
@@ -56,8 +55,6 @@ struct BundleKey {
     contract_reads: BTreeMap<String, String>,
     types: String,
     exports: Vec<String>,
-    pick_files: bool,
-    save_file: bool,
     account: bool,
 }
 
@@ -127,7 +124,44 @@ pub fn account_esm<'a>(
         .ok_or_else(|| bundle_error("Missing account module"))
 }
 
-/// Bundle the source methods the web host calls. Account pages instantiate the graph per login.
+fn upload_grants(stage: &Path) -> Result<serde_json::Value, BuildError> {
+    use exact_grants::{Grant, GrantSet};
+    let source = fs::read_to_string(stage.join("app.ts"))?;
+    let mut origins = Vec::new();
+    let mut prefixes = Vec::new();
+    if let Some(export) = crate::check_app_grants(&source).map_err(|e| bundle_error(e.message))? {
+        let count = export.fetch.len();
+        let lines = crate::filter_native_fetch_grants(export.fetch);
+        if lines.len() != count {
+            origins.push("self".to_owned());
+        }
+        let spec = lines
+            .into_iter()
+            .chain(export.files)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for grant in GrantSet::parse(&spec).map_err(bundle_error)?.iter() {
+            match grant {
+                Grant::Fetch(origin) => {
+                    let port = match (origin.scheme.as_str(), origin.port) {
+                        ("http", 80) | ("https", 443) => String::new(),
+                        (_, port) => format!(":{port}"),
+                    };
+                    origins.push(format!("{}://{}{port}", origin.scheme, origin.host));
+                }
+                Grant::FsRead(path) => prefixes.push(path.components().join("/")),
+                _ => {
+                    return Err(bundle_error(
+                        "For a web upload grant net.fetch self or one exact HTTP origin per line",
+                    ))
+                }
+            }
+        }
+    }
+    Ok(serde_json::json!({ "origins": origins, "prefixes": prefixes }))
+}
+
+/// Bundle the source methods and file `handlers` that the web host calls. Account pages instantiate the graph per login.
 pub fn bundle_app_sources(
     tools: &Tools,
     app: &Path,
@@ -136,8 +170,7 @@ pub fn bundle_app_sources(
     contract_reads: &BTreeMap<String, String>,
     contract_dts: &str,
     expected_sources: &[String],
-    pick_files: bool,
-    save_file: bool,
+    handlers: &[&str],
     account: bool,
     cache: Option<&mut AppBundleCache>,
     mut observe: impl FnMut(&Path),
@@ -145,6 +178,20 @@ pub fn bundle_app_sources(
     let mut types = contract_dts.to_owned();
     crate::define::declare_settings(&mut types, settings);
     types.push_str(include_str!("web-storage.d.ts"));
+    let mut probes = BTreeSet::new();
+    let mut roots = snapshot::PackageRoots::default();
+    let staged = snapshot::stage(app, "app.ts", None, Some(&mut roots), Some(&mut probes));
+    for path in probes {
+        observe(&path);
+    }
+    let mut snapshot = staged?;
+    if snapshot.work.http {
+        types.insert_str(0, "/// <reference path=\"./__exact_http.d.ts\" />\n");
+        fs::write(
+            snapshot.path().join("__exact_http.d.ts"),
+            include_str!("web-http.d.ts"),
+        )?;
+    }
     let req = BuildRequest {
         app_dir: app,
         entry_file: "app.ts",
@@ -154,19 +201,8 @@ pub fn bundle_app_sources(
         grants: Default::default(),
         mode: BuildMode::Release,
     };
-    let mut probes = BTreeSet::new();
-    let mut roots = snapshot::PackageRoots::default();
-    let staged = snapshot::stage(
-        app,
-        req.entry_file,
-        None,
-        Some(&mut roots),
-        Some(&mut probes),
-    );
-    for path in probes {
-        observe(&path);
-    }
-    let mut snapshot = staged?;
+    let sources = expected_sources.iter().map(String::as_str);
+    let exports: Vec<_> = sources.chain(handlers.iter().copied()).collect();
     let pending = if let Some(cache) = cache {
         let key = BundleKey {
             app: app.to_owned(),
@@ -176,9 +212,7 @@ pub fn bundle_app_sources(
             settings: settings.clone(),
             contract_reads: contract_reads.clone(),
             types: types.clone(),
-            exports: expected_sources.to_vec(),
-            pick_files,
-            save_file,
+            exports: exports.iter().map(|name| name.to_string()).collect(),
             account,
         };
         if let Some((previous, files)) = cache.last.as_deref() {
@@ -200,11 +234,8 @@ pub fn bundle_app_sources(
         ));
     }
     // An entry point retains all its exports. Re-export just the selected methods.
-    let exports = expected_sources
+    let exports = exports
         .iter()
-        .map(String::as_str)
-        .chain(pick_files.then_some("pickFiles"))
-        .chain(save_file.then_some("saveFile"))
         .map(|key| serde_json::json!(key).to_string())
         .collect::<Vec<_>>()
         .join(",");
@@ -213,19 +244,37 @@ pub fn bundle_app_sources(
         format!("export {{ {exports} }} from './app.ts'"),
     )?;
     let mut bundler = Command::new(tools.bundler());
-    if snapshot.work.storage {
+    if snapshot.work.storage || snapshot.work.runtime_http {
         if app_id.is_empty() {
-            return Err(bundle_error("Set app.id before using import.meta.storage"));
+            let feature = if snapshot.work.storage {
+                "import.meta.storage"
+            } else {
+                "exact:http"
+            };
+            return Err(bundle_error(format!("Set app.id before using {feature}")));
         }
         let database = serde_json::json!(format!("exact:app-files:{app_id}")).to_string();
-        let source = include_str!("web-storage.mjs")
-            .split("/*login*/")
-            .enumerate()
-            .filter_map(|(i, part)| (account || i % 2 == 0).then_some(part))
-            .collect::<String>()
+        let for_login = |source: &str| {
+            source
+                .split("/*login*/")
+                .enumerate()
+                .filter_map(|(i, part)| (account || i % 2 == 0).then_some(part))
+                .collect::<String>()
+        };
+        let source = for_login(include_str!("web-storage.mjs"))
             .replace("__EXACT_DATABASE_NAME__", &database);
         fs::write(stage.join("__exact_storage.mjs"), source)?;
-        bundler.arg("--inject:./__exact_storage.mjs");
+        if snapshot.work.storage {
+            bundler.arg("--inject:./__exact_storage.mjs");
+        }
+        if snapshot.work.runtime_http {
+            let source = for_login(include_str!("web-http.mjs")).replace(
+                "__EXACT_UPLOAD_GRANTS__",
+                &upload_grants(&stage)?.to_string(),
+            );
+            fs::write(stage.join("__exact_http.mjs"), source)?;
+            bundler.arg("--alias:exact:http=./__exact_http.mjs");
+        }
     }
     bundler.args(crate::define::setting_args(settings));
     let files = emit(bundler, &stage, "__exact_entry.mjs", account, false)?;
@@ -311,4 +360,37 @@ fn emit(
         files.insert(name.to_owned(), bytes);
     }
     Ok(files)
+}
+
+#[test]
+fn web_upload_grants_preserve_non_default_ports() {
+    let stage = tempfile::tempdir().unwrap();
+    let source = "export const grants = `net.fetch self
+net.fetch http://example.org:80
+net.fetch https://api.example.org
+net.fetch https://api.example.org:8443`";
+    fs::write(stage.path().join("app.ts"), source).unwrap();
+    let grants = upload_grants(stage.path()).unwrap();
+    assert_eq!(
+        grants["origins"],
+        serde_json::json!([
+            "self",
+            "http://example.org",
+            "https://api.example.org",
+            "https://api.example.org:8443"
+        ])
+    );
+}
+
+#[test]
+fn web_uploads_exclude_the_native_reader() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.ts"),
+        "import { fetch } from 'exact:fetch'",
+    )
+    .unwrap();
+    let snapshot = snapshot::stage(app.path(), "app.ts", None, None, None).unwrap();
+    assert!(snapshot.work.reader);
+    assert!(!snapshot.work.runtime_http);
 }

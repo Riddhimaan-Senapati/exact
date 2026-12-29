@@ -1,4 +1,4 @@
-use guide-segments, guide-search from "local/guide-list"
+use guide-page, guide-segments, guide-search, guide-query from "local/guide-list"
 use Bars from "./bars.contract"
 use NativeViews from "./native-views.contract"
 use Reach from "./reach.contract"
@@ -29,6 +29,8 @@ routes nav:
     nav-inline "/safe-areas/nav-inline"
     nav-large "/safe-areas/nav-large":
       nav-large-pushed "/safe-areas/nav-large/inline"
+    nav-page "/safe-areas/nav-page":
+      nav-page-pushed "/safe-areas/nav-page/inline"
     nav-search "/safe-areas/nav-search"
     nav-toolbar "/safe-areas/nav-toolbar"
     strip "/safe-areas/strip"
@@ -43,7 +45,7 @@ routes nav:
       page-cover "/safe-areas/sheet-page/sheet" modal sizing="page" detents="large"
     sheet-detents "/safe-areas/sheet-detents":
       custom-cover "/safe-areas/sheet-detents/sheet" modal detents="300 large" undimmed="300" edgeAttached=true scrollExpands=false widthFollowsPreferredContentSize=true
-      medium-cover "/safe-areas/sheet-detents/medium" modal detents="medium large" edgeAttached=true
+      medium-cover "/safe-areas/sheet-detents/medium" modal detents="medium large" -exact-sheet-placement="trailing" edgeAttached=true
     sheet-fitted "/safe-areas/sheet-fitted":
       fitted-cover "/safe-areas/sheet-fitted/sheet" modal detents="fit-content"
     sheet-form "/safe-areas/sheet-form":
@@ -64,6 +66,9 @@ routes nav:
     bars "/safe-areas/bars"
     native-views "/safe-areas/native-views"
     scroll-owner "/safe-areas/scroll-owner"
+    split-search "/safe-areas/split-search" split width=300 minWidth=600:
+      search-cards "/safe-areas/split-search/:id/cards"
+      search-summary "/safe-areas/split-search/:id"
     reach "/safe-areas/reach"
     feedback "/safe-areas/feedback"
     captures "/safe-areas/captures"
@@ -231,6 +236,7 @@ component DuoLab:
   state checkCommitted = ""
   state checkBlurs = 0
   state returnFocus = false
+  state hold = "Ready"
   derive current = top(nav)
   derive twoAcross = viewport.horizontalViewportSegments == 2
   derive twoDown = viewport.verticalViewportSegments == 2
@@ -243,6 +249,8 @@ component DuoLab:
   // The sheet spans the pane. Name each whole calculation, so every host can link both.
   derive sheetPadLeft = twoAcross ? "calc(max(0px, env(-exact-safe-area-corners-inset-left) - env(viewport-segment-left 1 0)) + 16px)" : "calc(max(0px, env(-exact-safe-area-corners-inset-left) - max(0px, calc((100% - 480px) / 2))) + 16px)"
   derive sheetPadRight = twoAcross ? "calc(max(0px, env(-exact-safe-area-corners-inset-right) - 0px) + 16px)" : "calc(max(0px, env(-exact-safe-area-corners-inset-right) - max(0px, calc((100% - 480px) / 2))) + 16px)"
+  action reportHold(status: string):
+    hold = status
   action choose(id: number):
     selected = id
   action selectTab(name: string):
@@ -297,6 +305,14 @@ component DuoLab:
     nav = push(nav, path("native-views"))
   action openScrollOwner:
     nav = push(nav, path("scroll-owner"))
+  action openSplitSearch:
+    nav = push(nav, path("split-search"))
+  action openCards:
+    nav = push(nav, path("search-cards", "1"))
+  action searchCards(id: string, text: string):
+    nav = replace(nav, path("search-cards", id) + `?q=${encodeURIComponent(text)}`)
+  action chooseSearch(id: string, text: string, summary: bool):
+    nav = replace(nav, (summary ? path("search-summary", id) : path("search-cards", id)) + `?q=${encodeURIComponent(text)}`)
   action openReach:
     nav = push(nav, path("reach"))
   action openFeedback:
@@ -323,6 +339,10 @@ component DuoLab:
     nav = push(nav, path("nav-inline"))
   action openLarge:
     nav = push(nav, path("nav-large"))
+  action openPage:
+    nav = push(nav, path("nav-page"))
+  action pushPageDetail:
+    nav = push(nav, path("nav-page-pushed"))
   action pushInline:
     nav = push(nav, path("nav-large-pushed"))
   action openStrip:
@@ -408,7 +428,7 @@ component DuoLab:
   action checkSearchBlur:
     checkBlurs = checkBlurs + 1
   view:
-    main testId="root" navigationKey=`${current.id}` navigationBack="back" navigate=navigate viewport-fit=(current.name == "edge-art" || current.name == "extend" || current.name == "ignore" || current.name == "padding" || current.name == "additional" || current.name == "geometry" || current.name == "popover" || current.name == "dialog" || current.name == "captures" || current.name == "native-views" || current.name == "scroll-owner" || current.name == "reach" || current.name == "bars" ? "auto" : "cover") interactive-widget="resizes-content" width="100%" height="100%" display="flex" flex-direction="column" overflow="hidden" font-family="system-ui":
+    main testId="root" navigationKey=`${current.id}` navigationBack="back" navigate=navigate viewport-fit=(current.name == "edge-art" || current.name == "extend" || current.name == "ignore" || current.name == "padding" || current.name == "additional" || current.name == "geometry" || current.name == "popover" || current.name == "dialog" || current.name == "captures" || current.name == "native-views" || current.name == "scroll-owner" || current.name == "split-search" || current.name == "search-cards" || current.name == "search-summary" || current.name == "reach" || current.name == "bars" ? "auto" : "cover") interactive-widget="resizes-content" width="100%" height="100%" display="flex" flex-direction="column" overflow="hidden" font-family="system-ui":
       column flex=1 min-height=0 position="relative":
         for t in nav.tabs key=t.name:
           column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
@@ -629,7 +649,9 @@ component DuoLab:
                 InlineTitle(routeKey=`${entry.id}`)
               if entry.name == "nav-large":
                 LargeTitle(routeKey=`${entry.id}`, next=pushInline)
-              if entry.name == "nav-large-pushed":
+              if entry.name == "nav-page":
+                HostedPage(routeKey=`${entry.id}`, next=pushPageDetail)
+              if entry.name == "nav-large-pushed" || entry.name == "nav-page-pushed":
                 PushedTitle(routeKey=`${entry.id}`)
               if entry.name == "strip":
                 Strip(routeKey=`${entry.id}`)
@@ -699,6 +721,17 @@ component DuoLab:
                 NativeViews(routeKey=`${entry.id}`)
               if entry.name == "scroll-owner":
                 ScrollOwner(routeKey=`${entry.id}`)
+              if entry.name == "split-search":
+                SplitSearch(routeKey=`${entry.id}`, open=openCards)
+              if entry.name == "search-cards" || entry.name == "search-summary":
+                SearchDetail(
+                  routeKey=`${entry.id}`,
+                  id=entry.params.id,
+                  text=searchParam(entry, "q"),
+                  summary=entry.name == "search-summary",
+                  typed=searchCards,
+                  choose=chooseSearch
+                )
               if entry.name == "reach":
                 Reach(routeKey=`${entry.id}`)
               if entry.name == "feedback":
@@ -744,6 +777,8 @@ component DuoLab:
                   if entry.name == "combos":
                     scroll flex=1 min-height=0 margin-left=paneLeft margin-right=paneRight class=Safe padding-left=panePadLeft padding-right=panePadRight:
                       text "Combinations" class=Title testId="combos-title"
+                      button "Hold or scroll" pointerdown=reportHold("Holding") pointerup=reportHold("Released") pointercancel=reportHold("Cancelled") testId="hold" height=48
+                      text hold testId="hold-status"
                       text "Push a screen, open its sheet, raise the keyboard, then fold. The note screen hides the tab bar on purpose; going back shows it again." class=Note
                       column padding=16 gap=12:
                         button press=openNote testId="open-note" padding=14 border-radius=10 background-color="AccentColor":
@@ -754,6 +789,7 @@ component DuoLab:
                         button "Scroll Policies" press=openScrollPolicies buttonStyle="bordered" testId="open-scroll-policies"
                         button "Inline title" press=openInline buttonStyle="bordered" testId="open-nav-inline"
                         button "Large title" press=openLarge buttonStyle="bordered" testId="open-nav-large"
+                        button "Hosted page" press=openPage buttonStyle="bordered" testId="open-nav-page"
                         button "Strip" press=openStrip buttonStyle="bordered" testId="open-strip"
                         button "Carousel" press=openCarousel buttonStyle="bordered" testId="open-carousel"
                         button "Camera" press=openCamera buttonStyle="bordered" testId="open-camera"
@@ -781,6 +817,7 @@ component DuoLab:
                         button "Bars" press=openBars buttonStyle="bordered" testId="open-bars"
                         button "Native Views" press=openNativeViews buttonStyle="bordered" testId="open-native-views"
                         button "Scroll owner" press=openScrollOwner buttonStyle="bordered" testId="open-scroll-owner"
+                        button "Split search" press=openSplitSearch buttonStyle="bordered" testId="open-split-search"
                         button "Reach" press=openReach buttonStyle="bordered" testId="open-reach"
                         button "Feedback" press=openFeedback buttonStyle="bordered" testId="open-feedback"
                         button "Captures" press=openCaptures buttonStyle="bordered" testId="open-captures"
@@ -935,6 +972,24 @@ component Detail:
 
 type SearchViewport = { keyboardHeight: number }
 
+component HostedPage:
+  props:
+    routeKey: string
+    next: action
+  derive document = [
+    `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">`,
+    `<style>html {color-scheme: light dark; font: 18px system-ui} body {margin: 16px}</style>`,
+    `<p>Scroll down, tap Next, then go back. The same row should stay in place.</p>`,
+    range(60).map(i => `<p>Row ${i + 1}</p>`).join(""),
+    `</html>`
+  ].join("")
+  view:
+    column navigationKey=routeKey position="absolute" inset=0:
+      header:
+        text "Hosted page" role="heading" aria-level=1
+        button "Next" press=next
+      guide-page(page=document, flex=1, min-height=0, testId="nav-page")
+
 component ScrollOwner:
   props:
     routeKey: string
@@ -958,3 +1013,45 @@ component ScrollOwner:
             text `Count ${count}`
       else:
         guide-search(prompt="Search", flex=1, min-height=0)
+
+component SplitSearch:
+  props:
+    routeKey: string
+    open: action
+  view:
+    column navigationKey=routeKey position="absolute" inset=0:
+      header:
+        text "Split search" role="heading" aria-level=2
+      column padding=16:
+        button "Open cards" press=open buttonStyle="bordered" testId="open-cards"
+
+component SearchDetail:
+  props:
+    routeKey: string
+    id: string
+    text: string
+    summary: bool
+    typed: action(id: string, text: string)
+    choose: action(id: string, text: string, summary: bool)
+  resource viewport = exactViewport() as shape SearchViewport
+  state count = 0
+  action write(value: string):
+    typed(id, value)
+  action pick(value: bool):
+    choose(id, text, value)
+  action increment:
+    count = count + 1
+  view:
+    column navigationKey=routeKey navigationScroll=(summary ? "summary" : "") position="absolute" inset=0:
+      header:
+        text (summary ? "Summary" : "Cards") role="heading" aria-level=2
+      guide-segments(summary=summary, picked=pick, height=44)
+      text `Keyboard ${round(viewport.keyboardHeight)} pt`
+      text `Search: ${text}` testId="split-search-text"
+      if summary:
+        scroll id="summary" flex=1 min-height=0 aria-label="Summary body":
+          column height=1400 padding=16 gap=12:
+            button "Count" press=increment buttonStyle="bordered"
+            text `Count ${count}`
+      else:
+        guide-query(prompt="Search", text=text, typed=write, flex=1, min-height=0)

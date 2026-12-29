@@ -1,6 +1,6 @@
 //! AppKit wheel and swipe samples in Contract field order.
 use super::back_guard::BackGuard;
-use crate::{CoreEngine, DataPath};
+use crate::CoreEngine;
 use exact_core::scene_delta::columns;
 use exact_engine_api::{Verdict, Write};
 use exact_plan::{EventKind, Value};
@@ -80,8 +80,6 @@ impl History {
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
 {
     fn history_directions(&self) -> u32 {
         let (Some(&id), Some(session)) = (self.view.sites.roots.first(), &self.session) else {
@@ -165,6 +163,11 @@ where
         let Some(swipe) = HistorySwipePayload::parse(value) else {
             return Verdict::AppRefused;
         };
+        // Only a router projects history. Keep the route steps out of other
+        // native products even when they dispatch wheel events.
+        if !ROUTES {
+            return Verdict::Dropped;
+        }
         let Some(id) = self.live_native_slot(target, true) else {
             return Verdict::Dropped;
         };
@@ -226,13 +229,13 @@ where
                     exact_core_plan::HistoryStep::Route(routes.value(&next))
                 }
             };
-            let sample = self.prepare_input();
+            let sample = self.prepare_input(Some(id));
             let result = self
                 .session
                 .as_mut()
                 .unwrap()
                 .dispatch_history(id, record, step, sample);
-            self.finish_input(id, event, result, writes)
+            self.finish_input(id, event, None, result, writes)
         } else {
             // A refused release can still be cancelled until the next begin,
             // even when that replacement also fails.

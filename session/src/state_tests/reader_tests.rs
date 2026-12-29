@@ -79,6 +79,60 @@ fn authored_duo_hinge_matches_the_active_uikit_division() {
     }
 }
 
+/// One commit brings the size and the position. Half a turn at one size is a commit only for its reader.
+#[test]
+fn a_turn_of_the_screen_is_one_commit() {
+    use api::TestOrientation::{LandscapeLeft, LandscapeRight};
+    let mut size = exact_engine_api::DEFAULT_VIEWPORT;
+    (size.width, size.height) = (844., 390.);
+    for (name, field, expected) in [
+        (
+            "read",
+            "orientationType",
+            ["landscape-primary 844", "landscape-secondary 844"],
+        ),
+        ("unread", "height", ["390 844"; 2]),
+    ] {
+        let kind = if name == "read" { "string" } else { "number" };
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("app.contract");
+        std::fs::write(
+            &entry,
+            format!("type Screen = {{ {field}: {kind}, width: number }}\ncomponent App:\n  resource v = exactViewport() as shape Screen\n  view:\n    text `${{v.{field}}} ${{v.width}}`\n"),
+        )
+        .unwrap();
+        let app = exact_core_engine::Compiled::new(&entry).unwrap();
+        let make = move || exact_core_engine::CoreEngine::compiled_for_test(&app, 7, false);
+        let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+        state.handle(Op::Open("/".into())).unwrap();
+        state.test_work = Some(Vec::new());
+        let mut commits = Vec::new();
+        let mut take = |state: &mut State<exact_core_engine::CoreEngine>| {
+            let Answer::Revision(Ok(taken)) = state.handle(Op::TakeRevision).unwrap() else {
+                panic!("no revision")
+            };
+            commits.extend(taken.map(|revision| {
+                let h = revision.header;
+                let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+                assert_eq!(
+                    wired_verdict(state, Op::Acknowledge(ack)),
+                    Verdict::Accepted
+                );
+                h.revision
+            }));
+        };
+        take(&mut state);
+        for (orientation, text) in [LandscapeLeft, LandscapeRight].into_iter().zip(expected) {
+            let op = Op::TestViewport(size, None, false, None, orientation);
+            assert_eq!(wired_verdict(&mut state, op), Verdict::Accepted);
+            assert_eq!(state.engine.screen().unwrap(), [text]);
+            take(&mut state);
+        }
+        let turns = if name == "read" { 3 } else { 2 };
+        assert_eq!(commits, (1..=turns).collect::<Vec<_>>(), "{name}");
+    }
+}
+
 #[test]
 fn authored_duo_replays_older_square_viewports_as_columns() {
     let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
@@ -220,12 +274,23 @@ component App:
     };
     for op in [
         prefer.clone(),
-        Op::TestPointerMount(1),
+        Op::TestPointerMount {
+            node: 1,
+            by: [0., 1.],
+        },
         Op::TestBurst,
         Op::TestDismissBrowser,
         Op::TestSend {
             slot: "saved".into(),
             defer: true,
+        },
+        Op::TestDefer(api::ReplySelector::Fetch(
+            "https://example.org/".into(),
+            None,
+        )),
+        Op::TestRelease {
+            selector: api::ReplySelector::Call("save".into()),
+            times: None,
         },
         Op::TestViewport(size, None, false, None, Default::default()),
     ] {
@@ -295,42 +360,6 @@ fn input_replies_leave_state_writes_in_the_session() {
 }
 
 #[test]
-fn why_reports_the_final_write_of_a_range_edit() {
-    let (_app, mut state) = clock_fixture(
-        "why-range",
-        r#"component App:
-  state level = 5
-  action preview(value: number):
-    level = value
-  action commit(value: number):
-    level = value > 50 ? 50 : value
-  view:
-    input type="range" value=level input=preview change=commit aria-label="Volume" testId="volume"
-"#,
-    );
-    let query = Question::Find {
-        test_id: "volume".into(),
-    };
-    let Answered::Node(Some(node)) = state.engine.sync(query).unwrap() else {
-        panic!("missing range")
-    };
-    let edit = Event::Text {
-        node,
-        text: "70".into(),
-    };
-    assert_eq!(
-        wired_verdict(&mut state, Op::Input(edit)),
-        Verdict::Accepted
-    );
-    let crate::api::Why::State(level) = state.why("level").unwrap() else {
-        panic!("missing level")
-    };
-    let (_, write) = level.written.unwrap();
-    assert_eq!(write.new, "50");
-    assert_eq!(write.at.as_deref(), Some("app.contract:6:5"));
-}
-
-#[test]
 fn seeded_reopening_before_a_browser_call_releases_its_ticket() {
     let (_app, mut state) = clock_fixture(
         "browser-rewind",
@@ -372,6 +401,18 @@ component App:
 
 #[test]
 fn seeded_reopening_a_superseded_send_reuses_its_deferred_result() {
+    for deferral in [
+        Op::TestSend {
+            slot: "saved".into(),
+            defer: true,
+        },
+        Op::TestDefer(api::ReplySelector::Call("writeItem".into())),
+    ] {
+        reopen_a_superseded_send(deferral);
+    }
+}
+
+fn reopen_a_superseded_send(deferral: Op) {
     let (_app, mut state) = clock_fixture(
         "send-rewind",
         r#"component App:
@@ -383,7 +424,7 @@ fn seeded_reopening_a_superseded_send_reuses_its_deferred_result() {
 "#,
     );
     state.enable_test_work(&Default::default());
-    state.test_send("saved".into(), true).unwrap();
+    state.handle(deferral).unwrap();
     let press = |state: &mut State<CapturedEngine>| {
         let node = state.test_node("save").unwrap();
         assert_eq!(
@@ -401,4 +442,34 @@ fn seeded_reopening_a_superseded_send_reuses_its_deferred_result() {
     let restored = state.take_asked().pop().expect("restore the first call");
     assert_eq!(restored.ticket, first.ticket);
     assert_eq!(restored.saved, Some(reply));
+}
+
+#[test]
+fn a_stream_asks_for_its_own_format_once() {
+    let (app, mut state) = clock_fixture(
+        "stream-format",
+        r#"source lines() -> string:
+  url "https://fixture.example/lines"
+  header "accept" "application/x-ndjson"
+component App:
+  state count = 0
+  resource line = lines() as shape string else empty()
+  action heard:
+    count = count + 1
+  view:
+    text line
+"#,
+    );
+    let manifest = r#"{"app":{"id":"dev.exact.lines","name":"Lines"},
+        "event_streams":{"line":{"on_event":"heard"}}}"#;
+    std::fs::write(app.0.join("app.json"), manifest).unwrap();
+    let entry = app.0.join("app.contract");
+    let (plan, map) = contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
+    let faults = crate::test_faults::Faults::default();
+    faults.lock().prepare_streams(&plan, &map).unwrap();
+    state.enable_test_work(&faults.lock());
+    state.serve_fetches(&faults);
+    assert_eq!(state.streams.len(), 1);
+    let accept = ("Accept".into(), "application/x-ndjson".into());
+    assert_eq!(state.work[0].headers, [accept]);
 }

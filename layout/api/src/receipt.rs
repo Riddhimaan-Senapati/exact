@@ -101,7 +101,7 @@ fn geometry_eq(a: &Fragment, b: &Fragment) -> bool {
 pub struct Geometry {
     pub size: LayoutSize,
     pub overflow: LayoutRect,
-    pub scroll: Option<alloc::boxed::Box<ScrollGeometry>>,
+    pub scroll: Option<alloc::rc::Rc<ScrollGeometry>>,
     pub padding: LayoutSides,
     pub border: LayoutSides,
     pub lines: Option<LinesId>,
@@ -160,6 +160,63 @@ pub struct LayoutReceipt {
     pub base_root: Option<FragmentId>,
     pub new_root: FragmentId,
     pub ops: Vec<ReceiptOp>,
+}
+/// The receipts of one revalidation. A layout can make a receipt for each box or a receipt
+/// with an operation for each box, so a long list goes to the arena, which frees it in
+/// parts: when its holder has applied it, and when a revalidation is abandoned.
+#[derive(Default)]
+pub struct Receipts {
+    list: Vec<(NodeKey, bool, LayoutReceipt)>,
+    /// The arena of the fragments the receipts name, given with the first of them.
+    arena: Option<FragmentArena>,
+}
+impl Receipts {
+    /// The operations one release step frees.
+    const PART: usize = 32;
+
+    /// Adds a receipt with `queued` boxes still to revalidate. Each of those yields at
+    /// most one receipt, so the list takes its room with its first receipt and no later
+    /// one moves those before it.
+    pub(crate) fn receive(
+        &mut self,
+        arena: &FragmentArena,
+        queued: usize,
+        receipt: (NodeKey, bool, LayoutReceipt),
+    ) {
+        if self.list.len() == self.list.capacity() {
+            self.list.reserve_exact(queued + 1);
+        }
+        self.arena.get_or_insert_with(|| arena.clone());
+        self.list.push(receipt);
+    }
+}
+impl core::ops::Deref for Receipts {
+    type Target = [(NodeKey, bool, LayoutReceipt)];
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+impl core::fmt::Debug for Receipts {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.list.fmt(f)
+    }
+}
+impl Drop for Receipts {
+    fn drop(&mut self) {
+        let short = |(_, _, receipt): &(_, _, LayoutReceipt)| receipt.ops.len() <= Self::PART;
+        if self.list.len() <= 8 && self.list.iter().all(short) {
+            return;
+        }
+        if let Some(arena) = &self.arena {
+            let list = core::mem::take(&mut self.list).into_iter();
+            arena.retire_values(list.flat_map(|(_, _, receipt)| {
+                let mut ops = receipt.ops;
+                let parts = ops.len().div_ceil(Self::PART).max(1);
+                // Dropped in place: an operation is long to move.
+                (0..parts).map(move |_| ops.truncate(ops.len().saturating_sub(Self::PART)))
+            }));
+        }
+    }
 }
 #[derive(Clone, Copy)]
 struct Visit {
@@ -606,7 +663,7 @@ impl ReceiptDiffJob {
             }
         };
         if resized {
-            arena.store.borrow_mut().receipt_len = receipt.ops.len().min(Operations::CHUNK);
+            arena.store.borrow_mut().receipt_len = receipt.ops.len();
         }
         (receipt, consumed)
     }
@@ -635,7 +692,12 @@ impl ReceiptDiffJob {
         ops.direct = is_direct(&store, budget);
         budget.charge(1);
         if resized {
-            ops.tail.reserve_exact(store.receipt_len);
+            let most = if ops.direct {
+                usize::MAX
+            } else {
+                Operations::CHUNK
+            };
+            ops.tail.reserve_exact(store.receipt_len.min(most));
         }
         let (old, new) = ((old, frag(&store, old)), (root, frag(&store, root)));
         let mut unpaired = [None, None];

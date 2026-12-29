@@ -271,6 +271,45 @@ fn a_control_display_none_hides_does_not_share_a_name() {
 }
 
 #[test]
+fn a_command_that_only_a_menu_shows_is_tapped_by_its_test_id() {
+    let app = r#"component App:
+  state log = ""
+  action look:
+    log = log + "look "
+  view:
+    column:
+      input id="word" aria-label="Word"
+      button "Look Up" aria-controls="word" -exact-menu="selection only" press=look testId="look"
+"#;
+    assert_eq!(pressed(app, "  tap \"look\"\n"), "look ");
+    let hidden = app.replace("column:", "column display=\"none\":");
+    let (failures, log) = tapped(&hidden, "  tap \"look\"\n");
+    assert_eq!(failures, ["the Contract test's Tap was refused"]);
+    assert_eq!(log, "");
+    let (failures, log) = tapped(app, "  tap \"Look Up\"\n");
+    assert_eq!(
+        (failures, log),
+        (missing("Look Up").to_vec(), String::new())
+    );
+    // Its own `display` takes it out of the menu, and brings it back.
+    let conditional = app
+        .replace(
+            "press=look",
+            r#"display=(log == "" ? "flex" : "none") press=look"#,
+        )
+        .replace(
+            "      input",
+            "      button \"Clear\" press=clear testId=\"clear\"\n      input",
+        )
+        .replace("  view:", "  action clear:\n    log = \"\"\n  view:");
+    let (failures, log) = tapped(&conditional, "  tap \"look\"\n  tap \"look\"\n");
+    assert_eq!(failures, ["the Contract test's Tap was refused"]);
+    assert_eq!(log, "look ");
+    let again = "  tap \"look\"\n  tap \"clear\"\n  tap \"look\"\n";
+    assert_eq!(pressed(&conditional, again), "look ");
+}
+
+#[test]
 fn a_name_is_read_on_the_dialog_and_menu_a_person_sees() {
     // Closed, the dialog and the menu hold no control.
     assert_eq!(pressed(SURFACES, "  tap \"Save\"\n"), "page ");
@@ -342,7 +381,7 @@ fn a_dialog_button_runs_its_press_before_its_command() {
 "#;
     assert_eq!(
         pressed(app, steps),
-        "yes close stay reopen leave cancel close open yes close "
+        "yes close stay reopen close leave cancel close open yes close "
     );
 }
 
@@ -411,6 +450,27 @@ fn back_targets_the_open_alert_even_when_a_label_shares_its_id() {
 }
 
 #[test]
+fn a_close_call_ends_the_open_alert_even_when_a_label_shares_its_id() {
+    let app = r#"component App:
+  state log = ""
+  action ask:
+    showModal("ask")
+  action leave:
+    close("ask")
+  action finish:
+    log = log + "finish "
+  view:
+    column:
+      text "Delete" id="ask"
+      button "Ask" press=ask
+      column id="ask" role="alertdialog" popover="manual" aria-label="Delete?" close=finish:
+        text "Delete this item?"
+        button "Leave" press=leave popovertarget="ask" popovertargetaction="hide"
+"#;
+    assert_eq!(pressed(app, "  tap \"Ask\"\n  tap \"Leave\"\n"), "finish ");
+}
+
+#[test]
 fn back_dismisses_the_first_dialog_with_the_open_id() {
     // The first dialog in the document is the last to mount.
     let app = r#"component App:
@@ -434,4 +494,185 @@ fn back_dismisses_the_first_dialog_with_the_open_id() {
 "#;
     let steps = "  tap \"Add\"\n  tap \"Open\"\n  back\n";
     assert_eq!(pressed(app, steps), "cancel first");
+}
+
+#[test]
+fn seeded_local_view_fixtures_bind_live_gestures_and_check_the_payload() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice");
+    let run = |root: &Path| exact_test(root, "app.test.contract");
+    let result = run(&app);
+    assert_eq!(result.text, "3 tests, 0 failed", "{:?}", result.findings);
+
+    let dir = voice_copy(&app);
+    let root = &dir.0;
+    let test = root.join("app.test.contract");
+    std::fs::write(&test, "test \"input\"\n  tap \"open\"\n").unwrap();
+    let refusal = |expected: &str| {
+        let out = run(root);
+        assert!(
+            out.findings.iter().any(|d| d.message.contains(expected)),
+            "{out:?}"
+        );
+    };
+    refusal("Tap was refused");
+    std::fs::write(&test, "test \"drag\"\n  tap \"open\" drag 0 -80\n").unwrap();
+    refusal("views.test.json");
+    std::fs::write(&test, "test \"input\"\n  tap \"open\"\n").unwrap();
+    let file = "modules/sensor/views.test.json";
+    let fixture = root.join(file);
+    for (binding, why) in [
+        (
+            r#"{"event":"activated","args":["yes"]}"#,
+            r#"Action `activate` refused because Event(ViewPayload("event activated does not match its declaration"))"#,
+        ),
+        (
+            r#"{"event":"activate","args":[true]}"#,
+            "use a declared event",
+        ),
+        (
+            r#"{"event":"activated","args":[]}"#,
+            "activated argument count must be 1",
+        ),
+    ] {
+        std::fs::write(
+            &fixture,
+            format!(r#"{{"test-sensor":{{"tap":{binding}}}}}"#),
+        )
+        .unwrap();
+        refusal(why);
+    }
+
+    std::fs::copy(app.join(file), &fixture).unwrap();
+    std::fs::write(
+        root.join("app.contract"),
+        r#"use test-sensor from "local/sensor"
+component App:
+  state visible = true
+  action retire:
+    visible = false
+  action raw(text: string):
+    visible = false
+  view:
+    column:
+      test-sensor(testId="absent")
+      test-sensor(aria-label="Info", testId="caption")
+      test-sensor(label="Unbound", message=raw, testId="open")
+      test-sensor(label="Fallback", role="button", aria-label="Close", press=retire, testId="direct")
+      if visible:
+        test-sensor(label="Drag", started=retire, width=80, height=48, testId="drag")
+"#,
+    )
+    .unwrap();
+    refusal("Bind the declared view event");
+    std::fs::write(
+        &test,
+        "test \"absent\"\n  expect name \"absent\" == \"Info\"\n",
+    )
+    .unwrap();
+    refusal(r#"no accessible control has test ID "absent""#);
+    std::fs::write(&test, "test \"unmount\"\n  tap \"drag\" drag 0 -80\n").unwrap();
+    refusal("touch Move refused");
+    std::fs::write(
+        &test,
+        r#"test "direct press"
+  expect name "direct" == "Close"
+  tap "direct"
+  expect state visible == false
+"#,
+    )
+    .unwrap();
+    let direct = run(root);
+    assert_eq!(direct.text, "1 tests, 0 failed", "{:?}", direct.findings);
+    std::fs::write(fixture, r#"{"test-sensor":{}}"#).unwrap();
+    std::fs::write(
+        test,
+        "test \"roleless\"\n  expect name \"caption\" == \"Info\"\n",
+    )
+    .unwrap();
+    refusal(r#"no accessible control has test ID "caption""#);
+}
+
+fn voice_copy(app: &Path) -> Dir {
+    let dir = Dir::fresh().unwrap();
+    std::fs::create_dir_all(dir.0.join("modules/sensor")).unwrap();
+    for file in ["app.json", "app.contract", "modules/sensor/module.contract"] {
+        std::fs::copy(app.join(file), dir.0.join(file)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn seeded_local_view_fixtures_skip_first_party_providers() {
+    use std::fs;
+    let dir = Dir::fresh().unwrap();
+    let places =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/packages/maps/tests/places");
+    fs::copy(places.join("app.json"), dir.0.join("app.json")).unwrap();
+    fs::copy(places.join("camera.contract"), dir.0.join("app.contract")).unwrap();
+    let mode = CompileMode::Authored;
+    let compiled = mode.compiled(&dir.0).unwrap();
+    let plan = compiled.plan();
+    let package = plan.str(plan.views[0].package);
+    let module = dir
+        .0
+        .join("modules")
+        .join(package.strip_prefix("local/").unwrap());
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("views.test.json"), "invalid").unwrap();
+    mode.start(&compiled, 1).unwrap();
+}
+
+#[test]
+fn seeded_local_view_fixtures_check_the_file_and_its_declarations() {
+    use std::fs;
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice");
+    let dir = voice_copy(&app);
+    let module = dir.0.join("modules/sensor");
+    let source = module.join("module.contract");
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(source, format!("{text}    prop muted: bool = false\n")).unwrap();
+    let mode = CompileMode::Authored;
+    let compiled = mode.compiled(&dir.0).unwrap();
+    let load = || mode.start(&compiled, 1);
+    let file = module.join("views.test.json");
+    let refused = |why: &str| {
+        let error = load().err().expect("invalid view fixture accepted");
+        assert!(error.contains(why), "{error}");
+    };
+    for (json, why) in [
+        (r#"{"unknown":{}}"#, "use a view declared in local/sensor"),
+        (r#"{"test-sensor":{"name":"muted"}}"#, "string prop"),
+        (
+            r#"{"test-sensor":{"down":{"event":"started","args":[]}}}"#,
+            "supply down, move and up",
+        ),
+    ] {
+        fs::write(&file, json).unwrap();
+        refused(why);
+    }
+    let valid = "{}".to_owned() + &" ".repeat(64 * 1024 - 2);
+    fs::write(&file, format!("{valid} ")).unwrap();
+    refused("64 KiB");
+    fs::write(&file, valid).unwrap();
+    load().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = Dir::fresh().unwrap();
+        for (path, saved, why) in [
+            (file, dir.0.join("saved"), "regular file"),
+            (dir.0.join("modules"), dir.0.join("saved"), "regular file"),
+            (module.clone(), outside.0.join("saved"), "npm workspace"),
+        ] {
+            fs::rename(&path, &saved).unwrap();
+            symlink(&saved, &path).unwrap();
+            refused(why);
+            fs::remove_file(&path).unwrap();
+            fs::rename(saved, path).unwrap();
+        }
+        // The folder of a module can be a link to a shared one.
+        fs::rename(&module, dir.0.join("shared")).unwrap();
+        symlink("../shared", &module).unwrap();
+        load().unwrap();
+    }
 }

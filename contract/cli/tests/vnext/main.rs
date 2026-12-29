@@ -3,12 +3,16 @@
 //! Each test matches one property in `llp/1218.000-contract-vnext-ergonomics-and-safety.rfc.md`
 //! and executes compiled plans on `exact-runner` after binary Plan encode/decode round-trips.
 
+mod a11y_merge;
+mod component_data;
 #[path = "../support/core_runner.rs"]
 pub(crate) mod exact_runner;
 mod llp1223_001;
 mod llp1223_002;
 mod llp1223_003;
 mod match_outcomes;
+mod media_rows;
+mod preview_design;
 mod prop_defaults;
 mod sizing;
 mod slots;
@@ -749,6 +753,31 @@ component App:
         .replace("w: number", "x: number")
         .replace("w * 2", "x * 2");
     assert_eq!(plan.encode(), contract::compile(&renamed).unwrap().encode());
+}
+
+/// `why` answers for `forget` as it does for the assignment of the initial value.
+#[test]
+fn why_says_that_forget_writes_its_state() {
+    let source = r#"component App:
+  state units = "C" persist
+  action clear:
+    forget units
+  action reset:
+    clear()
+  view:
+    button "Reset" press=reset
+"#;
+    let why = |source: &str, name: &str| {
+        let file = contract_syntax::parse(source).unwrap();
+        contract::why_json(&file, name)["matches"][0].clone()
+    };
+    let assigned = source.replace("forget units", "units = \"C\"");
+    for name in ["clear", "reset"] {
+        let found = why(source, name);
+        assert_eq!(found["writes"], serde_json::json!(["units"]), "{found}");
+        assert_eq!(found["reads"], why(&assigned, name)["reads"], "{found}");
+    }
+    assert_eq!(why(source, "units")["readBy"], serde_json::json!([]));
 }
 
 /// Property `1218.000/compile-assert-holes-previews-capabilities` (D5):

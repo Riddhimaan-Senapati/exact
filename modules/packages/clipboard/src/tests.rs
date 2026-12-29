@@ -103,6 +103,19 @@ fn rust_sanitizers_answer_every_shared_vector() {
 
 /// The comparison must catch raw HTML, a reading pasted as text and extra PNG chunks.
 #[test]
+fn an_address_answers_every_shared_vector() {
+    let vectors: Vec<Json> = serde_json::from_str(include_str!("../vectors/link.json")).unwrap();
+    for v in vectors {
+        let wanted = match v["error"].as_str() {
+            Some(code) => Err(code),
+            None => Ok(v["html"].as_str().map(str::to_owned)),
+        };
+        let got = crate::link_html(v["url"].as_str().unwrap(), v["title"].as_str());
+        assert_eq!(got, wanted, "{}", v["name"]);
+    }
+}
+
+#[test]
 fn seeded_wrong_vector_expectations_are_refused() {
     let mut vectors = vectors();
     let html = vectors["html"].as_array_mut().unwrap();
@@ -435,12 +448,66 @@ fn reducer_reads_only_the_current_clipboard_item() {
         call("readText", BTreeMap::new()),
         Ok(json!({"text": "first"}))
     );
+    let mark = json!([{"type":"x-exact/card","text":" \u{301}","data":""}]);
+    assert_eq!(call("writeItems", arg("items", mark)), Ok(json!(true)));
+    let cards = json!([
+        {"type":"x-exact/card","data":"secret A","text":"A"},
+        {"type":"x-exact/card","data":"secret B","text":"B"}
+    ]);
+    assert_eq!(
+        call("writeItems", arg("items", cards.clone())),
+        Ok(json!(true))
+    );
+    for invalid in [
+        json!([]),
+        json!([{"type":"text/plain","text":"A","data":"B"}]),
+        json!([{"type":"x-exact/","text":"A","data":"B"}]),
+        json!([{"type":"x-exact/card","text":" ","data":"B"}]),
+    ] {
+        assert_eq!(
+            call("writeItems", arg("items", invalid)),
+            Err("INVALID_ITEMS".into())
+        );
+    }
+    for excess in [
+        Json::Array(vec![cards[0].clone(); 257]),
+        json!([{"type":"x-exact/card","text":"A","data":"a".repeat(MAX_READ_BYTES+1)}]),
+    ] {
+        assert_eq!(
+            call("writeItems", arg("items", excess)),
+            Err("invalidArgument".into())
+        );
+    }
+    let over_total = json!([{"type":"x-exact/card","text":"A","data":"é".repeat(1<<19)}]);
+    assert_eq!(
+        call("writeItems", arg("items", over_total)),
+        Err("PAYLOAD_TOO_LARGE".into())
+    );
+    assert_eq!(call("readText", BTreeMap::new()), Ok(json!({"text":"A"})));
     let html = json!("<b>Fish &amp; chips</b>");
     assert_eq!(call("writeHtml", arg("html", html.clone())), Ok(html));
     assert_eq!(
         call("readText", BTreeMap::new()),
         Ok(json!({"text": "Fish & chips"}))
     );
+    let mut both = arg("html", json!("<b>Fish</b>"));
+    both.insert("text".into(), json!("*Fish*"));
+    assert_eq!(call("writeHtml", both), Ok(json!("<b>Fish</b>")));
+    assert_eq!(
+        call("readText", BTreeMap::new()),
+        Ok(json!({"text": "*Fish*"}))
+    );
+    let address = json!("https://exact.example/a");
+    assert_eq!(
+        call("writeUrl", arg("url", address.clone())),
+        Ok(Json::Null)
+    );
+    assert_eq!(
+        call("writeUrl", arg("url", json!("no address"))),
+        Err("INVALID_URL".into())
+    );
+    let copied = json!({ "text": address });
+    assert_eq!(call("readText", BTreeMap::new()), Ok(copied.clone()));
     let oversized = Json::String("a".repeat(MAX_CLIPBOARD_BYTES + 1));
     assert_eq!(
         call("writeText", arg("text", oversized)),
@@ -450,10 +517,7 @@ fn reducer_reads_only_the_current_clipboard_item() {
         call("writePng", arg("png", json!([0]))),
         Err("INVALID_PNG".into())
     );
-    assert_eq!(
-        call("readText", BTreeMap::new()),
-        Ok(json!({"text": "Fish & chips"}))
-    );
+    assert_eq!(call("readText", BTreeMap::new()), Ok(copied));
     assert_eq!(
         call(
             "writePng",

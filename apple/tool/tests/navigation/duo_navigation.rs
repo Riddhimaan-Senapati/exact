@@ -1,3 +1,9 @@
+#[path = "duo_regions.rs"]
+mod duo_regions;
+pub(super) use duo_regions::{
+    check_regions, regions_follow_the_controller, strips_follow_the_controller,
+};
+
 use super::{check_guide, duo_presentations, json, ContentScroll, Frame, Result};
 use serde_json::Value;
 
@@ -165,18 +171,8 @@ pub(super) fn vertical_bar_follows_the_controller() -> Result<()> {
             label(s, "vertical-bar-compression")["text"],
             ["automatic", "prefers-bar-items", "prefers-tab-bar"][index]
         );
-        let guide = frame(&s["stack"]["contentFrame"]);
-        assert!(first_row(
-            guide,
-            frame(&label(s, "vertical-bar-intro")["frame"])
-        ));
-        for edge in ["top", "right", "bottom", "left"] {
-            assert_eq!(
-                label(s, &format!("vertical-bar-root-{edge}-verdict"))["text"],
-                "holds"
-            );
-        }
-        assert_eq!(label(s, "vertical-bar-side-verdict")["text"], "holds");
+        check_vertical_content(s)?;
+        assert_eq!(label(s, "vertical-bar-rail")["text"], "none");
         if s["verticalDisabled"].is_null() {
             assert_eq!(label(s, "vertical-bar-edge")["text"], "unavailable");
         } else {
@@ -208,6 +204,104 @@ pub(super) fn vertical_bar_follows_the_controller() -> Result<()> {
     Ok(())
 }
 
+fn check_vertical_content(state: &Value) -> Result<()> {
+    let guide = frame(&state["stack"]["contentFrame"]);
+    let scroll: ContentScroll = serde_json::from_value(state["contentScroll"].clone())?;
+    assert!(scroll.follows_guide(frame(&state["stack"]["frame"]), guide, 0.));
+    assert!(clears_sides(frame(&state["verticalRow"]), [0., 0.], guide));
+    assert!(first_row(
+        guide,
+        frame(&label(state, "vertical-bar-intro")["frame"])
+    ));
+    for edge in ["top", "right", "bottom", "left"] {
+        assert_eq!(
+            label(state, &format!("vertical-bar-root-{edge}-verdict"))["text"],
+            "holds"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "compares the same iPhone Duo pose in English and Arabic"]
+fn vertical_bar_clears_the_same_side_in_both_directions() -> Result<()> {
+    use super::{build, walk_with_capture, Options, Simulator};
+
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "duo-lab",
+    )?;
+    let mut device = Simulator::duo(&format!("duo-vertical-{}", std::process::id()))?;
+    let steps = [
+        json!({"check-vertical":"yes","press":"Disable the vertical bar","wait-for-clock":"settle"}),
+        json!({"extra-left":"20","wait-for-clock":"settle"}),
+        json!({"extra-left":"0","wait-for-clock":"settle"}),
+        json!({"press":"Allow the vertical bar","wait-for-clock":"settle"}),
+    ];
+    let mut run = |language, direction| {
+        walk_with_capture(
+            &mut device,
+            &product,
+            "/safe-areas/vertical-bar",
+            &steps,
+            "",
+            &[
+                "-AppleLanguages",
+                language,
+                "-AppleTextDirection",
+                direction,
+                "-NSForceRightToLeftWritingDirection",
+                direction,
+            ],
+            |_, _, _, _, _| Ok(None),
+        )
+    };
+    let english = run("(en)", "NO")?["walk"].take();
+    let arabic = run("(ar)", "YES")?["walk"].take();
+    device.delete()?;
+    for i in 0..=steps.len() {
+        let (en, ar) = (&english[i], &arabic[i]);
+        check_guide(
+            i,
+            &en["stack"]["contentFrame"],
+            &ar["stack"]["contentFrame"],
+        );
+        check_guide(i, &en["tabBarFrame"], &ar["tabBarFrame"]);
+        for (state, rtl) in [(en, false), (ar, true)] {
+            assert_eq!(state["verticalRTL"], rtl);
+            check_vertical_content(state)?;
+            let [x, _, width, _] = frame(&state["verticalRow"]);
+            let [bar_x, _, bar_width, bar_height] = frame(&state["tabBarFrame"]);
+            let rail = &label(state, "vertical-bar-rail")["text"];
+            let edge = &label(state, "vertical-bar-edge")["text"];
+            if matches!(i, 1..=3) {
+                assert!(bar_width > bar_height);
+                assert_eq!(rail, "none");
+            } else {
+                assert!(bar_height > bar_width);
+                let left = bar_x + bar_width <= x + 0.5;
+                assert!(left || x + width <= bar_x + 0.5);
+                assert_eq!(rail, if left { "left" } else { "right" });
+                assert_eq!(edge, if left != rtl { "leading" } else { "trailing" });
+            }
+            let raw = state["verticalEdge"].as_u64().unwrap() as usize;
+            assert_eq!(edge, ["unspecified", "leading", "trailing"][raw]);
+        }
+    }
+    for states in [&english, &arabic] {
+        let [x, _, width, _] = frame(&states[1]["verticalRow"]);
+        let [shift, _, narrow, _] = frame(&states[2]["verticalRow"]);
+        assert!(close(shift, x + 20.) && close(narrow, width - 20.));
+        check_guide(3, &states[1]["verticalRow"], &states[3]["verticalRow"]);
+        check_guide(4, &states[0]["verticalRow"], &states[4]["verticalRow"]);
+    }
+    Ok(())
+}
+
 fn clears_sides([x, _, w, _]: Frame, [left, right]: [f64; 2], guide: Frame) -> bool {
     close(x + left, guide[0]) && close(x + w - right, guide[0] + guide[2])
 }
@@ -220,216 +314,6 @@ fn side_strip_counts_each_edge_once() {
     assert!(!clears_sides(page, [0., 84.], guide));
     assert!(!clears_sides(page, [0., 0.], guide));
     assert!(!clears_sides(guide, [84., 0.], guide));
-}
-
-pub(super) fn strips_follow_the_controller() -> Result<()> {
-    let steps = [
-        json!({"scroll":"end","wait-for-clock":"settle","check-strip":"yes"}),
-        json!({"open":"/safe-areas/carousel","wait-for-clock":"settle"}),
-        json!({"rail":"end","wait-for-clock":"settle"}),
-        json!({"rail":"start","wait-for-clock":"settle"}),
-    ];
-    let states = duo_presentations("Strips", "/safe-areas/strip", &steps)?;
-    assert_eq!(states.len(), steps.len() + 1);
-    for (i, state) in states.iter().enumerate() {
-        let strip = i < 2;
-        let name = if strip { "strip" } else { "carousel" };
-        let stack = &state["stack"];
-        let page = frame(&stack["frame"]);
-        let guide = frame(&stack["contentFrame"]);
-        let port = &state[if strip {
-            "strip-scroll"
-        } else {
-            "carousel-rail"
-        }];
-        let bounds = frame(&port["frame"]);
-        assert_eq!(port["automatic"], true);
-        assert!(
-            close(bounds[0], page[0]) && close(bounds[2], page[2]),
-            "step {i}: {port} vs {page:?}"
-        );
-        if strip {
-            let scroll: ContentScroll = serde_json::from_value(state["contentScroll"].clone())?;
-            check_guide(i, &state["stack"]["contentFrame"], &port["accessible"]);
-            if i == 0 {
-                assert!(scroll.follows_guide(page, guide, 0.));
-                assert!(first_row(
-                    guide,
-                    frame(&label(state, "strip-intro")["frame"])
-                ));
-                assert!(clears_sides(
-                    frame(&state["strip-row"]),
-                    [-16., -16.],
-                    guide
-                ));
-            } else {
-                assert!(scroll.offset > 0.);
-            }
-        } else {
-            assert!(
-                clears_sides(
-                    bounds,
-                    serde_json::from_value(port["sides"].clone())?,
-                    guide
-                ),
-                "step {i}: {port} vs {guide:?}"
-            );
-            assert!(bounds[1] >= guide[1] && close(bounds[1] + bounds[3], guide[1] + guide[3]));
-            let end = i == 3;
-            assert_eq!(port["x"].as_f64().unwrap() > 0., end);
-            assert_eq!(
-                state[if end {
-                    "carousel-name-11"
-                } else {
-                    "carousel-name-0"
-                }],
-                true
-            );
-            // UIKit can leave the default frame unset until accessibility is active.
-            // An extended rail always supplies an explicit visible frame.
-            let accessible = frame(&port["accessible"]);
-            if !close(page[2], guide[2]) || accessible != [0.; 4] {
-                check_guide(
-                    i,
-                    &json!([guide[0], bounds[1], guide[2], bounds[3]]),
-                    &port["accessible"],
-                );
-            }
-            let [x, _, w, h] = frame(
-                &state[if end {
-                    "carousel-card-11"
-                } else {
-                    "carousel-card-0"
-                }],
-            );
-            assert!(w > 0. && h > 0.);
-            assert!(
-                if end {
-                    close(x + w, guide[0] + guide[2])
-                } else {
-                    close(x, guide[0])
-                },
-                "step {i}: {x} {w} vs {guide:?}"
-            );
-        }
-        let extra = if strip { "row-observes" } else { "rail" };
-        for edge in [
-            "root-top",
-            "root-left",
-            "root-right",
-            "root-bottom",
-            &format!("{extra}-left"),
-            &format!("{extra}-right"),
-        ] {
-            let id = format!("{name}-{edge}-verdict");
-            assert_eq!(label(state, &id)["text"], "holds", "step {i}: {id}");
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn check_regions(s: &Value, name: &str, i: usize, prefix: &str, source: &str) {
-    let expected: Vec<String> = serde_json::from_value(s[source].clone()).unwrap();
-    let labels = s["labels"].as_array().unwrap();
-    let count = if expected == ["Unavailable"] {
-        "Unavailable".to_owned()
-    } else {
-        expected.len().to_string()
-    };
-    assert!(
-        labels
-            .iter()
-            .any(|label| label["testId"] == format!("{prefix}-regions")
-                && label["text"] == format!("Reserved regions {count}")),
-        "{name} {i} {source}"
-    );
-    let mut actual: Vec<_> = labels
-        .iter()
-        .filter(|l| {
-            l["testId"]
-                .as_str()
-                .is_some_and(|id| id.starts_with(&format!("{prefix}-region-")))
-        })
-        .map(|l| {
-            let words: Vec<_> = l["text"].as_str().unwrap().split_whitespace().collect();
-            format!("{} {}", words[0], words[2])
-        })
-        .collect();
-    actual.sort();
-    if expected == ["Unavailable"] {
-        assert!(actual.is_empty());
-    } else {
-        assert_eq!(actual, expected, "{name} {i} {source}");
-    }
-}
-
-pub(super) fn regions_follow_the_controller() -> Result<()> {
-    let steps = [
-        json!({"open":"/safe-areas/segments","check-regions":"yes","check-panes":"yes","check-margins":"yes","check-ancestors":"yes","wait-for-clock":"settle"}),
-        json!({"open":"/safe-areas/panes","wait-for-clock":"settle"}),
-        json!({"press":"250 pt","wait-for-clock":"settle"}),
-        json!({"press":"200 pt","wait-for-clock":"settle"}),
-        json!({"open":"/safe-areas/margins","wait-for-clock":"settle"}),
-        json!({"press":"Swap margins","wait-for-clock":"settle"}),
-        json!({"press":"Swap margins","wait-for-clock":"settle"}),
-        json!({"open":"/safe-areas/ancestors","wait-for-clock":"settle"}),
-        json!({"press":"Show sheet","check-safe-frame":"sa-anc-sheet-scroll","wait-for-clock":"settle"}),
-        json!({"outer-insets":"17","check-safe-frame":"sa-anc-sheet-scroll","wait-for-clock":"settle"}),
-        json!({"outer-insets":"0","check-safe-frame":"sa-anc-sheet-scroll","wait-for-clock":"settle"}),
-        json!({"press":"Close sheet","check-safe-frame":"sa-anc-scroll","wait-for-clock":"settle"}),
-    ];
-    let states = duo_presentations("Regions", "/safe-areas/camera", &steps)?;
-    assert_eq!(states.len(), steps.len() + 1);
-    fitted_panes(&states[2..5]);
-    check_ancestors(&states[8..]);
-    for state in &states[5..8] {
-        view_margins(state);
-    }
-    let guide = |i: usize| frame(&states[i]["viewRegions"]["sa-margins-guide"]);
-    assert_ne!(guide(5), guide(6), "directional margins stayed fixed");
-    assert_eq!(guide(5), guide(7), "original guide did not return");
-    for (i, name) in ["camera", "segments"].into_iter().enumerate() {
-        let state = &states[i];
-        check_regions(state, name, i, name, "pageRegions");
-        for edge in ["top", "left", "bottom", "right"] {
-            let key = format!("{name}-root-{edge}-verdict");
-            assert_eq!(label(state, &key)["text"], "holds", "{key}");
-        }
-    }
-    let regions = states[0]["pageRegions"].as_array().unwrap();
-    let expected = if regions == &[json!("Unavailable")] {
-        "unavailable"
-    } else if regions
-        .iter()
-        .any(|r| r.as_str().unwrap().starts_with("occlusion "))
-    {
-        "listed"
-    } else {
-        "not listed"
-    };
-    assert_eq!(
-        label(&states[0], "camera-occlusion-value")["text"],
-        expected
-    );
-    if !states[1]["pageRegions"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("division active"))
-    {
-        for name in ["first-end", "second-start"] {
-            assert_eq!(
-                label(&states[1], &format!("segments-{name}-value"))["text"],
-                "7"
-            );
-        }
-    }
-    for name in ["first-end", "second-start"] {
-        assert_eq!(
-            label(&states[1], &format!("segments-{name}-verdict"))["text"],
-            "holds"
-        );
-    }
-    Ok(())
 }
 
 fn fits_lower_pane(upper: &Value, lower: &Value, content: f64) -> bool {
@@ -1498,3 +1382,6 @@ pub(super) mod reach;
 
 #[path = "pinned_bars.rs"]
 mod pinned_bars;
+
+#[path = "route_stops.rs"]
+mod route_stops;

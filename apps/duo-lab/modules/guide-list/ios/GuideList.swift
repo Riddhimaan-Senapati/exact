@@ -5,11 +5,29 @@ import WebKit
 final class GuideListModule: ExactModule {
   override class var views: [String: ExactNativeFactory] {
     [
+      GuidePage.tag: GuidePage.factory { _, events in GuidePage(events: events) },
       GuideList.tag: GuideList.factory { _, events in GuideList(events: events) },
       GuideSegments.tag: GuideSegments.factory { _, events in GuideSegments(events: events) },
       GuideSearch.tag: GuideSearch.factory { _, events in GuideSearch(events: events) },
+      GuideQuery.tag: GuideQuery.factory { _, events in GuideQuery(events: events) },
     ]
   }
+}
+
+private final class GuidePage: LocalGuideList_GuidePage {
+  private let webView = WKWebView()
+  private var document: String?
+
+  override var view: UIView { webView }
+  override var contentScrollView: UIScrollView? { webView.scrollView }
+
+  override func update(_ props: Props) {
+    guard document != props.page else { return }
+    document = props.page
+    webView.loadHTMLString(props.page, baseURL: nil)
+  }
+
+  override func destroy() { webView.stopLoading() }
 }
 
 private final class GuideList: LocalGuideList_GuideList {
@@ -173,16 +191,40 @@ private final class SearchHint: UILabel {
 }
 
 private final class GuideSearch: LocalGuideList_GuideSearch {
-  private let table = UITableView()
-  private let search = UISearchBar()
+  private let table = SearchTable()
+  override var view: UIView { table }
+
+  override func update(_ props: Props) { table.search.placeholder = props.prompt }
+}
+
+private final class GuideQuery: LocalGuideList_GuideQuery {
+  private let table = SearchTable()
   override var view: UIView { table }
 
   override init(events: ExactNativeEvents) {
     super.init(events: events)
-    search.sizeToFit()
-    table.keyboardDismissMode = .onDrag
-    table.tableHeaderView = search
+    let field = table.search.searchTextField
+    field.addAction(
+      UIAction { [weak self, weak field] _ in try? self?.emitTyped(field?.text ?? "") },
+      for: .editingChanged)
   }
 
-  override func update(_ props: Props) { search.placeholder = props.prompt }
+  override func update(_ props: Props) {
+    table.search.placeholder = props.prompt
+    // The field owns its text while someone edits it.
+    if !table.search.searchTextField.isFirstResponder { table.search.text = props.text }
+  }
+}
+
+private final class SearchTable: UITableView {
+  let search = UISearchBar()
+
+  init() {
+    super.init(frame: .zero, style: .plain)
+    search.sizeToFit()
+    keyboardDismissMode = .onDrag
+    tableHeaderView = search
+  }
+
+  required init?(coder: NSCoder) { nil }
 }

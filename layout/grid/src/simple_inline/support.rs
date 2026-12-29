@@ -7,13 +7,6 @@ use crate::no_std_prelude::*;
 use crate::GridFrame;
 use exact_layout::*;
 
-pub(super) const MAX_MIN_PROBE_DEPTH: u8 = 5;
-
-pub(super) enum ColPlace {
-    Auto(usize),
-    Definite(usize, usize),
-}
-
 #[derive(Clone, Copy, Default)]
 pub(super) enum ItemNat {
     #[default]
@@ -35,6 +28,8 @@ pub(super) enum ItemNat {
 pub(super) struct PlacedGridItem {
     pub(super) node: NodeKey,
     pub(super) row: u16,
+    /// The rows that it is over after its first.
+    pub(super) more_rows: u16,
     pub(super) col_start: u8,
     pub(super) col_end: u8,
     /// Per axis, with whether it is `safe`.
@@ -46,6 +41,14 @@ pub(super) struct PlacedGridItem {
     pub(super) nat_size: [LayoutUnit; 2],
     pub(super) nat: ItemNat,
     pub(super) obs_serial: u64,
+    /// What an automatic column read of the item, and the `enough` it asked with.
+    pub(super) widths: Option<(MinMaxSizes, LayoutUnit)>,
+}
+
+impl PlacedGridItem {
+    pub(super) fn last_row(&self) -> usize {
+        usize::from(self.row) + usize::from(self.more_rows)
+    }
 }
 
 /// Releases any speculatively built child container fragments if the fast path bails out.
@@ -84,11 +87,13 @@ pub(crate) struct ChildFragments {
     pub(crate) root: Option<FragmentId>,
 }
 
-pub(crate) fn retire_fragments(arena: &FragmentArena, ids: Vec<FragmentId>) {
-    if !ids.is_empty() {
-        let held = arena.clone();
-        arena.retire_values(ids.into_iter().map(move |id| held.release(id)));
-    }
+/// Leaves the references to `ids` to the arena, which releases one a step.
+pub(crate) fn retire_fragments(
+    arena: &FragmentArena,
+    ids: impl Iterator<Item = FragmentId> + 'static,
+) {
+    let held = arena.clone();
+    arena.retire_values(ids.map(move |id| held.release(id)));
 }
 
 impl Drop for ChildFragments {
@@ -96,7 +101,7 @@ impl Drop for ChildFragments {
         if let Some(arena) = &self.arena {
             // A frame that ends before its release phase: the arena takes its
             // references, one a step.
-            retire_fragments(arena, core::mem::take(&mut self.retained));
+            retire_fragments(arena, core::mem::take(&mut self.retained).into_iter());
             if let Some(id) = self.root.take() {
                 arena.release(id);
             }
@@ -133,35 +138,49 @@ pub(crate) fn prepare_grid_frame_for_pool(f: &mut GridFrame) -> bool {
     true
 }
 
-#[inline]
-pub(super) fn step_sparse_place(
-    place: ColPlace,
-    ncols: usize,
-    cur_row: &mut usize,
-    cur_col: &mut usize,
-) -> (usize, usize, usize) {
-    let (c0, c1) = match place {
-        ColPlace::Auto(span) => {
-            if *cur_col + span > ncols {
-                *cur_row += 1;
-                *cur_col = 0;
-            }
-            (*cur_col, *cur_col + span)
-        }
-        ColPlace::Definite(s0, s1) => {
-            if s0 < *cur_col {
-                *cur_row += 1;
-            }
-            (s0, s1)
-        }
-    };
-    let r = *cur_row;
-    *cur_col = c1;
-    if *cur_col == ncols {
-        *cur_row += 1;
-        *cur_col = 0;
+/// The columns of a grid in row flow. Without a template its items share one implicit
+/// column, which `grid-auto-columns` sizes (CSS Grid 2 §7.6).
+pub(super) fn grid_columns(s: &BoxStyle) -> &[GridTrackSize] {
+    const AUTO: &[GridTrackSize] = &[GridTrackSize::Auto];
+    match (&s.grid.columns[..], &s.grid_container.auto_tracks[0][..]) {
+        ([], []) => AUTO,
+        ([], [first, ..]) => core::slice::from_ref(first),
+        (columns, _) => columns,
     }
-    (r, c0, c1)
+}
+
+/// Whether the content of a column decides its width while a grid is asked for its own: a flexible
+/// column of a factor of 1 or more, or one that is as wide as its min-content.
+pub(super) fn follows_content(track: &crate::tracks::Track) -> bool {
+    use crate::tracks::{Breadth, ONE_FR};
+    !matches!(track.min, Breadth::MaxContent)
+        && (track.max == Breadth::MinContent || track.weight() >= ONE_FR)
+}
+
+/// The widths of the columns of a grid sized under a max-content constraint, added up. The widest
+/// share of a flexible one sizes all of them (CSS Grid 2 §12.7.1). `None` where rounding leaves a
+/// column less than its minimum, which need not be exact here.
+#[cold]
+pub(super) fn max_content_sum(cols: &[crate::tracks::Track]) -> Option<LayoutSum> {
+    use crate::{
+        sizing::Fraction,
+        tracks::{FrRemainder, ONE_FR},
+    };
+    let mut widest = Fraction::new(0, ONE_FR);
+    for col in cols.iter().filter(|col| col.weight() > 0) {
+        widest.include(Fraction::new(i64::from(col.limit().raw()), col.weight()));
+    }
+    let mut remainder = FrRemainder::default();
+    cols.iter().try_fold(LayoutSum::ZERO, |sum, col| {
+        let width = match col.weight() {
+            0 => col.limit(),
+            weight => {
+                let (space, all) = (widest.numerator, widest.denominator);
+                remainder.expand(space, all, weight, LayoutUnit::ZERO)
+            }
+        };
+        (width >= col.base).then(|| sum.add_unit(width))
+    })
 }
 
 pub(super) fn init_simple_cols(
@@ -197,6 +216,7 @@ pub(super) fn init_simple_cols(
                         && (matches!(tr.max, Breadth::Fixed(_))
                             || (allow_flex && matches!(tr.max, Breadth::Flex(_)))
                             || (!allow_flex && tr.max == Breadth::Auto)))
+                        || (!allow_flex && follows_content(&tr))
                         || (tr.min == Breadth::Auto
                             && (tr.max == Breadth::Auto
                                 || (allow_flex && matches!(tr.max, Breadth::Flex(_)))))
@@ -205,7 +225,7 @@ pub(super) fn init_simple_cols(
                     return None;
                 }
                 any_auto_min |= tr.min == Breadth::Auto && matches!(tr.max, Breadth::Flex(_));
-                any_auto |= tr.max == Breadth::Auto;
+                any_auto |= tr.max == Breadth::Auto || !allow_flex && follows_content(&tr);
                 tr
             }
         };
@@ -214,63 +234,101 @@ pub(super) fn init_simple_cols(
     Some((any_auto_min, any_auto))
 }
 
+/// For `enough`, see `item_widths`. `asked`: the grid is asked for its content width.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn accumulate_simple_col(
-    tree: &dyn LayoutTree,
+    ctx: &StepContext<'_>,
     ch: NodeKey,
     cs: &BoxStyle,
     env: EnvRevision,
-    calc: &CalcTable,
-    leaf_memos: &mut Pages<LeafMemo>,
+    enough: LayoutUnit,
+    asked: bool,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
     cols: &mut [crate::tracks::Track],
-) -> Option<()> {
+) -> Option<Option<MinMaxSizes>> {
     use crate::tracks::Breadth;
-    let touches_auto = cols.iter().any(|col| col.max == Breadth::Auto);
+    let calc = ctx.tree.calc_table();
+    let touches_auto = cols
+        .iter()
+        .any(|col| col.max == Breadth::Auto || asked && follows_content(col));
     let [col] = cols else {
-        return (!touches_auto).then_some(());
+        // Over a flexible column, an item adds its own minimum to that alone, which
+        // `check_auto_min_col` looks at (CSS Grid 2 §6.6, §12.5).
+        let flexible = |col: &crate::tracks::Track| matches!(col.max, Breadth::Flex(_));
+        return (!touches_auto || !asked && cols.iter().any(flexible)).then_some(None);
     };
     if !touches_auto && !matches!((col.min, col.max), (Breadth::Auto, Breadth::Flex(_))) {
-        return Some(());
+        return Some(None);
     }
-    let m = auto_col_h_margin(cs, calc)?;
-    let bounds = intrinsic_inline_bounds(cs, calc)?;
-    let edges_x = bounds.0;
-    let content_min = matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip);
-    let explicit_min = specified_minimum(cs, calc, bounds)?;
-    let (min_contrib, max_contrib) = if !touches_auto {
-        let min_b = if let Some(em) = explicit_min {
-            em
-        } else if !content_min {
-            edges_x
-        } else {
-            exact_intrinsic_inline(tree, ch, env, leaf_memos, MAX_MIN_PROBE_DEPTH)?.0
+    let m = signed_h_margin(cs, calc)?;
+    let own_minimum = own_minimum(cs, calc)?;
+    let read = if touches_auto || own_minimum.is_none() {
+        let enough = match enough {
+            _ if asked && col.max == Breadth::MinContent => LayoutUnit::MIN,
+            _ if asked && col.max != Breadth::Auto && matches!(col.min, Breadth::Fixed(_)) => {
+                LayoutUnit::MAX
+            }
+            LayoutUnit::MIN | LayoutUnit::MAX => enough,
+            _ => crate::unit(i64::from(enough.raw()) - i64::from(m.raw())),
         };
-        (min_b + m, LayoutUnit::ZERO)
+        Some(item_widths(ctx, ch, env, enough, cold, budget)?)
     } else {
-        let (min_c, max_c) =
-            exact_intrinsic_inline(tree, ch, env, leaf_memos, MAX_MIN_PROBE_DEPTH)?;
-        let min_b = match col.min {
-            Breadth::Fixed(_) => LayoutUnit::ZERO,
-            Breadth::MinContent => min_c,
-            _ => explicit_min.unwrap_or(if content_min { min_c } else { edges_x }),
-        };
-        let min_contrib = if matches!(col.min, Breadth::Fixed(_)) {
-            LayoutUnit::ZERO
-        } else {
-            min_b + m
-        };
-        (min_contrib, max_c + m)
+        None
+    };
+    let sizes = read.unwrap_or_default();
+    let min_contrib = match col.min {
+        Breadth::Fixed(_) => LayoutUnit::ZERO,
+        Breadth::MinContent => sizes.min_content + m,
+        _ => own_minimum.unwrap_or(sizes.min_content) + m,
     };
     if min_contrib > col.base {
         col.base = min_contrib;
     }
     if touches_auto {
+        let max_contrib = m + if col.max == Breadth::MinContent {
+            sizes.min_content
+        } else {
+            sizes.max_content
+        };
         let lim = col.limit.unwrap_or(col.base).max(col.base);
         if max_contrib > lim {
             col.limit = Some(max_contrib);
         }
     }
-    Some(())
+    Some(read)
+}
+
+/// The content widths that an automatic column read of its item, for a record, and whether only
+/// the wider counted: an item of a given width has none. `None` if a record cannot hold them.
+pub(super) type WidthsRead = Option<(Option<MinMaxSizes>, bool)>;
+
+pub(super) fn widths_read(
+    read: Option<(MinMaxSizes, LayoutUnit)>,
+    style: &BoxStyle,
+    column: LayoutUnit,
+    calc: &CalcTable,
+) -> WidthsRead {
+    let (sizes, enough) = read?;
+    if resolve_length(style.size[0], None, calc).ok()?.is_some() {
+        return Some((None, false));
+    }
+    let margin = signed_h_margin(style, calc)?;
+    // A minimum over what was enough is exact, and the column may be as wide as it is.
+    if enough == LayoutUnit::MIN || enough != LayoutUnit::MAX && sizes.min_content + margin > enough
+    {
+        return Some((Some(sizes), false));
+    }
+    // With room for the wider, no minimum counted, and it may not be exact.
+    let widest = MinMaxSizes {
+        min_content: LayoutUnit::ZERO,
+        max_content: sizes.max_content,
+    };
+    let room = column - margin;
+    // A percentage, which the content widths leave out, takes some of the room.
+    let mut edges = style.padding.iter().chain(&style.margin);
+    let whole = !edges.any(|side| side.reads_basis(calc));
+    (whole && sizes.max_content <= room).then_some((Some(widest), true))
 }
 
 #[inline]
@@ -283,58 +341,245 @@ pub(super) fn signed_h_margin(cs: &BoxStyle, calc: &CalcTable) -> Option<LayoutU
     }
 }
 
-#[inline]
-pub(super) fn auto_col_h_margin(cs: &BoxStyle, calc: &CalcTable) -> Option<LayoutUnit> {
-    if cs.aspect_ratio.is_some()
-        || cs.size[0].reads_basis(calc)
-        || cs.min_size[0].reads_basis(calc)
-        || cs.max_size[0].reads_basis(calc)
-        || cs.padding.iter().any(|p| p.reads_basis(calc))
-        || cs
-            .margin
-            .iter()
-            .any(|m| *m == LengthValue::Auto || m.reads_basis(calc))
-    {
-        return None;
+/// Whether every column fits at its limit when its content minimums were taken unwrapped, and
+/// the widest minimum of a flexible one. If each flexible column gets more than that, the
+/// exact minimums lay out the same columns.
+pub(super) fn fits_unwrapped(
+    cols: &[crate::tracks::Track],
+    gap: LayoutUnit,
+    basis: LayoutUnit,
+) -> (bool, LayoutUnit) {
+    use crate::tracks::Breadth;
+    let mut left = i64::from(basis.raw()) + i64::from(gap.raw());
+    let mut held = LayoutUnit::ZERO;
+    for col in cols {
+        let width = match col.max {
+            Breadth::Flex(_) => col.base,
+            _ => col.limit(),
+        };
+        if matches!(col.max, Breadth::Flex(_)) {
+            held = held.max(width);
+        }
+        left -= i64::from(width.raw()) + i64::from(gap.raw());
     }
-    signed_h_margin(cs, calc)
+    (left >= 0, held)
+}
+
+/// The room for the only column that is not fixed, in a grid of a given width. The column gets
+/// that room, or its content's width if that is less, whatever its minimums are within the room
+/// (CSS Grid 2 §12.5, §12.6).
+pub(super) fn room_for_only_column(
+    cols: &[crate::tracks::Track],
+    gap: LayoutUnit,
+    width: LayoutUnit,
+) -> Option<LayoutUnit> {
+    use crate::tracks::Breadth;
+    let mut room = i64::from(width.raw()) + i64::from(gap.raw());
+    let mut automatic = 0;
+    for col in cols {
+        room -= i64::from(gap.raw());
+        match (col.min, col.max) {
+            (_, Breadth::Auto) => automatic += 1,
+            (_, Breadth::Fixed(_)) if col.limit() == col.base => {
+                room -= i64::from(col.base.raw());
+            }
+            _ => return None,
+        }
+    }
+    (automatic == 1).then(|| crate::unit(room.max(0)))
+}
+
+/// Whether a flexible column in `spanned` is wider than its exact share, by the part of a unit
+/// carried from those before it, or counts as wider. A minimum of that width holds the column
+/// (CSS Grid 2 §12.7.1).
+#[cold]
+fn exceeds_share(cols: &[crate::tracks::Track], spanned: &[crate::tracks::Track]) -> bool {
+    use crate::tracks::{add_fr_weight, exceeds_fr_share, Track};
+    let width = |col: &Track| i64::from(col.base.raw());
+    let shares = |col: &&Track| col.weight() > 0 && !col.fr_frozen;
+    let (mut widths, mut weights) = (0, 0);
+    for col in cols.iter().filter(shares) {
+        widths += width(col);
+        weights = add_fr_weight(weights, col.weight());
+    }
+    let mut spanned = spanned.iter().filter(shares);
+    spanned.any(|col| exceeds_fr_share(width(col), col.weight(), widths, weights))
+}
+
+/// The most that an item across `spanned` can take of the flexible columns of automatic minimum
+/// before a share of it is wider than its column, and before one is as wide. The shares are as
+/// the flex factors (CSS Grid 2 §12.5).
+#[cold]
+fn held_by_factors(spanned: &[crate::tracks::Track]) -> [i64; 2] {
+    use crate::tracks::{Breadth, Track, ONE_FR};
+    let shares = || {
+        let flexible =
+            |col: &&Track| col.min == Breadth::Auto && matches!(col.max, Breadth::Flex(_));
+        spanned.iter().filter(flexible)
+    };
+    let count = shares().count() as i128;
+    let sum: i128 = shares().map(|col| col.weight()).sum();
+    // Factors that sum to less than 1 leave the rest to all columns alike.
+    let weight = |col: &Track| match sum < ONE_FR {
+        true => col.weight() * count + ONE_FR - sum,
+        false => col.weight(),
+    };
+    let total: i128 = shares().map(weight).sum();
+    [0, 1].map(|less| {
+        let most = |col: &Track| {
+            let width = i128::from(col.base.raw()) - less;
+            (weight(col) > 0).then(|| (width * total).div_euclid(weight(col)))
+        };
+        let most = shares().filter_map(most).min().unwrap_or(0);
+        i64::try_from(most).unwrap_or(i64::MAX / 2)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_auto_min_col(
-    tree: &dyn LayoutTree,
+    ctx: &StepContext<'_>,
     ch: NodeKey,
     c0: usize,
     c1: usize,
     cols: &[crate::tracks::Track],
     col_gap: LayoutUnit,
     env: EnvRevision,
-    memos: &mut Pages<LeafMemo>,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
     slack: i64,
 ) -> Option<()> {
+    let (cols, spanned) = (cols, &cols[c0..c1]);
+    let Some(room) = room_for_minimum(spanned, col_gap) else {
+        return Some(());
+    };
+    let [mut allowed, narrower] = room.map(|room| room - slack);
+    let mut ask = |allowed| match spanned {
+        [_] => minimum_contribution(ctx, ch, env, allowed, cold, budget),
+        _ => {
+            let least = least_width(ctx.tree.style(ch), ctx.tree.calc_table());
+            Some(i64::from(least?.raw()))
+        }
+    };
+    let mut minimum = ask(allowed)?;
+    if minimum > narrower && exceeds_share(cols, spanned) {
+        allowed = narrower;
+        minimum = ask(allowed)?;
+    }
+    (minimum <= allowed).then_some(())
+}
+
+/// The greatest minimum of an item over `spanned` that leaves flexible tracks as wide as they
+/// are, and the greatest that leaves them so if each is a unit narrower. `None` if no item can
+/// widen them. Over several tracks, the flexible ones take all that the others lack, and the
+/// automatic minimum is 0 (CSS Grid 2 §6.6, §12.5).
+fn room_for_minimum(spanned: &[crate::tracks::Track], gap: LayoutUnit) -> Option<[i64; 2]> {
     use crate::tracks::Breadth;
-    let (mut k_auto, mut min_auto_w, mut non_auto_sum) = (0i64, i64::MAX, 0i64);
-    for col in &cols[c0..c1] {
-        let w = i64::from(col.base.raw());
-        if col.min == Breadth::Auto && matches!(col.max, Breadth::Flex(_)) {
-            k_auto += 1;
-            min_auto_w = min_auto_w.min(w);
-        } else if let Breadth::Fixed(minimum) = col.min {
+    let (mut flexible, mut least, mut room) = (0, i64::MAX, 0);
+    let (mut weight, mut alike) = (0, true);
+    for track in spanned {
+        if track.min == Breadth::Auto && matches!(track.max, Breadth::Flex(_)) {
+            alike &= flexible == 0 || track.weight() == weight;
+            weight = track.weight();
+            flexible += 1;
+            least = least.min(i64::from(track.base.raw()));
+        } else if let Breadth::Fixed(minimum) = track.min {
             // Items size the automatic tracks before the free space grows this one.
-            non_auto_sum += i64::from(minimum.raw());
+            room += i64::from(minimum.raw());
+        }
+        // An automatic one may have grown since. Its width is left out.
+    }
+    let gaps = i64::from(gap.raw()) * (spanned.len() as i64 - 1);
+    let held = || match alike {
+        true => [least * flexible, (least - 1) * flexible],
+        false => held_by_factors(spanned),
+    };
+    (flexible > 0).then(|| held().map(|held| held + room + gaps))
+}
+
+/// Adds the least size of an item over several tracks, with its margins, to the flexible one
+/// among them, which takes all that the others lack (CSS Grid 2 §6.6, §12.5). `false` if
+/// several would share it.
+pub(super) fn grow_flexible_track(
+    spanned: &mut [crate::tracks::Track],
+    gap: LayoutUnit,
+    least: LayoutUnit,
+) -> bool {
+    use crate::tracks::Breadth;
+    let gaps = i64::from(gap.raw()) * (spanned.len() as i64 - 1);
+    let mut lack = i64::from(least.raw()) - gaps;
+    let (mut flexible, mut several) = (None, false);
+    for track in spanned {
+        if track.min == Breadth::Auto && matches!(track.max, Breadth::Flex(_)) {
+            several |= flexible.is_some();
+            flexible = Some(track);
         } else {
-            non_auto_sum += w;
+            lack -= i64::from(track.base.raw());
         }
     }
-    if k_auto > 0 {
-        let cinfo = tree.node_info(ch);
-        let span_gaps = i64::from(col_gap.raw()) * (c1 - c0 - 1) as i64;
-        let allowed = min_auto_w * k_auto + non_auto_sum + span_gaps - slack;
-        if item_min_inline_upper(tree, ch, &cinfo, env, memos)? > allowed {
+    let Some(track) = flexible.filter(|_| lack > 0) else {
+        return true;
+    };
+    if !several {
+        track.base = track.base.max(crate::unit(lack));
+    }
+    !several
+}
+
+/// The width with margins that an item's own sizes give it, without its content.
+pub(super) fn least_width(style: &BoxStyle, calc: &CalcTable) -> Option<LayoutUnit> {
+    let least = intrinsic_inline_bounds(style, calc)?.1;
+    Some(own_minimum(style, calc)?.unwrap_or(least) + signed_h_margin(style, calc)?)
+}
+
+/// The height with margins that an item's own sizes give it, without its content.
+pub(super) fn least_height(
+    style: &BoxStyle,
+    width: LayoutUnit,
+    calc: &CalcTable,
+) -> Option<LayoutUnit> {
+    if style.uses_ratio() || style.uses_intrinsic_keyword(1) {
+        return None;
+    }
+    let edges = box_edges(style, Some(width), calc).ok()?[1];
+    let border = |v| style.specified_border_size(v, 1, edges);
+    let least = resolve_minimum(style.min_size[1], None, calc).ok()?;
+    let most = resolve_length(style.max_size[1], None, calc).ok()?;
+    let height = resolve_length(style.size[1], None, calc).ok()?;
+    let least = least.map_or(edges, border);
+    let height = height.map_or(least, |v| {
+        border(v).min(most.map_or(LayoutUnit::MAX, border))
+    });
+    let margins = resolve_signed_edges(&style.margin, Some(width), calc).ok()?;
+    Some(height.max(least) + margins[0] + margins[2])
+}
+
+/// The automatic minimum of a row whose items have been measured: what scrolls adds only its own
+/// sizes (CSS Grid 2 §6.6). `None` if an item is over other rows too.
+#[cold]
+#[inline(never)]
+pub(super) fn least_row_height(
+    tree: &dyn LayoutTree,
+    items: &[PlacedGridItem],
+    row: usize,
+    (cols, start): (&[crate::tracks::Track], LayoutUnit),
+) -> Option<LayoutUnit> {
+    let calc = tree.calc_table();
+    let mut least = LayoutUnit::ZERO;
+    let over = |it: &&PlacedGridItem| (usize::from(it.row)..=it.last_row()).contains(&row);
+    for it in items.iter().filter(over) {
+        if it.more_rows > 0 {
             return None;
         }
+        let style = tree.style(it.node);
+        let width = col_span_area_x(cols, start, it.col_start.into(), it.col_end.into()).1;
+        least = least.max(if style.automatic_content_minimum(1) {
+            let margins = resolve_signed_edges(&style.margin, Some(width), calc).ok()?;
+            it.nat_size[1] + margins[0] + margins[2]
+        } else {
+            least_height(style, width, calc)?
+        });
     }
-    Some(())
+    Some(least)
 }
 
 #[inline]
@@ -391,31 +636,99 @@ pub(super) fn positioned_item_offset(
 /// earlier turn stands if it covers this one.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_grid_child_obs(
-    arena: &FragmentArena,
+    ctx: &StepContext<'_>,
     cold: &mut ColdContext<'_>,
     (parent, parent_run): (NodeKey, u64),
-    (ch, display): (NodeKey, Display),
+    ch: NodeKey,
     cols: &[crate::tracks::Track],
-    (c0, c1, row_auto): (usize, usize, bool),
+    (c0, c1, reads_content): (usize, usize, bool),
     (cid, child_run): (FragmentId, u64),
     (fitted, kept): (bool, bool),
+    widths: WidthsRead,
 ) {
     use crate::tracks::Breadth;
-    let child = (ch, display.child_solver(), child_run);
+    let info = ctx.tree.node_info(ch);
+    let style = info.style;
+    let child = (ch, style.display.child_solver(), child_run);
     let obs = ColdObs::layout((parent, Solver::Grid, parent_run), child, cid);
-    let col_auto = cols[c0..c1]
-        .iter()
-        .any(|c| c.min == Breadth::Auto || c.max == Breadth::Auto);
+    let spanned = &cols[c0..c1];
+    let flexible = |c: &crate::tracks::Track| matches!(c.max, Breadth::Flex(_));
+    let col_auto = (spanned.iter()).any(|c| c.min == Breadth::Auto || c.max == Breadth::Auto)
+        && !(spanned.len() > 1 && spanned.iter().any(flexible));
     // An automatic track took its size from the item's content, which a layout that reads
-    // the track's size does not show.
-    let [reads_width, reads_height] = arena.with_space(cid, |_, space| {
-        [0, 1].map(|axis| space.fixed[axis].is_some() || space.percent_basis[axis].is_some())
+    // the track's size does not show. The height is recorded beside it.
+    let [reads_width, reads_height] = ctx.arena.with_space(cid, |_, space| {
+        let by_row = space.percent_basis[1].is_some() && !row_basis_independent(info.deps);
+        [
+            space.fixed[0].is_some() || space.percent_basis[0].is_some(),
+            space.fixed[1].is_some() || by_row,
+        ]
     });
-    let ineligible = fitted || (col_auto && reads_width) || (row_auto && reads_height);
-    let obs = ColdObs { ineligible, ..obs };
+    let hides_height = reads_content && reads_height;
+    let measured = hides_height
+        && style.size[1].is_auto()
+        && !style.uses_ratio()
+        && !style.leaf_sizing.is_replaced();
+    let ineligible =
+        widths.is_none() && (fitted || (col_auto && reads_width)) || (hides_height && !measured);
+    let (_, max_content_only) = widths.unwrap_or_default();
+    let mut obs = ColdObs {
+        ineligible,
+        measure_unconstrained_block: measured && !ineligible,
+        intrinsic_sizes: widths.and_then(|(sizes, _)| sizes).filter(|_| !ineligible),
+        max_content_only,
+        ..obs
+    };
+    let has_kids = !info.children.is_empty();
+    if obs.measure_unconstrained_block && has_kids {
+        cold.note_content_height();
+    }
     if !kept || !cold.observed(&obs) {
+        if obs.measure_unconstrained_block && !has_kids {
+            match keep_content_layout(ctx, cold, (ch, &info), &obs) {
+                Some(kept) => obs.content_kept = kept,
+                None => obs.ineligible = true,
+            }
+        }
         cold.record_obs(obs);
     }
+}
+
+/// Keeps the layout of a text or an empty item at the height that its row read. `false` where the
+/// one in `obs` equals it. A row makes the height definite, and an edit compares that too.
+#[inline(never)]
+fn keep_content_layout(
+    ctx: &StepContext<'_>,
+    cold: &mut ColdContext<'_>,
+    (ch, info): (NodeKey, &NodeInfo<'_>),
+    obs: &ColdObs,
+) -> Option<bool> {
+    let (arena, calc) = (ctx.arena, ctx.tree.calc_table());
+    let mut space = obs.content_space(arena);
+    let solved = if info.has_leaf {
+        let memos = &mut *cold.leaf_memos;
+        solve_leaf_grid_item(ctx.tree, ch, info.style, &mut space, false, memos, calc)
+    } else {
+        solve_empty_grid_item(info.style, &space, calc)
+    };
+    let laid_out = arena.with(obs.fragment, |f| (f.size.height, f.proof));
+    let solved = solved?;
+    if (solved.1, solved.4) == laid_out {
+        return Some(false);
+    }
+    let (child, padding) = childless_summary(info, solved);
+    let id = arena.insert_childless(
+        (ch, info),
+        &space,
+        child.size,
+        padding,
+        child.baselines,
+        child.bfc_block_offset,
+        child.proof,
+    );
+    cold.keep_layout(ch, obs.child_solver, id);
+    arena.release(id);
+    Some(true)
 }
 
 pub(crate) type ChildlessSolved = (
@@ -521,8 +834,8 @@ fn simple_stretch_fixed(
         };
         p(s0)? + p(s1)? + border
     };
-    if (cs.min_size[axis] == LengthValue::Auto || cs.min_size[axis].is_zero_px())
-        && cs.max_size[axis] == LengthValue::Auto
+    if (cs.min_size[axis].is_auto() || cs.min_size[axis].is_zero_px())
+        && cs.max_size[axis].is_auto()
     {
         return Some(available_size.max(edges));
     }
@@ -542,7 +855,7 @@ pub(super) fn simple_item_geometry(
     measured_x: Option<Option<(LayoutUnit, Definite)>>,
     calc: &CalcTable,
 ) -> Option<ItemGeometry> {
-    if cs.aspect_ratio.is_some() || cs.leaf_sizing.is_replaced() {
+    if cs.uses_ratio() {
         return ItemGeometry::new(parent, (cs, is_leaf), area, measure, calc).ok();
     }
     let align = alignments.map(|(align, _)| align);
@@ -570,7 +883,7 @@ pub(super) fn simple_item_geometry(
             space.fixed[0] = fixed;
         } else if matches!(align[axis], AlignSelf::Stretch | AlignSelf::Normal)
             && !margin[axis].contains(&None)
-            && cs.size[axis] == LengthValue::Auto
+            && cs.size[axis].is_auto()
         {
             space.fixed[axis] = Some((
                 simple_stretch_fixed(cs, axis, avail, &space, calc)?,
@@ -579,7 +892,7 @@ pub(super) fn simple_item_geometry(
         }
         space.available[axis] = Available::Definite(avail);
     }
-    let fit_inline = space.fixed[0].is_none() && cs.size[0] == LengthValue::Auto;
+    let fit_inline = space.fixed[0].is_none() && cs.size[0].is_auto();
     Some(ItemGeometry {
         align,
         safe: alignments.map(|(_, safe)| safe),
@@ -591,11 +904,80 @@ pub(super) fn simple_item_geometry(
     })
 }
 
+/// Whether an item is a square as wide as its column, with nothing around it. Content can make it
+/// higher.
+#[cold]
+pub(super) fn is_square_tile(style: &BoxStyle) -> bool {
+    matches!(style.display, Display::Block | Display::Flex)
+        && style.aspect_ratio == Some(AspectRatio::new(1., 1.))
+        && style.size == [LengthValue::Percent(1.), LengthValue::Auto]
+        && [style.min_size, style.max_size] == [[LengthValue::Auto; 2]; 2]
+        && style.border == LayoutSides::default()
+        && !style.has_gutter()
+        && all_zero_edges(&style.padding)
+        && all_zero_edges(&style.margin)
+}
+
+/// Whether a grid has columns of one flexible size, and rows as high as their items.
+pub(super) fn has_equal_columns(grid: &BoxStyle) -> bool {
+    let columns = &grid.grid.columns;
+    matches!(columns.first(), Some(GridTrackSize::Fr(_)))
+        && columns.iter().all(|column| *column == columns[0])
+        && grid.grid.rows.is_empty()
+        && grid.grid_container.auto_tracks[1].is_empty()
+}
+
+/// Whether square tiles that take their width from the row (CSS Grid 2 §12.1, step 3) fill all rows.
+/// A last row that is not full would keep the height it has in the first columns.
+pub(super) fn tiles_fill_rows(
+    tree: &dyn LayoutTree,
+    items: &[PlacedGridItem],
+    columns: usize,
+) -> bool {
+    let is_next_tile = |(i, it): (usize, &PlacedGridItem)| {
+        let style = tree.style(it.node);
+        (usize::from(it.row), usize::from(it.col_start)) == (i / columns, i % columns)
+            && it.align[1].0 == AlignSelf::Normal
+            && style.automatic_content_minimum(0)
+            && is_square_tile(style)
+    };
+    items.len() % columns == 0 && items.iter().enumerate().all(is_next_tile)
+}
+
+/// Whether a grid holds only empty square tiles and no box gives it a height, which its rows would
+/// share and the tiles would take their width from. A column asks for the width at such a height,
+/// unless it lays the grid out at one width.
+pub(super) fn holds_empty_tiles(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    grid: &BoxStyle,
+    kids: &[NodeKey],
+    input: &IntrinsicInput,
+) -> bool {
+    let is_empty_tile = |&child: &NodeKey| {
+        let info = tree.node_info(child);
+        is_square_tile(info.style)
+            && super::plain_item(&info)
+            && info.style.grid_item == GridItemStyle::default()
+            && info.children.is_empty()
+            && !info.has_leaf
+    };
+    has_equal_columns(grid)
+        && [grid.size[1], grid.min_size[1]] == [LengthValue::Auto; 2]
+        && [
+            input.percent_basis[1],
+            input.definite_block,
+            input.stretch_fit[1],
+        ] == [None; 3]
+        && !(tree.parent(node)).is_some_and(|parent| grid.may_get_height_from(tree.style(parent)))
+        && kids.iter().all(is_empty_tile)
+}
+
 /// Whether an item laid out to measure its row, in the column it is placed in, already has
 /// its final size.
 #[inline]
 pub(super) fn can_reuse_prebuilt(
-    tree: &dyn LayoutTree,
+    (tree, arena): (&dyn LayoutTree, &FragmentArena),
     node: NodeKey,
     info: &NodeInfo<'_>,
     probe_fixed_x: Option<(LayoutUnit, Definite)>,
@@ -606,7 +988,7 @@ pub(super) fn can_reuse_prebuilt(
         && probe_fixed_x == final_sp.fixed[0]
         && (final_sp.fixed[1].is_none()
             || (final_sp.fixed[1].is_some_and(|(th, d)| d.0 && th == nat_h)
-                && natural_grid_item(tree, node, info.style)))
+                && natural_grid_item(tree, arena, node, info.style)))
 }
 
 pub(crate) fn try_answer_empty_grid(
@@ -625,7 +1007,7 @@ pub(crate) fn try_answer_empty_grid(
     let s = info.style;
     if s.display != Display::Grid
         || s.writing != Writing::default()
-        || s.aspect_ratio.is_some()
+        || s.uses_ratio()
         || s.block.is_some()
         || s.is_scroll_container()
         || s.uses_intrinsic_keyword(0)
@@ -669,45 +1051,6 @@ pub(crate) fn try_answer_empty_grid(
 }
 
 #[inline]
-pub(super) fn parse_simple_placement(
-    col: [GridLine; 2],
-    row: [GridLine; 2],
-    ncols: usize,
-) -> Option<ColPlace> {
-    let row_ok = matches!(
-        row,
-        [GridLine::Auto, GridLine::Auto]
-            | [GridLine::Auto, GridLine::Span(1)]
-            | [GridLine::Span(1), GridLine::Auto]
-    );
-    if !row_ok {
-        return None;
-    }
-    match col {
-        [GridLine::Auto, GridLine::Auto] => Some(ColPlace::Auto(1)),
-        [GridLine::Auto, GridLine::Span(k)] | [GridLine::Span(k), GridLine::Auto]
-            if k >= 1 && (k as usize) <= ncols =>
-        {
-            Some(ColPlace::Auto(k as usize))
-        }
-        [GridLine::Line(a), GridLine::Auto] if a >= 1 && (a as usize) <= ncols => {
-            let s = (a as usize) - 1;
-            Some(ColPlace::Definite(s, s + 1))
-        }
-        [GridLine::Line(a), GridLine::Span(k)]
-            if a >= 1 && k >= 1 && (a as usize - 1) + (k as usize) <= ncols =>
-        {
-            let s = (a as usize) - 1;
-            Some(ColPlace::Definite(s, s + k as usize))
-        }
-        [GridLine::Line(a), GridLine::Line(b)] if a >= 1 && b > a && (b as usize - 1) <= ncols => {
-            Some(ColPlace::Definite((a as usize) - 1, (b as usize) - 1))
-        }
-        _ => None,
-    }
-}
-
-#[inline]
 pub(super) fn intrinsic_inline_bounds(
     style: &BoxStyle,
     calc: &CalcTable,
@@ -723,24 +1066,66 @@ pub(super) fn intrinsic_inline_bounds(
     Some((edges, min, max.max(min)))
 }
 
-/// The minimum contribution an item's own sizes give, within its bounds: its preferred
-/// width, or else its minimum (CSS Grid 2 §6.6).
+/// The minimum contribution an item's own sizes give: its preferred width, or else its
+/// minimum (CSS Grid 2 §6.6). `None` in it: the automatic minimum, from the content.
 #[inline]
-fn specified_minimum(
-    style: &BoxStyle,
-    calc: &CalcTable,
-    (edges, min, max): (LayoutUnit, LayoutUnit, LayoutUnit),
-) -> Option<Option<LayoutUnit>> {
+fn own_minimum(style: &BoxStyle, calc: &CalcTable) -> Option<Option<LayoutUnit>> {
+    let (edges, min, max) = intrinsic_inline_bounds(style, calc)?;
     let preferred = resolve_length(style.size[0], None, calc).ok()?;
-    let border = preferred.map(|v| style.specified_border_size(v, 0, edges));
-    if border.is_none()
-        && resolve_minimum(style.min_size[0], None, calc)
-            .ok()?
-            .is_none()
-    {
-        return Some(None);
+    if preferred.is_none() && style.automatic_content_minimum(0) {
+        // An image whose width is a percentage can shrink (CSS Sizing 3 §5.2.2).
+        let is_image = style.leaf_sizing.is_replaced() && style.size[0].is_percentage();
+        return Some(is_image.then_some(min));
     }
+    let border = preferred
+        .filter(|_| !limit_lets_shrink(style))
+        .map(|v| style.specified_border_size(v, 0, edges));
     Some(Some(border.unwrap_or(min).min(max).max(min)))
+}
+
+/// Whether the fast path knows what the image contributes to the columns of its grid `parent`. The
+/// height of a row that stretches it would give it a width.
+#[cold]
+#[inline(never)]
+pub(super) fn knows_image_widths(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    parent: &BoxStyle,
+    style: &BoxStyle,
+) -> bool {
+    let stretches =
+        || style.size[1].is_auto() && item_alignment(parent, style, 1).0 == AlignSelf::Stretch;
+    let source = tree.leaf_source(node).flatten();
+    source.is_some_and(|src| is_image_of_given_width(style, src.as_ref())) && !stretches()
+}
+
+/// Whether the item is an image that a percentage as its greatest width lets shrink: its
+/// min-content contribution is its least width (CSS Sizing 3 §5.2.2).
+fn limit_lets_shrink(style: &BoxStyle) -> bool {
+    style.max_size[0].is_percentage() && style.leaf_sizing.is_replaced()
+}
+
+/// The content width of an image whose own width is a percentage without a basis: its natural
+/// width, or the width that its height gives.
+#[cold]
+#[inline(never)]
+fn natural_image_width(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    style: &BoxStyle,
+) -> Option<LayoutUnit> {
+    let calc = tree.calc_table();
+    let src = tree.leaf_source(node).flatten()?;
+    // A limit to the height would limit the width by the ratio.
+    if !is_image_of_given_width(style, src.as_ref())
+        || [style.min_size[1], style.max_size[1]] != [LengthValue::Auto; 2]
+    {
+        return None;
+    }
+    let edges = box_edges(style, None, calc).ok()?[1];
+    let height = resolve_length(style.size[1], None, calc).ok()?;
+    let height = height.map(|v| style.specified_border_size(v, 1, edges) - edges);
+    Some(measure_image(style, src.as_ref(), [None, height])?[0])
 }
 
 #[inline]
@@ -749,6 +1134,7 @@ fn simple_leaf_intrinsic(
     node: NodeKey,
     style: &BoxStyle,
     env: EnvRevision,
+    enough: LayoutUnit,
     leaf_memos: &mut Pages<LeafMemo>,
 ) -> Option<(LayoutUnit, LayoutUnit)> {
     if style.leaf_sizing.is_replaced()
@@ -757,262 +1143,112 @@ fn simple_leaf_intrinsic(
     {
         return None;
     }
-    let src = tree.leaf_source(node).flatten()?;
-    let (min_w, max_w, _, _) =
-        measure_leaf_cached(tree, node, src.as_ref(), env, [None, None], leaf_memos)?;
+    let src = tree.leaf_source(node).flatten()?.as_ref();
+    if src.natural_block_is_final() {
+        return measure_leaf_over(tree, node, src, env, enough, leaf_memos);
+    }
+    let (min_w, max_w, _, _) = measure_leaf_cached(tree, node, src, env, [None, None], leaf_memos)?;
     Some((min_w, max_w))
 }
 
-#[inline]
-fn flex_row_gap(s: &BoxStyle, active: bool, calc: &CalcTable) -> Option<LayoutUnit> {
-    if active && !s.gap[0].is_zero_px() {
-        used_gap(s.gap[0], None, calc).ok()
-    } else {
-        Some(LayoutUnit::ZERO)
-    }
-}
-
-/// Conservative read-only upper bound on a box's `min-content` inline border size.
-/// Returns `None` if any unsupported feature is encountered.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn upper_min_content_inline(
-    tree: &dyn LayoutTree,
-    node: NodeKey,
-    info: &NodeInfo<'_>,
-    precomputed: Option<(LayoutUnit, LayoutUnit, LayoutUnit)>,
-    env: EnvRevision,
-    leaf_memos: &mut Pages<LeafMemo>,
-    depth: u8,
-) -> Option<LayoutUnit> {
-    let s = info.style;
-    // A height, or padding and borders that make one, gives a width by the ratio.
-    let ratio_neutral = s.aspect_ratio.is_none()
-        || [s.size[1], s.min_size[1], s.max_size[1]] == [LengthValue::Auto; 3]
-            && box_edges(s, None, tree.calc_table()).ok()?[1] == LayoutUnit::ZERO;
-    let one_column = matches!(s.display, Display::Grid | Display::GridLanes);
-    let solvable = match s.display {
-        Display::Block => true,
-        Display::Flex => s.flex_wrap == FlexWrap::Nowrap || !s.flex_direction.is_column(),
-        // The minimum of a grid without items is its edges unless it has columns. One
-        // flexible or automatic column is no wider than its widest item, as a block's
-        // content is.
-        Display::Grid | Display::GridLanes if info.children.is_empty() => !sized_by_tracks(s)[0],
-        Display::Grid | Display::GridLanes => {
-            matches!(
-                &s.grid.columns[..],
-                [GridTrackSize::Fr(_) | GridTrackSize::Auto]
-            ) && s.grid_container.auto_repeat[0].is_none()
-                && s.grid_container.auto_flow.axis == GridFlowAxis::Row
-        }
-        _ => false,
-    };
-    if !solvable
-        || s.writing != Writing::default()
-        || !ratio_neutral
-        || s.block.is_some()
-        || info.has_text
-        || info.deps.nan_lengths != 0
-    {
-        return None;
-    }
-    let calc = tree.calc_table();
-    let (edges, min_b, max_b) = if let Some(bounds) = precomputed {
-        bounds
-    } else {
-        let (edges, min_b, max_b) = intrinsic_inline_bounds(s, calc)?;
-        if s.size[0] != LengthValue::Auto {
-            // Its smallest content width is its largest.
-            if s.size[0] == LengthValue::Keyword(SizeKeyword::MaxContent) {
-                return None;
-            }
-            if let Some(v) = resolve_length(s.size[0], None, calc).ok()? {
-                return Some(s.specified_border_size(v, 0, edges).min(max_b).max(min_b));
-            }
-        }
-        (edges, min_b, max_b)
-    };
-    let kids = info.children;
-    if kids.is_empty() {
-        if info.has_leaf {
-            let (min_w, _) = simple_leaf_intrinsic(tree, node, s, env, leaf_memos)?;
-            return Some((min_w + edges).min(max_b).max(min_b));
-        }
-        return Some(edges.min(max_b).max(min_b));
-    }
-    if depth == 0 {
-        return None;
-    }
-    let is_nowrap_row = s.display == Display::Flex
-        && !s.flex_direction.is_column()
-        && s.flex_wrap == FlexWrap::Nowrap;
-    let gap = flex_row_gap(s, is_nowrap_row, calc)?;
-    let mut acc = 0i64;
-    let mut count = 0usize;
-    for &ch in kids {
-        let cinfo = tree.node_info(ch);
-        let cs = cinfo.style;
-        if cs.display == Display::None || !in_flow(cs) {
-            continue;
-        }
-        if one_column && cs.grid_item.placement[0] != [GridLine::Auto; 2] {
-            return None;
-        }
-        let mut cw = upper_min_content_inline(tree, ch, &cinfo, None, env, leaf_memos, depth - 1)?;
-        if is_nowrap_row && cs.flex_basis != LengthValue::Auto {
-            if let Some(fb) = resolve_length(cs.flex_basis, None, calc).ok()? {
-                let cedges = box_edges(cs, None, calc).ok()?[0];
-                cw = cw.max(cs.specified_border_size(fb, 0, cedges));
-            }
-        }
-        // A bound leaves out what a negative margin takes off.
-        let [_, right, _, left] = resolve_nonneg_edges(&cs.margin, None, calc).ok()?;
-        let outer = i64::from(cw.raw()) + i64::from(left.raw()) + i64::from(right.raw());
-        if is_nowrap_row {
-            if count > 0 {
-                acc += i64::from(gap.raw());
-            }
-            acc += outer;
-        } else {
-            acc = acc.max(outer);
-        }
-        count += 1;
-    }
-    let content = LayoutSum::from_raw(acc).saturate_to_unit();
-    Some((content + edges).min(max_b).max(min_b))
-}
-
-/// Exact read-only `(min_content, max_content)` inline border sizes for simple
-/// boxes placed in `auto` column tracks. Returns `None` on any complex feature.
-pub(super) fn exact_intrinsic_inline(
-    tree: &dyn LayoutTree,
+/// An item's intrinsic border-box widths, read without a layout. A percentage in them has no
+/// basis (CSS Sizing 3 §5.2.1). A min-content width not over `enough` may be any from the
+/// exact one to `enough`.
+pub(super) fn item_widths(
+    ctx: &StepContext<'_>,
     node: NodeKey,
     env: EnvRevision,
-    leaf_memos: &mut Pages<LeafMemo>,
-    depth: u8,
-) -> Option<(LayoutUnit, LayoutUnit)> {
+    enough: LayoutUnit,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
+) -> Option<MinMaxSizes> {
+    let (tree, calc) = (ctx.tree, ctx.tree.calc_table());
     let info = tree.node_info(node);
     let s = info.style;
-    let calc = tree.calc_table();
-    if !matches!(s.display, Display::Block | Display::Flex)
-        || s.writing != Writing::default()
-        || s.aspect_ratio.is_some()
+    // A height, or padding and borders that make one, gives a width by the ratio.
+    let ratio_neutral = !s.uses_ratio()
+        || [s.size[1], s.min_size[1], s.max_size[1]] == [LengthValue::Auto; 3]
+            && box_edges(s, None, calc).ok()?[1] == LayoutUnit::ZERO;
+    if s.writing != Writing::default()
+        || !ratio_neutral
         || s.block.is_some()
+        || s.uses_intrinsic_keyword(0)
         || info.has_text
         || info.deps.nan_lengths != 0
-        || s.size[0].reads_basis(calc)
-        || s.min_size[0].reads_basis(calc)
-        || s.max_size[0].reads_basis(calc)
-        || s.padding.iter().any(|p| p.reads_basis(calc))
     {
         return None;
     }
-    let (edges, min_b, max_b) = intrinsic_inline_bounds(s, calc)?;
-    if s.size[0] != LengthValue::Auto {
-        if let Some(v) = resolve_length(s.size[0], None, calc).ok()? {
-            let sz = s.specified_border_size(v, 0, edges).min(max_b).max(min_b);
-            return Some((sz, sz));
+    let (edges, min, max) = intrinsic_inline_bounds(s, calc)?;
+    let content = if let Some(v) = resolve_length(s.size[0], None, calc).ok()? {
+        let width = s.specified_border_size(v, 0, edges);
+        MinMaxSizes {
+            min_content: if limit_lets_shrink(s) { min } else { width },
+            max_content: width,
         }
-    }
-    let kids = info.children;
-    if kids.is_empty() {
-        if info.has_leaf {
-            let (min_w, max_w) = simple_leaf_intrinsic(tree, node, s, env, leaf_memos)?;
-            let lo = (min_w + edges).min(max_b).max(min_b);
-            return Some((lo, (max_w + edges).min(max_b).max(lo)));
-        }
-        let sz = edges.min(max_b).max(min_b);
-        return Some((sz, sz));
-    }
-    if depth == 0 {
-        return None;
-    }
-    let is_row = s.display == Display::Flex && s.flex_direction == FlexDirection::Row;
-    let is_wrap = s.display == Display::Flex && s.flex_wrap == FlexWrap::Wrap;
-    if (s.display == Display::Flex
-        && (!matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
-            || !matches!(s.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)))
-        || s.gap[0].reads_basis(calc)
-        // A height, its own or one around it, can break a column's lines and widen it.
-        || is_wrap && !is_row
-    {
-        return None;
-    }
-    let gap = flex_row_gap(s, is_row, calc)?;
-    let (mut min_acc, mut max_acc, mut count) = (0i64, 0i64, 0usize);
-    for &ch in kids {
-        let cs = tree.style(ch);
-        if cs.display == Display::None || !in_flow(cs) {
-            continue;
-        }
-        if cs.uses_intrinsic_keyword(0)
-            || (is_row
-                && (cs.flex_basis != LengthValue::Auto
-                    || cs.flex_item_keywords != FlexItemKeywords::default()
-                    || cs.flex_grow != 0. && cs.flex_shrink == 0.))
-            || cs
-                .margin
-                .iter()
-                .any(|m| *m == LengthValue::Auto || m.reads_basis(calc))
-        {
+    } else if !info.children.is_empty() {
+        // A height around the grid can break a column's lines and widen it.
+        if holds_wrapping_column(tree, ctx.arena, node) {
             return None;
         }
-        let (cmin, cmax) = exact_intrinsic_inline(tree, ch, env, leaf_memos, depth - 1)?;
-        let m = i64::from(signed_h_margin(cs, calc)?.raw());
-        let o_min = i64::from(cmin.raw()) + m;
-        let o_max = i64::from(cmax.raw()) + m;
-        let g = if count > 0 { i64::from(gap.raw()) } else { 0 };
-        if is_row {
-            min_acc = if is_wrap {
-                min_acc.max(o_min)
-            } else {
-                min_acc + g + o_min
-            };
-            max_acc += g + o_max;
+        let widest = enough == LayoutUnit::MAX;
+        let input = IntrinsicInput {
+            epoch: info.epoch,
+            env,
+            max_content_only: widest,
+            ..IntrinsicInput::new(HeightKnown::First)
+        };
+        let child = ctx.cold_child(node);
+        let sizes = cold.try_widths(s.display, input, enough, &child, 0, budget)?;
+        return Some(if widest {
+            MinMaxSizes::fixed(sizes.max_content)
         } else {
-            min_acc = min_acc.max(o_min);
-            max_acc = max_acc.max(o_max);
+            sizes
+        });
+    } else if s.leaf_sizing.is_replaced() {
+        let width = natural_image_width(tree, node, s)? + edges;
+        MinMaxSizes {
+            min_content: min,
+            max_content: width,
         }
-        count += 1;
-    }
-    let lo = (LayoutSum::from_raw(min_acc.max(0)).saturate_to_unit() + edges)
-        .min(max_b)
-        .max(min_b);
-    let hi = (LayoutSum::from_raw(max_acc.max(0)).saturate_to_unit() + edges)
-        .min(max_b)
-        .max(lo);
-    Some((lo, hi))
+    } else if info.has_leaf {
+        let enough = if max <= enough {
+            LayoutUnit::MAX
+        } else {
+            enough - edges
+        };
+        let (min, max) = simple_leaf_intrinsic(tree, node, s, env, enough, cold.leaf_memos)?;
+        MinMaxSizes {
+            min_content: min + edges,
+            max_content: max + edges,
+        }
+    } else if sized_by_tracks(s)[0] {
+        return None;
+    } else {
+        MinMaxSizes::fixed(edges)
+    };
+    Some(MinMaxSizes {
+        min_content: content.min_content.min(max).max(min),
+        max_content: content.max_content.min(max).max(min),
+    })
 }
 
-/// Conservative upper bound on a Grid item's `Contribution::minimum` for axis 0.
-pub(super) fn item_min_inline_upper(
-    tree: &dyn LayoutTree,
+/// A grid item's minimum contribution to its columns, with its margins. For `enough`, see
+/// `item_widths`.
+fn minimum_contribution(
+    ctx: &StepContext<'_>,
     node: NodeKey,
-    cinfo: &NodeInfo<'_>,
     env: EnvRevision,
-    leaf_memos: &mut Pages<LeafMemo>,
+    enough: i64,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
 ) -> Option<i64> {
-    let cs = cinfo.style;
-    let calc = tree.calc_table();
-    let bounds = intrinsic_inline_bounds(cs, calc)?;
-    let (edges, min_bound, max_bound) = bounds;
+    let (cs, calc) = (ctx.tree.style(node), ctx.tree.calc_table());
     let margins = i64::from(signed_h_margin(cs, calc)?.raw());
-    let content_minimum = matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip);
-    let minimum = if let Some(minimum) = specified_minimum(cs, calc, bounds)? {
-        minimum
-    } else if !content_minimum {
-        edges
-    } else {
-        upper_min_content_inline(
-            tree,
-            node,
-            cinfo,
-            Some(bounds),
-            env,
-            leaf_memos,
-            MAX_MIN_PROBE_DEPTH,
-        )?
-        .max(min_bound)
-        .min(max_bound)
+    let minimum = match own_minimum(cs, calc)? {
+        Some(minimum) => minimum,
+        None => {
+            item_widths(ctx, node, env, crate::unit(enough - margins), cold, budget)?.min_content
+        }
     };
     Some(i64::from(minimum.raw()) + margins)
 }
@@ -1100,7 +1336,7 @@ fn solve_empty_grid_item(
             definite[0] = definite[1];
         }
         if size[0].is_none() && size[1].is_none() {
-            if !space.ignore_own_bounds[0] && cs.min_size[1] != LengthValue::Auto {
+            if !space.ignore_own_bounds[0] {
                 min[0] = min[0].max(transfer(min[1], 0).min(max[0]));
             }
             if !space.ignore_own_bounds[0] && max[1] != LayoutUnit::MAX {
@@ -1148,9 +1384,17 @@ fn solve_leaf_grid_item(
         let Available::Definite(offer) = space.available[0] else {
             return None;
         };
+        let src = src.as_ref();
         let (min_w, max_w, _, _) =
-            measure_leaf_cached(tree, ch, src.as_ref(), space.env, [None, None], leaf_memos)?;
-        let fitted = (max_w + edges[0]).min(offer).max(min_w + edges[0]);
+            measure_leaf_natural(tree, ch, src, space.env, leaf_memos).ok()??;
+        let mut fitted = max_w + edges[0];
+        if fitted > offer {
+            let min_w = match min_w {
+                Some(min_w) => min_w,
+                None => measure_leaf_cached(tree, ch, src, space.env, [None; 2], leaf_memos)?.0,
+            };
+            fitted = offer.max(min_w + edges[0]);
+        }
         let [min, max] = space.border_limits(cs, 0, edges[0], calc).ok()?;
         space.fixed[0] = Some((fitted.min(max).max(min), Definite(true)));
     }

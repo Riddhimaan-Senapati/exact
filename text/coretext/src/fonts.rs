@@ -2,11 +2,12 @@
 //! and a CSS pixel size, and a face Core Text substitutes joins the catalogue
 //! by its PostScript name.
 use crate::{
-    certify::{cmap_ascii_mask, cmap_gid, FaceCert},
+    certify::{cmap_ascii_mask, cmap_gid, follow, follow::Rules, FaceCert},
     ffi::*,
     FastHashMap,
 };
 use exact_layout::{FontId, FontMetrics, Lang};
+use std::rc::Rc;
 
 struct Face {
     name: String,
@@ -18,6 +19,8 @@ struct Face {
     cmap: Option<Option<CfData>>,
     /// Lazily parsed 128-bit coverage mask for printable ASCII (`0x20..=0x7E`).
     ascii_cmap: Option<Option<[u64; 2]>>,
+    /// What the face's default rules do to Latin text, once read.
+    rules: Option<Option<Rc<Rules>>>,
 }
 
 impl Face {
@@ -28,6 +31,7 @@ impl Face {
             cert: None,
             cmap: None,
             ascii_cmap: None,
+            rules: None,
         }
     }
 }
@@ -40,6 +44,17 @@ fn weight_trait(css: u16) -> f64 {
     let i = p as usize;
     let from = f64::from(STOPS[i]);
     from + (f64::from(STOPS[(i + 1).min(8)]) - from) * p.fract()
+}
+
+// The Mac system face uses 510 for medium and 590 for semibold.
+// Select the design and slant before setting the requested axis value.
+fn system_font(base: &CtFont, weight: u16, italic: bool) -> CtFont {
+    let face = base.with_weight(FontWeight::System(weight_trait(weight), italic));
+    if cfg!(target_os = "macos") && (401..700).contains(&weight) {
+        face.with_weight(FontWeight::Axis(weight))
+    } else {
+        face
+    }
 }
 
 /// One bundled font face declared on a custom family (`LLP 1019`, `Wave 5a B6`).
@@ -265,10 +280,14 @@ impl Fonts {
         if let Some(&index) = self.system_faces.get(&(weight, italic)) {
             return FontId(index);
         }
-        let font = self.faces[0]
-            .font
-            .with_weight(FontWeight::System(weight_trait(weight), italic));
-        let id = self.intern(&font);
+        let font = system_font(&self.faces[0].font, weight, italic);
+        // Adjacent weights can share a PostScript name. Keep each
+        // system instance under its own weight and slant key.
+        let id = if cfg!(target_os = "macos") {
+            self.push(font.postscript_name(), font)
+        } else {
+            self.intern(&font)
+        };
         self.system_faces.insert((weight, italic), id.0);
         id
     }
@@ -340,7 +359,7 @@ impl Fonts {
         self.custom_resolved = FastHashMap::default();
         let sys = CtFont::system(16.);
         for (&(weight, italic), &idx) in &self.system_faces {
-            let font = sys.with_weight(FontWeight::System(weight_trait(weight), italic));
+            let font = system_font(&sys, weight, italic);
             self.faces[idx as usize] = Face::new(font.postscript_name(), font);
         }
         self.faces[0] = Face::new(sys.postscript_name(), sys);
@@ -446,6 +465,23 @@ impl Fonts {
             ));
         }
         (face.cert.as_mut().unwrap(), font)
+    }
+    /// What the face's default rules do to Latin text, or `None` for a face
+    /// that no pair table can describe.
+    pub(crate) fn rules(&mut self, id: FontId) -> Option<Rc<Rules>> {
+        let id = self.concrete_id(id);
+        let face = self.faces.get_mut(id.0 as usize)?;
+        let font = &face.font;
+        face.rules
+            .get_or_insert_with(|| follow::face(font).map(Rc::new))
+            .clone()
+    }
+    /// Core Text contradicted the reading of this face's rules.
+    pub(crate) fn refute_rules(&mut self, id: FontId) {
+        let id = self.concrete_id(id);
+        if let Some(face) = self.faces.get_mut(id.0 as usize) {
+            face.rules = Some(None);
+        }
     }
     pub fn metrics(&mut self, id: FontId) -> FontMetrics {
         let id = self.concrete_id(id);

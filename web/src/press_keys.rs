@@ -1,5 +1,7 @@
-//! Keyboard activation uses the same click as a pointer (LLP 1172.011 E6).
+//! Keyboard activation uses the same click as a pointer, and a drag that selects text is no press
+//! (LLP 1172.011 E6).
 use crate::{
+    control_emission::pick,
     plan::Plan,
     projection::{nodes, props},
 };
@@ -24,11 +26,23 @@ pub(crate) fn selected(plan: &Plan) -> bool {
     })
 }
 
+/// What the press of a `label` asks first. The browser answers a click on the text of a label with
+/// a second click on its control, which reaches the label too
+/// (https://html.spec.whatwg.org/multipage/forms.html#the-label-element). Only that one counts.
+pub(crate) fn label(plan: &Plan, node: &NodesRow) -> &'static str {
+    let label = nodes::plan_element(plan, node).is_ok_and(|(tag, _)| tag == "label");
+    let controls = || {
+        let mut nodes = plan.nodes.iter();
+        nodes.any(|n| matches!(n.node_type, t if t == NodeType::Control as u8 || t == NodeType::TextInput as u8))
+    };
+    pick(
+        label && controls(),
+        "{const l=e.target.closest('label'),c=l?.control;if(c&&l.contains(c)&&!c.contains(e.target)&&!c.onclick&&!c.matches(':disabled'))return;}",
+    )
+}
+
 pub(crate) fn install(root: &str) -> String {
-    let mut out: String = include_str!("press-keys.js")
-        .lines()
-        .map(str::trim)
-        .collect();
+    let mut out = crate::events::compact_script(include_str!("press-keys.js"));
     out.push_str(&format!("({root});"));
     out
 }
@@ -50,6 +64,14 @@ pub(crate) fn auto_index(plan: &Plan, site: usize) -> bool {
 
 pub(crate) fn tab_stop(role: Option<&str>) -> bool {
     role.is_some_and(|r| STOPS.contains(&r))
+}
+
+/// Whether the page can give a box that takes presses a tab stop. A role that changes can name one.
+pub(crate) fn can_stop(plan: &Plan, site: usize) -> bool {
+    use PropId::AccessibilityRole;
+    auto_index(plan, site)
+        && props::has_prop(plan, site, AccessibilityRole)
+        && props::literal(plan, site, AccessibilityRole).is_none_or(|role| tab_stop(applied(&role)))
 }
 
 pub(crate) fn role_props(plan: &Plan, site: usize, code: Code, value: &str) -> Option<String> {

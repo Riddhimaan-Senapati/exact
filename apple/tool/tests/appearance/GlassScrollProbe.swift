@@ -14,6 +14,14 @@ extension SessionView {
 
 func refreshGradient(_ view: UIView) {}
 
+func scrollPaintMargin(_ scene: Snapshot, _ id: UInt32) -> CGSize {
+  id == 5 ? CGSize(width: 0, height: 4) : .zero
+}
+
+@MainActor func clipMaterialCornersHook(_ host: SessionView, _ id: UInt32, _ layer: CALayer?) {
+  host.clipMaterialCorners(id, layer)
+}
+
 @main @MainActor
 struct GlassScrollProbe {
   static func main() {
@@ -134,8 +142,39 @@ struct GlassScrollProbe {
       precondition(chip.gestureRecognizers?.isEmpty ?? true, "inactive material got room")
     }
 
-    scene.materials[2]?.material = 21
-    host.syncMaterialFace(2)
+    // Clockwise from the top left. UIKit draws one corner at no more than half of the shorter side.
+    scene.nodes[2]?.width = 36
+    scene.nodes[2]?.height = 24
+    func corners(_ x: [Float], _ y: [Float]? = nil, material: UInt32? = nil) -> [CGFloat] {
+      let y = y ?? x
+      var box = ExactScenePaint()
+      (box.top_left_x, box.top_left_y) = (x[0], y[0])
+      (box.top_right_x, box.top_right_y) = (x[1], y[1])
+      (box.bottom_right_x, box.bottom_right_y) = (x[2], y[2])
+      (box.bottom_left_x, box.bottom_left_y) = (x[3], y[3])
+      scene.paints[2] = box
+      if let material { scene.materials[2]?.material = material }
+      host.style(2)
+      if material != nil { host.syncMaterialFace(2) }
+      let effect = chip.subviews.first as! UIVisualEffectView
+      precondition((effect.layer.mask != nil) == (material == 1), "wrong mask")
+      return [.topLeft, .topRight, .bottomRight, .bottomLeft].map {
+        effect.effectiveRadius(corner: $0)
+      }
+    }
+    precondition(corners([10, 4, 6, 0], material: 21) == [10, 4, 6, 0], "glass lost a corner")
+    precondition(corners([8, 8, 8, 8]) == [8, 8, 8, 8], "glass kept its old corners")
+    precondition(
+      corners([10, 6, 6, 0], [4, 6, 6, 0]) == [10, 6, 6, 0], "an ellipse lost its width")
+    precondition(corners([30, 0, 0, 10])[3] == 6, "the corners do not fit the box")
+    // A box is styled before it is placed.
+    scene.nodes[2]?.height = 32
+    precondition(corners([30, 0, 0, 10])[3] == 8, "the corners fit the old size")
+    scene.nodes[2]?.height = 24
+    precondition(corners([10, 4, 6, 0], material: 1) == [0, 0, 0, 0], "a blur kept glass corners")
+    precondition(
+      corners([10, 4, 6, 0], material: 21) == [10, 4, 6, 0], "glass kept the blur mask")
+    precondition(corners([0, 0, 0, 0]) == [0, 0, 0, 0], "glass kept its cleared corners")
     var paint = ExactScenePaint()
     paint.top_right_x = 18
     paint.top_right_y = 12
@@ -178,7 +217,54 @@ struct GlassScrollProbe {
     visible = sample()
     precondition(visible(2, 20) && !visible(-4, 20), "ignored the inset clip")
     precondition(scroll.hitTest(CGPoint(x: 12, y: 20), with: nil) !== ink, "inset clip took a tap")
+    let chart = SceneBox(frame: host.bounds)
+    chart.tag = 4
+    host.views[4] = chart
+    node.node = 4
+    node.flags = 0
+    scene.nodes[4] = node
+    material.node = 4
+    scene.materials[4] = material
+    applyBoxEdges(chart, 8)
+    let children = boxEdgeContent(chart)
+    host.syncMaterialFace(4)
+    host.syncMaterialFace(4)
+    precondition(host.materialMountTarget(for: chart).isDescendant(of: children), "glass escaped")
+    _ = corners([8, 8, 8, 8])
+    scene.paints[4] = scene.paints[2]
+    scene.materials[4]?.material = 1
+    host.style(4)
+    host.syncMaterialFace(4)
+    let blur = children.subviews.first as! UIVisualEffectView
+    precondition(blur.layer.cornerRadius == 8, "blur lost its corners on mount")
+    host.style(4)
+    precondition(blur.layer.cornerRadius == 8, "blur lost its corners on restyle")
+    applyBoxEdges(chart, 0)
+    precondition(chart.subviews.count == 1 && chart.subviews.first is UIVisualEffectView)
     host.detachMaterialHost()
     precondition(!sample()(2, 20) && scroll.clipsToBounds, "retained room after detach")
+
+    // A shelf that shows its shadows also gives the pressed glass room at its ends.
+    chart.removeFromSuperview()
+    host.views[5] = scroll
+    scroll.tag = 5
+    (clip.x, clip.width) = (0, 100)
+    scene.clips[5] = clip
+    host.clip(5, scroll)
+    host.syncMaterialFace(2)
+    chip.frame.origin = CGPoint(x: scroll.bounds.minX, y: 8)
+    visible = sample()
+    precondition(visible(5, -3) && !visible(5, -5) && !visible(-4, 20), "wrong idle margin")
+    let swell = begin(chip)
+    visible = sample()
+    precondition(visible(-7, 20) && !visible(-9, 20), "the margin clipped the swell")
+    precondition(scroll.hitTest(CGPoint(x: scroll.bounds.minX - 4, y: 20), with: nil) == nil)
+    scroll.contentOffset.x += 5
+    precondition(!sample()(-4, 20), "a pan kept the room")
+    swell.reset()
+    chip.frame.origin.x = scroll.bounds.minX
+    begin(chip).reset()
+    visible = sample()
+    precondition(visible(5, -3) && !visible(-4, 20), "the release lost the margin")
   }
 }

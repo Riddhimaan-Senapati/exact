@@ -14,6 +14,9 @@ enum Event {
     Update(u64, u64, String, Vec<WindowIntent>),
     Reset(u64, u64),
     Retire(u64),
+    /// Ask the app of each window whether it can close.
+    #[cfg(feature = "tray")]
+    Quit,
     Stop,
 }
 
@@ -21,14 +24,20 @@ enum Event {
 // handoffs against reset. GTK only samples the epoch and never takes this lock.
 struct Group {
     app: Arc<crate::host::ExactApp>,
-    lane: Mutex<()>,
+    lane: Option<Mutex<()>>,
 }
 
 impl Group {
+    /// Windows act together on a sign-out and on a saved setting. The engine
+    /// orders the saves, so only a sign-out needs the lane.
+    fn of(plan: &Plan) -> Option<Arc<Self>> {
+        (!plan.route_guards.is_empty() || plan.root_settings_required()).then(|| Self::new(plan))
+    }
+
     fn new(plan: &Plan) -> Arc<Self> {
         Arc::new(Self {
             app: crate::host::ExactApp::new(plan.clone()),
-            lane: Mutex::new(()),
+            lane: (!plan.route_guards.is_empty()).then(Mutex::default),
         })
     }
 
@@ -89,11 +98,10 @@ impl Ticket {
         let Some(w) = &self.0 else {
             return Ok(Some(Turn(None)));
         };
-        let lane = w
-            .group
-            .lane
-            .lock()
-            .map_err(|_| "Restart the guarded application")?;
+        let Some(lane) = &w.group.lane else {
+            return Ok(Some(Turn(None)));
+        };
+        let lane = lane.lock().map_err(|_| "Restart the guarded application")?;
         Ok((!self.retired()).then(|| Turn(Some((w, lane)))))
     }
 }
@@ -117,14 +125,17 @@ pub(super) struct Port {
     reported: u64,
     id: u64,
     url: String,
-    pub page: bool,
+    /// The app has a `beforeunload` handler.
+    asks: bool,
     pub workspace: Option<api::workspace::Workspace>,
+    #[cfg(feature = "facts")]
+    installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
     updates: UnboundedSender<Event>,
 }
 
 pub(super) fn start<'a>(
     port: Option<&'a Port>,
-    focused: bool,
+    focused: Option<bool>,
     entry: &'a str,
     input: &Sender<Action>,
 ) -> (
@@ -133,7 +144,8 @@ pub(super) fn start<'a>(
     impl FnOnce(&mut exact_core_engine::CoreEngine),
 ) {
     let (id, url) = port.map_or((1, entry), |p| (p.id, p.url.as_str()));
-    let page = port.is_some_and(|p| p.page);
+    #[cfg(feature = "facts")]
+    let installed = port.and_then(|p| p.installed.clone());
     let wake = port
         .and_then(|p| p.ticket.0.as_ref())
         .map(|w| (w.group.app.clone(), input.clone()));
@@ -144,13 +156,53 @@ pub(super) fn start<'a>(
             });
         }
         engine.set_rooted(id != 1);
-        if page {
+        if let Some(focused) = focused {
             engine.set_window_focus(focused);
+        }
+        #[cfg(feature = "facts")]
+        if let Some(facts) = installed {
+            engine.set_delivery(facts);
         }
     })
 }
 
 impl Port {
+    /// Window `id` of `app` at `url`, which `updates` hears of.
+    fn new(
+        app: &api::App,
+        (id, url): (u64, String),
+        ticket: Ticket,
+        updates: UnboundedSender<Event>,
+    ) -> Self {
+        Self {
+            files: Arc::default(),
+            reported: ticket.epoch(),
+            ticket,
+            id,
+            url,
+            asks: false,
+            workspace: app.workspace.clone(),
+            #[cfg(feature = "facts")]
+            installed: api::delivery::installed(app).map(|v| v.facts()),
+            updates,
+        }
+    }
+
+    /// Whether this is the window that the launch opened.
+    #[cfg(feature = "tray")]
+    pub fn first(&self) -> bool {
+        self.id == 1
+    }
+
+    /// Closes every window that its app does not keep.
+    #[cfg(feature = "tray")]
+    pub fn quit(&self) -> impl Fn() {
+        let (updates, asks) = (self.updates.clone(), self.asks);
+        move || {
+            let _ = updates.unbounded_send(if asks { Event::Quit } else { Event::Stop });
+        }
+    }
+
     pub fn report(&mut self, url: String, mut intents: Vec<WindowIntent>) {
         let epoch = self.ticket.epoch();
         let reset = self.reported != epoch;
@@ -172,11 +224,18 @@ pub(super) struct Member {
     pub input: Sender<Action>,
     pub events: mpsc::Receiver<Action>,
     pub port: Port,
+    pub kept: Rc<Cell<bool>>,
+    /// Set once the window closes, so that no request reuses it.
+    pub closing: Arc<AtomicBool>,
 }
 
 struct Entry {
+    /// A status item can bring the window back, so a close request hides it.
+    kept: Rc<Cell<bool>>,
     ticket: Ticket,
     closing: Arc<AtomicBool>,
+    /// Shared with the window's `Options::before_unload`.
+    asks: Rc<Cell<bool>>,
     window: Window,
     input: Sender<Action>,
     url: String,
@@ -187,14 +246,12 @@ impl Entry {
         let window = new_window(name);
         let (input, events) = mpsc::channel();
         let closing = Arc::new(AtomicBool::new(false));
-        let flag = closing.clone();
-        window.connect_close_request(move |_| {
-            flag.store(true, Ordering::Release);
-            glib::Propagation::Proceed
-        });
+        let kept = Rc::new(Cell::new(false));
         let entry = Self {
+            kept: kept.clone(),
             ticket: port.ticket.clone(),
-            closing,
+            closing: closing.clone(),
+            asks: Rc::new(Cell::new(port.asks)),
             window: window.clone(),
             input: input.clone(),
             url: port.url.clone(),
@@ -206,8 +263,24 @@ impl Entry {
                 input,
                 events,
                 port,
+                kept,
+                closing,
             },
         )
+    }
+
+    fn close(&self) {
+        self.kept.set(false);
+        self.asks.set(false);
+        self.window.close();
+    }
+
+    /// Request a close as the title bar does, but never hide the window instead.
+    #[cfg(feature = "tray")]
+    fn quit(&self) {
+        let kept = self.kept.replace(false);
+        self.window.close();
+        self.kept.set(kept);
     }
 }
 
@@ -223,9 +296,10 @@ fn request(
         target_id,
         reuse,
         issued_epoch,
+        ..
     } = intent
     else {
-        live[&source].window.close();
+        live[&source].close();
         return;
     };
     if let (true, Some(target)) = (reuse, target_id) {
@@ -280,6 +354,12 @@ where
     glib::set_prgname(Some(&app.id));
     glib::set_application_name(&app.name);
     gtk4::init().map_err(|e| e.to_string())?;
+    #[cfg(feature = "tray")]
+    let mut tray = tray::Spec::read(&app.id, &plan);
+    #[cfg(feature = "tray")]
+    if let Some(spec) = &mut tray {
+        spec.launches = entry.launches();
+    }
     let catalogue = vector::decode(&app)?;
     let routes = if exact_core_link::plan_uses_open_window(&plan) {
         Some((exact_core_plan::ROUTES.launch)(&plan, entry.url())?.0)
@@ -287,7 +367,10 @@ where
         None
     };
     let files = Arc::new(forms::files::Budget::default());
-    let group = (routes.is_some() && !plan.route_guards.is_empty()).then(|| Group::new(&plan));
+    let settings = settings::open(&plan, || data_dir(&app));
+    #[cfg(feature = "reader")]
+    let pages = reader::App::shared(&app);
+    let group = routes.as_ref().and_then(|_| Group::of(&plan));
     let current = |epoch| group.as_ref().is_none_or(|g| g.app.auth_epoch() == epoch);
     // The declared policy and an explicit reuse request can name different keys.
     let owns = |url: &str, target: &str| {
@@ -324,30 +407,39 @@ where
                 }
                 next += 1;
                 let id = next;
+                let ticket = group.as_ref();
+                let ticket = ticket.map(|g| g.ticket(id, epoch, updates.clone()));
+                let ticket = ticket.unwrap_or_default();
                 let (entry, member) = Entry::new(
                     &app.name,
                     Port {
                         files: files.clone(),
-                        ticket: group
-                            .as_ref()
-                            .map(|g| g.ticket(id, epoch, updates.clone()))
-                            .unwrap_or_default(),
-                        reported: epoch,
-                        id,
-                        url,
-                        page: api::reads_page(&plan),
-                        workspace: app.workspace.clone(),
-                        updates: updates.clone(),
+                        asks: api::before_unload(&plan),
+                        ..Port::new(&app, (id, url), ticket, updates.clone())
                     },
                 );
                 let mut options = Options {
                     #[cfg(feature = "transfers")]
-                    photos: app.images.photos.clone(),
+                    drag: drag::Store::new(&app),
+                    settings: settings.clone(),
+                    #[cfg(feature = "event-streams")]
+                    streams: app.streams.clone(),
+                    #[cfg(feature = "reader")]
+                    pages: pages.clone(),
+                    #[cfg(feature = "surfaces")]
+                    surfaces: surface::App::new(&app),
                     member: Some(member),
                     commands: Some(commands::Policy::read(&plan)),
+                    slider: exact_core_plan::needs_slider(&plan),
                     dev: dev && id == 1,
+                    before_unload: entry.asks.clone(),
+                    hint_delays: app.hint_delays,
                     ..Default::default()
                 };
+                #[cfg(feature = "tray")]
+                if id == 1 {
+                    options.tray = tray.take();
+                }
                 options.motion::<MOTION>(&plan);
                 let reorder = options.reorder;
                 let open = prepare(&mut options, id, entry.input.clone(), entry.closing.clone());
@@ -404,7 +496,7 @@ where
                             }
                         } else if entry.ticket.retired() {
                             entry.window.set_visible(false);
-                            entry.window.close();
+                            entry.close();
                         }
                     }
                 }
@@ -424,10 +516,16 @@ where
                         }
                     }
                 }
+                #[cfg(feature = "tray")]
+                Some(Event::Quit) => {
+                    for entry in live.values() {
+                        entry.quit();
+                    }
+                }
                 Some(Event::Stop) => {
                     stopping = true;
                     for entry in live.values() {
-                        entry.window.close();
+                        entry.close();
                     }
                 }
                 _ => {}

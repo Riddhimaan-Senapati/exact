@@ -3,10 +3,10 @@
     fileprivate weak var click: SwipeClick?
   }
   private var targets: [NSAccessibilityProtocol] = [] {
-    willSet { for element in targets { element.setAccessibilityCustomActions(nil) } }
+    willSet { for element in targets { setElementActions(.swipe, [], on: element) } }
   }
   private var row: SwipeRow?
-  private var drag: (start: CGFloat, distance: CGFloat)?
+  private(set) var drag: (start: CGFloat, distance: CGFloat)?
 
   func reset(_ scroll: SceneScrollView) {
     guard row != nil else { return }
@@ -38,7 +38,9 @@
       || previous?.closed != next.closed || previous?.left != next.left
     {
       drag = nil
+      scroll.movedGeneration = nil
       close(scroll)
+      if previous?.generation == next.generation { rest(scroll, placed: next.generation) }
     }
   }
 
@@ -56,9 +58,9 @@
           !buttons.contains { host.views[$0.id] === child }
         }
       let elements = NSAccessibility.unignoredChildren(from: content)
-      let actions = buttons.compactMap { button -> NSAccessibilityCustomAction? in
+      let actions = buttons.compactMap { button -> ElementAction? in
         guard button.enabled else { return nil }
-        return NSAccessibilityCustomAction(name: scene.name(button.id)) { [weak scroll] in
+        return ElementAction(name: scene.name(button.id)) { [weak scroll] in
           guard let scroll, scroll.swipe.row != nil, let host = scroll.host,
             host.views[id] === scroll,
             let current = host.snapshot, row.accepts(button, in: current)
@@ -79,7 +81,7 @@
       }
       collect(elements)
       scroll.swipe.targets = targets
-      for target in targets { target.setAccessibilityCustomActions(actions) }
+      for target in targets { setElementActions(.swipe, actions, on: target) }
     }
   }
 
@@ -120,17 +122,41 @@
       if let id = result.press, phase == .ended { _ = host.performAccessiblePress(id) }
     } else {
       scroll.moveClip(to: CGPoint(x: result.x - row.left, y: 0))
-      let click = host.swipePresentation.click ?? SwipeClick(target: nil, action: nil)
-      if click.view == nil {
-        click.delaysPrimaryMouseButtonEvents = false
-        click.target = click
-        click.action = #selector(click.clicked)
-        host.pointerRoot.addGestureRecognizer(click)
-      }
-      click.opened = scroll
-      host.swipePresentation.click = click
+      watch(scroll, host)
+      rest(scroll)
     }
     return true
+  }
+
+  func offsetWritten(_ scroll: SceneScrollView) {
+    guard let row, let host = scroll.host else { return }
+    if abs(scroll.contentView.scrollPosition.x + row.left - row.closed) < 1 {
+      detach(scroll)
+    } else {
+      if let previous = host.swipePresentation.click?.opened, previous !== scroll {
+        previous.swipe.close(previous)
+      }
+      watch(scroll, host)
+    }
+  }
+
+  private func watch(_ scroll: SceneScrollView, _ host: SessionView) {
+    let click = host.swipePresentation.click ?? SwipeClick(target: nil, action: nil)
+    if click.view == nil {
+      click.delaysPrimaryMouseButtonEvents = false
+      click.target = click
+      click.action = #selector(click.clicked)
+      host.pointerRoot.addGestureRecognizer(click)
+    }
+    click.opened = scroll
+    host.swipePresentation.click = click
+  }
+
+  static func pageMoved(_ page: SceneScrollView) {
+    guard let opened = page.host?.swipePresentation.click?.opened,
+      opened !== page, opened.isDescendant(of: page)
+    else { return }
+    opened.swipe.close(opened)
   }
 
   private func detach(_ scroll: SceneScrollView) {
@@ -142,7 +168,9 @@
 
   func close(_ scroll: SceneScrollView) {
     detach(scroll)
-    if let row { scroll.moveClip(to: CGPoint(x: row.closed - row.left, y: 0)) }
+    guard let row else { return }
+    scroll.moveClip(to: CGPoint(x: row.closed - row.left, y: 0))
+    rest(scroll)
   }
 }
 

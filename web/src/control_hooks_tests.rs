@@ -38,12 +38,8 @@ fn published(state: &str, actions: &str, view: &str) -> (String, Vec<String>) {
         format!("component App\n{state}{actions}  view\n    column\n{view}"),
     )
     .unwrap();
-    let result = crate::build_unmeasured(&crate::Build {
-        app: dir.path().into(),
-        out: dir.path().join("site"),
-        development: false,
-        fragment: None,
-    });
+    let result =
+        crate::build_unmeasured(&crate::tests::options(dir.path(), &dir.path().join("site")));
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let needs = result.result["control_needs"]["index.html"]["union"]
         .as_array()
@@ -143,12 +139,7 @@ component App:
     )
     .unwrap();
     let out = app.join("site");
-    let result = crate::build_unmeasured(&crate::Build {
-        app: app.into(),
-        out: out.clone(),
-        development: false,
-        fragment: None,
-    });
+    let result = crate::build_unmeasured(&crate::tests::options(app, &out));
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = |path: &str| std::fs::read_to_string(out.join(path)).unwrap();
     assert!(html("login/index.html").contains(" form=\""));
@@ -337,8 +328,7 @@ const REFERENCE: &Gated = &[
             &["controlDrop(node);"],
             &["controlDrop(child);"],
             &["function controlDrop("],
-            &["if(n._retired)return 'Dropped';"],
-            &["if(!n.isConnected||!r.contains(n))return 'Dropped';"],
+            &["if(n._retired||!n.isConnected||!r.contains(n))return 'Dropped';"],
             &[
                 "if(r.contains(n))controlRepair(n);",
                 "if(r.contains(n)&&!(n._offer&&!run))controlRepair(n);",
@@ -363,7 +353,7 @@ const REFERENCE: &Gated = &[
         "many",
         &[
             &["const active=document.activeElement,pending=[];let last;"],
-            &["if(n===active)last=item;else pending.push(item);"],
+            &["if(n===active)last=[n,p];else pending.push([n,p]);"],
             &["if(last)pending.push(last);"],
         ],
     ),
@@ -429,7 +419,7 @@ const ADMITTED: &[Site] = &[
     (REMOVABLE, "controlDrop(child);", |_| true),
     (REMOVABLE, "function controlDrop(", |_| true),
     (REMOVABLE, "if(n._retired||!r.isConnected||!r.contains(n))return 'Dropped';", line),
-    (REMOVABLE, "if(n._retired)return 'Dropped';if(!n.isConnected||!r.contains(n))return 'Dropped';", |r| r.carrier == Multi),
+    (REMOVABLE, "if(n._retired||!n.isConnected||!r.contains(n))return 'Dropped';", |r| r.carrier == Multi),
     (REMOVABLE, "finally{if(!n._retired)controlRepair(n);}", line),
     (REMOVABLE, "if(r.contains(n))controlRepair(n);", |r| r.carrier == Multi),
     (REMOVABLE, "n._hold=false;if(!n._retired)controlRepair(n);}", line),
@@ -475,7 +465,7 @@ const ADMITTED: &[Site] = &[
     (MANY, "rows.push([n,p]);", |r| r.carrier == Line),
     (MANY, "rows.sort(([a],[b])=>(a===active)-(b===active))", |r| r.carrier == Line),
     (MANY, "const active=document.activeElement,pending=[];let last;", snapshot),
-    (MANY, "if(n===active)last=item;else pending.push(item);", snapshot),
+    (MANY, "if(n===active)last=[n,p];else pending.push([n,p]);", snapshot),
     (MANY, "if(last)pending.push(last);", snapshot),
 ];
 
@@ -521,12 +511,7 @@ fn fixture(name: &str) -> (String, exact_plan::Plan) {
         .join("../apps/web-fixture")
         .join(name);
     let dir = tempfile::tempdir().unwrap();
-    let result = crate::build_unmeasured(&crate::Build {
-        app: app.clone(),
-        out: dir.path().join("site"),
-        development: false,
-        fragment: None,
-    });
+    let result = crate::build_unmeasured(&crate::tests::options(&app, &dir.path().join("site")));
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(dir.path().join("site/index.html")).unwrap();
     let source = std::fs::read_to_string(app.join("app.contract")).unwrap();
@@ -588,6 +573,9 @@ fn admitted_writer(plan: &Plan, hooks: &Hooks, render: Render) -> String {
         cold,
         &Default::default(),
         &[],
+        "",
+        "",
+        "",
         true,
         false,
         false,
@@ -793,6 +781,9 @@ fn recorder_samples_the_kinds_of_field_its_plan_has() {
         cold,
         &Default::default(),
         &[],
+        "",
+        "",
+        "",
         true,
         false,
         false,
@@ -1005,225 +996,8 @@ fn adopts(script: &str) -> Vec<&'static str> {
     linked.copied().collect()
 }
 
-/// A page outside admission links activation's adoption exactly where its cold document mounts
-/// a managed control (LLP 1172.011.000 §9): a control mounted later is mounted fresh, and
-/// adoption takes only what the first turn finds in the markup. The repeated field puts each
-/// page outside admission. One document mounts the fields; its twin holds them under a
-/// condition false at the start; a third mounts only a checkbox beside the held fields, which
-/// adoption still takes; a fourth holds fields read at `change` as well, whose writer tests the
-/// hold only where activation can set it. Seeds of the publisher, each refused by what the
-/// page's script links: the fact forced the other way on each page's own hooks, so a mounting
-/// page mounts none and a holding page mounts one; then an unknown document and one that
-/// mounts a read control, which keep adoption. An admitted page keeps reading its own fact.
-#[test]
-fn seeded_reference_writer_adopts_only_what_its_cold_document_mounts() {
-    let state = "  state draft = \"A\"\n  state shown = false\n  state on = false\n";
-    let actions = "  action edit(v: string)\n    draft = v\n  action show\n    shown = true\n  action flip(v: bool)\n    on = v\n";
-    let show = "      button press=show\n        text \"Show\"\n";
-    let fields = |indent: &str| format!("{indent}for i in [1, 2] key=i\n{indent}  {FIELD}\n");
-    let held = format!("      if shown\n{}", fields("        "));
-    let checkbox = "      input type=\"checkbox\" checked=on input=flip aria-label=\"On\"\n";
-    let plan = |view: &str| {
-        let source = format!("component App\n{state}{actions}  view\n    column\n{view}");
-        contract::compile(&source).unwrap()
-    };
-    let linked = |plan: &Plan, ordinary: bool, known: bool, mounted: bool, mounted_reader: bool| {
-        let mut hooks = Hooks::for_plan(plan, plan, false, false);
-        assert!(hooks.ordinary, "the page is outside admission");
-        hooks.ordinary = ordinary;
-        let mut cold = ColdControls::default();
-        (cold.mounted, cold.mounted_reader) = (mounted, mounted_reader);
-        hooks.fresh_only(known, cold);
-        let script = writer(&hooks) + &hooks.rows("").record;
-        (hooks.activates_early(), adopts(&script))
-    };
-    let both = held.replace("input=edit", "input=edit change=edit");
-    let mut refused = 0;
-    for (name, view, mounts) in [
-        ("mounted", format!("{}{show}", fields("      ")), true),
-        ("held", format!("{held}{show}"), false),
-        ("beside a checkbox", format!("{checkbox}{held}{show}"), true),
-        ("held, read at change", format!("{both}{show}"), false),
-    ] {
-        let (html, _) = published(state, actions, &view);
-        let compiled = plan(&view);
-        let plan = Plan::new(&compiled);
-        assert!(admission::outside(&plan), "{name}");
-        assert!(html.contains("function controlRun("), "{name}: {html}");
-        assert_eq!(html.contains("<input data-k"), mounts, "{name}: {html}");
-        let expected = if mounts { ADOPTION.to_vec() } else { vec![] };
-        assert_eq!(adopts(&html), expected, "{name}");
-        // The page's own fact gives the script the page was published with; forced the
-        // other way it gives the other script, which the line above refuses.
-        assert_eq!(
-            linked(&plan, true, true, mounts, false),
-            (mounts, expected.clone()),
-            "{name}"
-        );
-        let seeded = linked(&plan, true, true, !mounts, false);
-        assert_ne!(seeded.1, expected, "{name}");
-        assert_eq!(seeded.0, !mounts, "{name}");
-        refused += 1;
-    }
-    assert!(both.contains("change=edit"));
-    let compiled = plan(&format!("{held}{show}"));
-    let plan = Plan::new(&compiled);
-    for (known, mounted, mounted_reader) in [(false, false, false), (true, true, true)] {
-        let seeded = linked(&plan, true, known, mounted, mounted_reader);
-        assert_eq!(seeded, (true, ADOPTION.to_vec()), "{known} {mounted}");
-        refused += 1;
-    }
-    // An admitted page adopts a text field that is read, and no other control.
-    assert!(!linked(&plan, false, true, true, false).0);
-    assert!(linked(&plan, false, true, true, true).0);
-    assert_eq!(refused, 6);
-}
-
-/// Over every app under `apps/` that publishes, a page that links the control writer but not its
-/// retirement has no managed control a conditional construct holds, by this test's own walk of
-/// the plan. The walk counts the pages it judged and fails under a floor.
-#[test]
-#[ignore = "hourly: every app's control retirement (publishes each app with a writer)"]
-fn every_page_without_retirement_holds_its_controls_unconditionally() {
-    let apps = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps")).unwrap();
-    let mut manifests = vec![];
-    let mut dirs = vec![apps];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() && path.file_name().is_some_and(|n| n != "node_modules") {
-                dirs.push(path);
-            } else if path.file_name().is_some_and(|n| n == "app.json")
-                && dir.join("app.contract").exists()
-            {
-                manifests.push(dir.clone());
-            }
-        }
-    }
-    manifests.sort();
-    let (mut published, mut judged, mut kept, mut wrong) = (0, 0, 0, vec![]);
-    let out = tempfile::tempdir().unwrap();
-    for app in &manifests {
-        let mut census = crate::census::Census::default();
-        let Ok(checked) = crate::compile_publication(&app.join("app.contract"), &mut census) else {
-            continue;
-        };
-        let plan = Plan::new(&checked.0);
-        if !crate::projection::nodes::controlled(&plan) {
-            continue;
-        }
-        let options = crate::Build {
-            app: app.clone(),
-            out: out.path().join("site"),
-            development: false,
-            fragment: None,
-        };
-        let Ok(site) = crate::prepare_checked(&options, &mut census, Some(&checked)) else {
-            continue;
-        };
-        published += 1;
-        for (name, bytes) in &site.files {
-            if !name.ends_with(".html") {
-                continue;
-            }
-            let html = std::str::from_utf8(bytes).unwrap();
-            let verdict = retired(&plan, html).or_else(|| {
-                // A split document can link its writer through the shared continuation.
-                let regions = site.regions.as_ref()?;
-                regions["entries"].get(name)?;
-                let path = regions["continuation"].as_str()?.trim_start_matches('/');
-                retired(&plan, std::str::from_utf8(&site.files[path]).unwrap())
-            });
-            match verdict {
-                None => continue,
-                Some(Ok(retires)) => kept += usize::from(retires),
-                Some(Err(())) => wrong.push(format!("{} {name}", app.display())),
-            }
-            judged += 1;
-        }
-    }
-    eprintln!("apps {} with a writer published {published}, pages judged {judged}, with retirement {kept}", manifests.len());
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(
-        published >= 15 && judged >= 40 && kept >= 30,
-        "{published} {judged} {kept}"
-    );
-}
-
-/// An input without a declared type supports selection. Explicit types can include
-/// fields on which setRangeText throws (LLP 1245).
-#[test]
-fn single_line_controlled_input_links_caret_preserving_writer() {
-    let state = "  state draft = \"abcdef\"\n";
-    let actions =
-        "  action edit(v: string)\n    draft = v\n  action rewrite\n    draft = \"abcXYZdef\"\n";
-    let view = "      input value=draft input=edit aria-label=\"Draft\"\n      button press=rewrite\n        text \"Rewrite\"\n";
-    let (html, _) = published(state, actions, view);
-    assert!(
-        html.contains("function writeTextarea(") && html.contains("writeTextarea(n,n.model);"),
-        "controlled single-line <input> must use writeTextarea: {html}"
-    );
-    let types = "/^(text|search|url|tel|password)$/.test(n.type)";
-    assert!(html.contains("n.selectionStart==null") && !html.contains(types));
-    let mixed =
-        format!("{view}      input type=\"email\" value=draft input=edit aria-label=\"Email\"\n");
-    let (html, _) = published(state, actions, &mixed);
-    assert!(html.contains(types), "guard selection on a mixed form");
-}
-
-#[test]
-fn routed_range_input_does_not_emit_click_event_metadata() {
-    let source = r#"routes nav:
-  home "/":
-    detail "/detail"
-
-component App:
-  state level = 50
-  action setLevel(v: number):
-    level = v
-  action go:
-    nav = push(nav, path("detail"))
-  action goBack:
-    nav = back(nav)
-  view:
-    main navigationKey=`${top(nav).id}` navigationBack="back":
-      for entry in stack(nav) key=entry.id:
-        column navigationKey=`${entry.id}`:
-          if entry.name == "home":
-            input type="range" min=0 max=100 value=level input=setLevel aria-label="Level" testId="level-slider"
-            button press=go:
-              text `${level}`
-          if entry.name == "detail":
-            button id="back" press=goBack:
-              text "Back"
-"#;
-    let out = tempfile::tempdir().unwrap();
-    let app = out.path().join("app");
-    std::fs::create_dir_all(&app).unwrap();
-    std::fs::write(
-        app.join("app.json"),
-        r#"{"app":{"id":"dev.exact.routed-range","name":"Routed Range"}}"#,
-    )
-    .unwrap();
-    std::fs::write(app.join("app.contract"), source).unwrap();
-    let result = crate::build_unmeasured(&crate::Build {
-        app: app.clone(),
-        out: out.path().join("site"),
-        development: false,
-        fragment: None,
-    });
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let html = std::fs::read_to_string(out.path().join("site/index.html")).unwrap();
-    assert!(!html.contains("node.selectionEnd"), "a range has no caret");
-    let slider = html
-        .find("level-slider\",value:")
-        .expect("routed range vnode must be emitted");
-    let slice = &html[slider..html.len().min(slider + 300)];
-    assert!(
-        !slice.contains(r#"event:["click","Listener"]"#),
-        "routed range input must not emit click event metadata: {slice}"
-    );
-}
+#[path = "input_writes_tests.rs"]
+mod input_writes;
 
 /// A routed release runs a lone `input=` handler as a press. Its action still takes the value
 /// of its control: a boolean from a checkbox, a number from a slider. A list makes the page
@@ -1261,26 +1035,83 @@ fn a_lowered_input_hands_over_the_value_of_its_control() {
 }
 
 fn keeps_focus(source: &str, development: bool) -> bool {
+    keeps_focus_in(None, source, development)
+}
+
+fn keeps_focus_in(fragment: Option<&str>, source: &str, development: bool) -> bool {
     let (_temp, mut request) = crate::regressions_tests::fixture(source);
     request.development = development;
+    request.fragment = fragment.map(str::to_owned);
     let result = crate::build(&request);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    std::fs::read_to_string(request.out.join("index.html"))
-        .unwrap()
-        .contains(crate::control_emission::FOCUSED_PLACEMENT)
+    let mut placement = crate::control_emission::FOCUSED_PLACEMENT.to_owned();
+    if fragment.is_some() {
+        placement = placement.replace("document.activeElement", "focusHere()");
+    }
+    // The walk of a page that can drop the field steps over what leaves (`leaving.rs`).
+    let holds = placement
+        .replace(
+            "cursor=node.nextElementSibling",
+            "cursor=stay(node.nextElementSibling)",
+        )
+        .replace(
+            "cursor?.nextElementSibling",
+            "stay(cursor?.nextElementSibling)",
+        );
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    html.contains(&placement) || html.contains(&holds)
 }
 
 #[test]
 fn only_a_changing_list_pays_to_keep_focus_in_place() {
-    let publish = |rows: &str| {
+    let publish_in = |fragment, view: &str| {
         let source = format!(
-            "component App:\n  state n = 0\n  state rows = [\"a\", \"b\"]\n  action press(key: string):\n    n = n + 1\n    rows = rows.concat([key])\n  view:\n    column:\n      input keydown=press aria-label=\"Name\"\n      for row in {rows} key=row:\n        text `${{row}}`\n      text `${{n}}`\n      text `${{rows.length}}`\n"
+            "component App:\n  state n = 0\n  state rows = [\"a\", \"b\"]\n  action press(key: string):\n    n = n + 1\n    rows = rows.concat([key])\n  view:\n    column:\n{view}      text `${{n}}`\n      text `${{rows.length}}`\n"
         );
-        keeps_focus(&source, true)
+        [false, true].map(|development| keeps_focus_in(fragment, &source, development))
     };
-    assert!(publish("rows"));
-    assert!(!publish("[\"a\", \"b\"]"));
-    assert!(!publish("range(3)"));
+    let publish = |view: &str| publish_in(None, view);
+    let input = "input keydown=press aria-label=\"Name\"";
+    let list = |rows: &str| format!("      for row in {rows} key=row:\n        text `${{row}}`\n");
+    let after = |rows: &str| publish(&format!("{}      {input}\n", list(rows)));
+    assert_eq!(after("rows"), [true; 2]);
+    assert_eq!(after("[\"a\", \"b\"]"), [false; 2]);
+    assert_eq!(after("range(3)"), [false; 2]);
+    // No row is drawn before the field, beside it or beside the column around it.
+    let rows = list("rows");
+    assert_eq!(publish(&format!("      {input}\n{rows}")), [false; 2]);
+    let nested = format!("      column:\n        {input}\n");
+    assert_eq!(publish(&format!("{nested}{rows}")), [false; 2]);
+    // The style sheet of a fragment stands before the root.
+    let fragment = publish_in(Some("part"), &format!("{nested}{rows}"));
+    assert_eq!(fragment, [true; 2]);
+    assert_eq!(publish(&format!("{rows}{nested}")), [true; 2]);
+    let row = |element: &str| {
+        publish(&format!(
+            "      for row in rows key=row:\n        {element}\n"
+        ))
+    };
+    assert_eq!(row(input), [true; 2]);
+    // The page gives a box that takes presses a tab stop if its role is a control's.
+    for (role, stops) in [
+        ("\"button\"", true),
+        ("(n > 0 ? \"button\" : \"row\")", true),
+        ("\"row\"", false),
+    ] {
+        let pressed = format!("box role={role} press=press(\"c\"):\n          text \"Add\"");
+        assert_eq!(row(&pressed), [stops; 2], "{role}");
+    }
+    // The button before the rows changes them and keeps its own place.
+    for (text, holds) in [("[Help](https://example.org)", true), ("Help", false)] {
+        let markup = if holds { " markup=\"markdown\"" } else { "" };
+        let page = format!(
+            "      button \"Add\" press=press(\"c\")\n      for row in rows key=row:\n        text \"{text}\"{markup}\n"
+        );
+        assert_eq!(publish(&page), [holds; 2], "{text}");
+    }
+    // The first update puts a place holder for the head before the field.
+    let head = format!("      head title=`${{n}}`\n      {input}\n{rows}");
+    assert_eq!(publish(&head), [true; 2]);
 }
 
 #[test]
@@ -1321,6 +1152,7 @@ fn focus_placement_skips_display_only_pages() {
             "scroll scroll-restoration=\"manual\"",
             "button \"Keep\"",
             "link href=\"https://example.org/\":\n        text \"Home\"",
+            "text \"[Home](https://example.org/)\" markup=\"markdown\"",
         ] {
             let page = source.replace(
                 "      column:\n        text \"Content\" testId=\"content\"",
@@ -1329,4 +1161,111 @@ fn focus_placement_skips_display_only_pages() {
             assert!(keeps_focus(&page, dev), "{target}");
         }
     }
+}
+
+#[test]
+fn a_page_that_only_its_address_changes_keeps_focus_where_something_takes_it() {
+    let source = r#"routes nav:
+  tab home "/"
+
+component App:
+  derive order = fragment(top(nav)) == "turned" ? ["b", "a"] : ["a", "b"]
+  view:
+    column:
+      for name in order key=name:
+        column:
+          text name
+"#;
+    assert!(!keeps_focus(source, false));
+    let row = "        column:";
+    let target = source.replace(row, "        column tabindex=0:");
+    assert!(keeps_focus(&target, false));
+}
+
+#[test]
+fn only_a_page_that_can_hold_a_dialog_in_an_inert_part_looks_for_the_dialog() {
+    let page = |view: &str| {
+        let source = format!("component App:\n  state locked = true\n  view:\n    column:\n{view}");
+        Inert::for_plan(&Plan::new(&contract::compile(&source).unwrap()))
+    };
+    let dialog = "dialog aria-label=\"Panel\":\n";
+    let text = "text \"Hi\"\n";
+    let inside = page(&format!(
+        "      column inert=locked:\n        column:\n          {dialog}            {text}"
+    ));
+    assert_eq!(inside, Inert::Modal(None));
+    let beside = format!("      column inert=locked:\n        {text}      {dialog}        {text}");
+    let own = format!("      dialog inert=locked aria-label=\"Panel\":\n        {text}");
+    let open = format!("      {dialog}        {text}");
+    for view in [beside, own, open] {
+        assert_eq!(page(&view), Inert::Ancestors, "{view}");
+    }
+}
+
+#[test]
+fn a_component_does_not_move_a_dialog_into_an_inert_part_unless_it_holds_its_children() {
+    let page = |view: &str| {
+        let source = format!(
+            r#"component App:
+  state locked = true
+  view:
+    column:
+      Card():
+        text "First"
+      Card():
+        text "Second"
+{view}
+component Panel:
+  view:
+    column:
+      dialog aria-label="Panel":
+        text "Hi"
+
+component Card:
+  slot
+  view:
+    column:
+      text "Card"
+      children
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert!(!plan.component_defs.is_empty(), "{view}");
+        Inert::for_plan(&Plan::new(&plan))
+    };
+    let locked = "      column inert=locked:\n        text \"Locked\"\n";
+    let twice = "      Panel()\n      Panel()\n";
+    assert_eq!(page(&format!("{locked}{twice}")), Inert::Ancestors);
+    for inside in [
+        format!("{locked}        Panel()\n{twice}"),
+        format!("{locked}        if locked:\n          Panel()\n"),
+        format!("{locked}      Card():\n        Panel()\n"),
+    ] {
+        assert_eq!(page(&inside), Inert::Modal(None), "{inside}");
+    }
+}
+
+#[test]
+fn a_media_event_leaves_a_checkbox_open_in_a_dialog_that_escapes_an_inert_part() {
+    let log = |inert| {
+        let cold = ColdControls {
+            choice_reader: true,
+            checked_reader: true,
+            media: true,
+            media_log: true,
+            inert,
+            ..Default::default()
+        };
+        let script = cold.activation();
+        let (_, rest) = script.split_once("if(e===0)p.open=!").unwrap();
+        rest.split_once(';').unwrap().0.to_owned()
+    };
+    assert_eq!(
+        log(Inert::Ancestors),
+        "n.matches(':disabled,[inert],[inert] *')"
+    );
+    assert_eq!(
+        log(Inert::Modal(None)),
+        "(n.matches(':disabled')||n.closest('[inert],dialog:modal')?.matches('[inert]'))"
+    );
 }

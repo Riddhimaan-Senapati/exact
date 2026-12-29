@@ -9,7 +9,8 @@ extension SessionView {
     }
 
     func flushCanvasImageSizes() {
-      if !pendingImageSizes.isEmpty { reportImageSizes() }
+      guard !pendingImageSizes.isEmpty else { return }
+      reportImageSizes()
     }
   #else
     func currentImageSource(_ snapshot: Snapshot, _ id: UInt32) -> String {
@@ -45,7 +46,10 @@ extension SessionView {
     if buttonFace && !flushingButtonFaceSizes { buttonFaceSizePending = true }
     guard !imageSizePosted else { return }
     imageSizePosted = true
-    DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      reportImageSizes()
+    }
   }
 
   func reportButtonFaceSize(_ node: UInt32, _ gen: UInt32, _ source: String, _ size: CGSize?) {
@@ -98,10 +102,19 @@ extension SessionView {
     }
   }
 
-  func resetRecycledImage(_ id: UInt32, _ view: UIView) {
+  func resetRecycledImage(_ id: UInt32, _ view: UIView, next: UInt32) {
     pendingImageSizes.removeValue(forKey: id)
     resetImageLoadHook(self, id)
-    (view as? SceneImageView)?.resetRecycledImage()
+    guard let view = view as? SceneImageView else { return }
+    // The incoming snapshot is installed before paired views detach. A vector drawn in a
+    // symbol's place depends on the size of its item.
+    if view.displayedImage?.isSymbolImage == true, let snapshot,
+      (snapshot.row(next, .imagesource) as ExactSceneImageSource?)?.kind == 2,
+      view.shows(symbol: currentImageSource(snapshot, next), symbolFont(next, snapshot))
+    {
+      return view.keepRecycledSymbol()
+    }
+    view.resetRecycledImage()
   }
 
   func buttonSymbolEntry(
@@ -117,30 +130,28 @@ extension SessionView {
     return nil
   }
 
-  /// Returns the base symbol image and an optional monochrome tint color kept separate so
-  /// configured buttons can apply `imageColorTransformer` on non-glass styles and preserve
-  /// template vibrancy when untinted (`LLP 1069.011.001`).
+  /// Returns the base symbol image, an optional monochrome tint, and whether the image draws
+  /// colours of its own. The tint is separate so configured buttons can apply
+  /// `imageColorTransformer` on non-glass styles and preserve template vibrancy when untinted
+  /// (`LLP 1069.011.001`).
   func styledButtonSymbolParts(
     _ source: String, _ style: ExactSceneImageStyle?
-  ) -> (image: UIImage, tint: UIColor?)? {
-    guard let symbol = symbolImage(source) else { return nil }
+  ) -> (image: UIImage, tint: UIColor?, painted: Bool)? {
+    guard let symbol = variableButtonSymbol(source, style) ?? symbolImage(source) else {
+      return nil
+    }
     let tint = imageTint(style)
     if let paint = symbolPaint(style, tint),
       let configured = symbol.applyingSymbolConfiguration(paint)
     {
-      return (configured, nil)
+      return (configured, nil, true)
     }
-    return (symbol, tint)
+    return (symbol, tint, false)
   }
 
   func styledButtonSymbol(_ source: String, _ style: ExactSceneImageStyle?) -> UIImage? {
-    guard let (symbol, tint) = styledButtonSymbolParts(source, style) else { return nil }
+    guard let (symbol, tint, _) = styledButtonSymbolParts(source, style) else { return nil }
     return tint.map { symbol.withTintColor($0, renderingMode: .alwaysOriginal) } ?? symbol
-  }
-
-  func buttonSymbol(_ snapshot: Snapshot, _ ids: inout [UInt32]) -> (UInt32, UIImage)? {
-    guard let (id, source, style) = buttonSymbolEntry(snapshot, &ids) else { return nil }
-    return styledButtonSymbol(source, style).map { (id, $0) }
   }
 
   private func imageTint(_ style: ExactSceneImageStyle?) -> UIColor? {
@@ -166,7 +177,7 @@ extension SessionView {
 
   func imageFace(_ id: UInt32) {
     guard let snapshot = snapshot, let n = snapshot.node(id),
-      let view = views[id] as? SceneImageView
+      let view = views[id] as? SceneImageView, !tabShowsImage(self, id)
     else { return }
     let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
     #if DEVELOPMENT
@@ -218,13 +229,18 @@ extension SessionView {
       view.preferredSymbolConfiguration = paint
     }
     view.imageEdges = style?.extend ?? 0
+    // UIKit mirrors a symbol that points along the line, such as a chevron.
+    view.semanticContentAttribute =
+      n.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .forceLeftToRight
     #if VECTORS
       view.templateCatalogue = vectorCatalogue
     #endif
+    let replace = imageReplacement(view, style, source)
+    defer { replace?() }
     view.configure(
       source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,
       label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy,
-      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil
+      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil, symbolValue: symbolValue(style)
     ) { [weak self, weak view] size in
       guard let self = self, let view = view, self.views[id] === view else { return }
       // Clearing a source can reset intrinsic size. A nonempty source
@@ -238,6 +254,11 @@ extension SessionView {
         let (session, revision) = (applied.header.session, applied.header.revision)
       #else
         let session = snapshot.header.session
+      #endif
+      #if UNIFORM
+        if let given = view.uniformPicture {
+          UniformPages.of(self)?.give(given.source, given.image)
+        }
       #endif
       self.queueImageSize(session, revision, id, n.generation, source, size)
       if let size, size.width > 0, size.height > 0 {
@@ -259,6 +280,7 @@ extension SessionView {
     }
   #endif
   private func reportImageSizes(onRefusal: (String) -> Void = { _ in }) {
+    if !pendingImageSizes.isEmpty { reportListsHook(self, above: pendingImageSizes.keys) }
     imageSizePosted = false
     buttonFaceSizePending = false
     #if CANVAS
@@ -273,6 +295,10 @@ extension SessionView {
       var r = record
       r.source_offset = UInt32(arena.count)
       r.source_count = UInt32(source.utf8.count)
+      #if CANVAS
+        // A list's position can have changed the scene since the picture loaded.
+        r.revision = snapshot.header.revision
+      #endif
       arena.append(contentsOf: source.utf8)
       records.append(r)
     }
@@ -295,6 +321,7 @@ extension SessionView {
   }
 }
 
+@MainActor private func reportListsHook(_: some UIView, above _: some Sequence<UInt32>) {}
 @MainActor func syncImageLoadSourceHook(
   _: some UIView, _: UInt32, _: UInt32, _: UInt32, _: String
 ) {}
@@ -307,7 +334,15 @@ extension SessionView {
 @MainActor private func refreshChromeImage(_: some UIView, _: UInt32, _: UInt32) {}
 @MainActor private func resetImageLoadHook(_: some UIView, _: UInt32) {}
 
+@MainActor @inline(__always) private func imageReplacement<T: UIView>(
+  _: T, _: ExactSceneImageStyle?, _: String
+) -> (() -> Void)? { nil }
+
+private func symbolValue<T>(_ style: T?) -> UInt32 { 0 }
+private func variableButtonSymbol<T>(_ name: String, _ style: T?) -> UIImage? { nil }
 private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
   .SymbolConfiguration?
 { nil }
 private func symbolForeground<T>(_ style: T?) -> UIColor? { nil }
+
+@MainActor private func tabShowsImage(_: some UIView, _: UInt32) -> Bool { false }

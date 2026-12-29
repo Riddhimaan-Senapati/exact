@@ -1,5 +1,5 @@
 use super::*;
-use exact_engine_api::Reply;
+use exact_engine_api::{Deadlines, Reply};
 
 const SEARCH: &str = r#"
 routes nav:
@@ -132,6 +132,11 @@ fn present(engine: &mut CoreEngine) {
 }
 
 fn post(engine: &mut CoreEngine, id: &str, text: Option<&str>) {
+    dispatch(engine, id, text);
+    present(engine);
+}
+
+fn dispatch(engine: &mut CoreEngine, id: &str, text: Option<&str>) {
     let Answered::Node(Some(node)) = engine.sync(Question::Find { test_id: id.into() }).unwrap()
     else {
         panic!("missing {id}")
@@ -145,7 +150,6 @@ fn post(engine: &mut CoreEngine, id: &str, text: Option<&str>) {
     };
     assert_eq!(engine.post(event), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
-    present(engine);
 }
 
 fn lookup(engine: &mut CoreEngine, term: &str) -> exact_core_engine::Capability {
@@ -183,7 +187,53 @@ fn the_first_request_reads_the_initial_draft() {
 
 #[test]
 fn notes_search_edits_only_one_visit_and_back_keeps_its_answer() {
-    let mut engine = visit_engine(SEARCH);
+    edit_one_visit(SEARCH);
+}
+
+/// The guard puts the page in a condition of its own, inside its route's arm.
+fn guarded() -> String {
+    SEARCH
+        .replace(
+            " Search\n",
+            " Search:\n    when signedIn else redirect login\n  login \"/login\" Login\n",
+        )
+        .replace("component App:", "component App:\n  state signedIn = true")
+        .replace(
+            "component Search:",
+            "component Login:\n  view:\n    text \"Sign in\"\n\ncomponent Search:",
+        )
+}
+
+#[test]
+fn a_guarded_page_searches_with_its_own_draft() {
+    edit_one_visit(&guarded());
+}
+
+/// In an app every turn moves the clock, and a request then reads the inputs of all visits.
+#[test]
+fn a_guarded_page_asks_again_while_the_clock_moves() {
+    for source in [SEARCH, &guarded()] {
+        let mut engine = visit_engine(source);
+        let mut now = 0.0;
+        let clock = engine.live_clock(Box::new(move || {
+            now += 1.0;
+            now
+        }));
+        assert_eq!(clock, Verdict::Accepted);
+        engine.open("/").unwrap();
+        present(&mut engine);
+        for term in ["first", "second"] {
+            post(&mut engine, "input-0", Some(term));
+            let asked = lookup(&mut engine, term);
+            assert_eq!(engine.deliver(&asked, reply(term)), Verdict::Accepted);
+            present(&mut engine);
+            assert_text(&mut engine, "hits-0", term);
+        }
+    }
+}
+
+fn edit_one_visit(source: &str) {
+    let mut engine = visit_engine(source);
     engine.open("/").unwrap();
     present(&mut engine);
     assert!(engine.take_work().is_empty());
@@ -199,6 +249,14 @@ fn notes_search_edits_only_one_visit_and_back_keeps_its_answer() {
     post(&mut engine, "toggle-1", None);
     assert!(engine.take_work().is_empty());
     assert_eq!(engine.deliver(&second, reply("Gated")), Verdict::Cancelled);
+    // A closed gate drops the answer of this visit only (LLP 1161.002 D2).
+    post(&mut engine, "toggle-1", None);
+    let second = lookup(&mut engine, "second");
+    assert_eq!(engine.deliver(&second, reply("Second")), Verdict::Accepted);
+    present(&mut engine);
+    assert_text(&mut engine, "hits-1", "Second");
+    post(&mut engine, "toggle-1", None);
+    assert_text(&mut engine, "hits-1", "");
     post(&mut engine, "input-1", Some("last"));
     assert!(engine.take_work().is_empty());
     post(&mut engine, "toggle-1", None);
@@ -413,5 +471,46 @@ component Search:
             !error.message.contains("visit request"),
             "{resource}: {error}"
         );
+    }
+}
+
+#[test]
+fn editor_steps_belong_to_the_visit_that_opened_them() {
+    let source = include_str!("../../../../contract/tests/fixtures/editor-steps.contract");
+    for list in ["/cards", "/archive"] {
+        let mut engine = visit_engine(source);
+        let editor = format!("{list}/7/edit");
+        let sentence = format!("{editor}/sentence");
+        assert_eq!(engine.open(&sentence).unwrap(), sentence);
+        let initial = engine.take_revision().unwrap().unwrap();
+        let sheet = initial
+            .entries
+            .iter()
+            .find(|e| e.presentation == Presentation::Sheet as u32)
+            .unwrap();
+        let editor_visit = sheet.visit;
+        assert!(initial
+            .entries
+            .iter()
+            .any(|e| e.presentation == Presentation::Push as u32
+                && e.modal_group == sheet.modal_group));
+        ack(&mut engine, &initial);
+        post(&mut engine, "back", None);
+        assert_eq!(engine.url(), editor);
+        dispatch(&mut engine, "pick", None);
+        assert_eq!(engine.url(), format!("{editor}/picker"));
+        let opened = engine.take_revision().unwrap().unwrap();
+        let picker = opened
+            .entries
+            .iter()
+            .find(|e| e.visit != editor_visit && e.presentation == Presentation::Sheet as u32)
+            .unwrap();
+        assert_ne!(sheet.modal_group, picker.modal_group);
+        ack(&mut engine, &opened);
+        assert_eq!(engine.dismiss_modal(picker.visit), Verdict::Accepted);
+        present(&mut engine);
+        assert_eq!(engine.url(), editor);
+        assert_eq!(engine.dismiss_modal(editor_visit), Verdict::Accepted);
+        assert_eq!(engine.url(), list);
     }
 }

@@ -1,5 +1,6 @@
 use super::*;
 use exact_scene::text::{OverflowWrap, Paragraph, TextRun};
+use exact_schema::TextOverflow;
 
 #[derive(Default)]
 struct Calls(Cell<usize>);
@@ -75,6 +76,45 @@ fn one_natural_line_fits_each_offer_without_changing_normal_wraps() {
     assert_eq!(measure(WhiteSpace::Normal, 2, narrow).height, 48.0);
     assert_eq!(measure(WhiteSpace::Normal, 0, narrow), wrapped);
     assert_eq!(cache.inner.0.get(), measured);
+}
+
+#[test]
+fn a_text_without_characters_takes_no_room() {
+    let cache = CachedMeasure::new(Calls::default());
+    let style = ResolvedStyle {
+        line_height: Some(24.0),
+        ..ResolvedStyle::initial()
+    };
+    let measure = |runs: &[TextRun<'_>], width, line_clamp| {
+        cache.measure(&Measurement {
+            runs,
+            paragraph: Paragraph {
+                line_clamp,
+                ..Paragraph::initial(style)
+            },
+            width,
+            height: AxisOffer::MaxContent,
+            exclusions: &[],
+            atoms: Default::default(),
+        })
+    };
+    let empty = || TextRun::new("", style);
+    let widths = [
+        AxisOffer::Definite(80.0),
+        AxisOffer::MinContent,
+        AxisOffer::MaxContent,
+    ];
+    for runs in [&[][..], &[empty()], &[empty(), empty()]] {
+        for width in widths {
+            for line_clamp in [0, 1, 2] {
+                let size = measure(runs, width, line_clamp);
+                assert_eq!(size, Metrics::new(0.0, 0.0, 0.0));
+            }
+        }
+    }
+    assert_eq!(cache.inner.0.get(), 0);
+    let beside = measure(&[empty(), TextRun::new("a", style)], widths[0], 0);
+    assert_eq!(beside.height, 24.0);
 }
 
 #[test]
@@ -162,13 +202,36 @@ fn later_spans_and_their_boundaries_stay_in_the_key() {
         ("🌱", "ab", tight),
         ("🌱a", "b", b),
     ];
+    let mut cases = cases.to_vec();
+    if LANGUAGE {
+        for tag in ["ja", "zh-Hans"] {
+            let language = exact_schema::Language::parse(tag);
+            cases.push(("🌱", "ab", ResolvedStyle { language, ..b }));
+        }
+    }
     for _ in 0..2 {
-        for (start, end, style) in cases {
+        for &(start, end, style) in &cases {
             let runs = [TextRun::new(start, a), TextRun::new(end, style)];
             ask(&cache, &runs, 120.0);
         }
         assert_eq!(cache.inner.0.get(), cases.len());
     }
+}
+
+#[test]
+fn a_text_measures_again_in_another_language() {
+    let cache = CachedMeasure::new(Calls::default());
+    for _ in 0..2 {
+        for tag in ["", "ja", "zh-Hans"] {
+            let language = exact_schema::Language::parse(tag);
+            let style = ResolvedStyle {
+                language,
+                ..ResolvedStyle::initial()
+            };
+            ask(&cache, &[TextRun::new("骨", style)], 120.0);
+        }
+    }
+    assert_eq!(cache.inner.0.get(), if LANGUAGE { 3 } else { 1 });
 }
 
 #[test]
@@ -472,33 +535,75 @@ fn material_titles_and_captions_reach_measurement_before_wrapping() {
     }
 }
 
+/// The words behind the ellipsis of a clamped line wrap away, and those of a `nowrap` line do not.
 #[test]
-fn an_editor_keeps_the_line_without_the_font_gap() {
-    struct Lines;
-    impl AndroidMeasure for Lines {
-        fn measure(&self, _: &str, _: f32, _: u16, line: f32, _: bool, _: f32) -> Metrics {
-            Metrics {
-                height: line,
-                ..Metrics::default()
-            }
+fn a_clamped_line_is_as_high_as_the_words_that_wrap_into_it() {
+    /// Lines of 20, and 60 where the text has room for its last word.
+    struct Tail;
+    impl AndroidMeasure for Tail {
+        fn measure(&self, _: &str, _: f32, _: u16, _: f32, _: bool, _: f32) -> Metrics {
+            unreachable!()
+        }
+        fn measure_lines(
+            &self,
+            _: &str,
+            _: ResolvedStyle,
+            _: &[u8],
+            width: f32,
+            lines: u32,
+        ) -> Metrics {
+            assert_eq!(lines, 1);
+            let height = if width >= 200. { 60. } else { 20. };
+            Metrics::new(width.min(200.), height, height / 2.)
         }
     }
-    let cache = CachedMeasure::new(Lines);
-    let mut style = ResolvedStyle::initial();
-    for (line_height, label, editor) in [(None, 0., -1.), (Some(24.), 24., 24.)] {
-        style.line_height = line_height;
-        let request = Measurement {
-            runs: &[TextRun::new("one", style)],
-            paragraph: Paragraph::initial(style),
-            width: AxisOffer::MaxContent,
+    let cache = CachedMeasure::new(Tail);
+    let style = ResolvedStyle::initial();
+    let large = ResolvedStyle {
+        font_size: 48.,
+        ..style
+    };
+    let styled = [
+        TextRun::new("Several ", style),
+        TextRun::new("words", large),
+    ];
+    let measure = |runs: &[TextRun<'_>], width, change: fn(&mut Paragraph)| {
+        let mut paragraph = Paragraph {
+            line_clamp: 1,
+            ..Paragraph::initial(style)
+        };
+        change(&mut paragraph);
+        let m = cache.measure(&Measurement {
+            runs,
+            paragraph,
+            width: AxisOffer::Definite(width),
             height: AxisOffer::MaxContent,
             exclusions: &[],
             atoms: Default::default(),
-        };
-        assert_eq!(cache.measure(&request).height, label);
-        assert_eq!(cache.measure_field(&request).height, editor);
-        assert_eq!(cache.measure_single_line_field(&request).height, editor);
+        });
+        (m.width, m.height, m.baseline)
+    };
+    assert_eq!(measure(&styled, 100., |_| {}), (100., 20., 10.));
+    assert_eq!(measure(&styled, 200., |_| {}), (200., 60., 30.));
+    // A glyph of another font can stand behind the ellipsis of a plain text.
+    let glyph = [TextRun::new("Several \u{5c71}", style)];
+    assert_eq!(measure(&glyph, 100., |_| {}), (100., 20., 10.));
+    for runs_on in [
+        (|p| p.white_space = WhiteSpace::Nowrap) as fn(&mut Paragraph),
+        |p| p.white_space = WhiteSpace::Pre,
+        |p| p.text_overflow = TextOverflow::ExactMiddle,
+    ] {
+        assert_eq!(measure(&styled, 100., runs_on), (100., 60., 30.));
     }
+    // `-exact-gap(4px)` alone, and below with a `line-height` of 20px. An authored height is the
+    // same for all words, so that line is measured once.
+    fn gap(line: u32) -> Option<f32> {
+        Some(f32::from_bits(1 << 31 | (line * 64) << 15 | 4 * 64))
+    }
+    let natural = measure(&styled, 100., |p| p.strut.line_height = gap(0));
+    assert_eq!(natural, (100., 20., 10.));
+    let authored = measure(&styled, 100., |p| p.strut.line_height = gap(20));
+    assert_eq!(authored, (100., 60., 30.));
 }
 
 #[test]
@@ -537,4 +642,32 @@ fn min_content_asks_for_the_longest_word_unless_a_line_can_break_anywhere() {
     for unwrapped in [WhiteSpace::Nowrap, WhiteSpace::Pre] {
         assert_eq!(offer(Anywhere, unwrapped), f32::INFINITY.to_bits());
     }
+}
+
+/// A pill's run holds its room before its label, so it is never measured as plain text.
+#[cfg(exact_inline_atoms)]
+#[test]
+fn a_pill_alone_in_its_text_is_measured_as_a_styled_run() {
+    struct Styled(Cell<usize>);
+    impl AndroidMeasure for Styled {
+        fn measure(&self, _: &str, _: f32, _: u16, _: f32, _: bool, _: f32) -> Metrics {
+            panic!("measured as plain text")
+        }
+        fn measure_paragraph(&self, _: &str, _: ResolvedStyle, runs: &[u8], _: f32) -> Metrics {
+            self.0.set(runs.len());
+            Metrics::new(1., 1., 1.)
+        }
+    }
+    let style = ResolvedStyle::initial();
+    let run = [TextRun::new("\u{FFFC}3 0 0 Sam", style)];
+    let cache = CachedMeasure::new(Styled(Cell::new(0)));
+    cache.measure(&Measurement {
+        runs: &run,
+        paragraph: Paragraph::initial(style),
+        width: AxisOffer::MaxContent,
+        height: AxisOffer::MaxContent,
+        exclusions: &[],
+        atoms: Default::default(),
+    });
+    assert_ne!(cache.inner.0.get(), 0);
 }

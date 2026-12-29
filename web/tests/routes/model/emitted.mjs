@@ -348,16 +348,14 @@ export function site(out, prepareScript, variant = '') {
 
 export class Pane extends RouteNode {
   get isConnected() { return true; }
-  appendChild(child) {
-    this.insertBefore(child, null);
-    return child;
+  matches(selector) {
+    if (selector === '[data-route-pane]') return this.getAttribute('data-route-pane') !== null;
+    return super.matches(selector);
   }
   removeEventListener(type, listener) {
     if (this['on' + type] === listener) delete this['on' + type];
   }
   closest() { for (let n = this; n; n = n.parentElement) if (n.inert || n.getAttribute('inert') !== null || n.getAttribute('hidden') !== null) return n; return null; }
-  getClientRects() { return this.closest() ? [] : [{}]; }
-  checkVisibility() { return !this.closest(); }
 }
 
 // ---- The emitted session over an in-memory session history.
@@ -538,11 +536,11 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     queued = []; timers = []; active = lastReceipt = settled = null; blockReceipt = failReplace = false; focusCount = [];
     forgotten = []; turns = 0; publications = 0; entryWrites = [];
     if (walk) windowListeners.pageshow = [() => { if (submission) click(submission); submission = undefined; }];
-    const document = { head: { insertAdjacentHTML() {} }, createElement(tag) {
+    const document = { head: { insertAdjacentHTML() {} }, addEventListener() {}, createElement(tag) {
       const pane = new Pane(tag, this), focus = pane.focus;
       pane.focus = (...args) => { focusCount.push(location.pathname); focus.apply(pane, args); };
       return pane;
-    }, activeElement: null };
+    }, activeElement: null, scrollingElement: { scrollLeft: 0, scrollTop: 0 } };
     root = document.body = new Pane('body', document);
     document.currentScript = { parentNode: root, parentElement: root, replaceWith() {}, remove() {} };
     const context = vm.createContext({
@@ -553,7 +551,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
       addEventListener(name, f) { (windowListeners[name] ??= []).push(f); },
       fetch: () => new Promise(() => {}),
     });
-    context.self = context;
+    context.self = context.window = context;
     readState = recordReader.runInContext(context);
     if (walk) walkContext = Object.assign(context, {
       countTurn: () => { turns++; }, countPublication: () => { publications++; },
@@ -1043,7 +1041,8 @@ async function startupCounts(work, failures) {
     await page.event(['cold','/']);
     for (let i = 1; i < size; i++) await page.event(['link','/']);
     const boot = await page.historyWork(['traverse',-size / 2,'new']);
-    assert.deepEqual([boot.scans,boot.reads], [0,1], 'one canonical address needs no release counter scan');
+    // The early press log and the session each read the current entry.
+    assert.deepEqual([boot.scans,boot.reads,boot.distinct], [0,2,1], 'one canonical address needs no release counter scan');
     for (const event of [['traverse',-1],['traverse',1]]) await page.event(event);
     assert.deepEqual(page.see().records.map(row => row.router.tabs[0][1]), Array.from({length:size}, () => [[0,'/']]));
     return {size, ...boot};
@@ -1055,7 +1054,7 @@ async function startupCounts(work, failures) {
       await assert.rejects(() => oneAddressRelease(size, source => once(source, open,
         "if(start.scope)navigation.entries();"+open)), error =>
         error.code === 'ERR_ASSERTION' && error.message.startsWith('one canonical address needs no release counter scan') &&
-        JSON.stringify(error.actual) === '[1,1]');
+        JSON.stringify(error.actual) === '[1,2,1]');
       console.info('ROUTE_SEED one canonical address refuses a counter scan at ' + size);
     }
   } catch (error) { failures.push({name:'one canonical address/release',error:error.message}); }
@@ -1216,7 +1215,7 @@ async function compare(work) {
     const [, { routes, form = 'expanded' }, events] = comparable.find(([label]) => label.startsWith(name));
     const difference = await differs(work, routes, form, events, TODAY, false, undefined, source => {
       const compact = 'const next=state?.router?.next;if(state?.scope===routeScope&&next>nav.next)nav.next=next;';
-      const dynamic = 'if(state?.scope===routeScope&&state.router?.next>nav.next){nav.next=state.router.next;}';
+      const dynamic = 'if(state?.scope===routeScope&&state.router?.next>nav.next)nav.next=state.router.next;';
       return once(source, source.includes(compact) ? compact : dynamic, replacement);
     });
     const actual = difference?.emitted && JSON.parse(difference.emitted);

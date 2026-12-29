@@ -28,7 +28,7 @@ fn bytes_from_source(id: &str, text: &str, dev: bool, source: &str) -> Vec<u8> {
     std::fs::write(&entry, source).unwrap();
     let plan = contract::compile_path(&entry).unwrap();
     let app = api::describe(path, &plan, dev).unwrap();
-    api::encode(&app, &plan).unwrap()
+    api::encode_update(&app, &plan).unwrap()
 }
 
 pub(super) fn bootstrap(f: &Fixture) -> Vec<u8> {
@@ -120,6 +120,22 @@ fn seeded_signed_gtk_only_compatible_content_reaches_the_next_opening() {
     }
 }
 
+#[cfg(feature = "commands")]
+#[test]
+#[ignore = "requires a GTK display"]
+fn seeded_before_unload_keeps_the_window_of_a_signed_release() {
+    use crate::desktop::close_tests::{window_tests, GUARD};
+    window_tests::held(
+        "updates::tests::seeded_before_unload_keeps_the_window_of_a_signed_release",
+        GUARD,
+        |kept| Box::pin(window_tests::use_guard(kept)),
+        |_, _| {
+            let data = bytes_from_source("test.app", "Draft", false, GUARD);
+            app(api::Provider::Plain, data).1.run()
+        },
+    );
+}
+
 fn select(f: &Fixture, install: &Installation, seq: u64, data: &[u8]) -> ActiveRelease {
     let meta = signed(f, seq, data);
     ActiveRelease::Staged(install.install_at(&meta, data, || Some(NOW)).unwrap())
@@ -207,7 +223,7 @@ component App:
         build_number: Some(build),
     };
     let app = api::delivery::product(root, &plan, false, Some(release)).unwrap();
-    api::encode(&app, &plan).unwrap()
+    api::encode_update(&app, &plan).unwrap()
 }
 
 #[test]

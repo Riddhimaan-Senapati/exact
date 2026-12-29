@@ -10,8 +10,9 @@ import UIKit
 /// `volume` / `playbackRate` / `currentTime` updates, rounded-corner clipping from the painted
 /// layer, foreground resume, and clean teardown on retirement/disposal.
 final class SceneVideoView: UIView {
-  private let playerLayer = AVPlayerLayer()
-  private var player: AVQueuePlayer?
+  private let story = StoryPlayback()
+  let playerLayer = AVPlayerLayer()
+  private(set) var player: AVQueuePlayer?
   private var controls: UIViewController?
   private var wantsControls = false
   private var looper: AVPlayerLooper?
@@ -25,16 +26,21 @@ final class SceneVideoView: UIView {
   private var isLooping = false
   private var isMuted = true
   private var volume: Float = 1
-  private var rate: Float = 1
+  private(set) var authoredRate: Float = 1
   private var position: Float = -1
   /// The last time the app asked for, also after it cleared `currentTime`.
   private var requested = CMTime.invalid
-  /// A video that had ended was moved. As in HTML, it waits there for the next Play.
-  private var waitsForPlay = false
+  /// A video that had ended was moved, or the person closed its floating window. As in HTML, it
+  /// waits there for the next Play.
+  var waitsForPlay = false
+  /// Play was asked for at the end. AVPlayer stays stopped if a second seek replaces the rewind
+  /// while it plays, so playback starts when the last seek is done.
+  private var playsAfterSeek = false
   /// A looper can supply its first item later. Once issued, a seek belongs to that pass alone.
-  private var pendingSeek: (time: CMTime, item: AVPlayerItem?)?
+  private var pendingSeek: (time: CMTime, item: AVPlayerItem?, notify: Bool)?
   private var seekID: UInt64 = 0
-  private var resumeAt: CMTime? {
+  /// Where a seek that still runs will arrive.
+  var resumeAt: CMTime? {
     guard let pendingSeek, pendingSeek.item == nil || pendingSeek.item === player?.currentItem
     else { return nil }
     return pendingSeek.time
@@ -53,10 +59,15 @@ final class SceneVideoView: UIView {
     layer.addSublayer(playerLayer)
     if MediaPlayback.background {
       NotificationCenter.default.addObserver(
+        self, selector: #selector(interrupted), name: AVAudioSession.interruptionNotification,
+        object: AVAudioSession.sharedInstance())
+      NotificationCenter.default.addObserver(
         self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification,
         object: nil)
     }
   }
+
+  @objc private func interrupted() { audioSessionActivated = false }
 
   // AVFoundation can keep an audio-only file playing even with the pauses policy.
   @objc private func backgrounded(_ notification: Notification) {
@@ -114,8 +125,9 @@ final class SceneVideoView: UIView {
     source: String, flags: UInt32, fit: UInt32, label: String, volume: Float = 1, rate: Float = 1,
     position: Float = -1
   ) {
+    let source = story.source(takePart(self, source, flags), flags)
     let paused = (flags & (1 << 0)) != 0
-    let loop = (flags & (1 << 1)) != 0
+    let loop = (flags & (1 << 1)) != 0 && !playsPart(self)
     let muted = (flags & (1 << 2)) != 0
     let bundled = (flags & (1 << 4)) != 0
 
@@ -127,18 +139,29 @@ final class SceneVideoView: UIView {
     accessibilityLabel = label.isEmpty ? nil : label
     isAccessibilityElement = !interactive && !label.isEmpty
 
-    let sourceChanged = self.source != source || self.isBundled != bundled
+    let sourceChanged = !self.source.utf8.elementsEqual(source.utf8) || self.isBundled != bundled
     let loopChanged = self.isLooping != loop
+    let finishPass = loopChanged && playsPart(self) && player?.currentItem != nil
+    let relooped = loopChanged && !finishPass
+    if !sourceChanged && finishPass {
+      looper?.disableLooping()
+      looper = nil
+      watchVideo(self, player, source, nil)
+    }
     let pausedChanged = self.isPaused != paused
     let mutedChanged = self.isMuted != muted
     let volumeChanged = self.volume != volume
-    let rateChanged = self.rate != rate
-    let seeks = position >= 0 && self.position != position
+    let rateChanged = authoredRate != rate
+    let part = sourceChanged ? nil : changePart(self, paused: paused || self.isPaused)
+    let positioned = position >= 0 && self.position != position
+    let seeks = positioned || part != nil
 
-    (self.volume, self.rate, self.position) = (volume, rate, position)
-    if sourceChanged || seeks {
+    (self.volume, authoredRate, self.position) = (volume, rate, position)
+    if sourceChanged || positioned {
       requested =
         position >= 0 ? CMTime(seconds: Double(position), preferredTimescale: 600) : .invalid
+    } else if let part {
+      requested = CMTime(seconds: part.start, preferredTimescale: 90_000)
     }
     self.isPaused = paused
     self.isLooping = loop
@@ -147,11 +170,18 @@ final class SceneVideoView: UIView {
     if sourceChanged {
       self.source = source
       self.isBundled = bundled
-      rebuildPlayer(seekTo: position > 0 ? requested : nil)
-    } else if loopChanged && !source.isEmpty {
-      let current = player?.currentTime() ?? .invalid
-      rebuildPlayer(seekTo: seeks ? requested : resumeAt ?? (current.isNumeric ? current : nil))
+      rebuildPlayer(seekTo: position > 0 ? requested : nil, notify: position > 0)
+    } else if relooped && !source.isEmpty && (player == nil || playsPart(self)) {
+      rebuildPlayer(
+        seekTo: seeks ? requested : resumeAt,
+        notify: positioned || (!seeks && resumeAt != nil && pendingSeek?.notify == true))
     } else if let player {
+      let atEnd = isAtEnd()
+      if relooped {
+        // The replacement item starts at zero and may not know its duration yet.
+        let replay = atEnd && pausedChanged && !paused && !loop
+        requeue(player, keepTime: !seeks && !replay)
+      }
       if mutedChanged {
         player.isMuted = muted
       }
@@ -163,37 +193,62 @@ final class SceneVideoView: UIView {
       // The system transport can start playback again without an authored Play.
       if player.rate != 0 {
         waitsForPlay = false
-      } else if seeks && isAtEnd() {
+      } else if (seeks || relooped) && atEnd && !playsAfterSeek {
         waitsForPlay = true
       }
-      if seeks { seek(player, to: requested) }
+      if seeks { seek(player, to: requested, notify: positioned) }
       if pausedChanged {
+        audioSessionActivated = false
         waitsForPlay = false
+        playsAfterSeek = false
         if paused {
           player.pause()
         } else {
           // A requested frame just before the end is where Play starts.
-          if !loop && !seeks && isAtEnd(within: 0.05),
+          if !relooped && !loop && !seeks && isAtEnd(within: 0.05),
             let item = player.currentItem,
-            requested >= item.duration || (resumeAt == nil && item.currentTime() != requested)
+            partRests(self) == true || requested >= item.duration
+              || (resumeAt == nil && item.currentTime() != requested)
           {
-            player.seek(to: .zero)
+            playsAfterSeek = true
+            seek(player, to: .zero)
+          } else {
+            player.play()
           }
-          player.play()
         }
+      } else if part?.goesOn == true {
+        waitsForPlay = false
+        playsAfterSeek = true
       }
       updatePlayback(player, layoutChanged: layoutChanged)
     }
   }
 
+  /// Moves the player each time it is asked. A paused or a finished video waits there for Play.
+  func seek(to seconds: Double, notify: Bool = true) {
+    guard let player else { return }
+    if player.rate == 0 && isAtEnd() && !playsAfterSeek { waitsForPlay = true }
+    requested = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+    seek(player, to: requested, notify: notify)
+  }
+
   private func updatePolicy(_ player: AVPlayer, in scene: UIScene.ActivationState?) -> Bool {
-    let continues = continuesInBackground && !player.isMuted && player.volume > 0
+    let continues =
+      videoFloats(self) || (continuesInBackground && !player.isMuted && player.volume > 0)
     let policy: AVPlayerAudiovisualBackgroundPlaybackPolicy =
       continues ? .continuesIfPossible : .pauses
-    if !continues && scene == .background && player.rate != 0 { player.pause() }
+    if !continues && scene == .background {
+      playsAfterSeek = false
+      if player.rate != 0 { player.pause() }
+    }
+    story.follow(continues ? player : nil)
     guard player.audiovisualBackgroundPlaybackPolicy != policy else { return false }
     player.audiovisualBackgroundPlaybackPolicy = policy
     return true
+  }
+
+  func updatePlayback() {
+    if let player { updatePlayback(player) }
   }
 
   private func updatePlayback(_ player: AVQueuePlayer, layoutChanged: Bool = false) {
@@ -203,7 +258,7 @@ final class SceneVideoView: UIView {
 
     // AVKit can change the player without a scene update.
     guard MediaPlayback.background || MediaPlayback.videoPolicy else { return }
-    guard wantsControls else {
+    guard wantsControls || continuesInBackground else {
       transportObservers = []
       return
     }
@@ -250,13 +305,14 @@ final class SceneVideoView: UIView {
   func resetRecycledVideo() {
     frame = .zero
     stop()
+    forgetPart(self)
     source = ""
     isBundled = false
     wantsControls = false
     isPaused = true
     isLooping = false
     isMuted = true
-    (volume, rate, position, requested) = (1, 1, -1, .invalid)
+    (volume, authoredRate, position, requested) = (1, 1, -1, .invalid)
     fit = 0
     accessibilityLabel = nil
     isAccessibilityElement = false
@@ -265,6 +321,12 @@ final class SceneVideoView: UIView {
   }
 
   func stop(keepingDisplay: Bool = false) {
+    unwatchVideo(self)
+    unload(keepingDisplay: keepingDisplay)
+  }
+
+  private func unload(keepingDisplay: Bool = false) {
+    story.follow(nil)
     transportObservers = []
     if let obs = foregroundObserver {
       NotificationCenter.default.removeObserver(obs)
@@ -274,6 +336,7 @@ final class SceneVideoView: UIView {
     currentItemObserver?.invalidate()
     currentItemObserver = nil
     player?.pause()
+    playsAfterSeek = false
     // Tearing down the looper can remove the frame UIKit still shows during dismissal.
     if keepingDisplay {
       isPaused = true
@@ -281,6 +344,7 @@ final class SceneVideoView: UIView {
     }
     looper?.disableLooping()
     looper = nil
+    enterPart(self, nil)
     pendingSeek = nil
     waitsForPlay = false
     player?.removeAllItems()
@@ -303,7 +367,6 @@ final class SceneVideoView: UIView {
       updateVideoLayout()
       return
     }
-    if let pendingSeek, pendingSeek.item == nil, let player { seek(player, to: pendingSeek.time) }
     presentationSizeObserver = item.observe(\.presentationSize, options: [.initial, .new]) {
       [weak self] observed, _ in
       DispatchQueue.main.async {
@@ -312,10 +375,15 @@ final class SceneVideoView: UIView {
         self.updateVideoLayout()
       }
     }
-    statusObserver = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+    statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
       DispatchQueue.main.async {
         guard let self, self.currentItemObserver != nil, self.player?.currentItem === observed
         else { return }
+        if observed.status == .readyToPlay, let pending = self.pendingSeek,
+          pending.item == nil, let player = self.player
+        {
+          self.seek(player, to: pending.time, notify: pending.notify)
+        }
         self.updateVideoLayout()
       }
     }
@@ -360,7 +428,9 @@ final class SceneVideoView: UIView {
     }
   }
 
-  private func updateVideoLayout() {
+  func updateVideoLayout() {
+    // A window can stay open while its view has no place.
+    if videoFloats(self) && superview == nil { return }
     let intrinsic = player?.currentItem?.presentationSize ?? .zero
     let layout = Self.videoLayerLayout(fit: fit, bounds: bounds, presentationSize: intrinsic)
     CATransaction.begin()
@@ -394,8 +464,8 @@ final class SceneVideoView: UIView {
     var rel = source.trimmingCharacters(in: .whitespacesAndNewlines)
     while rel.hasPrefix("./") { rel.removeFirst(2) }
     while rel.hasPrefix("/") { rel.removeFirst() }
-    let lower = rel.lowercased()
-    guard lower.hasSuffix(".mp4") || lower.hasSuffix(".m4v") else { return nil }
+    guard ["mp4", "m4v", "mov"].contains((rel as NSString).pathExtension.lowercased())
+    else { return nil }
     return ExactAppFiles.bundledMedia(rel, in: Bundle.main.bundleURL)
   }
 
@@ -409,6 +479,7 @@ final class SceneVideoView: UIView {
       // AVKit owns transport state while its controls are active. The authored default
       // does not track a pause made with the system controls.
       guard let self, self.controls == nil, !self.isPaused, !self.waitsForPlay,
+        !videoFloats(self),
         let player = self.player, !self.isAtEnd(),
         !MediaPlayback.videoPolicy
           || player.audiovisualBackgroundPlaybackPolicy != .continuesIfPossible
@@ -417,54 +488,92 @@ final class SceneVideoView: UIView {
     }
   }
 
-  private func rebuildPlayer(seekTo: CMTime?) {
-    stop()
-    guard let url = resolveURL() else { return }
-    installPlayer(url, seekTo: seekTo)
+  private func rebuildPlayer(seekTo: CMTime?, notify: Bool) {
+    unload()
+    guard let url = resolveURL() else { return watchVideo(self, nil, source, nil) }
+    installPlayer(url, seekTo: seekTo, notify: notify)
   }
 
   /// A finished item is exactly at its end. An unknown duration compares as not a number.
   private func isAtEnd(within slack: Double = 0) -> Bool {
+    if let rests = partRests(self) { return rests }
     guard let item = player?.currentItem else { return false }
     return item.duration.seconds > 0 && item.currentTime().seconds >= item.duration.seconds - slack
   }
 
-  private func seek(_ player: AVQueuePlayer, to time: CMTime) {
+  private func seek(_ player: AVQueuePlayer, to time: CMTime, notify: Bool = false) {
+    let time = withinPart(self, time)
     seekID &+= 1
     let item = player.currentItem
-    pendingSeek = (time, item)
-    guard let item else { return }
+    let waiting = notify && item?.status != .readyToPlay
+    pendingSeek = (time, waiting ? nil : item, notify)
+    videoMoves(self, arrived: false, seeked: false)
+    guard let item, !waiting else { return }
     guard item.status == .readyToPlay else {
-      // It reports the new time at once, and AVFoundation takes no completion handler yet.
+      // An internal move during loading needs no completion.
       pendingSeek = nil
       player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+      partArrived(self)
       return
     }
     player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) {
-      [weak self, seekID] _ in
+      [weak self, seekID] finished in
       DispatchQueue.main.async {
         // Clearing currentTime lets the app ask for the same time again.
-        guard let self, self.seekID == seekID else { return }
+        guard let self, self.seekID == seekID, let item = self.pendingSeek?.item else { return }
         self.pendingSeek = nil
+        guard self.player?.currentItem === item else { return }
+        partArrived(self)
+        videoMoves(self, arrived: true, seeked: notify && finished)
+        guard self.playsAfterSeek, !self.isPaused else { return }
+        self.playsAfterSeek = false
+        self.player?.play()
+        self.ensurePlaybackAudioSessionIfAudible()
       }
     }
   }
 
-  private func installPlayer(_ url: URL, seekTo: CMTime?) {
+  private func fillQueue(_ queuePlayer: AVQueuePlayer, _ url: URL) {
     let item = AVPlayerItem(url: url)
-    let queuePlayer = AVQueuePlayer()
     // Keep a finished item available for replay and let the system transport show Play.
     queuePlayer.actionAtItemEnd = isLooping ? .advance : .pause
-    queuePlayer.isMuted = isMuted
-    queuePlayer.volume = volume
-    // `play()` starts at this speed.
-    queuePlayer.defaultRate = rate
     if isLooping {
       looper = AVPlayerLooper(player: queuePlayer, templateItem: item)
     } else {
       queuePlayer.insert(item, after: nil)
     }
+  }
+
+  /// Replaces the items for another `loop`. The player keeps its speed, sound and play state, which
+  /// the person can have changed in the system controls.
+  private func requeue(_ player: AVQueuePlayer, keepTime: Bool) {
+    guard let url = resolveURL() else { return }
+    let target = resumeAt
+    let time = target ?? player.currentTime()
+    let notify = target != nil && pendingSeek?.notify == true
+    looper?.disableLooping()
+    looper = nil
+    player.removeAllItems()
+    fillQueue(player, url)
+    watchVideo(self, player, source, looper)
+    if keepTime && time.isNumeric { seek(player, to: time, notify: notify) }
+    // The end of the last seek went with its item.
+    if playsAfterSeek {
+      playsAfterSeek = false
+      player.play()
+    }
+  }
+
+  private func installPlayer(_ url: URL, seekTo: CMTime?, notify: Bool = false) {
+    let queuePlayer = AVQueuePlayer()
+    fillQueue(queuePlayer, url)
+    queuePlayer.isMuted = isMuted
+    queuePlayer.volume = volume
+    // `play()` starts at this speed.
+    queuePlayer.defaultRate = authoredRate
     player = queuePlayer
+    enterPart(self, queuePlayer)
+    watchVideo(self, queuePlayer, source, looper)
     updatePlayback(queuePlayer, layoutChanged: true)
     currentItemObserver = queuePlayer.observe(\.currentItem, options: [.initial, .new]) {
       [weak self] player, _ in
@@ -474,12 +583,17 @@ final class SceneVideoView: UIView {
       }
     }
     installForegroundObserverIfNeeded()
-    if let seekTo { seek(queuePlayer, to: seekTo) }
+    if playsPart(self) || seekTo != nil { seek(queuePlayer, to: seekTo ?? .zero, notify: notify) }
     if !isPaused { queuePlayer.play() }
+    if continuesInBackground { story.follow(queuePlayer) }
   }
 
   func ensurePlaybackAudioSessionIfAudible() {
-    guard !audioSessionActivated, isAudiblyPlaying else { return }
+    guard isAudiblyPlaying else {
+      audioSessionActivated = false
+      return
+    }
+    guard !audioSessionActivated else { return }
     let session = AVAudioSession.sharedInstance()
     do {
       try session.setCategory(.playback, options: MediaPlayback.mix ? [.mixWithOthers] : [])
@@ -497,7 +611,34 @@ private func presentVideoControls<T: UIView>(
   _ host: T, _ current: UIViewController?, _ player: AVPlayer?, _ picture: AVPlayerLayer
 ) -> UIViewController? { nil }
 
+// VideoReports.swift replaces these in an app that handles a playback event of a video.
+@MainActor
+private func watchVideo<T: UIView>(_: T, _: AVPlayer?, _: String, _: AVPlayerLooper?) {}
+@MainActor private func unwatchVideo<T: UIView>(_: T) {}
+@MainActor private func videoMoves<T: UIView>(_: T, arrived: Bool, seeked: Bool) {}
+
+// VideoPart.swift replaces these in an app that plays a part of a video.
+@MainActor private func takePart<T: UIView>(_: T, _ raw: String, _: UInt32) -> String { raw }
+@MainActor private func forgetPart<T: UIView>(_: T) {}
+@MainActor private func playsPart<T: UIView>(_: T) -> Bool { false }
+@MainActor private func enterPart<T: UIView>(_: T, _: AVPlayer?) {}
+@MainActor private func changePart<T: UIView>(_: T, paused: Bool) -> (
+  start: Double, goesOn: Bool
+)? { nil }
+@MainActor private func withinPart<T: UIView>(_: T, _ time: CMTime) -> CMTime { time }
+@MainActor private func partArrived<T: UIView>(_: T) {}
+@MainActor private func partRests<T: UIView>(_: T) -> Bool? { nil }
+
+// VideoPicture.swift replaces these in an app that can float a video.
+@MainActor private func videoFloats<T: UIView>(_: T) -> Bool { false }
+
 extension SessionView {
+  @inline(__always) private func reportVideo<T>(_: T, _: UInt32) {}
+  @inline(__always) private func readyPicture<T>(_: T, _: UInt32, _: UInt32) {}
+  @inline(__always) private func keepsPicture<T>(_: T) -> Bool { false }
+  @inline(__always) private func detachPicture<T>(_: T) {}
+  @inline(__always) private func floatVideo<T>(_: T?) {}
+
   func syncVideoFace(_ id: UInt32) {
     guard let snapshot = snapshot,
       let view = views[id] as? SceneVideoView
@@ -509,6 +650,8 @@ extension SessionView {
       : stringBytes {
         exact_snapshot_side_text(snapshot.raw, SceneTable.videomedia.rawValue, UInt64(id), $0)
       }
+    reportVideo(view, id)
+    readyPicture(view, id, row?.flags ?? 0)
     view.configure(
       source: source,
       flags: row?.flags ?? 1,
@@ -526,14 +669,18 @@ extension SessionView {
   }
 
   func retireVideoView(_ view: UIView, keepingDisplay: Bool) {
-    (view as? SceneVideoView)?.stop(keepingDisplay: keepingDisplay)
+    guard let video = view as? SceneVideoView, !keepsPicture(video) else { return }
+    video.stop(keepingDisplay: keepingDisplay)
   }
 
   func resetRecycledVideoView(_ view: UIView) {
-    (view as? SceneVideoView)?.resetRecycledVideo()
+    guard let video = view as? SceneVideoView else { return }
+    detachPicture(video)
+    video.resetRecycledVideo()
   }
 
   func disposeAllVideoViews() {
+    floatVideo(nil as UInt32?)
     for view in views.values { (view as? SceneVideoView)?.stop() }
   }
 }

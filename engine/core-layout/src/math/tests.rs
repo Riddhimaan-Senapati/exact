@@ -176,6 +176,15 @@ fn undefined_clamp_tracks_the_same_sources_as_the_calculation_tree() {
     assert_eq!(reads.get().window, expected);
 }
 
+/// A terminal's driver has no font to measure, and each of its lines is a row of 16 px.
+#[test]
+fn a_line_without_a_font_is_a_terminals_row() {
+    let doc = LayoutEnv::default();
+    let ops = [MathOp::Lh(2.)];
+    let value = eval_ops(&ops, 0, &doc, false, &mut |_| unreachable!());
+    assert_eq!(value, Some(LengthValue::Px(32.)));
+}
+
 #[test]
 fn restyling_a_table_keeps_its_tracks_and_placed_parts() {
     let mut driver = with_math(driver_all_without_inline(), |_, env, _, _| {
@@ -237,4 +246,170 @@ fn restyling_a_table_keeps_its_tracks_and_placed_parts() {
             [0, 200, width / 10 + 2, width / 10].map(|v| v * 64)
         );
     }
+}
+
+fn stored_calculations(driver: &CoreLayoutDriver) -> usize {
+    let state = driver.state_text();
+    let table = state.lines().find(|l| l.starts_with("calculations "));
+    table.unwrap().matches("CalcExpression").count()
+}
+
+/// Two boxes hold `max(0px, 10% + input)`. A refused write leaves both as they were, a box
+/// restyled with the value it has is unchanged, and values no box has any more leave no
+/// entries behind.
+#[test]
+fn a_shared_calculation_outlives_a_refused_write_and_releases_old_values() {
+    use MathOp::*;
+    let mut driver = with_math(driver_all_without_inline(), |_, env, signed, intern| {
+        let ops = [InputPx, PercentF64(10.), Sum(0, 2)];
+        eval_ops(&ops, 2, env, signed, intern)
+    })
+    .unwrap();
+    let driver = (&mut *driver as &mut dyn core::any::Any)
+        .downcast_mut::<CoreLayoutDriver>()
+        .unwrap();
+    let boxes = [1, 2].map(SlotId::initial);
+    let padded = |padding: StyleValue| {
+        let mut style = ComputedStyle::default();
+        style.padding[0] = padding;
+        style
+    };
+    let live = |px: f64| padded(StyleValue::MathPx(1, px.to_le_bytes()));
+    let flush = |driver: &mut CoreLayoutDriver| {
+        let source = TextSource::default();
+        driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
+    };
+    let write = |driver: &mut CoreLayoutDriver, style: &ComputedStyle| {
+        driver.begin();
+        driver.set_style(boxes[0], style).unwrap();
+        flush(driver);
+        while !driver.commit() {}
+    };
+    let paddings = |driver: &CoreLayoutDriver| boxes.map(|id| driver.scroll_padding(id).0[0]);
+    let space = Some(Constraints::new(390 * 64, 844 * 64));
+    driver.begin();
+    for id in boxes {
+        driver
+            .mount(id, None, LayoutKind::Scroll, &live(4.), "", space)
+            .unwrap();
+    }
+    flush(driver);
+    while !driver.commit() {}
+    let one = stored_calculations(driver);
+    write(driver, &live(8.));
+    write(driver, &live(4.));
+    let before = driver.state_text();
+    assert_eq!(paddings(driver), [43 * 64; 2]);
+
+    driver.begin();
+    driver.set_style(boxes[0], &live(-500.)).unwrap();
+    flush(driver);
+    assert_eq!(paddings(driver), [0, 43 * 64]);
+    while driver.rollback().is_none() {}
+    assert_eq!(driver.state_text(), before);
+
+    driver.begin();
+    assert!(!driver.restyle_slot(boxes[1]).unwrap());
+    while !driver.commit() {}
+    for px in 5..100 {
+        write(driver, &live(f64::from(px)));
+        assert_eq!(paddings(driver), [(39 + px) * 64, 43 * 64]);
+    }
+    // The one the other box keeps, the value a turn replaces and the value it writes.
+    assert_eq!(stored_calculations(driver), 3 * one);
+
+    // A fixed calculation is converted once for the boxes styled alike. What is kept of
+    // that conversion must not name a calculation released since.
+    for length in [64, 128, 192, 64, -100 * 64] {
+        let fixed = exact_core::style_ir::CalcExpr {
+            length,
+            basis_points: 1000,
+        };
+        write(driver, &padded(StyleValue::Calc(fixed)));
+        assert_eq!(paddings(driver), [(39 * 64 + length).max(0), 43 * 64]);
+    }
+}
+
+/// The limit at zero applies to the evaluated sum. It neither rounds the terms nor counts
+/// toward the nodes of the calculation.
+#[test]
+fn a_size_is_its_signed_sum_limited_at_zero() {
+    use MathOp::*;
+    let used = |ops: &[MathOp], basis: i32| {
+        [true, false].map(|signed| {
+            let mut table = CalcTable::default();
+            let doc = LayoutEnv::default();
+            let intern = &mut |c| table.insert_value(c);
+            let length = eval_ops(ops, ops.len() as u16 - 1, &doc, signed, intern)?;
+            let basis = Some(LayoutUnit::from_raw(basis));
+            Some(
+                resolve_length(length, basis, &table)
+                    .unwrap()
+                    .unwrap()
+                    .raw(),
+            )
+        })
+    };
+    for (ops, basis, offset) in [
+        // Single precision gives one unit less.
+        (
+            &[PercentF64(100.), Px(-33.34), Sum(0, 2)][..],
+            19_200_001,
+            19_197_867,
+        ),
+        (&[Calc(100., 0.7)], 19_200_001, 19_200_045),
+        (&[PercentF64(100.), Px(-33.34), Sum(0, 2)], 33 * 64, -21),
+        (&[Calc(50., -200.)], 100 * 64, -150 * 64),
+    ] {
+        assert_eq!(
+            used(ops, basis),
+            [Some(offset), Some(offset.max(0))],
+            "{ops:?}"
+        );
+    }
+    // A sum of n terms has 2n - 1 nodes, so 32 terms are the most.
+    let sum = |terms: u16| {
+        let mut ops = vec![Px(1.); usize::from(terms)];
+        ops[0] = PercentF64(50.);
+        ops.push(Sum(0, terms));
+        ops
+    };
+    assert_eq!(used(&sum(32), 100 * 64), [Some(81 * 64); 2]);
+    assert_eq!(used(&sum(33), 100 * 64), [None; 2]);
+}
+
+/// A fixed calculation takes the same limit at zero where a box uses it.
+#[test]
+fn a_negative_fixed_size_is_zero_and_a_negative_offset_stays() {
+    let negative = StyleValue::Calc(exact_core::style_ir::CalcExpr {
+        length: -200 * 64,
+        basis_points: 5000,
+    });
+    let mut root = ComputedStyle::default();
+    root.width = StyleValue::Length(100 * 64);
+    let mut child = ComputedStyle::default();
+    child.width = negative;
+    child.height = StyleValue::Length(10 * 64);
+    child.margin[3] = negative;
+    let ids = [1, 2].map(SlotId::initial);
+    let space = Constraints::new(300 * 64, 300 * 64);
+    let mut frame = Rect::default();
+    let mut driver = driver_all_without_inline();
+    driver.begin();
+    let kind = LayoutKind::Container;
+    driver
+        .mount(ids[0], None, kind, &root, "", Some(space))
+        .unwrap();
+    driver
+        .mount(ids[1], Some(ids[0]), kind, &child, "", None)
+        .unwrap();
+    driver
+        .flush_sync(&TextSource::default(), &mut |delta| {
+            if delta.id == ids[1] {
+                frame = delta.rect;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!([frame.x, frame.width], [-150 * 64, 0]);
 }

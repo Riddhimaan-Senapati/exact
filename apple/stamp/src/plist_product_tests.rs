@@ -247,6 +247,7 @@ fn plist_minimal_keeps_prebuilt_defaults_and_renders_parameterized_scene_delegat
     assert_eq!(opts.module_name, "ExactHello");
 
     let default_xml = render_info_plist(&opts);
+    assert!(default_xml.contains("<key>UILaunchScreen</key><dict/>"));
     assert!(default_xml.contains("<key>CFBundleExecutable</key><string>Hello</string>"));
     assert!(default_xml
         .contains("<key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string>"));
@@ -260,6 +261,15 @@ fn plist_minimal_keeps_prebuilt_defaults_and_renders_parameterized_scene_delegat
     assert!(xml.contains("<key>CFBundleDisplayName</key><string>R&amp;D</string>"));
     assert!(xml
         .contains("<key>UISceneDelegateClassName</key><string>Plant_Life.SceneDelegate</string>"));
+}
+
+#[test]
+fn a_launch_colour_is_named_in_the_launch_screen() {
+    let mut opts = PlistOptions::minimal("org.example.dusk", "Dusk");
+    opts.launch_colour = true;
+    assert!(render_info_plist(&opts).contains(
+        "<key>UILaunchScreen</key><dict><key>UIColorName</key><string>LaunchBackground</string></dict>"
+    ));
 }
 
 #[test]
@@ -280,26 +290,32 @@ fn manifest_background_tasks_derive_physical_slots_and_leave_plain_apps_unchange
             { "id": "index", "kind": "processing", "handler": "rebuildIndex", "constraints": { "network": "any" } },
             { "id": "outbox", "kind": "processing", "handler": "drainOutbox", "constraints": { "network": "connected" } },
             { "id": "vacuum", "kind": "processing", "handler": "vacuumDb", "constraints": { "network": "any", "ios": { "requiresExternalPower": true } } },
-            { "id": "backup", "kind": "processing", "handler": "backupMedia", "constraints": { "network": "unmetered", "ios": { "requiresExternalPower": true } } }
+            { "id": "backup", "kind": "processing", "handler": "backupMedia", "constraints": { "network": "unmetered", "ios": { "requiresExternalPower": true } } },
+            { "id": "nights", "kind": "module", "handler": "keepNights" }
         ]
     });
     let specs = background_tasks_from_manifest("com.example.dash", &manifest).unwrap();
-    assert_eq!(specs.len(), 6);
+    assert_eq!(specs.len(), 7);
+    // The system schedules no task of the app's own module.
+    let own = specs.iter().find(|s| s.id == "nights").unwrap();
+    assert_eq!(own.slot_identifier, None);
     assert_eq!(
         specs
             .iter()
             .find(|s| s.id == "vehicle")
             .unwrap()
-            .slot_identifier,
-        "com.example.dash.refresh"
+            .slot_identifier
+            .as_deref(),
+        Some("com.example.dash.refresh")
     );
     assert_eq!(
         specs
             .iter()
             .find(|s| s.id == "weather")
             .unwrap()
-            .slot_identifier,
-        "com.example.dash.refresh"
+            .slot_identifier
+            .as_deref(),
+        Some("com.example.dash.refresh")
     );
 
     let wired = PlistOptions::minimal("com.example.dash", "Dash")
@@ -337,6 +353,9 @@ fn manifest_background_tasks_derive_physical_slots_and_leave_plain_apps_unchange
             { "id": "vehicle", "kind": "refresh", "handler": "run", "unknown": 1 }
         ]}),
         serde_json::json!({ "background_tasks": [
+            { "id": "nights", "kind": "module", "handler": "run", "constraints": { "network": "any" } }
+        ]}),
+        serde_json::json!({ "background_tasks": [
             { "id": "vehicle", "kind": "refresh", "handler": "run", "constraints": null }
         ]}),
         serde_json::json!({ "background_tasks": [
@@ -352,4 +371,42 @@ fn manifest_background_tasks_derive_physical_slots_and_leave_plain_apps_unchange
             .with_background_tasks(&m)
             .is_err());
     }
+}
+
+#[test]
+fn shortcuts_keep_explicit_items_and_add_each_destination_once() {
+    let explicit = serde_json::json!({
+        "UIApplicationShortcutItemType": "deck",
+        "UIApplicationShortcutItemTitle": "My Deck",
+        "UIApplicationShortcutItemUserInfo": {"url":"/deck"}
+    });
+    let mut manifest = contract::Manifest::default();
+    manifest.json = serde_json::json!({
+        "host":{"ios":{"infoPlist":{"UIApplicationShortcutItems":[explicit]}}},
+        "shortcuts":[
+            {"name":"Deck","url":"/deck"},
+            {"name":"Long title","short_name":"Review & study","url":"/review",
+             "description":"Today","apple":{"symbol":"book"}},
+            {"name":"Next","url":"/next","description":""},
+            {"name":"Again","url":"/review"}
+        ]
+    });
+    let opts = PlistOptions::minimal("org.example.cards", "Cards")
+        .with_manifest(&manifest)
+        .unwrap();
+    let items = opts.info_keys["UIApplicationShortcutItems"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0], explicit);
+    assert_eq!(items[1]["UIApplicationShortcutItemTitle"], "Review & study");
+    assert_eq!(items[1]["UIApplicationShortcutItemSubtitle"], "Today");
+    assert_eq!(items[1]["UIApplicationShortcutItemIconSymbolName"], "book");
+    assert_eq!(items[2]["UIApplicationShortcutItemTitle"], "Next");
+    assert!(items[2].get("UIApplicationShortcutItemSubtitle").is_none());
+    assert_eq!(
+        items[1]["UIApplicationShortcutItemUserInfo"]["url"],
+        "/review"
+    );
+    assert!(render_info_plist(&opts).contains("Review &amp; study"));
 }

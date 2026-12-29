@@ -12,20 +12,14 @@ use std::path::Path;
 use tempfile::TempDir;
 
 #[test]
-fn shared_hosts_refuse_sampler_transport_and_midi() {
+fn shared_hosts_refuse_sequences_transport_and_midi() {
     let app = TempDir::new().unwrap();
     super::write_hello_app(
         app.path(),
         serde_json::json!({"app":{"id":"org.example.click","name":"Click"}}),
     );
-    fs::create_dir(app.path().join("assets")).unwrap();
-    fs::write(
-        app.path().join("assets/click.wav"),
-        include_bytes!("../../../../semantics/corpus/actions/assets/tick.wav"),
-    )
-    .unwrap();
     for source in [
-        "sound \"assets/click.wav\"\ncomponent App:\n  view:\n    text \"Ready\"\n",
+        "component App:\n  action hit:\n    sendMIDI(\"\", [144, 60, 100])\n  view:\n    button \"Hit\" press=hit\n",
         "type Status = { state: string }\ncomponent App:\n  resource status = exactTransport() as shape Status\n  view:\n    text status.state\n",
         "type Status = { state: string }\ncomponent App:\n  resource status = exactMIDI() as shape Status\n  view:\n    text status.state\n",
         "component App:\n  action connect:\n    requestMIDIAccess()\n  view:\n    button \"Connect\" press=connect\n",

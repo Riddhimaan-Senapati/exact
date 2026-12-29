@@ -63,7 +63,7 @@ pub fn roster(manifest: &Manifest) -> Result<Vec<String>, String> {
         .map(|name| match name.as_str() {
             Some(tag) if contract_lower::is_module_tag(tag) => Ok(tag.to_owned()),
             _ => Err(format!(
-                "app.json `modules`: {name} is not a lowercase custom-element name (LLP 1024 D1)"
+                "app.json `modules`: {name} is not a lowercase custom-element name"
             )),
         })
         .collect()
@@ -83,7 +83,8 @@ pub fn hatch_words(manifest: &Manifest) -> Result<Vec<String>, String> {
 }
 
 /// The platforms a hatch word may name (LLP 1075.003.000.001 §5).
-pub const HATCH_PLATFORMS: [&str; 7] = exact_plan::page::PLATFORMS;
+// The watch draws its own controls and admits no native hatch.
+pub const HATCH_PLATFORMS: &[&str] = exact_plan::page::PLATFORMS.split_last().unwrap().1;
 
 /// The words `platform`'s module handles (LLP 1075.003.000.001 §4.3, §5),
 /// sorted: every word of a plain list, and of the object form the words
@@ -553,7 +554,7 @@ fn hatch_table(manifest: &Manifest) -> Result<Vec<HatchRow>, String> {
         .map(|(word, on)| {
             if !contract_lower::dataset::is_word(word) {
                 return Err(format!(
-                    "app.json `hatches`: \"{word}\" is not a word: lowercase words of letters and digits joined by `-` (LLP 1075.003 Q2)"
+                    "app.json `hatches`: \"{word}\" is not a word: lowercase words of letters and digits joined by `-`"
                 ));
             }
             let listed = on.as_array().ok_or_else(|| {
@@ -629,10 +630,10 @@ fn words(manifest: &Manifest, kind: &Words) -> Result<Vec<String>, String> {
                 Ok(w.to_owned())
             }
             Some(w) if contract_lower::dataset::is_word(w) => Err(format!(
-                "app.json `{key}`: `{w}` is written by the web host on its own elements (LLP 1075.003 §3.3)"
+                "app.json `{key}`: `{w}` is written by the web host on its own elements"
             )),
             _ => Err(format!(
-                "app.json `{key}`: {word} is not a word: lowercase words of letters and digits joined by `-` (LLP 1075.003 Q2)"
+                "app.json `{key}`: {word} is not a word: lowercase words of letters and digits joined by `-`"
             )),
         })
         .collect()

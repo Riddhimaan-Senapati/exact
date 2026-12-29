@@ -93,6 +93,7 @@ final class NativeMount {
   }
 
   private var attachment: Attachment?
+  private(set) var events: ExactNativeEvents?
   var instance: ExactNativeInstance? { attachment?.instance }
   private weak var host: AppModuleHost?
   private var identifier: String?
@@ -170,7 +171,8 @@ final class NativeMount {
   func configure(
     owner: AnyObject, parent: ExactNativeView, node: UInt32, generation: UInt32,
     payload: String, accepted: Bool = false, deferMount: (() -> Void)? = nil,
-    measure: @escaping (CGSize) -> Void = { _ in },
+    shown: @escaping () -> Bool = { true },
+    measure: @escaping (CGSize, CGFloat?) -> Void = { _, _ in },
     deliver: @escaping (SceneNativeEvent, String) -> Void
   ) throws {
     let sep = payload.utf8.firstIndex(of: 0)
@@ -190,6 +192,20 @@ final class NativeMount {
     if let instance, unchanged, self.identifier == identifier {
       if !accepted { stage(host) }
       do {
+        // Applying a scene turns animations off, but a mounted view can start its own.
+        CATransaction.begin()
+        defer { CATransaction.commit() }
+        #if os(macOS)
+          // An animation group around the apply would animate every change of the update.
+          let animates = !NSAnimationContext.current.allowsImplicitAnimation
+        #else
+          let animates = host.animatesUpdates
+          let enabled = UIView.areAnimationsEnabled
+          if animates { UIView.setAnimationsEnabled(true) }
+          defer { UIView.setAnimationsEnabled(enabled) }
+        #endif
+        // UIKit starts no animation while layer actions are off, as they are beside a canvas.
+        if animates { CATransaction.setDisableActions(false) }
         try instance.setProps(props)
         #if !os(macOS)
           syncContainerMask(parent, instance.containerAutoresizingMask)
@@ -234,10 +250,12 @@ final class NativeMount {
           self.pendingEvents?.append { deliver(kind.scene, value) }
         }
       },
-      onIntrinsicSize: { [weak self] size in
+      onIntrinsicSize: { [weak self] size, firstBaseline in
         guard let self, self.nonce == mine else { return }
-        measure(size)
+        measure(size, firstBaseline)
       })
+    events.startFrames(on: module.context, while: shown)
+    self.events = events
     #if DEVELOPMENT
       let result = Result { try factory.create(module: module, props: props, events: events) }
       if case .failure(let error) = result, !reportedFailure {
@@ -292,8 +310,10 @@ final class NativeMount {
     attachment = Attachment(parent: parent, child: label, instance: nil)
   }
 
-  func teardown() {
+  func teardown(keepingDisplay: Bool = false) {
     nonce &+= 1
+    events?.endFrames()
+    events = nil
     pendingEvents = nil
     host = nil
     identifier = nil
@@ -306,6 +326,14 @@ final class NativeMount {
     guard let attachment else { return }
     self.attachment = nil
     if let parent = attachment.parent, attachment.child.superview === parent {
+      #if !os(macOS)
+        // A module can clear its view in destroy(). Leave UIKit the last presented frame.
+        if keepingDisplay, let picture = attachment.child.snapshotView(afterScreenUpdates: false) {
+          picture.frame = attachment.child.frame
+          picture.isUserInteractionEnabled = false
+          parent.addSubview(picture)
+        }
+      #endif
       attachment.child.removeFromSuperview()
     }
     attachment.instance?.destroy()

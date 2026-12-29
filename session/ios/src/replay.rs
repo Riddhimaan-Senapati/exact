@@ -33,7 +33,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 pub(super) enum CheckpointEdit {
     Rebuilt {
-        source: Option<String>,
+        sources: edit::Texts,
         design: Option<String>,
         input: Option<BuildInput>,
     },
@@ -72,7 +72,7 @@ impl Outcome {
         Some(match (record, answer) {
             (Record::Open(_), Answered::Opened(Ok(url))) => Self::Open(url.clone()),
             (
-                Record::Press(_) | Record::Type { .. } | Record::Back,
+                Record::Press(_) | Record::Action { .. } | Record::Type { .. } | Record::Back,
                 Answered::Input { verdict, through },
             ) => Self::Input(*verdict, through.clone()),
             (Record::Scroll { .. }, Answered::Scrolled { position, through }) => {
@@ -158,7 +158,10 @@ impl Ios {
                 let watch = releases::Releases::watch(&self.socket, notice);
                 self.releases = Some(watch.map_err(refused)?);
             }
-            let mut answer = self.exchange(&record);
+            let mut answer = match record {
+                Record::Drag { duration_ms, .. } => self.drag(&record, duration_ms),
+                _ => self.exchange(&record),
+            };
             if matches!(answer, Ok(Answered::Opened(Ok(_)))) {
                 self.live = true;
                 self.open_reused = Some(self.open_reused.is_some());
@@ -573,30 +576,25 @@ impl Ios {
         edits: &[CheckpointEdit],
     ) -> Result<Reopened, Box<Diagnostic>> {
         let private_source = self.captured_source().map_err(refused)?;
-        let (mut source, mut design, mut input) = (None, None, None);
+        let (mut sources, mut design, mut input) = (&edit::Texts::new(), None, None);
         let mut kept = edits;
         if let Some(index) = edits
             .iter()
             .rposition(|edit| matches!(edit, CheckpointEdit::Rebuilt { .. }))
         {
             let CheckpointEdit::Rebuilt {
-                source: text,
+                sources: texts,
                 design: tokens,
                 input: change,
             } = &edits[index]
             else {
                 unreachable!("found a rebuilt publication")
             };
-            (source, design, input) = (text.as_ref(), tokens.as_ref(), change.clone());
+            (sources, design, input) = (texts, tokens.as_ref(), change.clone());
             kept = &edits[index + 1..];
         }
         let product = self
-            .replacement(
-                &private_source,
-                source.map(String::as_str),
-                design.map(String::as_str),
-                input,
-            )
+            .replacement(&private_source, sources, design.map(String::as_str), input)
             .map_err(refused)?;
         let mut opens = 0;
         let reopened = self.with_candidate(product, |candidate, _| {
@@ -639,7 +637,7 @@ impl Ios {
         if let Some(CheckpointEdit::Kept { design: text, .. }) = kept.last() {
             design = Some(text);
         }
-        self.source = source.cloned();
+        self.sources = sources.clone();
         self.design = design.cloned();
         self.open_reused = (opens != 0).then_some(opens > 1);
         self.reinstalled = true;

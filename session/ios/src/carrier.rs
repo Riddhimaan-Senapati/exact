@@ -531,9 +531,11 @@ impl Ios {
                 Record::Open(_)
                     | Record::OpenLive(_)
                     | Record::Press(_)
+                    | Record::Action { .. }
                     | Record::Type { .. }
                     | Record::Back
                     | Record::Reply { .. }
+                    | Record::Drag { .. }
                     | Record::Scroll { .. }
                     | Record::Clock { .. }
             );

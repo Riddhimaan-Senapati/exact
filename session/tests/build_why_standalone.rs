@@ -1,7 +1,11 @@
 //! Read the receipts of two standalone bakes without starting a session.
 mod support;
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const BEFORE: &str = "component App\n  view\n    text \"Before\"\n";
 const AFTER: &str = "component App\n  view\n    text \"After\"\n";
@@ -132,20 +136,30 @@ fn standalone_build_why_holds_and_refuses_bad_records() {
             "the edit reached no artifact"
         );
 
-        let sidecar = fs::read_dir(&scratch.0)
+        let sidecar = fs::read_dir(scratch.0.join(".exact/web-builds"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| {
                 path.file_name()
                     .unwrap()
                     .to_string_lossy()
-                    .contains("exact-build")
+                    .starts_with(".exact-build-")
                     && serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["build"]
                         ["target"]
-                        == second.canonicalize().unwrap().to_str().unwrap()
+                        .as_str()
+                        .unwrap()
+                        .ends_with("second")
             })
             .expect("the sibling receipt addresses the accepted output");
         let bytes = fs::read(&sidecar).unwrap();
+        for (name, bytes) in
+            std::iter::once(("the record".into(), bytes.clone())).chain(snapshot(&second))
+        {
+            let text = String::from_utf8(bytes).unwrap();
+            let folder = scratch.0.file_name().unwrap().to_str().unwrap();
+            assert!(!text.contains(folder), "{name} names a private folder");
+            assert!(!text.contains("component App"), "{name} holds source text");
+        }
         let mut record: Value = serde_json::from_slice(&bytes).unwrap();
         record["build"]["steps"][0]["status"] = "reused".into();
         fs::write(&sidecar, serde_json::to_vec(&record).unwrap()).unwrap();
@@ -230,18 +244,33 @@ fn a_rebuild_replaces_only_what_the_last_build_wrote() {
     accepts(&why(&app, &out)).unwrap();
     assert_ne!(snapshot(&out), old, "the edit reached no artifact");
     let records = || {
-        let entries = fs::read_dir(&scratch.0).unwrap();
-        let mut hidden = entries
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.file_name().unwrap().as_encoded_bytes()[0] == b'.');
-        let record = hidden.next().unwrap();
-        assert_eq!(hidden.next(), None, "a replaced build left files behind");
-        record
+        let hidden = |dir: &Path| {
+            let entries = fs::read_dir(dir).unwrap();
+            let paths = entries.map(|entry| entry.unwrap().path());
+            let hidden = |path: &PathBuf| path.file_name().unwrap().as_encoded_bytes()[0] == b'.';
+            paths.filter(hidden).collect::<Vec<_>>()
+        };
+        let kept = scratch.0.join(".exact");
+        assert_eq!(hidden(&scratch.0), [kept.clone()], "a build left files");
+        let mut records = hidden(&kept.join("web-builds"));
+        records.retain(|path| !path.ends_with(".gitignore"));
+        let [record] = &records[..] else {
+            panic!("a replaced build left its record: {records:?}");
+        };
+        record.clone()
     };
-    // An upgraded toolchain still replaces its predecessor's output.
+    // An upgraded toolchain still replaces its predecessor's output. Earlier ones recorded
+    // absolute paths and the source text.
     let mut record: Value = serde_json::from_slice(&fs::read(records()).unwrap()).unwrap();
     record["toolchain"] = "another-revision".into();
+    record["app"] = app.canonicalize().unwrap().to_str().into();
+    record["build"]["target"] = out.canonicalize().unwrap().to_str().into();
+    record["inputs"]["app.contract"] = serde_json::json!({"text": AFTER});
     fs::write(records(), serde_json::to_vec(&record).unwrap()).unwrap();
+    assert!(bake(&app, &out, &[]).status.success());
+    // Earlier ones also wrote the record beside the output. A rebuild removes it.
+    let record = records();
+    fs::rename(&record, scratch.0.join(record.file_name().unwrap())).unwrap();
     assert!(bake(&app, &out, &[]).status.success());
     records();
 
@@ -270,9 +299,19 @@ fn a_rebuild_replaces_only_what_the_last_build_wrote() {
     fs::write(&index, page).unwrap();
     assert!(bake(&app, &out, &[]).status.success());
     fs::write(out.join("CNAME"), "example.com").unwrap();
-    refuse(&app, &out, "files were added");
-    fs::create_dir(scratch.0.join("unrelated")).unwrap();
-    refuse(&app, &scratch.0.join("unrelated"), "no build record");
+    refuse(&app, &out, "did not write CNAME");
+    let text = String::from_utf8(bake(&app, &out, &[]).stdout).unwrap();
+    assert!(
+        text.contains("error[web.environment] environment\n"),
+        "{text}"
+    );
+    fs::remove_file(out.join("CNAME")).unwrap();
+    assert!(bake(&app, &out, &[]).status.success());
+    records();
+    let unrelated = scratch.0.join("unrelated");
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join("notes.txt"), "mine").unwrap();
+    refuse(&app, &unrelated, "holds notes.txt but has no record");
 }
 
 #[test]

@@ -13,6 +13,44 @@ func suppressLayerActions(_ layer: CALayer) {
   if layer.actions == nil { layer.actions = disabledLayerActions }
 }
 
+extension CALayer {
+  /// Resizes a layer that fills `face` on the clocks that resize the face. Core Animation moves
+  /// a sublayer with its parent but does not resize it.
+  func followSize(of face: CALayer) {
+    for (size, place, origin) in [
+      ("bounds.size.width", "position.x", position.x - bounds.width / 2),
+      ("bounds.size.height", "position.y", position.y - bounds.height / 2),
+    ] {
+      let names = ["exact." + size, "exact." + place]
+      guard let track = face.animation(forKey: names[0]) as? CABasicAnimation,
+        let from = track.fromValue as? CGFloat, let to = track.toValue as? CGFloat,
+        let move = track.copy() as? CABasicAnimation
+      else {
+        for name in names { removeAnimation(forKey: name) }
+        continue
+      }
+      (move.keyPath, move.fromValue, move.toValue) = (place, origin + from / 2, origin + to / 2)
+      if let running = animation(forKey: names[1]) as? CABasicAnimation,
+        running.beginTime == move.beginTime, running.toValue as? CGFloat == origin + to / 2
+      {
+        continue
+      }
+      add(track, forKey: names[0])
+      add(move, forKey: names[1])
+    }
+  }
+}
+
+private func sharePagePan(_: some UIScrollView, _: CGPoint, _ hit: UIView?, _: UIEvent?) -> UIView?
+{ hit }
+
+#if FIELD
+  private func endAnimations(_ layer: CALayer) {
+    layer.removeAllAnimations()
+    layer.sublayers?.forEach(endAnimations)
+  }
+#endif
+
 final class SceneScroll: SceneScrollBase {
   weak var host: SessionView?
   var hasClipMask = false
@@ -60,12 +98,24 @@ final class SceneScroll: SceneScrollBase {
         #endif
         notifyScrollRebalanceImages(host)
       }
+      if origin != oldValue.origin { uniformScrollHook(self) }
     }
   }
   override func layoutSubviews() {
     super.layoutSubviews()
     if hasClipMask { host?.clip(UInt32(tag), self) }
   }
+  #if FIELD
+    // UIKit can move an edge effect and then remove it in one keyboard animation. Core Animation
+    // sometimes reports two starts and one end for a layer that left the window. A UI test then
+    // waits a minute for the other end before each step.
+    override func willRemoveSubview(_ view: UIView) {
+      super.willRemoveSubview(view)
+      if UIView.areAnimationsEnabled, UIView.inheritedAnimationDuration > 0 {
+        endAnimations(view.layer)
+      }
+    }
+  #endif
   // Include wrapper backgrounds and shadows, leaving UIKit's own layers in place.
   func sceneContentLayers() -> Set<CALayer> {
     guard let host, let snapshot = host.snapshot else { return [] }
@@ -92,15 +142,11 @@ final class SceneScroll: SceneScrollBase {
     }
   }
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    sceneHit(self, point, event)
+    sharePagePan(self, point, sceneHit(self, point, event), event)
   }
   private var searchesForFocus: Bool {
-    if hasReorderGrips(self) { return true }
-    guard hasFocusableChildren else { return false }
-    if #available(iOS 15.0, *), window?.windowScene?.focusSystem?.focusedItem == nil {
-      return false
-    }
-    return true
+    hasReorderGrips(self)
+      || hasFocusableChildren && window?.windowScene?.focusSystem?.focusedItem != nil
   }
   override var preferredFocusEnvironments: [any UIFocusEnvironment] {
     searchesForFocus ? super.preferredFocusEnvironments : []
@@ -113,13 +159,6 @@ final class SceneScroll: SceneScrollBase {
 #if BOX_PAINT && SCROLL
   @MainActor func scrollBorder(_ view: UIView?) -> CGFloat {
     (view as? SceneScroll)?.portBorder ?? 0
-  }
-
-  extension SessionView {
-    func portBorder(_ scroll: UIScrollView) -> CGFloat { scrollBorder(scroll) }
-    func retainedBorder(_ id: UInt32, whole: Bool) -> CGFloat {
-      whole ? 0 : scrollBorder(views[id])
-    }
   }
 
   @MainActor func scrollBacking(_ view: UIView, _ rect: CGRect) -> CGRect {
@@ -135,10 +174,10 @@ class SceneControl: SceneControlBase {
   }
   var slop = UIEdgeInsets.zero
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    sceneHit(self, point, event)
+    menuHitHook(self, sceneHit(self, point, event))
   }
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    bounds.inset(by: slop).contains(point)
+    bounds.inset(by: slop).contains(point) && leafClipContains(self, point)
   }
 }
 private let boxCorners: [CACornerMask] = [
@@ -163,6 +202,12 @@ class SceneBox: UIView {
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
   }
+  // UIKit searches for focus again when views come and go. Empty boxes cannot take it. UIKit logs
+  // each view that overrides `focusItems(in:)`, so a box has no container instead.
+  override var focusItemContainer: (any UIFocusItemContainer)? {
+    let bare = subviews.allSatisfy { type(of: $0) == SceneBox.self && $0.subviews.isEmpty }
+    return bare ? nil : super.focusItemContainer
+  }
 }
 #if !VISUAL_STYLE
   @MainActor private func cssCanTraverse(_ view: UIView) -> Bool {
@@ -176,11 +221,12 @@ private func sceneHitChild(
   _ scrollSurface: inout UIView?
 ) -> UIView? {
   let p = child.convert(point, from: view)
+  guard leafClipContains(child, p) else { return nil }
   if !mayHit(child, p, event) { return nil }
   guard
-    let hit =
-      takesSceneHit(child) ? sceneHit(child, p, event) : child.hitTest(p, with: event),
-    cssCanReceive(hit)
+    let target = contextLabel(child, p, event)
+      ?? (takesSceneHit(child) ? sceneHit(child, p, event) : child.hitTest(p, with: event)),
+    cssCanReceive(target), let hit = menuHitHook(child, target)
   else { return nil }
   let panSurface = (event?.type ?? .touches) == .touches && isSceneScrollSurface(hit)
   if panSurface && resolvingLocalDrop(hit) { return hit }
@@ -221,6 +267,7 @@ private let sceneScrollHitTest = class_getMethodImplementation(SceneScroll.self,
   if view.isHidden { return false }
   if view.point(inside: point, with: event) { return true }
   if view.clipsToBounds { return false }
+  if inScrollMargin(view, point) { return false }
   if remaining == 0 { return true }
   // Convert the point in the same direction as the full walk, even for a singular transform.
   if let mask = view.layer.mask as? CAShapeLayer, let path = mask.path {
@@ -252,10 +299,12 @@ func sceneHitOrder(_ count: Int, depth: (Int) -> CGFloat) -> [Int]? {
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   guard cssCanTraverse(view) else { return nil }
   let inside = view.point(inside: point, with: event)
-  if !inside && view.clipsToBounds { return nil }
+  let inMargin = inScrollMargin(view, point)
+  if !inside && (view.clipsToBounds || inMargin) { return nil }
   let mask = view.layer.mask as? CAShapeLayer
   let clipped =
-    ((view as? SceneScroll)?.portBorder ?? 0 > 0 && view.clipsToBounds
+    inMargin
+    || ((view as? SceneScroll)?.portBorder ?? 0 > 0 && view.clipsToBounds
       && !view.bounds.contains(point))
     || (mask.flatMap { m in m.path.map { !$0.contains(view.layer.convert(point, to: m)) } }
       ?? inBoundsClipCutout(view.layer, point))
@@ -276,7 +325,8 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   func ignoresTouch(_ node: ExactSceneNode) -> Bool {
     !(inside && !clipped && hasMenuInteraction(view))
       && node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
-      && !hasGestureBridge(view)
+      && !hasGestureBridge(view) && !hasPointer(view) && !contextBox(view, node, event)
+      && !takesKeyFocus(view)
   }
   #if HOVER
     if let hover = view.gestureRecognizers?.first(where: { $0 is SceneHover }) as? SceneHover,
@@ -286,7 +336,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
       if view is SceneBox || view is UILabel, ignoresTouch(node) { return nil }
     }
   #endif
-  if isInlineLabel(view) { return nil }
+  if isInlineLabel(view) { return hoverHit(view, point, event) }
   if let box = view as? SceneBox, let node = box.host?.snapshot?.node(UInt32(box.tag)) {
     return ignoresTouch(node) ? nil : hitSelf()
   }
@@ -311,7 +361,8 @@ extension SessionView {
   #endif
   func packedColour(_ light: UInt32, _ dark: UInt32, in traits: UITraitCollection? = nil) -> UIColor
   {
-    rgbaColor((traits ?? traitCollection).userInterfaceStyle == .dark ? dark : light)
+    let (light, dark) = systemPair(self, light, dark)
+    return rgbaColor((traits ?? traitCollection).userInterfaceStyle == .dark ? dark : light)
   }
   func dynamicColor(_ light: UInt32, _ dark: UInt32) -> UIColor {
     let k = (UInt64(light) << 32) | UInt64(dark)
@@ -327,8 +378,8 @@ extension SessionView {
   func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
     // Style can precede placement. Take the size from the same publication as the clip and paint.
     var bounds = view.bounds
-    if view is SceneBox || view is SceneControl || isVectorViewHook(self, view)
-      || isNativeViewHook(self, view),
+    if view is SceneBox || view is SceneControl || isGlyphTextHook(self, view)
+      || isVectorViewHook(self, view) || isNativeViewHook(self, view),
       let node = snapshot?.node(id)
     {
       bounds.size = node.frame.size
@@ -446,8 +497,11 @@ extension SessionView {
   func clip(_ id: UInt32, _ view: UIView) {
     let r: ExactSceneClipRect? = snapshot?.row(id, .cliprect)
     let scroll = view as? SceneScroll
-    let layer = view.layer
-    let boundsClipping = view is SceneBox || isVectorViewHook(self, view)
+    if paintScrollMargin(self, id, scroll, r, scroll?.portBorder ?? 0) { return }
+    let layer = boxEdgeContent(view).layer
+    // Glyphs draw in the paragraph's own backing store, which ends at the same bounds.
+    let boundsClipping =
+      view is SceneBox || isGlyphTextHook(self, view) || isVectorViewHook(self, view)
     let clipToBounds = r != nil && !hasGlassRoom(scroll)
     if let scroll, scroll.clipsToBounds != clipToBounds { scroll.clipsToBounds = clipToBounds }
     func clearMask(_ radius: CGFloat = 0, _ corners: CACornerMask? = nil) {
@@ -477,25 +531,25 @@ extension SessionView {
       }
     #endif
     let border = scroll?.portBorder ?? 0
-    #if BOX_PAINT
-      if scroll != nil, clipToBounds {
-        let width = border > 0 ? view.bounds.width : stripClipWidth(view, view.bounds.width)
-        // A fractional column can round either edge at placement. During a
-        // resize, keep the exact mask until the mounted port fits the clip.
-        let size = CGSize(width: CGFloat(r.width), height: CGFloat(r.height))
-        let port = CGSize(width: width, height: view.bounds.height)
-        let full = r.x == 0 && r.y == 0 && snapshot?.node(id)?.frame.size == size
-        if border > 0 || full,
-          size == port || placement(id)?.1.insetBy(dx: border, dy: border).size == port
-        {
-          if !rounded { return clearMask() }
+    if scroll != nil, clipToBounds {
+      let width = border > 0 ? view.bounds.width : stripClipWidth(view, view.bounds.width)
+      // A fractional column can round either edge at placement. During a
+      // resize, keep the exact mask until the mounted port fits the clip.
+      let size = CGSize(width: CGFloat(r.width), height: CGFloat(r.height))
+      let port = CGSize(width: width, height: view.bounds.height)
+      let full = r.x == 0 && r.y == 0 && snapshot?.node(id)?.frame.size == size
+      if border > 0 || full,
+        size == port || placement(id)?.1.insetBy(dx: border, dy: border).size == port
+      {
+        if !rounded { return clearMask() }
+        #if BOX_PAINT
           if let paint = layers[id], paint.mask == nil, paint.cornerRadius > 0 {
             if layer.cornerCurve != paint.cornerCurve { layer.cornerCurve = paint.cornerCurve }
             return clearMask(max(0, paint.cornerRadius - border), paint.maskedCorners)
           }
-        }
+        #endif
       }
-    #endif
+    }
     let bounds = paintBounds(id, view)
     // A glass press can temporarily extend the clip past the native port.
     let rect = CGRect(
@@ -513,17 +567,36 @@ extension SessionView {
     }
     let mask = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
     suppressLayerActions(mask)
+    let continuous =
+      rounded && cornerCurveHook(self, id) == .continuous
+      ? boundsClip(CGRect(origin: .zero, size: rect.size), inner, rect.size) : nil
+    // Keep the path in view coordinates for hit tests and clip-path intersections.
     mask.frame = bounds
     mask.path =
-      inner.map { roundedBoxPath(rect.minX, rect.minY, rect.width, rect.height, $0) }
+      inner.map { roundedBoxPath(rect.minX, rect.minY, rect.width, rect.height, $0, inset: true) }
       ?? CGPath(rect: rect, transform: nil)
+    if let continuous, continuous.radius > 0 {
+      let face = mask.sublayers?.first ?? CALayer()
+      suppressLayerActions(face)
+      face.frame = rect
+      face.backgroundColor = UIColor.black.cgColor
+      face.cornerCurve = .continuous
+      face.cornerRadius = continuous.radius
+      face.maskedCorners = continuous.corners
+      mask.fillColor = nil
+      if face.superlayer == nil { mask.addSublayer(face) }
+    } else {
+      mask.sublayers?.first?.removeFromSuperlayer()
+      mask.fillColor = UIColor.black.cgColor
+    }
     if layer.cornerRadius != 0 { layer.cornerRadius = 0 }
     if layer.mask !== mask { layer.mask = mask }
     scroll?.hasClipMask = true
   }
   func labelInk(_ ink: ExactSceneTextColour?) -> UIColor {
     guard let ink else { return .label }
-    return dynamicColor(ink.light, ink.dark)
+    let pair = systemPair(self, ink.light, ink.dark)
+    return dynamicColor(pair.0, pair.1)
   }
   // UIKit samples the front content at zero for its scroll edges. Positive
   // depths cover the edge, and moving the entire stack below zero changes
@@ -559,18 +632,19 @@ extension SessionView {
     CGFloat((snapshot.row(id, .paintorder) as ExactScenePaintOrder?)?.rank ?? 0)
   }
 
-  // The nearest positioned wrapper supplies the rank up to the next mounted parent.
+  // The nearest nonzero rank applies, up to the next mounted parent. A box that only
+  // holds its children's `order` has rank 0 and takes the rank of a positioned wrapper.
   func mountedRank(_ id: UInt32, _ snapshot: Snapshot) -> CGFloat {
     guard !paintOrderNodes.isEmpty else { return 0 }
     var node = id
-    var rank: CGFloat?
+    var rank: CGFloat = 0
     while true {
       // UIKit inserts its preview beside the results. Only ranks inside that controller apply.
-      if resultParent(self, node) != nil { return rank ?? 0 }
-      if rank == nil, paintOrderNodes.contains(node) { rank = paintRank(node, snapshot) }
-      guard let parent = UInt32(exactly: snapshot.parent(node)) else { return rank ?? 0 }
+      if resultParent(self, node) != nil { return rank }
+      if rank == 0, paintOrderNodes.contains(node) { rank = paintRank(node, snapshot) }
+      guard let parent = UInt32(exactly: snapshot.parent(node)) else { return rank }
       if let owner = views[parent] {
-        return (rank ?? 0) - ((owner as? SceneScroll)?.topPaintRank ?? 0)
+        return rank - ((owner as? SceneScroll)?.topPaintRank ?? 0)
       }
       node = parent
     }
@@ -603,10 +677,14 @@ extension SessionView {
   }
   func style(_ id: UInt32) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
-    defer { paintGroupedLines(self, id) }
-    defer { paintFitSheet(self, id) }
-    defer { paintInspectorSheet(self, id) }
-    defer { syncGradient(self, id, snapshot) }
+    prepareLeafClip(self, id)
+    defer { applyLeafClip(self, id) }
+    // Last, over all that the box paints.
+    defer { scrollGroundHook(self, id) }
+    defer { refreshDirectPaint(id) }
+    #if !UNIFORM
+      defer { syncGradient(self, id, snapshot) }
+    #endif
     defer { boxShadowFaceHook(self, id) }
     let z = applyPaintOrder(id, snapshot)
     if let view = views[id] {
@@ -627,9 +705,10 @@ extension SessionView {
     }
     func directBackground(_ color: UIColor?, _ radius: CGFloat = 0) {
       guard let view = views[id], view is SceneBox || view is UILabel else { return }
-      let layer = view.layer
+      let target = boxEdgeFace(view)
+      let layer = target.layer
       if view is SceneBox {
-        if view.backgroundColor != color { view.backgroundColor = color }
+        if target.backgroundColor != color { target.backgroundColor = color }
         if color == nil {
           if layer.backgroundColor != nil { layer.backgroundColor = nil }
           return
@@ -637,11 +716,11 @@ extension SessionView {
       } else {
         let cg = color?.resolvedColor(with: traitCollection).cgColor
         if layer.backgroundColor != cg { layer.backgroundColor = cg }
-        let clip = radius > 0 || clipsTextInk(self, id)
+        let clip = (radius > 0 && !castsDropShadow(snapshot, id)) || clipsTextInk(self, id)
         if layer.masksToBounds != clip { layer.masksToBounds = clip }
       }
       if layer.cornerRadius != radius { layer.cornerRadius = radius }
-      if radius > 0 && layer.cornerCurve != .circular { layer.cornerCurve = .circular }
+      shapePaintCorners(id)
     }
     guard var p: ExactScenePaint = snapshot.row(id, .paint) else {
       clearAccent(self, id)
@@ -649,9 +728,19 @@ extension SessionView {
       if views[id] != nil { removePaintLayer(id) }
       return clipPaintCorners(id, nil)
     }
+    #if UNIFORM
+      if !UniformPages.isGround(self, id, p) {
+        guard let view = views[id] else { return removePaintLayer(id) }
+        if UniformPages.draws(view) { p.removeInk() }
+      }
+    #endif
+    if sheetMaterial(self, id) {
+      (p.background_light, p.background_dark) = (0, 0)
+    }
     adjustInspectorPaint(self, id, &p)
     adjustSidebarPaint(self, id, &p)
     dimAccent(self, id, &p)
+    resolveSystemBackground(self, &p)
     let (fill, separator) = groupedColours(self, id, p)
     #if COLOUR_SCOPES
       let solidDirect = p.background_light == p.background_dark || views[id] is SceneBox
@@ -659,7 +748,8 @@ extension SessionView {
       let solidDirect = true
     #endif
     if solidDirect, let view = views[id], view is SceneBox || view is UILabel,
-      !separateTextPaint(self, view), view.layer.mask == nil,
+      !separateTextPaint(self, view), !(view is UILabel && castsTextShadow(snapshot, id)),
+      boxEdgeContent(view).layer.mask == nil,
       p.top == 0 && p.right == 0 && p.bottom == 0 && p.left == 0
         && p.top_left_x == p.top_left_y && p.top_left_x == p.top_right_x
         && p.top_left_x == p.top_right_y && p.top_left_x == p.bottom_right_x
@@ -668,12 +758,8 @@ extension SessionView {
     {
       removePaintLayer(id)
       let r = min(CGFloat(max(0, p.top_left_x)), min(n.frame.width, n.frame.height) / 2)
-      if let fill {
-        directBackground(fill, r)
-      } else {
-        directBackground(dynamicColor(p.background_light, p.background_dark), r)
-      }
-      clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)
+      directBackground(fill ?? dynamicColor(p.background_light, p.background_dark), r)
+      clipMaterialCornersHook(self, id, r > 0 ? boxEdgeFace(view).layer : nil)
       return
     }
     directBackground(nil)
@@ -710,8 +796,32 @@ extension SessionView {
       }
     }
     paint(p, n.frame.size, on: layer, fill: fill, separator: separator, in: traits)
+    shapePaintCorners(id)
     clipPaintCorners(id, layer)
   }
+
+  func shapeCorners(_ id: UInt32) {
+    shapePaintCorners(id)
+    guard let view = views[id], boxEdgeContent(view).layer.mask != nil,
+      let _: ExactSceneClipRect = snapshot?.row(id, .cliprect)
+    else { return }
+    prepareLeafClip(self, id)
+    clip(id, view)
+    applyLeafClip(self, id)
+  }
+
+  /// Sets the curve of the box's rounded layers: its paint, and the view that clips to it.
+  /// A layer can come from a pool, and a new one starts with the continuous curve.
+  private func shapePaintCorners(_ id: UInt32) {
+    func shape(_ layer: CALayer?) {
+      guard let layer, layer.cornerRadius > 0 else { return }
+      let curve = cornerCurveHook(self, id)
+      if layer.cornerCurve != curve { layer.cornerCurve = curve }
+    }
+    shape(layers[id])
+    if let view = views[id] { shape(boxEdgeFace(view).layer) }
+  }
+
   private func clipPaintCorners(_ id: UInt32, _ layer: CALayer?) {
     #if IMAGES
       (views[id] as? SceneImageView)?.clipCorners(from: layer)
@@ -744,17 +854,14 @@ extension SessionView {
     return result
   }
   func refreshDirectPaint(_ id: UInt32) {
-    paintGroupedLines(self, id)
-    paintFitSheet(self, id)
     paintInspectorSheet(self, id)
+    paintFitSheet(self, id)
+    paintGroupedLines(self, id)
   }
   func refreshStyles() {
     for id in Set(views.keys).union(layers.keys) { style(id) }
-    refreshRadioGroups(self)
-    refreshHeaderGrounds(self)
-    refreshMaterialAppearanceHook(self)
-    refreshBoxShadowAppearanceHook(self)
-    refreshMotionAppearanceHook(self)
+    refreshLinkedStyles(self)
+    refreshChromeBadges(self, nil, nil)
   }
   func paint(
     _ p: ExactScenePaint, _ size: CGSize, on layer: CALayer, fill: UIColor? = nil,
@@ -762,7 +869,9 @@ extension SessionView {
   ) {
     let traits = appearance ?? traitCollection
     let scheme = traits.userInterfaceStyle.rawValue
-    let colour: (UInt32, UInt32) -> UIColor = { self.packedColour($0, $1, in: traits) }
+    let colour: (UInt32, UInt32) -> UIColor = {
+      rgbaColor(traits.userInterfaceStyle == .dark ? $1 : $0)
+    }
     let key = ObjectIdentifier(layer)
     let patterns = borderPatternsHook(self, p)
     let resolved = fill?.resolvedColor(with: traits).cgColor
@@ -804,8 +913,8 @@ extension SessionView {
           ?? colour(colours[first].0, colours[first].1).cgColor
       layer.cornerRadius = native ? min(scaled, halfShortest) : 0
       if native {
-        (layer.cornerCurve, layer.mask, layer.backgroundColor) = (
-          .circular, nil, resolved ?? colour(p.background_light, p.background_dark).cgColor
+        (layer.mask, layer.backgroundColor) = (
+          nil, resolved ?? colour(p.background_light, p.background_dark).cgColor
         )
       }
       let old = layer.sublayers ?? []
@@ -829,7 +938,8 @@ extension SessionView {
             let edge =
               index < old.count && type(of: old[index]) == CALayer.self ? old[index] : CALayer()
             suppressLayerActions(edge)
-            (edge.frame, edge.backgroundColor) = (rects[side], ink)
+            frameLayer(edge, rects[side])
+            edge.backgroundColor = ink
             return edge
           })
       }
@@ -838,15 +948,11 @@ extension SessionView {
       let useMask = true
     #endif
     let pt: (CGFloat, CGFloat) -> CGPoint = CGPoint.init
-    func path(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: Radii) -> CGPath {
-      let s = radiusScale(r, w, h)
-      return roundedBoxPath(x, y, w, h, r.map { ($0.0 * s, $0.1 * s) })
-    }
     if useMask {
       let mask = CAShapeLayer()
       suppressLayerActions(mask)
       (mask.frame, mask.contentsScale, mask.path) = (
-        layer.bounds, layer.contentsScale, path(0, 0, w, h, radii)
+        layer.bounds, layer.contentsScale, roundedBoxPath(0, 0, w, h, radii)
       )
       (layer.mask, layer.backgroundColor) = (
         mask, resolved ?? colour(p.background_light, p.background_dark).cgColor
@@ -858,9 +964,11 @@ extension SessionView {
     if useMask {
       ring.addRect(CGRect(origin: .zero, size: size))
     } else {
-      ring.addPath(path(0, 0, w, h, radii))
+      ring.addPath(roundedBoxPath(0, 0, w, h, radii))
     }
-    if w > l + r && h > t + b { ring.addPath(path(l, t, w - l - r, h - t - b, innerRadii)) }
+    if w > l + r && h > t + b {
+      ring.addPath(roundedBoxPath(l, t, w - l - r, h - t - b, innerRadii, inset: true))
+    }
     #if BOX_PAINT
       if native {
         let edge = (old.first?.mask == nil ? old.first as? CAShapeLayer : nil) ?? CAShapeLayer()
@@ -906,19 +1014,14 @@ extension SessionView {
 @MainActor func opaqueGroundColor(of layer: CALayer, in traits: UITraitCollection) -> UIColor? {
   if let view = layer.delegate as? UIView, let bg = view.backgroundColor {
     let style = view.overrideUserInterfaceStyle
-    let effective: UITraitCollection
     if style == .unspecified {
       let light = bg.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)).cgColor
       let dark = bg.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).cgColor
       if light.alpha == 1 && dark.alpha == 1 { return bg }
-      effective = traits
-    } else if #available(iOS 17, *) {
-      effective = traits.modifyingTraits { $0.userInterfaceStyle = style }
-    } else {
-      effective = UITraitCollection(traitsFrom: [
-        traits, UITraitCollection(userInterfaceStyle: style),
-      ])
     }
+    let effective =
+      style == .unspecified
+      ? traits : UITraitCollection(traitsFrom: [traits, .init(userInterfaceStyle: style)])
     let resolved = bg.resolvedColor(with: effective).cgColor
     return resolved.alpha == 1 ? UIColor(cgColor: resolved) : nil
   }
@@ -948,7 +1051,7 @@ private func boundsClip(_ r: CGRect, _ inner: Radii?, _ s: CGSize) -> (
   else { return nil }
   return (radius, CACornerMask(inner.indices.filter { inner[$0].0 > 0 }.map { boxCorners[$0] }))
 }
-private func paintRadii(_ p: ExactScenePaint) -> Radii {
+func paintRadii(_ p: ExactScenePaint) -> Radii {
   [
     (p.top_left_x, p.top_left_y), (p.top_right_x, p.top_right_y),
     (p.bottom_right_x, p.bottom_right_y), (p.bottom_left_x, p.bottom_left_y),
@@ -958,6 +1061,18 @@ func radiusScale(_ r: Radii, _ w: CGFloat, _ h: CGFloat) -> CGFloat {
   let x = max(r[0].0 + r[1].0, r[3].0 + r[2].0)
   let y = max(r[0].1 + r[3].1, r[1].1 + r[2].1)
   return min(1, x > 0 ? w / x : 1, y > 0 ? h / y : 1)
+}
+extension SessionView {
+  /// The horizontal radii that fit the published box, clockwise from the top left.
+  func fittedCorners(_ id: UInt32) -> [CGFloat]? {
+    guard let size = snapshot?.node(id)?.frame.size,
+      let paint: ExactScenePaint = snapshot?.row(id, .paint)
+    else { return nil }
+    let radii = paintRadii(paint)
+    let scale = radiusScale(radii, size.width, size.height)
+    let fitted = radii.map { $0.0 * scale }
+    return fitted.contains { $0 > 0 } ? fitted : nil
+  }
 }
 func insetRadii(_ r: Radii, _ p: ExactScenePaint, _ scale: CGFloat) -> Radii {
   r.indices.map { i in
@@ -969,9 +1084,10 @@ func insetRadii(_ r: Radii, _ p: ExactScenePaint, _ scale: CGFloat) -> Radii {
   }
 }
 func roundedBoxPath(
-  _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: Radii
+  _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: Radii, inset: Bool = false
 ) -> CGPath {
-  let factor = radiusScale(r, w, h)
+  let fit = radiusScale(r, w, h)
+  let factor = inset ? 1 : fit
   let b = UIBezierPath()
   func corner(_ x: CGFloat, _ y: CGFloat, from start: CGPoint, to end: CGPoint) {
     func offset(_ v: CGPoint, _ scale: CGFloat) -> CGPoint {
@@ -990,30 +1106,43 @@ func roundedBoxPath(
   corner(x, y1, from: .init(x: r[3].0, y: 0), to: .init(x: 0, y: -r[3].1))
   corner(x, y, from: .init(x: 0, y: r[0].1), to: .init(x: r[0].0, y: 0))
   b.close()
+  // The inset already follows the fitted outer corners. Trim any arc
+  // that reaches across the opposite border without moving its centre.
+  if inset && fit < 1 {
+    return b.cgPath.intersection(
+      CGPath(rect: CGRect(x: x, y: y, width: w, height: h), transform: nil))
+  }
   return b.cgPath
 }
 private func clipVideoCornersHook(_: some UIView, _: UInt32, _: CALayer?) {}
 private func clipNativeViewCornersHook(_: some UIView, _: UInt32, _: CALayer?) {}
 private func isVideoViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
+private func isGlyphTextHook(_: some UIView, _: UIView) -> Bool { false }
 private func isVectorViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func hasReorderGrips(_: some UIView) -> Bool { false }
 private func hasGlassRoom(_: (some UIView)?) -> Bool { false }
 private func clipMaterialCornersHook(_: some UIView, _: UInt32, _: CALayer?) {}
 private func paintInspectorSheet(_: some UIView, _: UInt32) {}
 private func paintFitSheet(_: some UIView, _: UInt32) {}
-private func refreshRadioGroups(_: some UIView) {}
-private func refreshHeaderGrounds(_: some UIView) {}
-private func refreshMaterialAppearanceHook(_: some UIView) {}
+private func refreshChromeBadges(_: some UIView, _: Set<UInt32>?, _: Set<UInt32>?) {}
+private func refreshLinkedStyles(_: some UIView) {}
 private func presentsTransforms(_: some UIView) -> Bool { false }
+private func boxEdgeFace(_ view: some UIView) -> UIView { view }
+private func boxEdgeContent(_ view: some UIView) -> UIView { view }
 private func boxShadowFaceHook(_: some UIView, _: UInt32) {}
+private func cornerCurveHook(_: some UIView, _: UInt32) -> CALayerCornerCurve { .circular }
+private func scrollGroundHook(_: some UIView, _: UInt32) {}
 private func outerShadowLayers(_: some UIView, _: UInt32) -> [CALayer] { [] }
-private func refreshBoxShadowAppearanceHook(_: some UIView) {}
-private func refreshMotionAppearanceHook(_: some UIView) {}
 private func notifyScrollRebalanceImages(_: some UIView) {}
+private func uniformScrollHook(_: some UIView) {}
 private func paragraphOwner(_: some UIView, _: UInt32) -> Bool { false }
 private func isNativeViewContainer(_: some UIView) -> Bool { false }
 private func isInlineLabel(_: some UIView) -> Bool { false }
+
+// A paragraph with an element that hears the pointer links the concrete overload.
+@inline(__always) private func hoverHit<T>(_: T, _: CGPoint, _: UIEvent?) -> UIView? { nil }
+private func menuHitHook(_: some UIView, _ hit: UIView?) -> UIView? { hit }
 private func localDropHit(_: some UIView, clipped: Bool) -> Bool? { nil }
 private func resolvingLocalDrop(_: some UIView) -> Bool { false }
 
@@ -1022,6 +1151,8 @@ private func detachBackgroundPaint(_: some UIView, _: UInt32) {}
 private func applySelectableParagraph(_: some UIView, _: UInt32, _: UIView) {}
 private func refreshGradientForTraits(_: some UIView) {}
 private func syncGradient(_: some UIView, _: UInt32, _: Snapshot) {}
+private func castsTextShadow<T>(_: T, _: UInt32) -> Bool { false }
+private func castsDropShadow<T>(_: T, _: UInt32) -> Bool { false }
 private func separateTextPaint(_: some UIView, _: UIView) -> Bool { false }
 private func clipsTextInk(_: some UIView, _: UInt32) -> Bool { false }
 
@@ -1039,6 +1170,10 @@ private func adjustSidebarPaint(_: some UIView, _: UInt32, _: inout ExactScenePa
 
 private func clearAccent(_: some UIView, _: UInt32) {}
 private func dimAccent(_: some UIView, _: UInt32, _: inout ExactScenePaint) {}
+private func systemPair(_: some UIView, _ light: UInt32, _ dark: UInt32) -> (UInt32, UInt32) {
+  (light, dark)
+}
+private func resolveSystemBackground(_: some UIView, _: inout ExactScenePaint) {}
 private func resultParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func paintGroupedLines(_: some UIView, _: UInt32) {}
 private func groupedColours(_: some UIView, _: UInt32, _: ExactScenePaint) -> (UIColor?, UIColor?) {
@@ -1049,7 +1184,27 @@ private func groupedColours(_: some UIView, _: UInt32, _: ExactScenePaint) -> (U
   width
 }
 @MainActor private func hasMenuInteraction(_: some UIView) -> Bool { false }
+@inline(__always) private func hasPointer(_: some UIView) -> Bool { false }
+@inline(__always) private func contextBox(_: some UIView, _: ExactSceneNode, _: UIEvent?) -> Bool {
+  false
+}
+@inline(__always) private func takesKeyFocus(_: some UIView) -> Bool { false }
+@inline(__always) private func contextLabel(_: some UIView, _: CGPoint, _: UIEvent?) -> UIView? {
+  nil
+}
 @_transparent func groupedPaint(_: some UIView, _: UInt32) -> Bool { false }
 @inline(__always) private func groupPaint(
   _: some UIView, _: CALayer, _: ExactSceneNode, _: ExactScenePaint
 ) -> Bool { false }
+
+@inline(__always) private func applyLeafClip(_: some UIView, _: UInt32) {}
+@inline(__always) private func leafClipContains(_: some UIView, _: CGPoint) -> Bool { true }
+@inline(__always) private func prepareLeafClip(_: some UIView, _: UInt32) {}
+
+private func sheetMaterial(_: some UIView, _: UInt32) -> Bool { false }
+
+@inline(__always) private func paintScrollMargin(
+  _: some UIView, _: UInt32, _: SceneScroll?, _: ExactSceneClipRect?, _: CGFloat
+) -> Bool { false }
+
+@inline(__always) private func inScrollMargin(_: some UIView, _: CGPoint) -> Bool { false }

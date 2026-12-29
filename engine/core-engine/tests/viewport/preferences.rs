@@ -170,6 +170,74 @@ component App:
 }
 
 #[test]
+fn a_window_report_changes_one_display_setting_and_keeps_the_others() {
+    let plan = compile(
+        r#"
+type Media = {
+  prefersReducedMotion: bool,
+  prefersContrast: string,
+  differentiateWithoutColor: bool,
+  showBorders: bool,
+}
+component App:
+  resource media = exactViewport() as shape Media
+  view:
+    column:
+      text (media.differentiateWithoutColor ? "Down, dashed" : "Down") testId="series"
+      text `${media.prefersReducedMotion}:${media.prefersContrast}:${media.showBorders}` testId="rest"
+"#,
+    );
+    let viewport = sample_at(390., 844.).viewport();
+    let mut engine = CoreEngine::new(&plan, 1, host(viewport)).unwrap();
+    let report = |engine: &mut CoreEngine, display, top| {
+        let window = exact_engine_api::WindowInsets {
+            display,
+            ..Default::default()
+        };
+        let safe = SafeAreaInsets {
+            top,
+            ..Default::default()
+        };
+        engine.resize_with_window_insets(viewport, safe, window)
+    };
+    const COLOR: u32 = 1 << 19;
+    const BORDERS: u32 = 1 << 20;
+    // The settings are known before the first revision.
+    assert_eq!(report(&mut engine, Some(COLOR), 0.), Verdict::Accepted);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    for (display, top, series, rest) in [
+        (Some(COLOR), 0., "Down, dashed", "false:no-preference:false"),
+        (Some(0), 0., "Down", "false:no-preference:false"),
+        (Some(4), 0., "Down", "false:more:false"),
+        (Some(4 | COLOR), 0., "Down, dashed", "false:more:false"),
+        // A report of the edges alone keeps every setting.
+        (None, 20., "Down, dashed", "false:more:false"),
+        (Some(1 | BORDERS), 20., "Down", "true:no-preference:true"),
+        // Bits of other preferences are not the window's to change.
+        (
+            Some(1 | BORDERS | 16 | (1 << 31)),
+            20.,
+            "Down",
+            "true:no-preference:true",
+        ),
+        (Some(0), 20., "Down", "false:no-preference:false"),
+    ] {
+        report(&mut engine, display, top);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_text(&mut engine, &scene, "series"),
+            series,
+            "{display:?}"
+        );
+        assert_eq!(node_text(&mut engine, &scene, "rest"), rest, "{display:?}");
+        assert_eq!(report(&mut engine, display, top), Verdict::Idle);
+    }
+    assert_eq!(engine.viewport_sample().preferences, 0);
+}
+
+#[test]
 fn a_preference_report_does_not_measure_the_keyboard() {
     let plan = compile(
         r#"
@@ -246,5 +314,69 @@ component App:
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "reader"), expected);
         assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+    }
+}
+
+#[test]
+fn prefetch_uses_the_current_resource_preference_at_a_fixed_size() {
+    let plan = compile(
+        r#"
+type Media = { prefersReducedResourceUsage: bool, prefersReducedMotion: bool }
+component App:
+  resource media = exactViewport() as shape Media
+  state requests = 0
+  action prefetch:
+    if !media.prefersReducedResourceUsage:
+      requests = requests + 1
+  view:
+    column:
+      image "symbol:book" alt="Book cover" width=80 height=80 testId="cover"
+      list virtualized=true height=400 estimated-item-height=50 testId="pages":
+        for n in range(100) key=n:
+          row height=50:
+            text `${n}`
+      button "Next illustration" testId="next" press=prefetch
+      text `${media.prefersReducedResourceUsage}:${media.prefersReducedMotion}:${requests}` testId="facts"
+"#,
+    );
+    const REDUCED: u32 = 1 << 25;
+    let mut sample = sample_at(390., 844.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    sample.preferences = REDUCED;
+    assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let pages = node_id(&mut engine, "pages");
+    engine.post(exact_engine_api::Event::Scroll {
+        node: pages,
+        motion: exact_engine_api::ScrollMotion::Offset(700.),
+        position: None,
+    });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let cover = node_id(&mut engine, "cover");
+    let frame = node_frame(&mut engine, &scene, "cover");
+    let node = node_id(&mut engine, "next");
+    for (bits, expected) in [
+        (REDUCED, "true:false:0"),
+        (0, "false:false:1"),
+        (1, "false:true:2"),
+        (REDUCED | 1, "true:true:2"),
+    ] {
+        sample.preferences = bits;
+        engine.resize_with_sample(sample);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        engine.run();
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_id(&mut engine, "cover"), cover);
+        assert_eq!(node_frame(&mut engine, &scene, "cover"), frame);
+        assert_eq!(engine.probe_window_position(pages).unwrap().offset, 700.);
+        assert_eq!(node_text(&mut engine, &scene, "facts"), expected);
     }
 }

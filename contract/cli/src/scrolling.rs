@@ -1,27 +1,29 @@
 //! Resolve overflow at target admission, after the complete layout is known.
 use crate::SourceMap;
-use exact_core_plan::{AdmissionHost, Links, StyleColumn};
+use exact_core_plan::{AdmissionHost, Links, StyleColumn, StyleUnit};
 use exact_kernel_style::NodeType;
 use exact_plan::Plan;
 
 /// The engine and presenter selected by a named target check.
 pub fn target_links(host: &str, plan: &Plan) -> (Links, AdmissionHost) {
     const IMAGES: Links = exact_core_link::dynamic_images(StyleColumn::Web);
-    const ANDROID: exact_core_plan::StyleUnit = exact_core_plan::StyleUnit {
-        parse: exact_core_link::ANDROID_STYLES.styles.unwrap().parse,
-        ..*IMAGES.styles.unwrap()
-    };
+    const WEB: StyleUnit = *IMAGES.styles.unwrap();
     let links = match host {
         "ios" => exact_core_link::ios_target(),
-        "android" => Links {
-            styles: Some(&ANDROID),
+        // The shared Mac host reads the web column, but has no scroll timelines.
+        "macos" => Links {
+            styles: Some(&StyleUnit {
+                parse: |p, b, v| (WEB.parse)(p, b, v).filter(|d| !exact_core_link::follows_view(d)),
+                ..WEB
+            }),
             ..IMAGES
         },
+        "android" => exact_core_link::android_target(),
         _ => IMAGES,
     };
     let links = links
         .with_wakelock(matches!(host, "ios" | "macos" | "android"))
-        .with_orientationlock(host == "ios")
+        .with_orientationlock(matches!(host, "ios" | "android"))
         .with_clipboard_writer(exact_core_plan::clipboard_writer_required(plan));
     match host {
         "macos" => (

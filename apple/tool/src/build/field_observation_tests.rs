@@ -70,6 +70,19 @@ fn uikit_field_listeners_use_the_shared_native_input_entry() {
     assert!(add_composition_sources(&mut sources, &marked, false));
     assert!(sources.iter().any(|p| p.ends_with("MarkedInput.swift")));
     assert!(sources.iter().any(|p| p.ends_with("CompositionEnd.swift")));
+    for (from, start) in [("compositionend=", false), ("compositionstart=", true)] {
+        let source = include_str!("../../tests/fields/composition.contract");
+        let plan = contract::compile(&source.replace("compositionend=", from)).unwrap();
+        let mut sources = Vec::new();
+        assert!(add_composition_sources(&mut sources, &plan, false));
+        for (name, links) in [
+            ("CompositionEnd.swift", true),
+            ("CompositionStart.swift", start),
+        ] {
+            let linked = sources.iter().any(|path| path.ends_with(name));
+            assert_eq!(linked, links, "{name} for {from}");
+        }
+    }
     let mut count = 0;
     for (handlers, focus) in [
         ("input=edit", false),
@@ -93,7 +106,7 @@ fn uikit_field_listeners_use_the_shared_native_input_entry() {
             let companion = crate::selection::native(&plan, "Image");
             assert!(field);
             assert!(!crate::selection::marked_input(&plan));
-            assert!(!crate::selection::composition_end(&plan));
+            assert!(!crate::selection::composition(&plan));
             assert_eq!(companion, image);
             assert_eq!(crate::selection::field_handles(&plan, Focus), focus);
             assert_eq!(crate::selection::field_handles(&plan, Blur), focus);
@@ -130,7 +143,7 @@ fn uikit_field_listeners_use_the_shared_native_input_entry() {
                 );
                 if companion {
                     let (image_header, image_swift) =
-                        super::super::images::image_api(false).unwrap();
+                        super::super::images::image_api(false, false).unwrap();
                     header += &image_header;
                     swift += &image_swift;
                 }
@@ -224,5 +237,103 @@ fn composition_links_only_for_an_input_record_on_the_editor() {
         );
         assert_eq!(sources.len(), usize::from(expected));
         assert!(sources.iter().all(|p| p.ends_with("MarkedInput.swift")));
+    }
+}
+
+#[test]
+fn only_a_field_that_can_refuse_an_edit_inserts_its_own_paste() {
+    for (attributes, refuses) in [
+        ("value=text input=edit", false),
+        ("value=text input=edit readonly=false", false),
+        ("value=\"Fixed\"", false),
+        ("value=text", true),
+        ("value=text input=edit readonly=true", true),
+        ("value=text input=edit readonly=locked", true),
+    ] {
+        let source = format!(
+            "component App\n  state text = \"\"\n  state locked = false\n  action edit(value: string)\n    text = value\n    locked = true\n  view\n    input {attributes} aria-label=\"Field\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(
+            crate::selection::field_refuses(&plan),
+            refuses,
+            "{attributes}"
+        );
+    }
+}
+
+#[test]
+fn search_controls_link_only_with_their_header() {
+    let search = r#"routes nav:
+  home "/"
+component App:
+  state scope = "all"
+  action choose(value: string):
+    scope = value
+  view:
+    main:
+      header:
+        input id="q" type="search" aria-label="Find"
+        select value=scope change=choose aria-controls="q" aria-label="Scope" toolbarPlacement="search":
+          option "All" value="all"
+"#;
+    let plain = search.replace(" toolbarPlacement=\"search\"", "");
+    let button = search.split("        select").next().unwrap().to_owned()
+        + "        button \"All\" aria-pressed=true aria-controls=\"q\" toolbarPlacement=\"search\" press=choose(\"all\")\n";
+    let tokens = search
+        .replace(
+            "action choose(value: string):",
+            "action choose(ids: string[]):",
+        )
+        .replace("scope = value", "scope = ids.join(\",\")")
+        .replace("select value=scope", "select multiple")
+        .replace("option \"All\"", "option \"All\" selected=true");
+    for (source, placed, select, multiple) in [
+        (search, true, true, false),
+        (&tokens, true, true, true),
+        (&plain, false, true, false),
+        (&button, true, false, false),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let mut hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: crate::build::swift_hooks::owner_policy(&plan),
+            select_control: select,
+            field: true,
+            window_host: true,
+            ..Default::default()
+        };
+        let mut sources = vec![];
+        hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("SearchControls.swift")),
+            placed
+        );
+        assert_eq!(links.contains("func syncSearchControls("), !placed);
+        for file in ["SearchFilters.swift", "SearchTokens.swift"] {
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with(file)),
+                multiple,
+                "{file}"
+            );
+        }
+        assert_eq!(links.contains("inlineSearchTokens("), multiple);
+        for file in [
+            "SearchOptions.swift",
+            "SearchSegments.swift",
+            "HeaderScopes.swift",
+        ] {
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with(file)),
+                placed && select,
+                "{file}"
+            );
+        }
+        assert_eq!(links.contains("func deliverSelectValue("), select);
+        assert_eq!(
+            links.contains("SearchSegments)?.removeOptions()"),
+            placed && select
+        );
     }
 }

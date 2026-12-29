@@ -375,6 +375,7 @@ fn greybox_controller_disconnect_releases_only_its_controls_through_the_c_abi() 
             let hosted = exact_game_greybox::hosted_from_args("{}", None)?;
             RenderedWorld::from_hosted_with_surface(hosted, Controls, sides, kept, at)
         },
+        saves: true,
     };
     // SAFETY: No layer, store or callback is retained. The handle is closed once.
     unsafe {
@@ -528,4 +529,68 @@ fn restored_bindings_decide_opt_in_and_wake_an_otherwise_silent_mount() {
         assert_eq!(mount.wants_gamepad(), enabled);
         mount.close();
     }
+}
+
+#[cfg(exact_game_multi_touch)]
+#[test]
+fn five_contacts_on_one_world() {
+    use exact_apple_world::ffi::exact_world_contact;
+    let counters = Counters::new();
+    let handle = mount(b"world", [640, 480], 2.0, &counters);
+    assert!(!handle.is_null());
+    let ready = until(|| take_record(handle)).is_some();
+    let send = |slot: u8, phase, seconds| unsafe {
+        exact_world_contact(
+            handle,
+            slot,
+            phase,
+            30.0 + f64::from(slot) * 55.0,
+            60.,
+            seconds,
+        )
+    };
+    let began = [0, 1, 2, 3, 4].map(|slot| send(slot, 0, 0.04 * (1. + f64::from(slot))));
+    let mut time = 0.20;
+    let ended = [3, 0, 4, 1, 2].map(|slot| {
+        time += 0.02;
+        send(slot, 2, time)
+    });
+    let full = (0..16).all(|slot| send(slot, 0, 0.4));
+    let overflow = send(16, 0, 0.4);
+    let reused = send(12, 3, 0.5) && send(12, 0, 0.5);
+    let released = (0..16).rev().all(|slot| send(slot, 2, 0.6));
+    unsafe { exact_world_close(handle) };
+    assert!(counters.released() && ready);
+    assert!(full && !overflow && reused && released);
+    assert_eq!((began, ended), ([true; 5], [true; 5]));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn world_drawables_follow_the_visible_bounds_until_rotation_ends() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let view = include_str!("../swift/WorldView.swift");
+    let fields = &view[view.find("  private var lastDrawableSize").unwrap()
+        ..view.find("  override init(frame:").unwrap()];
+    let layout = &view[view.find("  override func layoutSubviews()").unwrap()
+        ..view
+            .find("  override func safeAreaInsetsDidChange()")
+            .unwrap()];
+    let probe = include_str!("swift/WorldResize.swift")
+        .replace("  // WorldView layout", &format!("{fields}{layout}"));
+    let mut swift = Command::new("xcrun")
+        .args(["swift", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    swift
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(probe.as_bytes())
+        .unwrap();
+    assert!(swift.wait().unwrap().success());
+    assert!(view.contains("contentMode = .scaleAspectFit"));
 }

@@ -30,8 +30,8 @@ pub(super) fn selected<'a>(
         .filter_map(|(enabled, flag)| enabled.then_some(flag))
 }
 
-pub(super) fn swift_defines<const N: usize>(
-    flags: [(bool, &'static str); N],
+pub(super) fn swift_defines(
+    flags: impl IntoIterator<Item = (bool, &'static str)> + 'static,
 ) -> impl Iterator<Item = String> {
     swift_args("-D", selected(flags))
 }
@@ -40,4 +40,5 @@ pub(super) const SWIFT_IMAGES: &[&str] = &["-Xcc", "-DIMAGES"];
 pub(super) const SWIFT_VECTORS: &[&str] = &["-Xcc", "-DVECTORS"];
 pub(super) const SWIFT_NATIVE_HINTS: &[&str] = &["-Xcc", "-DNATIVE_HINTS"];
 pub(super) const SWIFT_SCENE_ADMISSION: &[&str] = &["-Xcc", "-DSCENE_ADMISSION"];
+pub(super) const SWIFT_APPLE_BACKDROP: &[&str] = &["-Xcc", "-DEXACT_APPLE_BACKDROP"];
 pub(super) const SWIFT_OBSERVATION: &[&str] = &["-D", "OBSERVATION"];

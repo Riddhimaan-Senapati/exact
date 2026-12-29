@@ -137,6 +137,27 @@ fn grouped_settings_publish_live_and_static_labels() {
     );
 }
 
+/// A browser leaves hidden text out of a label's name; a native host does the same.
+#[test]
+fn a_label_takes_its_title_from_shown_text() {
+    for title in [
+        r#"text "Daily" display=(on ? "flex" : "none")"#,
+        r#"text "Daily" aria-hidden=(!on)"#,
+        "text display=(on ? \"flex\" : \"none\")\n          text \"Daily\"",
+        "row display=(on ? \"flex\" : \"none\")\n          text \"Daily\"",
+    ] {
+        check(
+            &form(&format!(
+                "label:\n        {title}\n        text \"Reminders\"\n        input testId=\"field\"\n      button \"Show\" press=flip testId=\"flip\""
+            )),
+            &[("field", "Reminders")],
+            "flip",
+            &[("field", "Daily Reminders")],
+            Labels(&[], &[]),
+        );
+    }
+}
+
 #[test]
 fn empty_titles_and_whitespace() {
     for (body, name, labels) in [
@@ -778,6 +799,39 @@ fn refused(source: &str, reason: &str) {
 }
 
 #[test]
+fn alert_ids_are_reserved_before_a_branch_or_row_mounts() {
+    for view in [
+        "if shown:\n        text \"Other\" id=\"_exact_alert_2\"",
+        r#"text "Other" id=(shown ? "_exact_alert_2" : "normal")"#,
+        "for key in rows key=key:\n        text key id=`_exact_alert_${key}`",
+    ] {
+        let source = format!(
+            r#"component App:
+  state shown = false
+  state rows: string[1] = []
+  action show:
+    shown = true
+    rows = ["2"]
+  view:
+    column:
+      button "Show" press=show
+      {view}
+"#
+        );
+        let (_temp, request) = fixture(&source);
+        let entry = request.app.join("app.contract");
+        let findings = crate::check_source(&entry, &source);
+        assert!(
+            findings.iter().any(|d| d.message.contains("_exact_alert_")),
+            "{findings:?}"
+        );
+        assert!(
+            crate::check_source(&entry, &source.replace("_exact_alert_", "notice-")).is_empty()
+        );
+    }
+}
+
+#[test]
 fn repeated_alerts_reference_their_own_title_and_message() {
     let duplicate = r#"component App:
   view:
@@ -785,7 +839,7 @@ fn repeated_alerts_reference_their_own_title_and_message() {
       text "One" id="_exact_alert_x"
       text "Two" id="_exact_alert_x"
 "#;
-    refused(duplicate, "matches 2 elements");
+    refused(duplicate, "reserved for alert");
     let source = format!("component App:\n  view:\n    column:\n{ALERTS}");
     let (_temp, mut build) = fixture(&source);
     for development in [false, true] {
@@ -798,7 +852,7 @@ fn repeated_alerts_reference_their_own_title_and_message() {
             let collision = format!("{source}      text \"Other\" id=\"{id}\"\n");
             let (_temp, mut request) = fixture(&collision);
             request.development = development;
-            crate::regressions_tests::refused(&request, "matches 2 elements");
+            crate::regressions_tests::refused(&request, "reserved for alert");
         }
     }
 }
@@ -1112,4 +1166,62 @@ component Title:
             Labels(&[], &[]),
         );
     }
+}
+
+#[test]
+fn an_id_with_a_space_is_refused_in_every_form_of_a_row() {
+    let field = "component Field(id: string, label: string):\n  view:\n    column:\n      text label id=id\n      input aria-labelledby=id\n";
+    let inline = "column:\n          text name id=name\n          input aria-labelledby=name";
+    let shared = "Field(id=name, label=name)";
+    let rows = |row: &str| {
+        format!(
+            "component App:\n  state names = [\"FIRST\", \"other\"]\n  action go:\n    names = [\"other\"]\n  view:\n    column:\n      button \"Go\" press=go\n      for name in names key=name:\n        {row}\n{field}"
+        )
+    };
+    let forms = [
+        rows(inline),
+        rows(shared),
+        format!("component App:\n  view:\n    column:\n      Field(id=\"FIRST\", label=\"One\")\n      Field(id=\"other\", label=\"Two\")\n{field}"),
+        "component App:\n  view:\n    column:\n      text \"One\" id=\"FIRST\"\n      input aria-labelledby=\"FIRST\"\n      text \"Two\" id=\"other\"\n      input aria-labelledby=\"other\"\n".into(),
+    ];
+    for source in &forms {
+        let (_temp, mut build) = fixture(&source.replace("FIRST", "first"));
+        for development in [false, true] {
+            build.development = development;
+            let site = prepare(&build).unwrap();
+            let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+            for id in ["first", "other"] {
+                assert!(html.contains(&format!(" id=\"{id}\"")), "{html}");
+                assert!(
+                    html.contains(&format!(" aria-labelledby=\"{id}\"")),
+                    "{html}"
+                );
+            }
+        }
+        let (_temp, mut build) = fixture(&source.replace("FIRST", "two words"));
+        for development in [false, true] {
+            build.development = development;
+            crate::regressions_tests::refused(&build, "such as \"two-words\"");
+        }
+    }
+    // The words of a list that is nobody's id still name one element each.
+    let both = "component App:\n  view:\n    column:\n      text \"One\" id=\"two\"\n      text \"Two\" id=\"words\"\n      input aria-labelledby=\"two words\"\n";
+    let (_temp, build) = fixture(both);
+    prepare(&build).unwrap();
+}
+
+#[test]
+fn repeated_alert_actions_do_not_need_scoped_ids() {
+    let source = r#"component App:
+  state name = ""
+  view:
+    column:
+      for x in ["a", "b"] key=x:
+        dialog role="alertdialog" aria-label="Rename":
+          input bind=name aria-label="Name"
+          button "Cancel"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    assert!(!crate::projection::nodes::scoped_ids(&plan));
 }

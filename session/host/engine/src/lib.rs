@@ -169,6 +169,13 @@ impl Interim {
             Record::Press(id) => self.input(Event::Press {
                 node: self.target(&id)?,
             })?,
+            Record::Action { test_id, name } => {
+                let node = self.target(&test_id)?;
+                let node =
+                    exact_session::test_driver::action_button(&self.client, node, &test_id, &name)
+                        .map_err(|why| explained(ids::SESSION_REFUSED, why))?;
+                self.input(Event::Press { node })?
+            }
             Record::Type { test_id, text } => {
                 match self.call(Op::Type {
                     test_id: test_id.clone(),
@@ -226,7 +233,12 @@ impl Interim {
                 }
             }
             Record::Open(url) => Answered::Opened(said!(self, Op::Open(url), Said::Opened)),
-            Record::OpenLive(_) => {
+            Record::OpenLive(_)
+            | Record::LiveRequests
+            | Record::StartFrames { .. }
+            | Record::StopFrames(_)
+            | Record::Drag { .. }
+            | Record::FinishDrag => {
                 return Err(explained(
                     ids::SESSION_REFUSED,
                     "Use `exact open ios / --live` for device time.",
@@ -316,7 +328,7 @@ impl Interim {
                     ));
                 }
                 let initial = if self.original_design.is_none() {
-                    let sources = exact_session::authored::Sources::read(&self.copy)
+                    let sources = exact_session::authored::Sources::read(&self.copy, None)
                         .map_err(|e| explained(ids::SESSION_REFUSED, e))?;
                     sources
                         .app_design()
@@ -676,6 +688,7 @@ impl Interim {
             record,
             Record::Open(_)
                 | Record::Press(_)
+                | Record::Action { .. }
                 | Record::Type { .. }
                 | Record::Back
                 | Record::Scroll { .. }

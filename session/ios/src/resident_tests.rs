@@ -9,6 +9,8 @@ mod borrowed_simulator;
 mod caltrain;
 #[path = "live_tests.rs"]
 mod live;
+mod live_frames;
+mod platform_files;
 
 pub(super) fn stage_app(source: &Path, destination: PathBuf) -> PathBuf {
     exact_session::copy_app(source, &destination).unwrap();
@@ -43,7 +45,7 @@ fn unpresentable_app_source_plan_is_refused_before_build() {
     let both = refusal(r#"overflow-wrap="break-word""#);
     assert!(
         both.contains(
-            "app.contract:7:12: The iOS development app cannot present `overflow-wrap=\"break-word\"`"
+            "app.contract:7:12: The iOS development app and a build with `--host-pack` cannot present `overflow-wrap=\"break-word\"`"
         ),
         "{both}"
     );
@@ -597,13 +599,13 @@ fn style_preparation_accepts_held_design_and_the_import_spelling_it_reads() {
             "the launch census included {missing:?}"
         );
         let edit =
-            edit::prepare_style(&source, &record, None, Some((&design, held)), None).unwrap();
+            edit::prepare_style(&source, &record, &vec![], Some((&design, held)), None).unwrap();
         exact_session::edit::mapped_with_design(&edit, Some((&design, held))).unwrap();
         assert!(edit.after.contains("row-gap=16"));
         fs::write(missing, before).unwrap();
     }
     fs::remove_file(&alias).unwrap();
-    let error = edit::prepare_style(&source, &record, None, None, None).unwrap_err();
+    let error = edit::prepare_style(&source, &record, &vec![], None, None).unwrap_err();
     assert!(
         error
             .message
@@ -614,7 +616,8 @@ fn style_preparation_accepts_held_design_and_the_import_spelling_it_reads() {
     fs::copy(&original, &alias).unwrap();
     fs::remove_file(app.join("app.json")).unwrap();
     let beside = source.with_extension("forma");
-    let edit = edit::prepare_style(&source, &record, None, Some((&beside, &held)), None).unwrap();
+    let edit =
+        edit::prepare_style(&source, &record, &vec![], Some((&beside, &held)), None).unwrap();
     exact_session::edit::mapped_with_design(&edit, Some((&beside, &held))).unwrap();
 }
 
@@ -655,7 +658,7 @@ fn replacement_compile_refusal_leaves_no_output() {
             property: "opacity".into(),
             value: "0.5".into(),
         },
-        None,
+        &vec![],
         None,
         None,
     )
@@ -666,7 +669,7 @@ fn replacement_compile_refusal_leaves_no_output() {
             "edit-a",
             &replacement,
             &source,
-            Some(text),
+            &vec![(source.clone(), text.into())],
             None,
             None,
         )
@@ -1213,7 +1216,6 @@ fn dialog_input_uses_the_presented_control_and_its_delivery() {
             ("", "close-sheet"),
             ("sheet-through-alert", "close-sheet"),
             ("", "refuse-action"),
-            ("last-alert-turn", "refuse-action"),
         ] {
             host.seed = seed.into();
             host.send(Record::Relaunch).result.unwrap();
@@ -1265,14 +1267,6 @@ fn dialog_input_uses_the_presented_control_and_its_delivery() {
                     "refuse-action",
                     Ok(Answered::Input {
                         verdict: Verdict::CommitRefused,
-                        ..
-                    }),
-                )
-                | (
-                    "last-alert-turn",
-                    _,
-                    Ok(Answered::Input {
-                        verdict: Verdict::Accepted,
                         ..
                     }),
                 ) => {

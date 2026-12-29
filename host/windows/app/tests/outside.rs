@@ -95,6 +95,36 @@ fn seeded_a_press_reaches_the_clipboard_the_browser_and_the_save_dialog() {
 }
 
 #[test]
+fn a_link_with_a_blank_target_opens_the_browser_and_leaves_the_route() {
+    let source = r##"routes nav:
+  home "/"
+  item "/item/:id"
+component App:
+  state id = "a b"
+  view:
+    column align-items="start":
+      link href="/item/1" testId="item":
+        text "Item"
+      link href=`https://web.example/${encodeURIComponent(id)}` target="_blank" testId="web":
+        text "Web"
+      text `${top(nav).name} ${top(nav).id}` testId="route"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut display = launch(Path::new("."), app(&[]), plan, None, || {});
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let browser = opened.clone();
+    display
+        .host
+        .on_browse(move |url| browser.borrow_mut().push(url.to_owned()));
+    click(&mut display, "item");
+    let route = display.host.text("route").unwrap();
+    assert!(route.starts_with("item "), "{route}");
+    click(&mut display, "web");
+    assert_eq!(opened.take(), ["https://web.example/a%20b"]);
+    assert_eq!(display.host.text("route"), Some(route));
+}
+
+#[test]
 fn seeded_enter_in_a_field_and_a_choice_count_as_a_press() {
     let (mut display, said) = start();
     click(&mut display, "field");
@@ -144,4 +174,54 @@ fn seeded_the_clipboard_and_files_need_a_grant() {
     let refusals = admit(&plan, &app(&["clipboard.write"])).unwrap_err();
     assert_eq!(refusals.len(), 1);
     assert!(refusals[0].message.contains("`saveFile` needs"));
+}
+
+#[test]
+fn seeded_standalone_text_and_boxes_take_focus_and_clicks() {
+    for item in [
+        r#"text "A" press=go role="button""#,
+        r#"text "A" href="https://example.com""#,
+        r#"box press=go role="button" aria-label="A""#,
+        r#"link "A" href="https://example.com""#,
+    ] {
+        let source = format!(
+            r#"component App:
+  action go:
+    openURL("https://go.example/")
+  view:
+    column:
+      {item} width=100 height=40 testId="a"
+"#
+        );
+        let mut d = open(&source);
+        let urls = Rc::new(RefCell::new(Vec::new()));
+        let save = urls.clone();
+        d.host
+            .on_browse(move |url| save.borrow_mut().push(url.to_owned()));
+        send(&mut d, Input::Expose);
+        send(&mut d, Input::Stroke("Tab", Held::default(), false));
+        assert_eq!(d.host.focus(), d.host.find("a"), "{item}");
+        use exact_linux::host::pointing::Cursor;
+        send(&mut d, Input::Move(5, 8));
+        assert_eq!(
+            d.host.cursor(),
+            if item.contains("press") {
+                Cursor::Arrow
+            } else {
+                Cursor::Link
+            },
+            "{item}"
+        );
+        let expected = if item.contains("press") {
+            "https://go.example/"
+        } else {
+            "https://example.com"
+        };
+        send(&mut d, Input::Stroke("Enter", Held::default(), false));
+        assert_eq!(urls.take(), [expected]);
+        for (x, y) in [(1, 1), (5, 8), (50, 20), (95, 35)] {
+            press(&mut d, x, y);
+            assert_eq!(urls.take(), [expected], "{item} at ({x},{y})");
+        }
+    }
 }

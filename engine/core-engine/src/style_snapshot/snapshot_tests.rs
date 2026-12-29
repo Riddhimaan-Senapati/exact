@@ -27,6 +27,91 @@ component Capture:
     assert!(open.find_by_test_id("initial-390").is_some());
 }
 
+/// Which of `ids` a page of `app` shows when it opens with `wanted`.
+fn opening<'a>(app: &str, wanted: &str, ids: &[&'a str]) -> Vec<&'a str> {
+    let read = "source read(key: string) -> string:\n  url \"https://rows.example/{key}\"\n";
+    let plan = contract::compile(&format!("{read}{app}")).unwrap();
+    let page = project_static_snapshot(&plan, &[("wanted", Value::str(wanted))]).unwrap();
+    let shown = |id: &&&str| page.find_by_test_id(id).is_some();
+    ids.iter().filter(shown).copied().collect()
+}
+
+#[test]
+fn a_read_that_state_holds_back_opens_without_pending() {
+    let app = r#"type Time = { now: number }
+component App:
+  state wanted = ""
+  derive ready = wanted != ""
+  resource rows = read(wanted) when ready as shape string
+  resource time = exactTime() when ready as shape Time
+  view:
+    column:
+      text "Rows" testId=`rows-${pending(rows)}`
+      text "Time" testId=`time-${pending(time)}`
+      Child(ready=ready, loading=pending(rows))
+component Child:
+  props:
+    ready: bool
+    loading: bool
+  state first = ready
+  state opened = loading
+  view:
+    text `${first}` testId=`opened-${opened}`
+"#;
+    for (wanted, pending) in [("", false), ("a", true)] {
+        let ids = ["rows", "opened"].map(|id| format!("{id}-{pending}"));
+        let ids = ids.each_ref().map(String::as_str);
+        assert_eq!(opening(app, wanted, &ids), ids, "{wanted}");
+        // The web restores this flag from the missing answer.
+        assert_eq!(
+            opening(app, wanted, &["time-true"]),
+            ["time-true"],
+            "{wanted}"
+        );
+    }
+}
+
+#[test]
+fn a_gate_that_only_the_app_can_settle_leaves_its_read_pending() {
+    for (gate, shown) in [
+        (r#"wanted == "never""#, "rows-false"),
+        (r#"copy == "never""#, "rows-false"),
+        (r#"wanted == "never" && !pending(other)"#, "rows-true"),
+        ("settled", "rows-true"),
+        ("saved", "rows-true"),
+        ("restored", "rows-true"),
+        (r#"searchParam(top(nav), "q") == "open""#, "rows-true"),
+        ("performanceNow() > 100", "rows-true"),
+        ("range(wanted.length - 1).length > 0", "rows-true"),
+    ] {
+        let app = format!(
+            r#"routes nav
+  home "/" Home
+component App:
+  state wanted = ""
+  state copy = "a"
+  state saved = false persist
+  state restored = saved
+  resource other = read("other") as shape string
+  derive settled = !pending(other)
+  resource rows = read("a") when {gate} as shape string
+  view:
+    column:
+      text "Rows" testId=`rows-${{pending(rows)}}`
+      outlet(nav)
+component Home:
+  view:
+    text "Home"
+"#
+        );
+        assert_eq!(
+            opening(&app, "", &["rows-false", "rows-true"]),
+            [shown],
+            "{gate}"
+        );
+    }
+}
+
 #[test]
 fn literal_values_match_the_evaluator_byte_for_byte() {
     let plan = contract::compile("component App:\n  view:\n    text \"literal\"\n").unwrap();
@@ -159,6 +244,75 @@ component App:
 }
 
 #[test]
+fn a_childs_derive_looks_up_its_row_with_the_key_of_its_owner() {
+    let path = std::path::Path::new("../../apps/web-fixture/static-blog/app.contract");
+    let app = r#"type Article = { slug: string, title: string, summary: string, body: string }
+data articles: Article[] from "./articles.json"
+component App:
+  view:
+    column:
+      for slug in ["layout-solvers", "state-machines", "missing"] key=slug:
+"#;
+    let card = r#"component Card(slug: string, at: string):
+  derive article = articles.find(a => a.slug == slug)
+  view:
+    column:
+      text `${article?.title ?? "none"}` testId=`${slug}-${at}`
+      for n in ["a", "b"] key=n:
+        text `${article?.title ?? "none"}` testId=`${slug}-${at}-${n}`
+"#;
+    // One use is inlined. Two uses share a compiled component with a frame of its own.
+    for (key, uses) in [
+        ("slug", &["top"][..]),
+        ("slug", &["top", "end"]),
+        ("slug.trim()", &["top"]),
+        ("slug.trim()", &["top", "end"]),
+    ] {
+        let calls = uses
+            .iter()
+            .map(|at| format!("        Card(slug={key}, at=\"{at}\")\n"));
+        let source = app.to_owned() + &calls.collect::<String>() + card;
+        let plan = contract::compile_path_source(path, &source).unwrap();
+        assert_eq!(plan.component_uses.is_empty(), uses.len() == 1);
+        let list = plan
+            .derives
+            .iter()
+            .position(|d| plan.str(d.name) == "@data_articles");
+        let index = Rc::new(PlanIndex::new(Arc::new(plan)));
+        let view = project_static_snapshot_indexed(&index, "/", None, &[]).unwrap();
+        assert!(!index.groups.borrow().is_empty(), "{key} {uses:?}");
+        for (slug, title) in [
+            ("layout-solvers", "Layout Solvers"),
+            ("state-machines", "State Machines"),
+            ("missing", "none"),
+        ] {
+            for site in uses
+                .iter()
+                .flat_map(|at| ["", "-a", "-b"].map(|row| format!("{at}{row}")))
+            {
+                let text = view.find_views_by_test_id(&format!("{slug}-{site}"))[0];
+                let props = view.view_node(text).unwrap().props;
+                assert_eq!(props.str(PropId::Text), Some(title), "{key} {slug} {site}");
+                // A tracked read runs the body, so the reader depends on the list.
+                let (node, frames) = view.site_entry(text).unwrap();
+                let bindings = index.plan.node(*node).bindings.iter();
+                let binding = bindings
+                    .map(|id| index.plan.binding(id))
+                    .find(|b| exact_core_plan::BindingKey::is_prop(b, PropId::Text))
+                    .unwrap();
+                let mut reads = Vec::new();
+                let tracked = view
+                    .eval
+                    .eval_program(&index.plan, binding.expr, frames, Some(&mut reads))
+                    .unwrap();
+                assert_eq!(tracked, Value::str(title));
+                assert!(reads.contains(&(Opcode::LoadDerive, list.unwrap() as u64)));
+            }
+        }
+    }
+}
+
+#[test]
 fn only_virtualized_lists_limit_their_snapshot_rows() {
     let plan = contract::compile(
         r#"component App:
@@ -275,4 +429,117 @@ component Rows(names: string[]):
         rows.push(key.as_str().unwrap().to_owned());
     }
     assert_eq!(rows, ["a", "b"]);
+}
+
+#[test]
+fn a_press_inside_one_copy_of_a_component_shows_in_the_snapshot() {
+    use exact_engine_api::{Acknowledgement, Answered, Engine, Event, Question, Verdict, Viewport};
+    // Children, equal keys and a virtualized list each give a copy an address of its own.
+    let source = r#"component App:
+  state names = ["a", "b", "b"]
+  view:
+    column:
+      text "Copies"
+      Copy(name="first")
+      Copy(name="second")
+      for name in names key=name:
+        Copy(name=`${name}-row`)
+      Twice():
+        Copy(name="child")
+      list listStyle="none" virtualized=true estimated-item-height=24 height=120:
+        for n in range(3) key=n:
+          Copy(name=`${n}-window`)
+component Twice:
+  slot
+  view:
+    column:
+      children
+      column:
+        children
+component Copy(name: string):
+  state open = false
+  state count = 0
+  action toggle:
+    open = !open
+    count = count + 1
+  view:
+    column:
+      button "Toggle" press=toggle testId=`press-${name}`
+      if open:
+        Copied(name=name)
+      else:
+        text `Closed ${count}` testId=`closed-${name}`
+component Copied(name: string):
+  state shown = 1
+  action more:
+    shown = shown + 1
+  view:
+    column:
+      button "More" press=more testId=`more-${name}`
+      if shown > 1:
+        text `More ${shown}`
+"#;
+    for tier in [
+        contract::ComponentTier::Frames,
+        contract::ComponentTier::Inline,
+    ] {
+        let plan = contract::compile_at_tier(source, tier).unwrap();
+        let viewport = Viewport {
+            width: 480.,
+            height: 900.,
+            font: 16.,
+        };
+        let inputs = crate::failure_tests::test_host(viewport);
+        let mut engine = CoreEngine::new(&plan, 7, inputs).unwrap();
+        engine.open("/").unwrap();
+        // The authored nodes of the scene and of the snapshot, by the scene's numbers.
+        let compare = |engine: &mut CoreEngine, step: &str| {
+            while let Some(revision) = engine.take_revision().unwrap() {
+                let h = revision.header;
+                let shown = Acknowledgement::new(h.session, h.revision, h.generation);
+                assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+            }
+            let snapshot = engine.style_snapshot().unwrap();
+            let session = engine.session.as_ref().unwrap();
+            let reader = session.reader();
+            let mut mounted = 0;
+            for id in engine.mounted_slots(&reader) {
+                let site = engine.view.sites.site(session.core(), id).unwrap().1;
+                if site.declaration == exact_core_plan::lists::VIEW {
+                    continue;
+                }
+                mounted += 1;
+                let number = engine.view.numbers.held(id).unwrap();
+                let node = snapshot.node(number);
+                let node =
+                    node.unwrap_or_else(|| panic!("{step}: {number} is not in the snapshot"));
+                let text = reader.get(id).unwrap().text.with_str(str::to_owned);
+                assert_eq!(
+                    node.props.str(PropId::Text).unwrap_or_default(),
+                    text,
+                    "{step}"
+                );
+            }
+            assert_eq!(snapshot.sites.len(), mounted, "{step}");
+        };
+        compare(&mut engine, "open");
+        for step in [
+            "press-second",
+            "more-second",
+            "press-b-row",
+            "more-b-row",
+            "press-child",
+            "press-1-window",
+            "more-1-window",
+            "press-second",
+        ] {
+            let test_id = step.to_owned();
+            let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id }) else {
+                panic!("no {step}")
+            };
+            engine.post(Event::Press { node });
+            assert_eq!(engine.run(), Verdict::Accepted, "{step}");
+            compare(&mut engine, step);
+        }
+    }
 }

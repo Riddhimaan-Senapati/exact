@@ -115,6 +115,10 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
         map.masks(0, 0, 1, 0);
         assert!(map.shift());
         assert!(!map.translate(41).reserved);
+        for (locked, bits) in [(2, 64), (16, 128), (18, 192), (5, 0)] {
+            map.masks(0, 0, locked, 0);
+            assert_eq!(map.locks(), bits, "locked {locked}");
+        }
         map.masks(0, 0, 0, 0);
         assert!(!map.shift());
         assert_eq!(file.stream_position().unwrap(), offset);
@@ -241,6 +245,40 @@ fn seeded_direct_admission_follows_the_window_policy() {
 }
 
 #[test]
+fn seeded_a_close_guard_opens_through_gtk() {
+    let source = |guard: &str| {
+        format!(
+            "component App:\n  action before:\n    preventDefault()\n  view:\n    column{guard}:\n      text \"Draft\"\n"
+        )
+    };
+    for (guard, direct) in [("", true), (" beforeunload=before", false)] {
+        let plan = contract::compile(&source(guard)).unwrap();
+        assert_eq!(supports(&plan), direct, "{guard}");
+    }
+}
+
+#[test]
+fn seeded_maxlength_keeps_a_painted_field_in_the_direct_window() {
+    let source = |limit: &str| {
+        format!(
+            r##"component Draft
+  state value = ""
+  action edit(next: string)
+    value = next
+  view
+    input value=value input=edit {limit} background-color="#ffffff" aria-label="Draft"
+"##
+        )
+    };
+    for limit in ["", "maxlength=5"] {
+        let plan = contract::compile(&source(limit)).unwrap();
+        let mut options = Options::default();
+        options.choose(&plan, "org.example.draft", Choice::Default);
+        assert!(options.direct_id.is_some(), "{limit}");
+    }
+}
+
+#[test]
 fn seeded_routes_use_the_window_visit() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/app.contract");
@@ -270,6 +308,14 @@ fn seeded_dialog_retains_native_presentation() {
     for prefix in ["", routes] {
         let plan = |body: &str| contract::compile(&format!("{prefix}{page}{body}")).unwrap();
         assert!(supports(&plan("")));
+        assert!(supports(&plan(
+            "      scroll document height=90:\n        text \"Long\"\n"
+        )));
         assert!(!supports(&plan(dialog)));
+        for command in ["requestFullscreen", "exitFullscreen"] {
+            let action = format!("component Page:\n  action turn:\n    {command}()\n");
+            let plan = format!("{prefix}{page}").replacen("component Page:\n", &action, 1);
+            assert!(!supports(&contract::compile(&plan).unwrap()), "{command}");
+        }
     }
 }

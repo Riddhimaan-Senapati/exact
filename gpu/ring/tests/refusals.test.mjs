@@ -49,7 +49,7 @@ test('the ring refuses each malformed frame as the validator does', async () => 
   assert.deepEqual(await answers(), []);
 });
 for (const [name, from, to] of [
-  ['depth copies whole', "if(a.format.name==='Depth32Float'", "if(false&&a.format.name==='Depth32Float'"],
+  ['depth copies whole', "if(isDepth(a.format.name)", "if(false&&isDepth(a.format.name)"],
   ['constant reset a pass', 's.pass=true;s.constant=s.reads=false;', 's.pass=true;'],
 ]) test(`seed: ${name}`, async () => {
   const wrong = await answers(await implementation(`refusals-${name.replaceAll(' ', '-')}`, from, to));
@@ -227,6 +227,20 @@ const texture = (width, height, layers = 0, format = 'Rgba8Unorm') => ({
   name: 'CreateTexture', handle,
   desc: { size: { width, height }, format: { name: format }, usage: 1, samples: { name: 'One' }, layers },
 });
+test('a canvas copy error reaches the caller as a refusal with its remedy', async () => {
+  const s = await fixture();
+  try {
+    s.access.surfaces.set(0, { canvas: { width: 2, height: 1 } });
+    const commands = [texture(1, 1), { name: 'Present', target: { name: 'Surface', surface: 0, texture: handle } }];
+    const bytes = encodeFrame({ commands, bytes: new Uint8Array() });
+    const reason = 'cannot copy texture to canvas; fix: present a canvas-sized RGBA8 texture with COPY_SRC';
+    assert.throws(() => s.access.preflight(s.access.scan(bytes)), e => e instanceof Error && e.message === reason);
+    s.submit({ bytes, arenaLength: 0, staging: true });
+    const [reply] = s.replies();
+    assert.deepEqual(reply.body.refusal, { command_index: 1, reason });
+  } finally { s.device.free(); }
+});
+
 const mip = width => [{ ...texture(width, 1), name: 'CreateMipTexture', levels: 2 }];
 const buffer = (size, usage) => [{ name: 'CreateBuffer', handle, desc: { size, usage } }];
 const read = (...size) => [
@@ -234,7 +248,27 @@ const read = (...size) => [
   { name: 'ReadTexture', texture: handle, into: 1n },
   { name: 'Destroy', kind: { name: 'Texture' }, handle },
 ];
-const past = (n, what, most, fix = `use at most ${most} ${what}`) => `Error: ${n} ${what} exceed the device limit of ${most}; fix: ${fix}`;
+test('Depth16Unorm readback strips row padding and keeps the depth aspect', async () => {
+  const s = await fixture();
+  try {
+    let format, aspect;
+    s.raw.createTexture = d => { format = d.format; return { destroy() {} }; };
+    s.raw.createCommandEncoder = () => ({
+      copyTextureToBuffer(source) { aspect = source.aspect; },
+      finish: () => [],
+    });
+    s.device.submit_bytes(1n, encodeFrame({ commands: read(3, 2, 0, 'Depth16Unorm'), bytes: new Uint8Array() }));
+    await s.microtasks();
+    assert.equal(s.replies()[0]?.body.name, 'Committed');
+    await s.deliver();
+    const reply = s.replies().find(r => r.body.name === 'Readback');
+    assert.equal(format, 'depth16unorm');
+    assert.equal(aspect, 'depth-only');
+    assert.equal(reply.body.format.name, 'Depth16Unorm');
+    assert.equal(reply.body.bytes.length, 12);
+  } finally { s.device.free(); }
+});
+const past = (n, what, most, fix = `use at most ${most} ${what}`) => `${n} ${what} exceed the device limit of ${most}; fix: ${fix}`;
 const pastRead = n => past(n, 'readback bytes (256-byte row alignment)', 1024, 'read a smaller texture');
 const limited = [
   ['vertex buffer', buffer(1024n, 10), buffer(1025n, 10), past(1025, 'vertex buffer bytes', 1024)],
@@ -268,13 +302,10 @@ async function limits(api) {
     }
     try {
       const reply = await submit(1n, over);
-      assert.equal(reply?.name, direct ? 'Fault' : 'Refused', label);
-      const reason = direct ? reply.reason : reply.refusal.reason;
-      const effects = '; frame may have run part-way; applied 0 write bytes and 0 command buffers; creations unpublished';
-      assert.equal(reason, direct ? text + effects : text, label);
+      assert.equal(reply?.name, 'Refused', label);
+      assert.equal(reply.refusal.reason, text, label);
       assert.equal(s.counts().allocations, 0, label);
-      // The direct reader can stage a texture before seeing the readback.
-      if (!direct || over.length === 1) assert.equal(textures, 0, label);
+      assert.equal(textures, 0, label);
       assert.equal((await submit(2n, fits))?.name, 'Committed', `${label} at the limit`);
       if (fits.length > 1) {
         assert.equal(s.buffers[0].size, 1024, label);
@@ -287,7 +318,7 @@ async function limits(api) {
 test('a frame past a device limit is refused with its size and the limit', () => limits());
 for (const [name, from, to] of [
   ['limit itself refused', 'if(n>most)fail', 'if(n>=most)fail'],
-  ['height unread', 'side=Math.max(d.size.width,d.size.height)', 'side=d.size.width'],
+  ['height unread', 'side=Math.max(d.size.width,d.size.height,volume?d.layers:1)', 'side=Math.max(d.size.width,volume?d.layers:1)'],
   ['direct path unchecked', 'this.#preflightCommand(c,frame,overlay);', ''],
   ['row padding unread', 'rowPitch=bytes=>Math.ceil(bytes/256)*256', 'rowPitch=bytes=>bytes'],
   ['later destroy hides the readback size', 'overlay.get(kind)?.get(h.index)?.desc??this.#lookup(kind,h).desc', 'this.#lookup(kind,h,overlay).desc'],

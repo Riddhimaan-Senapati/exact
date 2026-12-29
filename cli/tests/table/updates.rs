@@ -43,7 +43,7 @@ component App:
             "host":{"linux":{(key):setting}}
         })
         .to_string();
-        for cmd in ["exact check linux", PLAN] {
+        for cmd in ["exact check linux", "exact build linux --plan", PLAN] {
             let (out, _) = run(
                 cmd,
                 &[
@@ -82,9 +82,21 @@ component App:
         .findings
         .iter()
         .any(|e| e.message.contains("notifications.deliver")));
+    let badge = br#"use setAppBadge from "@exact/notifications"
+component App:
+  action count:
+    setAppBadge(count=2)
+  view:
+    button "Count" press=count
+"#;
     for (out, runner, portal) in [
         (
             build(app, Some("notifications.deliver")),
+            "exact-linux-provider",
+            true,
+        ),
+        (
+            build(badge, Some("notifications.deliver")),
             "exact-linux-provider",
             true,
         ),
@@ -96,6 +108,82 @@ component App:
         let deps = host["debian_depends"].as_str().unwrap();
         assert_eq!(deps.contains("xdg-desktop-portal"), portal);
     }
+}
+
+#[test]
+fn seeded_linux_reminder_names_conflicting_workers_and_activities() {
+    let source = br#"use scheduleLocal as post from "@exact/notifications"
+component App:
+  action remind:
+    post(id="one", title="Review")
+  view:
+    button "Remind" press=remind
+"#;
+    let with_grant = |mut manifest: Value| {
+        manifest["packages"] = json!(["@exact/notifications"]);
+        manifest["grants"] = json!(["notifications.deliver"]);
+        manifest.to_string()
+    };
+    let conflict = |name: &str, files: Files| {
+        for cmd in ["exact check linux", "exact build linux --plan"] {
+            let (out, _) = run(cmd, files);
+            assert_ne!(out.exit_code, 0, "{cmd} {name}");
+            assert!(
+                out.findings
+                    .iter()
+                    .any(|e| e.message.contains("scheduleLocal") && e.message.contains(name)),
+                "{cmd} {name} {:?}",
+                out.findings
+            );
+        }
+    };
+    let mut manifest = json!({"app":{"id":"org.example.notes","name":"Notes"}});
+    let plain = with_grant(manifest.clone());
+    for (name, file, content) in [
+        ("app.ibc", "app.ibc", "stale"),
+        (
+            "kept secrets",
+            "app.ts",
+            "export const grants = 'secret.keep app.session';",
+        ),
+    ] {
+        conflict(
+            name,
+            &[
+                ("app.contract", source),
+                ("app.json", plain.as_bytes()),
+                (file, content.as_bytes()),
+            ],
+        );
+    }
+    manifest["rust"] = json!({"module":{"package":"sample-logic"}});
+    let rust = with_grant(manifest);
+    conflict(
+        "rust.module.package",
+        &[("app.contract", source), ("app.json", rust.as_bytes())],
+    );
+    let departure = include_str!("../../../host/linux/trials/gtk/departure/app.contract").replace(
+        "  action follow:",
+        "  action follow:\n    post(id=\"one\", title=\"Trip\")",
+    );
+    let app = format!("use scheduleLocal as post from \"@exact/notifications\"\n{departure}");
+    let manifest = with_grant(
+        serde_json::from_str(include_str!(
+            "../../../host/linux/trials/gtk/departure/app.json"
+        ))
+        .unwrap(),
+    );
+    conflict(
+        "startActivity",
+        &[
+            ("app.contract", app.as_bytes()),
+            ("app.json", manifest.as_bytes()),
+            (
+                "activities.contract",
+                include_bytes!("../../../host/linux/trials/gtk/departure/activities.contract"),
+            ),
+        ],
+    );
 }
 
 #[test]
@@ -512,4 +600,51 @@ component App:
         let wrong = target.replace("drawing-live-v1", "drawing-next-v1");
         assert!(linked::open(&bytes, "test.app", &wrong).is_err());
     }
+}
+
+#[test]
+fn linux_names_the_served_collection_before_decoding_its_pages() {
+    let source = include_bytes!("../../../engine/origin/tests/fixtures/paged_served.contract");
+    let (out, _) = run("exact check linux", &[("app.contract", source)]);
+    let [issue] = out.findings.as_slice() else {
+        panic!("{:?}", out.findings);
+    };
+    assert!(
+        issue.message.contains("items") && issue.message.contains("origin"),
+        "{issue:?}"
+    );
+    let range = issue.range.as_ref().unwrap();
+    assert!(source[range.start..].starts_with(b"collection items"));
+}
+
+#[test]
+fn the_reason_of_a_refused_update_is_admitted_only_where_the_host_gives_it() {
+    let source = br#"type Release = { refusedReason: string, refusedSeq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `${release.refusedSeq} ${release.refusedReason}`
+"#;
+    let manifest = json!({"app":{"id":"test.app","name":"Example"}}).to_string();
+    let files: &[(&str, &[u8])] = &[("app.contract", source), ("app.json", manifest.as_bytes())];
+    for host in ["android", "linux"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(out.exit_code, 0, "{host} {:?}", out.findings);
+    }
+    for (host, instead) in [("ios", "checkStatus"), ("macos", "buildNumber")] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_ne!(out.exit_code, 0, "{host}");
+        let named = |message: &str| {
+            ["refusedReason", "refusedSeq", instead]
+                .iter()
+                .all(|name| message.contains(name))
+        };
+        assert!(
+            out.findings.iter().any(|finding| named(&finding.message)),
+            "{host} {:?}",
+            out.findings
+        );
+    }
+    let (out, _) = run("exact check web", files);
+    assert_ne!(out.exit_code, 0);
 }

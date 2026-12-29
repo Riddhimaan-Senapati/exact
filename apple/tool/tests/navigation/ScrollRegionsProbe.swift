@@ -27,6 +27,7 @@ final class Snapshot {
   var nodes: [UInt32: ExactSceneNode] = [:]
   var rows: [UInt32: ExactSceneScrollExtent] = [:]
   var extents: [UInt32: CGSize] = [:]
+  func parent(_: some BinaryInteger) -> Int64 { -1 }
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { rows[id] as? T }
   var lastInset: CGFloat = 0
@@ -44,6 +45,13 @@ final class BorderedPort: ViewportScroll {
 @MainActor func scrollBorder(_ view: UIView?) -> CGFloat { (view as? BorderedPort)?.border ?? 0 }
 
 typealias ViewportScrollBase = UIScrollView
+extension SessionView {
+  struct ReadingPosition {
+    static func saved(on _: UIScrollView) -> Self? { nil }
+    func cancel() {}
+  }
+  func readingPosition(_: UInt32, resizing: Bool) -> ReadingPosition? { nil }
+}
 
 @MainActor var lastSentSample = ExactViewportSample()
 @MainActor func exact_session_resize_placed(
@@ -98,7 +106,6 @@ final class TrackingRootView: UIView {
 @MainActor func usesDocumentRegions(_ view: SessionView) -> Bool { view.readsRegions }
 
 final class SessionView: UIView {
-  func portBorder(_ scroll: UIScrollView) -> CGFloat { scrollBorder(scroll) }
   var readsRegions = true
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(
     byteCount: 8, alignment: 8)
@@ -106,14 +113,16 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   var scrollInsets = ViewportScrollInsets()
   var viewport = CGSize.zero
-  var rotatingFrom: CGSize?
+  var placedViewport = CGSize.zero
   var acknowledgement: CFRunLoopObserver?
   var acknowledgeViewport: SceneAckHandler?
   var font: Float = 16
   var viewportInsets = UIEdgeInsets.zero
-  var resizingWindow = false
+  var publishingLayout = false
   var viewportUpdatePending = false
-  let applyingFieldRevision = false
+  let applyingRevision = false
+  let joinsLayout = false
+  let publication = (sequence: UInt64(0), unapplied: false)
   var contentRect: CGRect { bounds }
   var termsById: [UInt32: ExactScrollTerms] = [:]
   var clearanceById: [UInt32: ExactScrollClearance] = [:]

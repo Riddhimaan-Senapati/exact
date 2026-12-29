@@ -20,6 +20,7 @@ code.
 | [`exact-game-id-pass`](#pick-what-is-under-a-pixel) | Picking the object at a pixel |
 | [`exact-game-durable`](#keep-saves-in-your-own-storage) | The storage interface for saves |
 | [`exact-game-android`](#run-on-android) | The standalone Android host |
+| [`exact-game-bake`](#bake-shaders-for-another-platform) | Shader bundles, on the build machine only |
 
 Add a crate to the game's `Cargo.toml` by its path in the engine. In a game made
 with `game new`, that path goes through the `engine` link:
@@ -242,10 +243,25 @@ show the full syntax, the tables and the registration.
 only what is about to play and crossfades between tracks on a bar or a loop
 boundary.
 
-It renders samples and does not play them. The native window and the web page
-have no setting for it, so your host has to send the samples to its audio
-output. For sound effects and simple loops, use the
-[game's sound bank](../GUIDE.md#11-what-leaves-a-tick) instead.
+For a looping soundtrack, enable the `music` feature on the crate that owns
+your output. Pass the compressed EXM1 bytes as a `Vec<u8>` on the control
+thread. Both hosts keep one decoded block and resample to the opened device
+rate. Changing the route keeps your place in the track.
+
+- With `exact-game-native-sound`, use
+  `let heard = heard.with_music(MusicStream::new(bytes, Gain::UNITY)?);`
+  before installing the window consumer.
+- With `exact-game-audio-player`, use
+  `node.set_music(Some(MusicStream::new(bytes, Gain::UNITY)?));`
+  on your `AudioRenderNode`. Call `node.set_music(None)` to remove it.
+
+Import `MusicStream` from the crate you enabled and `Gain` from
+`exact_game_audio`. The constructor checks the compressed blocks and accepts
+track rates up to 192 kHz. For short effects, use the
+[game's sound bank](../GUIDE.md#11-what-leaves-a-tick).
+
+For scheduled crossfades or a custom output, render the scheduler yourself.
+On the web, supply your own output for the samples.
 
 ```rust
 use exact_game_core::Tick;
@@ -290,8 +306,8 @@ pub fn first_tick(stereo: &[f32]) -> Result<Vec<f32>, BlockError> {
 }
 ```
 
-Encode tracks when you build the game, and give every track the output's sample
-rate, because the crate does not resample. Return an already-fed queue from the
+Encode tracks when you build the game, and use the scheduler's sample
+rate for every track. Return an already-fed queue from the
 queue factory, because `NextBar` and `LoopEnd` create the incoming layer inside
 `render_tick`, after `feed_with` has run; call `feed_with` before each
 `render_tick` to top up active queues. `Transition` is `Now`, `NextBar` or
@@ -299,8 +315,12 @@ queue factory, because `NextBar` and `LoopEnd` create the incoming layer inside
 tracks can overlap during a fade.
 
 A native host that already renders sound with `exact-game-audio-player`
-(`engine/game/player`) can turn on that crate's `music` feature.
-`MusicBridge::render_mixed` then mixes music and effects into one buffer.
+can turn on that crate's `music` feature.
+`MusicBridge::render_mixed` resamples the scheduler to the player’s rate and
+mixes music and effects into one buffer. It
+clamps the sum once, after the master gain you give the bridge, so leave the
+sound bank's master bus at its default. When the player pauses, music fades out
+with the effects and later continues from the same place.
 
 ## Draw text with system fonts
 
@@ -487,8 +507,9 @@ Build on Linux or macOS with JDK 17 or later, `zip` and the
 `aarch64-linux-android` Rust target. Set `ANDROID_HOME` to an SDK with
 `platforms;android-36`, `build-tools;37.0.0` and `ndk;27.1.12297006`.
 
-The shader bake requires `spirv-val` from SPIRV-Tools 2025.1. Put it on
-`PATH` or set `EXACT_SPIRV_VAL` to its absolute path.
+The shader bake requires `spirv-val` from SPIRV-Tools 2025.1 or later. Put it on
+`PATH`, on a Mac with `brew install spirv-tools`, or set `EXACT_SPIRV_VAL` to its
+absolute path.
 
 From the root of an engine checkout, build and install the example package,
 then start Drift.
@@ -505,3 +526,74 @@ tool signs it with a development key that it keeps in your cache directory.
 The tool does not package other games. To ship your own game on Android, put it
 inside an Exact app as a
 [world](../../contract/reference/APP-JSON.md#packages-and-modules).
+
+## Bake shaders for another platform
+
+Exact bakes game shaders for Metal and Vulkan. To bake for a platform with its
+own shader compiler, implement `ShaderPlatform` in a package of yours. The
+package does not need to be in the engine's repository.
+
+```rust
+use exact_game_bake::{PlatformShader, ShaderPlatform};
+use exact_gpu_device::{Capabilities, Format, ShaderEntryReflection};
+
+/// The device decodes a bundle with the same text.
+pub const ABI: &str = "my-console/compiler-7/bgra8";
+
+pub struct MyConsole;
+
+impl ShaderPlatform for MyConsole {
+    fn name(&self) -> &str {
+        "my-console"
+    }
+    fn abi(&self) -> &str {
+        ABI
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::BASE_INSTANCE
+    }
+    fn target_format(&self) -> Format {
+        Format::Bgra8Unorm
+    }
+    fn compile(
+        &self,
+        shader: &PlatformShader<'_>,
+        entry: &ShaderEntryReflection,
+    ) -> Result<Vec<u8>, String> {
+        my_toolchain::compile(shader.wgsl, &entry.name)
+    }
+    fn validate(&self, _: &ShaderEntryReflection, artifact: &[u8]) -> Result<(), String> {
+        my_toolchain::validate(artifact)
+    }
+}
+```
+
+`compile` receives WGSL, so translate it first if your compiler reads another
+language. It returns one artifact for each entry point. Change `ABI` whenever
+the compiler, its flags, your binding rules, the capabilities or the pixel
+format change.
+
+Pass the platform to the functions that bake the built-in targets. `spec` is
+your game's `BakeSpec`:
+
+```rust
+static MY_CONSOLE: MyConsole = MyConsole;
+let target = TargetKind::Platform(&MY_CONSOLE);
+let report = bake_spec(&spec, target)?;
+write_bundle(out, &report)?;
+verify_bundle(&spec, &std::fs::read(out)?, target)?;
+```
+
+Exact selects the shaders, checks their vertex layouts and hashes the bundle.
+`verify_bundle` also runs your validator on every artifact.
+
+Your `Device` answers `false` from `compiles_source`. Where the host registers
+the bundle's shaders, call `decode_platform_manifest(manifest, ABI)` from
+`exact-gpu-manifest`. It refuses altered bytes and a bundle for another target.
+For each `CreateBakedShaderModule`, look up the shader by its key and refuse the
+frame if it is missing. For each pipeline,
+`shader.artifact(stage, entry_name, vertex_layouts)` checks the layout and
+returns your compiled bytes.
+
+`game/fixtures/greybox/tests/platform_shaders.rs` in the engine is a complete
+example with a stand-in compiler and device.

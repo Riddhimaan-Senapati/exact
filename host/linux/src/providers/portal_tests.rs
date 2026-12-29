@@ -1,4 +1,4 @@
-use super::*;
+use super::{tests::private_session, *};
 use crate::answer::{Mail, Mailbox};
 use exact_module_schema::local;
 use gtk4::prelude::*;
@@ -6,37 +6,13 @@ use gtk4::{
     gio,
     glib::{self, Variant},
 };
-use std::{collections::BTreeSet, fs, process::Command, sync::mpsc};
+use std::{collections::BTreeSet, fs, sync::mpsc};
 
 const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
-const BUS: &str = r#"<busconfig>
-  <type>session</type>
-  <listen>unix:tmpdir=/tmp</listen>
-  <policy context="default">
-    <allow send_destination="*" eavesdrop="true"/>
-    <allow eavesdrop="true"/>
-    <allow own="*"/>
-  </policy>
-</busconfig>"#;
 
 #[test]
 fn seeded_linux_portal_replaces_and_withdraws_only_its_session() {
-    // The test owns a desktop service name. Never request it on the developer's bus.
-    if std::env::var_os("EXACT_PRIVATE_REMINDER_BUS").is_none() {
-        // Without service folders, the bus cannot start a portal installed on this machine.
-        let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("bus.conf");
-        fs::write(&config, BUS).unwrap();
-        let status = Command::new("dbus-run-session")
-            .arg("--config-file")
-            .arg(&config)
-            .arg("--")
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", std::thread::current().name().unwrap()])
-            .env("EXACT_PRIVATE_REMINDER_BUS", "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
+    if !private_session() {
         return;
     }
     let context = glib::MainContext::new();
@@ -46,14 +22,40 @@ fn seeded_linux_portal_replaces_and_withdraws_only_its_session() {
             r#"<node><interface name="org.freedesktop.portal.Notification">
             <method name="AddNotification"><arg type="s"/><arg type="a{sv}"/></method>
             <method name="RemoveNotification"><arg type="s"/></method>
+            </interface>
+            <interface name="org.freedesktop.host.portal.Registry">
+            <method name="Register"><arg type="s"/><arg type="a{sv}"/></method>
             </interface></node>"#,
         )
         .unwrap();
         let info = node
             .lookup_interface("org.freedesktop.portal.Notification")
             .unwrap();
+        let _registry = bus
+            .register_object(
+                notifications::PATH,
+                &node
+                    .lookup_interface("org.freedesktop.host.portal.Registry")
+                    .unwrap(),
+            )
+            .method_call(|_, _, _, _, _, _, reply| reply.return_value(None))
+            .build()
+            .unwrap();
         let (send, calls) = mpsc::channel();
         let delayed = std::cell::RefCell::new(None);
+        let docked = send.clone();
+        let _dock = bus.subscribe_to_signal(
+            None,
+            Some("com.canonical.Unity.LauncherEntry"),
+            Some("Update"),
+            None,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let sent = (signal.signal_name.to_owned(), signal.parameters.clone());
+                docked.send(sent).unwrap();
+            },
+        );
         let _registration = bus
             .register_object("/org/freedesktop/portal/desktop", &info)
             .method_call(move |_, _, _, _, method, args, reply| {
@@ -88,30 +90,71 @@ fn queue(
     title: &str,
     body: Option<&str>,
 ) -> impl FnOnce() -> Result<(), String> {
+    submit(services, key, id, title, body, None)
+}
+
+fn submit(
+    services: &mut Services,
+    key: u64,
+    id: &str,
+    title: &str,
+    body: Option<&str>,
+    url: Option<&str>,
+) -> impl FnOnce() -> Result<(), String> {
+    let some = |text| Value::some(Value::str(text));
+    let mut args = vec![("id", Value::str(id)), ("title", Value::str(title))];
+    args.extend(body.map(|text| ("body", some(text))));
+    args.extend(url.map(|text| ("tapUrl", some(text))));
+    call(services, key, "scheduleLocal", &args)
+}
+
+fn cancel(services: &mut Services, key: u64, id: &str) -> impl FnOnce() -> Result<(), String> {
+    call(services, key, "cancelLocal", &[("id", Value::str(id))])
+}
+
+fn call(
+    services: &mut Services,
+    key: u64,
+    operation: &str,
+    args: &[(&str, Value)],
+) -> impl FnOnce() -> Result<(), String> {
     let mail = Arc::new(Mailbox::default());
     let (wake, ready) = mpsc::channel();
     mail.wake_with(Box::new(move || wake.send(()).unwrap()));
-    let source = services.exports.keys().next().unwrap().clone();
-    let args = Value::record(vec![
-        body.map_or(Value::Option(None), |text| Value::some(Value::str(text))),
-        Value::str(id),
-        Value::Option(None),
-        Value::str(title),
-    ]);
+    let mut exports = services.gate.exports.iter();
+    let (source, export) = exports.find(|(_, e)| e.operation == operation).unwrap();
+    // An option that the caller leaves out is empty, as in a plan.
+    let value = |name: &String| args.iter().find(|(given, _)| given == name);
+    let fields = export.fields.iter().map(value);
+    let fields = fields.map(|given| given.map_or(Value::Option(None), |(_, value)| value.clone()));
+    let (source, args) = (source.clone(), Value::record(fields.collect()));
     services.call(&source, &[args], Answer::to(key, mail.clone()));
     move || {
         ready.recv_timeout(LIMIT).unwrap();
-        let [Mail::Called(k, result)]: [Mail; 1] = mail.take().try_into().ok().unwrap() else {
+        let [Mail::Called(k, result)]: [Mail; 1] = mail.take(true).try_into().ok().unwrap() else {
             panic!("expected a module reply")
         };
         assert_eq!(key, k);
-        result.map(|_| ()).map_err(|e| e.message)
+        result.map(|_| ()).map_err(|e| {
+            let denied = e.message.starts_with("PermissionDenied");
+            assert_eq!(e.failure_code() == "PermissionDenied", denied, "{e:?}");
+            e.message
+        })
+    }
+}
+
+struct Refusing;
+
+impl Service for Refusing {
+    fn invoke(&mut self, _: &Context, _: &str, _: &Fields) -> Result<Json, String> {
+        Err("Unavailable: no bus".into())
     }
 }
 
 fn exercise(bus: gio::DBusConnection, calls: mpsc::Receiver<(String, Variant)>) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    let root = &dir.path().join("org.example.notes");
+    fs::create_dir(root).unwrap();
     let entry = root.join("app.contract");
     let package = exact_pkg_notifications::PACKAGE_ID;
     let manifest = serde_json::json!({
@@ -119,11 +162,21 @@ fn exercise(bus: gio::DBusConnection, calls: mpsc::Receiver<(String, Variant)>) 
         "packages":[package], "grants":["notifications.deliver"]
     });
     fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-    fs::write(
-        &entry,
-        format!(
-            r#"use scheduleLocal as post from "{package}"
+    let source = format!(
+        r#"use scheduleLocal as post, cancelLocal as dismiss, setAppBadge, clearAppBadge from "{package}"
+routes nav:
+  home "/":
+    note "/notes/:id"
 component App:
+  action cancel:
+    dismiss(id="one")
+  action count:
+    setAppBadge(count=2)
+    setAppBadge(count=12)
+  action uncount:
+    clearAppBadge()
+  action route:
+    post(id="one", title="Review", tapUrl=path("note", "42"))
   action remind:
     post(id="one", title="Stale")
     post(id="one", title="First")
@@ -132,39 +185,51 @@ component App:
   view:
     column:
       button "Remind" press=remind testId="post"
+      button "Open" press=route testId="route"
+      button "Count" press=count testId="count"
+      button "Clear" press=uncount testId="uncount"
+      button "Cancel" press=cancel testId="cancel"
       button "Replace" press=replace testId="replace"
 "#
-        ),
-    )
-    .unwrap();
-    let contract::PortCompiled::Ordinary(plan, _) =
-        contract::compile_path_ported_for_target(&entry, "linux").unwrap()
-    else {
-        panic!()
+    );
+    let compile = |source: &str| {
+        fs::write(&entry, source).unwrap();
+        match contract::compile_path_ported_for_target(&entry, "linux").unwrap() {
+            contract::PortCompiled::Ordinary(plan, _) => plan,
+            _ => panic!(),
+        }
     };
+    let plan = compile(&source);
     let binding = |source: &[u8]| {
-        local::linux_providers(root, &plan, exact_pkg_notifications::schema, source).unwrap()
+        local::linux_providers(root, &plan, source, |_| {
+            Some(exact_pkg_notifications::schema())
+        })
+        .unwrap()
     };
     let (release, schema) = binding(include_bytes!("notifications.rs"));
     assert!(release.check(&binding(b"changed provider").0).is_err());
-    let schema = schema.unwrap();
+    let [schema] = schema.try_into().unwrap();
     let capabilities = release.linux_capabilities(&[&schema]).unwrap();
     let mut changed = release.clone();
     changed.grants.clear();
     assert!(changed.linux_capabilities(&[&schema]).is_err());
     let app = exact_linux_api::providers::describe(root, &plan, false, [0; 32]).unwrap();
+    let guarded = compile(&source.replace("    column:\n", "    column beforeunload=cancel:\n"));
+    let refusal = exact_linux_api::providers::describe(root, &guarded, false, [0; 32]).unwrap_err();
+    assert!(refusal.contains("`beforeunload`"), "{refusal}");
     let data = exact_linux_api::encode(&app, &plan).unwrap();
     use sha2::{Digest, Sha256};
     let (_, plan) =
         exact_linux_api::providers::decode(&data, Sha256::digest(&data).into()).unwrap();
     let bytes = serde_json::to_vec(&schema).unwrap();
-    let services = |package| {
+    let serve = |plan: &Plan, package| {
         let grants = SessionGrants {
             capabilities: capabilities.clone(),
             ..Default::default()
         };
-        Services::start(&plan, vec![package], grants, None, Target::Linux).unwrap()
+        Services::start(plan, vec![package], grants, Some(root), Target::Linux).unwrap()
     };
+    let services = |package| serve(&plan, package);
     let failure = || {
         Package::with_reminders(&bytes, |package| {
             let mut session = services(package);
@@ -223,18 +288,136 @@ component App:
     };
     let removed = || next("RemoveNotification").get::<(String,)>().unwrap().0;
     Package::with_reminders(&bytes, |_| Ok(())).unwrap();
+    // The last number of a turn reaches the dock and the status item. No reminder opens a path.
+    let unrouted = compile(&source.replace(r#", tapUrl=path("note", "42")"#, ""));
+    assert!(!local::routed_reminders(&unrouted));
+    Package::with_reminders(&bytes, |package| {
+        let mut services = serve(&unrouted, package);
+        let mut counts = services.badges();
+        let links = exact_linux_api::providers::links(&unrouted);
+        let mut host = crate::Host::<Services, ()>::boot_product(
+            unrouted.clone(),
+            "/",
+            services,
+            (),
+            (480, 360),
+            links,
+        )
+        .unwrap();
+        host.frame().unwrap();
+        for (button, count) in [("count", 12i64), ("uncount", 0)] {
+            host.press(host.find(button).unwrap()).unwrap();
+            let args = next("Update");
+            let (app, fields) = args.get::<(String, BTreeMap<String, Variant>)>().unwrap();
+            assert_eq!(app, "application://org.example.notes.desktop");
+            assert_eq!(fields["count"].get(), Some(count));
+            assert_eq!(fields["count-visible"].get(), Some(count > 0));
+            let shown = glib::MainContext::new().block_on(glib::future_with_timeout(
+                LIMIT,
+                futures_util::StreamExt::next(&mut counts),
+            ));
+            assert_eq!(shown.unwrap().map(i64::from), Some(count));
+            assert!(counts.try_recv().is_err());
+        }
+        Ok(())
+    })
+    .unwrap();
+    // A number that the call did not put on the icon does not reach the status item either.
+    let refusing = Package::linked(&bytes, || Box::new(Refusing)).unwrap();
+    let mut refused = serve(&unrouted, refusing);
+    let mut counts = refused.badges();
+    let result = call(
+        &mut refused,
+        1,
+        "setAppBadge",
+        &[("count", Value::Number(5.))],
+    );
+    refused.flush_reminders();
+    assert_eq!(result().unwrap_err(), "Unavailable: no bus");
+    let _cancelled = call(
+        &mut refused,
+        2,
+        "setAppBadge",
+        &[("count", Value::Number(6.))],
+    );
+    refused.cancel(2);
+    refused.flush_reminders();
+    let last = call(&mut refused, 3, "clearAppBadge", &[]);
+    refused.flush_reminders();
+    last().unwrap_err();
+    assert!(counts.try_recv().is_err());
+    Package::with_reminders(&bytes, |package| {
+        let mut session = services(package);
+        let pending = queue(&mut session, 6, "unposted", "Pending", None);
+        let withdraw = cancel(&mut session, 7, "unposted");
+        session.flush_reminders();
+        pending()?;
+        withdraw()?;
+        assert!(calls.try_recv().is_err());
+        let mut routed = |key| {
+            let result = submit(
+                &mut session,
+                key,
+                "one",
+                "Review",
+                None,
+                Some("/notes/42#cards"),
+            );
+            session.flush_reminders();
+            result().unwrap();
+            let (posted, fields) = next("AddNotification")
+                .get::<(String, BTreeMap<String, Variant>)>()
+                .unwrap();
+            assert_eq!(fields["default-action"].str(), Some("open-reminder"));
+            (
+                posted,
+                fields["default-action-target"].str().unwrap().to_owned(),
+            )
+        };
+        let (original, old) = routed(1);
+        let (id, token) = routed(2);
+        assert_eq!(original, id);
+        let take = |token: &str, session: &str| notifications::consume(root, token, Some(session));
+        assert_eq!(take(&old, &id), None);
+        assert_eq!(take(&token, "other"), None);
+        assert_eq!(take(&token, &id).as_deref(), Some("/notes/42#cards"));
+        assert_eq!(take(&token, &id), None);
+        assert_eq!(take("../other", &id), None);
+        let (_, withdrawn) = routed(3);
+        let done = cancel(&mut session, 4, "one");
+        session.flush_reminders();
+        done()?;
+        assert_eq!(removed(), id);
+        assert_eq!(take(&withdrawn, &id), None);
+        let repeat = cancel(&mut session, 5, "one");
+        session.flush_reminders();
+        repeat()?;
+        for bad in [
+            "https://example.org",
+            "//example.org",
+            "/missing",
+            "#/notes/42",
+        ] {
+            let args = Fields::from([("id".into(), "one".into()), ("tapUrl".into(), bad.into())]);
+            assert!(
+                notifications::validate(&args, Some(&plan)).is_err(),
+                "{bad}"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
     let mut first = String::new();
     Package::with_reminders(&bytes, |package| {
         let (_host, id) = post(package);
         first = id;
-        let mut second = String::new();
         Package::with_reminders(&bytes, |package| {
-            let (_host, id) = post(package);
-            second = id;
+            let (mut host, second) = post(package);
             assert_ne!(first, second);
+            host.press(host.find("cancel").unwrap()).unwrap();
+            assert_eq!(removed(), second);
             Ok(())
         })?;
-        assert_eq!(removed(), second);
         Ok(())
     })
     .unwrap();
@@ -253,14 +436,23 @@ component App:
         }
         let reused = queue(&mut session, 129, "0", "Replaced", None);
         session.flush_reminders();
-        reused()
+        reused()?;
+        let done = cancel(&mut session, 130, "0");
+        session.flush_reminders();
+        done()?;
+        let fresh = queue(&mut session, 131, "128", "Fresh", None);
+        session.flush_reminders();
+        fresh()
     })
     .unwrap();
     let mut ids = (0..128)
         .map(|_| added("New", None))
         .collect::<BTreeSet<_>>();
     assert_eq!(ids.len(), 128);
-    assert!(ids.contains(&added("Replaced", None)));
+    let replaced = added("Replaced", None);
+    assert_eq!(removed(), replaced);
+    assert!(ids.remove(&replaced));
+    assert!(ids.insert(added("Fresh", None)));
     for _ in 0..128 {
         assert!(ids.remove(&removed()));
     }
@@ -301,6 +493,68 @@ component App:
     .unwrap();
     assert!(removed().ends_with(".slow"));
     assert!(calls.try_recv().is_err());
+
+    retained_tickets(root, || {
+        Package::with_reminders(&bytes, |package| {
+            let mut session = services(package);
+            let posted = submit(&mut session, 1, "one", "Review", None, Some("/notes/42"));
+            session.flush_reminders();
+            posted()
+        })
+        .unwrap();
+        next("AddNotification")
+    });
+}
+
+fn retained_tickets(root: &Path, post: impl FnOnce() -> Variant) {
+    let applications = glib::user_data_dir().join("applications");
+    fs::create_dir_all(&applications).unwrap();
+    fs::write(
+        applications.join("org.example.notes.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Notes\nExec={}\nDBusActivatable=true\n",
+            std::env::current_exe().unwrap().display()
+        ),
+    )
+    .unwrap();
+    let folder = notifications::tickets(root);
+    let seed = |age| {
+        let file = folder.join(glib::uuid_string_random().as_str());
+        fs::write(&file, br#"["old","/notes/1"]"#).unwrap();
+        fs::File::open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age))
+            .unwrap();
+        file
+    };
+    let expired = seed(8 * 86400);
+    let live = seed(7200);
+    let portable = live.with_extension("live");
+    fs::rename(&live, &portable).unwrap();
+    notifications::prune(&folder, true);
+    assert!(!expired.exists());
+    let oldest = seed(3600);
+    for _ in 1..128 {
+        seed(60);
+    }
+    let (_, fields) = post().get::<(String, BTreeMap<String, Variant>)>().unwrap();
+    assert_eq!(fields["default-action"].str(), Some("app.open-reminder"));
+    let token = fields["default-action-target"].str().unwrap();
+    let active = live.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        notifications::consume(root, active, Some("old")).as_deref(),
+        Some("/notes/1")
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 128);
+    assert!(!oldest.exists());
+    assert_eq!(
+        notifications::consume(root, token, None).as_deref(),
+        Some("/notes/42")
+    );
+    let stale = seed(8 * 86400);
+    let token = stale.file_name().unwrap().to_str().unwrap();
+    assert_eq!(notifications::consume(root, token, None), None);
+    assert!(!stale.exists());
 }
 
 #[test]

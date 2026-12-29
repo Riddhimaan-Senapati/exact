@@ -142,12 +142,8 @@ extension SessionView {
     _ field: any TextInputView, _ id: UInt32, submitAt: UInt32?, ended: Bool
   ) {
     guard changeDrafts[id]?.owner != nil || submitAt != nil else { return }
-    let existing = fieldCompletions
-    let state = existing ?? FieldCompletions()
-    if existing == nil {
-      objc_setAssociatedObject(
-        self, FieldCompletions.key, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    }
+    let state = fieldCompletions ?? FieldCompletions()
+    objc_setAssociatedObject(self, FieldCompletions.key, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     let queue = state.pending[id] ?? FieldCompletionQueue()
     state.pending[id] = queue
     let pending: PendingFieldCompletion
@@ -190,11 +186,11 @@ extension SessionView {
         ?? compositionCapture(id, extending: extended)
       pending.draft?.capture = capture
       if pending.submits != 0 {
-        guard let textField = field as? UITextField, let snapshot, let node = snapshot.node(id),
+        guard let snapshot, let node = snapshot.node(id),
           node.generation == pending.returnGeneration,
           let shown = shownField(snapshot, id, node.generation),
           settleReturnFieldInput(
-            textField, value, shown, flags: node.flags, capture: capture)
+            field, value, shown, flags: node.flags, capture: capture)
         else {
           _ = queue.remove(pending)
           if queue.outstanding == 0 { state.pending[id] = nil }

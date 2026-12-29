@@ -84,7 +84,9 @@ macro_rules! leaves {
     )* };
 }
 leaves!(
+    crate::StreamEvent,
     FetchCheck,
+    crate::SecretValue,
     String,
     Box<str>,
     bool,
@@ -98,6 +100,7 @@ leaves!(
     BinOp,
     IdCarrier,
     StateComparison,
+    LayoutBox,
     LayoutOperand,
     UnOp,
     TaskKind,
@@ -223,15 +226,15 @@ structs! {
     CollectionFieldPath { field, field_span, pointer, pointer_span }
     ServedFrom { source, span, arguments }
     CollectionWrite { action, target, target_span, op, op_span, result }
-    File { names, routes, uses, fonts, sounds, shapes, enums, styles, decorations, decoration_scopes, atoms, atom_scopes, keyframes, timelines, color_profiles, theme, design, package_designs, library, library_packages, fns, sources, modules, view_events, tests, properties, launch, components, members, deferred }
+    File { names, routes, uses, fonts, sounds, shapes, enums, styles, decorations, decoration_scopes, atoms, atom_scopes, call_scopes, keyframes, timelines, color_profiles, theme, design, package_designs, library, library_packages, fns, sources, modules, view_events, tests, properties, launch, components, members, deferred }
     KeyframesDecl { name, frames, span }
     TimelineDecl { name, span }
     ColorProfileDecl { name, attrs, span }
     ThemeDecl { entries, span }
     DesignSource { path, home, text, source_id, bindable, package, root }
     KeyframeDecl { selectors, attrs, span }
-    RoutesDecl { slot, fields, rows, redirects, span }
-    RouteDecl { name, pattern, parent, tab, notfound, split, presentation, component, path_params, query_params, guard, fields, span }
+    RoutesDecl { slot, fields, rows, fragments, unused_rows, redirects, span }
+    RouteDecl { name, pattern, parent, mount, tab, notfound, split, presentation, presentation_written, component, path_params, query_params, guard, fields, span }
     RoutePathParamDecl { name, kind, span }
     RouteQueryParamDecl { name, kind, default_value, identity, span }
     RouteRedirectDecl { from_pattern, typed_params, to_route, status, span }
@@ -244,11 +247,11 @@ structs! {
     PropertyDecl { span, kind, name, lines }
     PropertyLine { span, form }
     FnDecl { name, params, ret, body, span }
-    SourceDecl { name, params, profile, shape, lines, span }
+    SourceDecl { name, params, profile, shape, lines, streamed, span }
     SourceLine { key, words, span }
-    ModuleDecl { name, declared, package, extension, kind, options, words, answers, args, raised, hold, budget, handler, live, request, sync, data_only, imported, view_only, substitute, span }
+    ModuleDecl { name, declared, package, extension, kind, options, words, answers, args, raised, hold, budget, handler, live, local_read, request, sync, data_only, imported, view_only, command_view, substitute, span }
     PlatformWords { platform, package, words }
-    UseDecl { names, path, span }
+    UseDecl { names, path, by_platform, span }
     UseName { name, alias, span }
     StyleDecl { name, base, params, attrs, media, span }
     ShapeDecl { name, fields, span }
@@ -276,7 +279,7 @@ structs! {
     ComponentParam { name, kind, default, default_span, attrs, span }
     ParamAttr { name, value, span }
     Sequence { name, gate, key, tracks, options, ended, span }
-    Persist { name, span }
+    Persist { name, restore, span }
     Binding { name, expr, span }
     ResourceDecl { name, source, args, identity, shape, placeholder, each, pages, transient, keep, gate, tests_idle, span }
     ResourcePages { cursor, cursor_ty, page, params, prev, next, max_pages, span }
@@ -322,14 +325,20 @@ record_variants! {
         Tap { target, form, modifiers, span }, TapRefusal { target, form, modifiers, span }, Drag { target, dx, dy, to, from, mouse, into, press, over, hold, during, path, span },
         Size { width, height, span }, At { location, span }, Epoch { value, span }, TimeZone { zone, span },
         Stored { name, value, span },
+        StoredSecret { name, value, span }, ExpectStoredSecret { name, span },
         Locale { tag, span }, Prefer { name, value, span }, Seed { seed, span }, Fresh { seed, span }, BeforeData { span },
+        AnswerEvents { resource, events, span },
         AnswerCall { source, body, span },
         DeferSend { slot, span }, ReleaseSend { slot, span },
-        AnswerFetch { prefix, method, status, headers, body, span }, FailFetch { prefix, kind, times, span }, FailCall { source, kind, times, span }, PassFetch { prefix, span }, Request { method, path, body, persona, status, span }, Type { target, text, append, span }, TypeRefusal { target, text, append, span }, Key { target, key, phase, duration, span },
-        Pick { target, paths, span }, Authorize { cancel, span }, Clipboard { target, edit, text, span },
+        Emit { target, event, payload, held, refused, span }, ReleaseEmit { name, refused, span },
+        DeferFetch { prefix, method, span }, ReleaseFetch { prefix, method, times, span },
+        DeferCall { source, span }, ReleaseCall { source, times, span },
+        AnswerFetch { prefix, method, status, headers, body, span }, FailFetch { prefix, kind, times, span }, FailCall { source, kind, times, span }, FailSecret { name, span }, PassFetch { prefix, span }, Request { method, path, body, persona, status, span }, Type { target, text, append, span }, TypeRefusal { target, text, append, span }, Key { target, key, phase, duration, span },
+        Pick { target, paths, failed, span }, Authorize { cancel, span }, Clipboard { target, edit, text, span },
         Clock { arg, span }, Reload { span }, Close { span }, Back { span }, Resize { width, height, span }, Screenshot { path, span }, ExpectRefusal { target, span }, ExpectTree { target, present, span }, ExpectDisabled { target, disabled, span }, ExpectFocused { target, span },
         Fold { degrees, span }, Rotate { orientation, span }, KeyboardHeight { points, span }, AwaitKeyboard { overlap, span },
         ScreenshotRegion { target, rect, name, within, span },
+        RememberLayout { target, name, span },
         ExpectLayout { target, dimension, comparison, value, tolerance, span },
         ExpectDrag { target, kind, present, value, name, span },
         DismissBrowser { span }, Scroll { target, span }, ExpectSent { path, value, span },
@@ -340,9 +349,13 @@ record_variants! {
         Midi { step, span }, ExpectWakelock { held, span },
         Burst { steps, span },
         Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectFetch { assertion, span },
-        ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
+        ExpectRequest { method, url, body, file, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
     }
 }
+impl VisitSpans for crate::SentFile {
+    fn visit_spans(&mut self, _: &mut impl FnMut(&mut Span)) {}
+}
+
 impl VisitSpans for crate::FetchFailure {
     fn visit_spans(&mut self, _: &mut impl FnMut(&mut Span)) {}
 }
@@ -358,7 +371,7 @@ impl VisitSpans for crate::MidiStep {
 record_variants! {
     Stmt {
         Let { name, expr, span }, Assign { target, expr, span }, Command { name, args, span },
-        Send { target, source, args, span }, Refresh { target, span },
+        Send { target, source, args, key, span }, Refresh { target, span },
         More { target, span }, Retry { target, span },
         If { cond, then, otherwise, span }, Match { subject, some, none, span },
         MatchArms { subject, outcome, arms, span },
@@ -614,6 +627,8 @@ impl Step {
             | Step::Size { span, .. }
             | Step::At { span, .. }
             | Step::Stored { span, .. }
+            | Step::StoredSecret { span, .. }
+            | Step::ExpectStoredSecret { span, .. }
             | Step::Epoch { span, .. }
             | Step::TimeZone { span, .. }
             | Step::Locale { span, .. }
@@ -621,12 +636,20 @@ impl Step {
             | Step::Seed { span, .. }
             | Step::Fresh { span, .. }
             | Step::BeforeData { span }
+            | Step::AnswerEvents { span, .. }
             | Step::AnswerFetch { span, .. }
             | Step::FailFetch { span, .. }
             | Step::AnswerCall { span, .. }
             | Step::FailCall { span, .. }
+            | Step::FailSecret { span, .. }
             | Step::DeferSend { span, .. }
             | Step::ReleaseSend { span, .. }
+            | Step::Emit { span, .. }
+            | Step::ReleaseEmit { span, .. }
+            | Step::DeferFetch { span, .. }
+            | Step::ReleaseFetch { span, .. }
+            | Step::DeferCall { span, .. }
+            | Step::ReleaseCall { span, .. }
             | Step::PassFetch { span, .. }
             | Step::Request { span, .. }
             | Step::Type { span, .. }
@@ -643,6 +666,7 @@ impl Step {
             | Step::Fold { span, .. }
             | Step::KeyboardHeight { span, .. }
             | Step::AwaitKeyboard { span, .. }
+            | Step::RememberLayout { span, .. }
             | Step::ExpectLayout { span, .. }
             | Step::Resize { span, .. }
             | Step::Screenshot { span, .. }

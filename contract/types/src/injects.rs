@@ -19,6 +19,9 @@ struct InjectCache<'a> {
     /// their `slot` fills are checked directly in the caller's scope without exponential
     /// re-traversal of multi-yield `slot` wrappers.
     unexpanded: &'a std::collections::BTreeSet<String>,
+    /// With an unexpanded component, those that draw their children. Children passed to
+    /// another are drawn nowhere and need no provider.
+    drawing: std::collections::BTreeSet<&'a str>,
 }
 
 /// Incremental provider scope: O(1) lookup by name and O(1) signature hash,
@@ -101,6 +104,10 @@ impl<'a> InjectCache<'a> {
             scopes: HashMap::new(),
             checked: HashMap::new(),
             unexpanded,
+            drawing: match unexpanded.is_empty() {
+                true => Default::default(),
+                false => file.child_renderers(),
+            },
         }
     }
 
@@ -173,6 +180,35 @@ pub(super) fn check_injects<'a>(
     }
     let mut env = ProvideEnv::from_vec(provided);
     let mut cache = InjectCache::new(file, unexpanded);
+    if let Some(routes) = &file.routes {
+        for row in &routes.rows {
+            let Some(parent) = contract_syntax::inline::routes::providing_parent(file, routes, row)
+            else {
+                continue;
+            };
+            let owner = cache.component_index[routes.rows[parent].component.as_deref().unwrap()];
+            let child = row.component.as_deref().unwrap();
+            let outer = env.len();
+            let owner_scope = cache.scope(owner, types, file);
+            for b in &file.components[owner].provides {
+                env.push(Provider::new(b, &owner_scope, types, file)?);
+            }
+            check_inject_use(
+                child,
+                &[],
+                row.span,
+                scope,
+                types,
+                file,
+                &mut env,
+                None,
+                0,
+                0,
+                &mut cache,
+            )?;
+            env.truncate(outer);
+        }
+    }
     check_inject_nodes(nodes, scope, types, file, &mut env, None, 0, 0, &mut cache)
 }
 
@@ -425,7 +461,7 @@ fn check_inject_use<'a>(
     // directly in the caller's environment without exponentially re-walking
     // multi-yield `slot` wrappers (`LLP 1243.002` D4 / Wave 4).
     if cache.unexpanded.contains(name) {
-        if !children.is_empty() {
+        if !children.is_empty() && cache.drawing.contains(name) {
             check_inject_nodes(
                 children,
                 scope,
@@ -676,7 +712,7 @@ fn check_inject_let<'a>(
     next_site_depth: usize,
     cache: &mut InjectCache<'a>,
 ) -> Result<(), TypeError> {
-    let ty = infer(value, scope, &types.shapes).unwrap_or(Ty::Unknown);
+    let ty = scope.probe(value, &types.shapes).unwrap_or(Ty::Unknown);
     let mut inner = scope.clone();
     inner.push(vec![(name.to_owned(), Ref::Local(0), ty)]);
     check_inject_nodes(

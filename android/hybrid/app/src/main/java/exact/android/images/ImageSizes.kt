@@ -5,9 +5,11 @@ import android.graphics.ImageDecoder
 import android.util.LruCache
 import android.util.Size
 import exact.android.KIND_IMAGE
+import exact.android.LIST_PLACEMENT
 import exact.android.Native
 import exact.android.OwnerGate
 import exact.android.SceneState
+import exact.android.reportLists
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -16,7 +18,22 @@ internal const val IMAGE_SIZES = true
 // Bit 6 is a field flag on text inputs. On images it requests the file dimensions.
 internal const val FLAG_IMAGE_SIZE = 1 shl 6
 
-internal class Decoded(val bitmap: Bitmap, val natural: Size)
+internal class Decoded(
+    val bitmap: Bitmap,
+    val natural: Size,
+    val width: Int = bitmap.width,
+    val height: Int = bitmap.height,
+) {
+    /** Whether the uniform renderer has the pixels, and this has none. */
+    val isGiven get() = bitmap === NONE
+
+    fun with(bitmap: Bitmap) = Decoded(bitmap, natural)
+    fun given() = Decoded(NONE, natural, width, height)
+
+    private companion object {
+        val NONE: Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    }
+}
 
 internal fun decodeImage(src: ImageDecoder.Source, configure: ImageDecoder.OnHeaderDecodedListener): Decoded {
     lateinit var natural: Size
@@ -83,7 +100,7 @@ open class ImageSizeHost : ImageEventHost() {
 internal class ImageSizes(
     private val scene: SceneState,
     private val post: (Long, List<ImageMeasurement>, (Boolean) -> Unit) -> Unit,
-) {
+) : LoadSizes() {
     // The worker leaves just the dimensions here. Trimming the bitmap before
     // the next frame must not discard the successful measurement.
     private class Pending {
@@ -98,6 +115,7 @@ internal class ImageSizes(
 
     fun beginScene(live: Set<String>) {
         waiting.clear()
+        if (LOAD_SIZES) retain(scene.imageNodesByUrl.keys)
         thumbnails.keys.retainAll(live)
         if (generation != scene.generation) {
             generation = scene.generation
@@ -131,6 +149,7 @@ internal class ImageSizes(
     }
 
     fun decoded(key: ImageCacheKey, image: Decoded) {
+        if (LOAD_SIZES) measured(key, image.natural)
         pending[key]?.natural = image.natural
     }
 
@@ -144,12 +163,12 @@ internal class ImageSizes(
         val old = thumbnails[key.url] ?: return key
         if (old == key || old.fit != key.fit) return key
         val hit = (if (old.url.startsWith("app:/")) files[old] else cache.get(old)) ?: return key
-        return if (hit.bitmap.width >= minOf(widthPx, hit.natural.width) &&
-            hit.bitmap.height >= minOf(heightPx, hit.natural.height)
+        return if (hit.width >= minOf(widthPx, hit.natural.width) &&
+            hit.height >= minOf(heightPx, hit.natural.height)
         ) old else key
     }
 
-    fun flush() {
+    fun flush(retry: Boolean = false) {
         if (posting) return
         val batch = ArrayList<ImageMeasurement>()
         for ((id, key) in waiting) {
@@ -166,6 +185,8 @@ internal class ImageSizes(
         if (batch.isEmpty()) return
         posting = true
         val captured = generation
+        // Another report before a retry could keep the owner busy for a whole fling.
+        if (LIST_PLACEMENT && !retry) scene.reportLists(above = batch.map { it.id })
         post(scene.revision, batch) { retry ->
             if (!retry && captured == generation) for (m in batch) {
                 if (scene.nodes[m.id]?.generation != m.generation) continue
@@ -173,7 +194,7 @@ internal class ImageSizes(
             }
             if (!retry) retireDelivered()
             posting = false
-            flush()
+            flush(retry)
         }
     }
 }

@@ -1,9 +1,11 @@
+import { rejectionMessage } from './support/differential.mjs';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { tool } from '../../tools/browser/paths.mjs';
+import { inlineDevelopment } from './support/route-scripts.mjs';
 
 const sizes = [8, 64, 512];
 const layouts = ['covered', 'visible'];
@@ -56,9 +58,10 @@ function publish(layout, app, mode, publisher = exact, root = temp) {
     if (run.exitCode) throw Error(run.stdout.toString() + run.stderr.toString());
   }
   const routes = JSON.parse(readFileSync(resolve(out, 'routes.json'), 'utf8'));
+  const read = file => inlineDevelopment(out, readFileSync(resolve(out, file), 'utf8'));
   return {
-    home: readFileSync(resolve(out, 'index.html'), 'utf8'),
-    detail: readFileSync(resolve(out, routes.find(row => row.pattern === '/detail/:id').document), 'utf8'),
+    home: read('index.html'),
+    detail: read(routes.find(row => row.pattern === '/detail/:id').document),
   };
 }
 
@@ -564,10 +567,10 @@ component App:
       const document = publish('flat-visit', app, mode);
       await adopt(document);
       if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
-        const home = once(document.home, /\(v1\[0\]===routeTop\(\)\[0\]\)/,
-          () => '(items[0][0]===routeTop()[0])');
-        await expect(adopt({...document, home})).rejects.toThrow(
-          /Visit adoption: (items is not defined|Can't find variable: items)/);
+        const home = once(document.home, /\(items\[0\]\[0\]===routeTop\(\)\[0\]\)/,
+          () => '(v1[0]===routeTop()[0])');
+        expect(await rejectionMessage(adopt({...document, home}))).toMatch(
+          /Visit adoption: (v1 is not defined|Can't find variable: v1)/);
       }
     }
   }, 60000);
@@ -607,7 +610,7 @@ theme
       if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
         const home = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\]\)/,
           match => match.replace('[k,items]', '[k,[],]'));
-        await expect(adopts({...document, home})).rejects.toThrow(/Inherited mode: .*undefined/);
+        expect(await rejectionMessage(adopts({...document, home}))).toMatch(/Inherited mode: .*undefined/);
       }
     }
   }, 60000);
@@ -659,7 +662,7 @@ theme
       const home = once(document.home, inputs, match => match.replace('nav,', ''));
       jobs.push(
         () => navigateCachedPane({...document, home: reread}, viewport, sizes.at(-1)),
-        () => expect(navigateCachedPane({...document, home}, viewport)).rejects.toThrow('The cached Home pane remains interactive'),
+        async () => expect(await rejectionMessage(navigateCachedPane({...document, home}, viewport))).toContain('The cached Home pane remains interactive'),
       );
     }
     const results = await together(jobs);
@@ -790,7 +793,7 @@ theme
       if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
         const home = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\]\)/,
           match => match.replace('[k,items]', '[k,[],]'));
-        await expect(chooses({...document, home})).rejects.toThrow('Tab argument displayed None after press');
+        expect(await rejectionMessage(chooses({...document, home}))).toContain('Tab argument displayed None after press');
       }
     }
   }, 60000);

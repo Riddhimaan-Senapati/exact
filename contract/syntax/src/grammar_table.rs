@@ -3,7 +3,7 @@
 //! Consumed by `lex_raw`, `lexer`, `parser`, `cst`, and `contract_lower::editor_grammar`
 //! so keywords, physical units, operators, and pseudo-names never drift.
 
-/// The identity suffix on a `for` or a component call.
+/// The identity suffix on a `for`, component call or mutation send.
 pub(crate) const VIEW_KEY: &str = "key";
 
 /// Authoritative Contract Slate v1 structural, declaration, and expression keywords (`LLP 1248`).
@@ -38,6 +38,7 @@ pub const KEYWORDS: &[&str] = &[
     "fn",
     "font",
     "for",
+    "forget",
     "fragment",
     "from",
     "if",
@@ -191,6 +192,8 @@ pub const PART_PSEUDOS: &[&str] = &[
     "slider-track",
     "slider-fill",
     "slider-thumb",
+    "view-transition-new",
+    "view-transition-old",
 ];
 
 /// Whether `word` is an admitted physical unit suffix (excluding `%`).

@@ -1,4 +1,8 @@
-use std::{borrow::Cow, collections::BTreeMap, path::Path};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use contract_syntax::Span;
 use exact_diag::{Diagnostic, Range};
@@ -36,6 +40,20 @@ fn node_span(map: &contract::SourceMap, node: usize) -> Result<(&Path, [u32; 4])
         .node(node)
         .ok_or_else(|| format!("Node {node} has no compiler source range"))?;
     Ok((file, coordinates(spans)))
+}
+
+/// The file and line of an element, and the word that opens it there.
+pub(crate) fn element<'a>(
+    map: &'a contract::SourceMap,
+    node: usize,
+    app: &Path,
+) -> Option<(String, &'a str)> {
+    let (file, [line, col, ..]) = node_span(map, node).ok()?;
+    let text = source(map, file).ok()?.lines().nth(line as usize - 1)?;
+    let text = text.get(col as usize - 1..)?;
+    let end = text.find(|c: char| !c.is_alphanumeric() && c != '-');
+    let place = format!("{}:{line}", display(file, app).ok()?);
+    Some((place, &text[..end.unwrap_or(text.len())]))
 }
 
 fn coordinates((first, last): (Span, Span)) -> [u32; 4] {
@@ -80,6 +98,23 @@ pub(crate) fn binding<'a>(
     Some((
         text.get(start..end)?,
         Range::in_text(display(file, app).ok()?, text, start, end),
+    ))
+}
+
+/// The first line of a declaration, without the colon that opens its block.
+pub(crate) fn first_line<'a>(
+    map: &'a contract::SourceMap,
+    (file, spans): (&Path, (Span, Span)),
+    app: &Path,
+) -> Option<(&'a str, Range)> {
+    let declared = location(map, file, coordinates(spans), app).ok()?;
+    let text = source(map, file).ok()?;
+    let line = text.get(declared.start..declared.end)?.lines().next()?;
+    let line = line.trim_end().trim_end_matches(':');
+    let end = declared.start + line.len();
+    Some((
+        line,
+        Range::in_text(declared.file, text, declared.start, end),
     ))
 }
 
@@ -330,6 +365,36 @@ pub(crate) fn input<'a>(app: &Path, path: &'a Path) -> Result<&'a Path, Box<Diag
             "Keep this static app's sources inside its directory",
         )
         .into()
+    })
+}
+
+// The compiler watches providers for every host. The web receipt covers only
+// the web adapter and shared declarations (LLP 1172.008.003 D3).
+pub(crate) fn web_watches<'a>(
+    app: &Path,
+    paths: &'a [PathBuf],
+) -> impl Iterator<Item = &'a PathBuf> {
+    use exact_module_schema::Target;
+    let modules = app.join("modules");
+    let mut native = BTreeSet::new();
+    for root in paths
+        .iter()
+        .filter(|file| file.ends_with("module.contract"))
+        .filter_map(|file| file.parent())
+        .filter(|dir| dir.parent() == Some(&modules))
+    {
+        native.insert(modules.join("Package.resolved"));
+        native.insert(root.join("apple"));
+        for target in Target::ALL {
+            if target != Target::Web {
+                native.insert(root.join(target.as_str()));
+            }
+        }
+    }
+    paths.iter().filter(move |path| {
+        native.is_empty()
+            || !path.starts_with(&modules)
+            || !path.ancestors().any(|p| native.contains(p))
     })
 }
 

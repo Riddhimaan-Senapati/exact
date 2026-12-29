@@ -4,7 +4,7 @@ const BLOCKS: &str = r##"component App:
   view:
     column(testId="base", width=360, height=48, position="relative", overflow="hidden", background-color="#ffffff", border-radius=0):
       text("██████████████████", position="absolute", left=-3, top=-20, width=900, font-size=72, opacity=0.5, color="#ff0000")
-      box(position="absolute", left=92, top=0, width=22, height=48, background-color="#0000ff")
+      box(testId="toolbar", position="absolute", left=92, top=0, width=22, height=48, background-color="#0000ff")
 "##;
 
 fn program() -> Program {
@@ -312,6 +312,22 @@ mod native {
             frame.pixels.contains(&0xff00ff00)
         };
         assert!(page("") && !page("line-clamp=1"));
+    }
+
+    #[test]
+    fn seeded_directwrite_evens_out_lines_only_for_balance() {
+        let page = |wrap: &str| {
+            render(&format!(
+                r##"component App:
+  view:
+    column width=372 background-color="#ffffff":
+      text "Balanced headlines avoid an awkward short orphan word" width=240 font-size=16 text-wrap="{wrap}"
+"##
+            ))
+        };
+        let ordinary = page("auto");
+        assert!(page("pretty") == ordinary);
+        assert!(page("balance") != ordinary);
     }
 
     #[test]
@@ -635,6 +651,36 @@ mod native {
     }
 
     #[test]
+    fn a_line_shrinks_to_its_box_before_it_is_cut_off() {
+        let line = |styles: &str| {
+            render(&format!(
+                r##"component App:
+  view:
+    column width=372 background-color="#ffffff":
+      text "WWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" {styles}
+"##
+            ))
+        };
+        let extent = |frame: &Frame| {
+            let inked = frame.pixels.iter().enumerate();
+            let inked = inked.filter(|(_, pixel)| **pixel != 0xffffffff);
+            inked.map(|(i, _)| i as u32 % frame.width).max().unwrap()
+        };
+        let cut = r#"overflow="hidden" text-overflow="ellipsis""#;
+        assert!(extent(&line("")) > 150);
+        let shrunk = line(r#"text-fit="shrink 30%""#);
+        assert!(
+            (140..=150).contains(&extent(&shrunk)),
+            "{}",
+            extent(&shrunk)
+        );
+        assert!(line(&format!(r#"{cut} text-fit="shrink 30%""#)) == shrunk);
+        // Still too wide at its limit, so it is cut off there.
+        let limit = line(&format!(r#"{cut} text-fit="shrink 90%""#));
+        assert!(limit != shrunk && limit != line(cut));
+    }
+
+    #[test]
     fn measured_and_painted_lines_share_the_authored_height() {
         let source = r##"component App:
   view:
@@ -760,6 +806,15 @@ mod native {
         assert!((126..=130).contains(&a));
         assert_eq!(frame.pixel(100, 24), Some(0xff0000ff));
         assert_eq!(frame.pixel(365, 24), Some(0xffffffff));
+        #[cfg(feature = "titlebar")]
+        {
+            labels.toolbar = Some(host.find("toolbar").unwrap());
+            let shared = paint_native(&host.view(), surface, &mut labels).frame;
+            assert_eq!(shared.pixel(100, 24), Some(0));
+            let opaque = paint_native(&host.view(), Surface::default(), &mut labels).frame;
+            assert_eq!(opaque.pixel(100, 24), Some(0xff0000ff));
+            labels.check().unwrap();
+        }
     }
 
     #[test]
@@ -1088,4 +1143,59 @@ fn seeded_inline_runs_keep_ink_opacity_and_interior_space() {
         q.rasterize(&mut replay);
     }
     assert!(replay == expected);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_prominent_button_paints_with_the_accent_and_its_contrasting_ink() {
+    use exact_windows::{Display, Input::Expose};
+    for (accent, fill, ink) in [
+        ("#0000ff", 0xff0000ff, 0xffffffff),
+        ("#00ff00", 0xff00ff00, 0xff000000),
+    ] {
+        let source = format!(
+            r#"component App:
+  view:
+    column accent-color="{accent}":
+      button "Go" buttonStyle="bordered-prominent" width=120 height=40
+"#
+        );
+        let mut d = Display::open(&compile(&source), (120, 40), 96, || {}).unwrap();
+        d.dispatch(Expose, |f, _| Ok(f)).unwrap();
+        let frame = &d.host.presented().unwrap().frame;
+        assert_eq!(frame.pixel(10, 20), Some(fill));
+        assert!(frame
+            .pixels
+            .chunks_exact(120)
+            .any(|row| row[40..80].contains(&ink)));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn captions_skip_hidden_subtrees_and_use_only_the_first_visible_alignment() {
+    use exact_windows::{Display, Input::Expose};
+    let source = r#"component App:
+  view:
+    column testId="root" direction="rtl":
+      column display="none":
+        text "Hidden"
+      button flex-direction="column" width=180 testId="grade":
+        text "   Title  "
+        text "  שלום   " text-align="right"
+"#;
+    let mut d = Display::open(&compile(source), (200, 180), 96, || {}).unwrap();
+    d.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    let view = d.host.view();
+    let grade = d.host.find("grade").unwrap();
+    let root = d.host.find("root").unwrap();
+    for owner in [root, grade] {
+        let words: Vec<_> = view.captions(owner).map(|(_, text)| text).collect();
+        assert_eq!(words, ["Title", "שלום"]);
+        assert_eq!(view.caption_alignment(owner), 2);
+    }
+    for (node, _) in view.captions(grade) {
+        let facts = view.companion.node(node).unwrap().paragraph.unwrap();
+        assert_eq!(facts.rtl, Some(true));
+    }
 }

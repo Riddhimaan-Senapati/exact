@@ -6,6 +6,7 @@
 //!   readers of any declared state, derive/query, resource, prop, style, shape, or fn.
 
 use crate::CompileError;
+use contract_syntax::scope::dial_word;
 use contract_syntax::{Component, Expr, File, Node, Span, Stmt};
 use contract_types::Types;
 use exact_core_eval::{Scope as EvalScope, Step, Trap};
@@ -672,13 +673,13 @@ fn collect_why_matches(
                 "kind": "component",
                 "name": c.name,
                 "props": file.prop_names(c).collect::<Vec<_>>(),
-                "injects": c.injects.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
-                "provides": c.provides.iter().map(|b| b.name.clone()).collect::<Vec<_>>(),
-                "states": c.states.iter().map(|b| b.name.clone()).collect::<Vec<_>>(),
-                "derives": c.derives.iter().map(|b| b.name.clone()).collect::<Vec<_>>(),
+                "injects": c.injects.iter().map(|p| &p.name).filter(|n| !dial_word(n)).collect::<Vec<_>>(),
+                "provides": c.provides.iter().map(|b| &b.name).filter(|n| !dial_word(n)).collect::<Vec<_>>(),
+                "states": c.states.iter().map(|b| &b.name).filter(|n| !dial_word(n)).collect::<Vec<_>>(),
+                "derives": c.derives.iter().map(|b| &b.name).filter(|n| !dial_word(n)).collect::<Vec<_>>(),
                 "resources": c.resources.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
                 "mutations": c.mutations.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
-                "actions": c.actions.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+                "actions": c.actions.iter().filter(|a| a.is_authored()).map(|a| a.name.clone()).collect::<Vec<_>>(),
                 "renderedBy": rendered_by,
             });
             if !c.exposes.is_empty() {
@@ -847,7 +848,7 @@ fn collect_why_matches(
             }
         }
         for (ai, a) in c.actions.iter().enumerate() {
-            if a.name == query || format!("{}.{}", c.name, a.name) == query {
+            if a.is_authored() && (a.name == query || format!("{}.{}", c.name, a.name) == query) {
                 let mut writes = BTreeSet::new();
                 for eff in a.effects() {
                     writes.insert(eff.target.to_string());
@@ -1080,7 +1081,7 @@ fn collect_action_footprint(
             }
             Stmt::Send { target, args, .. } => {
                 writes.insert(format!("mutation:{target}"));
-                for a in args {
+                for a in args.iter().chain(s.send_key()) {
                     reads.extend(collect_ident_refs(a));
                 }
             }
@@ -1091,6 +1092,9 @@ fn collect_action_footprint(
             }
             Stmt::Let { expr, .. } => {
                 reads.extend(collect_ident_refs(expr));
+            }
+            Stmt::Command { name, args, .. } if name == contract_syntax::inline::forget::FORGET => {
+                writes.extend(args.iter().flat_map(collect_ident_refs));
             }
             Stmt::Command { name, args, .. } => {
                 for a in args {

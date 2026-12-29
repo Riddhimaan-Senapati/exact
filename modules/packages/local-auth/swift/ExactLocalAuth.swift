@@ -6,6 +6,7 @@
 
 import ExactModules
 import Foundation
+import Security
 import os
 
 #if canImport(LocalAuthentication)
@@ -17,13 +18,22 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
   public let packageId: String = "@exact/local-auth"
   public let sliceName: String = "core"
 
+  @MainActor
+  final class Prompt {
+    let begin: () throws -> SecAccessControl
+    let context = LAContext()
+
+    init(_ begin: @escaping () throws -> SecAccessControl) { self.begin = begin }
+  }
+
   #if canImport(LocalAuthentication) && !os(tvOS)
     private struct ContextBox: @unchecked Sendable {
       let context: LAContext
     }
 
-    /// Evaluates the owner-authentication policy on a context with a reason.
-    typealias Evaluation = @MainActor @Sendable (LAContext, String) async throws -> Bool
+    /// Evaluate the requested access control or the device owner policy.
+    typealias Evaluation =
+      @MainActor @Sendable (LAContext, SecAccessControl?, String) async throws -> Bool
 
     private let evaluation: Evaluation
   #endif
@@ -43,8 +53,12 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
     self.lock = OSAllocatedUnfairLock(initialState: State())
     self.sessionId = sessionId
     #if canImport(LocalAuthentication) && !os(tvOS)
-      self.evaluation = { context, reason in
-        try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+      self.evaluation = { context, control, reason in
+        if let control {
+          return try await context.evaluateAccessControl(
+            control, operation: .useItem, localizedReason: reason)
+        }
+        return try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
       }
     #endif
   }
@@ -81,19 +95,12 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
         error: &bioError
       )
       var passcodeError: NSError?
-      let hasPasscode = ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &passcodeError)
-      let strength: BiometricStrength
-      if hasBiometry && ctx.biometryType != .none {
-        strength = .strongClass3
-      } else {
-        strength = .none
-      }
       return LocalAuthCapabilities(
-        biometry: strength,
-        canProtectSecrets: strength == .strongClass3 || hasPasscode
+        available: ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &passcodeError),
+        biometry: hasBiometry && ctx.biometryType != .none ? .strongClass3 : .none
       )
     #else
-      return LocalAuthCapabilities(biometry: .none, canProtectSecrets: false)
+      return LocalAuthCapabilities(available: false, biometry: .none)
     #endif
   }
 
@@ -101,7 +108,14 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
   public func authenticate(
     context: CallContext,
     args: ExactLocalAuth_AuthenticateArgs
-  ) async throws -> Bool {
+  ) async throws -> LocalAuthResult {
+    try await authenticate(context: context, args: args, prompt: nil)
+  }
+
+  @MainActor
+  func authenticate(
+    context: CallContext, args: ExactLocalAuth_AuthenticateArgs, prompt: Prompt?
+  ) async throws -> LocalAuthResult {
     try ensureAlive()
     try args.validate()
     guard context.foreground else {
@@ -128,7 +142,11 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
         reason: "tvOS has no local biometric authentication."
       )
     #elseif canImport(LocalAuthentication)
-      let laContext = LAContext()
+      guard (args.secret == nil) == (prompt == nil) else {
+        throw ModuleCallError.invalidArgument(
+          field: "secret", detail: "Name a protected secret.keep grant on iOS or omit secret.")
+      }
+      let laContext = prompt?.context ?? LAContext()
       laContext.touchIDAuthenticationAllowableReuseDuration = 0
       let contextBox = ContextBox(context: laContext)
       try lock.withLock { st in
@@ -147,21 +165,30 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
         st.activeContext = contextBox
       }
 
+      var evaluated = false
       defer {
         lock.withLock { st in
           st.inFlight = false
           st.activeContext = nil
         }
-        laContext.invalidate()
+        if !evaluated { laContext.invalidate() }
       }
 
       do {
-        // A cancelled caller ends its prompt: the sheet goes and the evaluation ends.
+        // Only a prompt that has the screen and passed validation may revoke an unlock.
+        if Task.isCancelled {
+          throw ModuleCallError.custom(code: "UserCancelled", message: "authentication cancelled")
+        }
+        let control = try prompt?.begin()
         let evaluate = evaluation
         let passed = try await withTaskCancellationHandler {
-          try await evaluate(contextBox.context, args.reason)
+          try await evaluate(contextBox.context, control, args.reason)
         } onCancel: {
           contextBox.context.invalidate()
+        }
+        if prompt != nil && passed {
+          laContext.interactionNotAllowed = true
+          evaluated = true
         }
         // An evaluation that succeeded as `destroy()` ran or its task was cancelled cannot be
         // retracted by `invalidate()`; the caller is answered as destroyed or cancelled.
@@ -169,7 +196,7 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
         if Task.isCancelled {
           throw ModuleCallError.custom(code: "UserCancelled", message: "authentication cancelled")
         }
-        return passed
+        return LocalAuthResult(status: passed ? .authenticated : .failed)
       } catch let error as LAError {
         // Check session liveness first so `destroy()` reports SESSION_DESTROYED rather than
         // misreporting an invalidated context as UserCancelled or LocalAuthFailed.
@@ -178,20 +205,7 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
         if Task.isCancelled {
           throw ModuleCallError.custom(code: "UserCancelled", message: "authentication cancelled")
         }
-        switch error.code {
-        case .userCancel, .appCancel, .systemCancel:
-          throw ModuleCallError.custom(code: "UserCancelled", message: "authentication cancelled")
-        case .biometryLockout:
-          throw ModuleCallError.custom(
-            code: "BiometryLockedOut",
-            message: "biometry is locked out; passcode required"
-          )
-        default:
-          throw ModuleCallError.custom(
-            code: "LocalAuthFailed",
-            message: error.localizedDescription
-          )
-        }
+        return LocalAuthResult(status: Self.status(error.code))
       }
     #else
       throw ModuleCallError.declaredRefusal(
@@ -199,6 +213,21 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
       )
     #endif
   }
+
+  #if canImport(LocalAuthentication) && !os(tvOS)
+    /// The system does not say whether biometry or the passcode succeeded, so no result has a method.
+    static func status(_ code: LAError.Code) -> LocalAuthStatus {
+      switch code {
+      case .userCancel, .appCancel, .systemCancel: .cancelled
+      case .biometryLockout: .lockedOut
+      case .passcodeNotSet, .biometryNotAvailable, .biometryNotEnrolled, .notInteractive:
+        .unavailable
+      default: .failed
+      }
+    }
+  #endif
+
+  func close() { invalidateAllInternal() }
 
   public func destroy(sessionId: UInt64) async {
     if let ownId = self.sessionId, ownId != sessionId {

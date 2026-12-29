@@ -75,6 +75,31 @@ pub const STYLE_SHORTHANDS: &[&str] = &[
     "view-timeline",
 ];
 
+/// Props of an element that a style can hold. They have no absent value.
+pub const STYLE_PROPS: &[&str] = &[
+    "backgroundMaterial",
+    "buttonStyle",
+    "glassGroup",
+    "listStyle",
+];
+
+/// Whether `value` could be `none`, as far as its form tells.
+fn can_be_absent(value: &Expr) -> bool {
+    match value {
+        Expr::Str(..)
+        | Expr::Number(..)
+        | Expr::Bool(..)
+        | Expr::Template(..)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Some(..) => false,
+        Expr::Ternary(_, yes, no, _) => can_be_absent(yes) || can_be_absent(no),
+        Expr::Match { some, none, .. } => can_be_absent(some) || can_be_absent(none),
+        Expr::Let { body, .. } => can_be_absent(body),
+        _ => true,
+    }
+}
+
 /// Whether a class's `row` holds in the arm of a conditional style that omits it: a literal of a
 /// property that no other attribute writes, in a form that every element takes in a condition.
 pub(super) fn outlives_condition(row: &Attr) -> bool {
@@ -124,6 +149,83 @@ pub(super) fn normalize_view_nodes(
     Ok(out)
 }
 
+// The normal row binding follows both changes to the key set and row reuse.
+// The scene already supplies traversal order.
+fn bind_rotor(
+    tag: &str,
+    attrs: &[Attr],
+    children: &mut [Node],
+    attr: Attr,
+) -> Result<(), SyntaxError> {
+    let span = attr.span;
+    let invalid = || SyntaxError {
+        id: "lower-attr-value",
+        message: concat!(
+            "Write `-exact-rotor=Rotor(name=\"Missed answers\", keys=missedIds)` on a list ",
+            "with one keyed loop and one element per row. Omit `virtualized=true`."
+        )
+        .into(),
+        span,
+    };
+    if tag != "list"
+        || attrs.iter().any(|a| {
+            a.name == "-exact-rotor"
+                || a.name == "virtualized" && !matches!(a.value, Expr::Bool(false, _))
+        })
+    {
+        return Err(invalid());
+    }
+    let [Node::Each {
+        key,
+        body,
+        var,
+        index,
+        ..
+    }] = children
+    else {
+        return Err(invalid());
+    };
+    let [Node::Element { attrs, .. }] = body.as_mut_slice() else {
+        return Err(invalid());
+    };
+    let Expr::Call(record, fields, _) = attr.value else {
+        return Err(invalid());
+    };
+    if record != "Rotor" || fields.len() != 2 {
+        return Err(invalid());
+    }
+    let field = |name| {
+        fields
+            .iter()
+            .find_map(|arg| match arg {
+                Expr::NamedArg(k, v, _) if k == name => Some(v.as_ref()),
+                _ => None,
+            })
+            .ok_or_else(invalid)
+    };
+    let name = field("name")?;
+    let keys = field("keys")?;
+    if !matches!(name, Expr::Str(s,_) if !s.trim().is_empty())
+        || expr_mentions_free(keys, var)
+        || index.as_ref().is_some_and(|i| expr_mentions_free(keys, i))
+    {
+        return Err(invalid());
+    }
+    let member = Expr::Call("includes".into(), vec![keys.clone(), key.clone()], span);
+    attrs.push(Attr {
+        name: attr.name,
+        value: Expr::Ternary(
+            Box::new(member),
+            Box::new(name.clone()),
+            Box::new(Expr::Str(String::new(), span)),
+            span,
+        ),
+        written: false,
+        span,
+    });
+    Ok(())
+}
+
 // Keep one copy of the view until normalization succeeds. Walk its children
 // in place so each recursive call only needs references to the active node.
 fn normalize(
@@ -157,7 +259,14 @@ fn normalize(
                 instance,
                 ..
             } => {
-                let expanded = expand_style_list_attrs(tag, std::mem::take(attrs), styles)?;
+                let mut expanded = expand_style_list_attrs(tag, std::mem::take(attrs), styles)?;
+                if let Some(at) = expanded
+                    .iter()
+                    .position(|a| a.name == "-exact-rotor" && a.written)
+                {
+                    let attr = expanded.remove(at);
+                    bind_rotor(tag, &expanded, children, attr)?;
+                }
                 if tag == "list" && children.iter().any(|ch| matches!(ch, Node::Section { .. })) {
                     let children = std::mem::take(children);
                     *node = lower_list_sections(expanded, children, *span, *instance, styles)?;
@@ -267,8 +376,14 @@ fn expand_style_list_attrs(
     if let Some(cls) = static_class {
         out.push(cls);
     }
-    let merged = merge_attrs(&overrides, &explicit);
-    out.extend(merged);
+    // Types are not known yet. Where the element's own value can be absent, keep the list's
+    // row before it; lowering takes the last one present.
+    let kept = |row: &Attr| {
+        let own = explicit.iter().find(|a| a.name == row.name);
+        !STYLE_PROPS.contains(&row.name.as_str()) && own.is_some_and(|a| can_be_absent(&a.value))
+    };
+    out.extend(overrides.iter().filter(|row| kept(row)).cloned());
+    out.extend(merge_attrs(&overrides, &explicit));
     Ok(out)
 }
 

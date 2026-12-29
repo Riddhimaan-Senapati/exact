@@ -99,12 +99,16 @@ extension ExactSDKHost: ModuleServiceLifetime {}
     var activeModules = 0
     manager.forEachModule { _ in activeModules += 1 }
     precondition(activeModules == CommandLine.arguments.count - 2)
+    let window = NSView()
+    AppModuleHost.move(from: owner, to: window)
+    precondition(AppModuleHost.attached(to: owner) == nil)
+    precondition(AppModuleHost.owned(by: window) === manager)
     var visits = 0
     manager.forEachModule { _ in
       visits += 1
-      AppModuleHost.detach(from: owner)
+      AppModuleHost.detach(from: window)
     }
-    precondition(visits == 1 && AppModuleHost.attached(to: owner) == nil)
+    precondition(visits == 1 && AppModuleHost.attached(to: window) == nil)
     print("linked")
   }
 }
@@ -188,7 +192,7 @@ fn seeded_relink_adds_and_removes_providers_against_the_same_host_object() {
             bin.to_str().unwrap(),
         ]);
         command.extend(links);
-        run_swift(&command, dir).unwrap();
+        crate::run_swift(&command, dir).unwrap();
         let mut args = strings(&[route]);
         args.extend(strings(selected));
         assert_eq!(crate::run(bin.to_str().unwrap(), &args).unwrap(), "linked");
@@ -267,7 +271,7 @@ fn build_host(
             command.push(source.display().to_string());
         }
     }
-    run_swift(&command, dir).unwrap();
+    crate::run_swift(&command, dir).unwrap();
 }
 
 #[test]
@@ -316,11 +320,20 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
         let build = || macos(&plan, dir).unwrap().attach_installed(&ctx, &public);
         let provider = dir.join(format!("modules/{slug}/macos/Provider.swift"));
         let contents = fs::read_to_string(&provider).unwrap();
-        fs::write(&provider, "invalid Swift").unwrap();
+        fs::write(&provider, "let one: Int = \"1\"\nlet two = missing\n").unwrap();
         let before = fs::read(out.join("ExactModules.json")).unwrap();
         let error = build().unwrap_err();
         assert_eq!(before, fs::read(out.join("ExactModules.json")).unwrap());
-        assert!(error.contains("compile Swift package Local"), "{error}");
+        let place = format!("modules/{slug}/macos/Provider.swift");
+        assert!(
+            error.starts_with(&format!("{place}:1:16: error: ")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("\n{place}:2:11: error: ")),
+            "{error}"
+        );
+        assert!(!error.contains("swiftc"), "{error}");
         fs::write(
             &provider,
             format!("{contents}\n#if canImport({missing})\n#error(\"stale sibling\")\n#endif\n"),
@@ -350,7 +363,7 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
         for name in ["ExactModules", "ExactAppModules"] {
             cmd.push(public.join(format!("lib{name}.a")).display().to_string());
         }
-        run_swift(&cmd, dir).unwrap();
+        crate::run_swift(&cmd, dir).unwrap();
         assert_eq!(
             crate::run(bin.to_str().unwrap(), &strings(&[route, slug])).unwrap(),
             "linked"
@@ -370,4 +383,156 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
         links,
         [out.join("ExactRegistration.o").display().to_string()]
     );
+}
+
+#[test]
+fn an_installed_provider_awaits_a_continuation_beside_the_sdk() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let sdk = crate::run("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"])).unwrap();
+    // The flags of an iOS pack, built for the Mac so that the test can run the result.
+    let ctx = Build {
+        out: dir,
+        cache: dir,
+        resources: dir,
+        sdk: &sdk,
+        sdk_name: "iphonesimulator",
+        triple: "arm64-apple-macos14",
+        has_exact_modules: false,
+    };
+    let flags = development_flags(ctx.sdk_name, dir, "");
+    let runtime = root().join("modules/apple-runtime");
+    for (name, sources) in [
+        ("ExactModules", swift_link::module_runtime(ctx.triple)),
+        (
+            "ExactAppModules",
+            vec![
+                runtime.join("ExactAppModules.swift"),
+                runtime.join("ExactSDK.swift"),
+            ],
+        ),
+    ] {
+        ctx.compile(name, &sources, &[], Product::PublicAPI, &flags)
+            .unwrap();
+    }
+    let plan = provider_plan(dir, &["one"], "open");
+    let provider = dir.join("modules/one/macos/Provider.swift");
+    let mut source = fs::read_to_string(&provider).unwrap();
+    source.push_str(
+        r#"
+import Foundation
+@MainActor func answer() async -> String {
+  await withCheckedContinuation { done in
+    Task { @MainActor in done.resume(returning: "answered") }
+  }
+}
+@_cdecl("probe") public func probe() {
+  Task { @MainActor in
+    print(await answer())
+    exit(0)
+  }
+  dispatchMain()
+}
+"#,
+    );
+    fs::write(&provider, source).unwrap();
+    let links = macos(&plan, dir)
+        .unwrap()
+        .attach_installed(&ctx, dir)
+        .unwrap();
+    let main = dir.join("main.c");
+    fs::write(&main, "void probe(void); int main(void) { probe(); }").unwrap();
+    let object = dir.join("main.o").display().to_string();
+    let compile = ["clang", "-c", main.to_str().unwrap(), "-o", &object];
+    crate::run("xcrun", &strings(&compile)).unwrap();
+    let bin = dir.join("probe").display().to_string();
+    let mut command = strings(&["swiftc", "-sdk", &sdk, "-target", ctx.triple, "-o", &bin]);
+    command.push(object);
+    command.extend(links);
+    for name in ["ExactAppModules", "ExactModules"] {
+        let archive = dir.join(format!("lib{name}.a")).display().to_string();
+        command.extend(crate::build::swift_args(
+            "-Xlinker",
+            ["-force_load", &archive],
+        ));
+    }
+    crate::run_swift(&command, dir).unwrap();
+    assert_eq!(crate::run(&bin, &[]).unwrap(), "answered");
+}
+
+/// The Swift packages of a standalone iOS app in `modules/packages`.
+fn package(app: &str) -> Packages {
+    let app = root().join("modules/packages").join(app);
+    let entry = app.join("app.contract");
+    let compiled = contract::compile_path_ported_for_target(&entry, "ios").unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+        panic!("expected a standalone app")
+    };
+    ios(&plan, &app).unwrap()
+}
+
+/// Another Xcode reads the interface of the installed SDK, not its compiled module.
+#[test]
+fn hinge_and_local_auth_compile_against_an_sdk_built_for_another_app() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let sdk_name = "iphonesimulator";
+    let sdk = crate::run("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"])).unwrap();
+    if crate::build::paths::sdk_version(&sdk).unwrap() < (27, 1) {
+        return;
+    }
+    let ctx = |out| Build {
+        out,
+        cache: dir,
+        resources: out,
+        sdk: &sdk,
+        sdk_name,
+        triple: "arm64-apple-ios16.0-simulator",
+        has_exact_modules: false,
+    };
+    let [built, public, out] = ["built", "public", "out"].map(|name| dir.join(name));
+    for dir in [&built, &public, &out] {
+        fs::create_dir(dir).unwrap();
+    }
+    let mut template = package("maps/tests/places");
+    template.enable_installed_abi();
+    let sources = &mut Vec::new();
+    template.attach_development(&ctx(&built), sources).unwrap();
+    for name in ["ExactModules", "ExactAppModules"] {
+        let file = format!("{name}.swiftinterface");
+        fs::copy(built.join(&file), public.join(file)).unwrap();
+    }
+    let auth = dir.join("auth");
+    for (app, path) in [
+        ("sensors/tests/page", &out),
+        ("local-auth/tests/unlock", &auth),
+    ] {
+        package(app).attach_installed(&ctx(path), &public).unwrap();
+    }
+}
+
+#[test]
+fn a_hinge_reader_names_the_sdk_it_needs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let settings = |version: &str| {
+        let text = format!(r#"{{"Version":"{version}"}}"#);
+        fs::write(dir.join("SDKSettings.json"), text).unwrap();
+    };
+    let packages = package("sensors/tests/page");
+    let ctx = Build {
+        out: dir,
+        cache: dir,
+        resources: dir,
+        sdk: dir.to_str().unwrap(),
+        sdk_name: "iphonesimulator",
+        triple: "arm64-apple-ios16.0-simulator",
+        has_exact_modules: true,
+    };
+    for (version, refused) in [("26.5", true), ("27.0", true), ("27.1", false)] {
+        settings(version);
+        let error = packages.attach_installed(&ctx, dir).unwrap_err();
+        let named = error.contains("iOS 27.1 SDK") && error.contains(version);
+        assert_eq!(named, refused, "{version}: {error}");
+    }
 }

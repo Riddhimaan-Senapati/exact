@@ -5,17 +5,111 @@ use exact_plan::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+#[path = "boot_frame_tests.rs"]
+mod frames;
+
+#[path = "boot_launch_tests.rs"]
+mod launches;
+
+#[test]
+fn each_window_reads_the_running_update_before_its_first_frame() {
+    let plan = contract::compile(
+        r#"type Release = { seq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `Update ${release.seq}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    for sequence in [0, 47] {
+        let mut app = super::AndroidApp::from_bytes(&plan).unwrap();
+        app.release_sequence = sequence;
+        for id in [1, 2] {
+            let mut window = Session::new_in_app(
+                &app,
+                id,
+                id == 1,
+                false,
+                "/",
+                None,
+                exact_engine_api::DEFAULT_VIEWPORT,
+                Default::default(),
+                crate::FixedMeasure,
+                || {},
+            )
+            .unwrap();
+            window.take_and_acknowledge_delta().unwrap();
+            let texts = window.snapshot().tables().sides.texts;
+            let expected = format!("Update {sequence}");
+            assert!(
+                texts.values().any(|(_, text)| text == &expected),
+                "{texts:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_window_reads_the_last_refused_update_and_follows_a_new_one() {
+    let plan = contract::compile(
+        r#"type Release = { refusedReason: string, refusedSeq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `Refused ${release.refusedSeq} ${release.refusedReason}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let app = super::AndroidApp::from_bytes(&plan).unwrap();
+    let open = |id| {
+        let mut window = Session::new_in_app(
+            &app,
+            id,
+            id == 1,
+            false,
+            "/",
+            None,
+            exact_engine_api::DEFAULT_VIEWPORT,
+            Default::default(),
+            crate::FixedMeasure,
+            || {},
+        )
+        .unwrap();
+        window.take_and_acknowledge_delta().unwrap();
+        window
+    };
+    let shows = |window: &Session, expected: &str| {
+        let texts = window.snapshot().tables().sides.texts;
+        assert!(
+            texts.values().any(|(_, text)| text.trim_end() == expected),
+            "{texts:?}"
+        );
+    };
+    shows(&open(1), "Refused 0");
+    *app.refused() = ("boot".into(), 46);
+    let mut window = open(2);
+    shows(&window, "Refused 46 boot");
+    assert!(!window.show_refusal(&app, 10));
+    *app.refused() = ("content".into(), 47);
+    assert!(window.show_refusal(&app, 20));
+    window.take_and_acknowledge_delta().unwrap();
+    shows(&window, "Refused 47 content");
+}
+
 #[test]
 fn window_preferences_are_known_when_the_first_state_is_initialized() {
     let plan = contract::compile(
-        r#"type Media = { prefersReducedMotion: bool, prefersColorScheme: string }
+        r#"type Media = { prefersReducedMotion: bool, prefersColorScheme: string, orientationType: string, orientationAngle: number }
 component App:
   resource media = exactViewport() as shape Media
   view:
-    Intro(still=media.prefersReducedMotion, scheme=media.prefersColorScheme)
-component Intro(still: bool, scheme: string):
+    Intro(still=media.prefersReducedMotion, scheme=media.prefersColorScheme, position=`${media.orientationType} ${media.orientationAngle}`)
+component Intro(still: bool, scheme: string, position: string):
   state launch = still
-  state initial = scheme
+  state initial = `${position} ${scheme}`
   view:
     text `${initial}:${launch ? "still" : "animate"}`
 "#,
@@ -23,19 +117,20 @@ component Intro(still: bool, scheme: string):
     .unwrap()
     .encode();
     let viewport = Viewport {
-        width: 390.,
-        height: 844.,
+        width: 844.,
+        height: 390.,
         font: 16.,
     };
     let app = super::AndroidApp::from_bytes(&plan).unwrap();
-    for (dark, reduced_motion, expected) in [
-        (true, true, "dark:still"),
-        (false, false, "light:animate"),
-        (true, false, "dark:animate"),
+    for (dark, reduced_motion, turn, expected) in [
+        (true, true, 3, "landscape-secondary 270 dark:still"),
+        (false, false, 4, "landscape-primary 0 light:animate"),
+        (true, false, 1, "landscape-primary 90 dark:animate"),
     ] {
         let inputs = || crate::BootInputs {
             dark,
             reduced_motion,
+            screen_turn: turn,
             ..Default::default()
         };
         let insets = Default::default;
@@ -206,6 +301,125 @@ component App:
 }
 
 #[test]
+fn a_mouse_that_comes_and_goes_changes_the_pointers_at_hand() {
+    let plan = contract::compile(
+        r#"type Pointers = { pointer: string, hover: string, anyPointer: string[], anyHover: string }
+component App:
+  resource v = exactViewport() as shape Pointers
+  view:
+    text `${v.pointer} ${v.hover} ${v.anyPointer.join(",")} ${v.anyHover}`
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    assert!(session.set_dark(true));
+    // This test runs on a computer, where the mouse stays the main pointer.
+    for (kinds, expected) in [
+        (1, "coarse none coarse none"),
+        (3, "fine hover coarse,fine hover"),
+        (1, "coarse none coarse none"),
+        (2, "fine hover fine hover"),
+    ] {
+        assert!(session.set_pointers(kinds, 0), "{expected}");
+        session.take_and_acknowledge_delta().unwrap();
+        let texts = session.snapshot().tables().sides.texts;
+        assert!(texts.values().any(|(_, t)| t == expected), "{texts:?}");
+        assert!(!session.set_pointers(kinds, 0));
+        assert_eq!(session.engine().viewport_sample().preferences & 16, 16);
+    }
+}
+
+/// Chrome on Android gives the same pairs for these rotations.
+#[test]
+fn a_resize_carries_the_position_of_the_screen() {
+    let plan = contract::compile(
+        r#"type Screen = { orientationType: string, orientationAngle: number, width: number, prefersReducedMotion: bool }
+component App:
+  resource v = exactViewport() as shape Screen
+  view:
+    text `${v.orientationType} ${v.orientationAngle} ${v.width} ${v.prefersReducedMotion}`
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    session.take_and_acknowledge_delta().unwrap();
+    // A phone, then a tablet that is naturally landscape. 90 to 270 is half a turn at one size.
+    for (turn, width, expected) in [
+        (1, 844., "landscape-primary 90 844"),
+        (3, 844., "landscape-secondary 270 844"),
+        (2, 390., "portrait-secondary 180 390"),
+        (0, 390., "portrait-primary 0 390"),
+        (4, 844., "landscape-primary 0 844"),
+        (4 + 1, 390., "portrait-secondary 90 390"),
+        (4 + 2, 844., "landscape-secondary 180 844"),
+        (4 + 3, 390., "portrait-primary 270 390"),
+    ] {
+        let window = Viewport {
+            width,
+            height: 1234. - width,
+            font: 16.,
+        };
+        // The position waits for the size of its window.
+        session.set_screen_turn(turn);
+        assert!(session.take_delta().is_none(), "{expected}");
+        session.resize_window(window, Default::default(), 0., false, 0);
+        let mut shows = |still: bool| {
+            session.take_and_acknowledge_delta().unwrap();
+            let texts = session.snapshot().tables().sides.texts;
+            let expected = format!("{expected} {still}");
+            assert!(texts.values().any(|(_, t)| *t == expected), "{texts:?}");
+            assert!(session.take_delta().is_none(), "one commit for {expected}");
+        };
+        shows(false);
+        assert!(session.set_reduced_motion(true, 0));
+        session.take_and_acknowledge_delta().unwrap();
+        assert!(session.set_reduced_motion(false, 0));
+        session.take_and_acknowledge_delta().unwrap();
+        session.resize_window(window, Default::default(), 0., false, 0);
+        assert!(session.take_delta().is_none(), "the same window");
+    }
+    assert_eq!(session.last_error(), "");
+}
+
+/// The page ends at the keyboard, or its bottom safe area does, and the app still learns its height.
+#[test]
+fn a_page_without_a_keyboard_policy_reads_the_height_of_the_keyboard() {
+    let plan = contract::compile(
+        r#"type Screen = { height: number, keyboardHeight: number }
+component App:
+  resource screen = exactViewport() as shape Screen
+  view:
+    text `${screen.height} and ${screen.keyboardHeight}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let window = Viewport {
+        width: 402.,
+        height: 874.,
+        font: 16.,
+    };
+    let bars = exact_engine_api::SafeAreaInsets {
+        top: 62.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    for (safe, open, closed) in [(true, "484", "778"), (false, "874", "874")] {
+        let mut host = crate::Session::boot(&plan, 1, window, bars, crate::FixedMeasure).unwrap();
+        for (keyboard, height) in [(0., closed), (328., open), (0., closed)] {
+            let padding = host.resize_window(window, bars, keyboard, safe, 0);
+            assert_eq!(padding, Some(keyboard.max(34.)));
+            host.take_and_acknowledge_delta().unwrap();
+            let texts = host.snapshot().tables().sides.texts;
+            let shown = format!("{height} and {keyboard}");
+            assert!(texts.values().any(|(_, text)| *text == shown), "{texts:?}");
+            let edge = host.engine().viewport_sample().safe_area.bottom;
+            assert_eq!(edge, if safe { 0. } else { keyboard.max(34.) });
+        }
+    }
+}
+
+#[test]
 fn keyboard_policy_keeps_ime_separate_and_counts_safe_placement_once() {
     let window = Viewport {
         width: 402.,
@@ -253,6 +467,135 @@ fn keyboard_policy_keeps_ime_separate_and_counts_safe_placement_once() {
     }
 }
 
+const ROUTED: &str = r#"routes nav:
+  home "/" Home
+  notfound Home
+component App:
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Home"
+"#;
+
+#[test]
+fn a_damaged_start_reports_what_a_restore_or_a_resize_does() {
+    let plan = contract::compile(ROUTED).unwrap().encode();
+    let app = super::AndroidApp::from_bytes(&plan).unwrap();
+    let window = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let open = |nav: Option<&[u8]>, top: f32| {
+        let bars = exact_engine_api::SafeAreaInsets {
+            top,
+            ..Default::default()
+        };
+        Session::new_in_app(
+            &app,
+            1,
+            true,
+            false,
+            "/",
+            nav,
+            window,
+            bars,
+            crate::FixedMeasure,
+            || {},
+        )
+        .unwrap()
+    };
+
+    let mut fresh = open(None, 0.);
+    assert_eq!(fresh.take_error(), "");
+    assert!(!fresh.restore_nav_snapshot(&[1]));
+    let started_nav_error = fresh.take_error();
+    assert!(!started_nav_error.is_empty());
+    let mut started = open(Some(&[1]), 0.);
+    assert_eq!(started.take_error(), started_nav_error);
+    assert_eq!(started.export_nav_snapshot(), fresh.export_nav_snapshot());
+
+    #[cfg(exact_native)]
+    {
+        let bars = exact_engine_api::SafeAreaInsets {
+            top: f32::NAN,
+            ..Default::default()
+        };
+        assert!(!fresh.resize(window, bars, 0));
+        let refused = fresh.take_error();
+        assert!(refused.starts_with("resize refused"), "{refused}");
+        let mut started = open(None, f32::NAN);
+        assert_eq!(started.take_error(), refused);
+        assert_eq!(
+            started.engine().viewport_sample(),
+            fresh.engine().viewport_sample()
+        );
+        let mut damaged = open(Some(&[1]), f32::NAN);
+        let both = damaged.last_error().to_owned();
+        assert!(
+            both.contains(&refused) && both.contains(&started_nav_error),
+            "{both}"
+        );
+        // Before the first drain a window without viewport cover applies its safe area.
+        damaged.resize_window(window, bars, 0., true, 0);
+        assert_eq!(damaged.take_error(), both);
+        assert!(damaged.take_error().is_empty());
+        assert_eq!(both.lines().count(), 1, "{both}");
+    }
+}
+
+/// `ExactActivity` puts `export_nav_snapshot` in the saved instance state and boots from it.
+#[test]
+fn a_recreated_window_has_its_restored_values_with_or_without_routes() {
+    let source = r#"component App:
+  state selection = "" restore
+  action choose:
+    selection = "A"
+  view:
+    button (selection == "" ? "None" : selection) testId="choose" press=choose
+"#;
+    for routes in ["", "routes nav:\n  home \"/\"\n"] {
+        let plan = contract::compile(&format!("{routes}{source}"))
+            .unwrap()
+            .encode();
+        let app = super::AndroidApp::from_bytes(&plan).unwrap();
+        let boot = |saved: Option<&[u8]>| {
+            let window = Viewport {
+                width: 390.,
+                height: 844.,
+                font: 16.,
+            };
+            let bars = Default::default();
+            let measure = crate::FixedMeasure;
+            Session::new_in_app(
+                &app,
+                1,
+                true,
+                false,
+                "/",
+                saved,
+                window,
+                bars,
+                measure,
+                || {},
+            )
+            .unwrap()
+        };
+        let selection =
+            |session: &Session| session.engine().slot_by_name("selection").cloned().unwrap();
+        let mut first = boot(None);
+        assert_eq!(selection(&first), Value::str(""));
+        press(&mut first, 0);
+        let saved = first.export_nav_snapshot().unwrap();
+        let mut again = boot(Some(&saved));
+        assert_eq!(again.take_error(), "");
+        assert_eq!(selection(&again), Value::str("A"));
+        assert_eq!(selection(&boot(None)), Value::str(""));
+    }
+}
+
 const COUNTER: &str = r#"component App
   state count = 0 persist
   state next = count + 1
@@ -291,6 +634,46 @@ fn open(store: &Store) -> Session {
     open_with_kept(store, &contract::compile(COUNTER).unwrap(), None)
 }
 
+#[test]
+fn the_displays_corner_reaches_the_first_frame_and_survives_a_window_change() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    view width=200 height=200 viewport-fit="cover" background-color="red" border-radius="env(-exact-display-corner-radius, 7px)"
+"#,
+    )
+    .unwrap();
+    let radius = |session: &mut Session| {
+        session.take_and_acknowledge_delta();
+        let paints = &session.snapshot().tables().sides.paints;
+        let radii: Vec<_> = paints.values().map(|(p, _)| p.top_left_x).collect();
+        assert_eq!(radii.len(), 1, "{radii:?}");
+        radii[0]
+    };
+    let mut android_11 = open_with_kept(&Store::default(), &plan, None);
+    android_11.set_display_corner(None, 0);
+    assert_eq!(radius(&mut android_11), 7.);
+
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    session.set_display_corner(Some(48.), 0);
+    assert_eq!(radius(&mut session), 48.);
+    // Every window sample sends the radius again.
+    session.set_display_corner(Some(48.), 0);
+    assert!(session.take_delta().is_none());
+    let turned = Viewport {
+        width: 844.,
+        height: 390.,
+        font: 16.,
+    };
+    session.resize_window(turned, Default::default(), 0., false, 0);
+    assert_eq!(radius(&mut session), 48.);
+    session.set_display_corner(Some(30.), 0);
+    assert_eq!(radius(&mut session), 30.);
+    session.set_display_corner(None, 0);
+    assert_eq!(radius(&mut session), 7.);
+    assert_eq!(session.last_error(), "");
+}
+
 fn open_with_kept(store: &Store, plan: &exact_plan::Plan, kept: Option<&[u8]>) -> Session {
     let mut app = super::AndroidApp::from_bytes(&plan.encode()).unwrap();
     app.settings = Some(preferences(store));
@@ -319,6 +702,35 @@ fn open_with_kept(store: &Store, plan: &exact_plan::Plan, kept: Option<&[u8]>) -
     session
 }
 
+#[test]
+fn a_saved_dial_is_in_the_first_frame() {
+    let app = tempfile::tempdir().unwrap();
+    let design = "forma saved\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime persist\n\ntheme\n  surface.page = oklch(0.985 0.005 hue)\n";
+    std::fs::write(app.path().join("app.forma"), design).unwrap();
+    let entry = app.path().join("app.contract");
+    let source = r#"component App:
+  action pick:
+    setDial("hue", 120)
+  view:
+    button "120" press=pick background-color="surface.page"
+"#;
+    std::fs::write(&entry, source).unwrap();
+    let plan = contract::compile_path(&entry).unwrap();
+    let store = Store::default();
+    let background = |session: &mut Session| {
+        session.take_and_acknowledge_delta().unwrap();
+        let paints = session.snapshot().tables().sides.paints;
+        let mut paints = paints.values().map(|(paint, _)| paint.background_light);
+        paints.find(|light| *light != 0).unwrap()
+    };
+    let mut first = open_with_kept(&store, &plan, None);
+    assert_eq!(background(&mut first), 0xfaf9fdff);
+    press(&mut first, 1);
+    drop(first);
+    let mut next = open_with_kept(&store, &plan, None);
+    assert_eq!(background(&mut next), 0xf9fbf7ff);
+}
+
 fn press(session: &mut Session, time: u64) -> (u32, u32) {
     fn button(snap: &exact_scene::Snapshot, id: u32) -> Option<(u32, u32)> {
         let item = snap.item(id)?;
@@ -327,7 +739,7 @@ fn press(session: &mut Session, time: u64) -> (u32, u32) {
         }
         item.children.iter().find_map(|&child| button(snap, child))
     }
-    session.take_and_acknowledge_delta().unwrap();
+    session.take_and_acknowledge_delta();
     let snapshot = session.snapshot();
     let (id, generation) = session
         .roots()
@@ -338,46 +750,54 @@ fn press(session: &mut Session, time: u64) -> (u32, u32) {
     (id, generation)
 }
 
-#[cfg(all(exact_android_open_url, exact_list_reveals))]
 #[test]
-fn a_row_reveal_keeps_urls_for_acknowledgement_and_command_only_turns() {
-    let plan = contract::compile(
-        r#"component App:
-  state label = "Jump"
-  action go:
-    label = "Again"
-    openURL("app-settings:")
-    scrollIntoView("chapters", "five")
-    openURL("https://example.com")
-  view:
-    column width=320 height="100%":
-      button label press=go
-      list id="chapters" virtualized=true estimated-item-height=250 listStyle="none" height=350:
-        for chapter in ["one", "two", "three", "four", "five", "six"] key=chapter:
-          column height=250:
-            text chapter
-"#,
-    )
-    .unwrap();
-    let mut session = open_with_kept(&Store::default(), &plan, None);
-    let (button, generation) = press(&mut session, 1);
-    let urls = ["app-settings:", "https://example.com"];
-    session.take_delta().unwrap();
-    assert!(session.engine.android_launches().is_empty());
-    assert!(session.acknowledge_in_flight());
-    assert_eq!(*session.engine.android_launches(), urls);
-    session.engine.android_launches().clear();
+fn a_setting_saved_in_one_window_reaches_the_other() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let plan = contract::compile(COUNTER).unwrap();
+    let mut app = super::AndroidApp::from_bytes(&plan.encode()).unwrap();
+    let store = Store::default();
+    app.settings = Some(preferences(&store));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let open = |id: u64| {
+        let wakes = wakes.clone();
+        Session::new_in_app(
+            &app,
+            id,
+            id == 1,
+            id != 1,
+            "/",
+            None,
+            exact_engine_api::DEFAULT_VIEWPORT,
+            Default::default(),
+            crate::FixedMeasure,
+            move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .unwrap()
+    };
+    let shows = |session: &mut Session, count: u32| {
+        session.take_and_acknowledge_delta().unwrap();
+        let texts = session.snapshot().tables().sides.texts;
+        let due = format!("Count: {count}");
+        assert!(texts.values().any(|(_, text)| *text == due), "{texts:?}");
+    };
+    let (mut main, mut editor) = (open(1), open(2));
+    shows(&mut main, 0);
 
-    let revision = session.snapshot().header.revision;
-    assert!(session.press(revision, button, generation, 2));
-    session
-        .take_delta()
-        .expect("the mounted row still needs a reveal");
-    assert_eq!(session.snapshot().header.revision, revision);
-    assert_eq!(*session.engine.android_launches(), urls);
-    assert!(session.acknowledge_in_flight());
-    assert!(session.take_delta().is_none());
-    assert_eq!(*session.engine.android_launches(), urls);
+    press(&mut editor, 1);
+    assert_eq!(wakes.load(Ordering::SeqCst), 5);
+    assert!(main.wake_window(2));
+    shows(&mut main, 1);
+    assert!(!main.wake_window(3));
+
+    // A press before the wake acts on the saved value and is not dropped.
+    press(&mut editor, 4);
+    press(&mut main, 5);
+    assert!(main.wake_window(6));
+    shows(&mut main, 3);
+    assert!(editor.wake_window(7));
+    shows(&mut editor, 3);
 }
 
 #[test]
@@ -392,6 +812,16 @@ fn action_commands_need_their_bridges_at_boot() {
             r#"openURL("https://example.com")"#,
             cfg!(exact_android_open_url),
             "exact_android_open_url",
+        ),
+        (
+            r#"share(text="Hi")"#,
+            cfg!(exact_android_share),
+            "exact_android_share",
+        ),
+        (
+            "stopSounds()",
+            cfg!(exact_android_canvas),
+            "command.stopSounds",
         ),
     ] {
         let source = format!(
@@ -429,230 +859,12 @@ fn launch_window(plan: &exact_plan::Plan, attached: bool) -> Session {
     }
 }
 
-#[cfg(exact_android_open_url)]
-#[test]
-fn the_action_that_signs_out_cannot_open_a_url_in_the_next_epoch() {
-    let reset = r#"nav = reset(nav, "/login")"#;
-    let launch = r#"openURL("https://example.com")"#;
-    let guard = "      when signedIn else redirect login\n";
-    for guarded in [true, false] {
-        for action in [
-            format!("{launch}\n    {reset}"),
-            format!("{reset}\n    {launch}"),
-        ] {
-            let mut source = super::tests::ANDROID_MULTI_WINDOW_APP.replace(reset, &action);
-            if !guarded {
-                source = source.replace(guard, "");
-            }
-            let plan = contract::compile(&source).unwrap();
-            assert_eq!(plan.route_guards.is_empty(), !guarded);
-            for attached in [true, false] {
-                let mut session = launch_window(&plan, attached);
-                press(&mut session, 1);
-                session.take_and_acknowledge_delta().unwrap();
-                assert_eq!(
-                    session.engine().seen_auth_epoch(),
-                    u64::from(attached && guarded)
-                );
-                if guarded {
-                    assert!(
-                        session.engine.android_launches().is_empty(),
-                        "attached={attached}: {action}"
-                    );
-                } else {
-                    assert_eq!(
-                        *session.engine.android_launches(),
-                        ["https://example.com"],
-                        "attached={attached}: {action}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[cfg(exact_android_open_url)]
-#[test]
-fn a_sign_out_retires_urls_waiting_for_a_frame() {
-    let source = super::tests::ANDROID_MULTI_WINDOW_APP
-        .replace(
-            "component Home",
-            r#"component Home
-  state label = "Open"
-  action launch
-    label = "Sent"
-    openURL("https://example.com")"#,
-        )
-        .replace(
-            "      text \"Home\"",
-            "      button press=launch testId=\"launch\"\n        text label",
-        );
-    let plan = contract::compile(&source).unwrap();
-    let bytes = plan.encode();
-    let viewport = Viewport {
-        width: 412.,
-        height: 800.,
-        font: 16.,
-    };
-    for (attached, sibling, in_flight) in [
-        (true, true, true),
-        (true, true, false),
-        (true, false, true),
-        (true, false, false),
-        (false, false, true),
-        (false, false, false),
-    ] {
-        let app = attached.then(|| super::AndroidApp::from_bytes(&bytes).unwrap());
-        let open = || match &app {
-            Some(app) => Session::new_in_app(
-                app,
-                1,
-                true,
-                false,
-                "/",
-                None,
-                viewport,
-                Default::default(),
-                crate::FixedMeasure,
-                || {},
-            )
-            .unwrap(),
-            None => {
-                Session::boot(&bytes, 1, viewport, Default::default(), crate::FixedMeasure).unwrap()
-            }
-        };
-        let mut session = open();
-        press(&mut session, 1);
-        if in_flight {
-            session.take_delta().unwrap();
-        }
-        if sibling {
-            app.as_ref()
-                .unwrap()
-                .app
-                .broadcast_fence(2, "/login".into());
-            assert!(session.sync_auth_fence());
-        } else {
-            assert_eq!(
-                session.engine_mut().reset("/login"),
-                exact_engine_api::Verdict::Accepted
-            );
-        }
-        if let Some(app) = &app {
-            assert_eq!(app.auth_epoch(), 1);
-        }
-        if !in_flight {
-            session.take_delta().unwrap();
-        }
-        assert!(session.acknowledge_in_flight());
-        assert!(
-            session.engine.android_launches().is_empty(),
-            "old URL escaped, attached={attached}, sibling={sibling}, in_flight={in_flight}"
-        );
-
-        drop(session);
-        let mut fresh = open();
-        press(&mut fresh, 2);
-        fresh.take_and_acknowledge_delta().unwrap();
-        assert_eq!(fresh.engine().seen_auth_epoch(), u64::from(attached));
-        assert_eq!(*fresh.engine.android_launches(), ["https://example.com"]);
-        assert_eq!(
-            fresh.engine_mut().reset("/login"),
-            exact_engine_api::Verdict::Accepted
-        );
-        assert!(fresh.engine.android_launches().is_empty());
-    }
-}
-
-#[cfg(all(exact_android_open_url, exact_native, exact_dialogs))]
-#[test]
-fn signing_out_on_dialog_close_retires_the_acknowledged_launch() {
-    use exact_engine_api::Engine;
-
-    let source = super::tests::ANDROID_MULTI_WINDOW_APP
-        .replace(
-            "component Home",
-            r#"component Home
-  action leave
-    openURL("https://example.com")
-    close("confirm")"#,
-        )
-        .replace(
-            r#"      text "Home""#,
-            r#"      button "Show" commandfor="confirm" command="show-modal"
-      dialog id="confirm" close=signOut
-        button "Leave" press=leave testId="leave""#,
-        );
-    let plan = contract::compile(&source).unwrap();
-    for attached in [false, true] {
-        let mut session = launch_window(&plan, attached);
-        press(&mut session, 1);
-        session.take_and_acknowledge_delta().unwrap();
-        assert_eq!(session.dialogs.open.len(), 1);
-        let (&id, _) = session
-            .test_ids
-            .iter()
-            .find(|(_, name)| *name == "leave")
-            .unwrap();
-        let generation = session.snapshot().item(id).unwrap().node.generation;
-        assert!(session.press(session.snapshot().header.revision, id, generation, 2));
-        session.take_and_acknowledge_delta().unwrap();
-        assert_eq!(session.engine().url(), "/login");
-        assert_eq!(session.engine().seen_auth_epoch(), u64::from(attached));
-        let launches = session.engine.android_launches();
-        assert!(launches.is_empty(), "attached={attached}: {launches:?}");
-    }
-}
-
-#[cfg(exact_android_open_url)]
-#[test]
-fn a_timer_after_a_sign_out_in_the_same_wake_opens_its_url() {
-    let source = super::tests::ANDROID_MULTI_WINDOW_APP.replace(
-        "  provide\n",
-        r#"  action first
-    openURL("https://example.com/old")
-  action launch
-    openURL("https://example.com")
-  task firstLater mount
-    after(50, first)
-  task signOutLater mount
-    after(100, signOut)
-  task launchLater mount
-    after(150, launch)
-  provide
-"#,
-    );
-    let plan = contract::compile(&source).unwrap();
-    for separate in [true, false] {
-        let mut session = open_with_kept(&Store::default(), &plan, None);
-        session.set_test_clock_ms(0.0);
-        let _ = session.take_and_acknowledge_delta();
-        let first = session.next_deadline().unwrap();
-        assert_eq!(first.at_ms, 50.0);
-        if separate {
-            session.set_test_clock_ms(100.0);
-            assert_eq!(
-                session.wake_deadline(first.token, 100),
-                crate::WakeOutcome::Ran
-            );
-            let _ = session.take_and_acknowledge_delta();
-        }
-        // A late wake runs all three timers before the host presents a frame.
-        session.set_test_clock_ms(150.0);
-        let due = session.next_deadline().unwrap();
-        assert_eq!(
-            session.wake_deadline(due.token, 150),
-            crate::WakeOutcome::Ran
-        );
-        let _ = session.take_and_acknowledge_delta();
-        assert_eq!(session.engine().seen_auth_epoch(), 1, "separate={separate}");
-        assert_eq!(
-            *session.engine.android_launches(),
-            ["https://example.com"],
-            "post-reset timer URL dropped, separate={separate}"
-        );
-    }
-}
+/// Two commands that open another app, and what the Activity takes for them.
+#[cfg(exact_android_share)]
+const LAUNCH: &str = r#"openURL("https://example.com")
+    share(text="Hi")"#;
+#[cfg(exact_android_share)]
+const LAUNCHED: [&str; 2] = ["https://example.com", "\0\0\0Hi"];
 
 #[test]
 fn root_settings_survive_a_cold_start_before_dependent_initializers() {
@@ -684,6 +896,103 @@ fn root_settings_survive_a_cold_start_before_dependent_initializers() {
         assert_eq!(second.engine().slot_by_name(name), Some(&value), "{name}");
     }
     assert_eq!(store.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn a_chosen_language_draws_the_first_frame_of_the_next_launch() {
+    let tables = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../semantics/corpus/localized/texts.contract"
+    );
+    let launch = |store: &Store, tag: &str| {
+        let source = format!("component App:\n  state first = t(\"plain\")\n  action choose:\n    setLocale(\"{tag}\")\n  view:\n    button t(\"plain\") press=choose\n");
+        let plan = contract::compile_path_source(tables.as_ref(), &source).unwrap();
+        let mut session = open_with_kept(store, &plan, None);
+        let first = session.engine().slot_by_name("first").cloned();
+        press(&mut session, 1);
+        (first, store.lock().unwrap()["#locale"].clone())
+    };
+    let store = Store::default();
+    let opened = |text| Some(Value::str(text));
+    let kept = |tag: &str| format!("{tag:?}");
+    assert_eq!(
+        launch(&store, "fr-CA"),
+        (opened("No placeholders"), kept("fr-CA"))
+    );
+    assert_eq!(launch(&store, ""), (opened("Sans paramètres"), kept("")));
+    assert_eq!(launch(&store, ""), (opened("No placeholders"), kept("")));
+}
+
+#[test]
+fn root_settings_use_the_same_preference_for_both_bound_switches() {
+    let plan = contract::compile(
+        r#"component App:
+  state readings = false persist
+  view:
+    column:
+      Options(bind=readings)
+      Options(bind=readings)
+component Options(shown: bool, setShown: action(bool)):
+  bind shown = setShown
+  view:
+    button role="switch" aria-checked=shown press=setShown(!shown):
+      text (shown ? "On" : "Off")
+"#,
+    )
+    .unwrap();
+    let store = Store::default();
+    store
+        .lock()
+        .unwrap()
+        .insert("readings".into(), "true".into());
+    let check = |session: &Session, expected: &str| {
+        let labels = session.snapshot().rows::<exact_scene::Text>();
+        assert_eq!(labels.len(), 2);
+        assert!(
+            labels.values().all(|(_, label)| label == expected),
+            "{labels:?}"
+        );
+    };
+    for (before, after, saved) in [("On", "Off", "false"), ("Off", "On", "true")] {
+        let mut session = open_with_kept(&store, &plan, None);
+        // press acknowledges the opening frame and leaves the next delta pending.
+        press(&mut session, 1);
+        check(&session, before);
+        session.take_and_acknowledge_delta().unwrap();
+        check(&session, after);
+        assert_eq!(store.lock().unwrap()["readings"], saved);
+    }
+}
+
+#[test]
+fn a_record_edited_through_a_binding_returns_only_under_the_same_fields() {
+    let source = r#"type Game = { title: string, by: string }
+component App:
+  state last = Game(title="none", by="nobody") persist
+  view:
+    Edit(bind=last)
+component Edit(shown: Game, setShown: action(Game)):
+  bind shown = setShown
+  view:
+    button press=setShown(Game(title="one", by="me")):
+      text `${shown.title} ${shown.by}`
+"#;
+    let store = Store::default();
+    let game = |title, by| Value::Record(vec![Value::str(title), Value::str(by)].into());
+    let open = |source: &str| open_with_kept(&store, &contract::compile(source).unwrap(), None);
+    let mut session = open(source);
+    press(&mut session, 1);
+    assert_eq!(
+        store.lock().unwrap()["last"],
+        r#"["{title:s,by:s,}",["one","me"]]"#
+    );
+    let kept = open(source);
+    assert_eq!(kept.engine().slot_by_name("last"), Some(&game("one", "me")));
+    let moved = open(&source.replace("title: string, by: string", "by: string, title: string"));
+    assert_eq!(
+        moved.engine().slot_by_name("last"),
+        Some(&game("nobody", "none"))
+    );
 }
 
 #[test]
@@ -904,7 +1213,8 @@ fn a_self_moving_inset_warns_on_the_refused_turn() {
         Some("layout.unstable-insets")
     );
     let warning = crate::turn_warning(&session.engine, index).unwrap();
-    assert!(warning.starts_with("show refused."));
+    let named = "turn CommitRefused. Action `show` refused because of layout.unstable-insets";
+    assert!(warning.starts_with(named), "{warning}");
     assert!(warning.contains("inset") && warning.contains("padding"));
 }
 
@@ -1000,4 +1310,46 @@ fn a_restored_destination_selects_and_reaches_the_external_launcher() {
             Some("https://example.com/help")
         );
     }
+}
+
+#[cfg(feature = "ibex-carrier")]
+#[test]
+fn an_update_must_load_its_module_before_the_first_frame() {
+    let plan = contract::compile(
+        "component App\n  resource greeting = loadHello() as shape string else empty()\n  view\n    text greeting\n",
+    ).unwrap().encode();
+    let mut app = super::AndroidApp::from_bytes(&plan).unwrap();
+    app.release_sequence = 1;
+    let open = |source| {
+        let exact_js_ibex_compile::AppEntry::Standalone(ibc) =
+            exact_js_ibex_compile::compile_app_entry(source).unwrap()
+        else {
+            panic!("fixture has no imports");
+        };
+        Session::new_in_app_with_kept_and_ibc(
+            &app,
+            1,
+            true,
+            false,
+            "/",
+            None,
+            None,
+            Some(ibc),
+            exact_engine_api::DEFAULT_VIEWPORT,
+            Default::default(),
+            crate::FixedMeasure,
+            || {},
+        )
+    };
+    let error = open(
+        r#"
+        export const grants = 'clock'
+        if (Date.now() > 0) throw new Error('failed at load')
+        export function loadHello() { return 'ok' }
+    "#,
+    )
+    .err()
+    .expect("a load failure must refuse the window");
+    assert!(error.contains("failed at load"), "{error}");
+    open("export function loadHello() { throw new Error('failed call') }").unwrap();
 }

@@ -1,8 +1,8 @@
 //! AppKit projections and queued input for the Apple engine owner (LLP 1252 §8).
 use super::*;
-#[cfg(all(exact_native, exact_host_appkit))]
-use exact_apple_session::host_command_wire;
 use exact_apple_session::host_viewport;
+#[cfg(all(exact_native, exact_host_appkit))]
+use exact_apple_session::{host_command_wire, HostCommand};
 #[path = "worker_identifiers.rs"]
 mod names;
 pub use names::exact_worker_identifiers;
@@ -238,6 +238,14 @@ pub(super) fn apply_window(
         WindowEvent::Sheet(id, sample, geometry) => {
             core.loaded.engine.update_sheet(id, sample, *geometry)
         }
+        #[cfg(exact_mac_split_resize)]
+        WindowEvent::SplitWidth(route, width) => {
+            match core.loaded.engine.set_split_width(route, width) {
+                // A queued collapse or tab change can retire the divider.
+                Verdict::AppRefused => return Verdict::StaleGeneration,
+                verdict => verdict,
+            }
+        }
         #[cfg(exact_native)]
         WindowEvent::Inspector(visit, id, attached) => {
             core.loaded.engine.attach_inspector(visit, id, attached)
@@ -255,16 +263,22 @@ pub(super) fn apply_window(
         WindowEvent::TextScale(scale) => core.loaded.engine.set_text_scale(scale),
         WindowEvent::Page {
             focused,
+            hidden,
             kept,
             restores,
         } if exact_apple_session::PAGE_LINKED => {
-            return match core.loaded.engine.set_window_page(focused, kept, restores) {
+            return match core
+                .loaded
+                .engine
+                .set_window_page(focused, hidden, kept, restores)
+            {
                 Verdict::Accepted => core.run(),
                 other => other,
             };
         }
         #[cfg(exact_native)]
-        WindowEvent::PresentedDialogs(open) => {
+        WindowEvent::PresentedDialogs(open, panels) => {
+            core.loaded.engine.report_modal_panels(&panels);
             core.loaded.engine.set_presented_dialogs(&open);
             return Verdict::Accepted;
         }
@@ -309,9 +323,9 @@ worker_ffi! {
     /// # Safety
     /// The caller owns this live worker session on the main thread.
     #[cfg(exact_host_appkit)]
-    unsafe fn exact_worker_window_page(&mut session, focused: bool, kept: bool, restores: u16) -> i32 {
+    unsafe fn exact_worker_window_page(&mut session, focused: bool, hidden: bool, kept: bool, restores: u16) -> i32 {
         session.post_window("window page", (0, -1), |worker| {
-            worker.set_window_page(focused, kept, restores)
+            worker.set_window_page(focused, hidden, kept, restores)
         })
     }
 }
@@ -322,7 +336,7 @@ pub(super) enum WindowUpdate {
     Host((u32, u32)),
     Decision(exact_scene::NativeDecision),
     Menu(u64),
-    Shortcut(u64),
+    Shortcut((u64, bool)),
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
@@ -334,10 +348,15 @@ pub(super) struct WindowRequests {
     aiming: Option<u64>,
     menu: Option<u64>,
     pub(super) shortcut: Option<u64>,
-    projected_shortcut: Option<u64>,
+    projected_shortcut: Option<(u64, bool)>,
     pub(super) probe_press: bool,
-    in_flight: bool,
-    #[cfg(any(exact_mac_selection, exact_mac_replacements, exact_composition))]
+    pub(super) in_flight: bool,
+    #[cfg(any(
+        exact_mac_selection,
+        exact_mac_replacements,
+        exact_composition,
+        exact_select_control
+    ))]
     pub(super) input_through: Option<u64>,
 }
 
@@ -395,19 +414,36 @@ impl WorkerCore {
         }
     }
 
+    fn take_shortcut(&mut self) -> Option<(u64, bool)> {
+        let request = self.requests.shortcut.take()?;
+        let prevented = self.loaded.engine.take_prevented_key() == Some(request);
+        Some((request, prevented))
+    }
+
     pub(super) fn acknowledge_window(&mut self, ack: Acknowledgement) -> Verdict {
         let commands = match self.loaded.engine.acknowledge_dialogs(ack) {
             Ok(commands) => commands,
             Err(verdict) => return verdict,
         };
         self.requests.in_flight = false;
+        #[cfg(exact_mac_view_commands)]
+        if let Some(frame) = &self.last_frame {
+            self.acknowledge_view_commands(frame.commands_through);
+        }
         let host = self.loaded.engine.take_acknowledged_host_commands(ack);
-        let shortcut = self.requests.projected_shortcut.take().filter(|&request| {
-            !commands.is_empty()
-                || !host.is_empty()
-                || self.meta.0.lock().unwrap().appkit.keys.finish(request)
-        });
+        let shortcut = self
+            .requests
+            .projected_shortcut
+            .take()
+            .filter(|&(request, prevented)| {
+                // Even if AppKit has yet to register a waiter, it must see the veto.
+                prevented
+                    || !commands.is_empty()
+                    || !host.is_empty()
+                    || self.meta.0.lock().unwrap().appkit.keys.finish(request)
+            });
         let dialogs = commands.into_iter().map(WindowUpdate::Dialog);
+        self.publish_opens_before_close(&host);
         let effects = host.into_iter().flat_map(host_command_wire);
         self.publish_updates(
             dialogs
@@ -417,12 +453,23 @@ impl WorkerCore {
         Verdict::Accepted
     }
 
+    /// The main thread opens the windows of a turn before it closes this one. The update that
+    /// carries the close wakes it.
+    fn publish_opens_before_close(&mut self, host: &[HostCommand]) {
+        #[cfg(exact_core_product)]
+        if host.contains(&HostCommand::CloseWindow) {
+            self.publish_window_intents();
+        }
+        #[cfg(not(exact_core_product))]
+        let _ = host;
+    }
+
     // A take with no revision can mean an older frame still awaits acknowledgement.
     // Release menus and keyboard input only after AppKit has applied the scene and focus.
     pub(super) fn finish_window_projection(&mut self, has_frame: bool) {
         if has_frame {
             // Acknowledge this shortcut with its own frame even if the next turn draws again.
-            if let Some(request) = self.requests.shortcut.take() {
+            if let Some(request) = self.take_shortcut() {
                 self.requests.projected_shortcut = Some(request);
             }
             self.requests.in_flight = true;
@@ -431,15 +478,23 @@ impl WorkerCore {
         if self.requests.in_flight {
             return;
         }
+        #[cfg(exact_mac_view_commands)]
+        self.acknowledge_view_commands(self.modules.issued);
         // Command-only turns can wake AppKit before the mailbox is drained.
         // Cover only inputs consumed by this projection, never newer queued edits.
-        #[cfg(any(exact_mac_selection, exact_mac_replacements, exact_composition))]
+        #[cfg(any(
+            exact_mac_selection,
+            exact_mac_replacements,
+            exact_composition,
+            exact_select_control
+        ))]
         if let Some(through) = self.requests.input_through.take() {
             let mut meta = self.meta.0.lock().unwrap();
             let pending = meta.appkit.edits.len();
             meta.appkit.settle_edits(through);
             // A handler can leave the binding unchanged. AppKit still owes the held write.
-            if cfg!(exact_composition) && meta.appkit.edits.len() < pending {
+            let held = cfg!(any(exact_composition, exact_select_control));
+            if held && meta.appkit.edits.len() < pending {
                 let wake = meta.wake.clone();
                 drop(meta);
                 if let Some(wake) = wake {
@@ -452,9 +507,10 @@ impl WorkerCore {
         self.requests.resized = false;
         self.refresh_displayed_frame();
         let host = self.loaded.engine.take_host_commands();
+        self.publish_opens_before_close(&host);
         let effects = host.into_iter().flat_map(host_command_wire);
         let menu = self.requests.menu.take().map(WindowUpdate::Menu);
-        let key = self.requests.shortcut.take().map(WindowUpdate::Shortcut);
+        let key = self.take_shortcut().map(WindowUpdate::Shortcut);
         self.publish_updates(effects.map(WindowUpdate::Host).chain(menu).chain(key));
     }
 
@@ -581,7 +637,7 @@ worker_ffi! {
     /// A non-null, readable receipt selects just the instant reveals for that scene.
     /// Kind zero carries a dialog command (request zero) or a close decision.
     /// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
-    /// Kind 9 releases input following a keyboard shortcut.
+    /// Kind 9 releases ordered input. Its argument vetoes the editor action when set.
     #[cfg(all(exact_native, exact_host_appkit))]
     unsafe fn exact_worker_take_window_updates(
         &session,
@@ -601,7 +657,7 @@ worker_ffi! {
             match update {
                 WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0),
                 WindowUpdate::Menu(request) => receive(ctx, 4, 0, 0, request, 0, 0, 0),
-                WindowUpdate::Shortcut(request) => receive(ctx, 9, 0, 0, request, 0, 0, 0),
+                WindowUpdate::Shortcut((request, prevented)) => receive(ctx, 9, u32::from(prevented), 0, request, 0, 0, 0),
                 WindowUpdate::Dialog(c) => {
                     let (action, generation, source, mount) = c.native_arguments();
                     receive(ctx, 0, c.target, action, 0, generation, source, mount)
@@ -620,6 +676,7 @@ worker_ffi! {
         &mut session,
         nodes: *const u32,
         count: usize,
+        snapshot: *const c_void,
     ) -> i32 {
         session.post_window("dialog stack", (0, -1), |worker| {
             let open = if count == 0 {
@@ -627,7 +684,7 @@ worker_ffi! {
             } else {
                 slice::from_raw_parts(nodes, count).to_vec()
             };
-            worker.set_presented_dialogs(open)
+            worker.present_dialogs(open, exact_apple_session::modal_panels(snapshot).to_vec())
         })
     }
 }
@@ -637,200 +694,8 @@ use reader::Readers;
 #[cfg(exact_mac_reader)]
 pub(super) use reader::{reader_target, ReaderSize};
 #[cfg(exact_mac_reader)]
-mod reader {
-    use super::*;
-
-    #[derive(Clone, PartialEq)]
-    struct Document {
-        since: u64,
-        generation: u32,
-        number: u32,
-        source: Arc<str>,
-    }
-
-    #[derive(Clone, Default)]
-    pub(super) struct Readers {
-        session: u64,
-        revision: u64,
-        documents: Arc<BTreeMap<u32, Document>>,
-    }
-
-    impl Readers {
-        pub(super) fn project(engine: &CoreEngine, previous: Option<&Frame>, r: &Revision) -> Self {
-            let previous = previous.filter(|f| f.readers.session == r.header.session);
-            let mut next = Self {
-                session: r.header.session,
-                revision: r.header.revision,
-                documents: previous
-                    .filter(|_| r.header.whole == 0)
-                    .map(|f| f.readers.documents.clone())
-                    .unwrap_or_default(),
-            };
-            if !next.documents.is_empty() {
-                for removed in &r.removals {
-                    if removed.table == exact_scene::Table::Node as u32
-                        || removed.table == exact_scene::Table::WebViewSource as u32
-                    {
-                        let id = removed.key as u32;
-                        if next.documents.contains_key(&id) {
-                            Arc::make_mut(&mut next.documents).remove(&id);
-                        }
-                    }
-                }
-                for node in &r.nodes {
-                    if next
-                        .documents
-                        .get(&node.node)
-                        .is_some_and(|d| d.generation != node.generation)
-                    {
-                        next.update(engine, previous, node.node);
-                    }
-                }
-            }
-            for row in &r.webview_sources {
-                next.update(engine, previous, row.node);
-            }
-            next
-        }
-
-        fn update(&mut self, engine: &CoreEngine, previous: Option<&Frame>, node: u32) {
-            if let Some((target, number, source)) = engine.webview_grant(node) {
-                let since = previous
-                    .and_then(|frame| frame.readers.documents.get(&node))
-                    .filter(|d| {
-                        d.generation == target.generation
-                            && d.number == number
-                            && d.source == source
-                    })
-                    .map_or(self.revision, |d| d.since);
-                let doc = Document {
-                    since,
-                    generation: target.generation,
-                    number,
-                    source,
-                };
-                if self.documents.get(&node) != Some(&doc) {
-                    Arc::make_mut(&mut self.documents).insert(node, doc);
-                }
-            } else if self.documents.contains_key(&node) {
-                Arc::make_mut(&mut self.documents).remove(&node);
-            }
-        }
-
-        fn lookup(&self, session: u64, target: Target) -> Option<&Document> {
-            let doc = self.documents.get(&target.node)?;
-            (session == self.session
-                && target.revision >= doc.since
-                && target.revision <= self.revision
-                && target.generation == doc.generation)
-                .then_some(doc)
-        }
-    }
-
-    pub(crate) fn reader_target(input: &Event) -> Option<Target> {
-        use exact_scene::NativeEvent;
-        let Event::Native { target, kind, .. } = input else {
-            return None;
-        };
-        match kind {
-            NativeEvent::Message | NativeEvent::Load | NativeEvent::Close => Some(*target),
-            #[cfg(exact_reader_links)]
-            NativeEvent::Navigate => Some(*target),
-            _ => None,
-        }
-    }
-
-    impl Projection {
-        pub(crate) fn has_reader(&self, target: Target) -> bool {
-            self.visible.as_ref().is_some_and(|frame| {
-                let readers = &frame.readers;
-                readers.lookup(readers.session, target).is_some()
-            })
-        }
-    }
-
-    impl WorkerCore {
-        pub(crate) fn reader_event_current(&self, input: &Event) -> bool {
-            let_or_return!(Some(target) = reader_target(input) => true);
-            let (session, source) = {
-                let meta = self.meta.0.lock().unwrap();
-                let_or_return!(Some(frame) = meta.appkit.visible.as_ref() => false);
-                let readers = &frame.readers;
-                return_if!(!readers.documents.contains_key(&target.node) => true);
-                let_or_return!(Some(doc) = readers.lookup(readers.session, target) => false);
-                (readers.session, doc.source.clone())
-            };
-            self.loaded
-                .engine
-                .webview_source_matches(session, target, &source)
-        }
-    }
-
-    pub(crate) struct ReaderSize {
-        session: u64,
-        target: Target,
-        document: Document,
-        width: f32,
-        height: f32,
-    }
-
-    impl ReaderSize {
-        pub(crate) fn apply(self, engine: &mut CoreEngine) -> Verdict {
-            if engine.webview_size_for_source(
-                self.session,
-                self.target,
-                self.document.number,
-                &self.document.source,
-                self.width,
-                self.height,
-            ) {
-                Verdict::Accepted
-            } else {
-                Verdict::Dropped
-            }
-        }
-    }
-
-    worker_ffi! {
-        /// # Safety
-        /// Main owns the live worker session and target is readable.
-        unsafe fn exact_worker_webview_policy(&worker, session: u64, target: *const Target) -> u32 {
-            worker.frame_value(|frame| {
-                frame
-                    .readers
-                    .lookup(session, *target)
-                    .map_or(0, |doc| doc.number)
-            })
-        }
-
-        /// # Safety
-        /// The session and target are live. A full queue leaves the observation with the caller.
-        unsafe fn exact_worker_webview_sizes(
-            &worker,
-            session: u64,
-            target: *const Target,
-            document: u32,
-            width: f32,
-            height: f32,
-        ) -> i32 {
-            let target = *target;
-            let current = worker.frame_value(|frame| frame.readers.lookup(session, target).cloned());
-            let_or_return!(Some(document) = current.filter(|doc| doc.number == document) => 0);
-            let size = ReaderSize {
-                session,
-                target,
-                document,
-                width,
-                height,
-            };
-            match worker.queue_signal(WorkerSignal::ReaderSize(size)) {
-                Ok(_) => 1,
-                Err(Verdict::QueueFull) => -1,
-                Err(_) => 0,
-            }
-        }
-    }
-}
+#[path = "worker_mac_reader.rs"]
+mod reader;
 
 // Refusing a delta requests a full replacement. Reissuing the same rejected
 // whole frame would wake AppKit forever. New input can make it presentable.
@@ -913,6 +778,8 @@ pub(super) struct Projection {
 
 #[derive(Clone, Default)]
 pub(super) struct Frame {
+    #[cfg(exact_mac_view_commands)]
+    pub(super) commands_through: u64,
     #[cfg(all(exact_host_appkit, exact_native))]
     resized: bool,
     #[cfg(all(exact_host_appkit, exact_native))]
@@ -1074,6 +941,8 @@ impl WorkerCore {
             )
         };
         let mut names = Frame {
+            #[cfg(exact_mac_view_commands)]
+            commands_through: self.modules.issued,
             #[cfg(all(exact_host_appkit, exact_native))]
             resized: std::mem::take(&mut self.requests.resized),
             #[cfg(all(exact_host_appkit, exact_native))]
@@ -1236,6 +1105,8 @@ pub unsafe extern "C" fn exact_worker_mac_calls_pump(
                 let token = WorkerCapability {
                     ticket: info.ticket,
                     info,
+                    limit: 0,
+                    picture: None,
                     app_call: Some(cap),
                     #[cfg(exact_mac_modules)]
                     module: None,

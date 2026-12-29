@@ -1,4 +1,5 @@
 //! Absolutely positioned boxes against Chromium's.
+use super::implicit_column::assert_cold_with_flex;
 use super::*;
 
 /// Content that reaches into the scrollport can be scrolled to, though its box ends before
@@ -219,6 +220,457 @@ fn absolute_boxes_without_insets_do_not_depend_on_the_budget() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A grid that contains its fixed children, as a transformed one does, places them in the grid
+/// area they name, like absolute ones (CSS Grid 2 §10). The boxes are Chromium's and Firefox's.
+#[test]
+fn a_fixed_box_is_placed_in_the_grid_area_of_the_grid_that_contains_it() {
+    let mut grid = columns(Display::Grid, &[80., 40.]);
+    grid.contains_fixed = true;
+    grid.size = [px(200.), px(30.)];
+    grid.padding[0] = px(3.);
+    let mut last = style(Display::Block);
+    last.grid_item.placement[0] = [GridLine::Line(2), GridLine::Line(-1)];
+    last.size = [LengthValue::Percent(0.5), px(10.)];
+    let fixed = BoxStyle {
+        position: Position::Fixed,
+        ..last.clone()
+    };
+    let mut right = fixed.clone();
+    right.inset[1] = px(5.);
+    let end = BoxStyle {
+        align_self: AlignSelf::End,
+        ..fixed
+    };
+    let absolute = BoxStyle {
+        position: Position::Absolute,
+        ..last
+    };
+    let items = [right, end, absolute].map(|s| node(s, vec![])).into();
+    assert_boxes(
+        node(style(Display::Block), vec![node(grid, items)]),
+        &[
+            [0., 0., 320., 33.],
+            [0., 0., 200., 33.],
+            [95., 0., 20., 10.],
+            [80., 23., 20., 10.],
+            [80., 0., 20., 10.],
+        ],
+    );
+}
+
+/// Automatic margins share the space that the insets leave (CSS Positioned Layout 3, 4.2 to 4.4).
+/// A box wider than that space stays at its start; one that is higher overflows it evenly.
+#[test]
+fn automatic_margins_centre_an_absolute_box_between_its_insets() {
+    let auto = LengthValue::Auto;
+    let absolute = |inset: [LengthValue; 4], margin: [LengthValue; 4], size: [f32; 2]| {
+        let mut s = style(Display::Block);
+        s.position = Position::Absolute;
+        (s.inset, s.margin, s.size) = (inset, margin, size.map(px));
+        s
+    };
+    let zero = [px(0.); 4];
+    let mut full = absolute(zero, [auto; 4], [0., 0.]);
+    full.min_size = [LengthValue::Percent(1.); 2];
+    full.max_size = full.min_size;
+    let mut filling = absolute(zero, [auto; 4], [0., 0.]);
+    filling.size = [auto; 2];
+    let crossed = [px(0.), px(150.), px(0.), px(150.)];
+    let children = [
+        absolute(zero, [auto; 4], [50., 40.]),
+        absolute(zero, [auto; 4], [300., 140.]),
+        absolute(
+            [px(10.), px(20.), px(30.), px(0.)],
+            [auto, px(10.), auto, auto],
+            [50., 40.],
+        ),
+        absolute(zero, [px(0.), auto, auto, px(0.)], [50., 40.]),
+        absolute([px(5.), auto, auto, px(5.)], [auto; 4], [50., 40.]),
+        absolute(crossed, [auto; 4], [20., 20.]),
+        full,
+        filling,
+    ];
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        let mut s = style(display);
+        s.position = Position::Relative;
+        s.size = [px(200.), px(100.)];
+        let children = children.iter().map(|s| node(s.clone(), vec![])).collect();
+        assert_boxes(
+            node(s, children),
+            &[
+                [0., 0., 200., 100.],
+                [75., 30., 50., 40.],
+                [0., -20., 300., 140.],
+                [120., 20., 50., 40.],
+                [0., 0., 50., 40.],
+                [5., 5., 50., 40.],
+                [150., 40., 20., 20.],
+                [0., 0., 200., 100.],
+                [0., 0., 200., 100.],
+            ],
+        );
+    }
+}
+
+/// A centred dialog: a keyword for the height is the height of the content, also where that is more
+/// than the room between the insets. The boxes are those of Chromium and Firefox.
+#[test]
+fn an_absolute_box_with_a_height_keyword_is_as_high_as_its_content() {
+    use LengthValue::{Auto, Keyword, Percent};
+    use SizeKeyword::{FitContent, MaxContent, MinContent};
+    let dialog = |inset: [LengthValue; 4], limits: [LengthValue; 2]| BoxStyle {
+        position: Position::Absolute,
+        inset,
+        margin: [Auto; 4],
+        size: [px(100.), Keyword(FitContent)],
+        min_size: [Auto, limits[0]],
+        max_size: [Auto, limits[1]],
+        ..style(Display::Block)
+    };
+    let page = |display, height, dialog: &BoxStyle, content| {
+        let mut around = style(display);
+        around.position = Position::Relative;
+        around.size = [px(300.), height];
+        let mut inner = style(Display::Block);
+        (inner.size[1], inner.flex_shrink) = (content, 0.);
+        node(
+            around,
+            vec![node(dialog.clone(), vec![node(inner, vec![])])],
+        )
+    };
+    let (zero, none) = ([px(0.); 4], [Auto; 2]);
+    let from = |top, bottom| [top, px(0.), bottom, px(0.)];
+    let cases = [
+        (zero, none, px(60.), [70., 60.], 60.),
+        (zero, none, px(260.), [-30., 260.], 260.),
+        (zero, [Auto, px(80.)], px(120.), [60., 80.], 120.),
+        (zero, [Auto, Percent(0.5)], px(120.), [50., 100.], 120.),
+        (zero, [px(90.), Auto], px(60.), [55., 90.], 60.),
+        (zero, [Auto, Keyword(MinContent)], px(60.), [70., 60.], 60.),
+        (zero, [Keyword(MaxContent), Auto], px(60.), [70., 60.], 60.),
+        (zero, none, Percent(0.5), [100., 0.], 0.),
+        (from(px(30.), px(30.)), none, px(160.), [20., 160.], 160.),
+        (from(Auto, px(0.)), none, px(60.), [140., 60.], 60.),
+        (from(px(10.), Auto), none, px(60.), [10., 60.], 60.),
+        (from(Auto, Auto), none, px(60.), [0., 60.], 60.),
+    ];
+    let displays = [Display::Block, Display::Flex, Display::Grid];
+    let of = |own, style: BoxStyle| BoxStyle {
+        display: own,
+        flex_direction: FlexDirection::Column,
+        ..style
+    };
+    for (inset, limits, content, [top, height], inner) in cases {
+        for keyword in [FitContent, MaxContent, MinContent] {
+            for (own, parent) in displays.into_iter().flat_map(|d| displays.map(|p| (d, p))) {
+                let mut style = of(own, dialog(inset, limits));
+                style.size[1] = Keyword(keyword);
+                assert_boxes(
+                    page(parent, px(200.), &style, content),
+                    &[
+                        [0., 0., 300., 200.],
+                        [100., top, 100., height],
+                        [0., 0., 100., inner],
+                    ],
+                );
+            }
+        }
+    }
+    for (own, parent) in displays.into_iter().flat_map(|d| displays.map(|p| (d, p))) {
+        let style = of(own, dialog(zero, [Auto, px(80.)]));
+        let root = || page(parent, px(200.), &style, px(60.));
+        // The general solver lays out every grid around an absolute box.
+        if parent != Display::Grid {
+            assert_cold_with_flex(&root());
+        }
+        let edited = |content| page(parent, px(200.), &style, content).2[0].2[0].0.clone();
+        assert_edit(root(), &[0, 0], edited(px(70.)));
+        assert_edit(root(), &[0, 0], edited(px(120.)));
+        assert_edit(root(), &[], page(parent, px(90.), &style, px(60.)).0);
+        assert_edit(root(), &[0], of(own, dialog(zero, [px(90.), Auto])));
+    }
+}
+
+/// A keyword for the maximum height is the automatic height (CSS Sizing 3 §3.2), which is zero in an
+/// empty box. The boxes are Chromium's; Firefox takes such a maximum for none.
+#[test]
+fn a_keyword_maximum_leaves_an_empty_absolute_box_no_height() {
+    use SizeKeyword::{FitContent, MaxContent, MinContent};
+    for keyword in [FitContent, MaxContent, MinContent] {
+        for display in [Display::Block, Display::Flex, Display::Grid] {
+            let mut around = style(display);
+            (around.position, around.size) = (Position::Relative, [px(300.), px(200.)]);
+            let mut empty = style(Display::Block);
+            (empty.position, empty.inset) = (Position::Absolute, [px(0.); 4]);
+            empty.size = [px(100.), px(40.)];
+            empty.max_size[1] = LengthValue::Keyword(keyword);
+            assert_boxes(
+                node(around, vec![node(empty, vec![])]),
+                &[[0., 0., 300., 200.], [0., 0., 100., 0.]],
+            );
+        }
+    }
+}
+
+/// Beside an automatic inset an automatic width shrinks to fit (CSS Positioned Layout 3, 5.1).
+#[test]
+fn an_absolute_box_with_children_is_as_wide_as_they_are() {
+    let auto = LengthValue::Auto;
+    let absolute = |display, inset: [LengthValue; 4], edit: fn(&mut BoxStyle), children| {
+        let mut s = style(display);
+        (s.position, s.inset) = (Position::Absolute, inset);
+        edit(&mut s);
+        node(s, children)
+    };
+    let line = |width, height| {
+        let mut s = style(Display::Block);
+        (s.size, s.flex_shrink) = ([width, px(height)], 0.);
+        node(s, vec![])
+    };
+    let wide = || line(px(60.), 10.);
+    let block = Display::Block;
+    let left = |v| [auto, auto, auto, px(v)];
+    let children = vec![
+        absolute(
+            block,
+            [px(4.), auto, auto, px(10.)],
+            |s| s.padding = [px(3.); 4],
+            vec![wide()],
+        ),
+        absolute(
+            block,
+            [px(4.), px(10.), auto, auto],
+            |_| (),
+            vec![wide(), line(auto, 5.)],
+        ),
+        absolute(block, left(150.), |_| (), vec![wide()]),
+        absolute(
+            block,
+            left(20.),
+            |s| (s.min_size[0], s.margin[3]) = (px(90.), px(5.)),
+            vec![wide()],
+        ),
+        absolute(
+            Display::Flex,
+            left(20.),
+            |s| s.max_size[0] = px(70.),
+            vec![wide(), wide()],
+        ),
+        absolute(
+            block,
+            left(20.),
+            |_| (),
+            vec![line(LengthValue::Percent(0.5), 10.), wide()],
+        ),
+    ];
+    let mut s = style(block);
+    (s.position, s.size) = (Position::Relative, [px(200.), px(100.)]);
+    assert_boxes(
+        node(s, children),
+        &[
+            [0., 0., 200., 100.],
+            [10., 4., 66., 16.],
+            [3., 3., 60., 10.],
+            [130., 4., 60., 15.],
+            [0., 0., 60., 10.],
+            [0., 10., 60., 5.],
+            [150., 0., 60., 10.],
+            [0., 0., 60., 10.],
+            [25., 0., 90., 10.],
+            [0., 0., 60., 10.],
+            [20., 0., 70., 10.],
+            [0., 0., 60., 10.],
+            [60., 0., 60., 10.],
+            [20., 0., 60., 20.],
+            [0., 0., 30., 10.],
+            [0., 10., 60., 10.],
+        ],
+    );
+}
+
+/// The limits of a box count for the width that fits its content, whatever the box and its container
+/// are. The boxes are those of Chromium and Firefox.
+#[test]
+fn a_box_with_limits_fits_its_content_in_a_flex_container() {
+    let (auto, half) = (LengthValue::Auto, LengthValue::Percent(0.5));
+    let line = |width| {
+        let mut s = style(Display::Block);
+        s.size = [px(width), px(10.)];
+        node(s, vec![])
+    };
+    let content = |i| match i {
+        0 => line(60.),
+        1 => line(500.),
+        _ => text(style(Display::Block)),
+    };
+    let cases = [
+        (auto, auto, [60., 500., 200.], [10., 10., 16.]),
+        (auto, px(120.), [60., 120., 120.], [10., 10., 32.]),
+        (auto, half, [60., 154., 154.], [10., 10., 32.]),
+        (px(90.), auto, [90., 500., 200.], [10., 10., 16.]),
+    ];
+    for (min, max, widths, heights) in cases {
+        for own in [Display::Block, Display::Flex, Display::Grid] {
+            for (i, (width, height)) in widths.into_iter().zip(heights).enumerate() {
+                let mut around = style(Display::Flex);
+                (around.position, around.box_sizing) = (Position::Relative, BoxSizing::BorderBox);
+                (around.size, around.padding) = ([px(308.), px(108.)], [px(4.); 4]);
+                let mut inner = style(own);
+                inner.position = Position::Absolute;
+                inner.inset = [px(5.), auto, auto, px(9.)];
+                (inner.min_size[0], inner.max_size[0]) = (min, max);
+                inner.flex_wrap = FlexWrap::Wrap;
+                let root = || node(around.clone(), vec![node(inner.clone(), vec![content(i)])]);
+                assert_cold_with_flex(&root());
+                let tree = solve(&root(), u32::MAX);
+                assert_eq!(boxes(&tree)[1], [9., 5., width, height], "{own:?} {i}");
+                assert_eq!(boxes(&tree), boxes(&solve(&root(), 1)));
+                let mut resized = around.clone();
+                resized.size[0] = px(90.);
+                assert_edit(root(), &[], resized);
+                let mut edited = inner.clone();
+                edited.max_size[0] = px(80.);
+                assert_edit(root(), &[0], edited);
+            }
+        }
+    }
+}
+
+/// By choice, as in Chromium, the content is a minimum of the width of an absolute box with a ratio
+/// and a height, also beside a width of its own. Firefox keeps that width. In flow both do.
+#[test]
+fn an_absolute_box_with_a_height_and_a_ratio_is_as_wide_as_its_content() {
+    let auto = LengthValue::Auto;
+    let percent = LengthValue::Percent;
+    for (position, wide) in [
+        (Position::Absolute, 102.),
+        (Position::Fixed, 102.),
+        (Position::Static, 25.),
+    ] {
+        for display in [Display::Grid, Display::Flex, Display::Block] {
+            for (size, minimum, expected) in [
+                ([px(25.), px(0.)], auto, [wide, 0.]),
+                ([px(25.), px(10.)], auto, [wide, 10.]),
+                ([px(25.), auto], auto, [25., 25.]),
+                ([px(25.), px(0.)], percent(0.05), [25., 0.]),
+            ] {
+                let mut inner = style(Display::Block);
+                (inner.size[0], inner.flex_shrink) = (px(102.), 0.);
+                let mut held = style(display);
+                (held.position, held.size, held.min_size[0]) = (position, size, minimum);
+                held.aspect_ratio = Some(AspectRatio::new(1., 1.));
+                held.align_items = AlignItems::FlexStart;
+                let mut around = style(Display::Block);
+                around.position = Position::Relative;
+                let [width, height] = expected;
+                let line = if position == Position::Static {
+                    height
+                } else {
+                    0.
+                };
+                assert_boxes(
+                    node(around, vec![node(held, vec![node(inner, vec![])])]),
+                    &[
+                        [0., 0., 320., line],
+                        [0., 0., width, height],
+                        [0., 0., 102., 0.],
+                    ],
+                );
+            }
+        }
+    }
+    let mut held = style(Display::Block);
+    (held.position, held.size) = (Position::Absolute, [px(30.), px(20.)]);
+    held.aspect_ratio = Some(AspectRatio::new(16., 1.));
+    let mut row = style(Display::Flex);
+    row.position = Position::Relative;
+    assert_boxes(
+        node(row, vec![text(held)]),
+        &[[0., 0., 320., 0.], [0., 0., 40., 20.]],
+    );
+}
+
+/// At given sizes the limits of an image, percentages too, leave nothing to its natural size of
+/// 40 by 20. The fast path lays it out as an empty box of the style. The boxes are Chromium's.
+#[test]
+fn an_absolute_image_with_given_sizes_keeps_its_limits() {
+    let auto = LengthValue::Auto;
+    let part = LengthValue::Percent;
+    // The sizes, minimums, maximums and insets, then the box in one of 100 by 80. Every margin
+    // is automatic.
+    let shapes = [
+        (
+            [px(0.); 2],
+            [part(1.); 2],
+            [part(1.); 2],
+            [px(0.); 4],
+            [0., 0., 100., 80.],
+        ),
+        (
+            [px(60.), px(30.)],
+            [auto; 2],
+            [part(0.5), auto],
+            [px(0.); 4],
+            [25., 25., 50., 30.],
+        ),
+        (
+            [px(60.), px(30.)],
+            [auto; 2],
+            [auto, part(0.25)],
+            [auto, px(0.), px(0.), auto],
+            [40., 60., 60., 20.],
+        ),
+        (
+            [px(10.); 2],
+            [part(0.2), px(30.)],
+            [auto; 2],
+            [auto, auto, auto, px(5.)],
+            [5., 0., 20., 30.],
+        ),
+        (
+            [part(1.); 2],
+            [auto; 2],
+            [auto; 2],
+            [px(0.), auto, auto, px(0.)],
+            [0., 0., 100., 80.],
+        ),
+        (
+            [part(0.5), px(30.)],
+            [auto, part(0.5)],
+            [px(40.), auto],
+            [px(0.); 4],
+            [30., 20., 40., 40.],
+        ),
+    ];
+    for (size, min_size, max_size, inset, expected) in shapes {
+        let s = BoxStyle {
+            position: Position::Absolute,
+            margin: [auto; 4],
+            size,
+            min_size,
+            max_size,
+            inset,
+            ..style(Display::Block)
+        };
+        for display in [Display::Block, Display::Flex] {
+            let around = |child| {
+                let mut around = style(display);
+                around.position = Position::Relative;
+                around.size = [px(100.), px(80.)];
+                node(around, vec![child])
+            };
+            let image = super::unread_ratios::host_image(s.clone());
+            let [image, empty] = [image, node(s.clone(), vec![])]
+                .map(|child| node(style(Display::Block), vec![around(child)]));
+            for layout in LAYOUTS {
+                assert_eq!(boxes(&layout(&image))[2], expected);
+            }
+            let charges = |root| solve_and_charge(root, u32::MAX).1;
+            assert_eq!(charges(&image), charges(&empty), "declined {expected:?}");
         }
     }
 }

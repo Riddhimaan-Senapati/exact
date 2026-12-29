@@ -65,7 +65,7 @@ final class RowRasterHost {
 
   private static let disqualifiedFlags: UInt32 =
     SceneFlag.editable | SceneFlag.focusable | SceneFlag.scrolls
-    | SceneFlag.nativeHover | SceneFlag.authoredInert
+    | SceneFlag.nativeHover | SceneFlag.nativeContextMenu | SceneFlag.authoredInert
 
   private init(owner: SessionView) {
     self.owner = owner
@@ -793,7 +793,8 @@ final class RowRasterHost {
       }
 
       var ownClipRadius: CGFloat = 0
-      if (mask & Self.paintBit) != 0, let p: ExactScenePaint = snapshot.row(id, .paint) {
+      if (mask & Self.paintBit) != 0, var p: ExactScenePaint = snapshot.row(id, .paint) {
+        resolveSystemBackground(view, &p)
         let uniformRadii =
           p.top_left_x == p.top_left_y && p.top_left_x == p.top_right_x
           && p.top_left_x == p.bottom_right_x && p.top_left_x == p.bottom_left_x
@@ -882,7 +883,8 @@ final class RowRasterHost {
         let fontSize = CGFloat(headingSpec?.size ?? snapshot.font(id) ?? view.font)
         let inkRow: ExactSceneTextColour? =
           (mask & Self.textColourBit) != 0 ? snapshot.row(id, .textcolour) : nil
-        let inkRaw = inkRow.map { dark ? $0.dark : $0.light } ?? (dark ? 0xFFFF_FFFF : 0x0000_00FF)
+        let pair = inkRow.map { systemPair(view, $0.light, $0.dark) } ?? (0x0000_00FF, 0xFFFF_FFFF)
+        let inkRaw = dark ? pair.1 : pair.0
         let color = unpackRGBA(inkRaw)
         var textStyle = RowRasterTextStyle()
         if (mask & Self.textStyleBit) != 0 {
@@ -1155,6 +1157,13 @@ private func rowRasterTextStyle<T>(_: T, _: UInt32) -> RowRasterTextStyle? { Row
 
 @inline(__always)
 private func rowRasterHeadingTableMask<T>(_: T.Type) -> UInt64 { 0 }
+
+@inline(__always)
+private func resolveSystemBackground<T: UIView>(_: T, _: inout ExactScenePaint) {}
+
+private func systemPair(_: some UIView, _ light: UInt32, _ dark: UInt32) -> (UInt32, UInt32) {
+  (light, dark)
+}
 
 @inline(__always)
 private func rowRasterHeadingSpec<T>(_: T, _: UInt32) -> (size: Float, weight: UInt32)? { nil }

@@ -2,13 +2,19 @@
 use super::{insert, EventKind, Properties, Sides, Site};
 use crate::transfer::{drop_policy, offer, Offer};
 
-pub(crate) fn publish_drop(node: u32, props: &Properties, sides: &mut Sides, preview: [u32; 3]) {
+pub(crate) fn publish_drop(
+    node: u32,
+    props: &Properties,
+    sides: &mut Sides,
+    [enter, over, leave, drop]: [u32; 4],
+) {
     let (mut kind, rejected) = match drop_policy(props) {
         Some(policy) => policy,
-        None if preview != [0; 3] => Default::default(),
+        // A zero type length denotes a preview listener. The local wildcard must also be ineligible as a file filter.
+        None if drop != 0 => (String::from("x-exact/*"), String::new()),
+        None if enter | over | leave != 0 => Default::default(),
         None => return,
     };
-    let [enter, over, leave] = preview;
     let row = exact_scene::DropTarget::new(node, kind.len() as u32, enter, over, leave);
     kind.push_str(&rejected);
     insert(sides, row, kind);
@@ -40,11 +46,21 @@ pub(crate) fn publish_drag_offer(
             for id in declaration.handlers.iter() {
                 match plan.handler(id).event {
                     EventKind::Dragstart => start = 1,
-                    EventKind::Dragend => end = 1,
+                    EventKind::Dragend => {
+                        end = 1;
+                        #[cfg(any(test, exact_drag_results))]
+                        if plan.takes_record(core::iter::once(plan.handler(id)), 0, |_| true) {
+                            end = 2;
+                        }
+                    }
                     _ => {}
                 }
             }
         }
+        #[cfg(any(test, exact_link_drags))]
+        let moves = crate::transfer::effect(props) == crate::transfer::DropEffect::Move;
+        #[cfg(not(any(test, exact_link_drags)))]
+        let moves = false;
         let lift = crate::transfer::lift(props).unwrap_or_default();
         let (inset, radius) = lift.shape.unwrap_or_default();
         insert(
@@ -59,6 +75,7 @@ pub(crate) fn publish_drag_offer(
                 u32::from(pictures),
                 start,
                 end,
+                u32::from(moves),
                 u32::from(lift.shape.is_some()),
                 inset,
                 radius,

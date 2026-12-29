@@ -1,5 +1,7 @@
 #[path = "local_cache_tests.rs"]
 mod cache;
+#[path = "clipboard_tests.rs"]
+mod clipboard;
 #[path = "device_provider_tests.rs"]
 mod device;
 #[path = "grant_tests.rs"]
@@ -12,6 +14,12 @@ mod recording;
 use super::*;
 use names::meter_bindings;
 
+#[path = "reminder_tests.rs"]
+mod reminders;
+
+#[path = "hatch_view_tests.rs"]
+mod hatches;
+
 const READING_TYPES: &str = "type default = { self: number? }
 type Report = {
   id: string,
@@ -22,6 +30,40 @@ type Report = {
   values: option<number>[],
 }
 ";
+
+#[test]
+fn ios_links_only_the_requested_photo_sources_and_purpose() {
+    let purpose = "NSPhotoLibraryUsageDescription";
+    for (example, library) in [("choose", false), ("find", true)] {
+        let dir = root().join("modules/packages/photos/tests").join(example);
+        let built = contract::compile_path_for_build(
+            &dir.join("app.contract"),
+            Default::default(),
+            Some("ios"),
+        )
+        .unwrap();
+        let plan = built.compiled.0.unwrap().0;
+        let packages = ios(&plan, &dir).unwrap();
+        assert!(packages.calls && packages.selected() && !packages.views);
+        let sources = &packages.providers[0].sources;
+        let links = |name| sources.iter().any(|path| path.ends_with(name));
+        assert!(links("Module.swift"));
+        assert_eq!(links("Library.swift"), library, "{example}: {sources:?}");
+        assert_eq!(links("PickerProvider.swift"), !library);
+        assert_eq!(links("ExactPhotos.swift"), !library);
+        if library {
+            assert!(packages.purposes.contains_key(purpose));
+            let missing = tempfile::tempdir().unwrap();
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join("app.json")).unwrap()).unwrap();
+            manifest.as_object_mut().unwrap().remove("apple");
+            fs::write(missing.path().join("app.json"), manifest.to_string()).unwrap();
+            assert!(ios(&plan, missing.path()).unwrap_err().contains(purpose));
+        } else {
+            assert!(packages.purposes.is_empty());
+        }
+    }
+}
 
 #[test]
 fn ios_check_and_build_identify_the_missing_photo_purpose() {
@@ -108,6 +150,28 @@ fn swift_dispatch_preserves_underscores_in_argument_types() {
 }
 
 #[test]
+fn swift_byte_argument_uses_a_call_label_for_a_keyword() {
+    let bindings = meter_bindings("module:\n  async echo(self: bytes) -> bytes\n");
+    assert!(
+        bindings.contains("LocalMeter_EchoArgs(self: try await"),
+        "{bindings}"
+    );
+}
+
+#[test]
+fn swift_checks_cancellation_between_the_bytes_and_the_provider() {
+    let bindings = meter_bindings("module:\n  async store(image: bytes) -> string\n");
+    let (_, after) = bindings
+        .split_once("try await ExactByteLayout.argument(")
+        .unwrap_or_else(|| panic!("{bindings}"));
+    let (before, _) = after.split_once("provider.store(").unwrap();
+    assert!(
+        before.contains("try Swift.Task.checkCancellation()"),
+        "{bindings}"
+    );
+}
+
+#[test]
 fn swift_checks_cancellation_before_encoding_a_task_record_with_bytes() {
     let bindings =
         meter_bindings("type Task = { payload: bytes }\nmodule:\n  async read() -> Task\n");
@@ -165,7 +229,7 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let local = ios(&plan, root).unwrap();
     let bindings = &local.providers[0].bindings;
-    assert!(bindings.contains("AsyncStream<String>"));
+    assert!(bindings.contains("provider.samples(context: context)) { (result: String) in"));
     assert!(!bindings.contains("ExactLatestSamples"));
     assert_eq!(
         local.provider_archives(root),
@@ -242,6 +306,49 @@ fn background_calls_selects_only_eligible_local_operations() {
 }
 
 #[test]
+fn reading_desk_builds_linked_providers_first_and_keeps_sibling_order() {
+    let entry = root().join("modules/packages/webview/tests/panel/app.contract");
+    let contract::PortCompiled::Ordinary(mut plan, _) =
+        contract::compile_path_ported_for_target(&entry, "macos").unwrap()
+    else {
+        panic!("expected a browser panel")
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let browser = local::webview::PACKAGE_ID;
+    let manifest = serde_json::json!({
+        "app": {"id": "dev.exact.reader", "name": "Reader"},
+        "packages": [browser, "local/zine", "local/notes"]
+    });
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    for (extension, slug) in [("first", "zine"), ("next", "notes")] {
+        let directory = app.join("modules").join(slug);
+        fs::create_dir_all(directory.join("macos")).unwrap();
+        fs::write(directory.join("macos/Provider.swift"), "").unwrap();
+        fs::write(
+            directory.join("module.contract"),
+            "module:\n  view page-card:\n    prop title: string\n",
+        )
+        .unwrap();
+        let id = format!("local/{slug}");
+        plan.add_view(
+            &local::view_tag(&id, "page-card"),
+            (extension, &id),
+            false,
+            &[],
+            "",
+        );
+    }
+    let packages = macos(&plan, app).unwrap();
+    let order: Vec<_> = packages
+        .providers
+        .iter()
+        .map(|p| p.package.as_str())
+        .collect();
+    assert_eq!(order, [browser, "local/zine", "local/notes"]);
+}
+
+#[test]
 fn only_reachable_providers_supply_views_on_the_selected_host() {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();
@@ -296,7 +403,7 @@ fn isolated_swift_targets_share_one_runtime_and_retire_each_mount() {
     let mut plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     fs::write(
         app.join("app.json"),
-        r#"{"app":{"id":"dev.exact.providers"},"packages":["local/one","local/two"],
+        r#"{"app":{"id":"dev.exact.providers","name":"Providers"},"packages":["local/one","local/two"],
            "grants":["media.camera","auth.redirect"],
            "apple":{"permissions":{"NSCameraUsageDescription":"Scan item codes."}},
            "protocol_handlers":[{"protocol":"appauth","url":"/authorize?url=%s"}]}"#,
@@ -367,6 +474,7 @@ let package = Package(name:"TwoReader", products:[.library(name:"TwoReader",targ
 type Row = {{ id: int, exactCheckedIntegers: boolean }}
 type Deadline = {{ due: number?, day: string }}
 type WordPage = {{ rows: Row[], payload: bytes }}
+type UndoArgs = {{ changed: boolean, remaining: number }}
 type exactCheckedIntegers = {{ encoder: int, fields: int, checked: int }}
 module:
   requires media.camera
@@ -381,10 +489,16 @@ module:
   value self: string
   stream init: Task latest-value
   stream words: WordPage latest-value
+  stream counted(self: int, label: string?): string lossless(4)
+  stream shown(payload: bytes, class: string): Task latest-value
   view tap-view:
     prop class: string
     event import(value: string)
     command default(inout: string) once
+    command undo(count: number) -> UndoArgs once
+    command inspect(inout: bytes) -> bytes once
+    command index() -> int once
+    command selection() -> string? once
 "
             ),
         )
@@ -399,7 +513,7 @@ module:
     let mut sources = vec![];
     let sdk = crate::run("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"])).unwrap();
     let links = packages
-        .attach(
+        .attach_swift(
             &Build {
                 out: app,
                 cache: app,
@@ -410,6 +524,8 @@ module:
                 has_exact_modules: false,
             },
             &mut sources,
+            None,
+            true,
         )
         .unwrap();
     assert!(app.join("ExactModules.json").is_file());
@@ -472,12 +588,14 @@ typealias SceneNativeEvent = ExactNativeAction
       let reply = try await LocalOneInvoke(module, "report", context, input)
       try checkRecord(reply, Data(report.utf8))
     }
-    let echo = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"YWJj"}"#.utf8))
+    let echo = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"YWJj","extra":1}"#.utf8))
     precondition(String(decoding: echo, as: UTF8.self) == #""YWJj""#)
-    do {
-      _ = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"AB=="}"#.utf8))
-      fatalError("noncanonical base64 was accepted")
-    } catch {}
+    for invalid in [#"{"value":"AB=="}"#, #"{"value":null}"#, "{}"] {
+      do {
+        _ = try await LocalOneInvoke(module, "echo", context, Data(invalid.utf8))
+        fatalError("invalid bytes were accepted")
+      } catch ModuleCallError.declaredRefusal {}
+    }
     let sdk = ExactSDKHost(anchor: host)
     let owner = module.context
     let request = CallContext(sessionId: 1, generation: 7, owner: 1, requestId: 2, origin: .userGesture, userActivation: true, foreground: true)
@@ -550,6 +668,19 @@ typealias SceneNativeEvent = ExactNativeAction
     precondition(published == expected && terminal == expected)
     let page = try await LocalOneInvoke(module, "words", context, Data()) { _ in true }
     try checkRecord(page, Data(#"{"rows":[{"id":1,"exactCheckedIntegers":true}],"payload":"AAEC"}"#.utf8))
+    var counted = [String]()
+    do {
+      let args = Data(#"{"self":2,"label":null}"#.utf8)
+      _ = try await LocalOneInvoke(module, "counted", context, args) { sample in
+        counted.append(String(decoding: sample, as: UTF8.self))
+        return true
+      }
+      fatalError("lost the error of a stream")
+    } catch ModuleCallError.busy {}
+    precondition(counted == [#""none0""#, #""none1""#])
+    let bytes3 = Data(#"{"payload":"AAEC","class":"bytes"}"#.utf8)
+    let shown = try await LocalOneInvoke(module, "shown", context, bytes3) { _ in true }
+    precondition(shown == Data(#"{"title":"bytes 3"}"#.utf8))
     (module as! OneModule).rowID = .max
     do {
       _ = try await LocalOneInvoke(module, "words", context, Data()) { _ in
@@ -575,12 +706,13 @@ typealias SceneNativeEvent = ExactNativeAction
     manager.applied(true)
     let old = mount.instance!
     let focus = manager.capture(tag: "local-s3-one-tap-view", id: "panel", command: "default", args: ["inout": "focus"])
-    precondition(focus())
+    let unit = Data("null".utf8)
+    precondition(try! focus() == unit)
     show("one", 1)
     precondition(old === mount.instance)
     show("one", 2)
     manager.applied(true)
-    precondition(old !== mount.instance && !focus())
+    precondition(old !== mount.instance && (try! focus()) == nil)
     old.events.message("late")
     show("two", 2)
     manager.applied(true)
@@ -593,7 +725,10 @@ typealias SceneNativeEvent = ExactNativeAction
     precondition(event["exact:event"] as? String == "import" && event["args"] as? [String] == ["focus"])
     precondition(received.dropFirst() == ["fresh"] && host.subviews.isEmpty)
     precondition(manager.module(LocalTwoProvider()) == nil)
+    try verifyCommandReplies()
     await verifyRequestRetirement()
+    refusePresentations()
+    await verifyScreenWait()
 
     let first = NSView(), second = NSView()
     let a = NativeMount(), b = NativeMount()
@@ -607,7 +742,8 @@ typealias SceneNativeEvent = ExactNativeAction
       AppModuleHost.owned(by: owner).applied(true)
     }
     func target(_ owner: NSView, _ id: String) -> () -> Bool {
-      AppModuleHost.owned(by: owner).capture(tag: tag, id: id, command: "default", args: ["inout": "focus"])
+      let apply = AppModuleHost.owned(by: owner).capture(tag: tag, id: id, command: "default", args: ["inout": "focus"])
+      return { try! apply() == unit }
     }
     bind(a, first, "box", 1)
     bind(b, second, "box", 2)
@@ -628,8 +764,13 @@ typealias SceneNativeEvent = ExactNativeAction
 }
 "##).unwrap();
     let bin = app.join("exercise");
+    // Optimized like the runtime: see `development_flags` on shared copies of
+    // `withCheckedContinuation`.
     let mut command = strings(&[
         "swiftc",
+        "-Osize",
+        "-assert-config",
+        "Debug",
         "-target",
         "arm64-apple-macos14",
         "-parse-as-library",
@@ -638,14 +779,32 @@ typealias SceneNativeEvent = ExactNativeAction
         "-o",
         &bin.display().to_string(),
     ]);
+    sources.push(root().join("apple/native-views/Samples.swift"));
     sources.push(root().join("apple/native-views/LatestSamples.swift"));
     sources.push(root().join("apple/tool/tests/native_views/LatestDelivery.swift"));
     sources.push(root().join("apple/tool/tests/native_views/NativeRequests.swift"));
+    sources.push(root().join("apple/native-views/CallNotice.swift"));
     sources.push(main);
     command.extend(sources.iter().map(|p| p.display().to_string()));
     command.extend(links);
-    run_swift(&command, app).unwrap();
-    crate::run(bin.to_str().unwrap(), &[]).unwrap();
+    crate::run_swift(&command, app).unwrap();
+    let library = swift_archive(app, "LocalOne");
+    let args = strings(&["dwarfdump", "--debug-line", library.to_str().unwrap()]);
+    let lines = crate::run("xcrun", &args).unwrap();
+    assert!(lines.contains("Provider.swift"));
+    let ran = std::process::Command::new(&bin).output().unwrap();
+    let log = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{log}");
+    let notices: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.split_once("Exact refused ")?.1.split_once(':'))
+        .map(|(call, _)| call)
+        .collect();
+    assert_eq!(
+        notices,
+        ["local/one.pick (action save)", "local/one.pick"],
+        "{log}"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -690,7 +849,7 @@ extension ExactModuleContext {
     )
     .unwrap();
     let bin = app.path().join("frames");
-    run_swift(
+    crate::run_swift(
         &strings(&[
             "swiftc",
             "-swift-version",
@@ -708,392 +867,9 @@ extension ExactModuleContext {
     crate::run(bin.to_str().unwrap(), &[]).unwrap();
 }
 
-#[test]
-fn ios_hatches_discover_legacy_module_without_selecting_arranged_panes_or_other_platforms() {
-    let app = tempfile::tempdir().unwrap();
-    let root = app.path();
-    let entry = root.join("app.contract");
-    fs::write(
-        &entry,
-        "component App:\n  view:\n    column hatch=\"marker\":\n      text \"Hi\"\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("app.json"),
-        r#"{"app":{"id":"dev.exact.hatch","name":"Hatch"},"hatches":{"marker":["ios"],"unused":["ios"]}}"#,
-    )
-    .unwrap();
-    let plan = contract::compile_path(&entry).unwrap();
-    assert_eq!(reachable_ios_app_hatches(&plan), vec!["marker"]);
-    // Without modules/apple/*.swift, hatches stay a zero-cost no-op (P9).
-    let absent = resolve(&plan, root, Target::Ios).unwrap();
-    assert!(!absent.has_hatches() && !absent.views && !absent.selected());
-
-    fs::create_dir_all(root.join("modules/apple")).unwrap();
-    fs::write(root.join("modules/apple/Hatch.swift"), "").unwrap();
-    let ios = resolve(&plan, root, Target::Ios).unwrap();
-    assert_eq!(ios.hatches, vec!["marker"]);
-    assert!(ios.has_hatches() && !ios.views && ios.selected() && ios.legacy.len() == 1);
-    let mac = resolve(&plan, root, Target::Macos).unwrap();
-    assert!(!mac.has_hatches() && !mac.views && !mac.selected());
-
-    // macOS legacy custom-view apps must never receive UIKit's ExactHatchProvider.swift.
-    let mac_app = tempfile::tempdir().unwrap();
-    let mac_root = mac_app.path();
-    fs::write(
-        mac_root.join("app.json"),
-        r#"{"app":{"id":"dev.exact.macview","name":"MacView"},"modules":["sample-panel"]}"#,
-    )
-    .unwrap();
-    fs::write(
-        mac_root.join("app.contract"),
-        "component App:\n  view:\n    sample-panel\n",
-    )
-    .unwrap();
-    fs::create_dir_all(mac_root.join("modules/apple")).unwrap();
-    fs::write(
-        mac_root.join("modules/apple/Panel.swift"),
-        "import AppKit\nfinal class MacPanelModule: ExactModule {}\nlet exactModule: ExactModule.Type = MacPanelModule.self\n",
-    )
-    .unwrap();
-    let mac_view_plan = contract::compile_path(&mac_root.join("app.contract")).unwrap();
-    let mac_views = resolve(&mac_view_plan, mac_root, Target::Macos).unwrap();
-    assert!(mac_views.views && !mac_views.has_hatches() && !mac_views.legacy.is_empty());
-    let mac_out = tempfile::tempdir().unwrap();
-    let mut mac_sources = Vec::new();
-    let mac_ctx = Build {
-        out: mac_out.path(),
-        cache: mac_out.path(),
-        resources: mac_out.path(),
-        sdk: "",
-        sdk_name: "macosx",
-        triple: "arm64-apple-macos14.0",
-        has_exact_modules: false,
-    };
-    let _ = mac_views.attach(&mac_ctx, &mut mac_sources).unwrap();
-    assert!(
-        !mac_sources
-            .iter()
-            .any(|s| s.ends_with("ExactHatchProvider.swift")),
-        "macOS legacy custom views must not link UIKit ExactHatchProvider.swift: {mac_sources:?}"
-    );
-    #[cfg(target_os = "macos")]
-    {
-        let tc = std::process::Command::new("xcrun")
-            .args([
-                "--sdk",
-                "macosx",
-                "swiftc",
-                "-typecheck",
-                "-parse-as-library",
-                "-swift-version",
-                "5",
-            ])
-            .args(
-                mac_sources
-                    .iter()
-                    .filter(|p| !p.ends_with("NativeMount.swift")),
-            )
-            .output()
-            .expect("typecheck macOS legacy panel sources");
-        assert!(
-            tc.status.success(),
-            "macOS legacy panel sources failed native macOS typecheck:\n{}",
-            String::from_utf8_lossy(&tc.stderr)
-        );
-    }
-
-    // Unused declared iOS hatch words must not select modules/apple or hatch hooks.
-    fs::write(
-        &entry,
-        "component App:\n  view:\n    column:\n      text \"Plain\"\n",
-    )
-    .unwrap();
-    let unused_plan = contract::compile_path(&entry).unwrap();
-    assert!(reachable_ios_app_hatches(&unused_plan).is_empty());
-    let unused = resolve(&unused_plan, root, Target::Ios).unwrap();
-    assert!(!unused.has_hatches() && !unused.selected());
-
-    // Non-iOS and arranged-panes hatches must not select app hatch hooks.
-    fs::write(
-        root.join("app.json"),
-        r#"{"app":{"id":"dev.exact.hatch","name":"Hatch"},"hatches":{"web-only":["web"],"mac-only":["macos"],"arranged-panes":["ios"]}}"#,
-    )
-    .unwrap();
-    fs::write(
-        &entry,
-        "component App:\n  view:\n    column hatch=\"arranged-panes\":\n      text \"Hi\" hatch=\"web-only\"\n",
-    )
-    .unwrap();
-    let non_app = contract::compile_path(&entry).unwrap();
-    assert!(reachable_ios_app_hatches(&non_app).is_empty());
-    let skipped = resolve(&non_app, root, Target::Ios).unwrap();
-    assert!(!skipped.has_hatches() && !skipped.views && !skipped.selected());
-}
-
 #[cfg(target_os = "macos")]
 #[test]
-fn mixed_local_view_and_legacy_hatch_emits_and_typechecks_sdk_imports() {
-    let app = tempfile::tempdir().unwrap();
-    let root = app.path();
-    let pkg = root.join("modules/panel");
-    fs::create_dir_all(pkg.join("ios")).unwrap();
-    fs::write(
-        pkg.join("module.contract"),
-        "module:\n  view panel-box:\n    prop label: string?\n",
-    )
-    .unwrap();
-    fs::write(
-        pkg.join("ios/PanelBox.swift"),
-        "import ExactAppModules\nimport UIKit\n\
-         @MainActor final class PanelBoxView: ExactNativeInstance {\n\
-           private let label = UILabel()\n\
-           override var view: ExactNativeView { label }\n\
-           override func setProps(_ props: [String: String]) throws { label.text = props[\"label\"] }\n\
-         }\n\
-         @MainActor public final class PanelModule: ExactModule {\n\
-           public override class var views: [String: ExactNativeFactory] {\n\
-             [\"panel-box\": ExactNativeFactory(for: PanelModule.self) { _, _, events in PanelBoxView(events: events) }]\n\
-           }\n\
-         }\n\
-         @MainActor public let exactModule: ExactModule.Type = PanelModule.self\n",
-    )
-    .unwrap();
-    fs::create_dir_all(root.join("modules/apple")).unwrap();
-    fs::write(
-        root.join("modules/apple/LegacyHatch.swift"),
-        "import UIKit\n\
-         @MainActor final class LegacyHatchModule: ExactModule, ExactHatchProvider {\n\
-           func updateHatch(_ name: String, view: UIView, data: [String: String]) {}\n\
-         }\n\
-         @MainActor let exactModule: ExactModule.Type = LegacyHatchModule.self\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("app.json"),
-        r#"{"app":{"id":"dev.exact.mixed","name":"Mixed"},"packages":["local/panel"],"hatches":{"marker":["ios"]}}"#,
-    )
-    .unwrap();
-    let entry = root.join("app.contract");
-    fs::write(
-        &entry,
-        "use panel-box from \"local/panel\"\ncomponent App:\n  view:\n    column hatch=\"marker\":\n      panel-box label=\"ok\"\n",
-    )
-    .unwrap();
-
-    let plan = contract::compile_path(&entry).unwrap();
-    let resolved = resolve(&plan, root, Target::Ios).unwrap();
-    assert!(resolved.views && resolved.has_hatches() && !resolved.providers.is_empty());
-
-    let sdk_out = std::process::Command::new("xcrun")
-        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
-        .output()
-        .expect("iphonesimulator sdk path");
-    assert!(sdk_out.status.success());
-    let sdk = String::from_utf8(sdk_out.stdout).unwrap();
-    let out = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let mut sources = Vec::new();
-    let ctx = Build {
-        out: out.path(),
-        cache: cache.path(),
-        resources: out.path(),
-        sdk: sdk.trim(),
-        sdk_name: "iphonesimulator",
-        triple: "arm64-apple-ios16.0-simulator",
-        has_exact_modules: false,
-    };
-    let _ = resolved.attach(&ctx, &mut sources).unwrap();
-    assert!(sources
-        .iter()
-        .any(|s| s.ends_with("ExactHatchProvider.swift")));
-    assert!(sources.iter().any(|s| s.ends_with("AppModules.swift")));
-    let (scene_h_src, scene_swift_src) =
-        exact_scene::optional_headers((false, true, false, false, false, false));
-    let scene_h = out.path().join("Scene.h");
-    let scene_swift = out.path().join("Scene.swift");
-    let probe_swift = out.path().join("Probe.swift");
-    fs::write(&scene_h, scene_h_src).unwrap();
-    fs::write(&scene_swift, scene_swift_src).unwrap();
-    fs::write(
-        &probe_swift,
-        r#"import ExactAppModules
-@MainActor func checkGeneratedHatchLookup() -> Bool {
-  exactAppHatch("marker") == LegacyHatchModule.self && exactAppHatch("undeclared") == nil
-}
-"#,
-    )
-    .unwrap();
-    sources.push(scene_swift);
-    sources.push(probe_swift);
-
-    let tc = std::process::Command::new("xcrun")
-        .args([
-            "--sdk",
-            "iphonesimulator",
-            "swiftc",
-            "-typecheck",
-            "-parse-as-library",
-            "-swift-version",
-            "5",
-            "-target",
-            "arm64-apple-ios16.0-simulator",
-            "-import-objc-header",
-        ])
-        .arg(&scene_h)
-        .arg("-I")
-        .arg(out.path())
-        .args(&sources)
-        .output()
-        .expect("typecheck mixed local view + legacy hatch sources");
-    assert!(
-        tc.status.success(),
-        "mixed local/* view + legacy hatch sources failed typecheck:\n{}",
-        String::from_utf8_lossy(&tc.stderr)
-    );
-
-    // Compile and execute the unmodified emitted AppModules.swift exactAppHatch(_:) lookup.
-    let app_modules = sources
-        .iter()
-        .find(|s| s.ends_with("AppModules.swift"))
-        .cloned()
-        .unwrap();
-    let hatch_proto = sources
-        .iter()
-        .find(|s| s.ends_with("ExactHatchProvider.swift"))
-        .cloned()
-        .unwrap();
-    let legacy_hatch = root.join("modules/apple/LegacyHatch.swift");
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("modules/apple-runtime/ExactAppModules.swift");
-    let mac_sdk = String::from_utf8(
-        std::process::Command::new("xcrun")
-            .args(["--sdk", "macosx", "--show-sdk-path"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    let ios_support = std::path::PathBuf::from(mac_sdk.trim()).join("System/iOSSupport");
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x86_64"
-    };
-    let cat_target = format!("{arch}-apple-ios17.0-macabi");
-    let cat_dir = tempfile::tempdir().unwrap();
-    let base_flags = |cmd: &mut std::process::Command| {
-        cmd.args([
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-parse-as-library",
-            "-swift-version",
-            "5",
-            "-target",
-            &cat_target,
-            "-I",
-        ])
-        .arg(cat_dir.path())
-        .arg("-Fsystem")
-        .arg(ios_support.join("System/Library/Frameworks"))
-        .arg("-L")
-        .arg(ios_support.join("usr/lib"));
-    };
-    let panel_bridge = cat_dir.path().join("LocalPanelBridge.swift");
-    fs::write(
-        &panel_bridge,
-        "import ExactAppModules\n@MainActor public func LocalPanelProvider() -> ExactModule.Type { exactModule }\n",
-    )
-    .unwrap();
-    for (mod_name, srcs, obj_name) in [
-        (
-            "ExactAppModules",
-            vec![runtime.as_path()],
-            "ExactAppModules.o",
-        ),
-        (
-            "LocalPanel",
-            vec![
-                pkg.join("ios/PanelBox.swift").as_path(),
-                panel_bridge.as_path(),
-            ],
-            "LocalPanel.o",
-        ),
-    ] {
-        let mut cmd = std::process::Command::new("xcrun");
-        base_flags(&mut cmd);
-        let st = cmd
-            .args([
-                "-whole-module-optimization",
-                "-module-name",
-                mod_name,
-                "-emit-module",
-                "-emit-object",
-            ])
-            .arg("-emit-module-path")
-            .arg(cat_dir.path().join(format!("{mod_name}.swiftmodule")))
-            .arg("-o")
-            .arg(cat_dir.path().join(obj_name))
-            .args(srcs)
-            .output()
-            .expect("build catalyst module");
-        assert!(
-            st.status.success(),
-            "build {mod_name} failed:\n{}",
-            String::from_utf8_lossy(&st.stderr)
-        );
-    }
-    let run_main = cat_dir.path().join("LookupMain.swift");
-    fs::write(
-        &run_main,
-        r#"import Foundation
-@main struct LookupMain {
-  @MainActor static func main() {
-    guard exactAppHatch("marker") == LegacyHatchModule.self else { exit(1) }
-    guard exactAppHatch("undeclared") == nil else { exit(2) }
-    exit(0)
-  }
-}
-"#,
-    )
-    .unwrap();
-    let bin = cat_dir.path().join("lookup_probe");
-    let mut link = std::process::Command::new("xcrun");
-    base_flags(&mut link);
-    let compile_run = link
-        .arg(&hatch_proto)
-        .arg(&legacy_hatch)
-        .arg(&app_modules)
-        .arg(&run_main)
-        .arg(cat_dir.path().join("ExactAppModules.o"))
-        .arg(cat_dir.path().join("LocalPanel.o"))
-        .arg("-o")
-        .arg(&bin)
-        .output()
-        .expect("compile generated exactAppHatch runtime probe");
-    assert!(
-        compile_run.status.success(),
-        "compile generated exactAppHatch runtime probe failed:\n{}",
-        String::from_utf8_lossy(&compile_run.stderr)
-    );
-    let exec = std::process::Command::new(&bin)
-        .output()
-        .expect("run generated exactAppHatch runtime probe");
-    assert!(
-        exec.status.success(),
-        "generated exactAppHatch lookup failed: {:?}",
-        exec.status
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "builds the macOS voice meter with Xcode and delays the recorder reply"]
+#[ignore = "builds the macOS voice meter and recording reader with Xcode"]
 fn macos_recording_level_rejects_a_late_start() {
     let media = root().join("modules/packages/media");
     let app = media.join("tests/meter");
@@ -1102,7 +878,8 @@ fn macos_recording_level_rejects_a_late_start() {
     else {
         panic!("expected an ordinary app")
     };
-    let packages = macos(&plan, &app).unwrap();
+    let mut packages = macos(&plan, &app).unwrap();
+    packages.picked_files = true;
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path();
     let sdk = crate::run("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"])).unwrap();
@@ -1139,13 +916,14 @@ fn macos_recording_level_rejects_a_late_start() {
             out.join("ExactMediaBindings.swift"),
             media.join("swift/ExactMedia.swift"),
             media.join("swift/Voice.swift"),
+            media.join("swift/RecordingProvider.swift"),
             media.join("swift/RecordingLevel.swift"),
             media.join("tests/ios/AudioInput.swift"),
             media.join("tests/macos/RecordingTest.swift"),
         ]
         .map(|p| p.display().to_string()),
     );
-    run_swift(&args, out).unwrap();
+    crate::run_swift(&args, out).unwrap();
     crate::run(bin.to_str().unwrap(), &[]).unwrap();
 }
 
@@ -1187,6 +965,26 @@ fn seeded_ios_location_follows_the_selected_recorder() {
     assert!(recorder.providers[0]
         .bindings
         .contains("case \"start\":\n    guard context.userActivation && context.foreground"));
+    let registry = |packages: &Packages| {
+        let mut out = String::new();
+        packages.emit_registration(&mut out, Composition::Embedded);
+        out
+    };
+    let launch = "resolve(LocalRecorderProvider()) { LocalRecorderLaunch(module) }";
+    assert!(registry(&recorder).contains(launch));
+    assert!(recorder.providers[0].bindings.contains("?.launch()"));
+    assert!(!recorder.can_reuse_host());
+    let hooked = |packages: &Packages| {
+        let mut out = Vec::new();
+        packages.add_host_sources("iphoneos", &mut out);
+        out.iter().any(|path| path.ends_with("ModuleLaunch.swift"))
+    };
+    assert!(hooked(&recorder));
+    assert!(recorder.can_register());
+    let mut installed = String::new();
+    recorder.emit_registration(&mut installed, Composition::Installed(app));
+    assert!(installed.contains(launch));
+    assert!(!installed.contains("AppModuleHost"));
 
     let map = app.join("modules/map");
     fs::create_dir_all(map.join("ios")).unwrap();
@@ -1242,6 +1040,9 @@ fn seeded_ios_location_follows_the_selected_recorder() {
     assert_eq!(plist(&remaining, &manifest), render_info_plist(&expected));
     assert_eq!(remaining.providers.len(), 1);
     assert_eq!(remaining.providers[0].module, "LocalMap");
+    assert!(!registry(&remaining).contains("launchAppModules"));
+    assert!(!hooked(&remaining));
+    assert!(remaining.can_reuse_host());
     let release = |p: &Packages| {
         serde_json::from_slice::<local::Release>(p.receipt.as_ref().unwrap()).unwrap()
     };
@@ -1250,147 +1051,4 @@ fn seeded_ios_location_follows_the_selected_recorder() {
     assert!(subset
         .delivery_capabilities()
         .is_subset(&full.delivery_capabilities()));
-}
-
-#[test]
-fn standalone_reminders_link_only_the_local_notification_slice() {
-    check_reminder_providers(|_, _| {});
-}
-
-fn check_reminder_providers(check: impl Fn(&str, &Packages)) {
-    use exact_pkg_notifications::PACKAGE_ID;
-    let app = tempfile::tempdir().unwrap();
-    let entry = app.path().join("app.contract");
-    fs::write(
-        &entry,
-        format!(
-            r#"use scheduleLocal from "{PACKAGE_ID}"
-component App:
-  action remind:
-    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
-  view:
-    button "Notify" press=remind
-"#
-        ),
-    )
-    .unwrap();
-    let manifest = app.path().join("app.json");
-    let granted = serde_json::json!({
-        "app":{"name":"Read","id":"dev.exact.read"},
-        "packages":[PACKAGE_ID],
-        "grants":["notifications.deliver"]
-    })
-    .to_string();
-    for host in ["ios", "macos"] {
-        fs::write(&manifest, &granted).unwrap();
-        let contract::PortCompiled::Ordinary(plan, _) =
-            contract::compile_path_ported_for_target(&entry, host).unwrap()
-        else {
-            panic!("expected an ordinary app")
-        };
-        let load = || {
-            if host == "ios" {
-                ios(&plan, app.path())
-            } else {
-                macos(&plan, app.path())
-            }
-        };
-        let pkg = load().unwrap();
-        assert!(pkg.calls && !pkg.temporary_files);
-        assert_eq!(pkg.operations.len(), 1);
-        assert_eq!(pkg.operations[0].name, "scheduleLocal");
-        assert!(!pkg.push_notifications());
-        check(host, &pkg);
-        fs::write(&manifest, granted.replace("\"notifications.deliver\"", "")).unwrap();
-        assert!(load().err().unwrap().contains("notifications.deliver"));
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "hourly: compiles both Swift providers with Xcode"]
-fn standalone_reminders_compile_for_both_apple_hosts() {
-    check_reminder_providers(|host, pkg| {
-        let (sdk_name, triple) = if host == "ios" {
-            ("iphonesimulator", "arm64-apple-ios17.0-simulator")
-        } else {
-            ("macosx", "arm64-apple-macos14.0")
-        };
-        let sdk = std::process::Command::new("xcrun")
-            .args(["--sdk", sdk_name, "--show-sdk-path"])
-            .output()
-            .unwrap();
-        let sdk = String::from_utf8(sdk.stdout).unwrap();
-        let out = tempfile::tempdir().unwrap();
-        let ctx = Build {
-            out: out.path(),
-            cache: out.path(),
-            resources: out.path(),
-            sdk: sdk.trim(),
-            sdk_name,
-            triple,
-            has_exact_modules: false,
-        };
-        pkg.attach(&ctx, &mut Vec::new()).unwrap();
-    });
-}
-
-#[test]
-fn apns_registration_needs_its_own_grant_and_can_share_local_reminders() {
-    use exact_pkg_notifications::PACKAGE_ID;
-    let app = tempfile::tempdir().unwrap();
-    let entry = app.path().join("app.contract");
-    let manifest = app.path().join("app.json");
-    for local in [false, true] {
-        let (additional, schedule) = if local {
-            (
-                ", scheduleLocal",
-                "    scheduleLocal(id=\"test\", title=\"Ready\")\n",
-            )
-        } else {
-            ("", "")
-        };
-        let source = format!(
-            r#"use PushSubscription, subscribePush, unsubscribePush{additional} from "{PACKAGE_ID}"
-component App:
-  mutation registered as shape PushSubscription
-  action enable:
-{schedule}    send registered = subscribePush()
-  action disable:
-    unsubscribePush()
-  view:
-    column:
-      button "Enable" press=enable
-      button "Disable" press=disable
-"#
-        );
-        fs::write(&entry, source).unwrap();
-        let mut grants = vec!["notifications.push"];
-        if local {
-            grants.push("notifications.deliver");
-        }
-        let mut json = serde_json::json!({
-            "app":{"name":"Reader","id":"dev.exact.reader"},
-            "packages":[PACKAGE_ID], "grants":grants
-        });
-        fs::write(&manifest, json.to_string()).unwrap();
-        let contract::PortCompiled::Ordinary(plan, _) =
-            contract::compile_path_ported_for_target(&entry, "ios").unwrap()
-        else {
-            panic!()
-        };
-        let package = ios(&plan, app.path()).unwrap();
-        assert!(package.push_notifications());
-        assert_eq!(package.operations.len(), if local { 3 } else { 2 });
-        assert!(package
-            .operations
-            .iter()
-            .any(|op| op.name == "subscribePush"));
-        json["grants"] = serde_json::json!(["notifications.deliver"]);
-        fs::write(&manifest, json.to_string()).unwrap();
-        assert!(ios(&plan, app.path())
-            .err()
-            .unwrap()
-            .contains("notifications.push"));
-    }
 }

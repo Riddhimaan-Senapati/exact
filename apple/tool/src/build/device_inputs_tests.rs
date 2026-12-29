@@ -1074,24 +1074,44 @@ fn core_and_origin_archives_run_the_wrapper_snapshot() {
     let target = catalogue::target(true);
     let command = origin_product::command(
         &out.work,
-        target,
+        (target, true),
         ("rust", "shown"),
         (
             false,
             crate::selection::OriginArchive {
+                markdown_runs: false,
+                list_pins: false,
+                list_selection: false,
+                geometry: false,
                 collection: crate::selection::OriginCollection::Flat,
                 localized: false,
-                paged_code: false,
-                field_defaults: false,
-                live_reads: false,
+                bundle_version: false,
+                wall_clock: false,
+                page: false,
+                root_settings: false,
+                code: Default::default(),
+                system_spacing: false,
+                text_language: false,
+                box_edges: false,
+                scroll_clip: false,
+                scroll_zoom: false,
+                inset_clip: false,
+                text_size_limit: false,
+                conditional_pan: false,
+                slider_limits: false,
+                keyboard_context: false,
+                shared_labels: false,
+                suggestions: false,
             },
             &Default::default(),
         ),
     )
     .unwrap();
+    // A development build can always pan.
+    let name = "rust-origin-development-conditional-pan";
     let origin = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
-        .map_or(out.work.join("rust-origin"), |target| {
-            PathBuf::from(target).join("rust-origin")
+        .map_or(out.work.join(name), |target| {
+            PathBuf::from(target).join(name)
         });
     assert!(command
         .0

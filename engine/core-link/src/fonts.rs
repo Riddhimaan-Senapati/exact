@@ -47,6 +47,7 @@ pub fn plan_uses_android_typography(p: &Plan) -> bool {
         || crate::plan_uses_paragraphs(p)
         || binds_style(p, &styles)
         || crate::plan_uses_text_decoration(p)
+        || exact_core_plan::text_language(p)
 }
 
 /// Serialize custom font stacks (`index >= 8`) and declared family face records from `plan`
@@ -108,7 +109,12 @@ pub fn serialize_custom_font_stacks(plan: &Plan) -> Option<Vec<u8>> {
             out.push_str("{\"source\":");
             quote_json(src, &mut out);
             let (w, m, it) = (f.weight, f.weight_max, f.italic);
-            let _ = write!(out, ",\"weight\":{w},\"weightMax\":{m},\"italic\":{it}}}");
+            let _ = write!(out, ",\"weight\":{w},\"weightMax\":{m},\"italic\":{it}");
+            if f.optical_max > 0 {
+                let (low, high) = (f.optical_min, f.optical_max);
+                let _ = write!(out, ",\"optical\":{low},\"opticalMax\":{high}");
+            }
+            out.push('}');
         }
         if !first {
             out.push(']');

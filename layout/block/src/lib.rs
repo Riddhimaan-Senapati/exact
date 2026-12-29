@@ -197,7 +197,7 @@ pub(crate) enum QuestionTag {
     #[default]
     Layout,
     Measure,
-    Intrinsic,
+    Intrinsic(HeightKnown),
 }
 
 #[derive(Default)]
@@ -361,7 +361,6 @@ pub(crate) struct MeasuredBlockFrame {
     overflow: LayoutRect,
     #[cfg(debug_assertions)]
     unused_overflow_folds: u32,
-    pub(crate) measured: bool,
     pub(crate) independent: bool,
     /// Records translated by content alignment, counted where each moves.
     #[cfg(debug_assertions)]
@@ -462,11 +461,12 @@ impl MeasuredBlockFrame {
     fn new(kind: &QuestionKind) -> Self {
         let mut frame = Self::default();
         (frame.kind, frame.space) = match kind {
-            QuestionKind::Intrinsic(i) => (QuestionTag::Intrinsic, i.constraint_space()),
+            QuestionKind::Intrinsic(i) => {
+                (QuestionTag::Intrinsic(i.height_known), i.constraint_space())
+            }
             QuestionKind::Layout(s) => (QuestionTag::Layout, *s),
             QuestionKind::Measure(s) => (QuestionTag::Measure, *s),
         };
-        frame.measured = true;
         frame
     }
     /// The part of the place rule this development frame's paragraphs leave
@@ -493,7 +493,15 @@ impl MeasuredBlockFrame {
         }
     }
     fn intrinsic(&self) -> bool {
-        matches!(self.kind, QuestionTag::Intrinsic)
+        matches!(self.kind, QuestionTag::Intrinsic(_))
+    }
+    fn height_known(&self, ctx: &StepContext<'_>) -> HeightKnown {
+        match self.kind {
+            QuestionTag::Intrinsic(known) if known != HeightKnown::First => {
+                known.inside(ctx.tree.style(ctx.node), ctx.tree.calc_table())
+            }
+            _ => HeightKnown::First,
+        }
     }
     fn origin(&self) -> LayoutPoint {
         self.space.bfc_offset.unwrap_or_default()
@@ -571,20 +579,38 @@ impl MeasuredBlockFrame {
             basis[1] = self.metrics.cell_height(parent, calc);
         }
         if orthogonal {
-            // CSS Writing Modes §7.3.1. Only calculations needing a definite
-            // inline basis use the fallback. Auto sizing still fits content.
-            if let (None, Available::Definite(limit)) = (basis[1], self.space.available[1]) {
-                let cap = self.metrics.clamp(1, U::MAX) - self.metrics.edges[1];
-                basis[1] = Some(limit.min(cap));
+            // CSS Writing Modes 4 §7.3.1. A definite height is the room for the lines, else the
+            // smallest of the block's own height, its maximum and the page's height. The first two
+            // hold also while its content is measured without them. Browsers take no percentage here.
+            if basis[1].is_none() {
+                let mut space = self.space;
+                space.percent_basis = [None; 2];
+                let edges = self.metrics.edges[1];
+                let own = space.border_size(parent, 1, parent.size[1], edges, calc);
+                let own = own.ok().flatten();
+                let mut room = (writing.mode.is_vertical())
+                    .then(|| ctx.tree.page_height(ctx.node))
+                    .flatten();
+                if let Ok([min, max]) = space.border_limits(parent, 1, edges, calc) {
+                    let max = own.map_or(max, |own| own.min(max));
+                    if max != U::MAX {
+                        let limit = (max.max(min) - edges).max(Z);
+                        room = Some(room.map_or(limit, |room| room.min(limit)));
+                    }
+                }
+                if let Some(room) = room {
+                    available[1] = Available::Definite(room);
+                    basis[1] = Some(room);
+                }
+            }
+            if let (Available::Definite(room), Ok(m)) =
+                (available[1], block_margins(child, basis[0], calc))
+            {
+                let m = logical::LogicalMargins::from_physical(parent.writing, m);
+                available[1] = Available::Definite((room - m.block_start - m.block_end).max(Z));
             }
             basis.swap(0, 1);
             available.swap(0, 1);
-        } else if solver(child) == Solver::Block
-            && self.space.needs_orthogonal_fallback(ctx.tree.deps(n))
-        {
-            // Parallel blocks pass the root offer through independently of
-            // the local percentage basis, even through fixed-height ancestors.
-            available[1] = self.space.available[1];
         }
         let mut space = ConstraintSpace {
             available,
@@ -602,7 +628,7 @@ impl MeasuredBlockFrame {
             && parent.writing.mode == WritingMode::HorizontalTb
             && parent.display == Display::Block
             && parent.position == Position::Static
-            && parent.size[1] == LengthValue::Auto
+            && parent.size[1].is_auto()
             && basis[1].is_none()
         {
             space.percent_basis[1] = self.space.percent_basis[1];
@@ -610,7 +636,9 @@ impl MeasuredBlockFrame {
         space
     }
     fn ask_box(&self, ctx: &StepContext<'_>, node: NodeKey, space: ConstraintSpace) -> FrameStep {
-        let kind = if space.leading_margin_only || matches!(self.kind, QuestionTag::Measure) {
+        // The layout after a measurement asks a child the same, so a container is laid out now.
+        let measures = matches!(self.kind, QuestionTag::Measure);
+        let kind = if space.leading_margin_only || measures && ctx.tree.children(node).is_empty() {
             QuestionKind::Measure(space)
         } else {
             QuestionKind::Layout(space)
@@ -631,12 +659,13 @@ impl MeasuredBlockFrame {
                 kind: QuestionKind::Measure(space),
             });
         }
-        Self::intrinsic_question(ctx, node, &space)
+        Self::intrinsic_question(ctx, node, &space, self.height_known(ctx))
     }
     fn intrinsic_question(
         ctx: &StepContext<'_>,
         node: NodeKey,
         space: &ConstraintSpace,
+        height_known: HeightKnown,
     ) -> FrameStep {
         FrameStep::Ask(Question {
             node,
@@ -645,7 +674,7 @@ impl MeasuredBlockFrame {
                 percent_basis: space
                     .normalize_for(ctx.tree.deps(node), ctx.tree.hints(node))
                     .percent_basis,
-                ..space.intrinsic_input(ctx.tree.epoch(node))
+                ..space.intrinsic_input(ctx.tree.epoch(node), height_known)
             }),
         })
     }
@@ -816,7 +845,7 @@ impl MeasuredBlockFrame {
             && !column_content
             && children_len > 0
             && (resume::container(&self.metrics, s, &self.space, self.separate)
-                || resume::scroll_container(ctx, &self.metrics, s, &self.space));
+                || resume::scroll_container(ctx.tree, ctx.node, &self.metrics, s, &self.space));
         #[cfg(debug_assertions)]
         let can_independent = can_independent && self.omitted.is_none();
         if self.extras.as_deref().is_some_and(|e| e.resume.is_some()) {
@@ -843,7 +872,7 @@ impl MeasuredBlockFrame {
             && matches!(self.kind, QuestionTag::Measure)
             && matches!(self.space.available[0], Available::Definite(_))
             && self.space.exclusions.is_none()
-            && s.size[0] == LengthValue::Auto
+            && s.size[0].is_auto()
             && self.space.fixed[0].is_none()
             && s.aspect_ratio.is_none()
         {
@@ -882,7 +911,7 @@ impl MeasuredBlockFrame {
                     || has_kw
                     || deferred_edges
                     || space.stretch_fit[0].is_some(),
-                ..space.intrinsic_input(ctx.tree.epoch(node))
+                ..space.intrinsic_input(ctx.tree.epoch(node), HeightKnown::First)
             }),
         })
     }

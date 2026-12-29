@@ -28,6 +28,8 @@ pub(crate) struct Needs {
     pub(crate) early_input: Option<admission::Decision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) early_input_source: Option<exact_diag::Range>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) early_presses: Option<super::large_presses::Report>,
     controls: Vec<(usize, Vec<&'static str>)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) control_sources: Vec<ControlSource>,
@@ -74,11 +76,11 @@ pub(crate) fn needs(plan: &Plan, map: &contract::SourceMap, app: &Path) -> Needs
     };
     let mut ranges = crate::provenance::NodeRanges::new(map);
     for (site, node) in plan.nodes.iter().enumerate() {
-        if !crate::regions::included(plan, node.parent, node.arm) {
-            continue;
-        }
         let text = node.node_type == NodeType::TextInput as u8;
         if !text && node.node_type != NodeType::Control as u8 {
+            continue;
+        }
+        if !crate::regions::included(plan, node.parent, node.arm) {
             continue;
         }
         let managed = row_kind(plan, site, &node) != 0;

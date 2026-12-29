@@ -7,7 +7,7 @@ use crate::{held, Seed, Session};
 #[cfg(feature = "wgpu")]
 use exact_gpu_device::Size;
 use exact_gpu_device::{Capabilities, Command, Device, Frame, PresentTarget, Presentation};
-use exact_gpu_device::{Reply, ReplyBody, SubmissionId};
+use exact_gpu_device::{Reply, ReplyBody, SubmissionId, TimestampPool};
 #[cfg(feature = "wgpu")]
 use exact_gpu_wgpu::{WgpuDevice, WindowSurface};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -97,10 +97,19 @@ impl<S> Drop for Handed<S> {
 
 /// A device as a display drives it: this machine's GPU, or a check's double.
 pub trait Screen: Device {
+    /// Picture format to select before registering a live world's producers.
+    fn target_format(&self) -> exact_gpu_device::Format {
+        exact_gpu_device::Format::Rgba8Unorm
+    }
+
     type Surface: Send + 'static;
     /// Screens that compile WGSL can consult the session on a shader error.
     fn submit_for(&mut self, id: SubmissionId, frame: &Frame, _session: Option<&Session>) {
         self.submit(id, frame);
+    }
+    /// Pool occupancy before the next submission, where the executor exposes it.
+    fn timestamp_pool(&self) -> Option<TimestampPool> {
+        None
     }
     /// Whether asynchronous work can still deliver pass times after the
     /// captured pixels arrive. Native queues retire both together.
@@ -237,6 +246,9 @@ impl Screen for WgpuDevice {
     fn submit_for(&mut self, id: SubmissionId, frame: &Frame, session: Option<&Session>) {
         self.submit_with_shader_origin(id, frame, &|source| session?.shader_origin(source));
     }
+    fn timestamp_pool(&self) -> Option<TimestampPool> {
+        WgpuDevice::timestamp_pool(self)
+    }
     fn pending_after_read(&self) -> bool {
         self.pending()
     }
@@ -320,7 +332,9 @@ pub struct Gpu<D: Screen = DefaultScreen> {
     /// A timing run's presentation replies, in a buffer reused between draws.
     /// Ordinary play leaves it absent.
     presents: Option<Vec<(u64, Presentation)>>,
-    pass_times: Option<Vec<Reply>>,
+    pass_times: Option<TimingBatch>,
+    /// The last frame submitted, until its storage is taken back.
+    spent: Option<Frame>,
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
@@ -373,6 +387,7 @@ impl<D: Screen> Gpu<D> {
             configured,
             presents: None,
             pass_times: None,
+            spent: None,
             seed,
         }
     }
@@ -442,7 +457,7 @@ impl<D: Screen> Gpu<D> {
     fn poll(&mut self) -> Vec<Reply> {
         let replies = self.device.poll();
         if let Some(times) = &mut self.pass_times {
-            times.extend(
+            times.replies.extend(
                 replies
                     .iter()
                     .filter(|r| matches!(r.body, ReplyBody::PassTime { .. }))
@@ -480,7 +495,17 @@ impl<D: Screen> Gpu<D> {
     }
 }
 
+#[derive(Default)]
+struct TimingBatch {
+    pool: Option<TimestampPool>,
+    replies: Vec<Reply>,
+}
+
 impl<D: Screen> Display for Gpu<D> {
+    fn target_format(&self) -> exact_gpu_device::Format {
+        self.device.target_format()
+    }
+
     /// Submits a frame and waits for its own replies: its commit, its pixels when
     /// `read`, and what its present became. A window's frame read and shown is
     /// refused unless the window's texture holds the same picture.
@@ -515,7 +540,11 @@ impl<D: Screen> Display for Gpu<D> {
         }
         self.submission += 1;
         let id = SubmissionId(self.submission);
+        if let Some(times) = &mut self.pass_times {
+            times.pool = self.device.timestamp_pool();
+        }
         self.device.submit_for(id, &frame, session);
+        self.spent = Some(frame);
         // The target's pixels, and the window's texture in its format.
         let (reads, mut got, mut committed) = (texture.is_some(), [None, None], false);
         let shown = |d: &D| d.presented() == Some((id, Presented::Shown));
@@ -567,6 +596,12 @@ impl<D: Screen> Display for Gpu<D> {
         if !done(committed, &got, &self.device) {
             return Err("the device did not answer in ten seconds; fix: recover the device".into());
         }
+        // Screenshots and picture hashes always consume RGBA.
+        if let Some((bytes, exact_gpu_device::Format::Bgra8Unorm)) = &mut got[0] {
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
         if let [Some((target, _)), Some((window, format))] = &got {
             same(target, window, *format)?;
         }
@@ -589,6 +624,10 @@ impl<D: Screen> Display for Gpu<D> {
             }
             _ => Shown::Done(pixels),
         })
+    }
+
+    fn spent(&mut self) -> Option<Frame> {
+        self.spent.take()
     }
 
     /// Whether a frame may be presented: not while a surface asked for is being
@@ -649,7 +688,40 @@ impl<D: Screen> Display for Gpu<D> {
         self.window.is_some() && self.device.paces()
     }
 
+    fn wait_for_gpu_slot(&mut self) -> Result<Duration, String> {
+        let full = |device: &D| {
+            device
+                .timestamp_pool()
+                .is_some_and(|p| p.busy_slots > 0 && p.busy_slots == p.slot_capacity)
+        };
+        if !full(&self.device) {
+            return Ok(Duration::ZERO);
+        }
+        let start = Instant::now();
+        loop {
+            // Keep late pass times in the same batch as the next draw's replies.
+            for reply in self.poll() {
+                match reply.body {
+                    ReplyBody::DeviceLost { .. } => {
+                        self.lost.0 = true;
+                        return Ok(start.elapsed());
+                    }
+                    ReplyBody::Fault { reason, .. } => {
+                        return Err(format!("the device faults: {reason}"))
+                    }
+                    _ => {}
+                }
+            }
+            if !full(&self.device) || start.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(start.elapsed())
+    }
+
     fn pass_times(&mut self) -> Option<held::PassTimes<'_>> {
+        let times = self.pass_times.get_or_insert_default();
         Some(held::PassTimes {
             generation: self.device.generation(),
             submission: self.submission,
@@ -657,7 +729,8 @@ impl<D: Screen> Display for Gpu<D> {
                 .device
                 .capabilities()
                 .contains(Capabilities::TIMESTAMP_QUERIES),
-            replies: self.pass_times.get_or_insert_default().drain(..),
+            pool: times.pool,
+            replies: times.replies.drain(..),
         })
     }
 

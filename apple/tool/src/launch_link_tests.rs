@@ -27,6 +27,14 @@ fn host_floor_comes_from_minos_not_the_sdk() {
 }
 
 #[test]
+fn seeded_dtxcode_keeps_the_patch_version() {
+    use dev_host::xcode_number;
+    for (version, number) in [("26.4.1", "2641"), ("27.2", "2720"), ("9.4.1", "0941")] {
+        assert_eq!(xcode_number(version), number);
+    }
+}
+
+#[test]
 fn only_hosts_a_person_runs_link_live_transport() {
     use prebuilt::Recipe;
     use ResidentKind::*;
@@ -144,24 +152,27 @@ fn assert_missing_extension(source: &Path, key: &str, extension: &str) {
 }
 
 #[test]
-fn seeded_widgets_stop_standalone_ios_builds_before_prebuild() {
+fn a_widget_that_the_extension_cannot_draw_stops_the_build_before_prebuild() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("app.contract");
-    fs::write(
-        &source,
-        r#"component App:
+    let write_view = |view: &str| {
+        let app = format!(
+            r#"component App:
   view:
     text "Ready"
 
-type SummaryProps = { note: string }
+type SummaryProps = {{ note: string }}
 component Summary:
   props:
     note: string
   view:
-    text note
-"#,
-    )
-    .unwrap();
+    column:
+      {view}
+"#
+        );
+        fs::write(&source, app).unwrap();
+    };
+    write_view("text note");
     let write_widgets = |widgets: serde_json::Value| {
         let app =
             json!({"app": {"id": "org.example.sample", "name": "Sample"}, "widgets": widgets});
@@ -175,7 +186,29 @@ component Summary:
         "props": "SummaryProps", "refresh": "refreshSummary", "preview": {"note": "Sample"}
     });
     write_widgets(json!([widget]));
-    assert_missing_extension(&source, "widgets", "WidgetKit extension");
+    assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+    for (view, place, said) in [
+        (
+            r#"video "clip.mp4""#,
+            ":11:7",
+            "`video` has no snapshot drawing",
+        ),
+        (
+            "text note opacity=0.5",
+            ":11:17",
+            "the iPhone widget does not draw it",
+        ),
+    ] {
+        write_view(view);
+        let refusal = prepare_simulator(&source);
+        assert_eq!(refusal.class(), exact_diag::Class::Finding, "{refusal}");
+        let message = refusal.to_string();
+        assert!(
+            message.contains(place) && message.contains(said),
+            "{message}"
+        );
+    }
+    write_view("text note");
 
     widget.as_object_mut().unwrap().remove("refresh");
     write_widgets(json!([widget]));
@@ -240,6 +273,87 @@ component Share:
         let prepared = prepare_simulator(&source).to_string();
         assert_eq!(prepared, "reached prebuild", "{params}");
     }
+    let mut handled = app.clone();
+    handled["share_target"]["handle"] = json!("validate");
+    fs::write(&path, handled.to_string()).unwrap();
+    assert_missing_extension(&source, "share_target.handle", "share.ts");
+    if exact_js_ts_build::Tools::resolve().is_ok() {
+        let module = dir.path().join("share.ts");
+        let valid = r#"export function validate({draft}: {draft: string}) {
+          return {outcome: "refused", message: draft} as const
+        }"#;
+        for edit in [
+            valid.replace("validate", "other"),
+            valid.replace("draft", "text"),
+            valid.replace("refused", "invalid"),
+            valid.replace("message: draft", "message: 4"),
+            format!(
+                r#"import {{fetch}} from "exact:http"; {}"#,
+                valid.replace("message: draft", "message: fetch(draft)")
+            ),
+        ] {
+            fs::write(&module, edit).unwrap();
+            assert_missing_extension(&source, "share_target.handle", "share.ts");
+        }
+        let post = r#"export function validate({draft}: {draft: string}) {
+          const headers = [{name: "authorization", value: "Bearer {secret:session}"}];
+          return {outcome: "send", request: {url: "https://a.example", headers, body: draft}} as const
+        }"#;
+        let grants = |lines: &str| format!("export const grants = `{lines}`;\n{post}");
+        fs::write(
+            &module,
+            grants("net.fetch https://a.example\nsecret.keep session"),
+        )
+        .unwrap();
+        assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+        for (lines, hint) in [
+            ("", "send"),
+            ("net.fetch https://*.a.example", "one HTTPS origin"),
+            ("net.fetch https:", "one HTTPS origin"),
+            ("net.fetch http://a.example", "one HTTPS origin"),
+            ("secret.keep session", "add `net.fetch`"),
+            (
+                "net.fetch https://a.example\nsecret.keep session user-presence",
+                "a name alone",
+            ),
+            (
+                "net.fetch https://a.example\nstorage.kv drafts",
+                "one HTTPS origin",
+            ),
+        ] {
+            fs::write(&module, grants(lines)).unwrap();
+            assert_missing_extension(&source, "share_target.handle", hint);
+        }
+        fs::write(&module, format!("{valid}\nexport const extra = 1")).unwrap();
+        assert_missing_extension(
+            &source,
+            "share_target.handle",
+            "share.ts exports undeclared",
+        );
+        fs::write(
+            dir.path().join("parser.ts"),
+            "export const label = import.meta.env.SCORE_LABEL;",
+        )
+        .unwrap();
+        fs::write(
+            module,
+            format!(
+                "import {{label}} from './parser'; {}",
+                valid.replace("message: draft", "message: label ?? draft")
+            ),
+        )
+        .unwrap();
+        assert_missing_extension(&source, "share_target.handle", "Declare SCORE_LABEL");
+        handled["env"] = json!(["SCORE_LABEL"]);
+        fs::write(&path, handled.to_string()).unwrap();
+        assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+        handled["env"] = json!(["SCORE_LABEL", "UNUSED"]);
+        fs::write(&path, handled.to_string()).unwrap();
+        assert_missing_extension(&source, "share_target.handle", "Remove unused UNUSED");
+        handled["share_target"]["params"]["url"] = json!("link");
+        fs::write(&path, handled.to_string()).unwrap();
+        assert_missing_extension(&source, "share_target.handle", "only params.text");
+    }
     app["worlds"] = json!({"world": "exact-game-plant-life"});
     fs::write(&path, app.to_string()).unwrap();
     assert_missing_extension(&source, "share_target", "worlds");
@@ -270,6 +384,154 @@ component Share:
 }
 
 #[test]
+fn an_app_with_collections_and_a_sign_in_can_take_shares() {
+    let club = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/simulator/share/club");
+    let compiled = contract::compile_path_ported(&club.join("app.contract")).unwrap();
+    let contract::PortCompiled::Collection(compiled) = compiled else {
+        panic!("expected collections")
+    };
+    let plan = compiled.plan.plan();
+    let check = |app: &Path| crate::admit::check_ios_product(plan, app, true, true, true, false);
+    check(&club).unwrap();
+    let app = tempfile::tempdir().unwrap();
+    let manifest = fs::read_to_string(club.join("app.json")).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    // A claim belongs to a view, and a sign-in replaces the view.
+    let (file, mut claimed) = (app.path().join("app.json"), manifest.clone());
+    let target = claimed["share_target"].as_object_mut().unwrap();
+    target.remove("handle");
+    target.insert("claim".into(), json!("acknowledged"));
+    fs::write(&file, claimed.to_string()).unwrap();
+    let errors = check(app.path()).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.key.as_deref() == Some("share_target.claim")
+                && e.message.contains("account collection")),
+        "{errors:?}"
+    );
+    manifest["worlds"] = json!({"world": "exact-game-plant-life"});
+    fs::write(&file, manifest.to_string()).unwrap();
+    let errors = check(app.path()).unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|e| e.key.as_deref() == Some("share_target")));
+}
+
+/// A share arrives at a route, and a collection outside an account has no routes.
+#[test]
+fn a_collection_outside_an_account_takes_no_shares() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"routes nav:
+  home "/"
+type Score = {
+  id: string,
+}
+collection scores: Score key id origin:
+  order (id)
+component App:
+  view:
+    column:
+      text searchParam(top(nav), "text")
+      list virtualized=true height=384 estimated-item-height=48:
+        for score in scores:
+          row height=48:
+            text score.id
+"#,
+    )
+    .unwrap();
+    let manifest = json!({
+        "app": {"id": "com.example.scores", "name": "Scores"},
+        "share_target": {"action": "/", "params": {"text": "text"}},
+    });
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    // `exact check ios` and the build refuse the collection at its declaration, with one text.
+    let contract::PortCompiled::Collection(compiled) =
+        contract::compile_path_ported(&source).unwrap()
+    else {
+        panic!("expected collections")
+    };
+    let checked = origin::admit_ios_collection(&source, compiled)
+        .err()
+        .unwrap();
+    let built = prepare_simulator(&source);
+    assert_eq!(checked.to_string(), built.to_string());
+    assert!(built.to_string().contains("app.contract:6:1"), "{built}");
+    assert!(built.to_string().contains("does not support `routes`"));
+}
+
+#[test]
+fn only_a_handler_that_takes_the_token_of_auth_reads_the_login() {
+    let manifest = contract::Manifest {
+        json: json!({"auth": {"secret": "auth.access_token"},
+            "share_target": {"handle": "submit", "params": {"text": "text"}}}),
+        ..Default::default()
+    };
+    let session = |secrets: &[&str], account| {
+        let code = share_target::ShareCode {
+            bytecode: vec![],
+            origins: vec!["https://a.example:443".into()],
+            secrets: secrets.iter().map(|name| name.to_string()).collect(),
+        };
+        let mut info = json!({});
+        share_target::handled(&mut info, &manifest, "com.example.club", &code, account);
+        assert_eq!(info.get("ExactShareSecrets").is_some(), !secrets.is_empty());
+        info.get("ExactShareSession").cloned()
+    };
+    let slot = share_target::session_slot("auth.access_token");
+    for secrets in [&["auth.access_token"][..], &["other", "auth.access_token"]] {
+        let login = json!(["auth.access_token", slot]);
+        assert_eq!(session(secrets, true), Some(login));
+        assert_eq!(session(secrets, false), None, "`auth` without an account");
+    }
+    assert_eq!(session(&["other"], true), None);
+    assert_eq!(session(&[], true), None);
+}
+
+/// An account app without a share target compiles none of the sources of one.
+#[test]
+fn only_an_account_app_with_a_share_target_takes_the_scene_that_opens_shares() {
+    let scene = "func appSceneDelegate() -> AnyClass { AccountOriginStartup.self }\n";
+    for (manifest, start, scene_after, compiled) in [
+        (json!({}), scene, "AccountOriginStartup.self", false),
+        (
+            json!({"share_target": {"action": "/", "params": {"text": "t"}}}),
+            scene,
+            "AccountShare.self",
+            true,
+        ),
+        (
+            json!({"share_target": {"action": "/", "params": {"text": "t"}}}),
+            "SceneDelegate.self",
+            "SceneDelegate.self",
+            false,
+        ),
+    ] {
+        let (mut registry, mut sources) = (start.to_owned(), Vec::new());
+        share_target::link(&manifest, "com.example.club", &mut registry, &mut sources);
+        assert!(registry.contains(scene_after), "{registry}");
+        let found = sources
+            .iter()
+            .any(|path| path.ends_with("AccountShare.swift"));
+        assert_eq!(found, compiled, "{sources:?}");
+        let names = "let shareNames = [\"\", \"\", \"t\"]\n";
+        assert_eq!(registry.contains(names), compiled, "{registry}");
+    }
+}
+
+/// The name under which auth/oauth/tests/session.rs finds the access token.
+#[test]
+fn the_share_extension_reads_the_slot_of_the_sign_in() {
+    assert_eq!(
+        share_target::session_slot("auth.access_token") + "0",
+        "auth.slot.1ab196fdd4d9b433.0"
+    );
+}
+
+#[test]
 fn unsigned_product_separates_app_and_extension_grants() {
     use exact_apple_stamp::{plist::Entitlements, SdkTarget};
 
@@ -280,6 +542,7 @@ fn unsigned_product_separates_app_and_extension_grants() {
     let extension = "PlugIns/ExactShare.appex";
     fs::create_dir_all(bundle.join(extension)).unwrap();
     fs::create_dir_all(bundle.join(widgets::EXTENSION)).unwrap();
+    fs::create_dir_all(bundle.join("Watch/Sample.app")).unwrap();
     for file in [
         &executable,
         &bundle.join("Info.plist"),
@@ -289,12 +552,15 @@ fn unsigned_product_separates_app_and_extension_grants() {
     }
     let id = "org.example.receiver";
     let mut manifest = contract::Manifest::default();
-    manifest.json = json!({"share_target":{"action":"/","params":{"text":"body"}}});
+    manifest.json = json!({"share_target":{"action":"/","params":{"text":"body"}},
+        "host":{"ios":{"keychainGroups":["org.example.signin"],"appGroups":["group.org.example.shared"]}}});
     let mut app = Entitlements::new(&manifest, id, SdkTarget::Device, true, true, true);
     app.enable_push(true);
     app.enable_apple_sign_in();
     app.associated_domains.push("applinks:example.org".into());
-    let opts = publication::plist_options(id, "Sample", false, false, vec![], &manifest).unwrap();
+    let mut opts =
+        publication::plist_options(id, "Sample", false, false, vec![], &manifest).unwrap();
+    opts.languages = vec!["en".into(), "ja".into()];
     let info = |params| share_target::info(&json!({"params": params}), &opts, &app);
     let rule = |info: &serde_json::Value| {
         info["NSExtension"]["NSExtensionAttributes"]["NSExtensionActivationRule"].clone()
@@ -331,8 +597,11 @@ fn unsigned_product_separates_app_and_extension_grants() {
             &info["NSExtension"]["NSExtensionAttributes"]["NSExtensionJavaScriptPreprocessingFile"];
         assert_eq!(script, "Page");
     }
-    let link = |params| {
-        let manifest = json!({"share_target": {"action": "/inbox", "params": params}});
+    let link = |params, claim: bool| {
+        let mut manifest = json!({"share_target": {"action": "/inbox", "params": params}});
+        if claim {
+            manifest["share_target"]["claim"] = json!("acknowledged");
+        }
         let (mut registry, mut sources) = (String::new(), Vec::new());
         share_target::link(&manifest, id, &mut registry, &mut sources);
         let names: Vec<_> = (sources.iter().map(|path| path.file_stem().unwrap()))
@@ -341,29 +610,39 @@ fn unsigned_product_separates_app_and_extension_grants() {
         (registry, names)
     };
     let group = "let shareGroup = \"group.org.example.receiver.share\"\n";
-    let (registry, names) = link(json!({"text": "body"}));
+    let (registry, names) = link(json!({"text": "body"}), false);
     assert_eq!(names, ["Inbox", "Receive"]);
     assert_eq!(
         registry,
         format!("{group}let sharePrefix = \"/inbox?body=\"\n")
     );
-    let (registry, names) = link(json!({"text": "b", "url": "u"}));
+    let (registry, names) = link(json!({"text": "b", "url": "u"}), false);
     assert_eq!(names, ["Inbox", "Receive", "Query"]);
     assert_eq!(
         registry,
         format!("let shareNames = [\"u\", \"\", \"b\"]\n{group}let sharePrefix = \"/inbox\"\n")
     );
+    let (_, names) = link(json!({"url": "u"}), true);
+    assert_eq!(names, ["Inbox", "Receive", "Claim", "Query"]);
     let info = info(json!({"text": "body"}));
     assert!(info.get("ExactShareParts").is_none());
     assert_eq!(rule(&info), json!({text: true}));
     assert_eq!(info["CFBundleIdentifier"], "org.example.receiver.share");
+    assert_eq!(info["CFBundleDevelopmentRegion"], "en");
+    assert_eq!(info["CFBundleLocalizations"], json!(["en", "ja"]));
     assert_eq!(info["ExactShareGroup"], "group.org.example.receiver.share");
     assert_eq!(
         info["NSExtension"]["NSExtensionPointIdentifier"],
         "com.apple.share-services"
     );
-    let product =
-        publication::record_product(out, bundle, executable, id.into(), Some(app.clone())).unwrap();
+    let product = publication::record_product(
+        out,
+        bundle,
+        executable,
+        id.into(),
+        Some((app.clone(), &manifest, false)),
+    )
+    .unwrap();
     let receipt: serde_json::Value =
         serde_json::from_slice(&fs::read(out.join("product.json")).unwrap()).unwrap();
     let signing = &receipt["signing_inputs"];
@@ -376,23 +655,38 @@ fn unsigned_product_separates_app_and_extension_grants() {
         false,
     );
     let plain = expected.clone();
-    expected.application_groups = vec!["group.org.example.receiver.share".into()];
+    let shared = "group.org.example.shared".to_owned();
+    expected.application_groups = vec!["group.org.example.receiver.share".into(), shared.clone()];
+    let groups = |suffix: &str| {
+        [&format!("{id}.{suffix}"), "org.example.signin"]
+            .map(|group| format!("$(AppIdentifierPrefix){group}"))
+            .to_vec()
+    };
+    expected.keychain_access_groups = groups("share");
     assert_eq!(signing["entitlements"], json!(app));
-    let widget = app.widget_extension();
+    let widget = app.widget_extension(&manifest);
     assert_eq!(
         widget.application_identifier,
         format!("{}.widgets", app.application_identifier)
     );
-    assert!(widget.application_groups.is_empty());
+    assert_eq!(widget.application_groups, [shared]);
+    assert_eq!(widget.keychain_access_groups, groups("widgets"));
+    let watch = app.watch_app(&manifest);
+    assert_eq!(
+        watch.application_identifier,
+        format!("$(AppIdentifierPrefix){id}.watchkitapp")
+    );
+    assert!(watch.keychain_access_groups.is_empty() && watch.application_groups.is_empty());
     assert_eq!(
         signing["extensions"],
-        json!({extension:expected, (widgets::EXTENSION):widget})
+        json!({extension:expected, (widgets::EXTENSION):widget, "Watch/Sample.app":watch})
     );
     let artifacts = publication::outcome(&product).unwrap().artifacts;
     for (file, grants) in [
         ("entitlements.plist", app),
         ("share-entitlements.plist", expected),
         ("widgets-entitlements.plist", widget),
+        ("watch-entitlements.plist", watch),
     ] {
         assert_eq!(
             fs::read_to_string(out.join(file)).unwrap(),
@@ -403,13 +697,192 @@ fn unsigned_product_separates_app_and_extension_grants() {
             "{file}"
         );
     }
+    let app = Entitlements::new(&manifest, id, SdkTarget::Device, true, true, true);
+    // A share.ts with a secret reads the app's own group. The widgets do not.
+    let own = app.application_identifier.clone();
+    let signed = publication::signing_inputs(&product.bundle, &app, &manifest, true).unwrap();
+    assert!(signed[Path::new(extension)]
+        .keychain_access_groups
+        .contains(&own));
+    assert!(!signed[Path::new(widgets::EXTENSION)]
+        .keychain_access_groups
+        .contains(&own));
+    let file = fs::read_to_string(out.join("share-entitlements.plist")).unwrap();
+    assert!(file.contains(&format!("<string>{own}</string>")), "{file}");
     publication::prepare_bundle(&product.bundle).unwrap();
     assert!(!product.bundle.join(extension).exists());
-    assert!(publication::signing_inputs(&product.bundle, &plain)
-        .unwrap()
-        .is_empty());
+    assert!(
+        publication::signing_inputs(&product.bundle, &plain, &manifest, false)
+            .unwrap()
+            .is_empty()
+    );
     assert!(!out.join("share-entitlements.plist").exists());
     assert!(!out.join("widgets-entitlements.plist").exists());
+    assert!(!out.join("watch-entitlements.plist").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn simulator_extensions_link_the_declared_keychain_groups() {
+    use exact_apple_stamp::{plist::Entitlements, SdkTarget};
+
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path();
+    let bundle = out.join("Sample.app");
+    let id = "org.example.receiver";
+    let mut manifest = contract::Manifest::default();
+    manifest.json = json!({"share_target":{"action":"/","params":{"text":"body"}},
+        "host":{"ios":{"keychainGroups":["org.example.signin"]}}});
+    let app = Entitlements::new(&manifest, id, SdkTarget::Simulator, true, false, false);
+    let opts = publication::plist_options(id, "Sample", false, false, vec![], &manifest).unwrap();
+    let inputs = swift_link::SwiftLinkInputs {
+        uniform: None,
+        share_code: None,
+        shared_host: false,
+        app: "sample",
+        app_dir: out,
+        manifest: &manifest,
+        out,
+        bundle: &bundle,
+        executable: &bundle.join("Sample"),
+        names: &publication::ProductNames::for_build(&manifest, false).unwrap(),
+        identifier: id,
+        versions: None,
+        sdk_name: "iphonesimulator",
+        sdk: "sdk",
+        triple: "arm64-apple-ios18.0-simulator",
+        minimum_os: "18.0",
+        combined_simulator: false,
+        jobs: None,
+        swift_cache_root: out,
+        archive_root: out,
+        options: Options::development(true),
+        platform: "simulator",
+        flavor: "development",
+        compile_only: false,
+        unused: false,
+        observed: false,
+        launch_marks: false,
+        launch_link: false,
+        multiple_scenes: false,
+        resident: None,
+        canvas_product: None,
+        origin: None,
+        probe: None,
+        selected_inputs: None,
+        app_worlds: &BTreeMap::new(),
+        world_archive: None,
+        two_contacts: false,
+        delivery_json: None,
+        auth: None,
+        own: &Default::default(),
+        flags: Default::default(),
+        hooks: Default::default(),
+        keyboard_host: false,
+        session_archive: None,
+        catalogue: "",
+        piece: "",
+    };
+    for (link_arguments, extension, suffix) in [
+        (
+            share_target::link_arguments as fn(&_, &_, &_) -> _,
+            share_target::EXTENSION,
+            "share",
+        ),
+        (widgets::link_arguments, widgets::EXTENSION, "widgets"),
+    ] {
+        let (args, sections) = link_arguments(&inputs, &opts, &app).unwrap();
+        let args: Vec<_> = args.iter().filter(|arg| *arg != "-Xlinker").collect();
+        let entry = args.iter().position(|arg| *arg == "-e").unwrap();
+        assert_eq!(args[entry + 1], "_NSExtensionMain", "{suffix}");
+        let section = |name: &str| {
+            let at = args.iter().position(|arg| *arg == name);
+            let at = at.unwrap_or_else(|| panic!("{suffix} links no {name}"));
+            assert_eq!(args[at - 2..at], ["-sectcreate", "__TEXT"]);
+            String::from_utf8_lossy(&fs::read(args[at + 1]).unwrap()).into_owned()
+        };
+        let own = format!("{id}.{suffix}");
+        let xml = section("__entitlements");
+        let (_, groups) = xml.split_once("<key>keychain-access-groups</key>").unwrap();
+        let (groups, _) = groups.split_once("</array>").unwrap();
+        let groups: Vec<_> = groups
+            .split("<string>")
+            .skip(1)
+            .map(|group| group.split_once("</string>").unwrap().0)
+            .collect();
+        assert_eq!(groups, [own.as_str(), "org.example.signin"]);
+        let der = section("__ents_der");
+        assert!(
+            der.contains(&own) && der.contains("org.example.signin"),
+            "{suffix}"
+        );
+        assert!(bundle.join(extension).join("Info.plist").is_file());
+        sections.remove().unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn interactive_ios_links_entitlements_for_an_app_with_its_own_swift() {
+    use resident::{InteractiveHost, Resident};
+
+    let app = tempfile::tempdir().unwrap();
+    let write = |file: &str, text: &str| {
+        let path = app.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "modules/meter/module.contract",
+        "module:\n  async read() -> string\n",
+    );
+    write(
+        "modules/meter/ios/Meter.swift",
+        "final class MeterModule {}\n",
+    );
+    let own = r#"use read from "local/meter"
+component App:
+  mutation answer as shape string
+  action start:
+    send answer = read()
+  view:
+    button "Read" press=start
+"#;
+    let plain = "component App:\n  view:\n    text \"Ready\"\n";
+    for (field, value) in [
+        ("keychainGroups", "org.example.signin"),
+        ("associatedDomains", "applinks:example.org"),
+    ] {
+        let manifest = json!({"app":{"id":"org.example.meter","name":"Meter"},
+            "packages":["local/meter"],"host":{"ios":{(field):[value]}}});
+        write("app.json", &manifest.to_string());
+        write("app.contract", own);
+        let preview = Resident::preflight_interactive("dev", app.path()).unwrap();
+        assert!(matches!(preview.host, InteractiveHost::Modules), "{field}");
+        // The template takes neither the provider nor the entitlement.
+        let refusal = Resident::preflight("dev", app.path()).unwrap_err();
+        assert!(
+            matches!(refusal, Failure::ResidentSwift { .. }),
+            "{refusal}"
+        );
+
+        write("app.contract", plain);
+        let preview = Resident::preflight_interactive("dev", app.path());
+        if cfg!(target_os = "macos") {
+            assert!(matches!(
+                preview.unwrap().host,
+                InteractiveHost::Standalone(_)
+            ));
+            continue;
+        }
+        let refusal = preview.unwrap_err();
+        let refusal = refusal.to_string();
+        assert!(
+            refusal.contains(&format!("host.ios.{field}"))
+                && refusal.contains("`exact build ios --sdk simulator`"),
+            "{refusal}"
+        );
+    }
 }
 
 #[test]
@@ -498,18 +971,20 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
         out
     };
     let hello_hooks = emit(swift_hooks::SwiftHooks::default());
-    assert!(hello_hooks.contains("func canvasViewType() -> UIView.Type? { nil }"));
+    assert!(hello_hooks.contains("func canvasViewType(_ id: UInt32) -> UIView.Type? { nil }"));
     let canvas_hooks = emit(swift_hooks::SwiftHooks {
         canvas: true,
         ..swift_hooks::SwiftHooks::default()
     });
-    assert!(canvas_hooks.contains("func canvasViewType() -> UIView.Type? { SceneCanvas.self }"));
+    assert!(canvas_hooks
+        .contains("func canvasViewType(_ id: UInt32) -> UIView.Type? { SceneCanvas.self }"));
     let world_hooks = emit(swift_hooks::SwiftHooks {
         canvas: true,
         worlds: true,
         ..swift_hooks::SwiftHooks::default()
     });
-    assert!(world_hooks.contains("func canvasViewType() -> UIView.Type? { WorldView.self }"));
+    assert!(world_hooks
+        .contains("func canvasViewType(_ id: UInt32) -> UIView.Type? { WorldView.self }"));
 
     // LLP 1212.003 D2 / P9: UIApplicationSupportsMultipleScenes flips true ONLY on multi-window plans.
     assert!(hello_plist.contains("<key>UIApplicationSupportsMultipleScenes</key><false/>"));
@@ -523,6 +998,15 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
     )
     .unwrap();
     assert!(publication::supports_multiple_scenes(&multi_plan));
+    let bundle = tempfile::tempdir().unwrap();
+    assert!(resident::Resident::accepts_edits(
+        &hello_plan,
+        bundle.path()
+    ));
+    assert!(!resident::Resident::accepts_edits(
+        &multi_plan,
+        bundle.path()
+    ));
     let mut split_hooks = swift_hooks::SwiftHooks::default();
     split_hooks.configure_window_hosts(&multi_plan, true, true, false, false, false);
     let emitted = emit(split_hooks);
@@ -891,4 +1375,25 @@ fn recording_control_packages_the_button_and_activity() -> Result<()> {
         assert_eq!(failures, json!([]), "{action}");
     }
     device.delete()
+}
+
+#[test]
+fn a_linked_app_starts_in_the_appearance_its_manifest_fixes() {
+    let plist = |style: serde_json::Value| {
+        let manifest = contract::Manifest {
+            json: json!({ "userInterfaceStyle": style }),
+            ..Default::default()
+        };
+        let opts =
+            publication::plist_options("org.example.dark", "Dark", false, false, vec![], &manifest)
+                .unwrap();
+        exact_apple_stamp::plist::render_info_plist(&opts)
+    };
+    for (style, value) in [("dark", "Dark"), ("light", "Light")] {
+        let entry = format!("<key>UIUserInterfaceStyle</key><string>{value}</string>");
+        assert!(plist(style.into()).contains(&entry), "{style}");
+    }
+    for style in ["automatic".into(), serde_json::Value::Null] {
+        assert!(!plist(style).contains("UIUserInterfaceStyle"));
+    }
 }

@@ -3,7 +3,9 @@
 //! native-view symbols into apps that declare no `NativeView` nodes (`P9`, `P12`).
 pub mod calls;
 mod frameworks;
+pub(super) use frameworks::link_with_runtime;
 pub use frameworks::sign_frameworks;
+mod library;
 pub mod local;
 pub mod reuse;
 mod routes;
@@ -33,9 +35,9 @@ pub const NATIVE_VIEW_HOOKS: &str = "\
   do { try view.syncNativeViewFace(id) }\n\
   catch { view.refuse(String(describing: error)) }\n\
 }\n\
+@MainActor @inline(__always) func nativeViewAnimations(_ view: SessionView, _ enabled: Bool) { AppModuleHost.attached(to: view)?.animatesUpdates = enabled && UIView.inheritedAnimationDuration == 0 }\n\
 @MainActor @inline(__always) func clipNativeViewCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipNativeViewCorners(id, layer) }\n\
-@MainActor @inline(__always) func isNativeViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneNativeViewContainer }\n\
-@MainActor @inline(__always) func retireNativeView(_ view: SessionView, _ child: UIView) { view.retireNativeViewChild(child) }\n\
+@MainActor @inline(__always) func retireNativeView(_ view: SessionView, _ child: UIView, keepingDisplay: Bool) { view.retireNativeViewChild(child, keepingDisplay: keepingDisplay) }\n\
 @MainActor @inline(__always) func disposeNativeViews(_ view: SessionView) { view.disposeAllNativeViews() }\n\
 @MainActor @inline(__always) func resetRecycledNativeView(_ view: SessionView, _ child: UIView) { view.resetRecycledNativeViewChild(child) }\n\
 @MainActor @inline(__always) func syncNativeAccessoryMaskHook(_: SessionView, _ view: UIView, _ adopted: Bool) -> Bool { guard let box = view as? SceneNativeViewContainer else { return false }; box.setAccessoryAdopted(adopted); return true }\n";

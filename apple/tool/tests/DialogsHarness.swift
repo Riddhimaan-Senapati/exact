@@ -106,6 +106,8 @@ final class Snapshot {
   var names: [UInt32: String] = [:]
   var texts: [UInt32: String] = [:]
   var inertNodes: Set<UInt32> = []
+  var paint: [UInt32: ExactScenePaint] = [:]
+  func parent(_: UInt32) -> Int64 { -1 }
   func subtree(_ roots: [UInt32]) -> [UInt32] { all }
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func name(_ id: UInt32) -> String { names[id] ?? "" }
@@ -123,7 +125,7 @@ final class Snapshot {
     case .dialog: return dialogs[id] as? T
     case .dialogpart: return parts[id] as? T
     case .invocation: return invocations[id] as? T
-    case .paint: return nil
+    case .paint: return paint[id] as? T
     }
   }
 }
@@ -170,6 +172,12 @@ extension DialogHost {
 final class TransitioningOwner: UIViewController {
   var fakeMoving = false
   override var isBeingPresented: Bool { fakeMoving }
+}
+
+@MainActor func closeHeaderSearch(_ host: SessionView, _ id: UInt32) -> Bool { false }
+@MainActor func paintFitSheet(_ host: SessionView, _ id: UInt32) {
+  guard let content = host.dialogues.sheetContent(id), let root = host.views[id] else { return }
+  applyFitSheetGround(content, root.frame, root.layer, traits: root.traitCollection)
 }
 
 @main
@@ -231,11 +239,83 @@ struct DialogsMain {
     check(host.refusals.isEmpty, "sheet configuration refused")
   }
 
+  /// A sheet can be larger than its dialog. The dialog's surface continues through it.
+  static func checkSheetGround() {
+    let host = makeSheet()
+    let content = host.dialogues.sheetContent(1)!
+    let root = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 180))
+    host.views[1] = root
+    content.bounds.size = CGSize(width: 300, height: 400)
+    func ground(_ style: UIUserInterfaceStyle, _ message: String, is expected: UIColor) {
+      host.dialogues.refresh(replaced: [])
+      let traits = UITraitCollection(userInterfaceStyle: style)
+      check(
+        content.backgroundColor?.resolvedColor(with: traits)
+          == expected.resolvedColor(with: traits),
+        "\(message): \(String(describing: content.backgroundColor))")
+    }
+    root.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .blue : .red }
+    ground(.light, "the light surface", is: .red)
+    ground(.dark, "the dark surface", is: .blue)
+    root.overrideUserInterfaceStyle = .dark
+    ground(.light, "the dialog's own color scheme", is: .blue)
+    root.overrideUserInterfaceStyle = .unspecified
+    root.backgroundColor = .green
+    ground(.light, "a changed surface", is: .green)
+    let others: [(String, () -> Void, () -> Void)] = [
+      ("rounded", { root.layer.cornerRadius = 12 }, { root.layer.cornerRadius = 0 }),
+      ("faded", { root.alpha = 0.5 }, { root.alpha = 1 }),
+      ("inset", { root.frame.origin.x = 20 }, { root.frame.origin.x = 0 }),
+      (
+        "translucent", { root.backgroundColor = .red.withAlphaComponent(0.5) },
+        { root.backgroundColor = .green }
+      ),
+    ]
+    for (name, change, restore) in others {
+      change()
+      ground(.light, "a \(name) dialog keeps the system sheet", is: .systemBackground)
+      restore()
+      ground(.light, "after a \(name) dialog", is: .green)
+    }
+    content.bounds.size.width = 390
+    host.dialogues.controllers[1]!.viewDidLayoutSubviews()
+    check(content.backgroundColor == .systemBackground, "a wider sheet than its dialog")
+  }
+
   static func wait(until ready: () -> Bool) {
     let deadline = Date().addingTimeInterval(5)
     while !ready() && Date() < deadline {
       _ = RunLoop.main.run(mode: .default, before: deadline)
     }
+  }
+
+  static func checkBannerFocus() {
+    let host = makeSheet()
+    let scene = host.snapshot!
+    scene.dialogs[2] = ExactSceneDialog(node: 2, kind: 3, commanded: 1, closedby: 0)
+    scene.nodes[2] = scene.nodes[1]
+    scene.nodes[2]?.node = 2
+    scene.paint[2] = ExactScenePaint(background_light: 255)
+    scene.all.append(2)
+    let window = UIWindow(frame: UIScreen.main.bounds)
+    let owner = UIViewController()
+    owner.view = host
+    window.rootViewController = owner
+    window.isHidden = false
+    defer { window.isHidden = true }
+    host.dialogues.refresh(replaced: [])
+    host.dialogues.show(2, animated: false)
+    check(host.dialogues.banners(over: nil) == [2], "missing banner")
+    check(host.trace.isEmpty, "opening a banner moved VoiceOver")
+    check(host.dialogues.exposesLiveText(2), "a visible banner could not announce its text")
+    host.dialogues.close(2)
+    check(host.trace.isEmpty, "closing a banner moved VoiceOver")
+    host.dialogues.returnFocus(nil)
+    check(host.trace == [["close"]], "missed the request to return focus")
+    host.dialogues.show(2, animated: false)
+    host.dialogues.show(1, animated: false)
+    check(host.dialogues.coversAccessibility(of: owner), "the sheet did not cover the page")
+    check(!host.dialogues.exposesLiveText(2), "a covered banner could announce its text")
   }
 
   static func checkCloseTargets() {
@@ -340,6 +420,9 @@ struct DialogsMain {
       host.dialogues.controllers[1] === alert,
       "open alert controller must stay intact on disabled toggle")
     check(alert.actions[1].isEnabled == true, "Save action.isEnabled must update to true in place")
+    check(
+      host.dialogues.replacing.isEmpty && host.dialogues.waiting.isEmpty,
+      "an enabled action must not show the alert again")
 
     s.header.revision += 2
     host.dialogues.refresh(replaced: [])
@@ -365,13 +448,14 @@ struct DialogsMain {
       host.refusals.isEmpty, "re-disabling action on open alert MUST NOT refuse: \(host.refusals)")
     check(alert.actions[1].isEnabled == false, "Save action.isEnabled must update back to false")
 
-    // 3. Structural change (renaming action title) on open alert MUST still refuse.
+    // 3. UIKit cannot rename an action, so the host shows the alert again. A presentation goes first,
+    // and without an app UIKit never ends this one. `alerts.rs` checks the new alert in an app.
     s.names[4] = "Commit"
     host.dialogues.refresh(replaced: [])
     check(
-      host.refusals.last?.contains("open alert action list changed") == true,
-      "structural action title change on open alert MUST still refuse; got \(host.refusals)"
-    )
+      host.refusals.isEmpty && host.dialogues.waiting == [1]
+        && host.dialogues.controllers[1] === alert,
+      "a renamed action must wait for the presentation: \(host.refusals)")
 
     host.dialogues.close(1, timing: .afterPostedTurn)
     s.header.revision += 3
@@ -398,10 +482,41 @@ struct DialogsMain {
     window.isHidden = true
   }
 
+  /// UIKit has dismissed the alert for an update, and the host leaves before it can show it again.
+  static func checkAbandonedUpdate() {
+    let owner = UIViewController()
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    window.rootViewController = owner
+    window.isHidden = false
+    let host = SessionView(frame: owner.view.bounds)
+    owner.view.addSubview(host)
+    let s = host.snapshot!
+    s.dialogs[1] = ExactSceneDialog(node: 1, kind: 0, commanded: 1, closedby: 1)
+    s.nodes[1] = ExactSceneNode(
+      node: 1, generation: 1, kind: SceneKind.box.rawValue, flags: 0, width: 300, height: 180)
+    host.dialogues.refresh(replaced: [])
+    host.dialogues.show(1)
+    check(host.dialogues.presented[1] != nil, "the alert to update is missing")
+
+    host.dialogues.replacing = [1]
+    host.dialogues.controllers[1] = UIAlertController()
+    host.removeFromSuperview()
+    host.dialogues.show(1)
+    host.dialogues.reconcilePresented()
+    check(host.closes.count == 1, "an update that cannot show its alert again must close it")
+    host.dialogues.replacing = [1]
+    host.dialogues.dispose()
+    check(host.dialogues.replacing.isEmpty, "a disposed host kept an update")
+    window.isHidden = true
+  }
+
   static func main() {
     checkSheet()
+    checkSheetGround()
     checkAlert(replaceAuthority: false)
     checkAlert(replaceAuthority: true)
+    checkAbandonedUpdate()
+    checkBannerFocus()
     checkCloseTargets()
     print("DIALOGS_DYNAMIC_DISABLED_AND_RETRY_PASSED")
     exit(0)
