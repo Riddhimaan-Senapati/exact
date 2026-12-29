@@ -1453,3 +1453,33 @@ fn seeded_nested_text_uses_the_enclosing_rows_cache() {
         assert!(caches(&changed), "a read outside the cell lost its cache");
     }
 }
+
+#[test]
+fn find_stops_at_the_first_match_only_for_an_unmetered_comparison() {
+    let lower = |expr: &str, development| {
+        let source = format!(
+            "component Lookup:\n  state rows = [4, 2, 2]\n  derive hit = {expr}\n  view:\n    text (hit ?? -1).toString()\n"
+        );
+        let raw = contract::compile(&source).unwrap();
+        let mut plan = crate::plan::Plan::new(&raw);
+        plan.facts.development = development;
+        crate::expr::expr(&plan, plan.derives[0].body).unwrap()
+    };
+    let find = "rows.find(x => x == 2)";
+    let js = lower(find, false);
+    crate::tests::run_js(&format!(
+        r#"function lookup(s0) {{ return {js}; }}
+        let visited = 0;
+        const rows = [1, 2, 2];
+        Object.defineProperty(rows, 2, {{ get() {{ visited++; return 2; }} }});
+        if (lookup(rows) !== 2 || visited || lookup([1]) !== null || lookup([]) !== null)
+            throw Error("first match");"#
+    ));
+    assert!(lower(find, true).contains("$each("));
+    for other in [
+        "rows.find(x => 10 / x > 1)",
+        "first(rows.length == 2 ? rows : rows.filter(x => x == 2))",
+    ] {
+        assert!(lower(other, false).contains(".filter("));
+    }
+}
