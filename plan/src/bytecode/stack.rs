@@ -490,7 +490,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         } else {
             None
         };
-        let mut ops = super::instructions_at(code, pc).peekable();
+        let mut ops = super::Instructions { code, pc }.peekable();
         while let Some(step) = ops.next() {
             let step = step.ok()?;
             let (target, level) = loop {

@@ -978,16 +978,21 @@ fn main() {
         let args = match op {
 ",
     );
+    let mut widths = [0u8; 256];
     for op in &schema.opcodes {
         let mut args = vec!["0".to_owned(); 3];
+        widths[op.wire_id] = 1;
         for (i, operand) in op.operands.iter().enumerate() {
-            let bits = codec_width(&parse_codec(operand)) * 8;
+            let width = codec_width(&parse_codec(operand));
+            widths[op.wire_id] += width as u8;
+            let bits = width * 8;
             assert!(bits != 64 || (op.name == "Number" && i == 0));
             args[i] = format!("r.u{bits}().ok()? as u64");
         }
         let _ = writeln!(w, "            Self::{} => [{}],", op.name, args.join(", "));
     }
     w.push_str("        };\n        Some((op, args))\n    }\n");
+    let _ = writeln!(w, "    pub(crate) const WIDTHS: [u8; 256] = {widths:?};");
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
 

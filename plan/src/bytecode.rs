@@ -80,23 +80,47 @@ pub fn decode(r: &mut Reader<'_>) -> Result<Instruction, DecodeError> {
 /// Every instruction of `code` in order, without following jumps; stops
 /// after the first malformed one.
 pub fn instructions(code: &[u8]) -> impl Iterator<Item = Result<Instruction, DecodeError>> + '_ {
-    instructions_at(code, 0)
+    Instructions { code, pc: 0 }
 }
 
-fn instructions_at(
-    code: &[u8],
+struct Instructions<C> {
+    code: C,
     pc: usize,
-) -> impl Iterator<Item = Result<Instruction, DecodeError>> + '_ {
-    let mut r = Reader::at(code, pc);
-    let mut failed = false;
-    core::iter::from_fn(move || {
-        if failed || r.is_empty() {
+}
+
+impl<C: AsRef<[u8]>> Iterator for Instructions<C> {
+    type Item = Result<Instruction, DecodeError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let code = self.code.as_ref();
+        if self.pc >= code.len() {
             return None;
         }
-        let next = decode(&mut r);
-        failed = next.is_err();
-        Some(next)
-    })
+        let mut reader = Reader::at(code, self.pc);
+        let step = decode(&mut reader);
+        self.pc = if step.is_ok() {
+            reader.position()
+        } else {
+            code.len()
+        };
+        Some(step)
+    }
+
+    // Lowering reserves one step per instruction. Count the first malformed
+    // instruction too, just as next does, without reading operand values.
+    fn count(mut self) -> usize {
+        let code = self.code.as_ref();
+        let mut count = 0;
+        while let Some(&byte) = code.get(self.pc) {
+            count += 1;
+            let width = Opcode::WIDTHS[byte as usize];
+            if width == 0 {
+                break;
+            }
+            self.pc += usize::from(width);
+        }
+        count
+    }
 }
 
 /// The single 32-bit operand of a load followed immediately by a return.
@@ -143,19 +167,7 @@ pub fn returns_value(code: &[u8], next: usize) -> Option<bool> {
 pub fn instructions_of<'a>(
     code: crate::CodeSlice<'a>,
 ) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
-    let mut pos = 0usize;
-    let mut failed = false;
-    core::iter::from_fn(move || {
-        let slice = code.as_slice();
-        if failed || pos >= slice.len() {
-            return None;
-        }
-        let mut r = Reader::at(slice, pos);
-        let next = decode(&mut r);
-        pos = r.position();
-        failed = next.is_err();
-        Some(next)
-    })
+    Instructions { code, pc: 0 }
 }
 
 /// At the start of a filter callback, recognize `slot.includes(local)` followed
@@ -508,6 +520,21 @@ mod tests {
     use super::*;
     use crate::asm::Asm;
     use crate::builder::PlanBuilder;
+
+    #[test]
+    fn count_stops_where_the_decoder_stops() {
+        let mut code = [Opcode::Unit as u8; 16];
+        for byte in 0..=u8::MAX {
+            code[1] = byte;
+            for end in 0..=code.len() {
+                let body = &code[..end];
+                let expected = instructions(body).fold(0, |n, _| n + 1);
+                let mut iter = instructions(body);
+                let first = usize::from(iter.next().is_some());
+                assert_eq!(first + iter.count(), expected, "{body:?}");
+            }
+        }
+    }
 
     #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
