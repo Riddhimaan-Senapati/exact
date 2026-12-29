@@ -531,6 +531,21 @@ impl PagedCode {
     }
 }
 
+#[inline]
+fn run_length(src: &[u8], ip: &mut usize, mut len: usize) -> Option<usize> {
+    if len == 15 {
+        loop {
+            let extra = *src.get(*ip)?;
+            *ip += 1;
+            len = len.checked_add(usize::from(extra))?;
+            if extra < 255 {
+                break;
+            }
+        }
+    }
+    Some(len)
+}
+
 /// Decompress one LZ4-framed block into `dst`, checking exact output length `dst.len()`.
 pub(crate) fn lz4_decompress_block(src: &[u8], dst: &mut [u8]) -> bool {
     let src_len = src.len();
@@ -540,23 +555,43 @@ pub(crate) fn lz4_decompress_block(src: &[u8], dst: &mut [u8]) -> bool {
     while ip < src_len {
         let token = src[ip];
         ip += 1;
-        let mut lit_len = (token >> 4) as usize;
-        if lit_len == 15 {
-            loop {
-                if ip >= src_len {
-                    return false;
+        let literals = usize::from(token >> 4);
+        let extra = usize::from(token & 15);
+
+        // Up to 14 literals, an offset and one length byte fit in 17 bytes.
+        // Copy literals and the first match chunk with one bounds check.
+        // Each chunk must read its useful bytes from earlier output. Later
+        // chunks overwrite any excess before the decoder can refer to it.
+        if literals < 15 && ip + 17 <= src_len && wp + 48 <= dst_len {
+            let at = ip + literals;
+            let pos = wp + literals;
+            let offset = u16::from_le_bytes([src[at], src[at + 1]]) as usize;
+            let (size, next) = if extra == 15 {
+                (MIN_MATCH + 15 + usize::from(src[at + 2]), at + 3)
+            } else {
+                (MIN_MATCH + extra, at + 2)
+            };
+            // A length byte of 255 needs another byte in the general path.
+            if offset <= pos
+                && (size <= 32 && offset >= size
+                    || size < MIN_MATCH + 15 + 255 && offset >= 32 && pos + size + 32 <= dst_len)
+            {
+                dst[wp..wp + 16].copy_from_slice(&src[ip..ip + 16]);
+                let start = pos - offset;
+                dst.copy_within(start..start + 32, pos);
+                let mut n = 32;
+                while n < size {
+                    dst.copy_within(start + n..start + n + 32, pos + n);
+                    n += 32;
                 }
-                let extra = src[ip] as usize;
-                ip += 1;
-                let Some(next) = lit_len.checked_add(extra) else {
-                    return false;
-                };
-                lit_len = next;
-                if extra != 255 {
-                    break;
-                }
+                ip = next;
+                wp = pos + size;
+                continue;
             }
         }
+        let Some(lit_len) = run_length(src, &mut ip, literals) else {
+            return false;
+        };
         let Some(src_end) = ip.checked_add(lit_len) else {
             return false;
         };
@@ -567,8 +602,7 @@ pub(crate) fn lz4_decompress_block(src: &[u8], dst: &mut [u8]) -> bool {
             return false;
         }
         if lit_len <= 16 && ip + 16 <= src_len && wp + 16 <= dst_len {
-            let chunk: [u8; 16] = src[ip..ip + 16].try_into().unwrap();
-            dst[wp..wp + 16].copy_from_slice(&chunk);
+            dst[wp..wp + 16].copy_from_slice(&src[ip..ip + 16]);
         } else {
             dst[wp..dst_end].copy_from_slice(&src[ip..src_end]);
         }
@@ -585,23 +619,11 @@ pub(crate) fn lz4_decompress_block(src: &[u8], dst: &mut [u8]) -> bool {
         if offset == 0 || offset > wp {
             return false;
         }
-        let mut match_len = ((token & 0x0f) as usize) + MIN_MATCH;
-        if (token & 0x0f) == 15 {
-            loop {
-                if ip >= src_len {
-                    return false;
-                }
-                let extra = src[ip] as usize;
-                ip += 1;
-                let Some(next) = match_len.checked_add(extra) else {
-                    return false;
-                };
-                match_len = next;
-                if extra != 255 {
-                    break;
-                }
-            }
-        }
+        let Some(match_len) =
+            run_length(src, &mut ip, extra).and_then(|n| n.checked_add(MIN_MATCH))
+        else {
+            return false;
+        };
         let Some(match_end) = wp.checked_add(match_len) else {
             return false;
         };
@@ -609,25 +631,7 @@ pub(crate) fn lz4_decompress_block(src: &[u8], dst: &mut [u8]) -> bool {
             return false;
         }
         let start = wp - offset;
-        if offset >= 16 && match_end + 16 <= dst_len {
-            let mut s = start;
-            let mut d = wp;
-            while d < match_end {
-                let chunk: [u8; 16] = dst[s..s + 16].try_into().unwrap();
-                dst[d..d + 16].copy_from_slice(&chunk);
-                s += 16;
-                d += 16;
-            }
-        } else if offset >= 8 && match_end + 8 <= dst_len {
-            let mut s = start;
-            let mut d = wp;
-            while d < match_end {
-                let chunk: [u8; 8] = dst[s..s + 8].try_into().unwrap();
-                dst[d..d + 8].copy_from_slice(&chunk);
-                s += 8;
-                d += 8;
-            }
-        } else if offset >= match_len {
+        if offset >= match_len {
             dst.copy_within(start..start + match_len, wp);
         } else if offset == 1 {
             let fill = dst[start];
