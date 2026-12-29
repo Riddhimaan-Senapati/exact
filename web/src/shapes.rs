@@ -138,11 +138,7 @@ impl ViewFunctions {
         if count < 2 && body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES {
             return Ok(body);
         }
-        let mut locals = environment(plan, scope);
-        locals.extend((0..action.params.len).map(|i| format!("p{i}")));
-        let mut names = vec!["e", "k", "$ids", crate::window_mode::argument(plan)];
-        names.extend(locals.iter().map(String::as_str));
-        crate::chunk_api::action_helpers(&body, &names, |semantic, args| {
+        with_action_inputs(plan, scope, action, &body, |semantic, args| {
             let params = args.join(",");
             let index = self.bodies.len();
             let name = self.declare(&params, &body);
@@ -236,6 +232,30 @@ impl ViewFunctions {
         view.arms.emit(&mut view.bodies);
         view.bodies.concat()
     }
+}
+
+/// The lexical inputs an action would lose if moved out of the view.
+pub(crate) fn action_inputs(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    action: &exact_plan::ActionsRow,
+    js: &str,
+) -> Result<Vec<String>, String> {
+    with_action_inputs(plan, scope, action, js, |_, inputs| inputs)
+}
+
+fn with_action_inputs<T>(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    action: &exact_plan::ActionsRow,
+    js: &str,
+    use_inputs: impl FnOnce(&oxc_semantic::Semantic, Vec<String>) -> T,
+) -> Result<T, String> {
+    let mut locals = environment(plan, scope);
+    locals.extend((0..action.params.len).map(|i| format!("p{i}")));
+    let mut names = vec!["e", "k", "$ids", crate::window_mode::argument(plan)];
+    names.extend(locals.iter().map(String::as_str));
+    crate::chunk_api::action_helpers(js, &names, use_inputs)
 }
 
 pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String> {
