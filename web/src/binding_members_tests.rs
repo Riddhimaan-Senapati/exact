@@ -167,3 +167,28 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
         }
     }
 }
+
+#[test]
+fn a_derive_key_collision_preserves_both_owners_and_rollback() {
+    let compiled = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.cache_journal.set(true);
+    let script = [
+        EQUALITY,
+        &scope_runtime(&plan, "", None),
+        &field_runtime(&plan, true),
+        &crate::derive::runtime(true, true, false),
+        r#"
+cacheUndo=[];
+for (const [id,key] of [[1,'a'],[257,'a'],[257,'b'],[1,'a']]) {
+  const value=derived(id,key,[0],()=>id+key);
+  if(value!==id+key)throw Error('aliased row');
+}
+if(routeSeen.entries.size!==3)throw Error('missing owner');
+cacheRefuse();
+if(deriveCache.size)throw Error('refused rows survived');
+"#,
+    ]
+    .concat();
+    crate::tests::run_js(&script);
+}

@@ -24,6 +24,8 @@ pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            // A journal holds the formatted keys only until the turn commits or rolls back.
+            ("names", journal && scoped && !root_only),
         ],
     )
 }

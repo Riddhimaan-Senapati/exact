@@ -1087,6 +1087,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
                 "fast",
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),
             ),
+            ("journal", facts.cache_journal.get()),
             ("binding-only", facts.binding_only.get()),
             ("viewport", viewport),
             (
