@@ -230,6 +230,7 @@ pub mod generated {
         jumps: Vec<(u32, u32)>,
         bodies: Vec<usize>,
         validated: [u64; 512],
+        longest: u64,
     }
 
     impl Default for JumpChecks {
@@ -239,6 +240,7 @@ pub mod generated {
                 jumps: Vec::new(),
                 bodies: Vec::new(),
                 validated: [0; 512],
+                longest: 0,
             }
         }
     }

@@ -33,9 +33,20 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         // entry and must still go through the empty body check.
         let key = (u64::from(c.offset) << 32) | u64::from(c.len);
         let slot = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 55) as usize;
-        if key != 0 && scratch.validated[slot] == key {
+        if key != 0 && (scratch.validated[slot] == key || scratch.longest == key) {
+            scratch.validated[slot] = key;
             return Ok(());
         }
+        self.validate_body::<PAGES>(code, c, scratch)?;
+        // Small intervening bodies can evict an expensive shared action.
+        if c.len > scratch.longest as u32 {
+            scratch.longest = key;
+        }
+        scratch.validated[slot] = key;
+        Ok(())
+    }
+    #[inline(never)]
+    fn validate_body<const PAGES: bool>(&self, code: &mut crate::code_pool::CodeReader<'_>, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
         let bytes = code.get(c).ok_or(CodeError::Truncated { pc: 0 })?;
         let bytes = bytes.as_slice();
         if bytes.is_empty() { return Err(CodeError::Empty); }
@@ -43,7 +54,7 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         let mut last = 0;
         #[cfg(exact_send_keys)]
         let mut keyed = None;
-        let JumpChecks { boundaries, jumps, bodies, validated } = scratch;
+        let JumpChecks { boundaries, jumps, bodies, .. } = scratch;
         jumps.clear();
         bodies.clear();
         boundaries.clear();
@@ -134,7 +145,6 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
                 if target > end { return Err(CodeError::BadJump { pc: pc as usize, target }); }
             }
         }
-        validated[slot] = key;
         Ok(())
     }
 "#,

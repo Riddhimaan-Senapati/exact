@@ -525,3 +525,29 @@ fn validating_a_shared_body_again_fetches_no_page() {
     };
     assert_eq!(allocations(2), allocations(64));
 }
+
+#[test]
+fn intervening_short_actions_do_not_evict_the_longest_body() {
+    let mut b = PlanBuilder::new(1, 1);
+    let mut a = Asm::new();
+    for _ in 0..8192 {
+        a.number(1.).simple(Opcode::Pop);
+    }
+    a.simple(Opcode::Unit);
+    let shared = b.code(a);
+    b.action("first", &[], &[], shared);
+    for i in 0..1024 {
+        let code = b.constant(&Value::Number(i as f64));
+        b.action(&format!("option{i}"), &[], &[], code);
+    }
+    b.action("last", &[], &[], shared);
+    let bytes = b.finish().unwrap().encode();
+    let mut plan = Plan::decode_admitted::<ALL_MASK>(&bytes).unwrap();
+    assert!(plan.is_code_paged());
+    let with_repeat = measure(|| plan.validate().unwrap()).1.total_allocs;
+    plan.actions.pop();
+    assert_eq!(
+        with_repeat,
+        measure(|| plan.validate().unwrap()).1.total_allocs
+    );
+}
