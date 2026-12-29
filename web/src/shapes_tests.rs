@@ -151,7 +151,8 @@ function check(read,first,last){
 for(const retained of [8,64]){
   bindingCache.clear();
   leafClear();
-  for(let i=0;i<retained;i++)kept('retained'+i,key,[i],compute,site);
+  for(let i=0;i<retained;i++)kept(i,key,[i],compute,site);
+  if(routeSeen.children?.has('0|fixed'))throw Error('value binding owns a scope');
   slot=1;
   calls=comparisons=0;
   const start=performance.now();
@@ -206,6 +207,10 @@ for(const retained of [8,64]){
             assert!(!result.status.success() && error.contains(why), "{error}");
         };
         refused(seed, "shared environment did not repaint");
+        if scoped {
+            let seed = bindings.replace("typeof id==='number'", "false");
+            refused(run(&seed, &scopes, &leaf), "value binding owns a scope");
+        }
         let excess = crate::active::events::replace_once(
             &bindings,
             "measuredEqual(a[i],b[i])",
