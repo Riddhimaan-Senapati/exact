@@ -1120,7 +1120,11 @@ impl Packages {
         };
         let imports = search.len();
         search.extend(plugins);
-        let inputs = self.provider_inputs(ctx, mode, &search, &plugin_inputs)?;
+        let inputs = self.provider_inputs(ctx, &plugin_inputs)?;
+        #[cfg(target_os = "macos")]
+        if let Some(dir) = self.editor.as_deref() {
+            editor::export(dir, ctx, mode, self, &search)?;
+        }
         let compile = |(provider, files): &(&Provider, Vec<PathBuf>)| {
             let options = provider.compiler_flags(ctx, flags)?;
             ctx.compile(&provider.module, files, &search, product, &options)
