@@ -323,8 +323,10 @@ pub(crate) fn enter_row(
 // reads register the same cache entries in that scope. Keep their values
 // together and leave the row's items, indices and local versions separate.
 fn share_root_reads(plan: &Plan, site: usize, deps: &mut Vec<String>) {
+    // A short group costs an extra allocation and comparison for little work saved.
+    const MIN_READS: usize = 16;
     let node = plan.node(exact_plan::NodesId(site as u32));
-    if node.parent.is_some() || deps.len() < 4 || !crate::bindings::scoped(plan) {
+    if node.parent.is_some() || deps.len() < MIN_READS || !crate::bindings::scoped(plan) {
         return;
     }
     let list = plan
@@ -344,7 +346,7 @@ fn share_root_reads(plan: &Plan, site: usize, deps: &mut Vec<String>) {
         return;
     };
     let count = deps[start..].iter().take_while(|s| root(s)).count();
-    if count >= 4 {
+    if count >= MIN_READS {
         let reads = deps[start..start + count].join(",");
         deps.splice(
             start..start + count,

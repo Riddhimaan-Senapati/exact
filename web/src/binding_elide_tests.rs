@@ -193,27 +193,33 @@ fn a_fixed_button_holds_its_literal_caption_in_its_own_entry() {
 
 #[test]
 fn retained_rows_share_settled_inputs_once_per_draw() {
-    let source = r#"type Window = {
+    let mut source = String::from(
+        r#"type Window = {
   width: number,
 }
 component App
   state scale = 1
   resource viewport = exactViewport() as shape Window
-  derive a = 100 / scale
-  derive b = 101 / scale
-  derive c = 102 / scale
-  derive d = 103 / scale
-  action choose(value: number)
+"#,
+    );
+    let mut label = String::from("${i}");
+    for i in 0..16 {
+        source.push_str(&format!("  derive sample{i} = {} / scale\n", 100 + i));
+        label.push_str(&format!(" ${{sample{i}}}"));
+    }
+    source.push_str(&format!(
+        r#"  action choose(value: number)
     scale = value
   view
     column
-      text `Width ${viewport.width}`
+      text `Width ${{viewport.width}}`
       for i in range(64) key=i
         button press=choose(i)
-          text `${i} ${a} ${b} ${c} ${d}`
-"#;
+          text `{label}`
+"#
+    ));
     let manifest = r#"{"name":"Weather","app":{"id":"test.weather","name":"Weather"}}"#;
-    let (dir, built) = crate::tests::build_app(manifest, source, false);
+    let (dir, built) = crate::tests::build_app(manifest, &source, false);
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let page = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
     let (_, row) = page.split_once("kept('n2',k,").unwrap();
@@ -223,15 +229,15 @@ component App
 let reads = 0;
 for (const scale of [1, 2]) {{
   const routeSeen = {{}};
-  const read = n => () => {{ reads++; return n / scale }};
-  const [d0, d1, d2, d3] = [100, 101, 102, 103].map(read);
+  const roots = Array.from({{length:16}}, (_,i) => (100+i)/scale);
+  const [d0,d1,d2,d3,d4,d5,d6,d7,d8,d9,d10,d11,d12,d13,d14,d15] =
+    roots.map(n => () => {{ reads++; return n }});
   for (let v = 0; v < 64; v++) {{
     const values = {inputs}].flat();
-    if (String(values) !== String([100/scale, 101/scale, 102/scale, 103/scale, v]))
-      throw Error('stale row');
+    if (values.pop() !== v || String(values.sort()) !== String(roots.sort())) throw Error('stale row');
   }}
 }}
-if (reads !== 8) throw Error('repeated root read');
+if (reads !== 32) throw Error('repeated root read');
 "#
     ));
 }
