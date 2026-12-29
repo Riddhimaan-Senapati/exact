@@ -858,10 +858,10 @@ pub(crate) fn script(
             // Keep the view and its helpers in one script.
             && !plan.facts.tx_split
             && !census.split_regions
-            && !census.data_regions
             && !census.region_template
             && !crate::expr::Helper::ListSteps.needed(plan)
             && !roots.is_empty()
+            && !crate::regions::data_split::eligible(plan)
         {
             definitions.push_str(include_str!("root-reads.js"));
             for id in roots.iter() {
