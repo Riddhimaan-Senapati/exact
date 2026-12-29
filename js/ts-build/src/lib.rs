@@ -35,6 +35,7 @@ use std::process::{Command, Output as ProcessOutput};
 use std::{env, fmt, fs};
 
 pub const TOOLS_DIR_ENV: &str = "EXACT_TS_TOOLS_DIR";
+/// The checker that replaces the pinned `tsc`: a path, or a name on `PATH`.
 pub const CHECKER_ENV: &str = "EXACT_TS_CHECKER";
 pub const TOOLS_CACHE_SUBDIR: &str = "esbuild-0.28.2-tsc-7.0.2";
 pub const TARGET_ECMASCRIPT_EDITION: &str = "es2020";
@@ -57,7 +58,7 @@ impl Tools {
 
     pub fn resolve() -> Result<Self, BuildError> {
         let var = |k| env::var(k).ok().filter(|v| !v.is_empty());
-        let mut tools = if let Some(dir) = var(TOOLS_DIR_ENV) {
+        let tools = if let Some(dir) = var(TOOLS_DIR_ENV) {
             Self::resolve_in(Path::new(&dir))?
         } else {
             let rel = Path::new("exact/ts-tools").join(TOOLS_CACHE_SUBDIR);
@@ -72,11 +73,10 @@ impl Tools {
                 .ok_or_else(|| missing_tools("no cache directory"))?;
             Self::resolve_in(&dir)?
         };
-        if let Some(override_path) = var(CHECKER_ENV) {
-            let resolved = check::resolve_checker_override(&override_path)?;
-            tools.checker = resolved;
+        match var(CHECKER_ENV) {
+            Some(checker) => tools.with_checker(Path::new(&checker)),
+            None => Ok(tools),
         }
-        Ok(tools)
     }
 
     /// The native checker the build runs and digests.
@@ -107,10 +107,11 @@ impl Tools {
         })
     }
 
-    /// Replace the resolved checker binary (for example, with `bun`).
-    pub fn with_checker(mut self, checker: PathBuf) -> Self {
-        self.checker = checker;
-        self
+    /// Check with the program at `checker`, a path or a name on `PATH`, instead of
+    /// the pinned `tsc`. A program named `bun` runs `bun check`.
+    pub fn with_checker(mut self, checker: &Path) -> Result<Self, BuildError> {
+        self.checker = check::find(checker)?;
+        Ok(self)
     }
 }
 

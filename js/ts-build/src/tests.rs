@@ -129,23 +129,41 @@ fn tools_are_found_from_the_folder_that_holds_the_versioned_one() {
 }
 
 #[test]
-fn seeded_bun_checker_invokes_bun_check_and_maps_diagnostics() {
+fn seeded_bun_checker_confines_inputs_and_maps_diagnostics() {
     #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt;
 
     let tools_dir = tempfile::tempdir().unwrap();
-    let bun = tools_dir
-        .path()
-        .join("bun")
-        .with_extension(env::consts::EXE_EXTENSION);
-    fs::write(&bun, b"fake bun").unwrap();
-    let bun = bun.canonicalize().unwrap();
+    for name in ["bin/esbuild", "lib/tsc", "bun", "tsc-7.0.2"] {
+        let mut tool = tools_dir.path().join(name).into_os_string();
+        tool.push(env::consts::EXE_SUFFIX);
+        fs::create_dir_all(Path::new(&tool).parent().unwrap()).unwrap();
+        fs::write(tool, format!("fake {name}")).unwrap();
+    }
+    let named = |name: &str| {
+        let file = format!("{name}{}", env::consts::EXE_SUFFIX);
+        let tools = Tools::resolve_in(tools_dir.path()).unwrap();
+        (
+            tools_dir.path().join(&file),
+            tools.with_checker(&tools_dir.path().join(file)),
+        )
+    };
+    let (path, versioned) = named("tsc-7.0.2");
+    assert_eq!(versioned.unwrap().checker(), path.canonicalize().unwrap());
+    let missing = named("absent").1.unwrap_err();
+    assert_eq!(missing.code, "contract-ts-tools-missing");
+    assert!(missing.message.contains(CHECKER_ENV), "{missing}");
+    let (bun, tools) = named("bun");
+    let tools = tools.unwrap();
+    assert_eq!(tools.checker(), bun);
 
     let app = tempfile::tempdir().unwrap();
     let stage = app.path().canonicalize().unwrap();
     fs::write(stage.join("app.ts"), "export const x: number = 'bad';\n").unwrap();
+    let outside = tools_dir.path().join("index.d.ts");
+    fs::write(&outside, "").unwrap();
     let req = BuildRequest {
         app_dir: &stage,
         entry_file: "app.ts",
@@ -155,53 +173,58 @@ fn seeded_bun_checker_invokes_bun_check_and_maps_diagnostics() {
         grants: Default::default(),
         mode: BuildMode::Release,
     };
-    let work = Default::default();
-
-    let ok_runner = |cmd: &mut Command| {
-        assert_eq!(cmd.get_program(), bun.as_os_str());
-        let args: Vec<_> = cmd.get_args().collect();
-        let stdout = if args == ["--version"] {
-            "1.5.0\n".to_owned()
-        } else {
-            assert_eq!(
-                args,
-                [
-                    "check",
-                    "--no-script",
-                    "--no-pretty",
-                    "-p",
-                    "__exact_tsconfig.json"
-                ]
-            );
-            String::new()
+    let check = |code: i32, stdout: &str, stderr: &str| {
+        let runner = |cmd: &mut Command| {
+            assert_eq!(cmd.get_program(), bun.as_os_str());
+            let args: Vec<_> = cmd.get_args().collect();
+            let (code, stdout) = if args == ["--version"] {
+                (0, "1.4.5\n")
+            } else {
+                assert_eq!(args[..3], ["check", "--no-script", "--all"]);
+                assert!(args.contains(&"--listFiles".as_ref()));
+                (code, stdout)
+            };
+            Ok(ProcessOutput {
+                // Unix keeps the exit code in the high byte of the wait status.
+                status: ExitStatusExt::from_raw(if cfg!(unix) { code << 8 } else { code } as _),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
         };
-        Ok(ProcessOutput {
-            status: std::process::ExitStatus::from_raw(0),
-            stdout: stdout.into_bytes(),
-            stderr: Vec::new(),
-        })
+        check::types(
+            tools.checker(),
+            &stage,
+            &req,
+            "",
+            &runner,
+            None,
+            &Default::default(),
+        )
     };
-    let digest = check::types(&bun, &stage, &req, "", &ok_runner, None, &work).unwrap();
-    assert_eq!(digest.version, "1.5.0");
+    let library = "bundled:///libs/lib.es5.d.ts\n";
+    let listed = format!("{library}{}\n", stage.join("app.ts").display());
+
+    let digest = check(0, &listed, "").unwrap();
+    assert_eq!(
+        (digest.name.as_str(), digest.version.as_str()),
+        ("bun", "1.4.5")
+    );
     assert_eq!(digest.sha256, sha256_hex(b"fake bun"));
 
-    let err_runner = |cmd: &mut Command| {
-        assert_eq!(cmd.get_program(), bun.as_os_str());
-        Ok(ProcessOutput {
-            status: std::process::ExitStatus::from_raw(1 << 8),
-            stdout:
-                b"app.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
-                    .to_vec(),
-            stderr: Vec::new(),
-        })
-    };
-    let err = check::types(&bun, &stage, &req, "", &err_runner, None, &work).unwrap_err();
+    let err = check(0, &format!("{listed}{}\n", outside.display()), "").unwrap_err();
+    assert!(err.message.contains("outside the staged sources"), "{err}");
+
+    let row = "app.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.";
+    let err = check(1, &format!("{row}\n{listed}"), "Found 1 error in 1 file\n").unwrap_err();
     assert_eq!(err.code, "contract-ts-typecheck");
+    assert_eq!(err.message.lines().count(), 2, "{err}");
     assert!(err.message.contains("TS2322"), "{err}");
     let loc = err.location.expect("mapped diagnostic location");
-    assert_eq!(loc.file, stage.join("app.ts"));
-    assert_eq!(loc.line, 1);
-    assert_eq!(loc.col, 14);
+    assert_eq!((loc.file, loc.line, loc.col), (stage.join("app.ts"), 1, 14));
+
+    let err = check(1, "", "error: Script not found \"check\"\n").unwrap_err();
+    assert_eq!(err.code, "toolchain.execute");
+    assert!(err.message.contains("Bun 1.4.5 or later"), "{err}");
 }
 
 #[test]

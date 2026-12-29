@@ -1,9 +1,11 @@
 use crate::{
     cannot_start, tool_digest, BuildError, BuildRequest, Location, ToolDigest, ToolOutput,
+    CHECKER_ENV,
 };
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
+use std::env::consts::{EXE_EXTENSION, EXE_SUFFIX};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -58,34 +60,12 @@ pub fn types(
     let small = work.small(req.contract_dts.len(), harness.len());
     fs::write(stage.join("__exact_check.ts"), harness)?;
     fs::write(stage.join("__exact_tsconfig.json"), config.to_string())?;
-    if checker.file_stem().and_then(|s| s.to_str()) == Some("bun") {
-        let mut command = Command::new(checker);
-        command
-            .args([
-                "check",
-                "--no-script",
-                "--no-pretty",
-                "-p",
-                "__exact_tsconfig.json",
-            ])
-            .current_dir(stage);
-        let out = output(&mut command).map_err(|error| cannot_start(checker, error))?;
-        let raw = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() {
-            return Err(diagnostic(
-                stage,
-                req,
-                source,
-                first,
-                raw.lines()
-                    .chain(String::from_utf8_lossy(&out.stderr).lines()),
-                roots,
-                &work.mounts,
-            ));
-        }
-        return tool_digest("bun", checker, output);
-    }
+    let bun = is_bun(checker);
     let mut command = Command::new(checker);
+    if bun {
+        // Report every error, not groups of similar ones.
+        command.args(["check", "--no-script", "--all"]);
+    }
     command
         .args([
             "--noEmit",
@@ -113,20 +93,39 @@ pub fn types(
     }
     let out = output(&mut command).map_err(|error| cannot_start(checker, error))?;
     let raw = String::from_utf8_lossy(&out.stdout);
+    // Bun lists the standard library inside its executable under this scheme.
+    let listed = raw
+        .lines()
+        .filter(|line| !(bun && line.starts_with("bundled:///libs/")));
     if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        // A checker that ran lists its inputs. An older Bun looks for a script named `check`.
+        if bun && raw.is_empty() {
+            return Err(checker_refusal(
+                "toolchain.execute",
+                &format!(
+                    "{} did not check TypeScript: {}. `bun check` needs Bun 1.4.5 or later",
+                    checker.display(),
+                    stderr.trim()
+                ),
+            ));
+        }
         return Err(diagnostic(
             stage,
             req,
             source,
             first,
-            raw.lines()
-                .chain(String::from_utf8_lossy(&out.stderr).lines()),
+            listed.chain(
+                stderr
+                    .lines()
+                    .filter(|line| !(bun && line.starts_with("Found "))),
+            ),
             roots,
             &work.mounts,
         ));
     }
     let checker_dir = checker.parent().and_then(|p| p.canonicalize().ok());
-    for line in raw.lines() {
+    for line in listed {
         if line.is_empty() {
             continue;
         }
@@ -137,31 +136,48 @@ pub fn types(
             ));
         }
     }
-    tool_digest("tsc", checker, output)
+    tool_digest(if bun { "bun" } else { "tsc" }, checker, output)
 }
 
-pub(crate) fn resolve_checker_override(spec: &str) -> Result<PathBuf, BuildError> {
-    let path = Path::new(spec);
-    if path.components().count() > 1 || path.is_absolute() {
-        return path
-            .canonicalize()
-            .ok()
-            .filter(|resolved| resolved.is_file())
-            .ok_or_else(|| crate::missing_tools(&format!("missing checker `{spec}`")));
-    }
-    let name = Path::new(spec).with_extension(std::env::consts::EXE_EXTENSION);
-    if let Ok(paths) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            if let Ok(resolved) = dir.join(&name).canonicalize() {
-                if resolved.is_file() {
-                    return Ok(resolved);
-                }
-            }
+fn is_bun(checker: &Path) -> bool {
+    checker.file_stem().is_some_and(|name| name == "bun")
+}
+
+/// The checker at a path, or the first of that name on `PATH`.
+pub(super) fn find(spec: &Path) -> Result<PathBuf, BuildError> {
+    let found = if spec.components().count() > 1 {
+        Some(spec.to_path_buf()).filter(|path| path.is_file())
+    } else {
+        let mut name = spec.as_os_str().to_owned();
+        if spec.extension().is_none_or(|ext| ext != EXE_EXTENSION) {
+            name.push(EXE_SUFFIX);
         }
-    }
-    Err(crate::missing_tools(&format!(
-        "checker `{spec}` not found on PATH"
-    )))
+        std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(&name))
+                .find(|path| path.is_file())
+        })
+    };
+    let path = found.ok_or_else(|| {
+        checker_refusal(
+            "contract-ts-tools-missing",
+            &format!("no TypeScript checker at `{}`", spec.display()),
+        )
+    })?;
+    // A version manager may link `bun` to a program that reads the name it was started by.
+    // The standard library of `tsc` is beside the file that its link names.
+    Ok(if is_bun(&path) {
+        std::path::absolute(path)?
+    } else {
+        path.canonicalize()?
+    })
+}
+
+fn checker_refusal(code: &'static str, reason: &str) -> BuildError {
+    BuildError::new(
+        code,
+        format!("{reason}; correct `{CHECKER_ENV}`, or unset it to use the pinned `tsc`"),
+    )
 }
 
 fn checker_input(line: &str, stage: &Path, checker_dir: Option<&Path>) -> Option<PathBuf> {
