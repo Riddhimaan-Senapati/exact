@@ -51,6 +51,23 @@ fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
     assert_eq!(page.matches("Press v or k").count(), 1);
     assert_eq!(page.matches("(e,p0);})(").count(), 2);
 
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let handler = plan.view_handlers().next().unwrap();
+    let mut scope = crate::expr::Scope::at_arm(&plan, plan.regions[0].arms.iter().next());
+    scope.flat = true;
+    let row = &environment(&plan, &scope)[0];
+    let body = format!("show({row}, '{}');", "x".repeat(64));
+    let mut view = ViewFunctions::default();
+    let mut call = |scope: &crate::expr::Scope| {
+        view.hoist_action(&plan, scope, &handler, body.clone())
+            .unwrap()
+    };
+    assert_eq!(call(&scope), format!("j0({row});"));
+    assert_eq!(call(&scope), format!("j0({row});"));
+    scope.root_text = true;
+    assert_eq!(call(&scope), "j1();");
+
     let single = source.split_once("          button \"Next\"").unwrap().0;
     let page = document(&app(single), false);
     assert!(page.contains("((p0)=>{const p1="));

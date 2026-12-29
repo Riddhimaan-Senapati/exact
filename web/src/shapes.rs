@@ -33,6 +33,7 @@ pub(crate) struct Shapes {
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
+    action_calls: HashMap<(String, Vec<String>), String>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -136,10 +137,23 @@ impl ViewFunctions {
         }
         let mut locals = environment(plan, scope);
         locals.extend((0..action.params.len).map(|i| format!("p{i}")));
-        let mut names = vec!["e", "k", "$ids", crate::window_mode::argument(plan)];
+        // Identical code can close over different names at different sites.
+        locals.push(crate::window_mode::argument(plan).to_owned());
+        let key = (body, locals);
+        if count > 1 {
+            if let Some(call) = self.action_calls.get(&key) {
+                return Ok(call.clone());
+            }
+        }
+        let (body, locals) = &key;
+        let mut names = vec!["e", "k", "$ids"];
         names.extend(locals.iter().map(String::as_str));
-        let params = crate::chunk_api::missing_session_helpers(&body, &names)?.join(",");
-        Ok(format!("{}({params});", self.declare(&params, &body)))
+        let params = crate::chunk_api::missing_session_helpers(body, &names)?.join(",");
+        let call = format!("{}({params});", self.declare(&params, body));
+        if count > 1 {
+            self.action_calls.insert(key, call.clone());
+        }
+        Ok(call)
     }
 
     pub fn callback(
