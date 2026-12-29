@@ -95,7 +95,7 @@ pub struct Media {
 }
 
 /// An operand whose use may still be decided by an executable caller.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Operand {
     /// An index among the viewport resources.
     Resource(usize),
@@ -195,7 +195,7 @@ impl Declared {
                 returned[at] = reads.scan(plan, row.body, &fields, &returned, &[]);
             }
         }
-        let mut actions = BTreeSet::new();
+        let mut actions = BTreeMap::new();
         let mut args = BTreeSet::new();
         for id in handlers {
             let handler = plan.handler(*id);
@@ -211,11 +211,15 @@ impl Declared {
                     reads.scan(plan, plan.arg(id).expr, &fields, &returned, &[])
                 })
                 .collect::<Vec<_>>();
-            reads.scan(plan, body, &fields, &returned, &params);
-            actions.insert(handler.action);
+            // Each argument can read a viewport. The action adds the same facts
+            // whenever it receives the same operands.
+            if actions.get(&handler.action) != Some(&params) {
+                reads.scan(plan, body, &fields, &returned, &params);
+                actions.insert(handler.action, params);
+            }
         }
         for body in actions
-            .into_iter()
+            .into_keys()
             .map(|id| plan.action(id).body)
             .chain(args.into_iter().map(|id| plan.arg(id).expr))
         {
