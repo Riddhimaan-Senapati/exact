@@ -593,10 +593,12 @@ pub(super) fn call(
     analysed: Option<&Entry>,
 ) -> Checked<Entry> {
     let f = Stdlib::from_wire(id as u8).ok_or("resource standard function")?;
-    let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
+    let start = stack.len().checked_sub(f.arity()).ok_or("call arguments")?;
+    let mut operands = stack.drain(start..);
+    let args = operands.as_slice();
     if let Some(page) = budget.filter(|_| stdlib_list_stepped(f)) {
         *traps = true;
-        return counted_list_call(plan, f, &args, page);
+        return counted_list_call(plan, f, args, page);
     }
     let folded = match analysed {
         Some(value) => value.value.clone(),
@@ -613,7 +615,7 @@ pub(super) fn call(
     let mut steps = None;
     if counted {
         Helper::ListSteps.require(plan);
-        steps = Some(counted_list_call(plan, f, &args, false)?.js);
+        steps = Some(counted_list_call(plan, f, args, false)?.js);
     }
     if ordered && f == Stdlib::Join && !counted {
         Helper::CheckedJoin.require(plan);
@@ -694,7 +696,7 @@ pub(super) fn call(
                         (Stdlib::FormatShortcut, Some(chord)) => {
                             crate::shortcuts::labels(chord, &args[1].js)
                         }
-                        _ => print(form, &args),
+                        _ => print(form, args),
                     },
                     !option && !list,
                 )
@@ -702,7 +704,7 @@ pub(super) fn call(
         }
         Disposition::Elsewhere(_) if f == Stdlib::QuerySelectorAll => {
             Helper::SelectIds.require(plan);
-            let mut ids = print("$selectIds(r,{0})", &args);
+            let mut ids = print("$selectIds(r,{0})", args);
             if let Some(authored) = crate::projection::props::idref::field::authored(plan) {
                 ids = format!("{ids}.map(id=>id{authored})");
             }
@@ -710,10 +712,10 @@ pub(super) fn call(
         }
         Disposition::Elsewhere(_) if f == Stdlib::ElementFromPoint => Ok(Entry {
             option: true,
-            ..entry(print("elementFromPoint({0},{1})", &args), false)
+            ..entry(print("elementFromPoint({0},{1})", args), false)
         }),
         Disposition::Elsewhere(_) if f == ElementsFromPoint => {
-            Ok(entry(print("elementsFromPoint({0},{1})", &args), false))
+            Ok(entry(print("elementsFromPoint({0},{1})", args), false))
         }
         Disposition::Elsewhere(_) if f == Stdlib::Params => {
             let names = crate::routes::codec::CodecSpec::from_plan(plan).param_names();
@@ -724,7 +726,7 @@ pub(super) fn call(
         }
         Disposition::Elsewhere(_) if plan.router.is_some() && f != Stdlib::PerformanceNow => {
             if f == Stdlib::EncodeRouteSegment && (args[0].number_text || args[0].bool_text) {
-                let mut e = args.into_iter().next().unwrap();
+                let mut e = operands.next().unwrap();
                 if e.number_text {
                     e.js = format!("{}.replace('+','%2B')", e.js);
                     // Only `+` in scientific notation (`1e+21`) escapes to `%2B` (+2 bytes).
@@ -735,7 +737,7 @@ pub(super) fn call(
                 e.scalar = true;
                 Ok(e)
             } else {
-                let mut args = args.into_iter().map(|a| a.js).collect();
+                let mut args = operands.map(|a| a.js).collect();
                 Ok(entry(crate::routes::call(plan, f, &mut args)?, false))
             }
         }

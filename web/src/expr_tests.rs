@@ -1058,7 +1058,6 @@ component App:
         &crate::expr::Scope::default(),
     )
     .1;
-    assert!(current.iter().any(|e| e == wanted), "{current:?}");
     let first = crate::expr::lower(
         &crate::plan::Plan::new(&p),
         code,
@@ -1069,6 +1068,7 @@ component App:
         !first.contains(wanted),
         "the first-guard seed must miss the later rule"
     );
+    assert_eq!(current, [first.as_str(), wanted]);
     println!("first-guard collector seed refused: {first}; missing {wanted}");
 }
 
