@@ -528,6 +528,58 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Only the code is shared. The cache, validation calls and row keys still
+/// belong to each derive. Keep declaration order even for shared bodies.
+pub(crate) fn definitions(plan: &Plan, js: &mut String) {
+    use std::fmt::Write;
+
+    let functions = plan.facts.derive_functions.borrow();
+    let mut shared = BTreeMap::new();
+    if plan.facts.release_single_session {
+        let mut seen = std::collections::HashMap::new();
+        for (&id, body) in functions.iter() {
+            let Some(key) = cached_body(id, body) else {
+                continue;
+            };
+            let first = *seen.entry(key).or_insert(id);
+            if id != first {
+                shared.insert(first, (first, key));
+                shared.insert(id, (first, key));
+            }
+        }
+    }
+    for (&id, body) in functions.iter() {
+        let Some(&(first, (args, local, rest))) = shared.get(&id) else {
+            js.push_str(body);
+            continue;
+        };
+        if first == id {
+            write!(
+                js,
+                "function d{id}({args},$id={id}){{{local}return derived($id,k,{rest}"
+            )
+            .unwrap();
+        } else {
+            write!(js, "function d{id}({args}){{return d{first}({args},{id})}}").unwrap();
+        }
+    }
+}
+
+// Match the entire generated prefix, so text within expressions cannot
+// stand for the cache key. Skip short bodies to cover the forwarding call.
+fn cached_body(id: u32, body: &str) -> Option<(&str, &str, &str)> {
+    if body.len() < 128 {
+        return None;
+    }
+    let body = body.strip_prefix(&format!("function d{id}("))?;
+    let (args, body) = body.split_once("){")?;
+    let (local, rest) = body.split_once("return derived(")?;
+    if !matches!((args, local), ("k", "") | ("k,items", "const v=items[0];")) {
+        return None;
+    }
+    Some((args, local, rest.strip_prefix(&format!("{id},k,"))?))
+}
+
 // A trusted browser source runs after commit. Its prior reply may feed a
 // different read on the next turn. Only cut those edges if the full graph
 // cycles. Pending flags, joins, pages and derive edges still impose order.

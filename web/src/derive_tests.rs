@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    super::definitions(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -804,5 +799,54 @@ try {{
 "#,
         prelude(&plan),
         runtime(false, false, false)
+    ));
+}
+
+#[test]
+fn repeated_derived_labels_keep_separate_cache_entries() {
+    let label = |flag: &str| {
+        format!(
+            r#"{flag} ? "Available online while quantities last" : "This item is unavailable at the moment""#
+        )
+    };
+    let root = label("available");
+    let row = label("item");
+    let source = format!(
+        r#"component App:
+  state available = true
+  derive first = {root}
+  derive second = {root}
+  view:
+    column:
+      text first
+      text second
+      for item, i in [true, false] key=i:
+        let left = {row}
+        let right = {row}
+        text left
+        text right
+"#
+    );
+    let compiled = contract::compile(&source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.release_single_session = true;
+    for id in 0..4 {
+        define(&plan, id).unwrap();
+    }
+    let js = prelude(&plan);
+    assert_eq!(js.matches("Available online").count(), 2, "{js}");
+    let plain = runtime(false, false, false);
+    crate::tests::run_js(&format!(
+        r#"
+{plain}{js}
+let s0=true;
+const yes=d0(''), no=d2('a',[false]);
+if(yes===no||d1('')!==yes||d3('a',[false])!==no||deriveCache.size!==4)throw Error('initial');
+s0=false;
+if(d1('')!==no||d3('a',[true])!==yes||d3('b',[false])!==no||deriveCache.size!==5)throw Error('edit');
+if(deriveCache.get('0|').value!==yes||deriveCache.get('2|a').value!==no)throw Error('sibling');
+"#
     ));
 }
