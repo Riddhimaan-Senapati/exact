@@ -288,9 +288,10 @@ final class MacDialogHost {
   }
 
   func retirePresentations() {
-    for id in openAlerts.keys { dismissDialog(id, notifyClose: false) }
+    for opening in stack.reversed() {
+      dismissDialog(opening.node, notifyClose: false, retiring: true)
+    }
     toggles.removeAll()
-    for id in Array(openPopovers.keys) { dismissDialog(id, notifyClose: false, retiring: true) }
     lastDismissal = nil
   }
 
@@ -309,7 +310,14 @@ final class MacDialogHost {
         (host?.dialogHostStorage as? MacDialogHost)?.leavePopover(page)
       }
     }
+    // AppKit owns the popover window, so it bypasses ExactWindow.makeFirstResponder.
+    let focus =
+      macFocusPairs
+      ? window.observe(\.firstResponder) { [weak host] window, _ in
+        MainActor.assumeIsolated { host?.responderChanged(in: window) }
+      } : nil
     opening.detach = { [weak self, weak window] in
+      focus?.invalidate()
       NotificationCenter.default.removeObserver(resigned)
       page.removeTrackingArea(area)
       window?.acceptsMouseMovedEvents = moves
@@ -350,7 +358,10 @@ final class MacDialogHost {
     stack.removeAll { !isOpenDialog($0.node) }
     host?.keyViewLoopDirty = true
     guard let host, !host.retired, let session = host.session else { return }
-    MainActor.assumeIsolated { refreshDialogToolbar(host) }
+    MainActor.assumeIsolated {
+      refreshDialogToolbar(host)
+      refreshDialogSections(host)
+    }
     // A revision that opens or closes a dialog compares its own live regions first.
     DispatchQueue.main.async { [weak host] in
       guard let host else { return }
@@ -966,4 +977,5 @@ private final class AlertEscape: NSView {
   }
 }
 
+@inline(__always) private func refreshDialogSections<T>(_: T) {}
 @inline(__always) private func refreshDialogToolbar<T>(_: T) {}
