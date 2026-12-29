@@ -296,7 +296,8 @@ fn build_at(
         )?;
         hooks.images = images;
         hooks.image_events = image_events;
-        stage_file_reads(&bundle, &plan, &map, None).map_err(Failure::check)?;
+        exact_apple_stamp::drag_files::stage_ios_file_reads(&bundle, &plan, &map)
+            .map_err(Failure::check)?;
         hooks.select_plan_readers(&plan, &own, simulator_checks);
         let accessibility_fixture = hooks.select_fixtures(app, options, is_resident, &mut sources);
         hooks.sdui = selection::sdui(&plan);
@@ -389,6 +390,9 @@ fn build_at(
             dialogs.map_or((false, false), |dialog| (dialog.commands, dialog.guards));
         hooks.alerts |= flags.dialog_commands;
         hooks.accessibility |= hooks.alerts;
+        if manifest.draws_in_rust() && exact_core_plan::show_file_required(&plan) {
+            return Err(Failure::check(sharing::SHOW_FILE.1));
+        }
         let mut commands = sharing::select(&plan, canvas, origin.is_some(), reloadable)
             .map_err(|(_, message)| Failure::check(message))?;
         commands.restart &= !is_resident;
@@ -945,7 +949,7 @@ fn build_at(
                 .map_err(|e| e.to_string())?;
         }
         hooks.source_pictures = plan.has_pictures() || reloadable && transport;
-        hooks.attach_image_sources(&mut sources, own.config.playback.audio);
+        hooks.attach_image_sources(&mut sources, &own.config);
         let (measure_type, measure) = swift_hooks::measurement(text_styles);
         if !is_resident && captured && !worker_engine {
             header += &format!(
