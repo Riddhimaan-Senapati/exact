@@ -344,8 +344,11 @@ pub struct SourceLine {
 /// LLP 1091 D1/D2); never anything else (`contract-no-imports`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct UseDecl {
-    /// The names, in order; at least one.
+    /// The names, in order; at least one unless `namespace` is set.
     pub names: Vec<UseName>,
+    /// The alias of `use * as alias`. `names` then holds each member that this
+    /// file calls as `alias.member(…)`, once and under that name.
+    pub namespace: Option<String>,
     /// The file, relative to this one.
     pub path: String,
     /// `by platform`: a target's own sibling of the file replaces it (LLP 1091).

@@ -16,6 +16,7 @@ use super::{
 use crate::CompileError;
 use crate::RelatedLocation;
 use contract_syntax::scope::{Elsewhere, Kind, Missing, Scope};
+use contract_syntax::UseDecl;
 use exact_module_schema::local::{maps, shader, standard_view, MAPS, MAPS_PROVIDER};
 use exact_plan_analysis::surface_record::SHADER;
 use std::collections::{HashMap, HashSet};
@@ -133,9 +134,8 @@ impl Loader<'_, '_> {
         }
         // A name in a `by platform` line must be in each platform's file, so the fix adds none there.
         let plain = |spec: &str| {
-            (unit.file.uses.iter()).find(|u| {
-                u.path == spec && !u.by_platform && !u.names.iter().any(|n| n.name == "*")
-            })
+            (unit.file.uses.iter())
+                .find(|u| u.path == spec && !u.by_platform && u.namespace.is_none())
         };
         let lines: Vec<UseLine> = groups
             .into_iter()
@@ -812,6 +812,7 @@ impl Loader<'_, '_> {
                 self.scope_of(target, unique, scopes, by_local)?;
             }
         }
+        self.check_namespaces(index, &uses, unique)?;
         let mut names = unique[index].clone();
         for (u, &target) in uses.iter().zip(&targets) {
             // These imports read direct shape declarations, so reciprocal
@@ -832,43 +833,6 @@ impl Loader<'_, '_> {
             for n in &u.names {
                 let mut imported = Vec::new();
                 let result = (|| {
-                    if n.name == "*" {
-                        let prefix = n.local();
-                        for ((kind, member), to) in &from.names {
-                            if *kind != Kind::Call || member.contains('.') {
-                                continue;
-                            }
-                            let key = (Kind::Call, format!("{prefix}.{member}"));
-                            match names.get(&key) {
-                                Some(prior) if *prior == *to => {}
-                                Some(_) if unique[index].contains_key(&key) => {
-                                    return Err(name_error(
-                                        "contract-use-shadows",
-                                        format!("`use * as {prefix}` brings `{prefix}.{member}` which this file declares too"),
-                                        n.span,
-                                    ));
-                                }
-                                Some(_) => {
-                                    return Err(name_error(
-                                        "contract-use-duplicate",
-                                        format!(
-                                            "`use * as {prefix}` collides on `{prefix}.{member}`"
-                                        ),
-                                        n.span,
-                                    ));
-                                }
-                                None => {
-                                    names.insert(key, to.clone());
-                                    imported.push(Import {
-                                        span: n.span,
-                                        kind: Kind::Call,
-                                        name: to.clone(),
-                                    });
-                                }
-                            }
-                        }
-                        return Ok(());
-                    }
                     let found: Vec<_> = index_of_from
                         .get(n.name.as_str())
                         .cloned()
@@ -1032,6 +996,57 @@ impl Loader<'_, '_> {
 }
 
 impl Loader<'_, '_> {
+    /// Refuse a `use * as alias` whose alias is another name of the file: the
+    /// parser reads every `alias.member(…)` as a call through the alias.
+    fn check_namespaces(
+        &mut self,
+        index: usize,
+        uses: &[UseDecl],
+        unique: &[HashMap<(Kind, String), String>],
+    ) -> Result<(), CompileError> {
+        for (line, u) in uses.iter().enumerate() {
+            let Some(alias) = &u.namespace else { continue };
+            let file = &self.units[index].file;
+            let brought = uses.iter().enumerate().any(|(other, o)| {
+                other != line
+                    && match &o.namespace {
+                        Some(namespace) => namespace == alias,
+                        None => o.names.iter().any(|n| n.local() == alias),
+                    }
+            });
+            let declared = || {
+                let local = contract_syntax::scope::summary(file);
+                unique[index].keys().any(|(_, name)| name == alias)
+                    || local.bound.contains(alias)
+                    || local.members_bound.contains(alias)
+                    || file.sources.iter().any(|s| s.name == *alias)
+                    || (file.vnext())
+                        .is_some_and(|v| v.api_aliases.keys().any(|(api, _)| api == alias))
+            };
+            let at = file.names.name(u.span);
+            let error = if brought {
+                name_error(
+                    "contract-use-duplicate",
+                    format!("`use * as {alias}` takes the name `{alias}`, which another `use` brings too; choose another alias"),
+                    at,
+                )
+            } else if declared() {
+                name_error(
+                    "contract-use-shadows",
+                    format!("`use * as {alias}` takes the name `{alias}`, which this file declares too; choose another alias"),
+                    at,
+                )
+            } else {
+                continue;
+            };
+            if !self.keep_going {
+                return Err(error);
+            }
+            self.edge_errors.push(error);
+        }
+        Ok(())
+    }
+
     pub(super) fn declaration_shapes(
         &self,
         from: usize,

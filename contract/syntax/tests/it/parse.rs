@@ -1407,18 +1407,35 @@ fn a_presentation_after_the_screen_name_says_where_it_goes() {
 }
 
 #[test]
-fn namespace_use_parses_alias_and_qualified_call() {
+fn a_namespace_use_names_each_member_that_the_file_calls() {
     let file = parse(
-        "use * as routes from \"./routes.contract\"
-component App:
+        "component App:
+  resource items = routes.load() as shape string
+  action go:
+    routes.open(routes.home())
   view:
-    text routes.home()
+    text(`${routes.title(\"a\")} ${routes.title(\"b\")}`)
+use * as routes from \"./routes.contract\"
+use * as unused from \"./unused.contract\"
 ",
     )
     .unwrap();
-    assert_eq!(file.uses.len(), 1);
-    assert_eq!(file.uses[0].names.len(), 1);
-    assert_eq!(file.uses[0].names[0].name, "*");
-    assert_eq!(file.uses[0].names[0].alias.as_deref(), Some("routes"));
-    assert_eq!(file.uses[0].path, "./routes.contract");
+    let [routes, unused] = &file.uses[..] else {
+        panic!("two lines: {:?}", file.uses)
+    };
+    assert_eq!(routes.namespace.as_deref(), Some("routes"));
+    let names: Vec<_> = (routes.names.iter())
+        .map(|n| (n.name.as_str(), n.local(), n.span.line, n.span.col))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("load", "routes.load", 2, 27),
+            ("open", "routes.open", 4, 12),
+            ("home", "routes.home", 4, 24),
+            ("title", "routes.title", 6, 20),
+        ]
+    );
+    assert_eq!(unused.namespace.as_deref(), Some("unused"));
+    assert!(unused.names.is_empty());
 }

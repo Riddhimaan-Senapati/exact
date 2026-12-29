@@ -645,3 +645,132 @@ fn a_root_action_does_not_capture_another_components_standard_call() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Lines that call `lib.contract` through `as` and through a namespace.
+const NAMESPACE_LIB: &str = "type Place = {\n  name: string,\n}\n\nfn home() -> Place = Place(name=\"Home\")\n\nfn label(p: Place, n: number) -> string = `${p.name} ${n}`\n\nfn unused() -> string = \"unused\"\n";
+const NAMESPACE_APP: &str = "component App:\n  state place = lib_home()\n  state n = 1\n  action move:\n    place = lib_Place(name=lib_label(place, 2))\n  view:\n    column:\n      text(lib_label(place, n))\n      text(`${lib_label(lib_home(), 3)}`)\n      button(\"Move\", press=move)\n";
+
+#[test]
+fn a_namespace_use_compiles_to_the_plan_of_the_names_it_calls() {
+    let files = crate::diagnostics::App::new("namespace");
+    files.write("lib.contract", NAMESPACE_LIB);
+    let plan = |source: String| {
+        contract::compile_path(&files.write("app.contract", &source)).map(|plan| plan.encode())
+    };
+    let named = plan(format!(
+        "use Place as lib_Place, home as lib_home, label as lib_label from \"./lib.contract\"\n{NAMESPACE_APP}"
+    ))
+    .unwrap();
+    let qualified = NAMESPACE_APP.replace("lib_", "lib.");
+    let line = "use * as lib from \"./lib.contract\"\n";
+    assert_eq!(plan(format!("{line}{qualified}")).unwrap(), named);
+    // A `use` line can stand below the calls.
+    assert_eq!(plan(format!("{qualified}{line}")).unwrap(), named);
+}
+
+#[test]
+fn a_namespace_use_refuses_a_missing_member_and_a_taken_alias() {
+    let files = crate::diagnostics::App::new("namespace-refused");
+    files.write("lib.contract", NAMESPACE_LIB);
+    let refused = |source: &str| {
+        let e = contract::compile_path(&files.write("app.contract", source)).unwrap_err();
+        (e.id.clone(), e.span.line, e.span.col, e.message.clone())
+    };
+    let line = "use * as lib from \"./lib.contract\"\n";
+    let (id, at, col, message) = refused(&format!(
+        "{line}component App:\n  view:\n    text(lib.missing())\n"
+    ));
+    assert_eq!(
+        (id.as_str(), at, col),
+        ("contract-use-unknown", 4, 14),
+        "{message}"
+    );
+    assert!(message.contains("`label`"), "{message}");
+    for (view, state) in [
+        ("lib.Card()", ""),
+        ("text(lib.home)", ""),
+        ("text(\"a\")", "  state p: lib.Place = lib.home()\n"),
+    ] {
+        let (id, _, _, message) = refused(&format!(
+            "{line}component App:\n{state}  view:\n    {view}\n"
+        ));
+        assert_eq!(id, "contract-use-namespace", "{message}");
+    }
+    for (rest, id) in [
+        ("use home as lib from \"./lib.contract\"\ncomponent App:\n  view:\n    text(\"a\")\n", "contract-use-duplicate"),
+        ("use * as lib from \"./lib.contract\"\ncomponent App:\n  view:\n    text(\"a\")\n", "contract-use-duplicate"),
+        ("fn lib() -> number = 1\ncomponent App:\n  view:\n    text(\"a\")\n", "contract-use-shadows"),
+        // The state would hide the namespace, whose `label` this call would reach.
+        ("component App:\n  state lib = \"x\"\n  view:\n    text(lib.label())\n", "contract-use-shadows"),
+        ("fn first(lib: string) -> string = lib.trim()\ncomponent App:\n  view:\n    text(\"a\")\n", "contract-use-shadows"),
+    ] {
+        let (found, at, col, message) = refused(&format!("{line}{rest}"));
+        assert_eq!((found.as_str(), at, col), (id, 1, 10), "{message}");
+    }
+}
+
+#[test]
+fn a_namespace_use_brings_only_the_package_operations_it_calls() {
+    let files = crate::diagnostics::App::new("namespace-package");
+    files.write(
+        "app.json",
+        r#"{"app":{"id":"test.cards","name":"Cards"},"packages":["@exact/clipboard","local/cards"],"grants":["clipboard.write"]}"#,
+    );
+    files.write(
+        "modules/cards/module.contract",
+        "module:\n  present choose() -> string\n  present other() -> string\n",
+    );
+    let plan = |uses: &str, clip: &str, cards: &str| {
+        let source = format!("{uses}component App:\n  mutation choice as shape string\n  action copy:\n    {clip}writeText(text=\"Hello\")\n  action pick:\n    send choice = {cards}choose()\n  view:\n    column:\n      button(\"Copy\", press=copy)\n      button(\"Choose\", press=pick)\n");
+        contract::compile_path(&files.write("app.contract", &source))
+            .unwrap()
+            .encode()
+    };
+    let named = plan(
+        "use writeText from \"@exact/clipboard\"\nuse choose from \"local/cards\"\n",
+        "",
+        "",
+    );
+    let qualified = plan(
+        "use * as clip from \"@exact/clipboard\"\nuse * as cards from \"local/cards\"\n",
+        "clip.",
+        "cards.",
+    );
+    assert_eq!(qualified, named);
+}
+
+#[test]
+fn a_missing_name_gets_its_own_line_beside_a_namespace_use() {
+    let files = crate::diagnostics::App::new("namespace-missing");
+    files.write("lib.contract", NAMESPACE_LIB);
+    let app = "component App:\n  view:\n    column:\n      text(lib.unused())\n      text(label(lib.home(), 1))\n";
+    let line = "use * as lib from \"./lib.contract\"\n";
+    let entry = files.write("app.contract", &format!("{line}{app}"));
+    let e = contract::compile_path(&entry).unwrap_err();
+    assert_eq!(e.id, "contract-use-missing", "{e}");
+    assert!(
+        e.message
+            .contains("add `use label from \"./lib.contract\"`"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_symbol_reference_through_a_namespace_is_its_member_once() {
+    let files = crate::diagnostics::App::new("namespace-symbols");
+    files.write("lib.contract", NAMESPACE_LIB);
+    let entry = files.write(
+        "app.contract",
+        "use * as lib from \"./lib.contract\"\ncomponent App:\n  view:\n    column:\n      text(lib.unused())\n      text(lib.unused())\n",
+    );
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+        .args(["symbols".as_ref(), entry.as_os_str()])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let sites: Vec<_> = (json["references"].as_array().unwrap().iter())
+        .filter(|r| r["name"] == "unused")
+        .map(|r| (r["line"].as_u64(), r["col"].as_u64()))
+        .collect();
+    assert_eq!(sites, [(Some(5), Some(16)), (Some(6), Some(16))]);
+}

@@ -8,6 +8,7 @@ use crate::ast::*;
 use crate::lexer::{escape, template_expr_end, LexError, Lexer, Token, TokenKind};
 use crate::members::Deferred;
 use crate::Span;
+use std::collections::BTreeMap;
 
 mod anatomy;
 mod attrs;
@@ -213,8 +214,8 @@ struct Parser<'src> {
     cst: Option<blocks::CstSink>,
     /// When true, `binary()` stops before `===` so `assert lhs === rhs` can consume it.
     stop_before_strict_eq: bool,
-    /// Namespace aliases declared by `use * as alias from "..."` in this file.
-    namespaces: std::collections::HashSet<String>,
+    /// The alias of each `use * as alias` line, with the members called through it.
+    namespaces: BTreeMap<String, Vec<UseName>>,
 }
 
 type R<T> = Result<T, SyntaxError>;
@@ -433,6 +434,16 @@ impl Parser<'_> {
     /// and a refused component member at the next member.
     fn declarations(&mut self, recover: bool, normalize: bool) -> Result<File, Partial> {
         self.recover = recover;
+        // A call can stand above the `use` line that names its alias.
+        for line in self.tokens.windows(4) {
+            if let [TokenKind::Ident(u), TokenKind::Punct("*"), TokenKind::Ident(a), TokenKind::Ident(alias)] =
+                [&line[0].kind, &line[1].kind, &line[2].kind, &line[3].kind]
+            {
+                if u == "use" && a == "as" {
+                    self.namespaces.insert(alias.clone(), Vec::new());
+                }
+            }
+        }
         let mut file = File::default();
         let mut errors = Vec::new();
         loop {
@@ -443,6 +454,13 @@ impl Parser<'_> {
             match declared {
                 Ok(true) => {}
                 Ok(false) => {
+                    for u in &mut file.uses {
+                        if let Some(called) =
+                            (u.namespace.as_ref()).and_then(|alias| self.namespaces.get(alias))
+                        {
+                            u.names.clone_from(called);
+                        }
+                    }
                     let declared = |name: &str| {
                         file.fns.iter().any(|f| f.name == name)
                             || file.shapes.iter().any(|s| s.name == name)
@@ -766,24 +784,53 @@ impl Parser<'_> {
         Ok(true)
     }
 
-    /// `use A, B as C from "./file.contract"` (LLP 1017 P8, LLP 1091 D2).
+    /// The name `alias.member` that a call through a `use * as alias` line has in this file.
+    fn namespace_member(&mut self, alias: &str, member: String, span: Span) -> String {
+        let local = format!("{alias}.{member}");
+        if let Some(called) = self.namespaces.get_mut(alias) {
+            if !called.iter().any(|n| n.name == member) {
+                called.push(UseName {
+                    name: member,
+                    alias: Some(local.clone()),
+                    span,
+                });
+            }
+        }
+        local
+    }
+
+    /// Refuse `alias.member` where it is not a call. The `.` is the next token.
+    fn namespace_only_calls<T>(&mut self, alias: &str) -> R<T> {
+        self.bump();
+        let (member, _) = self.field_name()?;
+        Err(self.not_a_call(alias, &member))
+    }
+
+    #[cold]
+    fn not_a_call(&self, alias: &str, member: &str) -> SyntaxError {
+        SyntaxError {
+            id: "contract-use-namespace",
+            message: format!("`{alias}`, from `use * as {alias}`, can only be called through, as in `{alias}.{member}(…)` in an expression or an action: import a component, a style or a type by name, as in `use {member} from …`"),
+            span: self.tokens[self.pos - 1].span,
+        }
+    }
+
+    /// `use A, B as C from "./file.contract"` (LLP 1017 P8, LLP 1091 D2), or
+    /// `use * as alias from "./file.contract"`.
     /// Only a `.contract` file may be used: no TypeScript, no behaviours —
     /// data comes from the app's data source and formatting from the roster
     /// or a `fn` (LLP 1004 D4).
     fn use_decl(&mut self) -> R<UseDecl> {
         let span = self.expect_word("use")?;
+        let mut namespace = None;
         let names = if self.at_punct("{") {
             self.parse_grouped_use_names(span)?
         } else if self.eat_punct("*") {
             self.expect_word("as")?;
             let (alias, alias_span) = self.ident()?;
             self.names.names.insert(span, alias_span);
-            self.namespaces.insert(alias.clone());
-            vec![UseName {
-                name: "*".into(),
-                alias: Some(alias),
-                span: alias_span,
-            }]
+            namespace = Some(alias);
+            Vec::new()
         } else {
             let mut names = Vec::new();
             loop {
@@ -852,6 +899,7 @@ impl Parser<'_> {
         self.newline()?;
         Ok(UseDecl {
             names,
+            namespace,
             path,
             by_platform,
             span,
@@ -1148,7 +1196,10 @@ impl Parser<'_> {
                 span,
             });
         }
-        let name = if name.contains('-') && self.eat_punct(".") {
+        let name = if self.namespaces.contains_key(&name) && self.eat_punct(".") {
+            let (member, at) = self.ident()?;
+            self.namespace_member(&name, member, at)
+        } else if name.contains('-') && self.eat_punct(".") {
             format!("{name}.{}", self.ident()?.0)
         } else {
             name
@@ -1236,6 +1287,11 @@ impl Parser<'_> {
                     "`{word}=` continues an element's attributes only on a line indented deeper than the element's; a child begins with a tag or component name"
                 ),
             );
+        }
+        if matches!(self.peek2(), TokenKind::Punct(".")) && self.namespaces.contains_key(word_ref) {
+            let alias = word_ref.clone();
+            self.bump();
+            return self.namespace_only_calls(&alias);
         }
         match word_ref.as_str() {
             // @ref LLP 1035.005.000 D9 — `provide` is a component section;

@@ -98,6 +98,7 @@ pub(crate) fn read(
                 if !names.is_empty() {
                     file.uses.push(UseDecl {
                         names,
+                        namespace: None,
                         path: crate::module_targets::relative_source_root(dir, implementation)
                             .map(|relative| {
                                 let prefix = if relative.starts_with("..") { "" } else { "./" };
