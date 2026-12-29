@@ -26,6 +26,8 @@ struct Body {
     ops: Vec<Instruction>,
     params: Vec<TypeKind>,
     result: TypeKind,
+    /// The caller's list counter and callback loop, when the body can borrow them.
+    step_args: Option<&'static str>,
     /// The calls inside it, in order of their starts, an outer one before those inside it.
     calls: Vec<Call>,
 }
@@ -43,6 +45,7 @@ pub(crate) type Printed = BTreeMap<String, Function>;
 #[derive(Clone)]
 pub(crate) struct Function {
     definition: String,
+    steps: &'static str,
     helpers: Helpers,
     traps: bool,
     refuses: bool,
@@ -71,6 +74,25 @@ fn closed(i: &Instruction) -> bool {
 
 fn same(a: &Instruction, b: &Instruction) -> bool {
     (a.pc, a.op, a.args) == (b.pc, b.op, b.args) && a.number.to_bits() == b.number.to_bits()
+}
+
+const EACH: &str = "$step,$each,";
+
+// Nested calls are still expanded here. Split also reads the remaining
+// allowance before it charges the pieces, so leave that body in place.
+fn step_args(ops: &[Instruction]) -> Option<&'static str> {
+    let mut args = "";
+    for i in ops {
+        if i.op == Opcode::Call && i.args[0] == Stdlib::Split as u64 {
+            return None;
+        }
+        if matches!(i.op, Opcode::Map | Opcode::Filter) {
+            args = EACH;
+        } else if args.is_empty() && super::printer::steps_list(i) {
+            args = "$step,";
+        }
+    }
+    Some(args)
 }
 
 impl Body {
@@ -117,6 +139,7 @@ impl Body {
             })
             .collect::<Option<_>>()?;
         Some(Self {
+            step_args: step_args(&body),
             ops: body,
             params: note.params.iter().map(|p| p.2).collect(),
             result: note.result,
@@ -234,7 +257,7 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
         for (id, body) in bodies.all.iter().enumerate().rev() {
             let uses = prints[id];
             if uses > 1 {
-                let length = function(&probe, bodies, id, ordered).map_or(0, |(name, _)| {
+                let length = function(&probe, bodies, id, ordered, false).map_or(0, |(name, _)| {
                     probe.facts.printed_fns.borrow()[&name].definition.len()
                 });
                 let call = "f00(),".len() + 2 * body.params.len();
@@ -254,16 +277,32 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
 }
 
 /// The function of a selected body, printed on its first use.
-fn function(plan: &Plan, bodies: &Bodies, id: usize, ordered: bool) -> Option<(String, Function)> {
+fn function(
+    plan: &Plan,
+    bodies: &Bodies,
+    id: usize,
+    ordered: bool,
+    counted: bool,
+) -> Option<(String, Function)> {
     let place = selected(plan).get(id).copied().flatten()?;
     let body = &bodies.all[id];
-    let refuses = ordered
-        && body
-            .ops
-            .iter()
-            .any(|i| super::printer::ordered_instruction(plan, i));
-    // A read that settles a refusal in place needs the checked body. Another read keeps its own.
-    let name = format!("{}{place}", if refuses { "f" } else { "g" });
+    let steps = if counted { body.step_args? } else { "" };
+    let step_arg = !steps.is_empty();
+    if step_arg && !ordered {
+        return None;
+    }
+    let refuses = step_arg
+        || ordered
+            && body
+                .ops
+                .iter()
+                .any(|i| super::printer::ordered_instruction(plan, i));
+    // A body can have plain, checked and list-counted callers on the same page.
+    let name = match (step_arg, refuses) {
+        (true, _) => format!("F{place}"),
+        (_, true) => format!("f{place}"),
+        _ => format!("g{place}"),
+    };
     if let Some(known) = plan.facts.printed_fns.borrow().get(&name) {
         return Some((name, known.clone()));
     }
@@ -282,6 +321,7 @@ fn function(plan: &Plan, bodies: &Bodies, id: usize, ordered: bool) -> Option<(S
         turns: ordered,
         ordered,
         shares_fns: true,
+        step_arg,
         ..Scope::default()
     };
     let helpers = plan.facts.expr_helpers.take();
@@ -311,7 +351,8 @@ fn function(plan: &Plan, bodies: &Bodies, id: usize, ordered: bool) -> Option<(S
         .and_then(|js| js.strip_suffix(")()"));
     let js = statements.filter(|_| refuses).unwrap_or(&js);
     let function = Function {
-        definition: format!("const {name}=({params})=>{js};"),
+        steps,
+        definition: format!("const {name}=({steps}{params})=>{js};"),
         helpers: used,
         traps,
         refuses,
@@ -368,7 +409,9 @@ impl Call {
         plan: &Plan,
         locals: &[Entry],
         ordered: bool,
+        counted: bool,
         traps: &mut bool,
+        each: &mut bool,
     ) -> Checked<Option<(Entry, bool)>> {
         let mut args = Vec::with_capacity(self.args.len());
         for &(op, id) in &self.args {
@@ -385,28 +428,30 @@ impl Call {
             return Ok(None);
         }
         let bodies = bodies(plan).expect("a noted call");
-        let Some((name, function)) = function(plan, bodies, self.body, ordered) else {
+        let Some((name, function)) = function(plan, bodies, self.body, ordered, counted) else {
             return Ok(None);
         };
         *traps |= function.traps;
         let helpers = &plan.facts.expr_helpers;
         helpers.set(helpers.get().union(function.helpers));
         let args = crate::resource::comma(args.iter().map(|arg| arg.js.as_str()));
+        let step = function.steps;
+        *each |= step == EACH;
         let result = bodies.all[self.body].result;
         Ok(Some((
-            typed(format!("{name}({args})"), result),
+            typed(format!("{name}({step}{args})"), result),
             function.refuses,
         )))
     }
 }
 
-/// A shared call is `fN(` or `gN(` with a decimal index. Skip property names
+/// A shared call is `fN(`, `FN(` or `gN(` with a decimal index. Skip property names
 /// and suffixes of longer identifiers.
 fn shared_calls(script: &str) -> impl Iterator<Item = &str> {
     script.match_indices('(').filter_map(|(end, _)| {
         let left = &script[..end];
         let head = left.trim_end_matches(|c: char| c.is_ascii_digit());
-        let before = head.strip_suffix(['f', 'g'])?;
+        let before = head.strip_suffix(['f', 'F', 'g'])?;
         let joined =
             before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
         (!joined && head.len() < end).then_some(&left[before.len()..])
@@ -439,6 +484,10 @@ pub(crate) fn definitions(plan: &Plan, scripts: &[&str]) -> String {
 
 #[test]
 fn shared_calls_are_separate_names() {
-    let script = "f0(g12(x)) + x.f1(x) + _g2(x) + $f0(x) + λg0(x) + f4g2(x) + g(x) + g3 (x)";
-    assert_eq!(shared_calls(script).collect::<Vec<_>>(), ["f0", "g12"]);
+    let script =
+        "f0(g12(F3(x))) + x.F7(x) + x.f1(x) + _g2(x) + $f0(x) + λg0(x) + f4g2(x) + g(x) + g3 (x)";
+    assert_eq!(
+        shared_calls(script).collect::<Vec<_>>(),
+        ["f0", "g12", "F3"]
+    );
 }

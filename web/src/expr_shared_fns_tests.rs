@@ -21,7 +21,7 @@ fn shared(html: &str) -> Vec<&str> {
     let starts = html.match_indices("const ").filter(|(at, _)| {
         let name = html[at + 6..].split('=').next().unwrap();
         name.len() > 1
-            && name.starts_with(['f', 'g'])
+            && name.starts_with(['f', 'F', 'g'])
             && name[1..].bytes().all(|b| b.is_ascii_digit())
     });
     starts.map(|(at, _)| &html[at + 6..]).collect()
@@ -469,9 +469,29 @@ component App:
     assert_eq!(script.matches("are more than three").count(), 1, "{script}");
 }
 
+#[test]
+fn an_action_that_joins_lists_shares_a_function_without_list_steps() {
+    let source = r#"fn label(day: number, i: number) -> string =
+  day < 5 ? `Booking ${i} for day ${day}: tickets available` : `Booking ${i} for day ${day}: check dates`
+component App:
+  state day = 1
+  state labels: string[] = []
+  action advance:
+    labels = labels.concat([label(day, 0), label(day, 1), label(day, 2)])
+    day = day + 1
+  view:
+    column:
+      button "Advance" press=advance
+      text labels.join(",")
+"#;
+    let html = build(source).unwrap();
+    assert_eq!(html.matches("tickets available").count(), 1);
+    assert_eq!(shared(&html).len(), 1);
+}
+
 /// An action that joins lists counts every step of its turn, also those of a function it calls.
 #[test]
-fn an_action_that_counts_its_steps_prints_the_body_in_place() {
+fn a_shared_list_function_charges_the_callers_counter() {
     let source = r#"fn marks(n: number) -> number[] = range(n).map(i => i * 7919).filter(i => i >= 0)
 
 component App:
@@ -487,10 +507,12 @@ component App:
   action add:
     samples = JOIN
 "#;
-    for (join, called) in [("marks(n)", true), ("samples.concat(marks(n))", false)] {
+    for (join, counted) in [("marks(n)", false), ("samples.concat(marks(n))", true)] {
         let html = build(&source.replace("JOIN", join)).unwrap();
         // An action refuses what a derive does not, so it calls a function of its own.
-        assert_eq!(html.contains("f0("), called, "{join}");
+        assert_eq!(html.contains("f0("), !counted, "{join}");
+        assert_eq!(html.contains("F0($step,$each,"), counted, "{join}");
+        assert_eq!(html.matches("let $left=").count(), usize::from(counted));
         assert_eq!(html.matches("7919").count(), 2, "{join}");
     }
 }

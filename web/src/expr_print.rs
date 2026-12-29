@@ -500,24 +500,26 @@ pub(super) fn joins_lists(i: &Instruction) -> bool {
     i.op == Opcode::Call && i.args[0] == Stdlib::Concat as u64
 }
 
+pub(super) fn steps_list(i: &Instruction) -> bool {
+    matches!(i.op, Opcode::Map | Opcode::Filter)
+        || i.op == Opcode::Call
+            && Stdlib::from_wire(i.args[0] as u8).is_some_and(stdlib_list_stepped)
+}
+
 // Each evaluation gets one counter, shared by calls and their nested callbacks. Only a page of
 // a resource has a limit on the size of a value.
 pub(super) fn list_budget(ops: &[Instruction], page: bool, each: bool) -> String {
     let mut out = String::new();
-    let callbacks = ops
-        .iter()
-        .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter));
-    if callbacks
-        || ops.iter().any(|i| {
-            i.op == Opcode::Call
-                && Stdlib::from_wire(i.args[0] as u8).is_some_and(stdlib_list_stepped)
-        })
-    {
+    if ops.iter().any(steps_list) {
         out.push_str(
             "let $left=pageSteps;const $step=n=>{if(($left-=n)<0)throw Error('IterationLimit');};",
         );
     }
-    if callbacks && each {
+    if each
+        && ops
+            .iter()
+            .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter))
+    {
         out.push_str(concat!(
             "const $each=(items,filter,fn)=>{let size;const kept=[];",
             "for(let i=0;i<items.length;i++){$step(1);const v=fn(items[i],i);",

@@ -89,6 +89,8 @@ pub(crate) struct Scope {
     fn_arity: u16,
     /// The script lands beside the page's functions, so it can call them.
     pub(crate) shares_fns: bool,
+    // A shared function can charge list operations to its caller.
+    step_arg: bool,
     initializing: bool,
     pub turns: bool,
     proofs: Option<std::rc::Rc<analysis::ProofCache>>,
