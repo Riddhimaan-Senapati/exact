@@ -157,3 +157,21 @@ fn a_departure_leaves_the_other_blocks_shared() {
     // The first and the last block change, and each joins its neighbour.
     assert_eq!(shared_after(vec![0, ROWS - 2]), 16);
 }
+
+#[test]
+fn a_large_middle_batch_replaces_rows_and_preserves_the_neighbouring_blocks() {
+    let mut rows = Rows::new();
+    let (held, bytes) = batch(&mut Random(1), (1..=256).map(|key| key * 128));
+    Texts { utf8: &bytes, validated: None }.put(&mut rows, &held);
+    let before = rows.clone();
+    let mut expected: Map = before.iter().map(|(k, v)| (*k, v.clone())).collect();
+
+    // Between the first and third blocks, replace some held rows and add many new ones.
+    let (incoming, bytes) = batch(&mut Random(2), 8200..12300);
+    let texts = Texts { utf8: &bytes, validated: None };
+    texts.put(&mut rows, &incoming);
+    expected.extend(incoming.iter().map(|row| texts.pair(row)));
+    check(&rows, &expected);
+    assert_eq!(rows.span(0).address, before.span(0).address);
+    assert_eq!(rows.span(rows.blocks() - 1).address, before.span(3).address);
+}
