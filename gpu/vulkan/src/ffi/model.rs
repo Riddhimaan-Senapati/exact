@@ -28,7 +28,7 @@ pub enum Model {
     RenderPass1,
     /// The executing driver without optional format features the tables let a device lack:
     /// blending of `R8_UNORM`, attachment use of `R16G16B16A16_SFLOAT`, vertex fetch of
-    /// `R32G32B32_SFLOAT` and linear filtering of `D32_SFLOAT`.
+    /// `R32G32B32_SFLOAT` and linear filtering of `D16_UNORM` and `D32_SFLOAT`.
     NarrowFormats,
 }
 
@@ -47,6 +47,7 @@ thread_local! {
     static REFUSED_CACHE: RefCell<Option<vk::Result>> = const { RefCell::new(None) };
     static MATCHED: RefCell<Matched> = const { RefCell::new(Matched::NONE) };
     static COLD: RefCell<bool> = const { RefCell::new(false) };
+    static STRICT_SPARSE: RefCell<bool> = const { RefCell::new(false) };
 }
 
 /// Respects in which `corpus::probe` makes what this executor hands the driver match what the
@@ -138,6 +139,13 @@ pub fn open_cold(cold: bool) {
 
 pub fn cold() -> bool {
     COLD.with(|c| *c.borrow())
+}
+
+/// The devices this thread opens next claim strict sparse residency, so that a software driver
+/// that only lacks zero reads from unmapped pages runs the sparse paths.
+#[cfg_attr(not(feature = "surface-tests"), allow(dead_code))]
+pub fn claim_strict_sparse(on: bool) {
+    STRICT_SPARSE.with(|s| *s.borrow_mut() = on);
 }
 
 /// The next device this thread opens with saved pipeline cache bytes has them refused with
@@ -263,6 +271,8 @@ impl Model {
             max_descriptor_set_samplers = 96,
             max_descriptor_set_uniform_buffers = 72,
             max_descriptor_set_storage_buffers = 24,
+            max_descriptor_set_uniform_buffers_dynamic = 8,
+            max_descriptor_set_storage_buffers_dynamic = 4,
             max_descriptor_set_sampled_images = 96,
             max_uniform_buffer_range = 16384,
             max_storage_buffer_range = 1 << 27,
@@ -288,9 +298,7 @@ impl Model {
         }
     }
 
-    /// The features the model gives a format: the mandatory set for Vulkan 1.1's tables, and
-    /// for the Adreno model, depth attachment and linear filtering of `D32_SFLOAT`, which its
-    /// corpus run used.
+    /// Both minimum profiles use D16 and D32 depth attachments without linear filtering.
     fn format(self, format: vk::Format) -> (F, F) {
         if self == Self::NarrowFormats {
             let all = F::from_raw(!0);
@@ -298,7 +306,9 @@ impl Model {
                 vk::Format::R8_UNORM => (all & !F::COLOR_ATTACHMENT_BLEND, all),
                 vk::Format::R16G16B16A16_SFLOAT => (all & !F::COLOR_ATTACHMENT, all),
                 vk::Format::R32G32B32_SFLOAT => (all, all & !F::VERTEX_BUFFER),
-                vk::Format::D32_SFLOAT => (all & !F::SAMPLED_IMAGE_FILTER_LINEAR, all),
+                vk::Format::D32_SFLOAT | vk::Format::D16_UNORM => {
+                    (all & !F::SAMPLED_IMAGE_FILTER_LINEAR, all)
+                }
                 _ => (all, all),
             };
         }
@@ -320,16 +330,9 @@ impl Model {
             vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => {
                 (color, F::empty())
             }
-            vk::Format::D32_SFLOAT if self == Self::Adreno620 => (
-                transfer
-                    | F::SAMPLED_IMAGE
-                    | F::SAMPLED_IMAGE_FILTER_LINEAR
-                    | F::DEPTH_STENCIL_ATTACHMENT,
-                F::empty(),
-            ),
             // Depth attachment is mandatory for X8_D24 or D32_SFLOAT; this model takes
             // D32_SFLOAT. Linear filtering of it is optional.
-            vk::Format::D32_SFLOAT => (
+            vk::Format::D32_SFLOAT | vk::Format::D16_UNORM => (
                 transfer | F::SAMPLED_IMAGE | F::BLIT_SRC | F::DEPTH_STENCIL_ATTACHMENT,
                 F::empty(),
             ),
@@ -352,6 +355,9 @@ pub fn adapter(
         *features = m.features(features);
         m.limits(&mut properties.limits);
         properties.api_version = properties.api_version.min(m.api());
+    }
+    if STRICT_SPARSE.with(|s| *s.borrow()) {
+        properties.sparse_properties.residency_non_resident_strict = vk::TRUE;
     }
     properties
 }
@@ -390,7 +396,7 @@ fn image_counts(m: Model, format: vk::Format, usage: vk::ImageUsageFlags) -> vk:
         ..Default::default()
     };
     m.limits(&mut l);
-    let depth = format == vk::Format::D32_SFLOAT;
+    let depth = matches!(format, vk::Format::D32_SFLOAT | vk::Format::D16_UNORM);
     let mut counts = vk::SampleCountFlags::from_raw(!0);
     if usage.contains(vk::ImageUsageFlags::SAMPLED) {
         counts &= if depth {
@@ -656,8 +662,8 @@ pub fn index(kind: vk::IndexType) {
     }
 }
 
-/// The boundary of a draw: a linear sampler and an image without linear filtering bound
-/// together for the pipeline.
+/// Check the bound groups again at the driver boundary. Only ordinary linear samplers
+/// require linear filtering on the images.
 pub fn sampling<'a>(groups: impl Iterator<Item = &'a crate::resources::Group>) {
     // The model is asked for at the first image: a draw that samples none reads no
     // selection, so the frame reading's 2,000 draws read the environment 0 times.

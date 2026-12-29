@@ -1,27 +1,27 @@
 use super::*;
 
-pub(in crate::desktop) fn work<const MOTION: bool, H: Http>(
+pub(in crate::desktop) fn work<const MOTION: bool, C: crate::Calls + 'static, H: Http + 'static>(
     plan: exact_plan::Plan,
     reorder: bool,
-    services: (impl crate::Calls, H),
     catalogue: vector::Catalogue,
-    images: api::Images,
-    font: text::Font,
-    channels: Channels,
-) -> Result<(), String> {
-    work_session::<MOTION, H>(
-        plan,
-        reorder,
-        services,
-        catalogue,
-        images,
-        font,
-        channels,
-        #[cfg(feature = "facts")]
-        None,
-        #[cfg(feature = "activities")]
-        None,
-    )
+    open: impl FnOnce(&exact_plan::Plan) -> Result<(api::Images, C, H), String> + Send + 'static,
+) -> impl FnOnce(text::Font, Channels) -> Result<(), String> + Send + 'static {
+    move |font, channels| {
+        let (images, calls, http) = open(&plan)?;
+        work_session::<MOTION, H>(
+            plan,
+            reorder,
+            (calls, http),
+            catalogue,
+            images,
+            font,
+            channels,
+            #[cfg(feature = "facts")]
+            None,
+            #[cfg(feature = "activities")]
+            None,
+        )
+    }
 }
 
 pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
@@ -31,12 +31,12 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     catalogue: vector::Catalogue,
     images: api::Images,
     font: text::Font,
-    channels: Channels,
+    mut channels: Channels,
     #[cfg(feature = "facts")] installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
     #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
     #[cfg(feature = "commands")]
-    let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
+    let mut focused = (channels.commands && api::reads_page(&plan)).then_some(false);
     #[cfg(feature = "commands")]
     let mut early = Vec::new();
     // Resolve fonts and fixed image reductions while GTK opens the window.
@@ -47,8 +47,11 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
             Ok(Action::Size(w, h)) => break (w, h),
             // A sibling may finish a submission before this window maps.
             Ok(Action::Wake) => continue,
+            Ok(action @ (Action::Appearance(_) | Action::Screen(_))) => {
+                channels.seen.hear(&action);
+            }
             #[cfg(feature = "commands")]
-            Ok(Action::Active(value)) => focused = value,
+            Ok(Action::Active(value)) => focused = Some(value),
             #[cfg(feature = "commands")]
             Ok(Action::Open(epoch, url)) => early.push((epoch, url)),
             _ => return Ok(()),
@@ -69,6 +72,19 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
         channels.entry.url(),
         |_: &mut exact_core_engine::CoreEngine| {},
     );
+    let (id, url, attach) = start;
+    let start = (id, url, |engine: &mut exact_core_engine::CoreEngine| {
+        // Attach after installing the store so the engine can share it across windows.
+        if let Some(store) = &channels.settings {
+            engine.set_root_settings(store.clone());
+        }
+        // The first requests can depend on what the window reports.
+        let now = engine.viewport_sample().preferences;
+        if let Some(next) = channels.seen.facts().news(now) {
+            engine.resize_preferences(next);
+        }
+        attach(engine);
+    });
     #[cfg(feature = "wall-clock")]
     let wall = wall::Clock::new(&plan)?;
     #[cfg(feature = "facts")]
@@ -98,7 +114,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     #[cfg(feature = "clipboard")]
     let links = api::providers::links(&plan);
     #[cfg(not(feature = "clipboard"))]
-    let links = api::desktop_links();
+    let links = api::window_links(&plan);
     let symbol_size = font.row;
     #[cfg(feature = "commands")]
     let Some(turn) = ticket.enter()?
@@ -114,10 +130,20 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
         links,
         Box::new(measure.unwrap_or_else(|| font.measurer())),
     )?;
+    #[cfg(feature = "commands")]
+    if exact_core_plan::uses_range_frame(host.engine.plan()) {
+        let reader = native::ranges::reader(channels.frames.clone());
+        host.engine.read_ranges(reader);
+    }
     #[cfg(feature = "activities")]
     {
         host.activities = activities;
     }
+    #[cfg(feature = "event-streams")]
+    host.read_streams(crate::event_streams::Declared {
+        rows: std::mem::take(&mut channels.streams),
+        interrupt: |_| {},
+    });
     host.take_native_aim();
     // GTK may have replaced its requested size while the session opened.
     // Stop at the first other input and never wait for another allocation.
@@ -144,7 +170,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
         host.wall = wall;
         host.wall
             .as_ref()
-            .map_or_else(Instant::now, |clock| clock.origin)
+            .map_or_else(Instant::now, |clock| clock.poll.origin)
     };
     #[cfg(not(feature = "wall-clock"))]
     let origin = Instant::now();

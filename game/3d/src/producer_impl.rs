@@ -185,8 +185,9 @@ impl $($generic)* Producer for Solids<$mode> {
             bounce.register(r, &mut self.light, &initial);
         }
         if let Some((mut effects, hooks)) = self.effects.take() {
-            use crate::SurfacePattern::{TimberX, TimberY, TimberZ};
-            effects.timber = self.materials.iter().any(|(m, _)| matches!(m.pattern, TimberX | TimberY | TimberZ));
+            for (material, _) in &self.materials {
+                effects.include(material.pattern);
+            }
             (hooks.register)(&mut effects, r, &mut self.light, &initial);
             self.effects = Some((effects, hooks));
         }
@@ -198,7 +199,12 @@ impl $($generic)* Producer for Solids<$mode> {
             (hooks.register)(&mut ibl, r, &mut self.light, &initial);
             self.ibl = Some((ibl, hooks));
         }
-        exact_game_render_core::shader_baked_or!(r, self.text());
+        #[cfg(not(exact_baked_shaders))]
+        let text = self.text();
+        if let Some(surface) = self.surface.take() {
+            surface.register(r);
+        }
+        exact_game_render_core::shader_baked_or!(r, text);
         if self.fault(SolidsFault::RewriteEachSync) {
             r.poses();
         }

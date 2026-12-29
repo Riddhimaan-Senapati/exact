@@ -412,9 +412,9 @@ pub fn solve_closure(
             };
 
             let target_support = provider.targets.iter().find(|t| t.target == plan.target);
-            match target_support {
-                Some(ts) if ts.refusal_for_slice(slice_name).is_none() => {}
-                Some(ts) => {
+            match target_support.map(|ts| schema.slice_refusal(ts, slice_name)) {
+                Some(None) => {}
+                Some(Some(reason)) => {
                     errors.push(ClosureError {
                         code: "module.closure.declared-refusal",
                         subject: format!("{pkg}:{}:{}", provider.name, slice_name),
@@ -422,7 +422,7 @@ pub fn solve_closure(
                             "provider {:?} refuses target {}: {}",
                             provider.name,
                             plan.target.as_str(),
-                            ts.refusal_reason.as_deref().unwrap_or("unsupported")
+                            reason
                         ),
                         fix: "select a supported provider for this target or guard the call".into(),
                     });
@@ -465,10 +465,23 @@ pub fn solve_closure(
                 .iter()
                 .chain(provider.required_config_keys.iter())
             {
-                let present = pkg_cfg
+                let value = pkg_cfg
                     .and_then(|m| m.get(key))
-                    .is_some_and(|v| !v.trim().is_empty());
-                if !present {
+                    .filter(|v| !v.trim().is_empty());
+                if pkg == crate::local::NOTIFICATIONS && key == crate::local::WEB_VAPID {
+                    if plan.target != Target::Web {
+                        continue;
+                    }
+                    if value.is_some_and(|v| !crate::local::vapid_encoding(v)) {
+                        errors.push(ClosureError {
+                            code: "module.closure.invalid-config",
+                            subject: format!("{pkg}:{}:{key}", provider.name),
+                            message: "Invalid Web Push VAPID public key encoding".into(),
+                            fix: format!("Set {key} for {pkg} to {}.", crate::local::VAPID_FORMAT),
+                        });
+                    }
+                }
+                if value.is_none() {
                     errors.push(ClosureError {
                         code: "module.closure.missing-config",
                         subject: format!("{pkg}:{}:{key}", provider.name),

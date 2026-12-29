@@ -17,7 +17,26 @@ fn tables() -> Tables {
         .insert(1, (Label::new(1), "Favourite".into()));
     t
 }
-pub fn cases() -> Vec<Value> {
+// The UIKit product reads the native catalogue. Its image rows have the same
+// indices and payloads, but the decoder also requires the native arrays.
+pub fn product_cases() -> Vec<Value> {
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../scene/tables/scene.json")).unwrap();
+    let mut cases = cases();
+    for case in &mut cases {
+        let revision = &mut case["revision"];
+        revision["header"]["schema"] = schema["native_version"].clone();
+        for table in schema["tables"].as_array().unwrap() {
+            let rows = table["rows"].as_str().unwrap();
+            if table["feature"] == "native" && revision.get(rows).is_none() {
+                revision[rows] = json!([]);
+            }
+        }
+    }
+    cases
+}
+
+fn cases() -> Vec<Value> {
     // Identity is exercised by retirement/replacement; arena ranges are produced from strings.
     let ImageSource {
         node: _,
@@ -58,6 +77,7 @@ pub fn cases() -> Vec<Value> {
         "symbol_ink",
         "symbol_rendering",
         "palette_count",
+        "symbol_value",
         "palette_1_light",
         "palette_1_dark",
         "palette_1_role",
@@ -70,8 +90,15 @@ pub fn cases() -> Vec<Value> {
     ] {
         for action in ["set", "change", "remove"] {
             let mut t = tables();
-            let style =
-                ImageStyle::for_image(1, 2, 0, Some([0xff0000ff, 0x00ff00ff]), 0, 0, &[]).unwrap();
+            let style = ImageStyle::for_image(
+                1,
+                2,
+                0,
+                Some([0xff0000ff, 0x00ff00ff]),
+                0,
+                Default::default(),
+            )
+            .unwrap();
             t.sides.imagery.insert(1, (style, String::new()));
             let change = action == "change";
             let remove = action == "remove";
@@ -112,7 +139,10 @@ pub fn cases() -> Vec<Value> {
                     let row = &mut t.sides.imagery.get_mut(&1).unwrap().0;
                     match field {
                         "symbol_ink" => row.symbol_ink = if change { 2 } else { 1 },
-                        "symbol_rendering" => row.symbol_rendering = if change { 2 } else { 1 },
+                        "symbol_rendering" => row.symbol_rendering = if change { 6 } else { 2 },
+                        "symbol_value" => {
+                            row.palette_count = if change { (1f32.to_bits() + 1) << 2 } else { 4 }
+                        }
                         "palette_count" => row.palette_count = if change { 2 } else { 1 },
                         "palette_1_light" => row.palette_1_light = if change { 2 } else { 1 },
                         "palette_1_dark" => row.palette_1_dark = if change { 2 } else { 1 },
@@ -141,9 +171,10 @@ pub fn cases() -> Vec<Value> {
     let mut producer = Producer::new(1, 1).unwrap();
     let mut cases = Vec::new();
     for (index, t) in states.into_iter().enumerate() {
-        let Some(revision) = producer.next(t).unwrap() else {
-            continue;
-        };
+        let revision = producer
+            .next(t)
+            .unwrap()
+            .expect("each image case changes a row");
         producer
             .acknowledge(&Acknowledgement::new(1, revision.header.revision, 1))
             .unwrap();
@@ -157,7 +188,6 @@ fn image_schema_cases_accept_their_generated_rows_through_the_c_consumer() {
     assert!(cases.len() >= 22);
     unsafe {
         let held = exact_apple_images::snapshot::exact_snapshot_create();
-        let mut accepted = 0;
         let mut expected = Snapshot::default();
         for case in cases {
             let bytes = serde_json::to_vec(&case["revision"]).unwrap();
@@ -189,12 +219,36 @@ fn image_schema_cases_accept_their_generated_rows_through_the_c_consumer() {
                 expected.row::<ImageStyle>(1).map(|(r, _)| r)
             );
             exact_apple_images::revision::exact_revision_release(r);
-            accepted += 1;
         }
-        assert!(
-            accepted >= 22,
-            "every generated image case must be accepted"
-        );
         exact_apple_images::snapshot::exact_snapshot_free(held);
     }
+}
+
+#[test]
+fn symbol_replacement_shares_the_rendering_word_only_on_symbols() {
+    fn style(symbol: (u32, u32, &[[u32; 3]])) -> Option<ImageStyle> {
+        ImageStyle::for_image(1, 0, 0, None, 0, symbol)
+    }
+    let mut paint = exact_core_plan::paint::PaintInputs::default();
+    assert!(style(paint.symbol(2)).is_none());
+    paint.symbol_value = 1;
+    assert!(style(paint.symbol(1)).is_none());
+    assert_eq!(style(paint.symbol(2)).unwrap().palette_count, 4);
+    paint.symbol_value = 0;
+    paint.symbol_replace = true;
+    assert!(style(paint.symbol(1)).is_none());
+    assert_eq!(style(paint.symbol(2)).unwrap().symbol_rendering, 4);
+    paint.symbol_rendering = 2;
+    paint.symbol_palette = Some([[1, 2, 0], [3, 4, 0]].into());
+    paint.symbol_value = 1f32.to_bits() + 1;
+    let row = style(paint.symbol(2)).unwrap();
+    assert_eq!(row.palette_count >> 2, paint.symbol_value);
+    assert_eq!(
+        (
+            row.symbol_rendering,
+            row.palette_count & 3,
+            row.palette_2_light
+        ),
+        (6, 2, 3)
+    );
 }

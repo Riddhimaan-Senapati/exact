@@ -1,6 +1,6 @@
 use super::*;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpStream};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let now = SystemTime::now()
@@ -10,6 +10,30 @@ fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("exact3-dev-{tag}-{}-{now}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn a_mac_build_removes_the_host_that_it_replaces_and_nothing_else() {
+    let cache = tempfile::tempdir().unwrap();
+    let place = |name: &str, plan: &str| {
+        let bundle = cache.path().join(name);
+        fs::create_dir_all(bundle.join("Contents/Resources")).unwrap();
+        fs::write(bundle.join("Contents/Resources").join(plan), "").unwrap();
+        bundle
+    };
+    let built = place("Notes.app", "plan.bin");
+    let kept = [
+        built.clone(),
+        place("Other.app", "main.nib"),
+        place("ExactDevHost.app.gen-3", "plan.bin"),
+    ];
+    let replaced = [
+        place("ExactDevHost.app", "plan.bin"),
+        place("Earlier.app", "origin.plan"),
+    ];
+    remove_older_hosts(cache.path(), &built);
+    assert!(kept.iter().all(|bundle| bundle.is_dir()));
+    assert!(replaced.iter().all(|bundle| !bundle.exists()));
 }
 
 #[test]
@@ -44,14 +68,24 @@ pub(super) fn replace_preserving_time(staged: &Path, path: &Path) {
 }
 
 pub(super) fn http_get(port: u16, path: &str) -> (u16, String, String) {
-    http_get_on(TcpStream::connect(("127.0.0.1", port)).unwrap(), path)
+    http_request(
+        TcpStream::connect(("127.0.0.1", port)).unwrap(),
+        "GET",
+        path,
+        "",
+    )
 }
 
-fn http_get_on(mut stream: TcpStream, path: &str) -> (u16, String, String) {
+pub(super) fn http_request(
+    mut stream: TcpStream,
+    method: &str,
+    path: &str,
+    headers: &str,
+) -> (u16, String, String) {
     let port = stream.peer_addr().unwrap().port();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{headers}\r\n"
     )
     .unwrap();
     let mut raw = String::new();
@@ -81,6 +115,7 @@ const ROUTED_APP: &str = r#"routes nav:
   notfound render=build
   redirect "/old/:id" -> item
   redirect "/info" -> about
+  redirect "/about/index.html" -> home
 
 component Example:
   view:
@@ -101,6 +136,23 @@ fn dev_refuses_missing_app_contract() {
     let env = crate::run(&["dev".into(), "--once".into()], &dir);
     assert_eq!(env.verdict, Verdict::Usage);
     assert_eq!(env.findings[0].id, "dev.no-app");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dev_once_reports_a_contract_error_as_the_error_it_is() {
+    let dir = temp_dir("once-error");
+    let source = format!("{SAMPLE_APP}    text missing\n");
+    fs::write(dir.join("app.contract"), source).unwrap();
+    fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let out = crate::run(&["dev".into(), "--once".into()], &dir);
+    assert_eq!(out.verdict, Verdict::Findings);
+    let [finding] = out.findings.as_slice() else {
+        panic!("{:?}", out.findings)
+    };
+    assert_eq!(finding.id, "web.input-invalid");
+    assert!(finding.message.contains("`missing`"), "{finding:?}");
+    assert_eq!(finding.range.as_ref().unwrap().line, 4);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -142,7 +194,7 @@ fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
     let dir = temp_dir("routes");
     fs::write(dir.join("app.contract"), ROUTED_APP).unwrap();
     fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-    let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
+    let mut server = DevServer::bind(dir.clone(), Some(0), false).unwrap();
     let built = server.rebuild();
     assert!(built.passed, "{}", built.summary);
 
@@ -162,6 +214,7 @@ fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
     for (from, status, to) in [
         ("/%61%62%6F%75%74", 308, "/about"),
         ("/info", 302, "/about"),
+        ("/about/index.html", 302, "/"),
         ("/old/red%20bag?q=2", 302, "/items/red%20bag?q=2"),
     ] {
         let (actual, headers, _) = http_get(port, from);
@@ -180,11 +233,164 @@ fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
 }
 
 #[test]
+fn dev_server_finishes_development_scripts_across_a_rebuild() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(app.path().join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let entry = app.path().join("app.contract");
+    let mut server = DevServer::bind(app.path().into(), Some(0), false).unwrap();
+    let port = server.port();
+    let publish = |server: &mut DevServer, suffix: &str| {
+        let rows = format!("      text \"Row{suffix}\"\n").repeat(800);
+        fs::write(&entry, format!("{ROUTED_APP}{rows}")).unwrap();
+        let built = server.rebuild();
+        assert!(built.passed, "{}", built.summary);
+        let (status, _, html) = http_get(port, "/about");
+        assert_eq!(status, 200);
+        let paths: Vec<_> = html
+            .split(r#" src="/regions/"#)
+            .skip(1)
+            .map(|s| format!("/regions/{}", s.split_once('"').unwrap().0))
+            .collect();
+        assert_eq!(paths.len(), 3);
+        paths
+    };
+    let first = publish(&mut server, "");
+    let second = publish(&mut server, "s");
+    // The first document reaches its script tags after the new routes take effect.
+    let read = |path: &str| {
+        let (status, headers, script) = http_get(port, path);
+        assert_eq!(status, 200);
+        assert!(headers.contains("text/javascript"));
+        let digest = exact_static_web::chunk_api::digest(script.as_bytes());
+        assert_eq!(path, format!("/regions/{digest}.js"));
+        script
+    };
+    assert!(read(&first[0]).contains("exactInspector="));
+    assert!(read(&first[1]).contains("r.sessionHost="));
+    assert!(read(&first[2]).contains("location.reload()"));
+
+    fs::write(&entry, "component").unwrap();
+    assert!(!server.rebuild().passed);
+    assert_eq!(http_get(port, "/about").0, 500);
+    for path in first.iter().chain(&second) {
+        read(path);
+    }
+
+    publish(&mut server, " 3");
+    assert_eq!(first[2], second[2]);
+    for old in &first[..2] {
+        assert_eq!(http_get(port, old).0, 404);
+    }
+    for current in second {
+        read(&current);
+    }
+}
+
+#[test]
+fn dev_server_serves_root_files_before_a_parameter_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = r#"use dismiss from "@exact/keyboard"
+
+routes nav:
+  home "/" render=build
+  item "/:id"
+  notfound render=build
+
+component Example:
+  action hide:
+    dismiss()
+  view:
+    main:
+      if top(nav).name == "item":
+        text "Item detail"
+      else:
+        text "Home screen"
+      button "Dismiss" press=hide
+"#;
+    fs::write(dir.path().join("app.contract"), app).unwrap();
+    fs::write(
+        dir.path().join("app.json"),
+        r#"{"app":{"id":"com.exact.example","name":"Example"},"packages":["@exact/keyboard"]}"#,
+    )
+    .unwrap();
+    let mut server = DevServer::bind(dir.path().to_owned(), Some(0), false).unwrap();
+    let built = server.rebuild();
+    assert!(built.passed, "{}", built.summary);
+
+    let get = |path: &str, mime: &str| {
+        let (status, headers, body) = http_get(server.port(), path);
+        assert_eq!(status, 200, "{path}");
+        assert!(headers.contains(mime), "{path}: {headers}");
+        body
+    };
+    for path in ["/routes.json", "/%72outes.json?v=1"] {
+        let body = get(path, "application/json");
+        let routes: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert!(routes.iter().any(|row| row["pattern"] == "/:id"), "{path}");
+    }
+    let page = get("/", "text/html");
+    let scripts: Vec<_> = page
+        .split("import(\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|path| path.starts_with("/exact-"))
+        .collect();
+    assert_eq!(scripts.len(), 2, "{scripts:?}");
+    for path in scripts {
+        assert!(!get(path, "text/javascript").is_empty(), "{path}");
+    }
+    for path in [
+        "/42",
+        "/missing.mjs",
+        "/exact-pkg%2Fkeyboard%2Fkeyboard.mjs",
+        "/index.html",
+        "/INDEX.HTML",
+    ] {
+        assert!(get(path, "text/html").contains(">Item detail<"), "{path}");
+    }
+}
+
+#[test]
+fn dev_server_decodes_an_asset_path() {
+    let dir = temp_dir("encoded-asset");
+    fs::create_dir(dir.join("assets")).unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#;
+    fs::write(dir.join("assets/café + tea.svg"), svg).unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        "component Example:\n  view:\n    image \"assets/café + tea.svg?v=1\" alt=\"Drinks\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let mut server = DevServer::bind(dir.clone(), Some(0), false).unwrap();
+    let built = server.rebuild();
+    assert!(built.passed, "{}", built.summary);
+
+    let port = server.port();
+    let (_, _, html) = http_get(port, "/");
+    let start = html.find("/assets/").unwrap();
+    let (src, _) = html[start..].split_once('"').unwrap();
+    let path = exact_location::url::canonical(src);
+    let (status, _, body) = http_get(port, &path);
+    assert_eq!((status, body.as_str()), (200, svg), "{path}");
+    let twice = path.replace("%20", "%2520");
+    assert_eq!(http_get(port, &twice).0, 404, "{twice}");
+
+    // Both paths would serve the existing home page if parent segments were allowed.
+    for invalid in ["/assets/%2e%2e/index.html", "/assets%2f..%2findex.html"] {
+        assert_eq!(http_get(port, invalid).0, 404, "{invalid}");
+    }
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn dev_server_advances_version_on_error_and_recovers_on_fix() {
     let dir = temp_dir("error-recover");
     fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
     fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-    let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
+    let mut server = DevServer::bind(dir.clone(), Some(0), false).unwrap();
     let ok1 = server.rebuild();
     assert!(ok1.passed, "{}", ok1.summary);
 
@@ -222,6 +428,40 @@ fn dev_server_advances_version_on_error_and_recovers_on_fix() {
 }
 
 #[test]
+fn a_file_the_site_does_not_use_leaves_open_pages_alone() {
+    let dir = temp_dir("unread");
+    fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
+    fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let mut inputs = InputWatch::new(&dir);
+    let mut server = DevServer::bind(dir.clone(), Some(0), false).unwrap();
+    let first = server.rebuild().revision;
+    let mut save = |name: &str, text: &str| {
+        fs::write(dir.join(name), text).unwrap();
+        let mut last = None;
+        inputs.rebuild(false, |_| last = Some(server.refresh()));
+        let built = last.expect("the change was not seen");
+        let (_, _, shown) = http_get(server.port(), "/__exact_dev/version");
+        assert_eq!(shown, built.revision, "{name}");
+        (built.revision, built.repeated, built.passed)
+    };
+    assert_eq!(save("results.txt", "ok"), (first.clone(), true, true));
+
+    let (failed, repeated, passed) = save("app.contract", "component Broken\n");
+    assert!(failed != first && !repeated && !passed);
+    assert_eq!(save("results.txt", "failed"), (failed.clone(), true, false));
+
+    let (repaired, repeated, passed) = save("app.contract", SAMPLE_APP);
+    assert!(repaired != failed && !repeated && passed);
+    let renamed = SAMPLE_MANIFEST.replace("Example", "Renamed");
+    assert_ne!(save("app.json", &renamed).0, repaired);
+
+    let shown = server.refresh().revision;
+    assert_ne!(server.rebuild().revision, shown, "`r` reloads every page");
+    drop(server);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn dev_watch_detects_edits_and_new_optional_files() {
     let dir = temp_dir("watch");
     fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
@@ -236,7 +476,7 @@ fn dev_watch_detects_edits_and_new_optional_files() {
     });
     assert_eq!(builds, 2);
 
-    let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
+    let mut server = DevServer::bind(dir.clone(), Some(0), false).unwrap();
     let mut publications = Vec::new();
     fs::create_dir_all(dir.join("components/strings")).unwrap();
     inputs.rebuild(false, |_| panic!("unrelated empty directory rebuilt"));
@@ -270,30 +510,32 @@ fn dev_watch_detects_edits_and_new_optional_files() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn request_status(port: u16, raw: &[u8]) -> u16 {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let _ = stream.write_all(raw);
+    let mut resp = String::new();
+    let _ = stream.read_to_string(&mut resp);
+    resp.lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
 #[test]
 fn dev_server_enforces_host_origin_line_bounds_symlinks_and_concurrency() {
     let dir = temp_dir("hardened");
     fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
     fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-    let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
+    let mut server = DevServer::bind(dir.clone(), Some(0), false).unwrap();
     let built = server.rebuild();
     assert!(built.passed, "{}", built.summary);
     let port = server.port();
 
-    let send_raw = |raw: &[u8]| -> u16 {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let _ = stream.write_all(raw);
-        let mut resp = String::new();
-        let _ = stream.read_to_string(&mut resp);
-        resp.lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0)
-    };
+    let send_raw = |raw: &[u8]| request_status(port, raw);
 
     // 1. DNS-rebinding Host and cross-origin Origin headers are refused with 403.
     assert_eq!(
@@ -346,10 +588,80 @@ fn dev_server_enforces_host_origin_line_bounds_symlinks_and_concurrency() {
     );
     // A browser can open a connection before an edit and send the request afterwards.
     let latest = server.rebuild();
-    assert_eq!(http_get_on(idle, "/__exact_dev/version").2, latest.revision);
+    assert_eq!(
+        http_request(idle, "GET", "/__exact_dev/version", "").2,
+        latest.revision
+    );
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lan_dev_server_admits_only_a_private_ipv4_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(app.join("app.contract"), SAMPLE_APP).unwrap();
+    fs::write(app.join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let private = Ipv4Addr::new(192, 168, 1, 20);
+    let status = |port: u16, host: &str, origin: &str| {
+        let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n\r\n");
+        request_status(port, request.as_bytes())
+    };
+    let mut local = DevServer::bind(app.into(), Some(0), false).unwrap();
+    let port = local.port();
+    let host = format!("{private}:{port}");
+    let origin = format!("http://{host}");
+    assert_eq!(status(port, &host, &origin), 403);
+    assert_eq!(status(port, &format!("localhost:{port}"), &origin), 403);
+    local.shutdown();
+
+    let mut lan = DevServer::bind(app.into(), Some(0), true).unwrap();
+    assert!(lan.rebuild().passed);
+    let port = lan.port();
+    for ip in [
+        private,
+        Ipv4Addr::new(10, 0, 0, 5),
+        Ipv4Addr::new(172, 16, 0, 7),
+        Ipv4Addr::new(169, 254, 1, 2),
+        Ipv4Addr::LOCALHOST,
+    ] {
+        let host = format!("{ip}:{port}");
+        assert_eq!(
+            status(port, &host, &format!("http://{host}")),
+            200,
+            "{host}"
+        );
+    }
+    let host = format!("{private}:{port}");
+    for invalid in [
+        format!("phone.example:{port}"),
+        format!("192.0.2.1:{port}"),
+        format!("{private}:1"),
+        private.to_string(),
+    ] {
+        let request = format!("GET / HTTP/1.1\r\nHost: {invalid}\r\n\r\n");
+        assert_eq!(request_status(port, request.as_bytes()), 403, "{invalid}");
+        assert_eq!(
+            status(port, &host, &format!("http://{invalid}")),
+            403,
+            "{invalid}"
+        );
+    }
+    assert_eq!(status(port, &host, &format!("https://{host}")), 403);
+    let other = Ipv4Addr::new(10, 0, 0, 5);
+    assert_eq!(status(port, &host, &format!("http://{other}:{port}")), 403);
+}
+
+#[test]
+fn linux_dev_refuses_lan_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.contract"), SAMPLE_APP).unwrap();
+    let args = ["dev", "linux", "--lan", "--once"].map(String::from);
+    let env = crate::run(&args, dir.path());
+    assert_eq!(env.verdict, Verdict::Environment);
+    assert_eq!(env.findings[0].id, "dev.refused");
+    assert!(exact_diag::render(&env.findings[0]).contains("--lan"));
 }
 
 #[test]

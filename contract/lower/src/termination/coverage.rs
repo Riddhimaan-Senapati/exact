@@ -38,12 +38,15 @@ body_kinds! {
     Handler => "handlers": handlers [],
     Argument => "arguments": args [expr],
     Timer => "timer expressions": timers [gate, key],
+    Delay => "timer delays": timer_delays [delay],
     Sequence => "sequence expressions": sequences [gate, key, tracks, bpm, from, count_in, clock, clock_out],
     SurfaceArgument => "surface arguments": surface_args [expr],
     RouteGuard => "route guards": route_guards [predicate],
     State => "state initializers": slots [init],
     Pages => "page expressions": resource_pages [query_key_expr, next_expr],
     Resource => "resources": resources [],
+    // Read at each call, as if written there.
+    Function => "function bodies": functions [body],
 }
 
 #[derive(Clone, Copy, Debug, Default)]

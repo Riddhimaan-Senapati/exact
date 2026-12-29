@@ -59,6 +59,8 @@ fn generated_request_init_names_cache_modes_and_preloads() {
     let declarations = contract::typescript(&contract::compile(CONTRACT).unwrap()).unwrap();
     assert!(declarations.contains("exactUploadProgress?: false;"));
     assert!(declarations.contains(r#"Omit<RequestInit, "exactUploadProgress"> & { exactUploadProgress?: boolean; exactStream:"#));
+    assert!(declarations
+        .contains("exactBodyFrom?: string | { path: string; start?: number; end?: number };"));
     assert!(declarations.contains("exactPreload?: string;"));
     assert!(declarations.contains("exactPrefetch?: boolean;"));
     assert!(declarations.contains(
@@ -376,8 +378,12 @@ fn mutation_source_types_follow_compiled_sends_in_imported_and_inlined_actions()
 
 #[test]
 fn named_record_types_exported_without_builtin_or_container_collisions() {
-    let src = r#"type Write = {
+    let src = r#"type A0 = {
+  count: number = 3,
+}
+type Write = {
   id: number,
+  status: A0,
 }
 type Overlay = {
   writes: Write[],
@@ -405,12 +411,16 @@ component App:
 "#;
     let plan = contract::compile(src).unwrap();
     let dts = contract::typescript(&plan).unwrap();
-    for name in ["TextStats", "Overlay", "Write"] {
+    for name in ["TextStats", "Overlay", "Write", "A0"] {
         assert!(
             dts.contains(&format!("export type {name} = T")),
             "authored record {name} must be exported"
         );
     }
+    assert_eq!(dts.matches("type A0 = ").count(), 1);
+    assert!(dts.contains(r#"{ "count"?: __A"#));
+    assert!(dts.contains(r#"{ "count": T"#));
+    assert!(dts.contains("result: __A") && dts.contains("settled: T"));
     assert!(
         !dts.contains("export type Result = T"),
         "built-in collision Result must NOT be re-exported"
@@ -429,4 +439,30 @@ component App:
     ] {
         assert!(!dts.contains(forbidden), "must not export `{forbidden}`");
     }
+}
+
+#[test]
+fn field_defaults_type_nullable_tool_inputs() {
+    let mut b = exact_plan::builder::PlanBuilder::new(0, 0);
+    let flag = b.primitive(exact_plan::TypeKind::Bool);
+    let source = b.source("prompt", &[], flag);
+    let tool = serde_json::json!({"toolInputs":[{"name":"save","inputSchema":{
+        "type":"object","properties":{"seen":{"type":["boolean","null"]}},"required":[]
+    }}]});
+    b.module(
+        source,
+        ("prompt", "@exact/language-model"),
+        "prompt",
+        true,
+        false,
+        "always",
+        "",
+        &tool.to_string(),
+    );
+    let declared = contract::typescript(&b.finish().unwrap()).unwrap();
+    // The rest of the schema holds the members of an enum, the items of a list and the fields
+    // of a record.
+    assert!(declared.contains(
+        "readonly [infer T, 'null'] } ? SchemaInput<Omit<S, 'type'> & { type: T }, D> | null"
+    ));
 }

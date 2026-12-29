@@ -4,6 +4,9 @@ use exact_plan::collection::{
 };
 use std::path::{Path, PathBuf};
 
+#[path = "../../plan/tests/support/digests.rs"]
+mod digests;
+
 const SOURCE: &str = include_str!("fixtures/account/app.contract");
 const MANIFEST: &str = include_str!("fixtures/account/app.json");
 
@@ -57,7 +60,7 @@ fn signed_in_notebook_compiles_and_round_trips_account_envelope() {
         .find(|row| inner.str(row.name) == "profile")
         .unwrap();
     assert_eq!(inner.str(profile.source), "whoAmI");
-    assert_eq!(profile.gate.len, 1);
+    assert_eq!(profile.gate.len, 2);
     assert!(profile.placeholder.is_none());
     use exact_plan::Value;
     let fallback = Value::from_bytes(inner.bytes(profile.placeholder_value)).unwrap();
@@ -152,7 +155,7 @@ fn hello_and_anonymous_notebook_plan_bytes_are_unchanged() {
                     .map(|i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
             })
             .collect();
-        assert_eq!(bytes, expected, "{name}");
+        assert_eq!(digests::without_digests(bytes.clone()), expected, "{name}");
         assert!(!bytes.windows(12).any(|window| window == b"exactAccount"));
         assert!(!bytes
             .windows(8)
@@ -170,7 +173,10 @@ fn seeded_account_shape_admits_access_token() {
     let app = App::new("token", &source, Some(MANIFEST));
     let refused = compile_path_collection_mapped(&app.source()).err().unwrap();
     assert!(
-        refused.message.contains("accessToken") && refused.message.contains("LLP 1172.009 E5"),
+        refused.message.contains("accessToken")
+            && refused
+                .message
+                .contains("secrets never enter Contract values"),
         "{refused:?}"
     );
     assert_eq!(refused.file.as_deref(), Some(app.source().as_path()));
@@ -284,7 +290,7 @@ fn account_declarations_refuse_unavailable_forms_before_output() {
             "mutation-token",
             "  retryable: bool,",
             "  retryable: bool,\n  refreshToken: string,",
-            "LLP 1172.009 E5",
+            "secrets never enter Contract values",
         ),
         (
             "secret-grant",
@@ -640,6 +646,132 @@ fn missing_auth_in_an_import_names_the_imported_resource() {
 }
 
 #[test]
+fn seeded_secret_header_needs_an_account_product_even_with_a_grant() {
+    let plain = r#"source read(id: string) -> string:
+  url "https://example.test/{id}"
+  header "Accept" "application/json"
+  header "X-Session" "prefix {id}"
+component App:
+  resource result = read("self") as shape string
+  view:
+    text result
+"#;
+    let secret = mutate(plain, "prefix {id}", "prefix {secret:app.session}");
+    let app = App::new(
+        "header",
+        plain,
+        Some(r#"{"app":{"id":"com.example.header","name":"Header"}}"#),
+    );
+    let build = |host| {
+        contract::compile_path_for_build(&app.source(), Default::default(), Some(host))
+            .unwrap()
+            .compiled
+            .0
+    };
+    let hosts = ["macos", "ios", "android", "web", "linux", "windows"];
+    for host in hosts {
+        build(host).unwrap();
+    }
+    std::fs::write(app.source(), secret).unwrap();
+    for granted in [false, true] {
+        if granted {
+            std::fs::write(
+                app.0.join("app.ts"),
+                "export const grants = `secret.keep app.session\nclock\ncrypto.random`\n",
+            )
+            .unwrap();
+            assert_eq!(contract::kept_secret_names(&app.0), ["app.session"]);
+        }
+        for host in hosts {
+            let errors = build(host)
+                .err()
+                .unwrap_or_else(|| panic!("{host} admitted the header, granted={granted}"));
+            let [error] = errors.as_slice() else {
+                panic!("{errors:?}")
+            };
+            assert_eq!(error.id, "target-secret-header");
+            assert_eq!(error.file.as_deref(), Some(app.source().as_path()));
+            assert_eq!((error.span.line, error.span.col), (4, 3));
+            assert!(
+                error.message.contains("cannot fill")
+                    && error.message.contains("app.session")
+                    && error.message.contains("Remove the header"),
+                "{host}: {error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_secret_headers_report_each_declaration_once_up_to_the_limit() {
+    let source = r#"api service:
+  url "https://example.test"
+  header "X-Session" "{secret:app.session}"
+  source first() -> string:
+    get "/one"
+  source second() -> string:
+    get "/two"
+component App:
+  resource a = service.first() as shape string
+  resource b = service.second() as shape string
+  view:
+    column:
+      text a
+      text b
+"#;
+    let app = App::new("shared-headers", source, Some(MANIFEST));
+    let check = |count, left: &[&str]| {
+        let path = app.source();
+        let mut session = contract::CompileSession::new();
+        let target = session.check_target(&path, Some("macos"), &mut Default::default());
+        let neutral = contract::check_path(&path);
+        for errors in [
+            target.err().unwrap(),
+            neutral.diagnostics.into_iter().map(|d| d.error).collect(),
+        ] {
+            let (listed, more) = errors.split_at(count);
+            let more: Vec<&str> = more.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(more, left);
+            for (index, error) in listed.iter().enumerate() {
+                assert_eq!(error.span.line as usize, 3 + index);
+                assert!(error.message.contains("app.session"), "{error:?}");
+            }
+        }
+    };
+    check(1, &[]);
+    let headers = (0..contract::MAX_DIAGNOSTICS)
+        .map(|i| format!("  header \"X-{i}\" \"{{secret:app.session}} {{secret:other.name}}\"\n"))
+        .collect::<String>();
+    std::fs::write(
+        app.source(),
+        source.replace("  source first", &format!("{headers}  source first")),
+    )
+    .unwrap();
+    check(contract::MAX_DIAGNOSTICS, &["contract-more-errors"]);
+}
+
+#[test]
+fn declared_graphql_recipe_builds_without_an_account() {
+    let recipe = include_str!("../reference/docs/recipes/declared-source.md");
+    let source = recipe
+        .split("```contract\n")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0)
+        .find(|source| source.contains("graphql \""))
+        .unwrap();
+    let app = App::new(
+        "graphql",
+        source,
+        Some(include_str!("../../apps/hello/app.json")),
+    );
+    contract::compile_path_for_build(&app.source(), Default::default(), Some("macos"))
+        .unwrap()
+        .compiled
+        .0
+        .unwrap();
+}
+
+#[test]
 fn sign_in_guide_grants_an_extra_header_secret() {
     let guide = include_str!("../../docs/site/pages/sign-in.md");
     let example = |info: &str| {
@@ -709,6 +841,7 @@ fn explicit_secret_grant_must_come_from_data_grants() {
         "'# secret.keep other.token'",
         "'\\u0023 secret.keep other.token'",
         "'secret.keep other.token\\ninvalid.grant'",
+        "'secret.keep other.token\\ntimers'",
         "'secret.keep other.token'.replace('other.token', 'auth.access_token')",
     ] {
         std::fs::write(&typescript, format!("export const grants = {spec};\n")).unwrap();
@@ -719,6 +852,13 @@ fn explicit_secret_grant_must_come_from_data_grants() {
     std::fs::write(
         &typescript,
         "export const grants = '# comment\\nsecret.keep other.token';\n",
+    )
+    .unwrap();
+    compile_path_collection_mapped(&app.source()).unwrap();
+
+    std::fs::write(
+        &typescript,
+        "export const grants = `\n  clock\n  secret.keep other.token\n  crypto.random\n`;\n",
     )
     .unwrap();
     compile_path_collection_mapped(&app.source()).unwrap();
@@ -749,6 +889,8 @@ fn explicit_secret_grant_must_come_from_data_grants() {
         format!("#\u{200F}!\u{200E}/* note */\u{200F}[\u{200E}cfg\u{200F}(test)]\n{grants}"),
         format!("#[cfg(not(not(test)))]\n{grants}"),
         format!("#[cfg(not(not(\u{200E}test)))]\n{grants}"),
+        // Only app.ts takes `clock`.
+        mutate(grants, "other.token", "other.token\\nclock"),
     ] {
         std::fs::write(app.0.join("data/src/lib.rs"), &inactive).unwrap();
         let refused = compile_path_collection_mapped(&app.source()).err().unwrap();
@@ -1048,4 +1190,145 @@ component App:
     let mut names: Vec<_> = plan.theme.iter().map(|t| plan.str(t.name)).collect();
     names.sort_unstable();
     assert_eq!(names, ["unused", "used"]);
+}
+
+#[test]
+fn provider_parameters_are_bound_once_without_overriding_pkce() {
+    use serde_json::json;
+    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["auth"]["resource"] = json!("https://api.example/notes?tag=a&b=c");
+    manifest["auth"]["userInfoEndpoint"] = json!("https://id.example/userinfo");
+    manifest["auth"]["authorizationParameters"] = json!({"prompt":"login", "ui_locales":"en fr"});
+    let app = App::new("provider", SOURCE, Some(&manifest.to_string()));
+    let read = || Manifest::read(&app.0).unwrap().auth().unwrap().unwrap();
+    let auth = read();
+    assert!(auth
+        .authorization_endpoint
+        .contains("resource=https%3A%2F%2Fapi.example%2Fnotes%3Ftag%3Da%26b%3Dc"));
+    assert!(auth.authorization_endpoint.contains("prompt=login"));
+    assert!(auth.authorization_endpoint.contains("ui_locales=en%20fr"));
+    for (key, value) in [
+        ("resource", json!("https://api.example/#notes")),
+        ("userInfoEndpoint", json!("http://id.example/")),
+        (
+            "authorizationEndpoint",
+            json!("https://example.org/?pr%6fmpt=again"),
+        ),
+        ("authorizationParameters", json!({"state":"guess"})),
+        (
+            "authorizationParameters",
+            json!({"resource":"https://other.example/"}),
+        ),
+        (
+            "authorizationParameters",
+            json!({"code_challenge":"changed"}),
+        ),
+        ("authorizationParameters", json!({"client_secret":"secret"})),
+        ("authorizationParameters", json!({"prompt":12})),
+    ] {
+        let mut bad = manifest.clone();
+        bad["auth"][key] = value;
+        assert!(
+            Manifest {
+                json: bad,
+                ..Default::default()
+            }
+            .auth()
+            .is_err(),
+            "{key}"
+        );
+    }
+}
+
+/// `auth.kind: "password"` needs no browser settings and refuses each one by its name.
+/// Linux, iOS and macOS provide a sheet. The web uses its own cookie session.
+#[test]
+fn a_password_sign_in_requires_a_host_with_a_password_sheet() {
+    use serde_json::json;
+    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["auth"] =
+        serde_json::from_str(include_str!("fixtures/account/password-auth.json")).unwrap();
+    let app = App::new("password", SOURCE, Some(&manifest.to_string()));
+    let read = Manifest::read(&app.0).unwrap();
+    let auth = read.auth_on("linux").unwrap().unwrap();
+    assert!(auth.password && auth.scopes.is_empty());
+    assert_eq!(
+        (auth.callback, auth.authorization_endpoint),
+        Default::default()
+    );
+    assert_eq!(auth.secret, "auth.access_token");
+    let mut service = manifest.clone();
+    let request = json!({"format": "json", "headers": {"apikey": "k"}, "subjectField": "user.id"});
+    service["auth"]["tokenRequest"] = request.clone();
+    let service = App::new("password-service", SOURCE, Some(&service.to_string()));
+    let read_service = Manifest::read(&service.0).unwrap();
+    assert_eq!(
+        read_service.auth().unwrap().unwrap().token_request,
+        Some(request.clone())
+    );
+    let mut browser: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    browser["auth"]["tokenRequest"] = request;
+    let browser = Manifest {
+        json: browser,
+        ..Default::default()
+    };
+    assert!(browser.auth().unwrap_err().contains("auth.tokenRequest"));
+
+    let compiled = compile_path_collection_mapped(&app.source()).unwrap();
+    let plan = CollectionPlan::decode_with_account(
+        &compiled.envelope,
+        Admission::Open,
+        CollectionPlan::decode,
+    )
+    .unwrap();
+    let check = |target| {
+        contract::check_plan_target(plan.plan(), target, Some(&compiled.map), &app.source())
+    };
+    check("linux").unwrap();
+    check("ios").unwrap();
+    check("macos").unwrap();
+    for target in ["android", "windows", "tvos", "watchos", "web"] {
+        let errors = check(target).unwrap_err();
+        assert_eq!(errors[0].id, "target-account-unsupported", "{target}");
+        for part in ["auth.kind `password`", &format!("`{target}`"), "Linux"] {
+            assert!(errors[0].message.contains(part), "{}", errors[0].message);
+        }
+        let native = read.auth_on(target);
+        assert_eq!(native.is_err(), target != "web", "{target}");
+    }
+
+    for (key, value) in [
+        ("callback", json!("com.exact.notebook:/oauth")),
+        (
+            "authorizationEndpoint",
+            json!("http://127.0.0.1:8787/oauth/authorize"),
+        ),
+        ("authorizationParameters", json!({"prompt": "login"})),
+        ("resource", json!("https://api.example/")),
+        ("userInfoEndpoint", json!("https://id.example/me")),
+        ("scopes", json!([])),
+        ("password", json!("secret")),
+        ("tokenEndpoint", json!("http://id.example/token")),
+    ] {
+        let mut json = manifest.clone();
+        json["auth"][key] = value;
+        let refused = Manifest {
+            json,
+            ..Default::default()
+        }
+        .auth()
+        .unwrap_err();
+        assert!(refused.contains(&format!("auth.{key}")), "{refused}");
+    }
+
+    let mut web = manifest.clone();
+    web["auth"]["web"] =
+        json!({"kind": "cookie-session", "session": "/s", "signIn": "/i", "signOut": "/o"});
+    assert_eq!(Manifest::web_account_refusal(&web), None);
+    App::new("password-web", SOURCE, Some(&web.to_string()));
+    assert!(contract::web_auth(&web).unwrap().is_some());
+    web["auth"]["web"] =
+        json!({"kind": "oauth2-pkce", "clientId": "web", "origin": "https://api.example"});
+    let refused = contract::web_auth(&web).unwrap_err();
+    assert!(refused.contains("cookie-session"), "{refused}");
 }

@@ -5,10 +5,6 @@ import ObjectiveC
   import AppKit
 #endif
 
-private final class AppModuleHostAssocKey {
-  static let token = AppModuleHostAssocKey()
-}
-
 @MainActor
 protocol ModuleServiceLifetime: AnyObject {
   func retire(_ ticket: UInt64)
@@ -17,12 +13,17 @@ protocol ModuleServiceLifetime: AnyObject {
 
 @MainActor
 final class AppModuleHost {
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
   private weak var owner: AnyObject?
   var services: ModuleServiceLifetime?
+  var contextLive: (@Sendable () -> Bool)?
   private var modules: [ObjectIdentifier: ExactModule] = [:]
   private var closed = false
   var requests: [UInt64: Task<Void, Never>] = [:]
-  var commands: [(ticket: UInt64, apply: () -> Bool)] = []
+  // A missing mount returns nil. A successful null is encoded JSON.
+  typealias Command = () throws -> Data?
+  var commands: [(ticket: UInt64, apply: Command)] = []
   private struct Address: Hashable {
     let tag: String
     let id: String
@@ -31,6 +32,12 @@ final class AppModuleHost {
   var awaitingViews: [(Bool) -> Void] = []
   #if os(macOS)
     var queuedViewTurns = 0
+  #else
+    /// Whether a mounted view can animate its update during the current apply. Inside another UIKit
+    /// animation, such as the keyboard's, every change of the update would join that animation.
+    var animatesUpdates = false
+    /// One entry for each size that was sent since the last take.
+    var sentSizes: [() -> Void] = []
   #endif
 
   func applied(_ accepted: Bool) {
@@ -61,18 +68,13 @@ final class AppModuleHost {
   }
 
   // Both the issuing and the accepted scene must identify the same unique mount.
-  func capture(tag: String, id: String, command: String, args: [String: Any]) -> () -> Bool {
+  func capture(tag: String, id: String, command: String, args: [String: Any]) -> Command {
     let key = Address(tag: tag, id: id)
-    guard let target = unique(key) else { return { false } }
+    guard let target = unique(key) else { return { nil } }
     return { [weak self, weak target] in
       guard let target, self?.unique(key) === target, let instance = target.instance
-      else { return false }
-      do {
-        try instance.command(command, args: args)
-        return true
-      } catch {
-        return false
-      }
+      else { return nil }
+      return try instance.commandReply(command, args: args)
     }
   }
 
@@ -80,22 +82,28 @@ final class AppModuleHost {
     if let existing = attached(to: owner) { return existing }
     let host = AppModuleHost()
     host.owner = owner
-    objc_setAssociatedObject(owner, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(owner, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return host
   }
 
-  private static func assocKey() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(AppModuleHostAssocKey.token).toOpaque())
+  static func attached(to owner: AnyObject) -> AppModuleHost? {
+    objc_getAssociatedObject(owner, key) as? AppModuleHost
   }
 
-  static func attached(to owner: AnyObject) -> AppModuleHost? {
-    objc_getAssociatedObject(owner, assocKey()) as? AppModuleHost
+  /// Give the modules of one owner to another that has none yet.
+  static func move(from owner: AnyObject, to next: AnyObject) {
+    guard let host = attached(to: owner), attached(to: next) == nil else { return }
+    host.owner = next
+    objc_setAssociatedObject(next, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(owner, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
   static func detach(from owner: AnyObject) {
-    guard let host = attached(to: owner) else { return }
+    guard let host = attached(to: owner), !host.closed else { return }
     host.close()
-    objc_setAssociatedObject(owner, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    if attached(to: owner) === host {
+      objc_setAssociatedObject(owner, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
   }
 
   func module(_ type: ExactModule.Type) -> ExactModule? {
@@ -103,17 +111,29 @@ final class AppModuleHost {
     let id = ObjectIdentifier(type)
     if let instance = modules[id] { return instance }
     let context = ExactModuleContext()
+    context.isLive = contextLive
     #if os(macOS)
       context.displayView = owner as? NSView
     #endif
     let instance = type.init(context: context)
+    if closed || modules[id] != nil {
+      instance.context.close()
+      instance.destroy()
+      return closed ? nil : modules[id]
+    }
     modules[id] = instance
+    if let contextLive, !contextLive() { return nil }
     return instance
+  }
+
+  func forEachModule(_ visit: (ExactModule) -> Void) {
+    for module in modules.values where !closed { visit(module) }
   }
 
   private func close() {
     guard !closed else { return }
     closed = true
+    contextLive = nil
     services?.close()
     services = nil
     for request in requests.values { request.cancel() }

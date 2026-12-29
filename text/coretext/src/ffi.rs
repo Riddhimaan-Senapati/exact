@@ -494,6 +494,13 @@ impl CfAttributedString {
     }
 }
 
+pub(crate) enum FontWeight {
+    /// Normalized system weight and italic trait.
+    System(f64, bool),
+    /// CSS weight on an OpenType `wght` axis.
+    Axis(u16),
+}
+
 impl CtFont {
     fn ui_font(kind: u32, size: f64) -> Self {
         // SAFETY: the kind is one of Core Text's UI font constants, and a null
@@ -505,11 +512,13 @@ impl CtFont {
     pub fn system(size: f64) -> Self {
         Self::ui_font(kCTFontUIFontSystem, size)
     }
-    /// Apply normalized weight and slant to the system face. Emphasis alone
-    /// can mean either semibold or bold, depending on the host.
-    pub(crate) fn with_traits(&self, weight: f64, italic: bool) -> Self {
-        // SAFETY: the number copies one Float64. The dictionaries retain their
-        // typed values under Core Text's constant keys. The descriptor is live
+    pub(crate) fn with_weight(&self, style: FontWeight) -> Self {
+        let weight = match style {
+            FontWeight::System(value, _) => value,
+            FontWeight::Axis(value) => f64::from(value),
+        };
+        // SAFETY: each number copies a live value of its declared kind. The
+        // dictionaries retain their keys and values. The descriptor is live
         // through the copy and released once. A zero size preserves the size.
         unsafe {
             let value = CfNumber::own(CFNumberCreate(
@@ -518,18 +527,33 @@ impl CtFont {
                 (&raw const weight).cast(),
             ))
             .expect("a weight");
-            let weight = (Ref::constant(kCTFontWeightTrait), value.object());
-            let traits = if italic {
-                let slant = CfNumber::i8(1);
-                CfDictionary::new(&[
-                    weight,
-                    (Ref::constant(kCTFontSymbolicTrait), slant.object()),
-                ])
-            } else {
-                CfDictionary::new(&[weight])
+            let (attribute, settings) = match style {
+                FontWeight::Axis(_) => {
+                    let axis = i32::from_be_bytes(*b"wght");
+                    let tag = CfNumber::own(CFNumberCreate(
+                        std::ptr::null(),
+                        kCFNumberSInt32Type,
+                        (&raw const axis).cast(),
+                    ))
+                    .expect("a variation tag");
+                    let axes = CfDictionary::new(&[(tag.object(), value.object())]);
+                    (kCTFontVariationAttribute, axes)
+                }
+                FontWeight::System(_, italic) => {
+                    let weight = (Ref::constant(kCTFontWeightTrait), value.object());
+                    let traits = if italic {
+                        let slant = CfNumber::i8(1);
+                        CfDictionary::new(&[
+                            weight,
+                            (Ref::constant(kCTFontSymbolicTrait), slant.object()),
+                        ])
+                    } else {
+                        CfDictionary::new(&[weight])
+                    };
+                    (kCTFontTraitsAttribute, traits)
+                }
             };
-            let attrs =
-                CfDictionary::new(&[(Ref::constant(kCTFontTraitsAttribute), traits.object())]);
+            let attrs = CfDictionary::new(&[(Ref::constant(attribute), settings.object())]);
             let desc = CTFontDescriptorCreateWithAttributes(attrs.0.as_ptr());
             assert!(!desc.is_null(), "a font descriptor");
             let font = Self::own(CTFontCreateCopyWithAttributes(
@@ -539,7 +563,7 @@ impl CtFont {
                 desc,
             ));
             CFRelease(desc);
-            font.expect("a styled system font")
+            font.expect("a weighted font")
         }
     }
     /// The system's emphasized interface font.
@@ -663,6 +687,11 @@ impl CtFont {
         // SAFETY: the handle is a live font.
         unsafe { CTFontHasTable(self.0.as_ptr(), u32::from_be_bytes(tag)) }
     }
+    /// Whether the font itself turns OpenType or AAT features on or off.
+    pub fn has_feature_settings(&self) -> bool {
+        // SAFETY: the handle is a live font; the returned array is owned or null.
+        unsafe { CfData::own(CTFontCopyFeatureSettings(self.0.as_ptr())) }.is_some()
+    }
     /// Copies the raw font table bytes for `tag`, if present on the face.
     pub fn table(&self, tag: [u8; 4]) -> Option<CfData> {
         // SAFETY: the handle is a live font; the returned `CFData` is owned or null.
@@ -693,6 +722,20 @@ impl CtFont {
             }
             tags
         }
+    }
+    /// The glyph that each UTF-16 unit starts as, 0 where the face has none.
+    pub fn glyphs(&self, units: &[u16]) -> Vec<CGGlyph> {
+        let mut glyphs = vec![0; units.len()];
+        // SAFETY: the handle is a live font, `units` and `glyphs` have equal length `units.len()`.
+        unsafe {
+            CTFontGetGlyphsForCharacters(
+                self.0.as_ptr(),
+                units.as_ptr(),
+                glyphs.as_mut_ptr(),
+                units.len() as CFIndex,
+            );
+        }
+        glyphs
     }
     /// Computes the horizontal glyph bounding rectangles for `glyphs`.
     pub fn bounding_rects(&self, glyphs: &[CGGlyph]) -> Vec<CGRect> {

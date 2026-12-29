@@ -16,11 +16,15 @@ fn seeded_canvas_display_tracks_the_published_revision() {
     let plan = contract::compile(
         r#"component App:
   state target = "before"
+  state label = "Find"
   action rename:
+    if target == "after":
+      label = "Found"
     target = "after"
   view:
     canvas surface=chart(1) width=120 height=80:
-      button "Find" id=target testId="find" press=rename
+      button id=target testId="find" press=rename:
+        text label
 "#,
     )
     .unwrap();
@@ -28,7 +32,13 @@ fn seeded_canvas_display_tracks_the_published_revision() {
     let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &["chart"], 1.).unwrap();
     let mut display = TerminalCompanion::default();
     engine.open("/").unwrap();
-    let initial = take(&mut engine, &mut display);
+    let mut bindings = Vec::new();
+    let initial = engine
+        .take_canvas_with_bindings(&mut display, &Default::default(), &mut bindings)
+        .unwrap()
+        .expect("canvas revision without host providers");
+    assert!(bindings.is_empty());
+    assert_eq!(display.revision, initial.scene.header.revision);
     let (&node, _) = display
         .nodes
         .iter()
@@ -57,6 +67,17 @@ fn seeded_canvas_display_tracks_the_published_revision() {
         engine.acknowledge_canvas(&painted.acknowledgement),
         Verdict::Accepted
     );
+    #[cfg(exact_native)]
+    {
+        // Native scenes carry companion metadata on the next visible change.
+        assert!(engine
+            .take_canvas_with_display(&mut display)
+            .unwrap()
+            .is_none());
+        assert_eq!(display.nodes[&node].id.as_deref(), Some("before"));
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
     let renamed = take(&mut engine, &mut display);
     assert_eq!(display.nodes[&node].id.as_deref(), Some("after"));
     assert_eq!(
@@ -258,4 +279,36 @@ fn seeded_canvas_backing_scale_replaces_the_whole_batch_without_relayout() {
         .take_canvas_with_display(&mut display)
         .unwrap()
         .is_none());
+}
+
+#[cfg(any(exact_wall_clock, feature = "development"))]
+#[test]
+fn a_new_date_redraws_the_canvas_that_shows_it() {
+    let plan = contract::compile(
+        "type Clock = { epochAtZero: number }\ncomponent App:\n  resource clock = exactTime() as shape Clock\n  view:\n    canvas surface=chart(clock.epochAtZero) width=120 height=80\n",
+    )
+    .unwrap();
+    let mut core = CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+    // Each reading is a minute after the last.
+    core.set_wall_clock(|facts| Ok((facts.epoch_at_zero + 60_000., 0.)));
+    let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &["chart"], 1.).unwrap();
+    engine.open("/").unwrap();
+    let mut display = TerminalCompanion::default();
+    let mut drawn = |engine: &mut CoreDrawing| {
+        let frame = take(engine, &mut display);
+        engine.acknowledge_canvas(&frame.acknowledgement);
+        let draw = engine.take_draws().unwrap().pop().unwrap();
+        let reply = Reply::Drawn(Ok(DrawList {
+            lists: vec![],
+            wants_frame: false,
+        }));
+        assert_eq!(engine.deliver(&draw.capability, reply), Verdict::Accepted);
+        take(engine, &mut display);
+        draw.args
+    };
+    let first = drawn(&mut engine);
+    assert!(engine.take_draws().unwrap().is_empty());
+    engine.refresh_wall_clock().unwrap();
+    let draw = engine.take_draws().unwrap().pop().expect("a new draw");
+    assert_ne!(draw.args, first);
 }

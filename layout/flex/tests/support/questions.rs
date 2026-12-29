@@ -1,7 +1,10 @@
 //! Flex questions observed before cache lookup and at the leaf boundary.
 use super::*;
 use exact_layout_flex::register_flex;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 struct Leaf {
     kind: QuestionKind,
@@ -221,7 +224,7 @@ impl SolverFrame for IntrinsicRoot {
                 solver: Solver::Flex,
                 kind: QuestionKind::Intrinsic(IntrinsicInput {
                     epoch: ctx.tree.epoch(node),
-                    ..Default::default()
+                    ..IntrinsicInput::new(HeightKnown::First)
                 }),
             });
         }
@@ -478,6 +481,7 @@ fn column_text_work(
     let start = std::time::Instant::now();
     let (result, requests) = observe(tree, root, r, Solver::Flex, space);
     let counts = counts_at_frame.get();
+    // A block finds both widths at once, so asking it again measures nothing.
     assert_eq!(
         requests
             .iter()
@@ -496,8 +500,23 @@ fn column_text_work(
     counts
 }
 
-fn column_text_within_work_bound(items: usize, [intrinsic, total]: [usize; 2]) -> bool {
-    intrinsic == items && total <= 3 * items
+/// An automatic width asks for max-content first and, since each 80 px text
+/// overflows the 65 px offer, then for both sizes. A keyword asks for both at once.
+fn intrinsic_asks(keyword: Option<IntrinsicSizeKeyword>) -> usize {
+    if keyword.is_none() {
+        2
+    } else {
+        1
+    }
+}
+
+fn column_text_within_work_bound(
+    items: usize,
+    keyword: Option<IntrinsicSizeKeyword>,
+    [intrinsic, total]: [usize; 2],
+) -> bool {
+    let asks = intrinsic_asks(keyword);
+    intrinsic == asks * items && total <= (asks + 2) * items
 }
 
 #[test]
@@ -512,6 +531,7 @@ fn column_text_uses_at_most_three_questions_per_item() {
             ] {
                 assert!(column_text_within_work_bound(
                     items,
+                    keyword,
                     column_text_work(items, force_general, false, keyword)
                 ));
             }
@@ -525,15 +545,60 @@ fn column_text_work_seed_refuses_a_repeated_intrinsic_question() {
         for keyword in [None, Some(IntrinsicSizeKeyword::MinContent)] {
             assert!(!column_text_within_work_bound(
                 items,
+                keyword,
                 column_text_work(items, false, true, keyword)
             ));
         }
     }
 }
 
+/// Answers a width of 40 to 80, or, asked for its max-content width alone, 10 as the lower bound
+/// of its minimum. It notes which it was asked.
+struct Bounded(QuestionKind, Rc<RefCell<Vec<bool>>>);
+impl SolverFrame for Bounded {
+    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        let QuestionKind::Intrinsic(input) = &self.0 else {
+            let (kind, reports) = (self.0.clone(), 0);
+            return Leaf { kind, reports }.step(ctx, budget);
+        };
+        self.1.borrow_mut().push(input.max_content_only);
+        FrameStep::Finish(FrameAnswer::Intrinsic(MinMaxSizes {
+            min_content: px(if input.max_content_only { 10. } else { 40. }),
+            max_content: px(80.),
+        }))
+    }
+}
+
+/// A block and a grid are asked for both widths, whatever their parent reads. A flex container can
+/// leave out its minimum, so one wider than its column is asked again.
+#[test]
+fn only_a_box_that_can_leave_out_its_minimum_is_measured_twice() {
+    for (display, asks) in [
+        (Display::Block, vec![false]),
+        (Display::Grid, vec![false]),
+        (Display::Flex, vec![true, false]),
+    ] {
+        let (mut tree, root) = column_text_tree(20., LengthValue::Auto, 1);
+        let item = tree.children(root)[0];
+        let mut style = tree.style(item).clone();
+        style.display = display;
+        tree.set_style(item, style);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let notes = asked.clone();
+        let registry = registry().with_configured_factory(move |question| {
+            let frame = || Box::new(Bounded(question.kind.clone(), notes.clone()));
+            (question.node == item).then(|| Ok(frame() as Box<dyn SolverFrame>))
+        });
+        let space = ConstraintSpace::default();
+        let (result, _) = observe(tree, root, registry, Solver::Flex, space);
+        assert_eq!(children(&result)[0].1.width, px(40.), "{display:?}");
+        assert_eq!(*asked.borrow(), asks, "{display:?}");
+    }
+}
+
 #[test]
 fn automatic_minimum_uses_the_replaced_item_size_suggestion() {
-    for (replaced, expected) in [(false, 60.), (true, 40.)] {
+    for (replaced, expected) in [(false, 100.), (true, 80.)] {
         let parent = BoxStyle {
             size: [LengthValue::Px(30.), LengthValue::Auto],
             ..container()
@@ -548,7 +613,7 @@ fn automatic_minimum_uses_the_replaced_item_size_suggestion() {
                 LeafSizing::Intrinsic
             },
             aspect_ratio: Some(AspectRatio::new(2., 1.)),
-            size: [LengthValue::Auto, LengthValue::Px(30.)],
+            size: [LengthValue::Auto, LengthValue::Px(50.)],
             ..Default::default()
         };
         let (t, root) = flat(parent, &[child]);

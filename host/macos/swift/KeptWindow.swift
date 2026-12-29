@@ -23,6 +23,7 @@ struct MacKeptWindow {
   delegate.keptWindow.window = window
   let wasKey = host.isWindowKey
   window.orderOut(nil)
+  if macAutomatic { delegate.updateMacActivation() }
   // An inactive window can hide without a resignKey callback.
   if wasKey == host.isWindowKey { publishWindowPage(host) }
   return true
@@ -54,7 +55,6 @@ extension ExactMacAppDelegate: NSWindowDelegate {
   func windowWillClose(_ notification: Notification) {
     guard let window = notification.object as? ExactWindow, let host = window.sessionView
     else { return }
-    deactivateAppWindowMenus(host)
     host.retireWindow()
     releasePrimaryWindow(window)
   }
@@ -67,6 +67,7 @@ extension ExactMacAppDelegate: NSWindowDelegate {
     if !ProcessInfo.processInfo.arguments.contains("--exact-background") {
       if window.isMiniaturized { window.deminiaturize(nil) }
       window.makeKeyAndOrderFront(nil)
+      if macAutomatic { updateMacActivation() }
     }
     return false
   }

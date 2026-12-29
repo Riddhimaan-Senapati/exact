@@ -1,22 +1,47 @@
 use super::*;
-use exact_core::layout_seam::{point_units, ButtonMetrics, ButtonRequest};
+use exact_core::layout_seam::{measured_button_size, point_units, ButtonMetrics, ButtonRequest};
 
 pub(crate) fn configured(
     style: &ComputedStyle,
     source: &TextSource,
 ) -> Option<([u32; 2], Rc<ButtonMetrics>)> {
-    let [style, size] = style.button_configuration();
-    if size == 0 {
+    use exact_core::style_ir::{FlexDirection, StylePropId as P};
+    let [btn_style, size] = style.button_configuration();
+    if size == 0
+        || style.flex_direction != FlexDirection::Row
+        || style.control_corner_style() != 0
+        || has_custom_caption_style(style)
+        // UIKit measured the captions in the system's language.
+        || style.typography().language != Default::default()
+        || [
+            P::PADDING,
+            P::PAD_TOP,
+            P::PAD_RIGHT,
+            P::PAD_BOTTOM,
+            P::PAD_LEFT,
+            P::GAP,
+            P::ROW_GAP,
+            P::COLUMN_GAP,
+        ]
+        .iter()
+        .any(|&p| style.written(p))
+    {
         return None;
     }
-    let style = exact_core::layout_seam::measured_button_ordinal(style)?;
-    Some(([style, size], source.buttons()?.clone()))
+    let btn_style = exact_core::layout_seam::measured_button_ordinal(btn_style)?;
+    let size = measured_button_size(size as u8, style.text_limit() as u8);
+    Some(([btn_style, size], source.buttons()?.clone()))
 }
+
+/// The other titles the button can show, one to a line. A product whose app names none
+/// stores nothing.
+type Titles = [Option<Rc<str>>; SIZING_TITLES as usize];
 
 pub(crate) struct ButtonLeaf {
     metrics: Rc<ButtonMetrics>,
     configuration: [u32; 2],
     title: String,
+    titles: Titles,
     symbol: [i32; 2],
     pub(crate) first_line: Cell<i32>,
 }
@@ -26,6 +51,7 @@ impl ButtonLeaf {
         configuration: [u32; 2],
         metrics: Rc<ButtonMetrics>,
         title: String,
+        titles: Option<Rc<str>>,
         symbol: Option<(f32, f32)>,
     ) -> Self {
         let (width, height) = symbol.unwrap_or_default();
@@ -33,16 +59,54 @@ impl ButtonLeaf {
             metrics,
             configuration,
             title,
+            titles: core::array::from_fn(|_| titles.clone()),
             symbol: [width, height].map(|v| point_units(v).unwrap_or_default()),
             first_line: Cell::default(),
         }
     }
 
-    fn receipt(&self, width: Option<i32>) -> Result<Measurement, LeafFailure> {
+    pub(crate) fn try_new(
+        configuration: [u32; 2],
+        metrics: Rc<ButtonMetrics>,
+        title: String,
+        titles: Option<Rc<str>>,
+        symbol: Option<(f32, f32)>,
+    ) -> Result<Self, String> {
+        let leaf = Self::new(configuration, metrics, title, titles, symbol);
+        if leaf.face(None).is_ok() {
+            Ok(leaf)
+        } else {
+            Err(leaf.title)
+        }
+    }
+
+    /// The face of the title, grown to the largest one that a listed title needs. The title
+    /// stays centred in it.
+    fn face(&self, width: Option<i32>) -> Result<Measurement, LeafFailure> {
+        let mut face = self.receipt(&self.title, width)?;
+        if !SIZING_TITLES {
+            return Ok(face);
+        }
+        let own = face.height;
+        for title in self
+            .titles
+            .iter()
+            .flatten()
+            .flat_map(|t| reservation::titles(t))
+        {
+            let other = self.receipt(title, width)?;
+            face.width = face.width.max(other.width);
+            face.height = face.height.max(other.height);
+        }
+        face.baseline += (face.height - own) / 2;
+        Ok(face)
+    }
+
+    fn receipt(&self, title: &str, width: Option<i32>) -> Result<Measurement, LeafFailure> {
         self.metrics
             .button_receipt(ButtonRequest {
                 configuration: self.configuration,
-                title: &self.title,
+                title,
                 symbol: self.symbol,
                 width,
             })
@@ -65,10 +129,10 @@ impl MeasureLeaf for ButtonLeaf {
 
     fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
         let u = LayoutUnit::from_raw;
-        let natural = self.receipt(None)?;
-        let minimum = self.receipt(Some(0))?;
+        let natural = self.face(None)?;
+        let minimum = self.face(Some(0))?;
         let offered = match known[0] {
-            Some(width) if width.raw() < natural.width => self.receipt(Some(width.raw()))?,
+            Some(width) if width.raw() < natural.width => self.face(Some(width.raw()))?,
             _ => natural,
         };
         let height = known[1].unwrap_or(u(offered.height));

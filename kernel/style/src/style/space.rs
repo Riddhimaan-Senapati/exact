@@ -5,6 +5,7 @@
 
 use super::{parse_pixel_length, StyleId, StyleValueError, Vec2};
 use exact_schema::rotation::parse as rotate_grammar;
+pub use exact_schema::scale::parse as scale;
 
 #[cfg(target_arch = "wasm32")]
 type Parsers = (
@@ -63,9 +64,7 @@ impl RotateAxis {
     }
 
     fn grammar(css: &str) -> Option<Self> {
-        let axis = rotate_grammar(css)
-            .map(|(axis, _)| axis)
-            .or_else(|| axis_only(css))?;
+        let axis = axis_only(css).or_else(|| rotate_grammar(css).map(|(axis, _)| axis))?;
         Some(Self(if axis[0] == 0.0 && axis[1] == 0.0 {
             [0.0, 0.0, 1.0]
         } else {
@@ -96,16 +95,29 @@ impl RotateAxis {
 
 /// An axis on its own: `x`, `y`, `z` or three numbers.
 fn axis_only(text: &str) -> Option<[f32; 3]> {
-    let words: Vec<&str> = text.split_ascii_whitespace().collect();
-    match words[..] {
-        [w] => match w.to_ascii_lowercase().as_str() {
-            "x" => Some([1.0, 0.0, 0.0]),
-            "y" => Some([0.0, 1.0, 0.0]),
-            "z" => Some([0.0, 0.0, 1.0]),
-            _ => None,
-        },
+    let mut words = [""; 3];
+    let mut len = 0usize;
+    for w in text.split_ascii_whitespace() {
+        if len == words.len() {
+            return None;
+        }
+        words[len] = w;
+        len += 1;
+    }
+    match &words[..len] {
+        [w] => {
+            if w.eq_ignore_ascii_case("x") {
+                Some([1.0, 0.0, 0.0])
+            } else if w.eq_ignore_ascii_case("y") {
+                Some([0.0, 1.0, 0.0])
+            } else if w.eq_ignore_ascii_case("z") {
+                Some([0.0, 0.0, 1.0])
+            } else {
+                None
+            }
+        }
         [x, y, z] => {
-            let v = [x, y, z].map(exact_num::css_f32);
+            let v = [x, y, z].map(|s| exact_num::css_f32(s));
             let [Some(x), Some(y), Some(z)] = v else {
                 return None;
             };
@@ -188,6 +200,22 @@ pub fn font_stretch(text: &str) -> Option<f32> {
         .map(|(_, v)| *v)
 }
 
+/// `text-fit` (CSS Text 5) as the smallest size it draws a line at, in percent of the
+/// font size: `none` is 100. A line that shrinks names its limit.
+fn text_fit(text: &str) -> Option<f32> {
+    let mut words = text.split_ascii_whitespace();
+    let limit = match (words.next()?, words.next(), words.next()) {
+        (none, None, None) if none.eq_ignore_ascii_case("none") => return Some(100.0),
+        (shrink, Some(limit), None) if shrink.eq_ignore_ascii_case("shrink") => limit,
+        _ => return None,
+    };
+    let limit = limit.strip_suffix('%')?;
+    super::parse_css_number(limit)
+        .filter(|n| *n > 0.0 && *n <= 100.0)
+        .and_then(|_| exact_num::parse_f32(limit).ok())
+        .filter(|n| *n > 0.0)
+}
+
 /// The `f32` rows that take CSS text or a range of their own (LLP 1077):
 /// `rotate`'s angle, `translate`'s z and `perspective` (D8), a symbol's
 /// value (D11), `-webkit-text-stroke`'s width (D7) and `font-stretch`
@@ -255,6 +283,16 @@ pub fn f32_row(
         (StyleId::FontStretch, _) => {
             wrong("a nonnegative percentage or a keyword such as `condensed`")
         }
+        (StyleId::Fit, _) => {
+            let limit = match value {
+                StyleValue::Text(css) => text_fit(css),
+                _ => None,
+            };
+            limit.map_or_else(
+                || wrong("`none`, or `shrink` with the smallest size to draw at, such as `shrink 90%`"),
+                Ok,
+            )
+        }
         _ => return None,
     })
 }
@@ -270,6 +308,32 @@ mod tests {
         assert!(super::velocity("-.5 +1e2").is_ok());
         assert!(RotateAxis::parse("1. 0 0").is_none());
         assert!(RotateAxis::parse(".5 0 0").is_some());
+    }
+
+    #[test]
+    fn a_line_that_shrinks_names_its_limit() {
+        for (css, limit) in [
+            ("none", 100.0),
+            ("shrink 90%", 90.0),
+            (" SHRINK  62.5% ", 62.5),
+        ] {
+            assert_eq!(text_fit(css), Some(limit), "{css}");
+        }
+        for css in [
+            "shrink",
+            "shrink 0%",
+            "shrink 101%",
+            "shrink 100.000001%",
+            "shrink -5%",
+            "shrink 0.9",
+            "90%",
+            "grow 200%",
+            "shrink per-line 90%",
+            "none 90%",
+            "",
+        ] {
+            assert_eq!(text_fit(css), None, "{css}");
+        }
     }
 
     #[test]

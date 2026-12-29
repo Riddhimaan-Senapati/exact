@@ -1,12 +1,23 @@
 import {createHash} from 'node:crypto';
 import {lstatSync, readFileSync, realpathSync} from 'node:fs';
 import {readFile, realpath} from 'node:fs/promises';
-import {isAbsolute, normalize, resolve, sep} from 'node:path';
+import {resolve} from 'node:path';
+import {validSiteMap} from '../../tools/browser/web-head.mjs';
 import {sha256, webRequestURL} from '../../tools/browser/origin.mjs';
-import {canonical, dec, enc} from './route-pattern.js';
+import {canonical, decodedPath, enc, escapePath, matchesShape, patternShape} from './route-pattern.js';
 
 const HTML = /\.html?$/i;
-const POLICY = /^script-src 'self'( 'sha256-[A-Za-z0-9+/]{43}=')+( blob:)?( 'wasm-unsafe-eval')?; worker-src '(?:none|self)'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'(?![\s\S])/;
+const hashes = "(?: 'sha256-[A-Za-z0-9+/]{43}=')";
+const origin = ' (?:https?|wss?)://[a-zA-Z0-9.\\[\\]:-]+';
+const policyShape = head => new RegExp(
+  "^script-src 'self'" + hashes + "*( blob:)?( 'wasm-unsafe-eval')?"
+  + (head ? '(?:' + origin + ')*' : '')
+  + "; worker-src (?:'none'|'self'(?: blob:)?|blob:); object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+  + (head ? "(?:; connect-src 'self'(?:" + origin + ")+)?(?:; img-src 'self' data:(?:" + origin + ")+(?: blob:)?)?" : '')
+  + "(?![\\s\\S])");
+
+/** Whether scripts can have `blob:` addresses. Workers and pictures have lists of their own. */
+const loadsBlobs = policy => policy.split('; ')[0].includes(' blob:');
 
 const RAW_TEXT = new Set(['script', 'style', 'textarea', 'title', 'noscript', 'iframe', 'xmp', 'noembed']);
 const segments = path => path.slice(1).split('/');
@@ -17,8 +28,7 @@ function decode(part) {
     return null;
   }
 }
-const decodedPath = path => segments(path).map(decode);
-const pathKey = parts => parts.includes(null) ? null : JSON.stringify(parts);
+const pathKey = parts => parts && JSON.stringify(parts);
 
 // A query as the codec reads it: each pair is name=value, each name appears once, and
 // names order by their UTF-8 bytes. Null when the codec would refuse the query.
@@ -34,12 +44,14 @@ function queryKey(query) {
   return JSON.stringify([...values].sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b))));
 }
 
-// Read the script bodies from emitted HTML, skipping comments, quoted
-// attributes and raw-text bodies that may themselves contain markup.
-function* inlineScripts(html) {
+// Read the scripts from emitted HTML, `linked` when a file holds the body, skipping comments,
+// quoted attributes and raw-text bodies that may themselves contain markup.
+function* pageScripts(html) {
+  let inHead = false;
   const tags = /<!--[\s\S]*?-->|<(\/?)([a-z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
   for (let tag; (tag = tags.exec(html));) {
     const name = tag[2]?.toLowerCase();
+    if (name === 'head') inHead = !tag[1];
     if (tag[1] || !RAW_TEXT.has(name)) continue;
     const end = new RegExp('</' + name + '(?=[\\s/>])[^>]*>', 'gi');
     end.lastIndex = tags.lastIndex;
@@ -52,61 +64,29 @@ function* inlineScripts(html) {
       ([, key, double, single, bare]) => [key.toLowerCase(), double ?? single ?? bare ?? '']));
     const type = attributes.get('type')?.trim().toLowerCase();
     const regionBoot = attributes.has('data-exact-region-boot');
-    if (regionBoot || !attributes.has('src') && type !== 'application/json') {
-      yield {body, type, regionBoot};
+    if (regionBoot || type !== 'application/json' && type !== 'application/ld+json') {
+      yield {body, type, regionBoot, inHead, linked: !regionBoot && attributes.has('src')};
     }
   }
 }
 
-function recordedOutput(dist, out) {
-  if (typeof out !== 'string' || !out.length) return false;
-  if (isAbsolute(out)) return resolve(out) === dist;
-  const suffix = normalize(out).split(sep).filter(part => part && part !== '.' && part !== '..');
-  return suffix.length > 0 && dist.endsWith(sep + suffix.join(sep));
-}
-
-// A route parameter uses the route codec's forgiving percent decoding. Raw
-// traversal, backslashes and NUL keep the same refusal as file requests.
-function routePath(target) {
-  if (!target?.startsWith('/') || target.startsWith('//')) return null;
-  const path = target.split(/[?#]/, 1)[0];
-  const decoded = dec(path, false);
-  if (/[\\\0]/.test(decoded) || /(?:^|\/)\.{1,2}(?:\/|$)/.test(decoded)) return null;
-  return canonical(path);
-}
-
-// The pattern row a path selects, as the loaders select it: the first in declared order
-// whose literal segments equal the path's and whose parameters are not empty.
 function selectRow(shapes, parts) {
-  return shapes.find(([pattern]) => pattern.length === parts.length
-    && pattern.every((part, i) => part === null ? parts[i] !== '' : part === parts[i]))?.[1];
+  return shapes.find(([pattern]) => matchesShape(pattern, parts))?.[1];
 }
 
 // Whether a route table row addresses the given route pattern. The notfound row, and a
 // concrete URL that selects no pattern row, address the notfound route's empty pattern,
 // unless the concrete URL matches the route's own pattern (e.g. prerendered `pages=` routes).
-function patternShape(pattern) {
-  return decodedPath(canonical(pattern)).map(part => (part?.startsWith(':') ? null : part));
-}
-
-function matchesPattern(url, pattern) {
-  if (!pattern) return false;
-  const parts = decodedPath(canonical(url).split('?', 1)[0]);
-  const shape = patternShape(pattern);
-  return shape.length === parts.length
-    && shape.every((part, i) => (part === null ? parts[i] !== '' && parts[i] !== null : part === parts[i]));
-}
-
 function servesPattern(row, pattern, shapes) {
   if (row.notfound) return true;
   if (typeof row.pattern === 'string') return canonical(row.pattern) === canonical(pattern);
-  const selected = selectRow(shapes, decodedPath(canonical(row.url).split('?', 1)[0]));
+  const parts = decodedPath(canonical(row.url).split('?', 1)[0]);
+  const selected = selectRow(shapes, parts);
   if (selected) return canonical(selected.pattern) === canonical(pattern);
-  return pattern === '' || matchesPattern(row.url, pattern);
+  return pattern === '' || matchesShape(patternShape(pattern), parts);
 }
 
-// The route-to-template manifest a continuation opens later routes by: its first statement,
-// a JSON object or, in a literal publication, a map of JSON pairs. Read at that one place.
+// The manifest starts the continuation or follows its address in the client shell.
 function continuationPaths(source) {
   const prefix = 'const regionPaths=', map = 'new Map(';
   if (!source.startsWith(prefix)) throw Error('The region continuation must begin with its template manifest');
@@ -151,7 +131,8 @@ function openedContinuation(source, module) {
   return path;
 }
 
-/** The adjacent build envelope records the served files and the policy of each split document. */
+/** The adjacent build envelope records the served files and the policy of each split document.
+ *  The two can move together: the digests tie them, not the folder that the build wrote. */
 export function staticPublication(dist) {
   const record = dist + '.json';
   let envelope;
@@ -162,23 +143,26 @@ export function staticPublication(dist) {
     throw error;
   }
   const {exit_code: status, artifacts, result, receipt, verb} = envelope ?? {};
-  const out = receipt?.input?.out;
-  if (receipt?.tool !== 'exact-static-web' || verb !== 'build' || !recordedOutput(dist, out)) {
-    throw Error('The build envelope must describe this static web publication');
+  // `exact build web` names the folder in its result, and the files as artifacts alone.
+  const site = receipt?.tool === 'exact' && result?.target === 'web';
+  const out = site ? result.bundle : receipt?.input?.out;
+  if (!site && receipt?.tool !== 'exact-static-web' || verb !== 'build' || typeof out !== 'string' || !out) {
+    throw Error('The build envelope must describe a static web build');
   }
-  if (status !== 0 || !Array.isArray(artifacts) || !Array.isArray(result?.files)) {
+  if (status !== 0 || !Array.isArray(artifacts) || !site && !Array.isArray(result?.files)) {
     throw Error('A successful static web build envelope is required');
   }
   const root = realpathSync(dist);
-  const names = new Set(result.files.map(({file}) => file));
+  const prefix = out.replace(/\/+$/, '') + '/';
+  const listing = site ? artifacts.map(({path}) => String(path).slice(prefix.length)) : result.files.map(({file}) => file);
+  const names = new Set(listing);
   if (!names.size) throw Error('The build envelope has an empty inventory');
-  if (names.size !== result.files.length) throw Error('The build envelope must record every file once');
+  if (names.size !== listing.length) throw Error('The build envelope must record every file once');
   for (const file of names) {
     if (typeof file !== 'string' || /[\\\0]/.test(file) || file.split('/').some(part => !part || part === '.' || part === '..')) {
       throw Error('The build envelope names a file outside the publication');
     }
   }
-  const prefix = out.replace(/\/+$/, '') + '/';
   const files = new Map(artifacts.map(({path, revision}) => {
     const file = typeof path === 'string' && path.startsWith(prefix) && path.slice(prefix.length);
     if (!names.has(file) || !/^[0-9a-f]{64}$/.test(revision)) {
@@ -188,36 +172,9 @@ export function staticPublication(dist) {
   }));
   if (files.size !== names.size || files.size !== artifacts.length) throw Error('The build envelope must record every artifact once');
 
-  const routed = files.has('routes.json');
-  if (routed !== !!lstatSync(resolve(root, 'routes.json'), {throwIfNoEntry: false})) {
+  const listed = files.has('routes.json');
+  if (listed !== !!lstatSync(resolve(root, 'routes.json'), {throwIfNoEntry: false})) {
     throw Error('The publication directory and envelope disagree about routes.json');
-  }
-
-  // A publication without a route table records each document's authored status.
-  const statuses = new Map(Object.entries(result.statuses ?? {}));
-  for (const [file, status] of statuses) {
-    if (routed || !files.has(file) || !HTML.test(file) || !Number.isInteger(status) || status < 100 || status > 999) {
-      throw Error('Invalid recorded status for ' + file);
-    }
-  }
-  const reader = result.reader_policies;
-  if (reader && (result.regions || !routed && Object.keys(reader).join() !== 'index.html')) {
-    throw Error('Live Markdown requires a standalone publication');
-  }
-  const worker = result.reader_worker;
-  if (worker !== undefined && (!reader || typeof worker !== 'string'
-      || !/^[A-Za-z0-9_-]+\.mjs(?![\s\S])/.test(worker) || worker === 'index.mjs'
-      || !files.has('exact-app-modules/index.mjs') || !files.has('exact-app-modules/' + worker))) {
-    throw Error('Invalid recorded app worker');
-  }
-  const policies = new Map(Object.entries(result.regions?.policies ?? reader ?? {}));
-  for (const [file, policy] of policies) {
-    if (!files.has(file) || !HTML.test(file) || typeof policy !== 'string' || !POLICY.test(policy)
-        || policy.includes("; worker-src 'self';") !== !!worker
-        || (worker && policy.includes(" blob:"))
-        || policy.includes(" 'wasm-unsafe-eval'") !== !!reader) {
-      throw Error('Invalid recorded policy for ' + file);
-    }
   }
   const checked = file => {
     const path = resolve(root, file);
@@ -226,6 +183,61 @@ export function staticPublication(dist) {
     if (sha256(bytes) !== files.get(file)) throw Error('Publication file has changed: ' + file);
     return bytes;
   };
+  const table = listed ? JSON.parse(checked('routes.json')) : [];
+  const rows = Array.isArray(table) ? table : Object.entries(table).map(([url, document]) => ({url, document}));
+  // A site with a table of redirects alone has its documents found by file.
+  const routed = listed && !(rows.length && rows.every(row => row.redirect));
+
+  // A publication whose table lists no documents records each authored status here.
+  const statuses = new Map(Object.entries(result.statuses ?? {}));
+  for (const [file, status] of statuses) {
+    if (routed || !files.has(file) || !HTML.test(file) || !Number.isInteger(status) || status < 100 || status > 999) {
+      throw Error('Invalid recorded status for ' + file);
+    }
+  }
+  const reader = result.reader_policies;
+  // A split client shell with a reader records the same policy under both names.
+  const split = result.regions, splitReader = !!reader && split?.client_shell === true;
+  if (reader && (split && (!splitReader || JSON.stringify(split.policies) !== JSON.stringify(reader))
+      || !routed && Object.keys(reader).join() !== 'index.html')) {
+    throw Error('Live Markdown requires a standalone publication');
+  }
+  const worker = result.reader_worker;
+  if (worker !== undefined && (!reader || typeof worker !== 'string'
+      || !/^[A-Za-z0-9_-]+\.mjs(?![\s\S])/.test(worker) || worker === 'index.mjs'
+      || ![...files.keys()].some(file => /^exact-app-modules\/([0-9a-f]{12}\/)?index\.mjs$/.test(file)
+        && files.has(file.replace('index.mjs', worker))))) {
+    throw Error('Invalid recorded app worker');
+  }
+  const localWorkers = result.local_workers ?? false;
+  const holds = directory => [...files.keys()].some(file => file.startsWith(directory));
+  // A world whose build is not finished has only its marker.
+  const worlds = [...files.keys()].some(file => /^worlds\/([0-9a-f]{64}\/worker\.mjs|ready\/[0-9a-f]{64}\.json)$/.test(file));
+  if (localWorkers !== false && (localWorkers !== true || !worlds && (!holds('exact-pkg/local/')
+      || !holds('exact-app-modules/') && !holds('exact-pkg/barcode-scanner/')))) {
+    throw Error('Invalid recorded local workers');
+  }
+  const policies = new Map(Object.entries(result.regions?.policies ?? reader ?? {}));
+  const gestures = [...files.keys()].some(file => /^motion\.[0-9a-f]{12}\.wasm$/.test(file));
+  // A worker runs the module of a provider written in Rust.
+  const rust = [...files.keys()].some(file => /^exact-pkg\/local\/[a-z0-9-]+\/[0-9a-f]{64}\.wasm$/.test(file));
+  const shape = policyShape(!!result.head_policies);
+  const plain = new Map(Object.entries(result.head_policies ?? {}));
+  for (const [file, policy] of plain) {
+    if (policies.has(file)) throw Error('Duplicate recorded policy for ' + file);
+    policies.set(file, policy);
+  }
+  for (const [file, policy] of policies) {
+    if (!files.has(file) || !HTML.test(file) || typeof policy !== 'string' || !shape.test(policy)
+        || /; worker-src 'self'[ ;]/.test(policy) !== (!!worker && !plain.has(file) || localWorkers || ['exact-offline.js', 'exact-oauth-worker.js', 'exact-pkg/notifications/push-worker.js'].some(file => files.has(file)))
+        || (worker && loadsBlobs(policy))
+        || /; worker-src [^;]*blob:;/.test(policy) !== rust
+        || policy.includes(" 'wasm-unsafe-eval'") !== (rust || (!!reader || split?.client_shell === true && gestures) && !plain.has(file))) {
+      throw Error('Invalid recorded policy for ' + file);
+    }
+  }
+  // A game's bundle can hold pages of its own. The app does not open them and records no policy for them.
+  const gamePage = file => /^worlds\/[0-9a-f]{64}\//.test(file) && HTML.test(file) && !policies.has(file);
   const inventoried = (file, source) => {
     if (!files.has(file)) throw Error(source + ' is missing from the publication inventory: ' + file);
     return files.get(file);
@@ -247,20 +259,26 @@ export function staticPublication(dist) {
   };
   const {continuation, templates = {}, patterns = {}, shared_url: sharedURL, press, entries} = result.regions ?? {};
   const templateURLs = new Set(Object.values(templates));
-  if (result.regions) {
-    moduleTarget(continuation, 'The region continuation');
-    for (const url of templateURLs) moduleTarget(url, 'A region template');
-    // Each route's template is the one the content-addressed continuation opens it with.
-    const opened = continuationPaths(checked(continuation.slice(1)).toString('utf8'));
+  const shell = result.regions?.client_shell === true;
+  const single = result.regions?.single_session === true;
+  const checkPaths = source => {
+    const opened = continuationPaths(source);
     for (const route of new Set([...opened.keys(), ...Object.keys(templates)])) {
       if (!opened.has(route) || templates[route] !== '/' + opened.get(route)) {
         throw Error('The region continuation opens ' + route + ' with another template than the envelope records');
       }
     }
+  };
+  if (result.regions) {
+    if (!single) moduleTarget(continuation, 'The region continuation');
+    for (const url of templateURLs) moduleTarget(url, 'A region template');
+    if (shell) {
+      if (!result.regions.data || sharedURL || press || !policies.has('index.html')) {
+        throw Error('Invalid shared client shell');
+      }
+    } else if (!single) checkPaths(checked(continuation.slice(1)).toString('utf8'));
   }
 
-  const table = routed ? JSON.parse(checked('routes.json')) : [];
-  const rows = Array.isArray(table) ? table : Object.entries(table).map(([url, document]) => ({url, document}));
   const exact = new Map(), decoded = new Map(), redirects = new Map(), paths = new Map(), shapes = [];
   const servedBy = new Map();
   let missing = {document: '404.html', status: 404};
@@ -288,10 +306,10 @@ export function staticPublication(dist) {
         if (path !== canonical(row.redirect)) redirects.set(path, row);
         continue;
       }
-      const parts = segments(path).map(part => part.startsWith(':') ? null : dec(part, false));
+      const parts = patternShape(path);
       const key = JSON.stringify(parts);
       if (!parts.includes(null) && !paths.has(key)) paths.set(key, row);
-      shapes.push([parts, row]);
+      shapes.push([parts, row.redirect ? {...row, pattern: path} : row]);
     }
   }
   if (routed) inventoried(missing.document, 'The notfound document');
@@ -300,37 +318,65 @@ export function staticPublication(dist) {
   }
 
   for (const file of names) {
-    if (!HTML.test(file)) continue;
-    const scripts = [...inlineScripts(checked(file).toString('utf8'))];
+    if (!HTML.test(file) || gamePage(file)) continue;
+    const all = [...pageScripts(checked(file).toString('utf8'))];
+    const scripts = all.filter(({linked}) => !linked);
     const policy = policies.get(file);
     const maps = scripts.filter(({type}) => type === 'importmap');
+    const source = 'The import map for ' + file;
+    if (maps.length > 1) throw Error(source + ' must appear once');
+    if (maps[0]?.inHead && (plain.has(file) || reader && !splitReader)) {
+      if (!validSiteMap(JSON.parse(maps[0].body))) throw Error(source + ' conflicts with reserved route modules');
+      maps.pop();
+    }
     const sharedBoot = scripts.some(({regionBoot}) => regionBoot);
-    if (!policy && (sharedBoot || maps.length || reader && scripts.length)) {
+    if (!policy && (sharedBoot || maps.length || reader && all.length || result.head_policies && all.some(s => s.inHead))) {
       throw Error('Missing recorded policy for ' + file);
     }
     if (policy) {
-      const hashes = new Set(policy.match(/'sha256-[^']+'/g));
+      const recorded = new Set(policy.match(/'sha256-[^']+'/g));
       const expected = new Set(scripts.map(({body}) => "'sha256-" + createHash('sha256').update(body).digest('base64') + "'"));
-      if (hashes.size !== expected.size || [...expected].some(hash => !hashes.has(hash))) {
-        throw Error('Invalid recorded policy for ' + file + ': its inline script hashes differ');
+      if (recorded.size !== expected.size || [...expected].some(hash => !recorded.has(hash))) {
+        throw Error('Invalid recorded policy for ' + file + ': its inline hashes differ');
       }
-      if (reader) {
-        if (maps.length || sharedBoot || policy.includes(' blob:')) throw Error('Invalid standalone reader policy');
+      if (plain.has(file)) {
+        if (maps.length || sharedBoot || loadsBlobs(policy) || entries?.[file]) throw Error('Invalid page policy for ' + file);
         continue;
       }
-      const source = 'The import map for ' + file;
+      if (reader && !splitReader) {
+        if (maps.length || sharedBoot || loadsBlobs(policy)) throw Error('Invalid standalone reader policy');
+        continue;
+      }
       if (maps.length !== 1) throw Error(source + ' must appear once');
       const {imports, integrity, ...other} = JSON.parse(maps[0].body);
-      if (Object.keys(other).length || imports?.['regions/'] !== '/regions/'
-          || Object.keys(imports).some(name => name !== 'regions/' && name !== 'regions/url')) {
+      const {'regions/': prefix, 'regions/url': url, ...site} = imports ?? {};
+      if (prefix !== '/regions/' || (maps[0].inHead && result.head_policies
+          ? !validSiteMap({...other, imports: site})
+          : Object.keys(other).length || Object.keys(site).length)) {
         throw Error(source + ' has unsupported entries');
       }
-      if (imports['regions/url'] !== (sharedURL ?? undefined)
-          || policy.includes(' blob:') !== !!sharedURL || sharedBoot && !sharedURL) {
+      if (url !== (sharedURL ?? undefined)
+          || loadsBlobs(policy) !== (single || !!sharedURL) || sharedBoot && !sharedURL) {
         throw Error('Invalid recorded policy for ' + file + ': blob: must match the verified shared URL module');
       }
-      const required = new Set([continuation]);
       const entry = entries?.[file];
+      // A single session verifies the boot, or loads its siblings directly.
+      if (single) {
+        const paths = Object.keys(integrity ?? {});
+        if (!entry?.single_session || !templateURLs.has(entry.template) || templates[entry.route] !== entry.template || !paths.length
+            || (entry.boot ? paths.length !== 1 || paths[0] !== entry.boot
+              : [...templateURLs].some(path => path !== entry.template && !paths.includes(path)))) {
+          throw Error(source + ' has invalid single-session dependencies');
+        }
+        for (const path of paths) {
+          const digest = moduleTarget(path, source).slice('sha256-'.length);
+          if (integrity[path] !== 'sha256-' + Buffer.from(digest, 'base64url').toString('base64')) {
+            throw Error(source + ' has different integrity for ' + path);
+          }
+        }
+        continue;
+      }
+      const required = new Set([continuation]);
       if (!templateURLs.has(entry?.template) || typeof entry.press !== 'boolean') {
         throw Error(source + ' has no recorded shell dependencies');
       }
@@ -344,7 +390,28 @@ export function staticPublication(dist) {
           || typeof patterns[entry.route] !== 'string') {
         throw Error(source + ' names a template other than its route\'s');
       }
-      for (const row of servedBy.get(file) ?? []) {
+      if (shell) {
+        const boots = scripts.filter(({body}) => body.startsWith('{const regionContinuation='));
+        if (boots.length !== 1 || openedContinuation(boots[0].body.slice(1), file) !== continuation) {
+          throw Error('Invalid shared client shell for ' + file);
+        }
+        const {body} = boots[0];
+        checkPaths(body.slice(body.indexOf(';') + 1));
+      }
+      // The root document serves every pattern. A page head or an entry has a document of its own.
+      if (shell && file === 'index.html') {
+        if (patterns[entry.route] !== '/') throw Error('Invalid shared client shell for ' + file);
+        const expected = new Set(Object.entries(patterns).map(([name, pattern]) => {
+          if (!Object.hasOwn(templates, name)) throw Error('Missing client shell template for ' + name);
+          return pattern;
+        }));
+        for (const row of servedBy.get(file) ?? []) {
+          if (!expected.delete(row.notfound ? '' : row.pattern)) {
+            throw Error('The route table names a different client shell pattern');
+          }
+        }
+        if (expected.size) throw Error('The route table omits a client shell pattern');
+      } else for (const row of servedBy.get(file) ?? []) {
         if (!servesPattern(row, patterns[entry.route], shapes)) {
           throw Error('The route table serves ' + file + ' for a route other than ' + entry.route);
         }
@@ -377,35 +444,46 @@ export function staticPublication(dist) {
   }
 
   return async target => {
-    const raw = routePath(target);
-    if (!raw) return {status: 404};
-    const redirect = redirects.get(raw);
+    if (!target?.startsWith('/') || target.startsWith('//')) return {status: 404};
+    // A static redirect can retire a spelling that no route may capture.
+    const raw = target.split(/[?#]/, 1)[0];
+    const redirect = redirects.size && redirects.get(escapePath(raw));
+    if (redirect) {
+      const {search} = new URL(target, 'http://exact.invalid');
+      return {status: redirect.status ?? 308, redirect: canonical(redirect.redirect) + search};
+    }
+    // Inspect the request before URL parsing can remove dot segments.
+    const parts = decodedPath(raw);
+    if (!parts) return {status: 404};
     const {pathname, search} = new URL(target, 'http://exact.invalid');
     const location = canonical(pathname + search);
-    const path = location.split('?', 1)[0], parts = decodedPath(path);
+    const path = location.split('?', 1)[0];
     const key = pathKey(parts);
     const query = queryKey(location.slice(path.length + 1));
-    let row = redirect ?? (key === null ? undefined
-      : exact.get(location) ?? decoded.get(key)?.get(query) ?? paths.get(key));
-    if (!row && webRequestURL(target) && !/%2f/i.test(pathname)) {
+    let row = exact.get(location) ?? decoded.get(key)?.get(query) ?? paths.get(key);
+    if (!row && webRequestURL(target)) {
       const local = decodeURIComponent(pathname).slice(1);
       const file = routed || files.has(local) ? local : (local && local.replace(/\/$/, '') + '/') + 'index.html';
-      if (files.has(file) && (!routed || !HTML.test(file))) row = {document: file, status: statuses.get(file)};
+      // Beside pages with a policy, one without it would run any script on their origin.
+      const refused = policies.size > 0 && gamePage(file);
+      if (files.has(file) && (!routed || !HTML.test(file)) && !refused) row = {document: file, status: statuses.get(file)};
     }
     if (!row && (path === '/' || !path.endsWith('/'))) row = selectRow(shapes, parts);
     row ??= missing;
     const status = row.status ?? 200;
     if (row.redirect) {
-      if (redirect) return {status: row.status ?? 308, redirect: canonical(row.redirect) + search};
-      if (parts.some(part => part === null || part.includes('/'))) return {status: 404};
       const source = segments(row.pattern);
       const names = new Map(row.param_map?.split(',').map(pair => pair.split('=')));
-      const target = segments(row.redirect).map(part => {
-        if (!part.startsWith(':')) return part;
+      const target = [];
+      for (const part of segments(row.redirect)) {
+        if (!part.startsWith(':')) {
+          target.push(part);
+          continue;
+        }
         const value = parts[source.indexOf(':' + names.get(part.slice(1)))];
-        if (value === undefined) throw Error('Missing redirect mapping for ' + part);
-        return enc(value, b => !/[A-Za-z0-9._~-]/.test(String.fromCharCode(b)));
-      });
+        if (value === undefined) return {status: 404};
+        target.push(enc(value, b => !/[A-Za-z0-9._~-]/.test(String.fromCharCode(b))));
+      }
       return {status: row.status ?? 308, redirect: canonical('/' + target.join('/')) + search};
     }
     const {document: file} = row;

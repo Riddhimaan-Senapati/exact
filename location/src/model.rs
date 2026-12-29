@@ -1,12 +1,12 @@
 use alloc::{
-    borrow::ToOwned,
+    borrow::{Cow, ToOwned},
     collections::{BTreeMap, BTreeSet},
-    string::{String, ToString},
+    string::String,
     sync::Arc,
-    vec,
     vec::Vec,
 };
 use core::fmt;
+use exact_sort::SmallSort;
 
 pub const MAX_DEPTH: usize = 8;
 pub const MAX_NODES: usize = 64;
@@ -81,14 +81,30 @@ impl Parameter {
             _ => false,
         }
     }
-    pub(crate) fn spelling(&self) -> String {
+    pub(crate) fn as_str<'a>(&'a self, buf: &'a mut [u8; 24]) -> &'a str {
         match self {
-            Self::Text(s) | Self::Enum(s) => s.clone(),
-            Self::Uint(n) | Self::SafeUint(n) => n.to_string(),
-            Self::SafeInt(n) => n.to_string(),
-            Self::Bool(b) => b.to_string(),
+            Self::Text(s) | Self::Enum(s) => s,
+            Self::Bool(true) => "true",
+            Self::Bool(false) => "false",
+            Self::Uint(n) | Self::SafeUint(n) => fmt_int(false, *n, buf),
+            Self::SafeInt(n) => fmt_int(*n < 0, n.unsigned_abs(), buf),
         }
     }
+}
+
+fn fmt_int(neg: bool, mut u: u64, buf: &mut [u8; 24]) -> &str {
+    let mut i = 24;
+    while {
+        i -= 1;
+        buf[i] = b'0' + (u % 10) as u8;
+        u /= 10;
+        u != 0
+    } {}
+    if neg {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    core::str::from_utf8(&buf[i..]).expect("ascii")
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Param<'a> {
@@ -199,7 +215,7 @@ pub struct StaticPages(Arc<[String]>);
 
 impl StaticPages {
     pub fn new(mut values: Vec<String>) -> Self {
-        values.sort_unstable();
+        values.small_sort();
         Self(values.into())
     }
 
@@ -207,10 +223,10 @@ impl StaticPages {
         self.0.binary_search_by(|s| s.as_str().cmp(segment)).is_ok()
     }
 
-    fn accepts(&self, pattern: &str, segments: &[&str]) -> bool {
+    fn accepts<S: AsRef<str>>(&self, pattern: &str, segments: &[S]) -> bool {
         parts(pattern)
             .zip(segments)
-            .all(|(part, value)| !part.starts_with(':') || self.contains(value))
+            .all(|(part, value)| !part.starts_with(':') || self.contains(value.as_ref()))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -220,7 +236,8 @@ impl StaticPages {
 
 #[derive(Debug, Default)]
 struct RouteIndex<'a> {
-    reserve_literals: bool,
+    /// An earlier row owns a URL that a later row also matches.
+    shares_urls: bool,
     names: BTreeMap<&'a str, usize>,
     pages: BTreeMap<&'a str, StaticPages>,
     patterns: Vec<PatternNode<'a>>,
@@ -232,7 +249,41 @@ struct RouteIndex<'a> {
 }
 
 /// Where a pattern holds a literal segment rather than a capture.
-type Shape = Vec<bool>;
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape {
+    Inline(u64),
+    Heap(Vec<bool>),
+}
+
+impl Shape {
+    fn from_parts(parts: &[&str]) -> Self {
+        if parts.len() <= 64 {
+            Self::Inline(
+                parts
+                    .iter()
+                    .enumerate()
+                    .fold(0u64, |m, (i, p)| m | (u64::from(!p.starts_with(':')) << i)),
+            )
+        } else {
+            Self::Heap(parts.iter().map(|p| !p.starts_with(':')).collect())
+        }
+    }
+    fn get(&self, at: usize) -> bool {
+        match self {
+            Self::Inline(mask) => (mask >> at) & 1 != 0,
+            Self::Heap(bits) => bits[at],
+        }
+    }
+    fn intersect(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Inline(a), Self::Inline(b)) => Self::Inline(a & b),
+            (Self::Heap(a), Self::Heap(b)) => {
+                Self::Heap(a.iter().zip(b).map(|(x, y)| *x && *y).collect())
+            }
+            _ => unreachable!("shapes of equal length share representation"),
+        }
+    }
+}
 
 /// Patterns of one length and shape, with their literals projected onto each set of
 /// positions a later pattern shares with them.
@@ -251,11 +302,11 @@ struct Shapes<'a> {
     literals: BTreeMap<(usize, usize, &'a str), BTreeSet<Shape>>,
 }
 
-fn project<'b>(parts: &[&'b str], shared: &[bool]) -> Vec<&'b str> {
+fn project<'b>(parts: &[&'b str], shared: &Shape) -> Vec<&'b str> {
     parts
         .iter()
-        .zip(shared)
-        .filter_map(|(part, &kept)| kept.then_some(*part))
+        .enumerate()
+        .filter_map(|(i, part)| shared.get(i).then_some(*part))
         .collect()
 }
 
@@ -269,7 +320,7 @@ fn overlaps<'a>(shapes: &mut Shapes<'a>, parts: &[&'a str], visit: impl FnMut())
     let visit = core::cell::RefCell::new(visit);
     let visit = || (visit.borrow_mut())();
     let length = parts.len();
-    let shape: Shape = parts.iter().map(|part| !part.starts_with(':')).collect();
+    let shape = Shape::from_parts(parts);
     let candidate_count = |at: usize| {
         shapes.captures.get(&(length, at)).map_or(0, Vec::len)
             + shapes
@@ -278,7 +329,7 @@ fn overlaps<'a>(shapes: &mut Shapes<'a>, parts: &[&'a str], visit: impl FnMut())
                 .map_or(0, BTreeSet::len)
     };
     let Some((at, count)) = (0..length)
-        .filter(|&at| shape[at])
+        .filter(|&at| shape.get(at))
         .map(|at| {
             visit();
             (at, candidate_count(at))
@@ -287,7 +338,7 @@ fn overlaps<'a>(shapes: &mut Shapes<'a>, parts: &[&'a str], visit: impl FnMut())
     else {
         // A pattern of captures overlaps every pattern of its length.
         visit();
-        let same_length = (length, Shape::new())..(length + 1, Shape::new());
+        let same_length = (length, Shape::Inline(0))..(length + 1, Shape::Inline(0));
         if shapes.groups.range(same_length).next().is_some() {
             return true;
         }
@@ -296,10 +347,12 @@ fn overlaps<'a>(shapes: &mut Shapes<'a>, parts: &[&'a str], visit: impl FnMut())
     if count == 0 {
         return insert(shapes, parts, shape, visit);
     }
-    let walked = candidates(shapes, length, at, parts[at], &visit);
-    for other in walked.cloned().collect::<Vec<_>>() {
-        let group = shapes.groups.get_mut(&(length, other.clone())).unwrap();
-        let shared: Shape = shape.iter().zip(&other).map(|(a, b)| *a && *b).collect();
+    let walked: Vec<Shape> = candidates(shapes, length, at, parts[at], &visit)
+        .cloned()
+        .collect();
+    for other in walked {
+        let shared = shape.intersect(&other);
+        let group = shapes.groups.get_mut(&(length, other)).unwrap();
         let rows = &group.rows;
         let keys = group.projections.entry(shared.clone()).or_insert_with(|| {
             rows.iter()
@@ -339,13 +392,16 @@ fn insert<'a>(
     mut visit: impl FnMut(),
 ) -> bool {
     let length = parts.len();
-    for (at, part) in parts.iter().enumerate().filter(|(at, _)| shape[*at]) {
-        let literal = shapes.literals.entry((length, at, *part));
-        literal.or_default().insert(shape.clone());
+    for (at, part) in parts.iter().enumerate().filter(|(at, _)| shape.get(*at)) {
+        shapes
+            .literals
+            .entry((length, at, *part))
+            .or_default()
+            .insert(shape.clone());
     }
     let group = shapes.groups.entry((length, shape.clone())).or_default();
     if group.rows.is_empty() {
-        for at in (0..length).filter(|&at| !shape[at]) {
+        for at in (0..length).filter(|&at| !shape.get(at)) {
             shapes
                 .captures
                 .entry((length, at))
@@ -363,17 +419,23 @@ fn insert<'a>(
 
 #[derive(Debug, Default)]
 struct PatternNode<'a> {
-    children: BTreeMap<&'a str, usize>,
+    capture: Option<usize>,
+    /// Edges by decoded literal, as the segments of an address are decoded before lookup.
+    literals: BTreeMap<Cow<'a, str>, usize>,
     rows: Vec<usize>,
 }
 
 impl<'a> RouteIndex<'a> {
-    fn insert(&mut self, parts: &[&'a str], row: usize) {
+    fn insert(&mut self, pattern: &'a str, row: usize) {
         let mut node = 0;
-        for part in parts {
+        for part in parts(pattern) {
             let next = self.patterns.len();
-            let key = if part.starts_with(':') { ":" } else { part };
-            node = *self.patterns[node].children.entry(key).or_insert(next);
+            let from = &mut self.patterns[node];
+            node = if part.starts_with(':') {
+                *from.capture.get_or_insert(next)
+            } else {
+                *from.literals.entry(literal(part)).or_insert(next)
+            };
             if node == next {
                 self.patterns.push(PatternNode::default());
             }
@@ -381,24 +443,30 @@ impl<'a> RouteIndex<'a> {
         self.patterns[node].rows.push(row);
     }
 
-    fn find(&self, rows: &[Route<'a>], parts: &[&str], mut visit: impl FnMut()) -> Option<usize> {
-        let mut pending = vec![(0, 0)];
-        let mut matched: Option<usize> = None;
-        let mut fallback: Option<usize> = None;
+    fn find<S: AsRef<str>>(
+        &self,
+        rows: &[Route<'a>],
+        parts: &[S],
+        mut visit: impl FnMut(),
+    ) -> Option<usize> {
+        let mut pending = Vec::new();
+        pending.push((0, 0));
+        let (mut matched, mut fallback) = (None, None);
         while let Some((id, depth)) = pending.pop() {
             visit();
             let node = &self.patterns[id];
-            let Some(&part) = parts.get(depth) else {
+            let Some(part) = parts.get(depth).map(AsRef::as_ref) else {
                 for &idx in &node.rows {
                     let row = &rows[idx];
                     if let Some(pages) = self.pages.get(row.name) {
                         if !pages.accepts(row.pattern, parts) {
                             // A malformed capture still gets its ordinary decoding diagnostic.
-                            if crate::model::parts(row.pattern).zip(parts).any(
-                                |(pattern, value)| {
-                                    pattern.starts_with(':') && !valid_path_text(value)
-                                },
-                            ) {
+                            if crate::model::parts(row.pattern)
+                                .zip(parts)
+                                .any(|(pat, val)| {
+                                    pat.starts_with(':') && !valid_path_text(val.as_ref())
+                                })
+                            {
                                 fallback.get_or_insert(idx);
                             }
                             continue;
@@ -408,7 +476,7 @@ impl<'a> RouteIndex<'a> {
                         if self.pages.is_empty() {
                             return Some(idx);
                         }
-                        matched = Some(matched.map_or(idx, |earlier| earlier.min(idx)));
+                        matched = Some(matched.map_or(idx, |e: usize| e.min(idx)));
                     } else {
                         fallback.get_or_insert(idx);
                     }
@@ -416,13 +484,11 @@ impl<'a> RouteIndex<'a> {
                 continue;
             };
             if !part.is_empty() {
-                if let Some(&child) = node.children.get(":") {
+                if let Some(child) = node.capture {
                     pending.push((child, depth + 1));
                 }
-                if part != ":" {
-                    if let Some(&child) = node.children.get(part) {
-                        pending.push((child, depth + 1));
-                    }
+                if let Some(&child) = node.literals.get(part) {
+                    pending.push((child, depth + 1));
                 }
             }
         }
@@ -430,11 +496,11 @@ impl<'a> RouteIndex<'a> {
     }
 }
 
-fn valid_path_text(value: &str) -> bool {
-    !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\'])
+pub(crate) fn valid_path_text(value: &str) -> bool {
+    !matches!(value, "" | "." | "..") && !value.contains(['/', '\\', '\0'])
 }
 
-fn row_path_captures_match(row: &Route<'_>, segments: &[&str]) -> bool {
+fn row_path_captures_match<S: AsRef<str>>(row: &Route<'_>, segments: &[S]) -> bool {
     parts(row.pattern).zip(segments).all(|(pat, seg)| {
         let Some(name) = pat.strip_prefix(':') else {
             return true;
@@ -443,37 +509,8 @@ fn row_path_captures_match(row: &Route<'_>, segments: &[&str]) -> bool {
             return false;
         };
         match p.kind {
-            Kind::Text => valid_path_text(seg),
-            Kind::Uint => {
-                !seg.is_empty()
-                    && seg.bytes().all(|b| b.is_ascii_digit())
-                    && seg.parse::<u64>().is_ok()
-            }
-            Kind::SafeUint => {
-                let canonical_uint = *seg == "0"
-                    || (!seg.is_empty()
-                        && !seg.starts_with('0')
-                        && seg.bytes().all(|b| b.is_ascii_digit()));
-                canonical_uint && seg.parse::<u64>().is_ok_and(|n| n <= SAFE_INT_MAX)
-            }
-            Kind::SafeInt => {
-                let digits = seg.strip_prefix('-').unwrap_or(seg);
-                let canonical_int = if *seg == "0" {
-                    true
-                } else if *seg == "-0" {
-                    false
-                } else {
-                    !digits.is_empty()
-                        && !digits.starts_with('0')
-                        && digits.bytes().all(|b| b.is_ascii_digit())
-                };
-                canonical_int
-                    && seg
-                        .parse::<i64>()
-                        .is_ok_and(|n| n >= SAFE_INT_MIN && n <= SAFE_INT_MAX as i64)
-            }
-            Kind::Bool => matches!(*seg, "true" | "false"),
-            Kind::Enum(variants) => variants.contains(seg),
+            Kind::Text => valid_path_text(seg.as_ref()),
+            kind => kind.admits(seg.as_ref()),
         }
     })
 }
@@ -490,27 +527,10 @@ fn contract_identifier(s: &str) -> bool {
                 || b == b'-' && s.as_bytes().get(i + 1).is_some_and(u8::is_ascii_alphabetic)
         })
 }
-fn literal_matches_kind(lit: &str, kind: Kind<'_>) -> bool {
-    match kind {
-        Kind::Text => true,
-        Kind::SafeInt => {
-            let digits = lit.strip_prefix('-').unwrap_or(lit);
-            !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && lit
-                    .parse::<i64>()
-                    .is_ok_and(|n| n.unsigned_abs() <= SAFE_INT_MAX)
-        }
-        Kind::Uint => {
-            !lit.is_empty() && lit.bytes().all(|b| b.is_ascii_digit()) && lit.parse::<u64>().is_ok()
-        }
-        Kind::SafeUint => {
-            !lit.is_empty()
-                && lit.bytes().all(|b| b.is_ascii_digit())
-                && lit.parse::<u64>().is_ok_and(|n| n <= SAFE_INT_MAX)
-        }
-        Kind::Bool => matches!(lit, "true" | "false"),
-        Kind::Enum(variants) => variants.contains(&lit),
+impl Kind<'_> {
+    /// Whether the codec reads `text` as a value of this kind.
+    pub fn admits(self, text: &str) -> bool {
+        crate::codec::parse_kind_borrowed(self, text).is_ok()
     }
 }
 
@@ -522,14 +542,60 @@ pub struct PathPattern<'a> {
     pub params: &'a [Param<'a>],
 }
 
-/// Check disjointness of declared open URL patterns in source order.
-pub fn check_path_patterns(rows: &[PathPattern<'_>]) -> Result<(), Refusal> {
-    index_patterns(rows, false, |row| *row, |_| true, |_, _, _| {})
+/// Check declared open URL patterns in source order. Of two rows that match one URL, the
+/// earlier owns it, and must hold the literal at the first position where one row has a
+/// literal and the other a capture (LLP 1172.011 §1). The other routers choose a row by shape
+/// before they read a type, so of two rows that only their types separate, the shape of the earlier
+/// must match no URL of the later. Returns whether any rows share a URL.
+pub fn check_path_patterns(rows: &[PathPattern<'_>]) -> Result<bool, Refusal> {
+    if !rows.iter().any(|r| r.pattern.contains('%')) {
+        return index_patterns(rows, |row| *row, |_| true, true, |_, _| {});
+    }
+    let mut keys = Vec::with_capacity(rows.len());
+    for &row in rows {
+        keys.push((row, pattern_key(row.pattern, row.name)?));
+    }
+    index_patterns(
+        &keys,
+        |(row, key)| PathPattern {
+            pattern: key,
+            ..*row
+        },
+        |_| true,
+        true,
+        |_, _| {},
+    )
 }
 
-/// Check plain open patterns when earlier literals reserve their exact paths.
-pub fn check_reserved_path_patterns(rows: &[PathPattern<'_>]) -> Result<(), Refusal> {
-    index_patterns(rows, true, |row| *row, |_| true, |_, _, _| {})
+/// The decoded text of a pattern's literal. Test for a capture first: an escaped colon
+/// is part of a literal.
+pub(crate) fn literal(part: &str) -> Cow<'_, str> {
+    if part.contains('%') {
+        Cow::Owned(crate::url::decode_url(part, false))
+    } else {
+        Cow::Borrowed(part)
+    }
+}
+
+/// A plain literal needs no escaping in a route pattern (RFC 3986 §2.3).
+pub fn plain_literal(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+}
+
+/// All literals must be plain when capture rows overlap (LLP 1172.011 §1).
+pub fn plain_pattern(path: &str) -> bool {
+    path.starts_with('/') && parts(path).all(|p| p.starts_with(':') || plain_literal(p))
+}
+
+/// Only a table with intersecting capture rows needs the wider named-path check.
+pub fn overlapping_captures<'a>(patterns: impl Iterator<Item = &'a str>) -> bool {
+    let mut shapes = Shapes::default();
+    patterns
+        .filter(|p| p.starts_with('/') && p.contains("/:"))
+        .any(|p| overlaps(&mut shapes, &parts(p).collect::<Vec<_>>(), || {}))
 }
 
 fn segment_overlaps(a: PathPattern<'_>, sx: &str, b: PathPattern<'_>, sy: &str) -> bool {
@@ -539,12 +605,12 @@ fn segment_overlaps(a: PathPattern<'_>, sx: &str, b: PathPattern<'_>, sy: &str) 
             .params
             .iter()
             .find(|p| p.name == name)
-            .is_none_or(|p| literal_matches_kind(sy, p.kind)),
+            .is_none_or(|p| p.kind.admits(&literal(sy))),
         (None, Some(name)) => b
             .params
             .iter()
             .find(|p| p.name == name)
-            .is_none_or(|p| literal_matches_kind(sx, p.kind)),
+            .is_none_or(|p| p.kind.admits(&literal(sx))),
         (Some(na), Some(nb)) => match (
             a.params.iter().find(|p| p.name == na).map(|p| p.kind),
             b.params.iter().find(|p| p.name == nb).map(|p| p.kind),
@@ -563,6 +629,17 @@ fn invalid_table(name: &str) -> Refusal {
     )
 }
 
+/// A pattern under the comparison key of the web publisher.
+pub(crate) fn pattern_key<'a>(pattern: &'a str, name: &str) -> Result<Cow<'a, str>, Refusal> {
+    crate::url::web_path_key(pattern, true).ok_or_else(|| {
+        refuse(
+            Reason::Table,
+            name,
+            "use nonempty path segments with valid UTF-8 escapes and no escaped separator, NUL, . or ..",
+        )
+    })
+}
+
 fn check_static_paths(
     rows: &[Route<'_>],
     pages: &BTreeMap<&str, StaticPages>,
@@ -572,9 +649,11 @@ fn check_static_paths(
     }
     let mut claimed = BTreeSet::new();
     for row in rows {
-        let mut path: Vec<_> = parts(row.pattern).collect();
+        let mut path: Vec<_> = parts(row.pattern).map(literal).collect();
         if let Some(domain) = pages.get(row.name) {
-            let mut captures = path.iter().enumerate().filter(|(_, s)| s.starts_with(':'));
+            let mut captures = parts(row.pattern)
+                .enumerate()
+                .filter(|(_, s)| s.starts_with(':'));
             let Some((pos, _)) = captures.next() else {
                 return Err(invalid_table(row.name));
             };
@@ -582,12 +661,12 @@ fn check_static_paths(
                 return Err(invalid_table(row.name));
             }
             for slug in domain.0.iter() {
-                path[pos] = slug;
+                path[pos] = Cow::Borrowed(slug);
                 if !claimed.insert(path.clone()) {
                     return Err(invalid_table(row.name));
                 }
             }
-        } else if !path.iter().any(|s| s.starts_with(':')) && !claimed.insert(path) {
+        } else if !row.pattern.contains("/:") && !claimed.insert(path) {
             return Err(invalid_table(row.name));
         }
     }
@@ -596,15 +675,24 @@ fn check_static_paths(
 
 fn index_patterns<'a, T>(
     rows: &'a [T],
-    reserve_literals: bool,
     pattern_of: impl Fn(&'a T) -> PathPattern<'a>,
     open: impl Fn(&T) -> bool,
-    mut accepted: impl FnMut(usize, &[&'a str], usize),
-) -> Result<(), Refusal> {
-    let has_typed_params = rows
-        .iter()
-        .any(|r| pattern_of(r).params.iter().any(|p| p.kind != Kind::Text));
+    by_shape: bool,
+    mut accepted: impl FnMut(usize, usize),
+) -> Result<bool, Refusal> {
+    // Two rows with captures have one order only if their captures are text and every literal
+    // of the table is plain.
+    let plain = core::cell::LazyCell::new(|| {
+        let mut patterns = rows.iter().map(|r| pattern_of(r).pattern);
+        patterns.all(plain_pattern)
+    });
+    let text = |r: PathPattern<'_>| {
+        let captured = |name: &str| parts(r.pattern).any(|s| s.strip_prefix(':') == Some(name));
+        let mut params = r.params.iter();
+        params.all(|p| p.kind == Kind::Text || !captured(p.name))
+    };
     let mut shapes = Shapes::default();
+    let mut shared = false;
     for (i, item) in rows.iter().enumerate() {
         let row = pattern_of(item);
         if !row.pattern.starts_with('/') {
@@ -620,30 +708,40 @@ fn index_patterns<'a, T>(
             }
         };
         if open(item) && overlaps(&mut shapes, &pattern, visit) {
-            let after_literals = reserve_literals && pattern.iter().any(|p| p.starts_with(':'));
-            let truly_overlaps = (!after_literals && !has_typed_params)
-                || rows[..i].iter().filter(|b| open(b)).any(|b| {
-                    let b = pattern_of(b);
-                    let y: Vec<_> = parts(b.pattern).collect();
-                    (!after_literals || y.iter().any(|s| s.starts_with(':')))
-                        && pattern.len() == y.len()
-                        && pattern
-                            .iter()
-                            .zip(&y)
-                            .all(|(sx, sy)| segment_overlaps(row, sx, b, sy))
-                });
-            if truly_overlaps {
-                return Err(invalid_table(row.name));
+            let captures = |p: &&str| p.starts_with(':');
+            for earlier in rows[..i].iter().filter(|b| open(b)).map(&pattern_of) {
+                let first: Vec<_> = parts(earlier.pattern).collect();
+                let segments = || pattern.iter().zip(&first);
+                let shape = |(x, y): (&&str, &&str)| captures(x) || captures(y) || x == y;
+                if first.len() != pattern.len() || !segments().all(shape) {
+                    continue;
+                }
+                if !segments().all(|(x, y)| segment_overlaps(row, x, earlier, y)) {
+                    let admits = |(x, y): (&&str, &&str)| {
+                        !captures(x) || captures(y) || segment_overlaps(row, x, earlier, y)
+                    };
+                    if by_shape && segments().all(admits) {
+                        return Err(invalid_table(row.name));
+                    }
+                    continue;
+                }
+                // The first unequal bit is the edge the trie tries first.
+                let literal_first = first.iter().map(captures).lt(pattern.iter().map(captures));
+                let ordered = || text(row) && text(earlier) && *plain;
+                if !literal_first || first.iter().any(captures) && !ordered() {
+                    return Err(invalid_table(row.name));
+                }
+                shared = true;
             }
-            let shape: Shape = pattern.iter().map(|part| !part.starts_with(':')).collect();
-            let _ = insert(&mut shapes, &pattern, shape, || {});
+            let _ = insert(&mut shapes, &pattern, Shape::from_parts(&pattern), || {});
         }
-        accepted(i, &pattern, visits);
+        accepted(i, visits);
     }
-    Ok(())
+    Ok(shared)
 }
 
-pub(crate) fn parts(pattern: &str) -> impl Iterator<Item = &str> {
+/// An absolute route pattern has one part per segment and none at the root.
+pub fn parts(pattern: &str) -> impl Iterator<Item = &str> {
     pattern[1..].split('/').filter(move |_| pattern != "/")
 }
 impl<'a> Routes<'a> {
@@ -656,13 +754,12 @@ impl<'a> Routes<'a> {
         rows: &'a [Route<'a>],
         pages: impl IntoIterator<Item = (&'a str, StaticPages)>,
     ) -> Result<Self, Refusal> {
-        Self::checked(
-            rows,
-            RouteIndex {
-                pages: pages.into_iter().collect(),
-                ..Default::default()
-            },
-        )
+        let mut index = RouteIndex::default();
+        // `collect` would compile a sort for every caller's iterator.
+        for (name, domain) in pages {
+            index.pages.insert(name, domain);
+        }
+        Self::checked(rows, index)
     }
 
     pub(crate) fn static_pages(&self, name: &str) -> Option<&StaticPages> {
@@ -683,26 +780,12 @@ impl<'a> Routes<'a> {
         rows: &'a [Route<'a>],
         pages: impl IntoIterator<Item = (&'a str, StaticPages)>,
     ) -> Result<Self, Refusal> {
-        Self::checked(
-            rows,
-            RouteIndex {
-                pages: pages.into_iter().collect(),
-                lookup_visits: Some(Default::default()),
-                ..Default::default()
-            },
-        )
-    }
-
-    /// A full literal path declared before a capture reserves that one URL.
-    /// Both the lookup trie and a first-match browser codec select the literal.
-    pub fn with_reserved_literals(rows: &'a [Route<'a>]) -> Result<Self, Refusal> {
-        Self::checked(
-            rows,
-            RouteIndex {
-                reserve_literals: true,
-                ..Default::default()
-            },
-        )
+        let index = RouteIndex {
+            pages: pages.into_iter().collect(),
+            lookup_visits: Some(Default::default()),
+            ..Default::default()
+        };
+        Self::checked(rows, index)
     }
 
     fn checked(rows: &'a [Route<'a>], mut index: RouteIndex<'a>) -> Result<Self, Refusal> {
@@ -713,72 +796,56 @@ impl<'a> Routes<'a> {
             rows,
             index: Arc::new(index),
         };
+        let mut keys = Vec::with_capacity(rows.len());
         for (i, row) in rows.iter().enumerate() {
-            if !contract_identifier(row.name)
+            if !row.name.split('.').all(contract_identifier)
                 || table.index.names.get(row.name) != Some(&i)
                 || !row.pattern.starts_with('/')
             {
                 return Err(invalid_table(row.name));
             }
-            let mut params = BTreeSet::new();
-            for p in row.params {
-                if p.name.is_empty() || !params.insert(p.name) {
-                    return Err(invalid_table(row.name));
-                }
+            if row
+                .params
+                .iter()
+                .enumerate()
+                .any(|(j, p)| p.name.is_empty() || row.params[..j].iter().any(|q| q.name == p.name))
+            {
+                return Err(invalid_table(row.name));
             }
-            let mut captures = BTreeSet::new();
-            for segment in parts(row.pattern) {
+            for (seg_idx, segment) in parts(row.pattern).enumerate() {
                 if let Some(name) = segment.strip_prefix(':') {
                     if !name
                         .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '$'))
                         || !name
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"_$".contains(&b))
-                        || !captures.insert(name)
+                        || parts(row.pattern).take(seg_idx).any(|prev| prev == segment)
                         || !row.params.iter().any(|p| p.name == name && p.required)
                     {
                         return Err(invalid_table(row.name));
                     }
-                } else if !identifier(segment.strip_prefix('_').unwrap_or(segment)) {
-                    return Err(invalid_table(row.name));
                 }
             }
-            for p in row.params {
-                if let Kind::Enum(variants) = p.kind {
-                    if variants.is_empty()
-                        || variants
-                            .iter()
-                            .enumerate()
-                            .any(|(i, v)| v.is_empty() || variants[..i].contains(v))
-                    {
-                        return Err(invalid_table(row.name));
-                    }
-                }
+            keys.push((row, pattern_key(row.pattern, row.name)?));
+            if row.params.iter().any(|p| {
+                matches!(p.kind, Kind::Enum(v) if v.is_empty() || v.iter().enumerate().any(|(i, s)| s.is_empty() || v[..i].contains(s)))
+                    || (p.name.starts_with('_')
+                        && !parts(row.pattern).any(|s| s.strip_prefix(':') == Some(p.name)))
+            }) {
+                return Err(invalid_table(row.name));
             }
-            if row
-                .params
-                .iter()
-                .any(|p| p.name.starts_with('_') && !captures.contains(p.name))
+            if row.places.is_empty()
+                || row.places.iter().enumerate().any(|(i, p)| {
+                    row.places[..i].contains(p)
+                        || matches!(p, Place::Outlet(name) if !identifier(name))
+                })
+                || row
+                    .outlets
+                    .iter()
+                    .enumerate()
+                    .any(|(i, n)| !identifier(n) || row.outlets[..i].contains(n))
             {
                 return Err(invalid_table(row.name));
-            }
-            if row.places.is_empty() {
-                return Err(invalid_table(row.name));
-            }
-            for (i, place) in row.places.iter().enumerate() {
-                if row.places[..i].contains(place) {
-                    return Err(invalid_table(row.name));
-                }
-                if let Place::Outlet(name) = place {
-                    if !identifier(name) {
-                        return Err(invalid_table(row.name));
-                    }
-                }
-            }
-            for (i, name) in row.outlets.iter().enumerate() {
-                if !identifier(name) || row.outlets[..i].contains(name) {
-                    return Err(invalid_table(row.name));
-                }
             }
             for context in row.contexts {
                 if !table.row(context)?.places.contains(&Place::Context) {
@@ -792,21 +859,21 @@ impl<'a> Routes<'a> {
                     return Err(invalid_table(row.name));
                 }
             }
-            let mut ancestor = row;
-            let mut seen = BTreeSet::from([row.name]);
+            let (mut ancestor, mut steps) = (row, 0usize);
             while let Some(parent) = ancestor.parent {
+                steps += 1;
                 ancestor = table.row(parent)?;
-                if !seen.insert(parent) || !ancestor.places.contains(&Place::Main) {
+                if steps >= rows.len() || !ancestor.places.contains(&Place::Main) {
                     return Err(invalid_table(row.name));
                 }
-                for p in ancestor.params.iter().filter(|p| p.required) {
-                    if !row
-                        .params
-                        .iter()
-                        .any(|q| q.name == p.name && q.kind == p.kind && q.required)
-                    {
-                        return Err(invalid_table(row.name));
-                    }
+                if ancestor.params.iter().any(|p| {
+                    p.required
+                        && !row
+                            .params
+                            .iter()
+                            .any(|q| q.name == p.name && q.kind == p.kind && q.required)
+                }) {
+                    return Err(invalid_table(row.name));
                 }
             }
         }
@@ -814,38 +881,37 @@ impl<'a> Routes<'a> {
         index.patterns.push(PatternNode::default());
         let pages = core::mem::take(&mut index.pages);
         check_static_paths(rows, &pages)?;
-        index_patterns(
-            rows,
-            index.reserve_literals,
-            |row| PathPattern {
+        index.shares_urls = index_patterns(
+            &keys,
+            |(row, key)| PathPattern {
                 name: row.name,
-                pattern: row.pattern,
+                pattern: key,
                 params: row.params,
             },
-            |r| !pages.contains_key(r.name),
-            |i, pattern, _visits| {
+            |(row, _)| !pages.contains_key(row.name),
+            false,
+            |i, _visits| {
                 #[cfg(debug_assertions)]
                 {
                     index.validation_visits += _visits;
                 }
-                index.insert(pattern, i);
+                index.insert(rows[i].pattern, i);
             },
         )?;
         index.pages = pages;
         Ok(table)
     }
 
-    pub(crate) fn path_row(&self, segments: &[String]) -> Option<&'a Route<'a>> {
-        let parts = segments.iter().map(String::as_str).collect::<Vec<_>>();
+    pub(crate) fn path_row_slices<S: AsRef<str>>(&self, parts: &[S]) -> Option<&'a Route<'a>> {
         #[cfg(debug_assertions)]
         if let Some(count) = &self.index.lookup_visits {
             let mut visits = 0;
-            let row = self.index.find(self.rows, &parts, || visits += 1);
+            let row = self.index.find(self.rows, parts, || visits += 1);
             count.fetch_add(visits, core::sync::atomic::Ordering::Relaxed);
             return row.map(|i| &self.rows[i]);
         }
         self.index
-            .find(self.rows, &parts, || {})
+            .find(self.rows, parts, || {})
             .map(|i| &self.rows[i])
     }
 
@@ -884,69 +950,66 @@ impl<'a> Routes<'a> {
         route: &str,
         params: BTreeMap<String, Parameter>,
     ) -> Result<Destination, Refusal> {
-        self.unshadowed_destination(route, params)?.ok_or_else(|| {
-            refuse(
-                Reason::UnknownRoute,
-                route,
-                "choose a path value that does not name a reserved literal",
-            )
+        self.check_row_params(self.row(route)?, &params, false, true)?;
+        Ok(Destination {
+            route: route.to_owned(),
+            params,
         })
     }
 
-    /// A shadowed ancestor is omitted from a longer path's cold stack.
-    pub(crate) fn unshadowed_destination(
+    fn check_row_params(
         &self,
-        route: &str,
-        params: BTreeMap<String, Parameter>,
-    ) -> Result<Option<Destination>, Refusal> {
-        let row = self.row(route)?;
-        for (name, value) in &params {
-            let p = row.params.iter().find(|p| p.name == name).ok_or_else(|| {
-                refuse(
+        row: &Route<'a>,
+        params: &BTreeMap<String, Parameter>,
+        ancestor: bool,
+        reject_shadowed: bool,
+    ) -> Result<bool, Refusal> {
+        let mut buf = [0u8; 24];
+        for (name, value) in params {
+            let Some(p) = row.params.iter().find(|p| p.name == name) else {
+                if ancestor {
+                    continue;
+                }
+                return Err(refuse(
                     Reason::UnknownParameter,
                     name,
                     "declare the parameter on this destination",
-                )
-            })?;
+                ));
+            };
             if !value.matches_kind(p.kind) {
+                if ancestor {
+                    continue;
+                }
                 return Err(refuse(
                     Reason::Type,
                     name,
                     "supply the declared parameter type",
                 ));
             }
-            if let Parameter::SafeUint(n) = value {
-                if *n > SAFE_INT_MAX {
-                    return Err(refuse(
-                        Reason::Type,
-                        name,
-                        "use an exact binary64 unsigned integer (0..=9007199254740991)",
-                    ));
+            let fix = match value {
+                Parameter::SafeUint(n) if *n > SAFE_INT_MAX => {
+                    Some("use an exact binary64 unsigned integer (0..=9007199254740991)")
                 }
-            }
-            if let Parameter::SafeInt(n) = value {
-                if !(*n >= SAFE_INT_MIN && *n <= SAFE_INT_MAX as i64) {
-                    return Err(refuse(
-                        Reason::Type,
-                        name,
-                        "use an exact binary64 signed integer (-9007199254740991..=9007199254740991)",
-                    ));
-                }
-            }
-            if let Parameter::Text(s) = value {
-                if parts(row.pattern).any(|s| s.strip_prefix(':') == Some(name))
-                    && !valid_path_text(s)
+                Parameter::SafeInt(n) if n.unsigned_abs() > SAFE_INT_MAX => Some(
+                    "use an exact binary64 signed integer (-9007199254740991..=9007199254740991)",
+                ),
+                Parameter::Text(s)
+                    if parts(row.pattern).any(|p| p.strip_prefix(':') == Some(name))
+                        && !valid_path_text(s) =>
                 {
-                    return Err(refuse(
-                        Reason::Type,
-                        name,
-                        "use a non-empty, non-dot path segment without separators",
-                    ));
+                    Some("exclude ., .., separators and NUL from path segments")
                 }
+                _ => None,
+            };
+            if let Some(fix) = fix {
+                return Err(refuse(Reason::Type, name, fix));
             }
         }
         for p in row.params.iter().filter(|p| p.required) {
-            if !params.contains_key(p.name) {
+            if !params
+                .get(p.name)
+                .is_some_and(|v| !ancestor || v.matches_kind(p.kind))
+            {
                 return Err(refuse(
                     Reason::Missing,
                     p.name,
@@ -955,37 +1018,60 @@ impl<'a> Routes<'a> {
             }
         }
         if let Some(pages) = self.static_pages(row.name) {
-            for capture in parts(row.pattern).filter_map(|s| s.strip_prefix(':')) {
-                if !params
-                    .get(capture)
-                    .is_some_and(|v| pages.contains(&v.spelling()))
-                {
+            if parts(row.pattern)
+                .filter_map(|s| s.strip_prefix(':'))
+                .any(|c| {
+                    !params
+                        .get(c)
+                        .is_some_and(|v| pages.contains(v.as_str(&mut buf)))
+                })
+            {
+                return Err(refuse(
+                    Reason::UnknownRoute,
+                    row.name,
+                    "use a declared static page",
+                ));
+            }
+        }
+        if self.index.shares_urls && row.pattern.contains(':') {
+            let owned: Vec<Cow<'_, str>> = parts(row.pattern)
+                .map(|part| match part.strip_prefix(':') {
+                    Some(name) => match &params[name] {
+                        Parameter::Text(s) | Parameter::Enum(s) => Cow::Borrowed(s.as_str()),
+                        other => Cow::Owned(other.as_str(&mut buf).to_owned()),
+                    },
+                    None => literal(part),
+                })
+                .collect();
+            if self
+                .path_row_slices(&owned)
+                .is_some_and(|owner| owner.name != row.name)
+            {
+                if reject_shadowed {
                     return Err(refuse(
                         Reason::UnknownRoute,
                         row.name,
-                        "use a declared static page",
+                        "choose a path value that does not name a reserved literal",
                     ));
                 }
+                return Ok(false);
             }
         }
-        if self.index.reserve_literals && row.pattern.contains(':') {
-            let segments = parts(row.pattern)
-                .map(|part| match part.strip_prefix(':') {
-                    Some(name) => params[name].spelling(),
-                    None => part.to_owned(),
-                })
-                .collect::<Vec<_>>();
-            if self
-                .path_row(&segments)
-                .is_some_and(|owner| owner.name != route)
-            {
-                return Ok(None);
-            }
-        }
-        Ok(Some(Destination {
-            route: route.to_owned(),
-            params,
-        }))
+        Ok(true)
+    }
+
+    /// A shadowed ancestor is omitted from a longer path's cold stack.
+    pub(crate) fn unshadowed_destination(
+        &self,
+        route: &str,
+        params: BTreeMap<String, Parameter>,
+    ) -> Result<Option<Destination>, Refusal> {
+        Ok(self
+            .check_row_params(self.row(route)?, &params, false, false)?
+            .then(|| Destination {
+                route: route.to_owned(),
+                params,
+            }))
     }
     /// Construction canonicalizes an explicitly supplied, empty default context to None.
     pub fn location(
@@ -1029,9 +1115,13 @@ impl<'a> Routes<'a> {
             ));
         }
         let row = self.row(v.destination.route())?;
-        self.destination(v.destination.route(), v.destination.params.clone())?;
-        // Inherited arguments must also satisfy every ancestor's path constraints.
-        self.declared_chain(v)?;
+        self.check_row_params(row, &v.destination.params, false, true)?;
+        let mut parent = row.parent;
+        while let Some(name) = parent {
+            let r = self.row(name)?;
+            self.check_row_params(r, &v.destination.params, true, false)?;
+            parent = r.parent;
+        }
         if !row.places.contains(&place) {
             return Err(refuse(
                 Reason::Placement,
@@ -1040,10 +1130,9 @@ impl<'a> Routes<'a> {
             ));
         }
         if let Some(c) = &v.context {
-            self.destination(c.route(), c.params.clone())?;
-            if !row.contexts.contains(&c.route())
-                || !self.row(c.route())?.places.contains(&Place::Context)
-            {
+            let crow = self.row(c.route())?;
+            self.check_row_params(crow, &c.params, false, true)?;
+            if !row.contexts.contains(&c.route()) || !crow.places.contains(&Place::Context) {
                 return Err(refuse(
                     Reason::Placement,
                     c.route(),
@@ -1073,373 +1162,5 @@ impl<'a> Routes<'a> {
 }
 
 #[cfg(test)]
-#[test]
-fn overlapping_patterns_refuse_the_later_row_in_either_order() {
-    let rows = [("one", "/fixed/:id"), ("two", "/:id/fixed")].map(|(name, pattern)| Route {
-        name,
-        pattern,
-        params: &[Param {
-            name: "id",
-            kind: Kind::Text,
-            required: true,
-        }],
-        places: &[Place::Main],
-        contexts: &[],
-        default_context: None,
-        outlets: &[],
-        parent: None,
-        presentation: Presentation::Column,
-    });
-    for pair in [rows.clone(), [rows[1].clone(), rows[0].clone()]] {
-        let error = Routes::new(&pair).unwrap_err();
-        assert_eq!(error.reason, Reason::Table);
-        assert_eq!(error.detail, pair[1].name);
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn disjoint_enum_captures_and_literal_backtracking_both_match() {
-    let enum_rows = [
-        Route {
-            name: "by_status",
-            pattern: "/items/:status",
-            params: &[Param {
-                name: "status",
-                kind: Kind::Enum(&["open", "closed"]),
-                required: true,
-            }],
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        },
-        Route {
-            name: "by_kind",
-            pattern: "/items/:kind",
-            params: &[Param {
-                name: "kind",
-                kind: Kind::Enum(&["book", "pen"]),
-                required: true,
-            }],
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        },
-    ];
-    let table = Routes::new(&enum_rows).unwrap();
-    let open = table.open("/items/open").unwrap();
-    assert_eq!(open.destination().route(), "by_status");
-    assert_eq!(
-        open.destination().params().get("status"),
-        Some(&Parameter::Enum("open".into()))
-    );
-    let book = table.open("/items/book").unwrap();
-    assert_eq!(book.destination().route(), "by_kind");
-    assert_eq!(
-        book.destination().params().get("kind"),
-        Some(&Parameter::Enum("book".into()))
-    );
-    assert_eq!(table.open("/items/other").unwrap_err().reason, Reason::Type);
-
-    let bt_rows = [
-        Route {
-            name: "text_x",
-            pattern: "/:a/x",
-            params: &[Param {
-                name: "a",
-                kind: Kind::Text,
-                required: true,
-            }],
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        },
-        Route {
-            name: "foo_bool",
-            pattern: "/foo/:b",
-            params: &[Param {
-                name: "b",
-                kind: Kind::Bool,
-                required: true,
-            }],
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        },
-    ];
-    let bt_table = Routes::new(&bt_rows).unwrap();
-    let hit = bt_table.open("/foo/x").unwrap();
-    assert_eq!(hit.destination().route(), "text_x");
-    assert_eq!(
-        hit.destination().params().get("a"),
-        Some(&Parameter::Text("foo".into()))
-    );
-    let bool_hit = bt_table.open("/foo/true").unwrap();
-    assert_eq!(bool_hit.destination().route(), "foo_bool");
-    assert_eq!(
-        bool_hit.destination().params().get("b"),
-        Some(&Parameter::Bool(true))
-    );
-}
-
-#[cfg(all(test, debug_assertions))]
-fn typed_rows<'a>(declared: &'a [(String, String)], captured: &'a [Param<'a>]) -> Vec<Route<'a>> {
-    declared
-        .iter()
-        .map(|(name, pattern)| Route {
-            name,
-            pattern,
-            params: if pattern.contains(':') { captured } else { &[] },
-            places: &[Place::Main],
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: None,
-            presentation: Presentation::Column,
-        })
-        .collect()
-}
-
-#[cfg(all(test, debug_assertions))]
-const ID: [Param<'static>; 1] = [Param {
-    name: "id",
-    kind: Kind::Text,
-    required: true,
-}];
-
-#[cfg(all(test, debug_assertions))]
-#[test]
-fn seeded_path_index_work_refuses_pair_and_row_scans() {
-    for count in [8, 64, 512] {
-        let declared = (0..count)
-            .map(|i| (format!("r{i}"), format!("/r{i}/:id")))
-            .collect::<Vec<_>>();
-        let rows = typed_rows(&declared, &ID);
-        let start = std::time::Instant::now();
-        let table = Routes::observed(&rows).unwrap();
-        for (name, _) in &declared {
-            let opened = table.open(&format!("/{name}/value")).unwrap();
-            assert_eq!(opened.destination().route(), name);
-        }
-        let bounded = |(overlap, open)| overlap <= 3 * count && open <= 3 * count;
-        let indexed = table.path_visits();
-        assert!(bounded(indexed), "{count} routes visited {indexed:?}");
-        println!(
-            "{count} typed routes visited {indexed:?} in {:?}",
-            start.elapsed()
-        );
-
-        let (mut pair_visits, mut row_visits) = (0, 0);
-        for (i, row) in rows.iter().enumerate() {
-            for other in &rows[..i] {
-                pair_visits += 1;
-                let overlap = parts(row.pattern)
-                    .zip(parts(other.pattern))
-                    .all(|(a, b)| a == b || a.starts_with(':') || b.starts_with(':'));
-                assert!(!overlap);
-            }
-            let found = rows
-                .iter()
-                .find(|other| {
-                    row_visits += 1;
-                    parts(other.pattern).next() == Some(row.name)
-                })
-                .unwrap();
-            assert_eq!(found.name, row.name);
-        }
-        assert!(!bounded((pair_visits, indexed.1)));
-        assert!(!bounded((indexed.0, row_visits)));
-        println!(
-            "{count} typed routes refused {pair_visits} pair visits and {row_visits} row visits"
-        );
-    }
-}
-
-/// The pattern walk that follows every child at a capture, which this table replaced.
-#[cfg(all(test, debug_assertions))]
-fn expanded_overlap_visits(rows: &[Route<'_>]) -> usize {
-    let mut index = RouteIndex::default();
-    index.patterns.push(PatternNode::default());
-    let mut visits = 0;
-    for (i, row) in rows.iter().enumerate() {
-        let parts = parts(row.pattern).collect::<Vec<_>>();
-        let mut pending = vec![(0, 0)];
-        while let Some((id, depth)) = pending.pop() {
-            visits += 1;
-            let node = &index.patterns[id];
-            let Some(&part) = parts.get(depth) else {
-                assert!(node.rows.is_empty(), "disjoint fixture");
-                continue;
-            };
-            if part.starts_with(':') {
-                pending.extend(node.children.values().map(|&id| (id, depth + 1)));
-            } else {
-                pending.extend(node.children.get(":").map(|&id| (id, depth + 1)));
-                pending.extend(node.children.get(part).map(|&id| (id, depth + 1)));
-            }
-        }
-        index.insert(&parts, i);
-    }
-    visits
-}
-
-#[cfg(all(test, debug_assertions))]
-#[test]
-fn disjoint_shapes_check_overlap_once_per_shape_in_either_order() {
-    for count in [8, 64, 512] {
-        let half = count / 2;
-        let literal = (0..half).map(|i| (format!("a{i}"), format!("/a{i}/left")));
-        let captured = (0..half).map(|i| (format!("b{i}"), format!("/:id/b{i}")));
-        let orders = [
-            literal.clone().chain(captured.clone()).collect::<Vec<_>>(),
-            captured.chain(literal).collect::<Vec<_>>(),
-        ];
-        for (order, declared) in orders.iter().enumerate() {
-            let rows = typed_rows(declared, &ID);
-            let table = Routes::observed(&rows).unwrap();
-            for (name, pattern) in declared {
-                let url = pattern.replace(":id", "x");
-                assert_eq!(table.open(&url).unwrap().destination().route(), name);
-            }
-            let (overlap, lookups) = table.path_visits();
-            println!(
-                "{count} disjoint routes from {}: {overlap} overlap and {lookups} lookup visits",
-                declared[0].1
-            );
-            assert!(overlap <= 4 * count && lookups <= 4 * count);
-            let ordinary = Routes::new(&rows).unwrap();
-            for (_, pattern) in declared {
-                ordinary.open(&pattern.replace(":id", "x")).unwrap();
-            }
-            assert_eq!(ordinary.path_visits(), (overlap, 0));
-            let seed = expanded_overlap_visits(&rows);
-            println!("{count} disjoint routes: the capture walk visits {seed}");
-            // Literal rows first leave every capture to expand all of them.
-            if count == 512 && order == 0 {
-                assert!(seed > 4 * count, "the seed must exceed the bound");
-            }
-        }
-    }
-}
-
-/// Visits of the shape-group check this index replaced: every earlier shape of a
-/// pattern's length, whatever its literals.
-#[cfg(all(test, debug_assertions))]
-fn every_shape_visits(rows: &[Route<'_>]) -> usize {
-    let mut seen = BTreeSet::new();
-    let mut visits = 0;
-    for row in rows {
-        let parts = parts(row.pattern).collect::<Vec<_>>();
-        let shape: Shape = parts.iter().map(|part| !part.starts_with(':')).collect();
-        visits += seen
-            .iter()
-            .filter(|(length, _)| *length == parts.len())
-            .count();
-        seen.insert((parts.len(), shape));
-    }
-    visits
-}
-
-/// Visits of a selection that walks each literal position's candidate shapes to count them,
-/// which the stored lengths replaced: the overlap check's own visits plus every shape the
-/// walk passes.
-#[cfg(all(test, debug_assertions))]
-fn walked_selection_visits(rows: &[Route<'_>]) -> usize {
-    let mut shapes = Shapes::default();
-    let visits = core::cell::Cell::new(0);
-    let visit = || visits.set(visits.get() + 1);
-    for row in rows {
-        let parts = parts(row.pattern).collect::<Vec<_>>();
-        let length = parts.len();
-        for at in (0..length).filter(|&at| !parts[at].starts_with(':')) {
-            candidates(&shapes, length, at, parts[at], &visit).for_each(drop);
-        }
-        assert!(!overlaps(&mut shapes, &parts, visit));
-    }
-    visits.get()
-}
-
-#[cfg(all(test, debug_assertions))]
-#[test]
-fn disjoint_first_segments_skip_every_other_shape() {
-    use std::fmt::Write;
-    let names = (1..=9).map(|k| format!("c{k}")).collect::<Vec<_>>();
-    for count in [8, 64, 512] {
-        // Each route has its own shape after a first segment no other route shares.
-        let declared = (0..count)
-            .map(|i: usize| {
-                let mut pattern = format!("/r{i}");
-                for k in 1..=9 {
-                    if i >> (k - 1) & 1 == 1 {
-                        write!(pattern, "/:c{k}").unwrap();
-                    } else {
-                        write!(pattern, "/s{k}").unwrap();
-                    }
-                }
-                (format!("r{i}"), pattern)
-            })
-            .collect::<Vec<_>>();
-        let params = (0..count)
-            .map(|i| {
-                (1..=9)
-                    .filter(|k| i >> (k - 1) & 1 == 1)
-                    .map(|k| Param {
-                        name: &names[k - 1],
-                        kind: Kind::Text,
-                        required: true,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let rows = typed_rows(&declared, &[])
-            .into_iter()
-            .zip(&params)
-            .map(|(row, params)| Route { params, ..row })
-            .collect::<Vec<_>>();
-        let table = Routes::observed(&rows).unwrap();
-        for (name, pattern) in &declared {
-            let url = pattern
-                .split('/')
-                .map(|part| if part.starts_with(':') { "x" } else { part })
-                .collect::<Vec<_>>()
-                .join("/");
-            assert_eq!(table.open(&url).unwrap().destination().route(), name);
-        }
-        let (overlap, lookups) = table.path_visits();
-        let seed = every_shape_visits(&rows);
-        let walked = walked_selection_visits(&rows);
-        println!("{count} disjoint first segments: {overlap} overlap and {lookups} lookup visits; every shape: {seed}; walked selection: {walked}");
-        // Choosing a position reads one pair of stored lengths per literal segment, ten at
-        // most here; a first segment no other route holds leaves no shape to compare. A
-        // lookup visits the root and one node per segment, eleven here.
-        let literals = declared
-            .iter()
-            .map(|(_, pattern)| pattern.split('/').filter(|p| p.starts_with(['r', 's'])))
-            .map(Iterator::count)
-            .sum::<usize>();
-        assert_eq!(overlap, literals);
-        assert!(overlap <= 14 * count && lookups <= 11 * count);
-        if count == 512 {
-            assert_eq!(seed, 130_816);
-            assert!(seed > 14 * count, "the seed must exceed the bound");
-        }
-        if count >= 64 {
-            assert!(
-                walked > 14 * count,
-                "the walked selection must exceed the bound"
-            );
-        }
-    }
-}
+#[path = "overlap_tests.rs"]
+mod overlap_tests;

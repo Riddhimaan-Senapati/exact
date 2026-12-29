@@ -1,253 +1,195 @@
 use super::super::swift_hooks::SwiftHooks;
-use super::{
-    entitle_simulator_app_modules, needs_simulator_keychain_entitlements, select_opt_in_hosts,
-};
+use super::native_views::{calls, local};
+use super::{entitle_simulator, select_opt_in_hosts};
+use exact_apple_stamp::{plist::Entitlements, SdkTarget};
 use std::fs;
 use std::path::Path;
 
-fn packages_with(views: bool, calls: bool) -> super::native_views::local::Packages {
-    let mut packages = super::native_views::local::Packages::default();
-    packages.views = views;
-    packages.calls = calls;
-    packages
+#[path = "simulator_link_tests.rs"]
+mod simulator;
+
+fn requirements(packages: &local::Packages, account: bool) -> Entitlements {
+    packages.ios_entitlements(
+        &Default::default(),
+        "dev.exact.vault",
+        SdkTarget::Simulator,
+        true,
+        account,
+    )
 }
 
 #[test]
-fn the_module_worker_wake_forwards_imports_before_requesting_a_take() {
-    use super::native_views::calls::{HEADER, WORKER};
-
-    assert!(WORKER.contains("bool exact_mac_calls_transfer(void *, void *);"));
-    assert!(!HEADER.contains("exact_mac_calls_transfer"));
-    let carrier = include_str!("../../../native-views/ModuleCarrier.swift");
-    let wake = carrier.split_once("func schedule(").unwrap().1;
-    let (guard, transfer) = wake.split_once("exact_mac_calls_transfer(").unwrap();
-    assert!(guard.contains("carrier.wake === self"));
-    assert!(guard.contains("owner.acknowledgement != nil"));
-    let (forward, _) = transfer.split_once("owner.take()").unwrap();
-    assert!(forward.contains("owner.pumpAppModules()"));
-    assert!(!forward.contains("exact_mac_calls_pump("));
+fn macos_release_keeps_reflection_for_swift_compiled_with_the_host() {
+    let mut packages = local::Packages::default();
+    let trims_fields = |packages: &local::Packages, launch| {
+        let compile = super::macos_release_swift_flags(super::has_app_swift(packages, launch));
+        compile
+            .windows(2)
+            .any(|pair| pair == ["-Xfrontend", "-disable-reflection-metadata"])
+    };
+    assert!(trims_fields(&packages, false));
+    assert!(!trims_fields(&packages, true));
+    packages.legacy.push("Panel.swift".into());
+    assert!(!trims_fields(&packages, false));
 }
 
 #[test]
-fn simulator_app_modules_embed_and_clean_keychain_entitlements_for_views_and_calls() {
-    for (views, calls) in [(true, false), (false, true), (true, true)] {
-        let packages = packages_with(views, calls);
-        assert!(
-            needs_simulator_keychain_entitlements(true, &packages, false),
-            "expected simulator keychain entitlements for views={views} calls={calls}"
-        );
-        if !Path::new("/usr/bin/derq").exists() {
-            eprintln!("skipped: /usr/bin/derq not present on this host");
-            continue;
+fn macos_release_passes_options_to_the_right_driver_stage() {
+    for unsigned in [true, false] {
+        let compile = super::macos_release_swift_flags(false);
+        let link = super::macos_release_link_flags(unsigned, &[]).unwrap();
+        for flag in ["-internalize-at-link", "-mergeable-traps"] {
+            assert!(
+                compile.windows(2).any(|pair| pair == ["-Xfrontend", flag]),
+                "{compile:?}"
+            );
         }
-        let out = tempfile::tempdir().unwrap();
-        let bundle = out.path().join("Hello.app");
-        let mut args = Vec::new();
-        let entitlements = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "org.exact.native",
-            true,
-            &packages,
-            false,
-        )
-        .unwrap();
-        assert!(args.iter().any(|a| a == "__entitlements"), "{args:?}");
-        assert!(args.iter().any(|a| a == "__ents_der"), "{args:?}");
-        let xml = out.path().join("Keychain.entitlements");
-        let der = out.path().join("Keychain.entitlements.der");
-        assert!(xml.is_file());
-        assert!(der.is_file());
-        entitlements.remove().unwrap();
-        assert!(!xml.exists());
-        assert!(!der.exists());
+        assert!(!compile.iter().any(|arg| arg == "-mergeable-symbols"));
+        let own_swift = super::macos_release_swift_flags(true);
+        for flags in [&compile, &own_swift] {
+            assert!(!flags.contains(&"-conditional-runtime-records".into()));
+        }
+        assert!(link.iter().any(|arg| arg == "-no-stdlib-rpath"));
+        let passes = |flag: &str| link.windows(2).any(|pair| pair == ["-Xlinker", flag]);
+        for flag in [
+            "-dead_strip_dylibs",
+            "-no_exported_symbols",
+            "-no_function_starts",
+        ] {
+            assert!(passes(flag), "{link:?}");
+        }
+        assert!(!passes("-objc_stubs_small"), "{link:?}");
+        assert_eq!(passes("-no_adhoc_codesign"), !unsigned);
+        // Preserve DWARF for dsymutil and the Rust thread-local zero-fill layout.
+        assert!(!link
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "-S" | "-merge_zero_fill_sections")));
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
-fn call_only_swift_module_embeds_and_cleans_simulator_keychain_entitlements() {
-    let app = tempfile::tempdir().unwrap();
-    let root = app.path();
-    let module_dir = root.join("modules/vault");
-    fs::create_dir_all(module_dir.join("ios")).unwrap();
-    fs::write(module_dir.join("ios/Vault.swift"), "").unwrap();
+fn macos_release_exports_only_compiled_app_and_provider_hooks() {
+    use super::*;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let app = dir.join("App.swift");
     fs::write(
-        module_dir.join("module.contract"),
-        "module:\n  async probe() -> string\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("app.json"),
-        r#"{"name":"Vault","app":{"name":"Vault","id":"dev.exact.vault"},"packages":["local/vault"]}"#,
-    )
-    .unwrap();
-    let entry = root.join("app.contract");
-    fs::write(
-        &entry,
-        r#"use probe from "local/vault"
+        &app,
+        r#"import Foundation
+@_cdecl(/* callback */ "app_hook")
+public func appHook() -> Int32 { 42 }
+@_cdecl("exact_mac_bundled_plan")
+public func hostCallback() {}
+@_cdecl("private_hook")
+private func hidden() -> Int32 { 99 }
+#if os(iOS)
+@_cdecl("ios_only")
+public func inactive() -> Int32 { 23 }
+#endif
 
-component App:
-  mutation answer as shape string
-  action check:
-    send answer = probe()
-  view:
-    button "Check" press=check
+struct Entry { let price: Int }
+
+private final class Pane: NSObject {
+  @objc dynamic var inset = 0
+}
+
+@main struct App {
+  static func main() {
+    let pane = Pane()
+    print(NSClassFromString(NSStringFromClass(type(of: pane))) === Pane.self)
+    let watch = pane.observe(\.inset, options: .new) { _, change in
+      print(change.newValue ?? -1)
+    }
+    withExtendedLifetime(watch) { pane.inset = 34 }
+    let fields = Mirror(reflecting: Entry(price: 13)).children
+    print(fields.first?.label ?? "missing")
+    for name in ["app_hook", "_provider_hook"] {
+      guard let address = dlsym(UnsafeMutableRawPointer(bitPattern: -5), name) else {
+        print("missing", name)
+        continue
+      }
+      let f = unsafeBitCast(address, to: (@convention(c) () -> Int32).self)
+      print(f())
+    }
+  }
+}
 "#,
     )
     .unwrap();
 
-    let plan = contract::compile_path(&entry).unwrap();
-    let mut sources = Vec::new();
-    let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
-    let hosts =
-        select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &mut own).unwrap();
-    assert!(!hosts.native_views);
-    assert!(!own.packages.views);
-    assert!(own.packages.calls);
-    assert!(needs_simulator_keychain_entitlements(
-        true,
-        &own.packages,
-        false
-    ));
+    let provider = dir.join("Provider.swift");
+    fs::write(
+        &provider,
+        r#"@_cdecl("_provider_hook")
+public func providerHook() -> Int32 { 77 }
+public func deadModuleHelper() -> Int32 { 88 }
+"#,
+    )
+    .unwrap();
+    let archive = dir.join("libLocalHook.a");
+    let mut compile = strings(&[
+        "swiftc",
+        "-parse-as-library",
+        "-whole-module-optimization",
+        "-Osize",
+    ]);
+    let mut module = compile.clone();
+    module.extend(strings(&[
+        "-emit-library",
+        "-static",
+        provider.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
+    ]));
+    run_swift(&module, dir).unwrap();
+    let obj = dir.join("host_swift.o");
+    compile.extend(strings(&[
+        "-g",
+        "-emit-object",
+        app.to_str().unwrap(),
+        "-o",
+        obj.to_str().unwrap(),
+    ]));
+    compile.extend(macos_release_swift_flags(true));
+    run_swift(&compile, dir).unwrap();
+    let bin = dir.join("release_app");
+    let mut link = strings(&["swiftc", obj.to_str().unwrap(), "-Xlinker", "-dead_strip"]);
+    link.extend(macos_release_link_flags(false, &[obj, archive.clone()]).unwrap());
+    link.extend(strings(&[
+        archive.to_str().unwrap(),
+        "-o",
+        bin.to_str().unwrap(),
+    ]));
+    run_swift(&link, dir).unwrap();
 
-    let packed = super::native_views::local::ios(&plan, root).unwrap();
-    assert!(!packed.views);
-    assert!(packed.calls);
-    assert!(needs_simulator_keychain_entitlements(true, &packed, false));
-
-    if !Path::new("/usr/bin/derq").exists() {
-        eprintln!("skipped: /usr/bin/derq not present on this host");
-        return;
-    }
-
-    // Both standalone (`own.packages`) and installed module-pack (`packed`) paths embed
-    // Keychain XML + DER entitlements and remove temp files after linking.
-    for packages in [&own.packages, &packed] {
-        let out = tempfile::tempdir().unwrap();
-        let bundle = out.path().join("Vault.app");
-        let xml = out.path().join("Keychain.entitlements");
-        let der = out.path().join("Keychain.entitlements.der");
-        let mut args = Vec::new();
-        let entitlements = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "dev.exact.vault",
-            true,
-            packages,
-            false,
-        )
-        .unwrap();
-        assert!(args.iter().any(|a| a == "__entitlements"), "{args:?}");
-        assert!(args.iter().any(|a| a == "__ents_der"), "{args:?}");
-        assert!(xml.is_file());
-        assert!(der.is_file());
-        entitlements.remove().unwrap();
-        assert!(!xml.exists());
-        assert!(!der.exists());
-    }
-
-    // Dropping the guard on a failed link also removes temp entitlement files.
-    let out = tempfile::tempdir().unwrap();
-    let bundle = out.path().join("Vault.app");
-    let xml = out.path().join("Keychain.entitlements");
-    let der = out.path().join("Keychain.entitlements.der");
-    {
-        let mut args = Vec::new();
-        let _guard = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "dev.exact.vault",
-            true,
-            &packed,
-            false,
-        )
-        .unwrap();
-        assert!(xml.is_file());
-        assert!(der.is_file());
-    }
-    assert!(!xml.exists());
-    assert!(!der.exists());
+    let path = bin.to_str().unwrap();
+    run("/usr/bin/strip", &strings(&["-S", "-x", path])).unwrap();
+    run("codesign", &strings(&["--force", "--sign", "-", path])).unwrap();
+    let exports = run("/usr/bin/nm", &strings(&["-gUj", path])).unwrap();
+    assert_eq!(
+        exports.lines().collect::<Vec<_>>(),
+        ["__provider_hook", "_app_hook", "_main"]
+    );
+    assert_eq!(run(path, &[]).unwrap(), "true\n34\nprice\n42\n77");
 }
 
 #[test]
-fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
-    let hello_dir = super::root().join("apps/hello");
-    let hello_plan = contract::compile_path(&hello_dir.join("app.contract")).unwrap();
-    let mut sources = Vec::new();
-    let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
-    let hosts = select_opt_in_hosts(
-        &hello_plan,
-        &hello_dir,
-        false,
-        false,
-        false,
-        &mut sources,
-        &mut own,
-    )
-    .unwrap();
-    assert!(!hosts.native_views);
-    assert!(!own.packages.views);
-    assert!(!own.packages.calls);
-    let hello_packed = super::native_views::local::ios(&hello_plan, &hello_dir).unwrap();
-    assert!(!hello_packed.views);
-    assert!(!hello_packed.calls);
-
-    let out = tempfile::tempdir().unwrap();
-    let bundle = out.path().join("Hello.app");
-    for packages in [&own.packages, &hello_packed] {
-        assert!(!needs_simulator_keychain_entitlements(
-            true, packages, false
-        ));
-        let mut args = Vec::new();
-        let entitlements = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "com.exact.hello",
-            true,
-            packages,
-            false,
-        )
-        .unwrap();
-        assert!(
-            args.is_empty(),
-            "apps/hello must add 0 entitlement args: {args:?}"
-        );
-        entitlements.remove().unwrap();
-    }
-
-    for (simulator, views, calls, has_account_origin) in [
-        (true, false, false, false),
-        (false, true, false, false),
-        (false, false, true, false),
-        (false, true, true, false),
-        (true, true, false, true),
-        (true, false, true, true),
-        (true, true, true, true),
-    ] {
-        let packages = packages_with(views, calls);
-        assert!(!needs_simulator_keychain_entitlements(
-            simulator,
-            &packages,
-            has_account_origin
-        ));
-        let mut args = Vec::new();
-        let entitlements = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "org.exact.native",
-            simulator,
-            &packages,
-            has_account_origin,
-        )
-        .unwrap();
-        assert!(
-            args.is_empty(),
-            "expected no entitlement args for sim={simulator} views={views} calls={calls} acct={has_account_origin}: {args:?}"
-        );
-        entitlements.remove().unwrap();
-    }
-    assert!(!out.path().join("Keychain.entitlements").exists());
-    assert!(!out.path().join("Keychain.entitlements.der").exists());
+fn the_module_worker_wake_forwards_imports_before_requesting_a_take() {
+    assert!(calls::WORKER.contains("bool exact_mac_calls_transfer(void *, void *);"));
+    assert!(!calls::HEADER.contains("exact_mac_calls_transfer"));
+    let imports = include_str!("../../../native-views/ModuleCarrier.swift");
+    let (guard, forward) = imports.split_once("exact_mac_calls_transfer(").unwrap();
+    assert!(guard.contains("acknowledgement != nil"));
+    assert!(forward.contains("pumpAppModules()"));
+    let carrier = include_str!("../../../swift/IbexCarrier.swift");
+    let wake = carrier.split_once("func workerDidWake(").unwrap().1;
+    let (guard, transfer) = wake.split_once("owner.transferIbexImports(").unwrap();
+    assert!(guard.contains("Self.attached(to: owner) === self"));
+    assert!(guard.contains("worker.wake === wake"));
+    let (forward, _) = transfer.split_once("owner.take()").unwrap();
+    assert!(forward.contains("owner.dispatchIbexImports()"));
+    assert!(!forward.contains("exact_mac_calls_pump("));
 }
 
 #[test]
@@ -276,6 +218,7 @@ fn status_bar_declarations_select_only_the_optional_controller_source() {
         ("", false, false),
         (r#"status-bar-animation="fade""#, false, false),
         (r#"status-bar-style="auto""#, false, true),
+        (r#"-exact-defer-system-gestures="bottom""#, false, true),
         ("system-bars-hidden=false", false, true),
         ("", true, true),
     ] {
@@ -291,14 +234,39 @@ fn status_bar_declarations_select_only_the_optional_controller_source() {
 }
 
 #[test]
-fn blur_links_only_the_renderers_the_product_can_use() {
-    for (filter, tier2, label, glyph) in [
-        ("none", false, false, false),
-        ("blur(0px)", true, false, false),
-        ("blur(2px)", false, true, false),
-        ("blur(2px)", true, true, true),
+fn position_alone_links_paint_order() {
+    for (position, linked) in [
+        (r#""static""#, false),
+        (r#""relative""#, true),
+        (r#""absolute""#, true),
+        (r#"(raised ? "relative" : "static")"#, true),
     ] {
-        let source = format!("component App:\n  view:\n    text \"Meal\" filter=\"{filter}\"\n");
+        let source = format!(
+            "component App:\n  state raised = true\n  view:\n    column:\n      box position={position}:\n        text \"Front\"\n      text \"Back\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut sources = Vec::new();
+        let enabled = SwiftHooks::default().select_appearance(&plan, false, &mut sources);
+        assert_eq!(enabled, linked, "{position}");
+        assert_eq!(sources.iter().any(|p| p.ends_with("Style.swift")), linked);
+    }
+}
+
+#[test]
+fn blur_links_only_the_renderers_the_product_can_use() {
+    let active = r#"(q.trim().isEmpty() ? "none" : "blur(2px)")"#;
+    let quiet = r#"(q.trim().isEmpty() ? "none" : "blur(0px)")"#;
+    for (filter, tier2, label, glyph) in [
+        (r#""none""#, false, false, false),
+        (r#""blur(0px)""#, true, false, false),
+        (r#""blur(2px)""#, false, true, false),
+        (r#""blur(2px)""#, true, true, true),
+        (quiet, true, false, false),
+        (active, true, true, true),
+    ] {
+        let source = format!(
+            "component App:\n  state q = \" \"\n  view:\n    text \"Meal\" filter={filter}\n"
+        );
         let plan = contract::compile(&source).unwrap();
         let mut sources = Vec::new();
         let hooks = super::swift_hooks::SwiftHooks {
@@ -328,38 +296,39 @@ fn blur_links_only_the_renderers_the_product_can_use() {
     }
 }
 
+fn emitted(hooks: SwiftHooks) -> String {
+    let mut out = String::new();
+    hooks.emit(&mut out);
+    out
+}
+
 #[test]
 fn video_retirement_forwards_the_departure_only_when_video_is_linked() {
-    let applier = include_str!("../../../swift/ApplierApply.swift");
-    assert!(applier.contains("retireVideo(self, view, keepingDisplay: departing)"));
     for video in [false, true] {
-        let mut out = String::new();
-        SwiftHooks {
+        let out = emitted(SwiftHooks {
             video,
             ..SwiftHooks::default()
-        }
-        .emit(&mut out);
+        });
         let hook = out.lines().find(|line| line.contains("func retireVideo("));
         assert_eq!(hook.is_some(), video);
         if let Some(hook) = hook {
             assert!(hook.contains("view.retireVideoView(child, keepingDisplay: keepingDisplay)"));
+            let moments = crate::build::moments::moments([hook]);
+            assert!(moments.contains("retireVideo(host, view, keepingDisplay: departing)"));
         }
     }
 }
 
 #[test]
 fn list_and_symbol_hooks_follow_grouped_rows_and_images() {
-    use super::super::swift_hooks::SwiftHooks;
     for images in [false, true] {
         for grouped_rows in [false, true] {
-            let mut out = String::new();
-            SwiftHooks {
+            let out = emitted(SwiftHooks {
                 images,
                 appearance: true,
                 grouped_rows,
                 ..SwiftHooks::default()
-            }
-            .emit(&mut out);
+            });
             assert_eq!(
                 out.contains("func listSymbolConfiguration"),
                 images && !grouped_rows
@@ -372,16 +341,13 @@ fn list_and_symbol_hooks_follow_grouped_rows_and_images() {
 
 #[test]
 fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
-    use super::super::swift_hooks::SwiftHooks;
     for colour_scopes in [false, true] {
         for window_host in [false, true] {
-            let mut out = String::new();
-            SwiftHooks {
+            let out = emitted(SwiftHooks {
                 colour_scopes,
                 window_host,
                 ..SwiftHooks::default()
-            }
-            .emit(&mut out);
+            });
             let root = out
                 .lines()
                 .find(|line| line.contains("func routeScopeRoot"));
@@ -393,20 +359,65 @@ fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
                 );
                 assert_eq!(root.contains("{ nil }"), !window_host);
             }
+            assert_eq!(
+                out.contains("func barLuminance("),
+                colour_scopes && window_host
+            );
+            // An app without scheme scopes or without routes has no code for them.
+            assert_eq!(
+                out.contains("func refreshBarSchemes"),
+                colour_scopes && window_host
+            );
         }
+    }
+    for (colour_scopes, owner) in [(false, "host"), (true, "placed.0")] {
+        let mut hooks = SwiftHooks {
+            window_host: true,
+            modal_sheets: true,
+            appearance: true,
+            colour_scopes,
+            route_detents: vec![(3, vec!["fit-content".into()])],
+            ..SwiftHooks::default()
+        };
+        hooks.owner.enabled = true;
+        let ground = format!("pageGround(placed.1, paint, {owner}.traitCollection, in: area)");
+        assert!(emitted(hooks).contains(&ground));
+    }
+}
+
+#[test]
+fn only_sized_menus_read_the_button_face() {
+    for (attr, sized) in [("", false), (r#"-exact-control-size="mini""#, true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    select aria-label=\"Status\" {attr}:\n      option \"Open\"\n"
+        )).unwrap();
+        let hooks = select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            false,
+            &mut Vec::new(),
+            &super::core_product::Selected::of(&super::BuildAction::Link),
+        )
+        .unwrap();
+        let links = emitted(hooks);
+        assert_eq!(
+            links.contains("snapshot.row(id, .buttonface)")
+                || include_str!("../../../swift/Select.swift").contains(".buttonface"),
+            sized
+        );
     }
 }
 
 #[test]
 fn button_and_select_construct_only_their_own_system_controls() {
     for (button, select_control) in [(true, false), (false, true), (true, true), (false, false)] {
-        let mut links = String::new();
-        SwiftHooks {
+        let links = emitted(SwiftHooks {
             button,
             select_control,
             ..SwiftHooks::default()
-        }
-        .emit(&mut links);
+        });
         for (class, enabled) in [("Button", button), ("Select", select_control)] {
             assert_eq!(
                 links.contains(&format!("return Scene{class}.self")),
@@ -423,14 +434,8 @@ fn button_and_select_construct_only_their_own_system_controls() {
 
 #[test]
 fn only_a_product_with_a_switch_reaches_scene_switch() {
-    use super::super::swift_hooks::SwiftHooks;
-    let links = |hooks: SwiftHooks| {
-        let mut out = String::new();
-        hooks.emit(&mut out);
-        out
-    };
-    assert!(!links(SwiftHooks::default()).contains("SceneSwitch"));
-    let switch = links(SwiftHooks {
+    assert!(!emitted(SwiftHooks::default()).contains("SceneSwitch"));
+    let switch = emitted(SwiftHooks {
         switch_control: true,
         ..SwiftHooks::default()
     });
@@ -438,12 +443,22 @@ fn only_a_product_with_a_switch_reaches_scene_switch() {
         switch.contains("let control = SceneSwitch()") && switch.contains("syncSwitchFace(id)")
     );
     assert!(!switch.contains(".colourscope"));
-    let accented = links(SwiftHooks {
+    let accented = emitted(SwiftHooks {
         switch_control: true,
         colour_scopes: true,
         ..SwiftHooks::default()
     });
     assert!(accented.contains("snapshot.row(UInt32(at), .colourscope)"));
+}
+
+#[test]
+fn a_pooled_layer_drops_the_traits_of_its_last_box() {
+    let scoped = emitted(SwiftHooks {
+        colour_scopes: true,
+        row_recycle: true,
+        ..SwiftHooks::default()
+    });
+    assert!(scoped.contains("s.traitOwner = nil; s.paintedTraits = nil; return true"));
 }
 
 #[test]
@@ -474,15 +489,20 @@ fn grouped_switch_leaves_button_metrics_to_authored_buttons() {
     let admission = exact_core_link::admit_ios(&mixed, false).unwrap();
     assert_eq!(admission.used["style.control_size"], 1);
     assert!(button_metrics::sized(&mixed));
-    assert!(exact_core_link::plan_uses_material(&mixed));
+    assert!(!exact_core_link::plan_uses_material(&mixed));
+    assert!(exact_core_link::plan_uses_button_face(&mixed));
     assert_eq!(
         button_metrics::content(&mixed)
-            .unwrap()
             .titles
             .into_keys()
             .collect::<Vec<_>>(),
-        [(1, 1)]
+        [(1, 2)]
     );
+    let child_text_face = contract::compile(
+        "component App:\n  view:\n    button appearance=\"auto\":\n      text \"OnlyChild\" text-align=\"start\" line-clamp=1\n",
+    )
+    .unwrap();
+    assert!(exact_core_link::plan_uses_button_face(&child_text_face));
 
     let size = plan
         .bindings
@@ -522,7 +542,7 @@ fn a_switch_without_handlers_posts_through_the_shown_native_entry() {
 }
 
 #[test]
-fn video_controls_are_admitted_only_on_uikit() {
+fn video_controls_are_admitted_on_both_apple_hosts() {
     use exact_core_plan::{AdmissionHost, StyleColumn};
     let links = exact_core_link::dynamic(StyleColumn::Web);
     for (props, controls) in [
@@ -536,13 +556,16 @@ fn video_controls_are_admitted_only_on_uikit() {
         )).unwrap();
         for host in [
             AdmissionHost::Portable,
+            AdmissionHost::Gtk,
+            AdmissionHost::AndroidCanvas,
             AdmissionHost::AppKit,
             AdmissionHost::UIKit,
         ] {
             let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
+            let refuses = matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk);
             assert_eq!(
                 admission.missing.contains_key("value.prop.controls"),
-                controls && host != AdmissionHost::UIKit,
+                controls && refuses,
                 "{props}: {:?}",
                 admission.missing
             );
@@ -572,7 +595,7 @@ fn video_controls_link_only_when_reachable() {
             "component App\n  state shown = false\n  view\n    video \"demo.mp4\" {props} width=160 height=90\n"
         )).unwrap();
         let mut sources = vec![];
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let selection = super::select_opt_in_hosts(
             &plan,
             dir.path(),
@@ -580,7 +603,7 @@ fn video_controls_link_only_when_reachable() {
             resident,
             false,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         assert!(selection.video);
@@ -595,16 +618,21 @@ fn video_controls_link_only_when_reachable() {
 }
 
 #[test]
-fn package_views_select_shown_input_before_a_view_mounts() {
-    use super::super::captured_inputs::CapturedInputs;
-    let plan = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
-    let mut hosts = super::OptInHosts::default();
-    let inputs = |hosts: &super::OptInHosts| {
-        CapturedInputs::for_plan(&plan, false, false, false, hosts.needs_shown_input(false))
-    };
-    assert!(inputs(&hosts).is_none());
-    hosts.native_views = true;
-    assert!(inputs(&hosts).is_some_and(|inputs| inputs.shown));
+fn navigation_observers_follow_module_selection_without_pulling_in_views() {
+    for (native_views, app_modules) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let swift = emitted(SwiftHooks {
+            native_views,
+            app_modules,
+            ..SwiftHooks::default()
+        });
+        assert_eq!(
+            swift.matches("func projectNativeNavigationItem(").count(),
+            usize::from(native_views || app_modules),
+            "native_views={native_views} app_modules={app_modules}"
+        );
+        assert_eq!(swift.contains("SceneNativeViewContainer"), native_views);
+    }
 }
 
 #[test]
@@ -652,7 +680,7 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
     bad_manifest.json["short_name"] = "N\u{0001}otes".into();
     let bad_dir = tempfile::tempdir().unwrap();
     let bad_out = bad_dir.path().join("never-created");
-    let failure = ProductNames::prepare(&bad_out, &bad_manifest, false)
+    let failure = ProductNames::prepare(&bad_out, &bad_manifest, false, None)
         .err()
         .expect("illegal XML scalar in short_name must fail");
     assert_eq!(failure.class(), exact_diag::Class::Finding);
@@ -689,10 +717,10 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         &notes.name,
         false,
         false,
-        false,
         Vec::new(),
         &notes,
-    );
+    )
+    .unwrap();
     let resident_xml = exact_apple_stamp::plist::render_info_plist(&resident_opts);
     assert!(resident_xml.contains("<key>CFBundleExecutable</key><string>Hello</string>"));
     assert!(resident_xml.contains("<key>CFBundleName</key><string>Notes</string>"));
@@ -704,8 +732,10 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         super::core_product::Own::DynamicCore,
     ));
     assert!(dev_device.is_shared_host());
-    let module_host =
-        super::core_product::Selected::of(&super::BuildAction::ModuleHost(Path::new("/tmp/host")));
+    let module_host = super::core_product::Selected::of(&super::BuildAction::ModuleHost(
+        Path::new("/tmp/host"),
+        false,
+    ));
     assert!(module_host.is_shared_host());
     let core_app = super::core_product::Selected::of(&super::BuildAction::LinkOwn(
         super::core_product::Own::Core,
@@ -731,10 +761,10 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         &resolved.product,
         false,
         false,
-        false,
         Vec::new(),
         &local_manifest,
-    );
+    )
+    .unwrap();
     resolved.apply(&mut local_opts);
     let local_xml = exact_apple_stamp::plist::render_info_plist(&local_opts);
     assert!(local_xml.contains("<key>CFBundleDisplayName</key><string>Foo Short</string>"));
@@ -744,8 +774,49 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
 }
 
 #[test]
+fn a_picture_source_alone_links_only_the_pixel_reader() {
+    let pixels = crate::selection::SymbolIndex::parse("0000 T _ImagePixels\n").unwrap();
+    let mut hooks = SwiftHooks::default();
+    assert!(super::product::check_image_roots(&hooks, &pixels).is_err());
+    hooks.source_pictures = true;
+    let mut sources = Vec::new();
+    hooks.attach_image_sources(&mut sources, false);
+    assert!(sources.is_empty(), "{sources:?}");
+    assert!(!hooks.needs_app_files(false));
+    super::product::check_image_roots(&hooks, &pixels).unwrap();
+    let loader = crate::selection::SymbolIndex::parse("0000 T _ImageLoader\n").unwrap();
+    assert!(super::product::check_image_roots(&hooks, &loader).is_err());
+    hooks.images = true;
+    hooks.attach_image_sources(&mut sources, false);
+    for file in [
+        "ExactAppFiles.swift",
+        "ImageLoader.swift",
+        "ImagePixels.swift",
+    ] {
+        assert!(sources.iter().any(|path| path.ends_with(file)), "{file}");
+    }
+}
+
+#[test]
+fn image_constructor_roots_require_a_name_boundary() {
+    const ENTRY: &str = "exact_images_clock_shown_create";
+    for suffix in ["", "_styled_inputs", "_guarded_dialogs", "Extra"] {
+        let nm = format!("T _{ENTRY}{suffix}\n");
+        let roots = crate::selection::image_roots(&nm).unwrap();
+        if suffix == "Extra" {
+            assert!(roots.is_empty());
+        } else {
+            assert_eq!(roots, [ENTRY]);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
-    use crate::selection::SymbolIndex;
+    fn parse(nm: &str) -> crate::selection::SymbolIndex<'_> {
+        crate::selection::SymbolIndex::parse(nm).unwrap()
+    }
 
     // App named SceneSliderDemo or EchoEchoSceneSlider with only AppDelegate must not trigger SceneSlider audit.
     let clean_nm = "\
@@ -757,76 +828,70 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
 0000000000000060 T _$s11ImageLoader11AppDelegateCN
 0000000000000060 T _$s12revisionWork11AppDelegateCN
 ";
-    let clean = SymbolIndex::parse(clean_nm).unwrap();
+    let clean = parse(clean_nm);
     assert!(!clean.has_root("SceneSlider"));
     assert!(!clean.has_root("ImageLoader"));
     assert!(!clean.has_root("revisionWork"));
     assert!(clean.has_root("AppDelegate"));
-    assert!(crate::selection::image_roots(clean_nm).unwrap().is_empty());
+    assert!(clean.image_roots().is_empty());
 
-    let zero_mod =
-        SymbolIndex::parse("0000000000000120 D _$s04EchoA11SceneSlider11AppDelegateCN\n").unwrap();
+    let selection = "T _$s4Demo17syncListSelectionyyF\nT _$s4Demo12SelectionPanCMa\n";
+    let found = parse(selection).matching(&[super::SELECTION_GESTURE]);
+    assert!(
+        found.len() == 1 && found[0].contains("SelectionPan"),
+        "{found:?}"
+    );
+
+    let zero_mod = parse("0000000000000120 D _$s04EchoA11SceneSlider11AppDelegateCN\n");
     assert!(!zero_mod.has_root("SceneSlider"));
     assert!(zero_mod.has_root("AppDelegate"));
 
     // Swift acronym word rules keep uppercase+lowercase together (`URLDemo` + `Motion` -> `B` = `Motion`,
     // `URLDemo` + `own` -> `B` = `own`), plus `AA` same-as-module nominal and member declarations.
-    let acronym_motion =
-        SymbolIndex::parse("0000000000000120 D _$s13URLDemoMotion0B4PoseVN\n").unwrap();
+    let acronym_motion = parse("0000000000000120 D _$s13URLDemoMotion0B4PoseVN\n");
     assert!(acronym_motion.has_root("MotionPose"));
     assert!(!acronym_motion.has_root("DemoPose"));
-    let acronym_own =
-        SymbolIndex::parse("00000000000001f0 D _$s11URLDemo_own13SceneDelegateC0B3URLSSSgvpWvd\n")
-            .unwrap();
+    let acronym_own = parse("00000000000001f0 D _$s11URLDemo_own13SceneDelegateC0B3URLSSSgvpWvd\n");
     assert!(acronym_own.has_root("ownURL"));
     assert!(!acronym_own.has_root("DemoURL"));
-    let aa_decl = SymbolIndex::parse("0000000000000120 D _$s10MotionPoseAAVN\n").unwrap();
+    let aa_decl = parse("0000000000000120 D _$s10MotionPoseAAVN\n");
     assert!(aa_decl.has_root("MotionPose"));
 
     // Exact module-name members use `AA` after the nominal context (`ownURL.SceneDelegate.ownURL`,
     // `revisionWork.SessionView.revisionWork`) while type metadata does not.
-    let own_url_meta =
-        SymbolIndex::parse("0000000000000120 D _$s6ownURL13SceneDelegateCN\n").unwrap();
+    let own_url_meta = parse("0000000000000120 D _$s6ownURL13SceneDelegateCN\n");
     assert!(!own_url_meta.has_root("ownURL"));
-    let own_url_field =
-        SymbolIndex::parse("00000000000001f0 D _$s6ownURL13SceneDelegateCAASSSgvpWvd\n").unwrap();
+    let own_url_field = parse("00000000000001f0 D _$s6ownURL13SceneDelegateCAASSSgvpWvd\n");
     assert!(own_url_field.has_root("ownURL"));
-    let rev_work_meta =
-        SymbolIndex::parse("0000000000000120 D _$s12revisionWork11SessionViewCN\n").unwrap();
+    let rev_work_meta = parse("0000000000000120 D _$s12revisionWork11SessionViewCN\n");
     assert!(!rev_work_meta.has_root("revisionWork"));
-    let rev_work_field = SymbolIndex::parse(
-        "00000000000001f0 D _$s12revisionWork11SessionViewCAASDySSSays6UInt32VGGvpWvd\n",
-    )
-    .unwrap();
+    let rev_work_field =
+        parse("00000000000001f0 D _$s12revisionWork11SessionViewCAASDySSSays6UInt32VGGvpWvd\n");
     assert!(rev_work_field.has_root("revisionWork"));
 
     // Conformance descriptors, protocol witness tables, function signatures, and argument labels
     // where `AA` qualifies the module or sits under `LabelList` must not emit the module/label as a root.
     let witness_own_url =
-        SymbolIndex::parse("0000000000000120 D _$s6ownURL13SceneTextAreaCAA0D9InputViewAAWP\n")
-            .unwrap();
+        parse("0000000000000120 D _$s6ownURL13SceneTextAreaCAA0D9InputViewAAWP\n");
     assert!(!witness_own_url.has_root("ownURL"));
     assert!(witness_own_url.has_root("SceneTextArea"));
     assert!(witness_own_url.has_root("TextInputView"));
 
     let conformance_slider =
-        SymbolIndex::parse("0000000000000120 D _$s11SceneSlider0A8TextAreaCAA0C9InputViewAAMc\n")
-            .unwrap();
+        parse("0000000000000120 D _$s11SceneSlider0A8TextAreaCAA0C9InputViewAAMc\n");
     assert!(!conformance_slider.has_root("SceneSlider"));
     assert!(conformance_slider.has_root("SceneTextArea"));
     assert!(conformance_slider.has_root("TextInputView"));
 
-    let fn_sig_own_url = SymbolIndex::parse(
+    let fn_sig_own_url = parse(
         "0000000000000120 T _$s6ownURL13shareCommandsyAA17AppleShareDecoderVAA11SessionViewCF\n",
-    )
-    .unwrap();
+    );
     assert!(!fn_sig_own_url.has_root("ownURL"));
     assert!(fn_sig_own_url.has_root("shareCommands"));
     assert!(fn_sig_own_url.has_root("AppleShareDecoder"));
     assert!(fn_sig_own_url.has_root("SessionView"));
 
-    let label_list =
-        SymbolIndex::parse("0000000000000120 T _$s5Notes7perform6ownURLySS_tF\n").unwrap();
+    let label_list = parse("0000000000000120 T _$s5Notes7perform6ownURLySS_tF\n");
     assert!(label_list.has_root("perform"));
     assert!(label_list.has_root("String"));
     assert!(!label_list.has_root("ownURL"));
@@ -844,7 +909,7 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
 0000000000000120 T _exact_host_create
                  U _OBJC_CLASS_$_UIRefreshControl
 ";
-    let seeded = SymbolIndex::parse(seeded_nm).unwrap();
+    let seeded = parse(seeded_nm);
     assert!(seeded.has_root("SceneSlider"));
     assert!(seeded.has_root("MotionPose"));
     assert!(seeded.has_root("revisionWork"));
@@ -852,23 +917,8 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     assert!(seeded.has_root("ImageLoader"));
     assert!(seeded.has_c_symbol("exact_host_create"));
     assert!(seeded.has_root("UIRefreshControl"));
-    assert_eq!(
-        crate::selection::image_roots(seeded_nm).unwrap(),
-        ["ImageLoader"]
-    );
+    assert_eq!(seeded.image_roots(), ["ImageLoader"]);
 
-    // Suffixed image constructor C entry points match while non-underscore lookalikes and
-    // Swift modules containing the constructor text do not.
-    assert_eq!(
-        crate::selection::image_roots("T _exact_images_clock_shown_create_styled_inputs\n")
-            .unwrap(),
-        vec!["exact_images_clock_shown_create"]
-    );
-    assert_eq!(
-        crate::selection::image_roots("T _exact_images_clock_shown_create_guarded_dialogs\n")
-            .unwrap(),
-        vec!["exact_images_clock_shown_create"]
-    );
     assert!(crate::selection::image_roots(
         "T _exact_images_clock_shown_createExtra\n0000000000000060 T _$s31exact_images_clock_shown_create11AppDelegateCN\n"
     )
@@ -876,8 +926,7 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     .is_empty());
 
     // Release marker audit accepts a module named ownURLDemo and rejects a live ownURL member.
-    let release_own_url_demo =
-        SymbolIndex::parse("0000000000000060 T _$s10ownURLDemo13SceneDelegateCN\n").unwrap();
+    let release_own_url_demo = parse("0000000000000060 T _$s10ownURLDemo13SceneDelegateCN\n");
     let release_expect = || super::publication::MarkerExpectations {
         flavor: "release",
         platform: "device",
@@ -900,21 +949,20 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     super::publication::verify_executable_markers(&witness_own_url, b"", release_expect()).unwrap();
     super::publication::verify_executable_markers(&fn_sig_own_url, b"", release_expect()).unwrap();
     let leaked_own_url =
-        SymbolIndex::parse("00000000000001f0 D _$s10ownURLDemo13SceneDelegateC0A3URLSSSgvpWvd\n")
-            .unwrap();
-    assert!(
-        super::publication::verify_executable_markers(&leaked_own_url, b"", release_expect())
-            .unwrap_err()
-            .to_string()
-            .contains("ownURL")
-    );
-    assert!(
-        super::publication::verify_executable_markers(&own_url_field, b"", release_expect())
-            .unwrap_err()
-            .to_string()
-            .contains("ownURL")
-    );
+        parse("00000000000001f0 D _$s10ownURLDemo13SceneDelegateC0A3URLSSSgvpWvd\n");
+    for leaked in [&leaked_own_url, &own_url_field] {
+        assert!(
+            super::publication::verify_executable_markers(leaked, b"", release_expect())
+                .unwrap_err()
+                .to_string()
+                .contains("ownURL")
+        );
+    }
+}
 
+#[cfg(unix)]
+#[test]
+fn demangler_errors_and_short_reads_refuse_the_index() {
     // Demangler failures surface as typed envelopes (never panicking or returning an empty index).
     let mut missing = std::process::Command::new("/bin/sh");
     missing.args([
@@ -955,6 +1003,53 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
 }
 
 #[test]
+fn forma_accent_reaches_the_window_only_for_themed_or_stampable_hosts() {
+    let app = super::root().join("apple/tool/tests/accessibility/tint");
+    let source = app.join("app.contract");
+    let (themed, _) = super::origin::compile(&source, super::origin::Target::Core, |errors| {
+        panic!("{errors:?}")
+    })
+    .unwrap();
+    let plain = contract::compile(&fs::read_to_string(source).unwrap()).unwrap();
+    for (plan, resident, dynamic, accent) in [
+        (&themed, false, false, Some([0xc8102eff, 0xff453aff])),
+        (&plain, false, false, None),
+        (&plain, true, false, None),
+        (&plain, false, true, None),
+    ] {
+        exact_core_link::admit_ios(plan, false).unwrap();
+        let hosts = select_opt_in_hosts(
+            plan,
+            &app,
+            false,
+            resident,
+            dynamic,
+            &mut Vec::new(),
+            &super::core_product::Selected::of(&super::BuildAction::Link),
+        )
+        .unwrap();
+        assert!(hosts.radio_segments);
+        assert_eq!(hosts.app_accent, accent);
+        let expected = resident || dynamic || accent.is_some();
+        let links = emitted(hosts);
+        for read in [
+            "ExactAccentColor",
+            "window.tintColor =",
+            "selectedSegmentTintColor =",
+            "contrastingForeground(",
+        ] {
+            assert_eq!(
+                links.contains(read),
+                expected,
+                "{read} resident={resident} dynamic={dynamic}"
+            );
+        }
+    }
+}
+
+const HELLO: &str = include_str!("../../../../apps/hello/app.contract");
+
+#[test]
 fn radio_segments_follow_the_plan_and_reloadable_host() {
     let source = r#"component App:
   state current = "A"
@@ -969,7 +1064,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
     let selects = |source: &str, reloadable| {
         let plan = contract::compile(source).unwrap();
         let mut sources = Vec::new();
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let hosts = select_opt_in_hosts(
             &plan,
             &super::root().join("apps/hello"),
@@ -977,18 +1072,16 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
             false,
             reloadable,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         let selected = sources.iter().any(|s| s.ends_with("RadioSegments.swift"));
         assert_eq!(selected, hosts.radio_segments);
-        let mut links = String::new();
-        SwiftHooks {
+        let links = emitted(SwiftHooks {
             radio_segments: selected,
             scroll_touch: true,
             ..Default::default()
-        }
-        .emit(&mut links);
+        });
         assert_eq!(links.contains("struct RadioGroups"), !selected);
         assert_eq!(
             links.contains("extension RadioSegments: SceneTapTarget"),
@@ -1010,8 +1103,393 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
     let plain = source.replace("radiogroup", "group");
     assert!(!selects(&plain, false));
     assert!(selects(&plain, true));
-    assert!(!selects(
-        include_str!("../../../../apps/hello/app.contract"),
-        false
-    ));
+    assert!(!selects(HELLO, false));
+}
+
+#[test]
+fn native_tabs_link_only_the_behavior_the_list_uses() {
+    use crate::build::{core_archive_recipe, core_product::Selected, BuildAction};
+    let page = |tabs: &str| {
+        format!(
+            r#"
+routes nav:
+  tab home "/"
+  tab more "/more"
+component App:
+  action pick(tab: string):
+    nav = select(nav, tab)
+  view:
+    column width="100%" height="100%" navigationKey=`${{top(nav).id}}`:
+      text "Home"
+      row role="tablist"{tabs}:
+        for tab in ["home", "more"] key=tab:
+          button role="tab" aria-selected=(nav.tab == tab) press=pick(tab) flex=1:
+            image "symbol:book"
+            text tab
+"#
+        )
+    };
+    let selects = |source: &str, dynamic_core| {
+        let mut sources = Vec::new();
+        let plan = contract::compile(source).unwrap();
+        let mut own = Selected::of(&BuildAction::Link);
+        let hooks = select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            dynamic_core,
+            &mut sources,
+            &own,
+        )
+        .unwrap();
+        own.config.select_controls(&hooks);
+        let core = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+        let args = core_archive_recipe("out", &core, Some("links.rs")).unwrap();
+        let linked = |name: &str| sources.iter().any(|s| s.ends_with(name));
+        assert_eq!(
+            linked("tabs/TabBarLayout.swift"),
+            linked("tabs/TabBarHost.swift")
+        );
+        let enabled = |flag: &str| args.iter().any(|arg| arg.contains(flag));
+        let sections = dynamic_core || source.contains(r#"toolbarPlacement="sidebar""#);
+        let compact = dynamic_core || source.contains("compact-in(");
+        let separate = dynamic_core || source.contains("tabPlacement");
+        assert_eq!(linked("tabs/SidebarSections.swift"), sections);
+        assert_eq!(linked("tabs/TabPages.swift"), sections || compact);
+        assert_eq!(linked("tabs/CompactTabs.swift"), compact);
+        assert_eq!(enabled("exact_compact_tabs"), compact);
+        assert_eq!(linked("tabs/SeparateTab.swift"), separate);
+        assert_eq!(enabled("exact_tab_placement"), separate);
+        let custom = dynamic_core || source.contains("sidebar-adaptable customizable");
+        assert_eq!(linked("tabs/CustomizableTabs.swift"), custom);
+        assert_eq!(enabled("exact_tab_customization"), custom);
+        (
+            linked("tabs/TabBarHost.swift"),
+            linked("tabs/InertTabs.swift"),
+            hooks.native_tab_bar
+                && crate::selection::tab_fade(
+                    &plan,
+                    plan.router.is_some() || dynamic_core,
+                    dynamic_core,
+                ),
+        )
+    };
+    let editable = include_str!("../../../../apps/apple-tabs/custom-v1.contract");
+    assert!(selects(editable, false).0);
+    let compact = include_str!("../../../../apps/duo-lab/compact.contract");
+    assert!(selects(compact, false).0);
+    let favorites = include_str!("../../../../apps/duo-lab/favorites.contract");
+    assert!(selects(favorites, false).0);
+    assert_eq!(selects(&page(""), false), (true, false, false));
+    assert_eq!(selects(&page(""), true), (true, true, true));
+    let plain = page("");
+    let separate = r#"role="tab" rel="search" tabPlacement="separate""#;
+    let search = plain.replace("role=\"tab\"", separate);
+    assert_eq!(selects(&search, false), (true, false, false));
+    let plan = contract::compile(&plain).unwrap();
+    assert!(!crate::selection::tab_fade(&plan, false, true));
+    let (prefix, row) = plain.split_once("      row").unwrap();
+    let list = format!("        row{}", row.replace("\n", "\n  "));
+    let hidden_list = list.replace("tablist\"", "tablist\" display=\"none\"");
+    let arms = format!("{prefix}      if nav.tab == \"more\":\n{hidden_list}\n      else:\n{list}");
+    assert_eq!(selects(&arms, false), (true, false, true));
+    let container = format!(
+        "        column display=\"none\":\n  {}",
+        list.replace("\n", "\n  ")
+    );
+    let wrapped = arms.replace(&hidden_list, &container);
+    assert_eq!(selects(&wrapped, false), (true, false, true));
+    assert_eq!(
+        selects(&page(r#" display="none""#), false),
+        (true, false, false)
+    );
+    let inert = page(r#" inert=(nav.tab == "more")"#);
+    assert_eq!(selects(&inert, false), (true, true, false));
+    let drawn = page(r#" appearance="none" inert=true"#);
+    assert_eq!(selects(&drawn, false), (false, false, false));
+    let hidden = page(r#" display=(nav.tab == "more" ? "none" : "flex")"#);
+    assert_eq!(selects(&hidden, false), (true, false, true));
+}
+
+fn shelf(files: bool) -> exact_plan::Plan {
+    let target = if files {
+        r#"dropAccept="image/*, .csv" drop=receive"#
+    } else {
+        ""
+    };
+    contract::compile(&format!(
+        r#"component App:
+  state count = 0
+  action receive(e: DragEvent):
+    count = e.files.length
+  view:
+    column {target}:
+      text `Count ${{count}}`
+"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn file_drops_require_a_uikit_host() {
+    use crate::build::{core_product::Selected, BuildAction};
+    let plan = shelf(true);
+    for host in [(true, false, false), (false, false, true)] {
+        let mut own = Selected::of(&BuildAction::Link);
+        let error = own
+            .configure_plan_providers(&plan, &serde_json::json!({}), host)
+            .unwrap_err();
+        assert!(error.to_string().contains("x-exact/file"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"app":{"id":"org.example.books","name":"Books"}}"#,
+    )
+    .unwrap();
+    let errors = crate::admit::admit_ios_plan(&plan, dir.path(), true).unwrap_err();
+    assert!(errors.iter().any(|r| r.message.contains("x-exact/file")));
+}
+
+#[test]
+fn file_drop_archives_match_the_swift_receiver() {
+    use crate::build::{core_archive_recipe, core_product::Selected, BuildAction};
+    let target = "aarch64-apple-ios";
+    for files in [false, true] {
+        let plan = shelf(files);
+        let mut sources = Vec::new();
+        let mut own = Selected::of(&BuildAction::Link);
+        let hooks = select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            false,
+            &mut sources,
+            &own,
+        )
+        .unwrap();
+        assert_eq!(
+            sources.iter().any(|s| s.ends_with("motion/FileDrop.swift")),
+            files
+        );
+        own.config.select_controls(&hooks);
+        let core = own.ios_plan(false, ("rust-native", target, "shown"), false);
+        let fixed = core_archive_recipe("out", &core, None).unwrap();
+        let (_, session) = own.select_session_archive(Some(&plan), false, false, None);
+        let ordinary = session
+            .map(|a| a.recipe("out", target, "rust-native", "shown").2)
+            .unwrap_or_default();
+        for args in [fixed, ordinary] {
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_mac_file_drops")),
+                files
+            );
+        }
+    }
+}
+
+#[test]
+fn a_native_bar_links_the_menus_and_drops_of_its_tabs_alone() {
+    let page = |page: &str, tab: &str| {
+        format!(
+            r#"
+routes nav:
+  tab home "/"
+  tab more "/more"
+component App:
+  state log = ""
+  action pick(tab: string):
+    nav = select(nav, tab)
+  action receive(e: DragEvent):
+    log = e.items.slice(0, 1).map((item) => item.data).join(",")
+  view:
+    column width="100%" height="100%" navigationKey=`${{top(nav).id}}`:
+      link href="/more" draggable=true dataTransfer=DataTransfer(text="Rain", type="x-exact/card", data="c1") {page}:
+        text log
+      column id="options" popover="auto" role="menu":
+        button "More" press=pick("more") popovertarget="options" popovertargetaction="hide"
+      row role="tablist":
+        for tab in ["home", "more"] key=tab:
+          button role="tab" aria-selected=(nav.tab == tab) press=pick(tab) flex=1 {tab}:
+            image "symbol:book"
+            text tab
+"#
+        )
+    };
+    let selects = |source: &str| {
+        let mut sources = Vec::new();
+        let plan = contract::compile(source).unwrap();
+        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        own.config.uikit.bar_menus = true;
+        select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            false,
+            &mut sources,
+            &own,
+        )
+        .unwrap();
+        ["TabMenus", "TabDrops", "TabContext"].map(|name| {
+            let file = format!("tabs/{name}.swift");
+            sources.iter().any(|s| s.ends_with(&file))
+        })
+    };
+    let menu = r#"contextPopover="options""#;
+    let action = r#"contextmenu=pick("more")"#;
+    let drop = r#"dropAccept="x-exact/card" drop=receive"#;
+    assert_eq!(selects(&page("", "")), [false; 3]);
+    let elsewhere = page(&format!("{menu} {action}"), "");
+    assert_eq!(selects(&elsewhere), [false; 3]);
+    assert_eq!(selects(&page("", menu)), [true, false, true]);
+    assert_eq!(selects(&page("", action)), [false, false, true]);
+    assert_eq!(selects(&page("", drop)), [false, true, true]);
+    assert_eq!(selects(&page("", "drop=receive")), [false, true, true]);
+    let files = page("", r#"dropAccept="x-exact/file" drop=receive"#).replace(
+        r#"draggable=true dataTransfer=DataTransfer(text="Rain", type="x-exact/card", data="c1")"#,
+        "",
+    );
+    assert_eq!(selects(&files), [false; 3]);
+    let filtered = contract::compile(&files.replace("x-exact/file", "image/*, .csv")).unwrap();
+    let errors = crate::admit::admit_ios_plan(&filtered, &super::root().join("apps/hello"), false)
+        .unwrap_err();
+    assert!(
+        errors.iter().any(|r| r.message.contains("native iOS tab")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn only_observed_editors_link_selection_beside_a_search_field() {
+    for editor in ["input", "textarea"] {
+        for (handler, observed) in [("", false), ("selectionchange=moved", true)] {
+            let source = format!(
+                r#"component App:
+  state report = ""
+  action moved(e: InputEvent):
+    report = e.value
+  view:
+    column:
+      input type="search" aria-label="Search"
+      {editor} aria-label="Draft" {handler}
+"#
+            );
+            let plan = contract::compile(&source).unwrap();
+            let mut hooks = SwiftHooks {
+                field: true,
+                textarea: crate::selection::textarea(&plan),
+                field_selection: crate::selection::field_selection(&plan),
+                native_hints: true,
+                ..Default::default()
+            };
+            hooks.configure_window_hosts(&plan, true, false, false, false, false);
+            let mut sources = Vec::new();
+            hooks.select_editors(true, true, &mut sources);
+            let linked = |name: &str| sources.iter().any(|p| p.ends_with(name));
+            assert!(linked("SearchField.swift"));
+            assert_eq!(linked("TextArea.swift"), editor == "textarea");
+            assert_eq!(linked("TextAreaSelection.swift"), observed);
+            let links = emitted(hooks);
+            assert_eq!(links.contains("struct TextAreaSelections"), !observed);
+            assert_eq!(links.contains("extension SearchClear"), observed);
+            assert_eq!(links.contains("r.editor_events"), observed);
+        }
+    }
+}
+
+#[test]
+fn only_search_inputs_select_the_search_editor() {
+    let hello = contract::compile(HELLO).unwrap();
+    let mut sources = Vec::new();
+    let mut hello_hooks = SwiftHooks {
+        field: crate::selection::native(&hello, "Field"),
+        ..Default::default()
+    };
+    hello_hooks.configure_window_hosts(&hello, false, false, false, false, false);
+    hello_hooks.select_editors(false, false, &mut sources);
+    assert!(!hello_hooks.search_field && sources.is_empty());
+
+    for (ty, padded, reloadable, selected) in [
+        (r#""text""#, false, false, false),
+        (r#"(secure ? "password" : "text")"#, true, false, false),
+        (r#""search""#, false, false, true),
+        (r#""SEARCH""#, false, false, true),
+        (r#"(secure ? "text" : "search")"#, true, false, true),
+        (r#""text""#, true, true, true),
+    ] {
+        let padding = if padded { " padding=8" } else { "" };
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state secure = false
+  view:
+    input type={ty}{padding} placeholder="Code" aria-label="Code"
+"#,
+        ))
+        .unwrap();
+        let mut hooks = SwiftHooks {
+            field: crate::selection::native(&plan, "Field"),
+            native_hints: crate::selection::native_hints(&plan),
+            padded_fields: crate::selection::field_insets(&plan),
+            ..Default::default()
+        };
+        let mut sources = Vec::new();
+        hooks.configure_window_hosts(&plan, false, false, false, false, reloadable);
+        hooks.select_editors(false, true, &mut sources);
+        let links = emitted(hooks);
+        let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+        assert!(links.contains("func applyTextInputHints("));
+        assert_eq!(linked("SearchField.swift"), selected, "{ty}");
+        assert_eq!(
+            linked("InsetSearchTextField.swift"),
+            selected && padded,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("return singleLineFieldType("),
+            selected,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("typealias PlatformSearchField"),
+            selected && !padded,
+            "{ty}"
+        );
+    }
+}
+
+#[test]
+fn device_push_entitlement_tracks_the_signing_environment() {
+    for (debug, expected) in [(true, "development"), (false, "production")] {
+        let mut grants = Entitlements::new(
+            &Default::default(),
+            "dev.exact.alerts",
+            SdkTarget::Device,
+            debug,
+            true,
+            false,
+        );
+        assert!(!grants.plist(false).contains("aps-environment"));
+        grants.enable_push(debug);
+        assert_eq!(
+            serde_json::to_value(&grants).unwrap()["aps-environment"],
+            expected
+        );
+        assert!(grants
+            .plist(false)
+            .contains(&format!("<string>{expected}</string>")));
+    }
+}
+
+#[test]
+fn activity_press_parameters_keep_reflection_in_release() {
+    use crate::build::{core_product::Selected, BuildAction};
+    let mut own = Selected::of(&BuildAction::Link);
+    own.activity_presses = true;
+    let flags = super::macos_release_swift_flags(own.has_intent_parameters());
+    assert!(!flags
+        .iter()
+        .any(|flag| flag == "-disable-reflection-metadata"));
 }

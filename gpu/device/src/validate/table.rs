@@ -1,19 +1,97 @@
 use super::require;
 use crate::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct FastHasher(u64);
+impl Hasher for FastHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (self.0.rotate_left(32) ^ u64::from(v)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+type FastSet<K> = HashSet<K, BuildHasherDefault<FastHasher>>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RetiredTable {
+    dense: [Vec<u64>; Kind::ComputePipeline as usize + 1],
+    sparse: FastSet<(u32, u32)>,
+}
+impl RetiredTable {
+    #[inline]
+    fn contains(&self, &(k, i): &(u32, u32)) -> bool {
+        if u16::try_from(i).is_ok()
+            && let Some(words) = self.dense.get(k as usize)
+        {
+            words
+                .get(i as usize >> 6)
+                .is_some_and(|w| w & (1 << (i & 63)) != 0)
+        } else {
+            self.sparse.contains(&(k, i))
+        }
+    }
+    fn insert(&mut self, (k, i): (u32, u32)) {
+        if u16::try_from(i).is_ok()
+            && let Some(words) = self.dense.get_mut(k as usize)
+        {
+            let w = i as usize >> 6;
+            if w >= words.len() {
+                words.resize(w + 1, 0);
+            }
+            words[w] |= 1 << (i & 63);
+        } else {
+            self.sparse.insert((k, i));
+        }
+    }
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn len(&self) -> usize {
+        self.sparse.len()
+            + self
+                .dense
+                .iter()
+                .flatten()
+                .map(|w| w.count_ones() as usize)
+                .sum::<usize>()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IndexedLayout {
+    pub kinds: BTreeMap<u32, BindingKind>,
+    pub declared: Box<[BindingLayout]>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub dynamic: Box<[u32]>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Live {
     Buffer(BufferDesc),
     Texture(TextureDesc, u32),
     View(Handle<Texture>, u32, u32, bool),
-    Sampler,
+    Sampler {
+        comparison: bool,
+    },
     Shader,
-    /// The kinds by binding number, and the entries as declared.
-    Layout(BTreeMap<u32, BindingKind>, Vec<BindingLayout>),
-    Group(Handle<BindGroupLayout>, Vec<Binding>),
-    PipelineLayout(Vec<Handle<BindGroupLayout>>),
+    Layout(Box<IndexedLayout>),
+    Group(
+        Handle<BindGroupLayout>,
+        Box<[Binding]>,
+        // Entry indices in dynamic binding order.
+        #[cfg(not(target_arch = "wasm32"))] Box<[usize]>,
+    ),
+    PipelineLayout(Box<[Handle<BindGroupLayout>]>),
     Pipeline(Arc<PipelineDesc>),
     ComputePipeline(Arc<ComputePipelineDesc>),
 }
@@ -24,25 +102,37 @@ pub struct ResourceTable {
     pub capabilities: Capabilities,
     pub(super) adapter: Option<AdapterIdentity>,
     pub(super) surfaces: BTreeSet<SurfaceId>,
-    pub(super) live: BTreeMap<(u32, u32), Live>,
-    pub(super) retired: BTreeSet<(u32, u32)>,
+    pub(super) live: FastMap<(u32, u32), Live>,
+    pub(super) retired: RetiredTable,
 }
 impl ResourceTable {
+    /// A replay with no resource mutations visits no validation entries.
+    pub fn unchanged(&self) -> ResourceChanges {
+        ResourceChanges {
+            generation: self.generation,
+            entries: BTreeMap::new(),
+            #[cfg(debug_assertions)]
+            visited: std::cell::Cell::new(0),
+            #[cfg(debug_assertions)]
+            kept: std::cell::Cell::new(0),
+        }
+    }
+
     pub fn new(generation: u32, capabilities: Capabilities) -> Self {
         Self {
             generation,
             capabilities,
             adapter: None,
             surfaces: BTreeSet::new(),
-            live: BTreeMap::new(),
-            retired: BTreeSet::new(),
+            live: FastMap::default(),
+            retired: RetiredTable::default(),
         }
     }
     /// Discards live and retired handles without detaching surfaces.
     pub fn reset(&mut self, generation: u32) {
         self.generation = generation;
-        self.live.clear();
-        self.retired.clear();
+        self.live = FastMap::default();
+        self.retired = RetiredTable::default();
     }
     /// Supplies the producer adapter identity required by completed-image presentation.
     pub fn with_adapter(mut self, adapter: AdapterIdentity) -> Self {
@@ -63,6 +153,8 @@ impl ResourceTable {
             self.generation, changes.generation,
             "commit in the validated generation"
         );
+        self.live
+            .reserve(changes.entries.values().filter(|v| v.is_some()).count());
         for (key, value) in changes.entries {
             if let Some(value) = value {
                 self.live.insert(key, value);
@@ -70,6 +162,9 @@ impl ResourceTable {
                 self.live.remove(&key);
                 self.retired.insert(key);
             }
+        }
+        if self.live.capacity() > 64 && self.live.len() * 4 < self.live.capacity() {
+            self.live.shrink_to(self.live.len().max(32));
         }
     }
 }
@@ -149,6 +244,7 @@ impl TableView<'_> {
             self.changes.kept.set(self.changes.kept.get() + _entries);
         }
     }
+    #[inline]
     pub(crate) fn get<K>(&self, kind: Kind, h: &Handle<K>) -> Result<&Live, String> {
         if h.generation != self.generation {
             return Err(format!(
@@ -161,8 +257,7 @@ impl TableView<'_> {
         self.changes
             .entries
             .get(&key)
-            .map(|v| v.as_ref())
-            .unwrap_or_else(|| self.base.live.get(&key))
+            .map_or_else(|| self.base.live.get(&key), Option::as_ref)
             .ok_or_else(|| {
                 format!(
                     "unknown {kind:?} handle {}; fix: create it before use",
@@ -188,42 +283,80 @@ impl TableView<'_> {
         self.changes.entries.insert(key, Some(value));
         Ok(())
     }
-    pub(crate) fn texture(&self, h: &Handle<Texture>) -> Result<&TextureDesc, String> {
-        match self.get(Kind::Texture, h)? {
-            Live::Texture(d, _) => Ok(d),
-            _ => unreachable!(),
+    pub(crate) fn checked_group(
+        &self,
+        h: &Handle<BindGroup>,
+        offsets: Option<&[u32]>,
+    ) -> Result<(&Handle<BindGroupLayout>, &[Binding]), String> {
+        let group = self.get(Kind::BindGroup, h)?;
+        let Live::Group(layout, entries, ..) = group else {
+            unreachable!()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Live::Group(_, _, slots) = group {
+            if let Some(offsets) = offsets {
+                require(
+                    offsets.len() == slots.len(),
+                    "dynamic offset count; fix: supply one offset per dynamic binding",
+                )?;
+            }
+            for (i, &slot) in slots.iter().enumerate() {
+                let BindingResource::Buffer(buffer, base, size) = &entries[slot].resource else {
+                    unreachable!()
+                };
+                let delta = offsets.map_or(0, |values| values[i]);
+                require(
+                    delta.is_multiple_of(256),
+                    "dynamic offset alignment; fix: use multiples of 256 bytes",
+                )?;
+                let offset = base
+                    .checked_add(u64::from(delta))
+                    .ok_or("dynamic offset overflow; fix: reduce the buffer offset")?;
+                self.buffer(buffer, BufferUsage(0), offset, *size)?;
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = offsets;
+        Ok((layout, entries))
+    }
+    pub(crate) fn binding_layout(
+        &self,
+        h: &Handle<BindGroupLayout>,
+    ) -> Result<&IndexedLayout, String> {
+        let Live::Layout(layout) = self.get(Kind::BindGroupLayout, h)? else {
+            unreachable!()
+        };
+        Ok(layout)
+    }
+    pub(crate) fn texture(&self, h: &Handle<Texture>) -> Result<&TextureDesc, String> {
+        self.texture_levels(h).map(|(d, _)| d)
     }
     pub(crate) fn texture_levels(
         &self,
         h: &Handle<Texture>,
     ) -> Result<(&TextureDesc, u32), String> {
-        match self.get(Kind::Texture, h)? {
-            Live::Texture(d, levels) => Ok((d, *levels)),
-            _ => unreachable!(),
-        }
+        let Live::Texture(d, levels) = self.get(Kind::Texture, h)? else {
+            unreachable!()
+        };
+        Ok((d, *levels))
     }
     pub(crate) fn view(&self, h: &Handle<TextureView>) -> Result<Handle<Texture>, String> {
-        self.view_mip(h).map(|(t, _, _)| t)
+        self.view_info(h).map(|(t, ..)| t)
     }
     pub(crate) fn view_mip(
         &self,
         h: &Handle<TextureView>,
     ) -> Result<(Handle<Texture>, u32, u32), String> {
-        self.view_info(h)
-            .map(|(t, base, count, _)| (t, base, count))
+        self.view_info(h).map(|(t, b, c, ..)| (t, b, c))
     }
     pub(crate) fn view_info(
         &self,
         h: &Handle<TextureView>,
-    ) -> Result<(Handle<Texture>, u32, u32, bool), String> {
-        match self.get(Kind::TextureView, h)? {
-            Live::View(t, base, count, explicit_mip) => {
-                self.texture(t)?;
-                Ok((*t, *base, *count, *explicit_mip))
-            }
-            _ => unreachable!(),
-        }
+    ) -> Result<(Handle<Texture>, u32, u32, bool, &TextureDesc), String> {
+        let Live::View(texture, base, count, explicit) = self.get(Kind::TextureView, h)? else {
+            unreachable!()
+        };
+        Ok((*texture, *base, *count, *explicit, self.texture(texture)?))
     }
     pub(crate) fn buffer(
         &self,

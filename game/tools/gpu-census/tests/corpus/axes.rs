@@ -1,13 +1,14 @@
 //! Each renderer type's public methods, against how the census covers each one. A
 //! method the engine adds to any of these types fails here until it is classified;
 //! the sprite sweep applies each kind the engine lists (`Sprites::KINDS`).
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How the census covers a method:
 /// `swept`, the option sweep registers each choice it makes;
 /// `probed`, the sweep runs to the first count the engine refuses;
 /// `data`, its arguments reach buffers or textures only (asserted in the sweep where named);
 /// `asset`, its text follows a game's catalogue, captured from each game;
+/// `product`, its text is WGSL that a product supplies, and no game here supplies any;
 /// a game case names the capture that registers the method's shader;
 /// `query`, it reads state and registers nothing;
 /// `development`, a seed, counter or fault no game build selects.
@@ -97,6 +98,7 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("glows", "swept"),
             // The selections family registers both choices across the other solids axes.
             ("effects", "swept"),
+            ("effects_without_patterns", "native-plant-life"),
             ("diffuse_bounce", "swept"),
             ("no_sky", "data"),
             ("cloud_shadow", "swept"),
@@ -115,6 +117,7 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("cull", "data"),
             ("cull_cell", "data"),
             ("material", "data"),
+            ("surface", "product"),
             ("fitted", "query"),
             ("kept", "query"),
             ("visits", "query"),
@@ -211,22 +214,30 @@ pub fn methods_in(source: &str, ty: &str) -> Vec<String> {
 }
 
 /// The sources of a crate under the game workspace.
-pub fn read(dir: &str) -> Vec<String> {
-    fn walk(path: &Path, out: &mut Vec<std::path::PathBuf>) {
+pub(super) fn source_files(dir: &str, extension: &str) -> Vec<PathBuf> {
+    fn walk(path: &Path, extension: &str, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(path).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
+                walk(&path, extension, out);
+            } else if path.extension().is_some_and(|e| e == extension) {
                 out.push(path);
             }
         }
     }
     let mut files = Vec::new();
-    walk(&Path::new("../..").join(dir).join("src"), &mut files);
+    walk(
+        &Path::new("../..").join(dir).join("src"),
+        extension,
+        &mut files,
+    );
     files.sort();
     files
-        .iter()
+}
+
+pub fn read(dir: &str) -> Vec<String> {
+    source_files(dir, "rs")
+        .into_iter()
         .map(|f| std::fs::read_to_string(f).unwrap())
         .collect()
 }

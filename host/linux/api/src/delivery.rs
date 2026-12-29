@@ -187,28 +187,52 @@ pub fn product(
     p: &Plan,
     dev: bool,
     release: Option<Release<'_>>,
-) -> Result<App, String> {
+) -> Result<App, Refusals> {
     #[cfg(feature = "wall-clock")]
     let timed = services::needs_clock(p);
     #[cfg(not(feature = "wall-clock"))]
     let timed = false;
-    if !timed && !requested(p) {
+    // The presenter of a window with requests or sample rows has the clock as a part.
+    let carried = !p.fetches.is_empty() || manifest(root)?.pointer("/host/linux/local").is_some();
+    if !requested(p) && (!timed || carried) {
         return super::describe(root, p, dev);
     }
     let installed = read(root, p, release)?;
     describe_inner(root, p, dev, Some(Payload::Facts(installed)))
 }
 
-pub(super) fn standalone(p: &Plan, identity: Option<&Identity>, timed: bool) -> Result<(), String> {
-    let allowed = |name: &str| name == "exactViewport" || status(name, timed);
-    if (!timed && !requested(p))
-        || p.sources.iter().any(|s| !allowed(p.str(s.name)))
-        || p.resources.iter().any(|r| !allowed(p.str(r.source)))
-        || !p.mutations.is_empty()
-        || !p.fetches.is_empty()
-        || exact_core_link::reader::selected(p)
-    {
-        return Err("Linux embedded status requires an app without other services".into());
+pub(super) fn standalone(
+    p: &Plan,
+    identity: Option<&Identity>,
+    timed: bool,
+    page: bool,
+) -> Result<(), String> {
+    let allowed = |name: &str| {
+        matches!(name, "exactViewport" | "exactGeometry")
+            || (page && name == "exactPage")
+            || status(name, timed)
+    };
+    let sources = p.sources.iter().map(|s| p.str(s.name));
+    let read = sources.chain(p.resources.iter().map(|r| p.str(r.source)));
+    let mut other = read.chain(p.mutations.iter().map(|m| p.str(m.name)));
+    let other = match other.find(|name| !allowed(name)) {
+        Some(name) => Some(format!("`{name}`")),
+        None if !p.fetches.is_empty() => Some("requests".into()),
+        None if exact_core_link::reader::selected(p) => Some("an `iframe`".into()),
+        None => None,
+    };
+    if let Some(other) = other {
+        let clock = if requested(p) {
+            "`exactDelivery()` or `exactActivities()`"
+        } else {
+            "translations, `exactTime()` or a countdown"
+        };
+        return Err(format!(
+            "Linux does not combine {other} with {clock}. Leave one of them out on Linux."
+        ));
+    }
+    if !timed && !requested(p) {
+        return Err("Linux embedded status needs a declared field".into());
     }
     let missing = unavailable(p, identity, timed)?;
     if !missing.is_empty() {
@@ -226,9 +250,6 @@ pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
 
 pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), String> {
     let (mut header, body) = unpack(bytes)?;
-    if !presenter.is_facts() || header.protocol != presenter.protocol() {
-        return Err("expected Linux facts presenter".into());
-    }
     let split = body
         .iter()
         .position(|&b| b == b'\n')
@@ -236,7 +257,11 @@ pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), Stri
     let installed = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
     let plan = Plan::decode(&body[split + 1..]).map_err(|e| format!("{e:?}"))?;
     header.app.payload = Some(Payload::Facts(installed));
-    Ok((validate_header::<false, true>(header, &plan)?, plan))
+    let app = validate_header::<false, true>(header, &plan)?;
+    if app.provider(&plan) != presenter {
+        return Err("expected Linux facts presenter".into());
+    }
+    Ok((app, plan))
 }
 #[cfg(feature = "signed-live")]
 mod handoff;
@@ -245,8 +270,10 @@ pub use handoff::{compatible, decode_live, live_product, Handoff};
 
 #[cfg(feature = "signed-live")]
 pub fn live_links() -> exact_core_plan::Links {
+    use exact_core_plan::native_tables::NativeTables;
+    const LIVE: NativeTables = NativeTables::GTK_LIVE.with_intersections();
     exact_core_plan::Links {
-        native: Some(&exact_core_plan::native_tables::NativeTables::GTK_LIVE),
+        native: Some(&LIVE),
         ..desktop_links()
     }
 }

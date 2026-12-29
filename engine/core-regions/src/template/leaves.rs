@@ -1,14 +1,11 @@
 //! A direct, stateless style leaf keeps the fields whose only inputs
 //! are its unchanged item and position in the collection (LLP 1190 C9.2).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::BTreeSet;
 
 pub struct Styles<'a> {
     region: u32,
-    fields: Vec<(Field, BindingsId, Option<Rc<[Step]>>)>,
+    fields: Vec<(Field, BindingsId, Option<ExecBody>)>,
     dynamic: Vec<usize>,
     scratch: exact_core_eval::Scratch,
     _forest: core::marker::PhantomData<&'a Forest>,
@@ -32,12 +29,9 @@ impl Forest {
 
     fn stateless_row(&self, region: u32, p: &Plan) -> Option<u32> {
         let arm = p.regions.get(region as usize)?.arms.iter().next()?.0;
-        let [site] = self.tree.children(Group::Arm(arm)) else {
-            return None;
-        };
-        let Site::Node(id) = site.unpack() else {
-            return None;
-        };
+        // A fast path can replay only a row that passed ordinary entry.
+        self.checked(arm).then_some(())?;
+        let id = single_node(self, Group::Arm(arm))?;
         (!self.scoped(arm as usize)).then_some(id)
     }
 
@@ -46,10 +40,7 @@ impl Forest {
     /// of the changing cells.
     pub fn empty_guard(&self, region: u32, p: &Plan) -> Option<EmptyGuard> {
         let id = self.stateless_row(region, p)?;
-        let [child] = self.tree.children(Group::Node(id)) else {
-            return None;
-        };
-        let Site::Branch(branch) = child.unpack() else {
+        let Site::Branch(branch) = only_site(&self.tree, Group::Node(id))? else {
             return None;
         };
         let guard = &p.regions[branch as usize];
@@ -78,18 +69,19 @@ impl Forest {
                 _ => return Option::None,
             }
         }
-        let ExecBody::Steps(steps) = self.region_exec(p, branch).ok()?.subject else {
+        let subject = self.region_exec(p, branch).ok()?.subject;
+        if matches!(subject, ExecBody::Literal(_)) {
             return None;
-        };
+        }
         Some(EmptyGuard {
             region,
-            steps,
+            subject,
             scratch: Default::default(),
             reads: BTreeSet::new(),
         })
     }
 
-    pub fn retained_styles(&self, region: u32, p: &Plan) -> Option<Styles<'_>> {
+    fn stateless_leaf(&self, region: u32, p: &Plan) -> Option<u32> {
         let id = self.stateless_row(region, p)?;
         if !self.tree.children(Group::Node(id)).is_empty()
             || !p.node(NodesId(id)).handlers.is_empty()
@@ -97,6 +89,11 @@ impl Forest {
         {
             return None;
         }
+        Some(id)
+    }
+
+    pub fn retained_styles(&self, region: u32, p: &Plan) -> Option<Styles<'_>> {
+        let id = self.stateless_leaf(region, p)?;
         let entry = self.ensure_node(p, id).ok()?;
         let nodes = self.nodes.borrow();
         let raw_fields = nodes.fields(entry);
@@ -110,7 +107,7 @@ impl Forest {
             let steps = if !Self::invariant(&p.code_at(p.binding(fe.binding).expr)) {
                 layout |= matches!(fe.field, Field::Style(..));
                 dynamic.push(i);
-                Some(self.bodies.borrow().steps(fe.body)?.clone())
+                Some(self.bodies.borrow().entry(fe.body)?.clone())
             } else {
                 None
             };
@@ -126,9 +123,76 @@ impl Forest {
     }
 }
 
+/// A text expression whose sibling fields depend only on the item and its index.
+pub struct RetainedLabel {
+    region: u32,
+    pub declaration: u32,
+    pub fields: Vec<Field>,
+    text: (BindingsId, ExecBody),
+    scratch: exact_core_eval::Scratch,
+}
+
+impl Forest {
+    pub fn retained_label(&self, region: u32, p: &Plan) -> Option<RetainedLabel> {
+        let id = self.stateless_leaf(region, p)?;
+        let spec = &p.regions[region as usize];
+        if spec.kind != RegionKind::Each || !self.arm_slots(spec.arms.start).is_empty() {
+            return None;
+        }
+        let entry = self.ensure_node(p, id).ok()?;
+        if entry.kind != LayoutKind::Text {
+            return None;
+        }
+        let mut text = None;
+        let mut fields = Vec::new();
+        for fe in self.nodes.borrow().fields(entry) {
+            if fe.field == Field::Text {
+                if text.is_some() {
+                    return None;
+                }
+                text = Some((fe.binding, self.bodies.borrow().entry(fe.body)?.clone()));
+            } else {
+                if !delivered::own(&p.code_at(p.binding(fe.binding).expr)) {
+                    return None;
+                }
+                if !fe.field.unsets_on_refusal() {
+                    fields.push(fe.field);
+                }
+            }
+        }
+        Some(RetainedLabel {
+            region,
+            declaration: id,
+            fields,
+            text: text?,
+            scratch: Default::default(),
+        })
+    }
+}
+
+impl RetainedLabel {
+    pub fn refresh(
+        &mut self,
+        p: &Plan,
+        context: &Context<Value>,
+        scope: &mut dyn Scope,
+        item: &Value,
+        index: usize,
+    ) -> Result<Option<Value>, Trap> {
+        let mut frame = crate::Item {
+            context: context.clone(),
+            ..crate::Item::row(scope, Some(self.region), item, index)
+        };
+        let (id, body) = &self.text;
+        let result = body.run_with(&mut self.scratch, p, &mut frame);
+        gated::binding_value(result, true, body.return_pc())
+            .map_err(|e| e.at(ReadSite::Binding(*id)))
+    }
+}
+
 pub struct EmptyGuard {
     region: u32,
-    steps: Rc<[Step]>,
+    subject: ExecBody,
     scratch: exact_core_eval::Scratch,
     reads: BTreeSet<usize>,
 }
@@ -170,7 +234,7 @@ impl EmptyGuard {
         };
         core::mem::swap(outer, &mut self.reads);
         let mut frame = super::super::Item::row(scope, Some(self.region), item, index);
-        let value = self.scratch.run(&self.steps, p, &mut frame);
+        let value = self.subject.run_with(&mut self.scratch, p, &mut frame);
         core::mem::swap(scope.reads().unwrap(), &mut self.reads);
         let keep = matches!(value, Ok(Value::Bool(false))) && self.reads == *prior;
         self.reads.clear();
@@ -185,7 +249,9 @@ impl Styles<'_> {
             .iter()
             .filter_map(|&i| {
                 let (_, id, ref body) = self.fields[i];
-                let body = body.as_deref()?;
+                let ExecBody::Steps(body) = body.as_ref()? else {
+                    return None;
+                };
                 let number = exact_core_eval::row_number(&p.code_at(p.binding(id).expr), body)?;
                 Some((id, number))
             })
@@ -199,28 +265,34 @@ impl Styles<'_> {
     }
 
     /// A complete projection has one prepared expression per binding, in order.
+    /// On early exit, report how many bindings ran on the unfinished row.
     pub fn refresh_numbers<'a>(
         &self,
         p: &Plan,
         scope: &mut dyn Scope,
         items: impl Iterator<Item = &'a Value>,
         numbers: &[(BindingsId, exact_core_eval::RowNumber)],
-        values: &mut Vec<f64>,
-    ) -> Result<bool, Trap> {
+        mut visit: impl FnMut(usize, &[f64]) -> bool,
+    ) -> Result<Option<usize>, Trap> {
         let mut frame = super::super::Item::row(scope, Some(self.region), &Value::Unit, 0);
+        let mut values = Vec::with_capacity(numbers.len());
         for (index, item) in items.enumerate() {
+            values.clear();
             frame.index = Some(index);
             frame.value = Some(item);
             for (bid, number) in numbers {
                 let value =
                     number(p, &mut frame, item).map_err(|e| e.at(ReadSite::Binding(*bid)))?;
                 let Value::Number(n) = value else {
-                    return Ok(false);
+                    return Ok(Some(values.len() + 1));
                 };
                 values.push(f64::from_bits(exact_core_eval::held_bits(n)));
             }
+            if !visit(index, &values) {
+                return Ok(Some(values.len()));
+            }
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// Numeric changes preserve the receipt for the row's rendered bytes.
@@ -248,7 +320,10 @@ impl Styles<'_> {
             }
             let value = match numbers.iter().find(|(id, _)| *id == bid) {
                 Some((_, number)) => number(p, &mut frame, item),
-                None => self.scratch.run(body.as_deref().unwrap(), p, &mut frame),
+                None => body
+                    .as_ref()
+                    .unwrap()
+                    .run_with(&mut self.scratch, p, &mut frame),
             }
             .map_err(|e| e.at(ReadSite::Binding(bid)))?;
             let Value::Number(number) = exact_core_eval::one_nan(value) else {
@@ -282,7 +357,7 @@ pub struct LeafBindingPlan {
     pub stored_len: usize,
     pub primary_count: usize,
     pub bindings: Vec<LeafBinding>,
-    primary_bodies: Vec<(BindingsId, Rc<[Step]>)>,
+    primary_bodies: Vec<(BindingsId, ExecBody)>,
 }
 
 impl Forest {
@@ -293,14 +368,14 @@ impl Forest {
         declaration: u32,
         p: &Plan,
     ) -> Option<LeafBindingPlan> {
-        if self.stateful
-            || !p.theme.is_empty()
+        if !p.theme.is_empty()
+            || !p.node(NodesId(declaration)).handlers.is_empty()
             || !self.tree.children(Group::Node(declaration)).is_empty()
         {
             return None;
         }
         let arm = p.regions.get(region as usize)?.arms.iter().next()?.0;
-        if self.scoped(arm as usize) {
+        if !self.checked(arm) || self.scoped(arm as usize) {
             return None;
         }
         let mut group = Group::Arm(arm);
@@ -321,7 +396,7 @@ impl Forest {
                         .iter()
                         .find(|a| self.arm_contains_node(p, Group::Arm(a.0), declaration))?
                         .0;
-                    if self.scoped(next as usize) {
+                    if !self.checked(next) || self.scoped(next as usize) {
                         return None;
                     }
                     branch_regions.push(branch_region);
@@ -352,7 +427,7 @@ impl Forest {
             }
             if !reuses_previous {
                 primary_count += 1;
-                primary_bodies.push((fe.binding, self.bodies.borrow().steps(fe.body)?.clone()));
+                primary_bodies.push((fe.binding, self.bodies.borrow().entry(fe.body)?.clone()));
             }
             bindings.push(LeafBinding {
                 field_index,
@@ -390,7 +465,7 @@ impl Forest {
     ) -> Result<Option<usize>, Trap> {
         fn eval_nested_when(
             branches: &[u32],
-            primary_bodies: &[(BindingsId, Rc<[Step]>)],
+            primary_bodies: &[(BindingsId, ExecBody)],
             p: &Plan,
             scope: &mut dyn Scope,
             scratch: &mut exact_core_eval::Scratch,
@@ -402,10 +477,10 @@ impl Forest {
                 return eval_nested_when(rest, primary_bodies, p, &mut inner, scratch, budget, out);
             }
             for (bid, body) in primary_bodies {
-                let v = scratch
-                    .run(body, p, scope)
+                let v = body
+                    .run_with(scratch, p, scope)
                     .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
-                if budget.charge(v.text_len(), body).is_err() {
+                if budget.charge_pc(v.text_len(), body.return_pc()).is_err() {
                     return Ok(false);
                 }
                 out.push(exact_core_eval::one_nan(v));
@@ -453,25 +528,10 @@ impl Forest {
 fn code_reads_external(code: &[u8]) -> bool {
     let mut r = exact_plan::bytes::Reader::new(code);
     while let Ok((op, _)) = exact_core_eval::instruction(&mut r) {
-        if matches!(
-            op,
-            Opcode::LoadSlot
-                | Opcode::LoadDerive
-                | Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-                | Opcode::PendingMutation
-                | Opcode::FailedMutation
-                | Opcode::FailureMutation
-                | Opcode::Call
-        ) {
+        if matches!(op, Opcode::LoadSlot | Opcode::LoadDerive | Opcode::Call)
+            || op.reads_mutation()
+            || exact_core_eval::reads_resource(op)
+        {
             return true;
         }
         if op == Opcode::Return {

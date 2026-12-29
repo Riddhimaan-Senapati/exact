@@ -1,11 +1,47 @@
 use super::{collect, entry, known, lower_checked, quote, Checked, Entry, Helper};
-use crate::plan::Plan;
+use crate::events::Template;
+use crate::projection::props::{html_attribute, part_rule};
+use crate::{active, plan::Plan};
+use exact_kernel_style::PropValue;
 use exact_plan::bytecode::Instruction;
 use exact_plan::{Code, Opcode, Stdlib, Value};
+use std::fmt::Write;
 use std::ops::Range;
 
 #[path = "dataset-format.rs"]
 mod format;
+
+pub(crate) fn attributes(
+    plan: Option<&Plan>,
+    value: &PropValue,
+    custom: &mut String,
+) -> Result<String, String> {
+    let invalid = "dataset needs a record of text values";
+    let text = value.as_str().ok_or(invalid)?;
+    let data: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(text).map_err(|_| invalid)?;
+    let mut out = String::new();
+    for (word, value) in data {
+        if contract_lower::part_colors::property(&word).is_some() {
+            continue;
+        }
+        let name = field_name(&word)?;
+        if name.starts_with("--") {
+            if !value.is_empty() && contract_lower::dataset::custom_value(&value) {
+                write!(custom, "{name}:{value};").unwrap();
+            }
+            continue;
+        }
+        if let Some(plan) = plan {
+            part_rule(plan, &name, &value)?;
+        }
+        if value.contains('\0') {
+            return Err(format!("{name} needs text without NUL"));
+        }
+        out.push_str(&html_attribute(&name, &value).replace('\r', "&#13;"));
+    }
+    Ok(out)
+}
 
 pub(crate) fn collect_dataset(
     plan: &Plan,
@@ -24,35 +60,61 @@ pub(crate) fn collect_dataset(
 }
 
 /// Lower `Opcode::NativeProps` for an admitted `NodeType::NativeView` into a JS object literal
-/// of stringified scalar props (omitting `Option::None`), matching `exact_core_eval::native_props`.
+/// of strings, including JSON for typed lists and records, as in `exact_core_eval::native_props`.
 pub(crate) fn collect_native_props(
     plan: &Plan,
     code: Code,
     scope: &super::Scope,
 ) -> Checked<String> {
-    if !dataset_reads_runtime(plan, code) {
-        if let Some(value) = crate::bindings::constant_value(plan, code) {
-            if let Some(raw) = value.as_str() {
-                if let Ok(map) =
-                    serde_json::from_str::<std::collections::BTreeMap<String, String>>(raw)
-                {
-                    let fields = map
-                        .into_iter()
-                        .map(|(k, v)| format!("{}:{}", quote(&k), quote(&v)))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    return Ok(format!("({{{fields}}})"));
-                }
-            }
-        }
+    if let Some(map) = constant_fields(plan, code) {
+        let fields = crate::resource::comma(
+            map.into_iter()
+                .map(|(k, v)| format!("{}:{}", quote(&k), quote(&v))),
+        );
+        return Ok(format!("({{{fields}}})"));
     }
     let mut scope = scope.clone();
     scope.authored_data = Scope::NativeView;
     let (js, errors) = collect(plan, code, &scope);
-    if let Some(first) = errors.into_iter().next() {
-        return Err(first);
-    }
-    Ok(js)
+    errors.into_iter().next().map_or(Ok(js), Err)
+}
+
+// NativeProps keys are sorted, so a custom name comes first.
+fn declares_custom(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
+    crate::projection::props::dataset(b)
+        && exact_plan::bytecode::instructions(plan.code(b.expr))
+            .next()
+            .and_then(Result::ok)
+            .is_some_and(|i| {
+                i.op == Opcode::Str
+                    && plan
+                        .str(exact_plan::StrId(i.args[0] as u32))
+                        .starts_with("--")
+            })
+}
+
+// The initial stylesheet and its retirement must agree across the whole app.
+pub(crate) fn has_custom_properties(plan: &Plan) -> bool {
+    *plan
+        .facts
+        .custom_properties
+        .get_or_init(|| plan.bindings.iter().any(|b| declares_custom(plan, &b)))
+}
+
+// A sibling can mount a different arm. Lower its published bindings once
+// in isolation so a folded property beside live data selects no writer.
+// Keep the writer if the expression needs its enclosing row to lower.
+pub(crate) fn split_custom_writer(plan: &Plan) -> bool {
+    has_custom_properties(plan)
+        && *plan.facts.split_custom_writer.get_or_init(|| {
+            let draft = Plan::new(plan);
+            plan.view_bindings()
+                .filter(|b| declares_custom(plan, b))
+                .any(|b| {
+                    let (_, errors) = collect_dataset(&draft, b.expr, &Default::default());
+                    !errors.is_empty() || Helper::Custom.needed(&draft)
+                })
+        })
 }
 
 pub(crate) fn guarded_dataset_resources(plan: &Plan) -> bool {
@@ -64,51 +126,27 @@ pub(crate) fn guarded_dataset_resources(plan: &Plan) -> bool {
 }
 
 fn dataset_reads_runtime(plan: &Plan, code: Code) -> bool {
-    crate::active::walk(plan, vec![code])
-        .iter()
-        .any(|i| match i.op {
-            Opcode::LoadSlot
-            | Opcode::LoadItem
-            | Opcode::LoadIndex
-            | Opcode::LoadBound
-            | Opcode::LoadParam
-            | Opcode::LoadResource
-            | Opcode::PendingResource
-            | Opcode::CurrentResource
-            | Opcode::HasMoreResource
-            | Opcode::CappedResource
-            | Opcode::PendingMoreResource
-            | Opcode::FailedMoreResource
-            | Opcode::FailureMoreResource
-            | Opcode::FailedResource
-            | Opcode::FailureResource
-            | Opcode::PendingMutation
-            | Opcode::FailedMutation
-            | Opcode::FailureMutation => true,
-            Opcode::Call => matches!(
-                Stdlib::from_wire(i.args[0] as u8),
-                Some(
-                    Stdlib::PerformanceNow
-                        | Stdlib::Frame
-                        | Stdlib::RangeFrame
-                        | Stdlib::Measure
-                        | Stdlib::ElementFromPoint
-                        | Stdlib::ElementsFromPoint
-                        | Stdlib::QuerySelectorAll
-                        | Stdlib::SharedFiles
-                )
-            ),
-            _ => false,
-        })
+    plan.any_instruction(vec![code], |i| match i.op {
+        Opcode::LoadSlot
+        | Opcode::LoadItem
+        | Opcode::LoadIndex
+        | Opcode::LoadBound
+        | Opcode::LoadParam => true,
+        Opcode::Call => Stdlib::from_wire(i.args[0] as u8).is_some_and(active::reads_host),
+        op => active::reads_request_state(op),
+    })
 }
 
-fn constant_dataset(plan: &Plan, code: Code) -> Option<Checked<String>> {
+fn constant_fields(plan: &Plan, code: Code) -> Option<std::collections::BTreeMap<String, String>> {
     if dataset_reads_runtime(plan, code) {
         return None;
     }
     let value = crate::bindings::constant_value(plan, code)?;
-    let fields =
-        serde_json::from_str::<std::collections::BTreeMap<String, String>>(value.as_str()?).ok()?;
+    serde_json::from_str(value.as_str()?).ok()
+}
+
+fn constant_dataset(plan: &Plan, code: Code) -> Option<Checked<String>> {
+    let fields = constant_fields(plan, code)?;
     let values = fields.into_iter().flat_map(|(word, value)| {
         [
             known(Value::str(&word)).unwrap(),
@@ -129,15 +167,22 @@ pub(super) fn definitions() -> String {
 fn lower(plan: &Plan, pairs: Vec<Entry>) -> Checked<Entry> {
     let mut fields = Vec::with_capacity(pairs.len() / 2);
     let mut dynamic = false;
+    let mut custom = false;
     let mut pairs = pairs.into_iter();
     while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
         let name = word(&key)?;
         dynamic |= value.value.is_none();
         if let Some(field) = attribute(plan, &name, value)? {
+            custom |= name.starts_with("--");
             fields.push(field);
         }
     }
-    Ok(object(fields, dynamic))
+    let mut result = object(fields, dynamic);
+    if custom {
+        Helper::Custom.require(plan);
+        result.js = format!("$customData({})", result.js);
+    }
+    Ok(result)
 }
 
 fn word(key: &Entry) -> Checked<String> {
@@ -146,8 +191,16 @@ fn word(key: &Entry) -> Checked<String> {
         .as_ref()
         .and_then(Value::as_str)
         .ok_or_else(|| "dataset needs a declared data word".to_string())?;
-    if raw == "exact-gesture" {
-        return Ok("data-exact-gesture".into());
+    field_name(raw)
+}
+
+pub(crate) fn field_name(raw: &str) -> Checked<String> {
+    if raw.starts_with("--") {
+        contract_lower::dataset::custom_name(raw)?;
+        return Ok(raw.to_owned());
+    }
+    if raw == "exact-gesture" || raw == contract_lower::dataset::PAN_KEY {
+        return Ok(format!("data-{raw}"));
     }
     crate::projection::props::data_name(raw)
 }
@@ -168,6 +221,8 @@ fn attribute(plan: &Plan, name: &str, value: Entry) -> Checked<Option<String>> {
                 quote(&text)
             }
             Some(None) => return Ok(None),
+            // A folded custom value follows the same omission rule as a live one.
+            None if name.starts_with("--") => return Ok(None),
             None => {
                 return Err(format!(
                     "{name} needs text, a number or a boolean without NUL"
@@ -176,7 +231,11 @@ fn attribute(plan: &Plan, name: &str, value: Entry) -> Checked<Option<String>> {
         },
         None => {
             Helper::Data.require(plan);
-            format!("$dataValue({key},{})", value.js)
+            if name.starts_with("--") {
+                format!("$customValue({})", value.js)
+            } else {
+                format!("$dataValue({key},{})", value.js)
+            }
         }
     };
     Ok(Some(format!("{key}:{text}")))
@@ -192,10 +251,48 @@ fn object(fields: Vec<String>, checked: bool) -> Entry {
     entry(js, false)
 }
 
+// NativeProps carries the field order in the key. Generate the projection once
+// so the widget sees named records even when a nested list changes.
+fn native_json(schema: &serde_json::Value, value: &str) -> Checked<String> {
+    if schema == 0 {
+        return Ok(value.into());
+    }
+    if let Some(inner) = schema.get("o") {
+        let some = native_json(inner, value)?;
+        return Ok(format!("({value}==null?undefined:{some})"));
+    }
+    if let Some(item) = schema.get("l") {
+        let body = native_json(item, "x")?;
+        return Ok(format!("{value}.map(x=>({body}))"));
+    }
+    let fields = schema["r"].as_array().ok_or("invalid native prop schema")?;
+    let mut members = Vec::new();
+    for (i, field) in fields.iter().enumerate() {
+        let name = field[0].as_str().ok_or("missing native prop field")?;
+        let member = native_json(&field[1], &format!("{value}[{i}]"))?;
+        members.push(format!("[{}]:{member}", quote(name)));
+    }
+    Ok(format!("{{{}}}", members.join(",")))
+}
+
 fn lower_native(plan: &Plan, pairs: Vec<Entry>) -> Checked<Entry> {
     let mut fields = Vec::with_capacity(pairs.len() / 2);
     let mut pairs = pairs.into_iter();
     while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
+        if let Some(Value::List(pair)) = &key.value {
+            let [name, shape] = &pair[..] else {
+                return Err("invalid native prop key".into());
+            };
+            let name = quote(name.as_str().ok_or("missing native prop name")?);
+            let schema = serde_json::from_str(shape.as_str().ok_or("missing native prop schema")?)
+                .map_err(|e| e.to_string())?;
+            let json = native_json(&schema, "v")?;
+            fields.push(format!(
+                "...(v=>v==null?{{}}:{{[{name}]:JSON.stringify({json})}})({})",
+                value.js
+            ));
+            continue;
+        }
         let raw_key = key
             .value
             .as_ref()
@@ -338,38 +435,58 @@ fn layout_words(plan: &Plan, code: Code, mut scope: super::Scope) -> Checked<Vec
     .data_words)
 }
 
-/// Reserved part colors are literal, even beside live authored data words.
-pub(crate) fn surface_colors<'a>(
+pub(crate) fn block_handles(plan: &Plan, site: usize) -> Checked<bool> {
+    let Some(binding) =
+        crate::projection::props::binding(plan, site, exact_kernel_style::PropId::Dataset)
+    else {
+        return Ok(false);
+    };
+    let code = binding.expr;
+    let key = contract_lower::dataset::BLOCK_HANDLES_KEY;
+    if !plan.any_instruction(vec![code], |op| {
+        op.op == Opcode::Str && plan.str(exact_plan::StrId(op.args[0] as u32)) == key
+    }) {
+        return Ok(false);
+    }
+    Ok(layout_words(plan, code, Default::default())?
+        .iter()
+        .any(|word| word.name.strip_prefix("data-") == Some(key)))
+}
+
+/// Reserved CSS declarations stay literal beside live data words.
+pub(crate) fn surface_parts<'a>(
     plan: &'a Plan,
     code: Code,
 ) -> Checked<Vec<(&'static str, &'a str)>> {
+    use contract_lower::dataset::{FRAME_SIZING, FRAME_SIZING_KEY};
     use exact_plan::{Opcode, StrId};
+    let property = |key: &str| match key {
+        FRAME_SIZING_KEY => Some(FRAME_SIZING),
+        _ => contract_lower::part_colors::property(key),
+    };
     let bytes = plan.code(code);
     let string = |i: Instruction| (i.op == Opcode::Str).then(|| plan.str(StrId(i.args[0] as u32)));
     if !exact_plan::bytecode::instructions(bytes)
         .flatten()
         .filter_map(&string)
-        .any(|s| contract_lower::part_colors::property(s).is_some())
+        .any(|s| property(s).is_some())
     {
         return Ok(Vec::new());
     }
-    let mut colors = Vec::new();
+    let mut parts = Vec::new();
     for Word { name, range } in layout_words(plan, code, Default::default())? {
-        if let Some(prop) = name
-            .strip_prefix("data-")
-            .and_then(contract_lower::part_colors::property)
-        {
+        if let Some(prop) = name.strip_prefix("data-").and_then(property) {
             let mut ops = exact_plan::bytecode::instructions(&bytes[range]);
             let text = ops
                 .next()
                 .and_then(Result::ok)
                 .and_then(&string)
                 .filter(|_| ops.next().is_none())
-                .ok_or_else(|| format!("{prop} needs literal colors"))?;
-            colors.push((prop, text));
+                .ok_or_else(|| format!("{prop} needs a literal value"))?;
+            parts.push((prop, text));
         }
     }
-    Ok(colors)
+    Ok(parts)
 }
 
 pub(crate) fn snapshot_words(plan: &Plan, code: Code, scope: super::Scope) -> Checked<Vec<String>> {
@@ -395,16 +512,12 @@ pub(crate) fn guard_resource_turn(
     mut runtime: String,
     finite: bool,
 ) -> Checked<String> {
-    let values = (0..crate::resource::slots(plan).len())
-        .map(|i| format!("s{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let values =
+        crate::resource::comma((0..crate::resource::slots(plan).len()).map(|i| format!("s{i}")));
     js.push_str(&format!(
         "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
     ));
-    if finite {
-        js.push_str(include_str!("finite.js"));
-    }
+    js.push_if(finite, include_str!("finite.js"));
     // A refresh asks nothing of a resource whose gate is closed, so it marks nothing pending.
     let turn = include_str!("resource-turn.js");
     if plan.resources.iter().any(|r| !r.gate.is_empty()) {
@@ -416,7 +529,9 @@ pub(crate) fn guard_resource_turn(
     } else {
         js.push_str(turn);
     }
-    let mark_failed = "resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,'']";
+    let handled =
+        crate::resource::sources::handle_length(plan, "resources.indexOf(resource)", false);
+    let mark_failed = format!("{handled}resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,'']");
     let fail = format!("const fail=()=>{{{mark_failed}}};turn(fail)==='CommitRefused'&&fail()");
     let recover = if plan.resources.is_empty() {
         format!("{{{fail}}}return verdict;")
@@ -426,7 +541,7 @@ pub(crate) fn guard_resource_turn(
         format!("{{{fail};}}return verdict=result;")
     };
     let settle = format!("if(!kind)resource.value=value;}});if(result==='CommitRefused'){recover}");
-    for (anchor, replacement) in [
+    runtime.patch_all(&[
         (
             "entry.status='Consumed';resource.pending=false;",
             "entry.status='Consumed';const result=turn(()=>{resource.pending=false;",
@@ -436,13 +551,11 @@ pub(crate) fn guard_resource_turn(
             settle.as_str(),
         ),
         (
-            "if(resource.enabled)ask(index,before[index]===false);else cancel(resource);",
-            "effects.push(()=>{if(resource.enabled)ask(index,before[index]===false);else cancel(resource);});",
+            "if(resource.enabled)ask(index,before===false);else cancel(resource);",
+            "effects.push(()=>{if(resource.enabled)ask(index,before===false);else cancel(resource);});",
         ),
         ("gates();render();", "turn(()=>{});"),
-    ] {
-        runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
-    }
+    ])?;
     Ok(runtime)
 }
 
@@ -467,19 +580,8 @@ fn infallible_status_recovery(plan: &Plan) -> bool {
                 .flat_map(|h| crate::active::handler_codes(plan, &h)),
         )
         .collect();
-    !crate::active::walk(plan, inputs).iter().any(|i| {
-        matches!(
-            i.op,
-            Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-        )
+    !plan.any_instruction(inputs, |i| {
+        i.op != Opcode::LoadResource && crate::active::reads_resource(i.op)
     })
 }
 

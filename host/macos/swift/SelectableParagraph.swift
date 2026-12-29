@@ -1,6 +1,6 @@
 import AppKit
 
-@MainActor final class MacParagraph: NSTextView {
+@MainActor final class MacParagraph: MacParagraphBase {
   // Switching off editing after creation can start text input services on the main thread.
   override var isEditable: Bool {
     get { false }
@@ -8,67 +8,101 @@ import AppKit
   }
   override var inputContext: NSTextInputContext? { nil }
 
+  var reading = MacReadingOrder()
   private var acceptsPointer = true
+  let selectionWatch = MacDocumentSelection()
+  private var links: ParagraphLinks?
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     acceptsPointer ? super.hitTest(point) : nil
   }
 
-  static func display(_ reader: NSTextView, _ text: NSAttributedString) {
+  override func mouseDown(with event: NSEvent) {
+    super.mouseDown(with: event)
+    passMacDoubleClick(self, event)
+  }
+
+  static func display(_ reader: MacParagraph, _ source: NSAttributedString) {
     guard let storage = reader.textStorage else { return }
-    let sameText = reader.string.utf8.elementsEqual(text.string.utf8)
-    if sameText && storage.isEqual(to: text) { return }
+    let lines = readerLines(readerPunctuation(source, reader), reader)
+    let text = placeAtoms(reader.links?.applying(.link, to: lines) ?? lines, reader)
     // Editing the empty buffer makes AppKit discover keyboard input sources.
-    if storage.length == 0, let content = reader.textContentStorage {
+    if storage.length == 0, text.length > 0, let content = reader.textContentStorage {
       content.textStorage = NSTextStorage(attributedString: text)
-      return
+    } else if let range = replaceParagraph(
+      text, in: storage, keeping: reader.selectedRange(), keepOnAppend: true)
+    {
+      reader.setSelectedRange(range)
     }
-    let range = sameText ? reader.selectedRange() : NSRange(location: 0, length: 0)
-    storage.setAttributedString(text)
-    reader.setSelectedRange(range)
+  }
+  // Only a paragraph with runs has other subviews.
+  @inline(__always) static func isReader(_ view: NSView) -> Bool {
+    MacInlineRuns.enabled && view is MacParagraph
   }
   static func reader(_ view: SceneTextView) -> MacParagraph? {
     view.subviews.first as? MacParagraph
   }
 
   static func configure(
-    _ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool, _ pointerNone: Bool
+    _ host: SessionView, _ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool,
+    _ pointerNone: Bool
   ) {
     let old = reader(view)
-    guard let row: ExactSceneText = snapshot.row(id, .text), row.selectable != 0 else {
-      if let old {
-        old.removeFromSuperview()
-        view.needsDisplay = true
-      }
+    let row: ExactSceneText? = snapshot.row(id, .text)
+    guard (row?.selectable ?? 0) != 0 else {
+      guard let old else { return }
+      old.removeFromSuperview()
+      view.needsDisplay = true
       return
     }
-    let text = old ?? MacParagraph(frame: view.bounds)
+    let rect = view.label?.contentRect(view.bounds) ?? view.bounds
+    let text = old ?? MacParagraph(frame: rect)
+    if text.frame != rect { text.frame = rect }
     if old == nil {
       text.enabledTextCheckingTypes = 0
       text.drawsBackground = false
       text.isVerticallyResizable = false
+      // The enclosing view has no constraints of its own. In a window that uses any, AppKit would
+      // shrink it to nothing to satisfy those of the reader. layout() sets the reader's frame.
+      text.translatesAutoresizingMaskIntoConstraints = false
       text.autoresizingMask = [.width, .height]
       text.textContainer?.lineFragmentPadding = 0
       text.textContainer?.heightTracksTextView = true
-      view.addSubview(text)
+      // The links among the runs are views too. The reader stays behind them.
+      view.addSubview(text, positioned: .below, relativeTo: nil)
       view.needsDisplay = true
     }
-    // Copy and accessibility can read the new model before the next draw.
-    if let label = view.label, !text.string.utf8.elementsEqual(label.text.utf8) {
-      display(text, view.readerText(label))
-    }
+    text.reading = MacReadingOrder(host: host, id: id)
     text.acceptsPointer = !pointerNone
     if let label = view.label, let container = text.textContainer {
-      let mode: NSLineBreakMode =
-        label.ellipsis && label.clamp > 0
-        ? .byTruncatingTail : (label.clips ? .byClipping : .byWordWrapping)
-      if container.maximumNumberOfLines != label.clamp {
-        container.maximumNumberOfLines = label.clamp
+      orientReader(text, label, rect)
+      let links = ParagraphLinks(snapshot, id, matching: label.text)
+      // VoiceOver reads this text, and AppKit redraws a covered window later.
+      if (label.ellipsis && view.needsDisplay) || macosHasLanguages || links != text.links
+        || !text.string.utf8.elementsEqual(label.text.utf8)
+      {
+        text.links = links
+        display(text, view.readerText(label))
       }
+      label.smoothing.apply(to: text)
+      let clamp = label.clamp
+      let mode: NSLineBreakMode =
+        label.ellipsis && clamp > 0
+        ? (label.cutsMiddle ? .byTruncatingMiddle : .byTruncatingTail)
+        : (label.clips ? .byClipping : .byWordWrapping)
+      if container.maximumNumberOfLines != clamp { container.maximumNumberOfLines = clamp }
       if container.lineBreakMode != mode { container.lineBreakMode = mode }
     }
     if text.isSelectable != enabled { text.isSelectable = enabled }
     text.setAccessibilityHidden(view.axHidden)
+    nameMacText(text, snapshot, id)
     text.setAccessibilityIdentifier(view.axIdentifier)
+    text.bindOwner(host, id)
+    text.selectionWatch.bind(host, id, view, text)
   }
 }
+
+// A text with inline atoms links the concrete overload.
+@inline(__always) private func placeAtoms<T>(_ text: T, _: some NSView) -> T { text }
+
+@inline(__always) private func readerPunctuation<T>(_ source: T, _: NSTextView) -> T { source }

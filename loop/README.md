@@ -101,7 +101,8 @@ readings or assign the suite hourly. The record is the tier. A slow suite
 can have a blocking subset declared in its own row.
 
 The paths of every unit naming a package are that package's declared inputs:
-they select all of its units. A package with a build script must declare them
+they select all of its hourly units, while a blocking unit is selected by its own
+paths and the package's files. A package with a build script must declare them
 (its outside inputs, or `"."`). A Rust file whose `#[path]`, `include!`,
 `include_str!` or `include_bytes!` reaches outside its package must have the
 target declared the same way, including includes written across lines. Both are revision-check findings
@@ -441,7 +442,9 @@ underline passes; intentional marker examples are quoted or indented, including
 test fixtures. There is no path exemption.
 
 The source cap is 1,500 lines. Source extensions and executable script shebangs
-are recognized. The privacy built-ins detect token-initial, case-sensitive
+are recognized. `queue check --admission` leaves this cap and the line counts of
+`pieces.toml` to the checks of `main`; it still refuses a raised ceiling without a
+`Ceiling-Reason:`. The privacy built-ins detect token-initial, case-sensitive
 filesystem home paths, email outside URL authorities and reserved example
 domains, issue references and dated personal or decision attributions.
 Internal hosts are built in: names ending in `.internal`, `.corp`, `.lan`,
@@ -476,6 +479,10 @@ snapshot. The list is empty. Ownership coverage is checked for every file when
 `owners.toml` is present.
 
 ## Queue
+
+Changes reach `main` as pull requests ([landing rules](../AGENTS.md#how-a-change-lands)).
+`queue check` still previews ownership, message and privacy findings. `queue submit`
+moves only the local `main` of its checkout.
 
 `queue::submit(&SubmitOptions) -> QueueVerdict` takes a branch, an owner and a
 squash message; the wrapper infers the owner from `lane/<owner>`. A 22-minute lease in
@@ -616,11 +623,15 @@ traversal and the existing work of discovering inputs and looking up receipts.
 
 On a dedicated Windows 11 desktop, start the Linux dispatcher from the
 Windows Subsystem for Linux in a checkout accessible to Windows Cargo.
-The two Windows desktop units run `cargo.exe` with the native MSVC toolchain.
-Set `EXACT_WINDOWS_DESKTOP=1` only for an unlocked test session with Japanese
-input, English spelling and color emoji. The tests send system input and
-use the clipboard. Set `EXACT_WINDOWS_GPU=1` for the hardware graphics checks.
-Both units reserve `windows-desktop` and run tests serially. Missing capabilities
+The Windows desktop units run `cargo.exe` with the native MSVC toolchain.
+Set `EXACT_WINDOWS_DESKTOP=1` only on an unlocked test account with English
+spelling, color emoji and the Japanese IME. The IME learns from the text
+these tests commit. `windows-interactive-desktop` opens its windows on
+private desktops. Other Windows desktop units may use the signed-in desktop.
+Set `EXACT_WINDOWS_GPU=1` for hardware graphics checks, including window
+capture, H.264 playback and HEVC encoding. Put `ffmpeg` on the Windows PATH
+so the encoder test can decode the requested keyframe.
+These units reserve `windows-desktop` and run tests serially. Missing capabilities
 appear as unmet requirements. The editing cost checks run without a desktop.
 
 ### Seeded defects
@@ -652,9 +663,11 @@ then `prepare`, the derived Cargo build and the check, under hourly's deadlines.
 Its preparation and check see the row's platform in `EXACT_DEFECTS_PLATFORM`, so a
 unit that serves several platforms may run that platform's leg alone. A unit shared
 by several rows of one platform runs once, and once for each platform whose rows name
-it. Only a check that exits zero and prints
-`seed refused: <seed> :: <diagnostic>` qualifies; for an active row the
-diagnostic must contain `expect`.
+it. A check qualifies only if it exits zero and prints
+`seed refused: <seed> :: <diagnostic>` at the start of a line. An active row's
+diagnostic must contain `expect`. With one test thread, Rust's test harness
+prints the test name without a newline. In Rust probes, call `eprintln!()`
+before printing the witness so it starts on its own line.
 
 The runner writes one JSON line per selected row, even on a refusal. Each record
 carries the status (`qualified`, `refused`, `unavailable`, `interrupted` or
@@ -859,7 +872,9 @@ A package with a build script whose inputs are not declared is selected by every
 
 The hourly dispatcher derives compilation and execution from each declared command.
 It compiles recognized Cargo test, build, run and clippy commands alone with JSON
-artifact output. Preparations stay attached to their checks: a row that prepares
+artifact output. For these builds, a command that sets `RUSTFLAGS` drops any
+inherited `CARGO_ENCODED_RUSTFLAGS` so Cargo compiles the declared configuration.
+Preparations stay attached to their checks: a row that prepares
 inputs runs its preparation and check together under declared build ownership. Identical compilation arguments share one build within the
 invocation; each declared filter still executes. Test filters and harness arguments are retained. Tests run
 from the package manifest directory with its Cargo package variables, Rustup toolchain selection, binary paths and

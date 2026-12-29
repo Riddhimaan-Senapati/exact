@@ -11,6 +11,20 @@ use std::fmt::Write as _;
 /// Wire prefix identifying an inline pre-parsed vector symbol payload.
 pub const VECTOR_PREFIX: &str = "exact-vec:";
 
+/// What the canvas draws for `src`: the path of a symbol, or the address `s`. Only a resolved symbol
+/// has the vector prefix. An address with that prefix or a leading colon gets a colon more.
+pub fn source<'a>(src: &exact_scene::ImageSource, s: &'a str) -> std::borrow::Cow<'a, str> {
+    if src.kind == 2 {
+        encode_symbol(s)
+            .unwrap_or_else(|| format!("symbol:{s}"))
+            .into()
+    } else if s.starts_with(VECTOR_PREFIX) || s.starts_with(':') {
+        format!(":{s}").into()
+    } else {
+        s.into()
+    }
+}
+
 /// Resolve a `symbol:` tail (canonical role, alias, `sf/<role-name>`, or `app.forma` `icon|...`)
 /// into a compact `exact-vec:` payload for Android HWUI rendering, or `None` if no path exists.
 pub fn encode_symbol(source: &str) -> Option<String> {
@@ -20,76 +34,23 @@ pub fn encode_symbol(source: &str) -> Option<String> {
         return None;
     }
     let flags: u8 = u8::from(art.filled) | (u8::from(art.even_odd) << 1);
-    let mut cmds = String::new();
-    let mut has_segments = false;
-    for part in art.d.split(';') {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let path = parse_d_whole(trimmed)?;
-        for seg in path.0 {
-            has_segments = true;
+    // Use the shortest round-tripping float text. A fixed decimal grid can
+    // collapse a valid view box or a narrow path to zero before HWUI scales it.
+    let mut out = format!(
+        "{VECTOR_PREFIX}{},{},{},{},{flags}:",
+        vb.x, vb.y, vb.width, vb.height
+    );
+    let header = out.len();
+    for part in art.d.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        for seg in parse_d_whole(part)?.0 {
             match seg {
-                Seg::Move(x, y) => {
-                    cmds.push('M');
-                    push_num(&mut cmds, x);
-                    cmds.push(',');
-                    push_num(&mut cmds, y);
-                    cmds.push(';');
-                }
-                Seg::Line(x, y) => {
-                    cmds.push('L');
-                    push_num(&mut cmds, x);
-                    cmds.push(',');
-                    push_num(&mut cmds, y);
-                    cmds.push(';');
-                }
-                Seg::Cubic(x1, y1, x2, y2, x, y) => {
-                    cmds.push('C');
-                    for (idx, v) in [x1, y1, x2, y2, x, y].into_iter().enumerate() {
-                        if idx > 0 {
-                            cmds.push(',');
-                        }
-                        push_num(&mut cmds, v);
-                    }
-                    cmds.push(';');
-                }
-                Seg::Close => cmds.push_str("Z;"),
+                Seg::Move(x, y) => write!(out, "M{x},{y};"),
+                Seg::Line(x, y) => write!(out, "L{x},{y};"),
+                Seg::Cubic(x1, y1, x2, y2, x, y) => write!(out, "C{x1},{y1},{x2},{y2},{x},{y};"),
+                Seg::Close => out.write_str("Z;"),
             }
+            .ok()?;
         }
     }
-    if !has_segments {
-        return None;
-    }
-    let mut out = String::with_capacity(VECTOR_PREFIX.len() + 32 + cmds.len());
-    out.push_str(VECTOR_PREFIX);
-    push_num(&mut out, vb.x);
-    out.push(',');
-    push_num(&mut out, vb.y);
-    out.push(',');
-    push_num(&mut out, vb.width);
-    out.push(',');
-    push_num(&mut out, vb.height);
-    out.push(',');
-    let _ = write!(&mut out, "{flags}:");
-    out.push_str(&cmds);
-    Some(out)
-}
-
-fn push_num(out: &mut String, v: f32) {
-    let rounded = (v * 1000.0).round() / 1000.0;
-    let clean = if rounded == 0.0 { 0.0 } else { rounded };
-    if (clean - clean.round()).abs() < 1e-4 {
-        let _ = write!(out, "{}", clean.round() as i32);
-    } else {
-        let mut buf = format!("{clean:.3}");
-        while buf.ends_with('0') {
-            buf.pop();
-        }
-        if buf.ends_with('.') {
-            buf.pop();
-        }
-        out.push_str(&buf);
-    }
+    (out.len() > header).then_some(out)
 }

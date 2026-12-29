@@ -18,7 +18,7 @@ const OVERFLOW: &str = "write the same overflow on both axes: visible, hidden or
 
 // A restricted string cannot hide an unsupported value behind a branch or helper.
 // Ordinary numeric layout and text expressions still go through the type checker.
-fn choices(e: &Expr, accepts: &impl Fn(&Expr) -> bool) -> bool {
+pub(super) fn choices(e: &Expr, accepts: &impl Fn(&Expr) -> bool) -> bool {
     match e {
         Expr::Ternary(_, a, b, _)
         | Expr::Match {
@@ -37,7 +37,7 @@ pub(crate) fn literal(e: &Expr) -> bool {
         )
     })
 }
-fn words(e: &Expr, allowed: &[&str]) -> bool {
+pub(super) fn words(e: &Expr, allowed: &[&str]) -> bool {
     choices(
         e,
         &|e| matches!(e, Expr::Str(s, _) if allowed.contains(&s.as_str())),
@@ -207,7 +207,7 @@ pub(crate) fn attribute(a: &Attr, errors: &mut Vec<CompileError>, live: bool) {
             TextOverflow => Some((words(&value, &["clip"]), "snapshot-text-overflow", "use line-clamp instead of text-overflow: ellipsis")),
             BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft => Some((words(&value, &["solid", "dashed", "dotted", "none", "hidden"]), "snapshot-border", BORDER)),
             BorderRadiusTopLeft | BorderRadiusTopRight | BorderRadiusBottomLeft | BorderRadiusBottomRight => Some((choices(&value, &radius), "snapshot-radius", RADIUS)),
-            BackgroundColor | TextColor | BorderColorTop | BorderColorRight | BorderColorBottom | BorderColorLeft => Some((choices(&value, &|e| matches!(e, Expr::Str(s, _) if color(s) || live && !parsed_color(s))), "snapshot-color", COLOR)),
+            BackgroundColor | TextColor | TintColor | BorderColorTop | BorderColorRight | BorderColorBottom | BorderColorLeft => Some((choices(&value, &|e| matches!(e, Expr::Str(s, _) if color(s) || live && !parsed_color(s))), "snapshot-color", COLOR)),
             AccentColor => Some((choices(&value, &|e| matches!(e, Expr::Str(s, _) if s == "auto" || color(s) || live && !parsed_color(s))), "snapshot-color", COLOR)),
             BackgroundImage => Some((choices(&value, &|e| matches!(e, Expr::Str(s, _) if gradient(s) || live && unparsed_gradient(s))), "snapshot-gradient", GRADIENT)),
             _ => None,
@@ -226,27 +226,18 @@ pub(crate) fn attribute(a: &Attr, errors: &mut Vec<CompileError>, live: bool) {
 /// Each named class alternative, with the node's own attributes winning as in
 /// lowering. Cross-row checks must see a complete alternative, not their union.
 pub(super) fn variants<'a>(file: &'a File, attrs: &'a [Attr]) -> Vec<Vec<&'a Attr>> {
-    let class = attrs.iter().find(|a| a.name == "class");
-    let names = match class.map(|a| &a.value) {
-        Some(Expr::Ident(n, _)) => vec![n],
-        Some(Expr::Ternary(_, a, b, _)) => [a, b]
-            .into_iter()
-            .filter_map(|e| match &**e {
-                Expr::Ident(n, _) => Some(n),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    if names.is_empty() {
+    let Some(class) = attrs.iter().find(|a| a.name == "class") else {
         return vec![attrs.iter().collect()];
-    }
+    };
+    let Ok(names) = contract_syntax::class::alternatives(&class.value) else {
+        return vec![attrs.iter().collect()];
+    };
     names
         .into_iter()
         .map(|name| {
             file.styles
                 .iter()
-                .filter(|s| &s.name == name)
+                .filter(|s| Some(s.name.as_str()) == name)
                 .flat_map(|s| &s.attrs)
                 .filter(|a| !attrs.iter().any(|own| own.name == a.name))
                 .chain(attrs)

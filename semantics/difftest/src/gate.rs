@@ -11,9 +11,12 @@ const PROGRAMS: &[&str] = &[
     "actions/refused-atomic.contract",
     "routes/forged.contract",
     "routes/refused-continuation.contract",
+    "routes/fragment.contract",
     "timers/after-refused.contract",
     "timers/change-before-press.contract",
+    "timers/change.contract",
     "timers/gated-after.contract",
+    "timers/reconnect.contract",
     "timers/remove-before-press.contract",
     "timers/rename-before-press.contract",
     "timers/wait-idle-order.contract",
@@ -23,7 +26,9 @@ const PROGRAMS: &[&str] = &[
     "rows/mutation-rows-reset.contract",
     "records/build-copy.contract",
     "components/hidden-resets-state.contract",
+    "text/calendar-add.contract",
     "trace/tasks.contract",
+    "views/labelled-controls.contract",
 ];
 
 const REFRESH: &str = "cargo run -p contract-difftest -- gate --refresh (requires Lean)";

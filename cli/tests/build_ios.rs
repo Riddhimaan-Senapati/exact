@@ -4,6 +4,7 @@
 
 use exact_apple_stamp::host_manifest::{sha256_hex, HostPackManifest, HOST_MANIFEST_REL_PATH};
 use exact_apple_stamp::SdkTarget;
+use exact_toolchain_api::{Target, TARGET};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -16,6 +17,10 @@ fn exact_bin() -> &'static str {
 }
 
 fn make_app(dir: &Path) {
+    make_app_with_domains(dir, &["applinks:example.org"]);
+}
+
+fn make_app_with_domains(dir: &Path, domains: &[&str]) {
     fs::write(
         dir.join("app.contract"),
         "component Hello\n  view\n    text \"Hello world\"\n",
@@ -27,7 +32,7 @@ fn make_app(dir: &Path) {
             "name": "Hello",
             "short_name": "Hello",
             "app": { "id": "com.exact.hello", "name": "Hello", "version": "1.2.0" },
-            "host": { "ios": { "minimumOS": "17.0", "deviceFamily": ["iphone", "ipad"], "associatedDomains": ["applinks:example.org"] } },
+            "host": { "ios": { "minimumOS": "17.0", "deviceFamily": ["iphone", "ipad"], "associatedDomains": domains } },
             "deploy": { "store": { "ios": "0" } }
         }))
         .unwrap(),
@@ -35,21 +40,107 @@ fn make_app(dir: &Path) {
     .unwrap();
 }
 
+/// The signer needs space for a load command before the first section and a
+/// trailing `__LINKEDIT` segment for the signature.
+fn macho_segment(
+    name: &[u8],
+    address: u64,
+    offset: u64,
+    filesize: u64,
+    protection: u32,
+    sections: u32,
+) -> Vec<u8> {
+    let mut segment = Vec::new();
+    segment.extend(0x19u32.to_le_bytes());
+    segment.extend((72 + 80 * sections).to_le_bytes());
+    segment.extend(name);
+    segment.resize(segment.len() + 16 - name.len(), 0);
+    segment.extend(address.to_le_bytes());
+    segment.extend(0x4000u64.to_le_bytes());
+    segment.extend(offset.to_le_bytes());
+    segment.extend(filesize.to_le_bytes());
+    segment.extend(7u32.to_le_bytes());
+    segment.extend(protection.to_le_bytes());
+    segment.extend(sections.to_le_bytes());
+    segment.extend(0u32.to_le_bytes());
+    segment
+}
+
+fn host_executable(sdk: SdkTarget, signed: bool) -> Vec<u8> {
+    const TEXT_OFFSET: usize = 512;
+    const CODE: [u8; 4] = [0x1f, 0x20, 0x03, 0xd5];
+    let code = CODE.len() * 16;
+    let size = TEXT_OFFSET + code;
+    let mut bytes = Vec::new();
+    let platform = match sdk {
+        SdkTarget::Device => 2,
+        SdkTarget::Simulator => 7,
+    };
+    let mut commands = vec![0x32u32, 24, platform, 0, 0, 0];
+    if signed {
+        commands.extend([0x1d, 16, 0, 0]);
+    }
+    let size_of_commands = 224 + 4 * commands.len() as u32;
+    for value in [
+        0xfeedfacfu32,
+        0x0100_000c,
+        0,
+        2,
+        3 + u32::from(signed),
+        size_of_commands,
+        0,
+        0,
+    ] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(macho_segment(
+        b"__TEXT",
+        0x1_0000_0000,
+        0,
+        size as u64,
+        5,
+        1,
+    ));
+    bytes.extend(b"__text");
+    bytes.resize(bytes.len() + 10, 0);
+    bytes.extend(b"__TEXT");
+    bytes.resize(bytes.len() + 10, 0);
+    bytes.extend((0x1_0000_0000u64 + TEXT_OFFSET as u64).to_le_bytes());
+    bytes.extend((code as u64).to_le_bytes());
+    for value in [TEXT_OFFSET as u32, 2, 0, 0, 0x8000_0400, 0, 0, 0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(macho_segment(
+        b"__LINKEDIT",
+        0x1_0000_4000,
+        size as u64,
+        0,
+        1,
+        0,
+    ));
+    bytes.extend(commands.into_iter().flat_map(u32::to_le_bytes));
+    bytes.resize(TEXT_OFFSET, 0);
+    for _ in 0..16 {
+        bytes.extend(CODE);
+    }
+    bytes
+}
+
 fn make_host_pack(dir: &Path, sdk: SdkTarget) {
+    let exec_bytes = host_executable(sdk, false);
     let mut manifest = HostPackManifest::default_for(sdk);
     manifest.commit = COMMIT.into();
     let template = &mut manifest.hosts[0];
     let bundle_dir = dir.join(&template.bundle_dir);
     fs::create_dir_all(&bundle_dir).unwrap();
-    let exec_bytes = b"\xcf\xfa\xed\xfecli-test-unsigned-host-binary";
     let exec_path = bundle_dir.join(&template.executable_name);
-    fs::write(&exec_path, exec_bytes).unwrap();
+    fs::write(&exec_path, &exec_bytes).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&exec_path, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    template.executable_sha256 = sha256_hex(exec_bytes);
+    template.executable_sha256 = sha256_hex(&exec_bytes);
     template.host_bytes = exec_bytes.len() as u64;
     let path = dir.join(HOST_MANIFEST_REL_PATH);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -64,6 +155,7 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
         .current_dir(app.path())
         .env_remove("EXACT_TOOLCHAIN_ROOT")
         .env_remove("EXACT_TOOLCHAIN_ORIGIN")
+        .env_remove("EXACT_REMOTE_IOS_HOST")
         .args(["build", "ios", "--plan", "--json"])
         .output()
         .unwrap();
@@ -76,17 +168,63 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
     assert_eq!(env["verdict"], "pass");
     assert_eq!(env["result"]["flavor"], "development");
     assert_eq!(env["result"]["stampable"], true);
-    if cfg!(windows) {
-        assert!(env["result"]["build_mode"].is_null());
-    } else {
-        assert_eq!(env["result"]["build_mode"], "local-stamp");
-    }
+    assert_eq!(env["result"]["module_link"], false);
+    let mode = match Target::parse(TARGET).unwrap() {
+        Target::LinuxX64 | Target::MacArm64 => serde_json::json!("local-stamp"),
+        Target::LinuxArm64 | Target::WindowsX64 => serde_json::Value::Null,
+    };
+    assert_eq!(env["result"].get("build_mode"), Some(&mode));
     assert_eq!(env["result"]["host"]["host_id"], "dev-device");
     assert_eq!(env["result"]["host"]["engine"], "core");
     assert!(env["result"]["entitlements"]
         .as_str()
         .unwrap()
         .contains("<key>get-task-allow</key>"));
+}
+
+#[test]
+fn seeded_local_plan_requires_a_usable_host_template() {
+    let app = TempDir::new().unwrap();
+    let pack = TempDir::new().unwrap();
+    make_app(app.path());
+    make_host_pack(pack.path(), SdkTarget::Device);
+    let plan = || {
+        let output = Command::new(exact_bin())
+            .current_dir(app.path())
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .args(["build", "ios", "--plan", "--json", "--host-pack"])
+            .arg(pack.path())
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let path = pack.path().join(HOST_MANIFEST_REL_PATH);
+    let mut manifest: HostPackManifest = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let host = &mut manifest.hosts[0];
+    let mut plain = host.clone();
+    let mut bytes = host_executable(SdkTarget::Device, false);
+    let section = 32 + 72; // mach_header_64 and segment_command_64
+    bytes[section..section + 16].copy_from_slice(b"__entitlements\0\0");
+    fs::write(pack.path().join(&host.bundle_dir).join("Hello"), &bytes).unwrap();
+    host.executable_sha256 = sha256_hex(&bytes);
+    plain.id = "clean".into();
+    plain.bundle_dir = "apple/clean/Hello.app".into();
+    let bundle = pack.path().join(&plain.bundle_dir);
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(
+        bundle.join("Hello"),
+        host_executable(SdkTarget::Device, false),
+    )
+    .unwrap();
+    manifest.hosts.push(plain);
+    fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert_eq!(plan()["result"]["host"]["host_id"], "clean");
+    fs::write(bundle.join("hidden"), &bytes).unwrap();
+    assert!(plan()["findings"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("hidden"));
+    assert!(!app.path().join(".exact/build").exists());
 }
 
 #[test]
@@ -107,6 +245,40 @@ fn build_ios_plan_identifies_an_invalid_toolchain_root() {
     assert!(message.contains("manifest.json") && message.contains("unset EXACT_TOOLCHAIN_ROOT"));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_simulator_build_without_a_host_pack_names_dev_ios() {
+    let app = tempfile::tempdir().unwrap();
+    make_app(app.path());
+    let refusal = |args: &[&str]| {
+        let output = Command::new(exact_bin())
+            .current_dir(app.path())
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .args(["build", "ios", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let finding = envelope["findings"][0].clone();
+        assert_eq!(finding["id"], "build.stamp-refused", "{envelope}");
+        finding
+    };
+    let dev = serde_json::json!(["exact", "dev", "ios"]);
+    let simulator = refusal(&["--sdk", "simulator"]);
+    assert_eq!(simulator["fixes"][0]["action"]["argv"], dev);
+    assert!(simulator["message"]
+        .as_str()
+        .unwrap()
+        .contains("exact dev ios"));
+    // `exact dev ios` neither builds for a device nor repairs a pack that was named.
+    for args in [
+        ["--unsigned", "--sdk", "device"].as_slice(),
+        &["--sdk", "simulator", "--host-pack", "missing"],
+    ] {
+        assert_ne!(refusal(args)["fixes"][0]["action"]["argv"], dev);
+    }
+}
+
 #[test]
 fn build_ios_unsigned_emits_pure_stdout_envelope_and_stderr_ndjson_events() {
     let app = TempDir::new().unwrap();
@@ -118,6 +290,7 @@ fn build_ios_unsigned_emits_pure_stdout_envelope_and_stderr_ndjson_events() {
     let output = Command::new(exact_bin())
         .current_dir(app.path())
         .env("PATH", "")
+        .env("EXACT_IOS_SIGNER", "missing-signer")
         .env_remove("EXACT_TOOLCHAIN_ROOT")
         .env_remove("EXACT_TOOLCHAIN_ORIGIN")
         .args([
@@ -140,12 +313,13 @@ fn build_ios_unsigned_emits_pure_stdout_envelope_and_stderr_ndjson_events() {
         .unwrap();
     if cfg!(windows) {
         let env: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert_eq!(env["findings"][0]["id"], "build.stamp-refused");
-        assert_eq!(
-            env["findings"][0]["message"],
-            "stamp.publication: iOS stamping requires a Linux or Apple host"
-        );
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(env["findings"][0]["id"], "build.host-unavailable");
+        assert!(env["findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("macOS with Xcode"));
+        assert!(output.stderr.is_empty());
         assert!(std::fs::read_dir(out.path()).unwrap().next().is_none());
         return;
     }
@@ -162,26 +336,50 @@ fn build_ios_unsigned_emits_pure_stdout_envelope_and_stderr_ndjson_events() {
     assert_eq!(env["result"]["signed"], false);
     assert_eq!(env["result"]["distributable"], false);
     assert_eq!(env["result"]["flavor"], "development");
-    assert!(Path::new(env["result"]["bundle"].as_str().unwrap()).is_dir());
+    let bundle = Path::new(env["result"]["bundle"].as_str().unwrap());
+    let executable = &HostPackManifest::default_for(SdkTarget::Device).hosts[0].executable_name;
+    assert_eq!(
+        fs::read(bundle.join(executable)).unwrap(),
+        host_executable(SdkTarget::Device, false)
+    );
+    for name in [
+        "entitlements.plist",
+        "product.json",
+        "embedded.mobileprovision",
+    ] {
+        assert!(!bundle.join(name).exists(), "{name}");
+    }
+    let product = fs::read(env["result"]["product_path"].as_str().unwrap()).unwrap();
+    let product: serde_json::Value = serde_json::from_slice(&product).unwrap();
+    assert_eq!(product["signed"], false);
+    let inputs = &product["signing_inputs"];
+    assert_eq!(inputs["nested_code"], serde_json::json!([]));
+    assert!(inputs["entitlements"]
+        .get("keychain-access-groups")
+        .is_none());
     assert!(Path::new(env["result"]["entitlements_path"].as_str().unwrap()).is_file());
     assert!(Path::new(env["result"]["cohort_path"].as_str().unwrap()).is_file());
     assert!(Path::new(env["result"]["build_record_path"].as_str().unwrap()).is_file());
 
-    // stderr MUST carry structured NDJSON build.step start/done events.
-    let stderr = String::from_utf8(output.stderr).unwrap();
+    let events = build_events(&output.stderr);
+    assert!(
+        events.len() >= 8,
+        "expected >= 8 start/done build.step events, got {events:?}"
+    );
+    assert!(events.iter().any(|e| e["step"] == "bundle-assembly"
+        && e["phase"] == "done"
+        && e["elapsed_ms"].is_u64()));
+}
+
+fn build_events(stderr: &[u8]) -> Vec<serde_json::Value> {
+    let stderr = std::str::from_utf8(stderr).unwrap();
     let events: Vec<serde_json::Value> = stderr
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).expect("valid NDJSON event on stderr"))
         .collect();
-    assert!(
-        events.len() >= 8,
-        "expected >= 8 start/done build.step events, got {events:?}"
-    );
     assert!(events.iter().all(|e| e["event"] == "build.step"));
-    assert!(events.iter().any(|e| e["step"] == "bundle-assembly"
-        && e["phase"] == "done"
-        && e["elapsed_ms"].is_u64()));
+    events
 }
 
 #[test]
@@ -202,18 +400,21 @@ fn build_ios_release_unsigned_is_always_refused() {
     );
 }
 
-#[test]
-fn release_plan_derives_metadata_without_opening_a_development_pack() {
+fn clipboard_app() -> TempDir {
     let app = TempDir::new().unwrap();
-    make_app(app.path());
-    let manifest = app.path().join("app.json");
-    let mut settings: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    settings["grants"] = serde_json::json!(["clipboard.write"]);
-    fs::write(manifest, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let settings = serde_json::json!({
+        "app": {"name":"Diary", "id":"org.example.diary", "version":"2.3.4", "buildNumber":"17"},
+        "grants": ["clipboard.write"],
+        "protocol_handlers": [{"protocol":"diary","url":"/open?source=%s"}],
+        "host": {"ios": {"associatedDomains":["applinks:example.org"]}}
+    });
+    fs::write(app.path().join("app.json"), settings.to_string()).unwrap();
     fs::write(
         app.path().join("app.contract"),
-        r#"component App:
+        r#"routes nav:
+  home "/"
+  open "/open" ?source: string = ""
+component App:
   action copy:
     copyText("Diary")
   view:
@@ -221,6 +422,43 @@ fn release_plan_derives_metadata_without_opening_a_development_pack() {
 "#,
     )
     .unwrap();
+    app
+}
+
+#[test]
+fn seeded_clipboard_link_requires_the_grant_and_a_supported_plan() {
+    let app = clipboard_app();
+    let plan = |sdk| {
+        let args = format!("build ios --sdk {sdk} --plan");
+        mobile(app.path(), &args, false)["result"].take()
+    };
+    for sdk in ["simulator", "device"] {
+        let result = plan(sdk);
+        assert_eq!(result["stampable"], false);
+        assert_eq!(result["module_link"], true, "{result}");
+        assert_eq!(result["grants"], serde_json::json!(["clipboard.write"]));
+    }
+    let modules = app.path().join("modules");
+    fs::create_dir_all(modules.join("undeclared")).unwrap();
+    assert_eq!(plan("simulator")["module_link"], false);
+    fs::remove_dir_all(modules).unwrap();
+    let manifest = app.path().join("app.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    settings["grants"] = serde_json::json!([]);
+    fs::write(manifest, settings.to_string()).unwrap();
+    let refused = plan("simulator");
+    assert_eq!(refused["module_link"], false);
+    assert!(refused["native_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason["kind"] == "clipboard_writer_invalid"));
+}
+
+#[test]
+fn release_plan_derives_metadata_without_opening_a_development_pack() {
+    let app = clipboard_app();
     let plan = |extra: &[&str]| {
         let output = Command::new(exact_bin())
             .current_dir(app.path())
@@ -268,6 +506,8 @@ fn mobile(app: &Path, args: &str, sdk: bool) -> serde_json::Value {
     command
         .current_dir(app)
         .env("HOME", app)
+        .env("EXACT_TS_TOOLS_DIR", app)
+        .env_remove("EXACT_TEST_ACTOR_START")
         .env("PATH", "")
         .env_remove("EXACT_TOOLCHAIN_ROOT")
         .env("EXACT_TOOLCHAIN_ORIGIN", "http://127.0.0.1:1")
@@ -301,6 +541,87 @@ fn mobile(app: &Path, args: &str, sdk: bool) -> serde_json::Value {
     assert!(!app.join("output").exists());
     env
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_remote_ios_requires_a_worker() {
+    let app = TempDir::new().unwrap();
+    make_app(app.path());
+    let run = |host: &str, args: &str| {
+        let output = Command::new(exact_bin())
+            .current_dir(app.path())
+            .env("EXACT_REMOTE_IOS_HOST", host)
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .env("PATH", "")
+            .args(args.split_whitespace())
+            .arg("--json")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["exit_code"], output.status.code().unwrap());
+        assert_eq!(report["artifacts"], serde_json::json!([]));
+        assert!(!app.path().join(".exact").exists());
+        report
+    };
+    let host = "unprobed.invalid";
+    let setup = run(host, "setup --check");
+    assert_eq!(setup["result"]["targets"]["ios"]["ready"], false, "{setup}");
+    assert!(run("  ", "build ios --plan")["result"]["build_mode"].is_null());
+    let plan = run(host, "build ios --plan");
+    assert_eq!(
+        plan["result"]["blockers"][0],
+        setup["result"]["targets"]["ios"]["remedy"]
+    );
+    assert_eq!(plan["result"]["build_mode"], "remote-prebuilt-ios-host");
+    assert_eq!(plan["result"]["state"], "blocked");
+    let signed = run(host, "build ios --sdk device --profile app-drop");
+    assert_eq!(
+        signed["findings"][0]["message"],
+        plan["result"]["blockers"][0]
+    );
+    let inspect = "exact build ios --plan --json --sdk device --profile app-drop";
+    assert_eq!(
+        signed["findings"][0]["fixes"][0]["action"]["argv"],
+        serde_json::json!(inspect.split_whitespace().collect::<Vec<_>>())
+    );
+    let release = run("", "build ios --release --plan");
+    assert!(
+        release["result"]["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&plan["result"]["blockers"][0]),
+        "{release}"
+    );
+    let refused = run(host, "build ios --unsigned");
+    assert_eq!(refused["findings"][0]["id"], "build.host-unavailable");
+    assert_eq!(
+        refused["findings"][0]["message"],
+        plan["result"]["blockers"][0]
+    );
+    let direct = run(host, "build ios --release --profile direct --plan");
+    assert_eq!(direct["result"]["state"], "blocked");
+    assert!(
+        direct["result"]["blockers"][0]
+            .as_str()
+            .unwrap()
+            .contains("macOS with Xcode"),
+        "{direct}"
+    );
+}
+
+fn ios_destination(app_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "appId":app_id,"ascAppId":"123456","appleTeamId":"ABCDEFGHIJ",
+        "projectId":"11111111-1111-4111-8111-111111111111","slug":"hello",
+        "profileUUID":"22222222-2222-4222-8222-222222222222","certificateSHA256":"a".repeat(64),
+    })
+}
+
+#[cfg(unix)]
+#[path = "build_ios/app_drop.rs"]
+mod app_drop;
+#[path = "build_ios/archive.rs"]
+mod archive;
 
 #[test]
 fn app_drop_release_points_native_previews_to_the_payload_guide() {
@@ -397,140 +718,35 @@ fn mobile_plans_admit_the_source_without_running_a_builder() {
     }
 }
 
-#[test]
-fn mobile_refuses_missing_producers_and_empty_pushes() {
-    let dir = TempDir::new().unwrap();
-    make_app(dir.path());
-    for args in [
-        "build android",
-        "build android --release",
-        "push",
-        "push --profile app-store",
-        "push --stage",
-        "push --candidate app.json",
-        "push --check --candidate app.json",
-        "push --check --recovery app.json",
-    ] {
-        let env = mobile(dir.path(), args, true);
-        assert_ne!(env["verdict"], "pass", "{args}: {env}");
-        assert_ne!(env["exit_code"], 4);
-        assert!(env["result"].is_null());
-    }
-}
+#[path = "../../apple/stamp/tests/stamp_tests/admission.rs"]
+mod admission;
 
 #[test]
-fn store_input_needs_an_independent_approval_and_matching_profile() {
-    let dir = TempDir::new().unwrap();
-    make_app(dir.path());
-    for args in [
-        "android --release --profile play --store-input prepared",
-        "android --release --profile play --expect abc",
-        "ios --release --profile app-store --store-input prepared --expect abc --unsigned",
-        "web --store-input prepared --expect abc",
-        "android --release --profile direct --store-input prepared --expect abc",
-    ] {
-        let env = mobile(dir.path(), &format!("build {args} --plan"), false);
-        assert_ne!(env["verdict"], "pass", "{args}: {env}");
-        assert_ne!(env["exit_code"], 4);
-        assert!(
-            env["findings"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("--store-input"),
-            "{env}"
-        );
-    }
+fn seeded_catalogue_and_stamper_agree_on_every_template_row() {
+    admission::check(|_| true);
 }
 
-#[test]
-fn release_is_read_only_until_approval_and_a_fresh_destination() {
-    let dir = TempDir::new().unwrap();
-    make_app(dir.path());
-    for platform in ["android", "ios"] {
-        let command = format!("release {platform}");
-        let report = mobile(dir.path(), &command, false);
-        assert_eq!(report["verdict"], "pass", "{report}");
-        assert_eq!(report["result"]["target"], platform);
-        assert_eq!(report["result"]["state"], "inspection");
-        assert_eq!(report["result"]["signed"], false);
-        assert!(report["result"]["store"]["blockers"].is_array());
-        for flags in ["--out result", "--store-input source", "--expect abc"] {
-            let refused = mobile(dir.path(), &format!("{command} {flags}"), false);
-            assert_ne!(refused["verdict"], "pass", "{refused}");
-            assert_ne!(refused["exit_code"], 4, "{refused}");
-        }
-        assert!(!dir.path().join("result").exists());
-    }
-}
+#[path = "build_ios/controls.rs"]
+mod controls;
 
-#[test]
-fn release_stages_an_approved_export_without_signing_or_uploading() {
-    let dir = TempDir::new().unwrap();
-    let app = dir.path().join("app");
-    let export = dir.path().join("export");
-    fs::create_dir(&app).unwrap();
-    fs::create_dir(&export).unwrap();
-    make_app(&app);
-    let blob = b"approved package";
-    let mut files = serde_json::Map::new();
-    for name in ["app.ipa", "symbols.zip"] {
-        fs::write(export.join(name), blob).unwrap();
-        files.insert(
-            name.into(),
-            serde_json::json!({"bytes":blob.len(),"sha256":sha256_hex(blob)}),
-        );
-    }
-    let receipt = serde_json::to_vec(&serde_json::json!({
-        "platform":"ios", "product":"ios-archive", "schema":1, "rehearsal":false,
-        "id":"com.exact.hello", "version":"1.0", "build":"2", "team":"ABCDEFGHIJ",
-        "certificate":"a".repeat(64), "files":files,
-    }))
-    .unwrap();
-    fs::write(export.join("receipt.json"), &receipt).unwrap();
-    let destination = serde_json::json!({
-        "appId":"com.exact.hello","ascAppId":"123456","appleTeamId":"ABCDEFGHIJ",
-        "projectId":"11111111-1111-4111-8111-111111111111","slug":"hello",
-        "profileUUID":"22222222-2222-4222-8222-222222222222","certificateSHA256":"a".repeat(64),
-    });
-    fs::write(dir.path().join("destination.json"), destination.to_string()).unwrap();
-    let run = |flags: &str| -> serde_json::Value {
-        let output = Command::new(exact_bin())
-            .current_dir(&app)
-            .args([
-                "release",
-                "ios",
-                "--json",
-                "--expect",
-                &sha256_hex(&receipt),
-            ])
-            .args(flags.split_whitespace())
-            .output()
-            .unwrap();
-        serde_json::from_slice(&output.stdout).unwrap()
-    };
-    let flags = "--eas ../destination.json --from-export ../export";
-    for bad in [
-        "--from-export ../export",
-        "--eas ../destination.json",
-        &format!("{flags} --store-input ../export"),
-        &format!("{flags} --build-number 3"),
-    ] {
-        let refused = run(&format!("{bad} --out ../submit"));
-        assert_ne!(refused["verdict"], "pass", "{refused}");
-    }
-    let check = run(flags);
-    assert_eq!(check["result"]["state"], "inspection", "{check}");
-    assert_eq!(check["result"]["store"]["ready"], true);
-    assert!(!dir.path().join("submit").exists());
-    let stage = format!("{flags} --out ../submit");
-    let result = run(&stage);
-    assert_eq!(result["result"]["state"], "handoff", "{result}");
-    assert_eq!(result["result"]["signed"], false);
-    assert_eq!(result["artifacts"].as_array().unwrap().len(), 4);
-    assert_eq!(
-        result["result"]["store"]["argv"][6],
-        "--no-auto-testflight-setup"
-    );
-    assert_eq!(fs::read(dir.path().join("submit/app.ipa")).unwrap(), blob);
-    assert_ne!(run(&stage)["verdict"], "pass");
-}
+#[path = "build_ios/data_actor.rs"]
+mod data_actor;
+#[cfg(target_os = "macos")]
+#[path = "build_ios/dev.rs"]
+mod dev;
+
+#[path = "build_ios/protocol.rs"]
+mod protocol;
+#[path = "build_ios/refused.rs"]
+mod refused;
+#[path = "build_ios/release.rs"]
+mod release;
+
+#[cfg(target_os = "macos")]
+#[path = "build_ios/icons.rs"]
+mod icons;
+
+#[path = "build_ios/signing.rs"]
+mod signing;
+#[path = "build_ios/standalone.rs"]
+mod standalone;

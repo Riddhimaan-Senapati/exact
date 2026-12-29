@@ -1,11 +1,13 @@
 import UIKit
 
-@MainActor
-final class GrowingTextArea: SceneTextArea {
+@inline(__always) private func needsDismissalPan(_: some UITextView) -> Bool { false }
+
+class GrowingTextArea: SceneTextArea {
   #if TYPOGRAPHY
     private struct Line: Equatable {
       let font: UIFont
-      let height: CGFloat
+      let height: CGFloat?
+      let spacing: CGFloat
       let alignment: NSTextAlignment
     }
     private var line: Line?
@@ -19,57 +21,87 @@ final class GrowingTextArea: SceneTextArea {
       let id = UInt32(clamping: tag)
       let scene = textInputHost?.snapshot
       let hints: ExactSceneFieldHints? = scene?.row(id, .fieldhints)
-      let row: ExactSceneTextStyle? = hints?.content_sizing == 1 ? scene?.row(id, .textstyle) : nil
-      let next = row.flatMap { r in
-        r.line_height_set == 0
-          ? nil : Line(font: font, height: CGFloat(r.line_height), alignment: textAlignment)
+      let row: ExactSceneTextStyle? = scene?.row(id, .textstyle)
+      let next = row.flatMap { r -> Line? in
+        let authored = hints?.content_sizing == 1 ? CGFloat(r.line_height) : nil
+        let height = r.line_height_set == 0 ? normalLineHeight(font) : authored
+        guard height != nil || r.spacing != 0 else { return nil }
+        return Line(
+          font: font, height: height, spacing: CGFloat(r.spacing), alignment: textAlignment)
       }
       if line != next {
         line = next
-        applyLineMetrics()
-        stylePlaceholder()
+        applyEditorLineMetrics(self, font, next?.height, next?.spacing ?? 0)
+        let value = placeholderLabel.text ?? ""
+        if next == nil { placeholderLabel.attributedText = nil }
+        textInputSetPlaceholder(value, colour: placeholderLabel.textColor)
       }
     }
 
     override var text: String! {
-      didSet { if line != nil && markedTextRange == nil { applyLineMetrics() } }
+      didSet {
+        if let line, let font, markedTextRange == nil {
+          applyEditorLineMetrics(self, font, line.height, line.spacing)
+        }
+      }
     }
 
     override func textInputSetPlaceholder(_ value: String, colour: UIColor?) {
       super.textInputSetPlaceholder(value, colour: colour)
-      if line != nil { stylePlaceholder() }
-    }
-
-    private func applyLineMetrics() {
-      guard let font else { return }
-      applyEditorLineMetrics(self, font, line?.height)
-    }
-
-    private func stylePlaceholder() {
-      let value = placeholderLabel.text ?? ""
-      guard let line else {
-        placeholderLabel.attributedText = nil
-        placeholderLabel.text = value
-        return
-      }
+      guard let line else { return }
       placeholderLabel.attributedText = NSAttributedString(
-        string: value, attributes: lineAttributes(line.font, line.height, line.alignment))
+        string: value,
+        attributes: editorLineAttributes(line.font, line.height, line.alignment, line.spacing))
     }
   #endif
+
+  private var laidOutHeight: CGFloat?
+
+  override func textInputResetRecycled() {
+    super.textInputResetRecycled()
+    laidOutHeight = nil
+  }
+
+  private var textHeight: CGFloat {
+    sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
+  }
+
+  fileprivate var changesLines: Bool {
+    guard let laidOutHeight, window != nil, markedTextRange == nil else { return false }
+    let pixel = 1 / max(1, traitCollection.displayScale)
+    let height = textHeight
+    // Once the editor overflows, only a return below its box can shrink it.
+    if laidOutHeight > bounds.height + pixel { return height < bounds.height - pixel }
+    return abs(height - laidOutHeight) > pixel
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     let hints: ExactSceneFieldHints? = textInputHost?.snapshot?.row(
       UInt32(clamping: tag), .fieldhints)
-    guard hints?.content_sizing == 1 else {
-      if !isScrollEnabled { isScrollEnabled = true }
-      return
-    }
-    let tolerance = 1 / max(1, traitCollection.displayScale)
     // A non-scrolling UITextView can retain its old contentSize after an assignment.
-    let fitted = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
-    let scroll = fitted.height - bounds.height > tolerance
+    laidOutHeight = hints?.content_sizing == 1 ? textHeight : nil
+    let pixel = 1 / max(1, traitCollection.displayScale)
+    let scroll =
+      needsDismissalPan(self) || (laidOutHeight.map { $0 - bounds.height > pixel } ?? true)
     if isScrollEnabled != scroll { isScrollEnabled = scroll }
     if !scroll && contentOffset != .zero { contentOffset = .zero }
+  }
+}
+
+extension SessionView {
+  func runFieldEdit(_ id: UInt32) {
+    // UIKit can commit the new line before a queued turn resizes its box.
+    guard postedRuns == 0, acknowledgement == nil, !publication.unapplied, !applyingRevision,
+      composingFields[id] == nil, let area = views[id] as? GrowingTextArea, area.changesLines
+    else { return runPosted(shown: true) }
+    guard UIView.areAnimationsEnabled, !UIAccessibility.isReduceMotionEnabled else {
+      return runPosted(shown: true, immediately: true)
+    }
+    UIViewPropertyAnimator(
+      duration: 0.25, controlPoint1: CGPoint(x: 0.2, y: 0.9), controlPoint2: CGPoint(x: 0.3, y: 1)
+    ) {
+      self.joining(true) { self.runPosted(shown: true, immediately: true) }
+    }.startAnimation()
   }
 }

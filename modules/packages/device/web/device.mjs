@@ -16,8 +16,17 @@ function sessionDestroyedError() {
   return err;
 }
 
-function classifyArch(nav) {
-  const raw = String(nav?.userAgentData?.architecture ?? nav?.platform ?? "wasm").toLowerCase();
+/** The browser may withhold the architecture or reject the request. */
+async function architectureHint(nav) {
+  try {
+    return (await nav.userAgentData.getHighEntropyValues(["architecture"])).architecture ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function classifyArch(nav, hint) {
+  const raw = String(hint || (nav?.platform ?? "wasm")).toLowerCase();
   if (raw.includes("arm") || raw.includes("aarch64")) return "aarch64";
   if (raw.includes("64") || raw.includes("x86") || raw.includes("intel")) return "x86_64";
   return "web";
@@ -42,7 +51,9 @@ function readNetwork(nav) {
   };
 }
 
-const UNSETTLED = Object.freeze({ connection: "unknown", isInternetReachable: null, saveData: false });
+const UNSETTLED = Object.freeze({ connection: "unknown", isInternetReachable: null, saveData: false, revision: 0 });
+
+const reads = ({ connection, isInternetReachable, saveData }) => `${connection} ${isInternetReachable} ${saveData}`;
 
 /**
  * Creates a session-scoped `@exact/device` web host instance.
@@ -58,12 +69,23 @@ export function createDeviceSession(env = globalThis) {
   const startedAtMs = nowFn();
 
   let destroyed = false;
-  let currentNetwork = readNetwork(nav);
+  let hintRequest, releaseHint;
+  let currentNetwork = null;
+  observe(readNetwork(nav));
   let pendingSnapshot = null;
   let flushTimer = null;
   const subscribers = new Set();
+  // Iterators of `networkChanges`: each is called for a change and at the end.
+  const readers = new Set();
   // Reads waiting for the first signal: each `{ resolve, timer }`.
   const waiting = new Set();
+
+  /** Whether `snapshot` is a change. The browser also signals new speed estimates. */
+  function observe(snapshot) {
+    if (!snapshot || (currentNetwork && reads(snapshot) === reads(currentNetwork))) return false;
+    currentNetwork = { ...snapshot, revision: (currentNetwork?.revision ?? 0) + 1 };
+    return true;
+  }
 
   function settledNetwork() {
     if (currentNetwork) return { ...currentNetwork };
@@ -93,10 +115,10 @@ export function createDeviceSession(env = globalThis) {
   }
 
   function scheduleUpdate(snapshot) {
-    if (destroyed || !snapshot) return;
-    currentNetwork = { ...snapshot };
+    if (destroyed || !observe(snapshot)) return;
     pendingSnapshot = currentNetwork;
     answerWaiting();
+    for (const wake of readers) wake();
     if (flushTimer !== null) return;
     if (hasTimers) {
       flushTimer = timerHost.setTimeout(flushPending, COALESCE_WINDOW_MS);
@@ -124,9 +146,20 @@ export function createDeviceSession(env = globalThis) {
 
     async getInfo() {
       if (destroyed) throw sessionDestroyedError();
+      let hint;
+      if (typeof nav.userAgentData?.getHighEntropyValues === "function") {
+        // Share the static hint. The browser request cannot be aborted, so destroy
+        // releases readers even if the browser never answers.
+        hintRequest ??= new Promise((resolve) => {
+          releaseHint = resolve;
+          architectureHint(nav).then(resolve);
+        });
+        hint = await hintRequest;
+        if (destroyed) throw sessionDestroyedError();
+      }
       const rawCpus = Number(nav?.hardwareConcurrency ?? 1);
       const logicalCpus = Number.isFinite(rawCpus) && rawCpus >= 1 ? Math.floor(rawCpus) : 1;
-      return { os: "web", arch: classifyArch(nav), logicalCpus };
+      return { os: "web", arch: classifyArch(nav, hint), logicalCpus };
     },
 
     /** Answers the settled network, or waits for the first signal up to the bound. */
@@ -150,9 +183,32 @@ export function createDeviceSession(env = globalThis) {
       return () => subscribers.delete(handler);
     },
 
+    /** The settled network, then the latest change since the last `next()`. */
+    async *networkChanges({ signal }) {
+      let wake;
+      const changed = () => wake?.();
+      readers.add(changed);
+      signal.addEventListener("abort", changed, { once: true });
+      try {
+        let value = await this.getNetwork();
+        while (!destroyed && !signal.aborted) {
+          yield { ...value };
+          while (!destroyed && !signal.aborted && (currentNetwork ?? value).revision === value.revision) {
+            await new Promise((resolve) => { wake = resolve; });
+          }
+          value = currentNetwork;
+        }
+      } finally {
+        readers.delete(changed);
+        signal.removeEventListener("abort", changed);
+      }
+    },
+
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      for (const wake of readers) wake();
+      releaseHint?.();
       pendingSnapshot = null;
       if (flushTimer !== null) timerHost.clearTimeout(flushTimer);
       flushTimer = null;

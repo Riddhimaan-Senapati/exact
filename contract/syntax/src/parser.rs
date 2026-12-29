@@ -10,6 +10,7 @@ use crate::members::Deferred;
 use crate::Span;
 
 mod anatomy;
+mod attrs;
 pub(crate) mod blocks;
 mod collections;
 mod color_profile;
@@ -19,6 +20,8 @@ mod decorations;
 mod drag;
 mod enums;
 mod expr;
+mod fault_steps;
+pub(crate) use expr::MAX_TREE_DEPTH;
 mod json;
 mod keyframes;
 mod layout_step;
@@ -34,6 +37,7 @@ mod parts;
 mod properties;
 #[path = "routes.rs"]
 mod routes;
+mod screenshot;
 mod sequence;
 mod slate;
 mod sounds;
@@ -47,6 +51,9 @@ mod vnext;
 mod vnext_decls;
 pub use steps::{is_launch, same_launch};
 use steps::{launch_word, LAUNCH};
+
+/// How to write an element whose attributes take several lines, for a `:` after the last one.
+const ATTRIBUTE_LINES: &str = "an element's `:` ends its own first line. After attributes on lines of their own, write its children on the next lines, indented like those attributes, with no `:` between";
 
 /// A parse failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +82,7 @@ impl std::fmt::Display for SyntaxError {
     }
 }
 
-/// At most this many refusals from one file's lexing or parsing.
+/// With this many refusals in a file, later passes do not check what parsed.
 pub const MAX_REFUSALS: usize = 20;
 
 /// Parse one file.
@@ -88,8 +95,7 @@ pub fn parse_source(src: &str, source_id: u32) -> Result<File, SyntaxError> {
     parse_source_all(src, source_id).map_err(|mut all| all.swap_remove(0))
 }
 
-/// Parse a file and report every refusal (at most [`MAX_REFUSALS`], except
-/// retired spellings, which are all reported): each
+/// Parse a file and report every refusal: each
 /// line that does not lex, else each top-level declaration that does not
 /// parse — a refused declaration is skipped to the next line that starts in
 /// the first column, and parsing goes on from there — and within a component
@@ -162,6 +168,7 @@ struct Parser<'src> {
     expression_work: usize,
     tokens: Vec<Token>,
     pos: usize,
+    last_content_span: Option<Span>,
     names: NameSpans,
     margin_ranges: Vec<(Span, Span, Span)>,
     /// Expression IDs index this file's ranges, including its interpolations.
@@ -182,6 +189,8 @@ struct Parser<'src> {
     retired: Vec<SyntaxError>,
     edits: Vec<crate::migrate::Edit>,
     canonical_option_edits: Option<Vec<crate::migrate::Edit>>,
+    /// The types whose nested optional was refused, in order.
+    nested_optionals: Vec<String>,
     /// Method calls (`s.trim()`, `xs.length`): refused at the end of the file
     /// when it declares a `fn`, shape or action of that name, which the
     /// rewritten call would reach where TypeScript's method never would
@@ -198,7 +207,7 @@ struct Parser<'src> {
     hidden: Vec<Hidden>,
     /// Whether a component was refused before any component parsed.
     first_refused: bool,
-    /// Deterministic sequential counter for `??` / `?.` synthetic binders (`__opt_0`, ...).
+    /// Deterministic sequential counter for synthetic option binders.
     opt_seq: u32,
     /// Optional parser-driven lossless CST event sink (`None` during normal compile).
     cst: Option<blocks::CstSink>,
@@ -214,6 +223,17 @@ fn duplicate<T>(what: &str, name: &str, span: Span, first: Span) -> R<T> {
         message: format!("{what} `{name}` is declared twice; first declared at {first}"),
         span,
     })
+}
+
+/// The place of a task is checked after every body has parsed, so the refusal of a child's body
+/// also names the places where no body helps.
+fn place_before_body(error: &mut SyntaxError) {
+    if error.id == "contract-task-body" {
+        error.message = format!(
+            "a component that a tab or a route shows cannot own a task: declare it in the root. Elsewhere, {}",
+            error.message
+        );
+    }
 }
 
 impl Parser<'_> {
@@ -241,12 +261,38 @@ impl Parser<'_> {
         &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind
     }
 
-    fn next(&mut self) -> Token {
-        let t = self.peek().clone();
+    fn is_content(token: &Token) -> bool {
+        !matches!(
+            token.kind,
+            TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
+        )
+    }
+
+    fn refresh_last_content(&mut self) {
+        self.last_content_span = self.tokens[..self.pos]
+            .iter()
+            .rev()
+            .find(|t| Self::is_content(t))
+            .map(|t| t.span);
+    }
+
+    #[inline]
+    fn bump(&mut self) -> Span {
+        let token = self.peek();
+        let span = token.span;
+        if Self::is_content(token) {
+            self.last_content_span = Some(span);
+        }
         if self.pos < self.tokens.len() - 1 {
             self.pos += 1;
         }
-        t
+        span
+    }
+
+    fn next(&mut self) -> Token {
+        let token = self.peek().clone();
+        self.bump();
+        token
     }
 
     fn at_ident(&self, word: &str) -> bool {
@@ -259,7 +305,7 @@ impl Parser<'_> {
 
     fn eat_punct(&mut self, p: &str) -> bool {
         if self.at_punct(p) {
-            self.next();
+            self.bump();
             true
         } else {
             false
@@ -276,7 +322,7 @@ impl Parser<'_> {
 
     fn expect_punct(&mut self, p: &'static str) -> R<Span> {
         if self.at_punct(p) {
-            Ok(self.next().span)
+            Ok(self.bump())
         } else {
             self.err(
                 "syntax-expected",
@@ -287,7 +333,7 @@ impl Parser<'_> {
 
     fn expect_word(&mut self, w: &'static str) -> R<Span> {
         if self.at_ident(w) {
-            Ok(self.next().span)
+            Ok(self.bump())
         } else {
             self.err(
                 "syntax-expected",
@@ -296,31 +342,10 @@ impl Parser<'_> {
         }
     }
 
-    /// A `match` arm's `some` or `none` after `case`. A value there
-    /// (`case "unread"`, `case _`) is a switch's pattern, which `match` does not
-    /// take: it matches an option only.
-    fn case_word(&mut self, w: &'static str) -> R<Span> {
-        let value = match self.peek_kind() {
-            TokenKind::Ident(x) => x != "some" && x != "none",
-            TokenKind::Str(_) | TokenKind::Number(_) | TokenKind::Template(_) => true,
-            _ => false,
-        };
-        if value {
-            return self.err(
-                "syntax-expected",
-                format!(
-                    "a `match` case is `some(x)` or `none`, found {}: `match` takes an option; to choose by a value, compare it: `if x == \"a\"` in a view or an action, `x == \"a\" ? a : b` in an expression",
-                    describe(self.peek_kind())
-                ),
-            );
-        }
-        self.expect_word(w)
-    }
-
     fn newline(&mut self) -> R<()> {
         match self.peek_kind() {
             TokenKind::Newline => {
-                self.next();
+                self.bump();
                 Ok(())
             }
             TokenKind::Eof => Ok(()),
@@ -351,7 +376,7 @@ impl Parser<'_> {
         if !matches!(self.peek_kind(), TokenKind::Indent) {
             return Ok(Vec::new());
         }
-        self.next();
+        self.bump();
         self.block_rest(item)
     }
 
@@ -367,12 +392,12 @@ impl Parser<'_> {
         loop {
             match self.peek_kind() {
                 TokenKind::Dedent => {
-                    self.next();
+                    self.bump();
                     return false;
                 }
                 TokenKind::Eof => return false,
                 TokenKind::Newline => {
-                    self.next();
+                    self.bump();
                 }
                 _ => return true,
             }
@@ -422,11 +447,16 @@ impl Parser<'_> {
         loop {
             let start = self.pos;
             self.in_block = false;
-            let declared = self.declaration(&mut file);
+            // The root is the first component of the app's own file.
+            let child = !file.components.is_empty() || self.tokens[0].span.source_id != 0;
+            let mut declared = self.declaration(&mut file);
+            if child {
+                let refused = self.recovered.iter_mut().chain(declared.as_mut().err());
+                refused.for_each(place_before_body);
+            }
             errors.append(&mut self.recovered);
             match declared {
-                Ok(true) if errors.len() < MAX_REFUSALS => {}
-                Ok(true) => return Err(self.partial(None, errors)),
+                Ok(true) => {}
                 Ok(false) => {
                     let declared = |name: &str| {
                         file.fns.iter().any(|f| f.name == name)
@@ -503,6 +533,7 @@ impl Parser<'_> {
                         std::mem::take(&mut self.expression_ranges),
                     );
                     file.names = std::mem::take(&mut self.names);
+                    crate::normalize_vnext::mark_noops(&mut file);
                     if errors.is_empty() {
                         if !normalize {
                             return Ok(file);
@@ -516,21 +547,19 @@ impl Parser<'_> {
                         }
                     }
                     errors.sort_by_key(|e| (e.span.line, e.span.col));
-                    if !errors.iter().any(|e| crate::migrate::is_retired(e.id)) {
-                        errors.truncate(MAX_REFUSALS);
-                    }
-                    let kept = (!self.first_refused).then_some(file);
+                    let checked = !self.first_refused && errors.len() < MAX_REFUSALS;
+                    let kept = checked.then_some(file);
                     return Err(self.partial(kept, errors));
                 }
                 Err(e) => {
                     errors.push(e);
-                    if !recover || errors.len() >= MAX_REFUSALS {
+                    if !recover {
                         return Err(self.partial(None, errors));
                     }
                     self.refused(start, &file);
                     // A declaration refused where it began is stepped past.
                     if self.pos == start {
-                        self.next();
+                        self.bump();
                     }
                     self.skip_to_declaration();
                 }
@@ -575,6 +604,10 @@ impl Parser<'_> {
                     self.first_refused = true;
                 }
                 self.hidden.extend(word(k, name));
+                // The name can be what was refused, and most apps use this one.
+                if k == "routes" {
+                    self.hidden.extend(word(k, &TokenKind::Ident("nav".into())));
+                }
             }
             _ => {}
         }
@@ -596,7 +629,7 @@ impl Parser<'_> {
             {
                 return;
             }
-            self.next();
+            self.bump();
         }
     }
 
@@ -606,11 +639,11 @@ impl Parser<'_> {
             match self.peek_kind() {
                 TokenKind::Eof => return Ok(false),
                 TokenKind::Newline | TokenKind::Punct(";") => {
-                    self.next();
+                    self.bump();
                 }
                 TokenKind::Punct("/-") => {
                     let sm = self.mark();
-                    self.next();
+                    self.bump();
                     let _ = self.discarding(|p| {
                         let mut dummy = File::default();
                         p.declaration(&mut dummy)
@@ -631,7 +664,7 @@ impl Parser<'_> {
                 TokenKind::Ident(w) if w == "shape" => {
                     return self.err(
                         "syntax-legacy-shape",
-                        "`shape Name` was retired in Contract Slate v1 (LLP 1248): write `type Name = { field: Type, ... }`",
+                        "`shape Name` was retired in Contract Slate v1: write `type Name = { field: Type, ... }`",
                     );
                 }
                 TokenKind::Ident(w) if w == "type" => file.shapes.push(self.slate_type_decl()?),
@@ -653,7 +686,7 @@ impl Parser<'_> {
                     } else {
                         return self.err(
                             "syntax-legacy-enum",
-                            "legacy block `enum Name` was retired in Contract Slate v1 (LLP 1248): write `enum Name = Variant | Variant(field: Type)`",
+                            "legacy block `enum Name` was retired in Contract Slate v1: write `enum Name = Variant | Variant(field: Type)`",
                         );
                     }
                 }
@@ -764,7 +797,7 @@ impl Parser<'_> {
                     self.names.names.insert(span, name_span);
                 }
                 let alias = if self.at_ident("as") {
-                    self.next();
+                    self.bump();
                     Some(self.ident()?.0)
                 } else {
                     None
@@ -781,16 +814,18 @@ impl Parser<'_> {
             names
         };
         self.expect_word("from")?;
-        let path = match self.peek_kind().clone() {
+        let path = match self.peek_kind() {
             TokenKind::Str(s) => {
-                self.next();
+                let s = s.clone();
+                self.bump();
                 s
             }
             other => {
+                let found = describe(other);
                 return self.err(
                     "syntax-expected-path",
-                    format!("expected a file path in quotes, found {}", describe(&other)),
-                )
+                    format!("expected a file path in quotes, found {found}"),
+                );
             }
         };
         // A relative path names a `.contract` file; `exact:name` and a
@@ -803,12 +838,29 @@ impl Parser<'_> {
         if (relative && !path.ends_with(".contract")) || other {
             return Err(SyntaxError {
                 id: "contract-no-imports",
-                message: format!("`use … from \"{path}\"` is not admitted: only a `.contract` file may be used — data comes from the app's Rust data source and formatting from the stdlib roster (LLP 1004 D4)"),
+                message: format!("`use … from \"{path}\"` is not admitted: only a `.contract` file may be used — data comes from the app's Rust data source and formatting from the stdlib roster"),
                 span,
             });
         }
+        let by_platform = self.at_ident("by");
+        if by_platform {
+            self.bump();
+            self.expect_word("platform")?;
+            if !relative {
+                return Err(SyntaxError {
+                    id: "contract-use-path",
+                    message: format!("`by platform` chooses between files beside each other: name a `./` or `../` `.contract` file, not `{path}`"),
+                    span,
+                });
+            }
+        }
         self.newline()?;
-        Ok(UseDecl { names, path, span })
+        Ok(UseDecl {
+            names,
+            path,
+            by_platform,
+            span,
+        })
     }
 
     /// `fn name(param: type, …): type = expr` (LLP 1017 P5).
@@ -841,7 +893,7 @@ impl Parser<'_> {
         if self.at_punct(":") {
             return self.err(
                 "syntax-legacy-fn-return",
-                "legacy `: ReturnType` on `fn` was retired in Contract Slate v1 (LLP 1248): write `fn name(...) -> ReturnType`",
+                "legacy `: ReturnType` on `fn` was retired in Contract Slate v1: write `fn name(...) -> ReturnType`",
             );
         }
         self.expect_punct("->")?;
@@ -852,7 +904,7 @@ impl Parser<'_> {
         let body = if self.at_punct("{") {
             return self.err(
                 "syntax-legacy-brace-block",
-                "braced `{ ... }` `fn` bodies were retired in Contract Slate v1 (LLP 1248): write `fn name(...) -> Ret = expr` or `fn name(...) -> Ret:` with an indented body",
+                "braced `{ ... }` `fn` bodies were retired in Contract Slate v1: write `fn name(...) -> Ret = expr` or `fn name(...) -> Ret:` with an indented body",
             );
         } else if self.eat_block_colon() {
             self.newline()?;
@@ -862,7 +914,7 @@ impl Parser<'_> {
                     "`fn` body after `:` needs an indented block",
                 );
             }
-            self.next();
+            self.bump();
             self.parse_indented_fn_body()?
         } else {
             self.expect_punct("=")?;
@@ -871,8 +923,8 @@ impl Parser<'_> {
             if matches!(self.peek_kind(), TokenKind::Newline)
                 && matches!(self.peek2(), TokenKind::Indent)
             {
-                self.next();
-                self.next();
+                self.bump();
+                self.bump();
                 self.parse_indented_fn_body()?
             } else {
                 self.on_its_line("fn")?;
@@ -898,11 +950,15 @@ impl Parser<'_> {
             self.peek_kind(),
             TokenKind::Newline | TokenKind::Eof | TokenKind::Punct("}" | ";")
         ) {
-            let (aname, aspan) = match (self.peek_kind().clone(), self.peek2().clone()) {
-                (TokenKind::Ident(n), TokenKind::Punct("=")) => (n, self.next().span),
+            let (aname, aspan) = match (self.peek_kind(), self.peek2()) {
+                (TokenKind::Ident(n), TokenKind::Punct("=")) => {
+                    let name = n.clone();
+                    (name, self.bump())
+                }
                 // CSS's `background-color: "…"`: the row it meant,
                 // rewritten (LLP 1088 D7.4).
                 (TokenKind::Ident(n), TokenKind::Punct(":")) => {
+                    let n = n.clone();
                     let value = match &self.tokens[(self.pos + 2).min(self.tokens.len() - 1)].kind {
                         TokenKind::Str(v) => format!("{v:?}"),
                         TokenKind::Number(v) => v.to_string(),
@@ -914,16 +970,15 @@ impl Parser<'_> {
                     );
                 }
                 (other, _) => {
+                    let found = describe(other);
                     return self.err(
                         "syntax-expected-attr",
-                        format!(
-                            "expected `attr=literal` in `{owner}`, found {}",
-                            describe(&other)
-                        ),
-                    )
+                        format!("expected `attr=literal` in `{owner}`, found {found}"),
+                    );
                 }
             };
-            self.next();
+            Self::check_property_owner(&aname, aspan, owner)?;
+            self.bump();
             let value = self.attr_value()?;
             let value = self.apply_physical_unit(value)?;
             self.unquoted_unit(&aname, &value)?;
@@ -1035,9 +1090,14 @@ impl Parser<'_> {
             self.expect_punct("=")?;
             let source = self.parse_source_target(span)?;
             self.expect_punct("(")?;
-            let args = self.call_args()?;
+            let mut args = self.call_args()?;
+            if source == "commitTextRange" {
+                args = self.range_args(args, span)?;
+            }
+            let key = self.view_key()?;
             self.item_end()?;
             return Ok(Stmt::Send {
+                key,
                 target,
                 source,
                 args,
@@ -1049,7 +1109,7 @@ impl Parser<'_> {
             let more = self.at_ident("more");
             let retry = self.at_ident("retry");
             if more || retry || self.at_ident("refresh") {
-                let span = self.next().span;
+                let span = self.bump();
                 let target = self.named_ident(span)?;
                 self.item_end()?;
                 return Ok(if more {
@@ -1061,10 +1121,21 @@ impl Parser<'_> {
                 });
             }
         }
+        // The verb of a kept state (LLP 1172.009 E7), an ordinary name elsewhere as `refresh` is.
+        if self.at_ident("forget") && matches!(self.peek2(), TokenKind::Ident(_)) {
+            self.bump();
+            let (target, span) = self.ident()?;
+            self.item_end()?;
+            return Ok(Stmt::Command {
+                name: crate::inline::forget::FORGET.into(),
+                args: vec![Expr::Ident(target, span)],
+                span,
+            });
+        }
         // @ref LLP 1035.005.000 D2 — `let` starts a statement only before a
         // name, as `send` does; `let = x` assigns a state named `let`.
         if self.at_ident("let") && matches!(self.peek2(), TokenKind::Ident(_)) {
-            self.next();
+            self.bump();
             let (name, span) = self.ident()?;
             self.expect_punct("=")?;
             let expr = self.expr()?;
@@ -1108,7 +1179,7 @@ impl Parser<'_> {
         }
         self.err(
             "syntax-expected-statement",
-            "expected `slot = expr`, `let name = expr`, a call of an action or command `name(args)`, `send mutation = source(args)`, `refresh resource`, `more resource`, `retry resource`, `if cond`, or `match option`",
+            "expected `slot = expr`, `let name = expr`, a call of an action or command `name(args)`, `send mutation = source(args)`, `refresh resource`, `more resource`, `retry resource`, `forget state`, `if cond`, or `match option`",
         )
     }
 
@@ -1149,16 +1220,21 @@ impl Parser<'_> {
                 "a state part (`:disabled`) goes under its node, before the node's children",
             );
         }
-        let (word, span) = match self.peek_kind().clone() {
-            TokenKind::Ident(w) => (w, self.peek().span),
-            other => {
-                return self.err(
-                    "syntax-expected-node",
-                    format!("expected a view node, found {}", describe(&other)),
-                );
-            }
+        let span = self.peek().span;
+        let TokenKind::Ident(word_ref) = self.peek_kind() else {
+            let found = describe(self.peek_kind());
+            let found = format!("expected a view node, found {found}");
+            return self.err(
+                "syntax-expected-node",
+                if self.at_punct(":") {
+                    format!("{found}; {ATTRIBUTE_LINES}")
+                } else {
+                    found
+                },
+            );
         };
         if self.at_continuation() {
+            let word = word_ref.clone();
             return self.err(
                 "syntax-continuation-indent",
                 format!(
@@ -1166,7 +1242,7 @@ impl Parser<'_> {
                 ),
             );
         }
-        match word.as_str() {
+        match word_ref.as_str() {
             // @ref LLP 1035.005.000 D9 — `provide` is a component section;
             // the nested view form, whose scope was its subtree, is gone.
             "provide" => {
@@ -1201,14 +1277,17 @@ impl Parser<'_> {
                 self.node_for(span, out)
             }
             "match" => self.node_match(span, out),
-            "else" | "case" => self.err(
-                "syntax-stray-keyword",
-                names::stray(&word),
-            ),
-            "map" | "filter" if matches!(self.peek2(), TokenKind::Punct("(")) => self.err(
-                "syntax-map-view",
-                format!("`{word}` makes a value, not view nodes: repeat children with `for x in xs key=x.id` (LLP 1017.003)"),
-            ),
+            "else" | "case" => {
+                let msg = names::stray(word_ref);
+                self.err("syntax-stray-keyword", msg)
+            }
+            "map" | "filter" if matches!(self.peek2(), TokenKind::Punct("(")) => {
+                let word = word_ref.clone();
+                self.err(
+                    "syntax-map-view",
+                    format!("`{word}` makes a value, not view nodes: repeat children with `for x in xs key=x.id`"),
+                )
+            }
             // `xs.map(x => …)` as a view line: the JSX habit, as a method call.
             _ if matches!(self.peek2(), TokenKind::Punct("."))
                 && matches!(
@@ -1216,204 +1295,22 @@ impl Parser<'_> {
                     Some(TokenKind::Ident(m)) if matches!(m.as_str(), "map" | "filter" | "forEach")
                 ) =>
             {
+                let word = word_ref.clone();
                 self.err(
                     "syntax-map-view",
-                    format!("`{word}.map(…)` makes a value, not view nodes: repeat children with `for x in {word} key=x.id` (LLP 1017.003)"),
+                    format!("`{word}.map(…)` makes a value, not view nodes: repeat children with `for x in {word} key=x.id`"),
                 )
             }
-            _ if word.chars().next().is_some_and(char::is_uppercase) => self.node_use(word, span, out),
-            _ => self.node_element(word, span, out),
-        }
-    }
-
-    /// Whether the line begins `name=`: an element's continued attributes.
-    fn at_continuation(&self) -> bool {
-        matches!(
-            (self.peek_kind(), self.peek2()),
-            (TokenKind::Ident(_), TokenKind::Punct("="))
-        ) || self.platform_attr_ahead()
-    }
-
-    /// One line of an element: `attr=expr` pairs and, on the element's own
-    /// line, positional expressions.
-    fn attr_line(
-        &mut self,
-        positional: &mut Vec<Expr>,
-        attrs: &mut Vec<Attr>,
-        continuation: bool,
-        element: Option<(&str, Span)>,
-    ) -> R<()> {
-        while !matches!(
-            self.peek_kind(),
-            TokenKind::Newline | TokenKind::Eof | TokenKind::Punct("{" | ":")
-        ) {
-            let platform = self.platform_attr_ahead();
-            if let (true, _, _) | (_, TokenKind::Ident(_), TokenKind::Punct("=")) =
-                (platform, self.peek_kind().clone(), self.peek2().clone())
-            {
-                let (raw_name, aspan) = if platform {
-                    self.platform_attr_name()
+            word => {
+                let is_component = word.chars().next().is_some_and(char::is_uppercase);
+                let word = word.to_owned();
+                if is_component {
+                    self.node_use(word, span, out)
                 } else {
-                    let TokenKind::Ident(name) = self.peek_kind().clone() else {
-                        unreachable!()
-                    };
-                    let aspan = self.next().span;
-                    self.next();
-                    (name, aspan)
-                };
-                let start = self.pos;
-                let value_start = self.peek().span;
-                let value = self.attr_value().map_err(|error| {
-                    self.view_write_error(error, element, start, attrs.is_empty())
-                })?;
-                let value = self.apply_physical_unit(value)?;
-                if matches!(raw_name.as_str(), "margin" | "margin-top" | "margin-bottom") {
-                    self.margin_ranges
-                        .push((aspan, value_start, self.tokens[self.pos - 1].span));
+                    self.node_element(word, span, out)
                 }
-                self.unquoted_unit(&raw_name, &value)?;
-                let name = if raw_name == "style"
-                    && !matches!(value, Expr::Str(..) | Expr::Template(..))
-                {
-                    crate::ast::STYLE_LIST_ATTR.to_string()
-                } else {
-                    raw_name
-                };
-                self.record_extent(aspan);
-                if attrs.iter().any(|a: &Attr| a.name == name) {
-                    return Err(SyntaxError {
-                        id: "syntax-duplicate-attr",
-                        message: format!("attribute `{name}` appears twice on the same element"),
-                        span: aspan,
-                    });
-                }
-                attrs.push(Attr {
-                    name,
-                    value,
-                    span: aspan,
-                    written: true,
-                });
-            } else if matches!(self.peek_kind(), TokenKind::Ident(name) if name == "autofocus") {
-                let aspan = self.next().span;
-                if attrs.iter().any(|a| a.name == "autofocus") {
-                    return self.err(
-                        "syntax-duplicate-attr",
-                        "attribute `autofocus` appears twice",
-                    );
-                }
-                attrs.push(Attr {
-                    name: "autofocus".into(),
-                    value: Expr::Bool(true, aspan),
-                    span: aspan,
-                    written: true,
-                });
-            } else if continuation {
-                return self.err(
-                    "syntax-expected-attr",
-                    format!(
-                        "a continued attribute line holds `name=value` pairs only, found {}",
-                        describe(self.peek_kind())
-                    ),
-                );
-            } else {
-                let start = self.pos;
-                let value = self.expr().map_err(|error| {
-                    self.view_write_error(error, element, start, positional.is_empty())
-                })?;
-                positional.push(value);
             }
         }
-        Ok(())
-    }
-
-    /// An attribute's value. A negation of a lone number, as the whole value,
-    /// is the negative literal (`min=-40`, `margin-top=-8`, `step=-0.5`,
-    /// `min=-1e300`; the formatter's `- 1` is the same), the number it is, as
-    /// the positive one is: every place that reads a literal number reads it,
-    /// it is a constant in the plan, and `margin-top=-8px` is the unquoted
-    /// length it is. Anything else is the expression it was: `a - b`, `-x`,
-    /// `-(1 + 2)`, `-8 + a`. A `-exact-` name is no `-`: the lexer makes one
-    /// token of it where it is an attribute's name, and a string holds it
-    /// anywhere else.
-    fn attr_value(&mut self) -> R<Expr> {
-        let start = self.pos;
-        Ok(match self.expr()? {
-            Expr::Unary(UnOp::Neg, inner, minus) => match *inner {
-                Expr::Number(n, at) => {
-                    let span = Span {
-                        end_col: if at.line == minus.line {
-                            at.end_col
-                        } else {
-                            minus.end_col
-                        },
-                        ..minus
-                    };
-                    let mut expr = Expr::Number(-n, span);
-                    self.record_expression(start, &mut expr);
-                    expr
-                }
-                inner => Expr::Unary(UnOp::Neg, Box::new(inner), minus),
-            },
-            other => other,
-        })
-    }
-
-    /// `width=10px` lexes as the number `10` and then a name `px` written
-    /// against it: say it is a string rather than let `px` be an unknown name.
-    fn unquoted_unit(&self, attr: &str, value: &Expr) -> R<()> {
-        let (Expr::Number(n, at), TokenKind::Ident(unit)) = (value, self.peek_kind()) else {
-            return Ok(());
-        };
-        let next = self.peek().span;
-        if next.line != at.line || next.col != at.end_col {
-            return Ok(());
-        }
-        Err(SyntaxError {
-            id: "syntax-unquoted-length",
-            message: format!(
-                "`{attr}={n}{unit}` needs quotes: a value with a unit is a string, `{attr}=\"{n}{unit}\"` (a bare number is pixels)"
-            ),
-            span: Span { end_col: next.end_col, ..*at },
-        })
-    }
-
-    fn call_args(&mut self) -> R<Vec<Expr>> {
-        let (mut out, mut deepest) = (Vec::new(), 0);
-        while !self.at_punct(")") {
-            let start = self.pos;
-            let mut arg = if let Some(words) = self.dotted_name_ahead() {
-                self.dotted_arg(words)?
-            } else if matches!(self.peek_kind(), TokenKind::Ident(_))
-                && matches!(self.peek2(), TokenKind::Punct("=" | ":"))
-            {
-                let (name, span) = self.field_name()?;
-                if self.at_punct(":") {
-                    return self.err(
-                        "syntax-named-argument",
-                        format!("named arguments use `{name}=value`, not `{name}: value`"),
-                    );
-                }
-                self.expect_punct("=")?;
-                let value = self.expr()?;
-                self.last += 1;
-                Expr::NamedArg(name, Box::new(value), span)
-            } else if self.arrow_ahead() {
-                self.arrow()?
-            } else {
-                self.expr()?
-            };
-            if matches!(arg, Expr::NamedArg(..)) {
-                self.record_expression(start, &mut arg);
-            }
-            deepest = deepest.max(self.last);
-            out.push(arg);
-            if !self.eat_punct(",") {
-                break;
-            }
-        }
-        self.expect_punct(")")?;
-        self.last = deepest;
-        Ok(out)
     }
 }
 

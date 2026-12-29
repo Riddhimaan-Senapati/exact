@@ -2,6 +2,7 @@
 //! the end of the repeated site even when it is empty or has a trailing sibling.
 use super::*;
 use crate::splices::{coalesce_splices, PendingSplices, TurnSplices};
+use crate::SmallSort;
 impl Turn<'_> {
     /// Positions from the root to this node in the turn's candidate child orders.
     pub fn document_order(&self, mut id: SlotId) -> Result<Vec<u32>, CoreFault> {
@@ -10,8 +11,7 @@ impl Turn<'_> {
             let children = self
                 .session
                 .keyed
-                .parents
-                .get(parent.bits())
+                .child_order(parent)
                 .ok_or(CoreFault::InvalidPlan)?;
             order.push(children.rank_rendered(id)?);
             id = parent;
@@ -22,12 +22,24 @@ impl Turn<'_> {
 }
 
 impl Collections {
-    pub(crate) fn children(&mut self, p: SlotId) -> &mut CountedOrderTree {
-        if self.parents.get(p.bits()).is_none() {
-            self.parents
-                .put(p.bits(), CountedOrderTree::new(self.orders.clone()))
-        }
-        self.parents.get_mut(p.bits()).unwrap()
+    // A declared parent with no other children can use the source order
+    // directly. Its trailing site marker contributes no rendered width.
+    fn child_order(&self, p: SlotId) -> Option<&CountedOrderTree> {
+        self.parents
+            .get(p.bits())
+            .or_else(|| self.get(p).map(|c| &c.order))
+    }
+    pub(crate) fn children(&mut self, p: SlotId) -> Result<&mut CountedOrderTree, CoreFault> {
+        let orders = &self.orders;
+        let items = &self.items;
+        self.parents.get_or_insert_with(p.bits(), || {
+            let Some(collection) = Self::lookup(items, p) else {
+                return Ok(CountedOrderTree::new(orders.clone()));
+            };
+            let mut order = collection.order.try_clone()?;
+            order.insert_in_turn(order.len(), p, 0)?;
+            Ok(order)
+        })
     }
 }
 fn cut(index: u32, remove: u32) -> SpliceEdit {
@@ -54,6 +66,59 @@ impl CoreSession {
         let batch = self.scratch.splices.last_mut().unwrap();
         batch.edits.append(edits)
     }
+    // Sort references, leaving the turn buffer in journal order. Each parent
+    // gets one composition, in the order its edits were staged.
+    pub(crate) fn apply_splices(
+        &mut self,
+        epoch: u64,
+        reader: &mut crate::scene_delta::ReaderProjection,
+        pending: &mut crate::scene_delta::Pending,
+    ) -> Result<(), CoreFault> {
+        let batches = &self.scratch.splices;
+        let base = self.scene.splice_base();
+        if batches.iter().any(|batch| batch.base != base) {
+            return Err(CoreFault::StaleBase);
+        }
+        match batches.as_slice() {
+            [] => return Ok(()),
+            [batch] => {
+                return pending.splice(
+                    batch,
+                    reader,
+                    epoch,
+                    #[cfg(debug_assertions)]
+                    &mut self.counters,
+                )
+            }
+            _ => {}
+        }
+        let mut order = Vec::new();
+        order.try_reserve_exact(batches.len())?;
+        order.extend(
+            batches
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (b.parent.bits(), i)),
+        );
+        order.small_sort();
+        let mut slices: Vec<&[SpliceEdit]> = Vec::new();
+        for group in order.chunk_by(|a, b| a.0 == b.0) {
+            let parent = batches[group[0].1].parent;
+            slices.clear();
+            slices.try_reserve(group.len())?;
+            slices.extend(group.iter().map(|&(_, i)| &*batches[i].edits));
+            pending.splice_batches(
+                base,
+                parent,
+                &slices,
+                reader,
+                epoch,
+                #[cfg(debug_assertions)]
+                &mut self.counters,
+            )?;
+        }
+        Ok(())
+    }
     /// Whether the turn's splices leave some parent's child order other than the reader's,
     /// each parent's batches composed from the order the turn began with
     /// (`1190/quiet-head`). A parent whose children grow or shrink has changed.
@@ -71,7 +136,7 @@ impl CoreSession {
                 .enumerate()
                 .map(|(i, b)| (b.parent.bits(), i)),
         );
-        parents.sort_unstable();
+        parents.small_sort();
         for group in parents.chunk_by(|a, b| a.0 == b.0) {
             let grows = |&(_, i): &(u64, usize)| {
                 let grows = |e: &SpliceEdit| match e {
@@ -113,19 +178,37 @@ impl CoreSession {
         &mut self,
         p: SlotId,
         id: SlotId,
-        before: Option<SlotId>,
+        before: Option<&mut InsertPoint>,
     ) -> Result<(), CoreFault> {
         self.scratch.journal.before_keyed(&self.keyed)?;
-        let order = self.keyed.children(p);
-        let at = match before {
-            Some(anchor) => order.rank_logical(anchor)?,
+        if matches!(before.as_deref(),Some(InsertPoint::Before(anchor)) if *anchor == p)
+            && self.keyed.parents.get(p.bits()).is_none()
+        {
+            // The receipt appends each child to the source order just after mounting it.
+            let index = self.keyed.get(p).ok_or(CoreFault::InvalidPlan)?.order.len();
+            return self.stage_insert(p, index, id);
+        }
+        let order = self.keyed.children(p)?;
+        let at = match before.as_deref() {
+            Some(InsertPoint::Before(anchor)) => order.rank_logical(*anchor)?,
+            Some(InsertPoint::Next { at, .. }) => *at,
             None => order.len(),
         };
         let index = order.insert_in_turn(at, id, 1)?;
         // Mount appended the physical box. Only a following rendered sibling
         // changes its placement; a trailing zero-width site is already in place.
-        if index + 1 < order.rendered_len() {
-            let next = order.select_rendered(index + 1)?.0;
+        let following = match before.as_deref() {
+            Some(InsertPoint::Next { following, .. }) => *following,
+            _ if index + 1 < order.rendered_len() => Some(order.select_rendered(index + 1)?.0),
+            _ => None,
+        };
+        if let Some(point) = before {
+            *point = InsertPoint::Next {
+                at: at + 1,
+                following,
+            };
+        }
+        if let Some(next) = following {
             self.layout.place_before(
                 id,
                 p,
@@ -135,6 +218,10 @@ impl CoreSession {
                 &mut self.layout_links.driver,
             )?;
         }
+        self.stage_insert(p, index, id)
+    }
+
+    fn stage_insert(&mut self, p: SlotId, index: u32, id: SlotId) -> Result<(), CoreFault> {
         let previous = self
             .scratch
             .splices
@@ -169,7 +256,7 @@ impl CoreSession {
         anchor: SlotId,
         forward: Option<bool>,
     ) -> Result<(), CoreFault> {
-        let order = self.keyed.children(p);
+        let order = self.keyed.children(p)?;
         let old = order.rank_logical(id)?;
         let target = order.rank_logical(anchor)?;
         let to = target - u32::from(old < target);
@@ -213,35 +300,58 @@ impl CoreSession {
         &mut self,
         parent: SlotId,
         edits: &[KeyedEdit],
+        positioned: bool,
     ) -> Result<usize, CoreFault> {
         if !matches!(edits, [KeyedEdit::Delete(_), KeyedEdit::Delete(_), ..]) {
             return Ok(0);
         }
         let mut detached = 0;
         let (mut start, mut len) = (0, 0);
-        for edit in edits {
-            let KeyedEdit::Delete(id) = *edit else { break };
-            if self.layout.parent(id) != Ok(Some(parent)) {
+        let mut ids = [SlotId::initial(0); crate::order_tree::FANOUT];
+        for chunk in edits.chunks(ids.len()) {
+            let mut count = 0;
+            for edit in chunk {
+                let KeyedEdit::Delete(id) = *edit else { break };
+                if self.layout.parent(id) != Ok(Some(parent)) {
+                    break;
+                }
+                ids[count] = id;
+                count += 1;
+            }
+            // Position bindings must still see each intermediate collection.
+            if !positioned {
+                let order = &mut self.keyed.edit(parent).order;
+                let mut rows = &ids[..count];
+                while !rows.is_empty() {
+                    let (_, n) = order.remove_rows(rows)?;
+                    rows = &rows[n..];
+                }
+            }
+            let mut rows = &ids[..count];
+            while !rows.is_empty() {
+                let (index, n) = self.keyed.children(parent)?.remove_rows(rows)?;
+                if len > 0 && index != start {
+                    self.stage_children(parent, [cut(start, len)])?;
+                    len = 0;
+                }
+                // Check each handle at its original position before the cut.
+                start = index;
+                for &handle in &rows[..n] {
+                    self.stage_children(
+                        parent,
+                        [SpliceEdit::Require {
+                            index: start + len,
+                            handle,
+                        }],
+                    )?;
+                    len += 1;
+                }
+                rows = &rows[n..];
+            }
+            detached += count;
+            if count < chunk.len() {
                 break;
             }
-            let (index, width) = self.keyed.children(parent).remove_in_turn(id)?;
-            debug_assert_eq!(width, 1);
-            if len > 0 && index != start {
-                self.stage_children(parent, [cut(start, len)])?;
-                len = 0;
-            }
-            // In the mixed order each removal exposes its successor at the same
-            // index. The reader checks all the handles before cutting the run.
-            start = index;
-            self.stage_children(
-                parent,
-                [SpliceEdit::Require {
-                    index: start + len,
-                    handle: id,
-                }],
-            )?;
-            len += 1;
-            detached += 1;
         }
         if len > 0 {
             self.stage_children(parent, [cut(start, len)])?;
@@ -254,17 +364,14 @@ impl CoreSession {
         handled_parent: Option<SlotId>,
     ) -> Result<(), CoreFault> {
         let parent = self.layout.parent(id).ok().flatten();
-        if parent.is_none()
-            && self.keyed.parents.get(id.bits()).is_none()
-            && self.window(id).is_none()
-        {
+        if parent.is_none() && self.keyed.child_order(id).is_none() && self.window(id).is_none() {
             return Ok(());
         }
         self.scratch.journal.before_keyed(&self.keyed)?;
         self.keyed.windows.remove(id.bits());
         // Skip a parent whose order was staged as a run or will be cleared as it leaves.
         if let Some(p) = parent.filter(|p| Some(*p) != handled_parent) {
-            let order = self.keyed.children(p);
+            let order = self.keyed.children(p)?;
             let (index, remove) = order.remove_in_turn(id)?;
             self.stage_children(
                 p,
@@ -274,13 +381,13 @@ impl CoreSession {
                 ],
             )?;
         }
-        if let Some(order) = self.keyed.parents.get(id.bits()) {
+        if let Some(order) = self.keyed.child_order(id) {
             let remove = order.rendered_len();
             if remove > 0 {
                 self.stage_children(id, [cut(0, remove)])?
             }
             self.keyed.parents.remove(id.bits());
-            self.keyed.items.remove(id.bits());
+            self.keyed.detach(id);
         }
         Ok(())
     }

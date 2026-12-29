@@ -1,8 +1,10 @@
 //! Select the app's carrier when a session needs a new engine.
 use super::*;
-use exact_core_engine::Compiled;
+use contract::PortCompiled;
+use exact_core_engine::{Compiled, SourceSites};
 use origin::PreparedCollection;
-use std::cell::OnceCell;
+use std::borrow::Cow;
+use std::cell::Cell;
 
 /// The session for the app directory `app`, keeping its state under `dir`, as
 /// `exact-session` starts it, or the one already there. Its engine issues app calls only
@@ -40,13 +42,78 @@ pub fn start_app_verifying(
     carrying: impl Into<AppCarriers>,
     verifier: Option<Verifier>,
 ) -> Result<Started, String> {
+    start_app_for(dir, app, hosts, carrying, verifier, None)
+}
+
+/// [`start_app_verifying`], running as `platform` when it names one.
+pub fn start_app_for(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    carrying: impl Into<AppCarriers>,
+    verifier: Option<Verifier>,
+    platform: Option<&'static str>,
+) -> Result<Started, String> {
+    let mode = CompileMode::development(platform);
     begin_prepared(Some(app), dir, hosts, move |app| {
         let app = app.expect("app session");
-        let carriers = carrying.into();
-        let start = (carriers.select_startup)(app)?;
-        let plan = prepare(app, None, CompileMode::Development, &carriers)?;
-        Ok(move |begun, ready| start(begun, ready, verifier, carriers, plan))
+        let mut carriers = carrying.into();
+        carriers.select(app)?;
+        let plan = prepare(app, None, mode, &carriers, None)?;
+        Ok(move |mut begun: Begun, ready| {
+            begun.verifier = verifier;
+            begun.compile_mode = mode;
+            let local = development(&begun, carriers, plan);
+            begun.started(ready, local);
+        })
     })
+}
+
+/// The host that runs the app in its own engine. The preview refuses styles that only such a
+/// host draws, so its session starts without the preview.
+pub(super) fn own_engine(host: Option<&str>) -> Option<&str> {
+    let host = host.filter(|host| crate::is_web(host) || crate::is_ios(host))?;
+    host.split('#').next()
+}
+
+/// Web, iOS and verification supply their own engines. Start the portable preview
+/// only when an operation needs it, using the sources at that point.
+pub fn start_deferred(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    builder: cli::AppBuilder,
+    verifier: Verifier,
+) -> Result<Started, String> {
+    begin(Some(app), dir, hosts, move |mut begun, ready| {
+        if let Err(why) = begun.prepare_dir() {
+            return drop(ready.send(Err(why)));
+        }
+        begun.verifier = Some(verifier);
+        let _ = ready.send(Ok(()));
+        serve(begun, None, Some(&move |s| demand(s, builder)));
+    })
+}
+
+/// Refuses an app that does not compile, as [`start_app`] does before it starts a session.
+pub fn compiles(app: &Path) -> Result<(), String> {
+    let compiled = suite_source(app, CompileMode::Development);
+    compiled.map(drop).map_err(|error| error.to_string())
+}
+
+fn demand(begun: &Begun, builder: cli::AppBuilder) -> Result<Live, String> {
+    let carriers = AppCarriers::with_builder(built_carrier(), builder);
+    let app = begun.app.as_deref().expect("app session");
+    let plan = prepare(app, None, begun.compile_mode, &carriers, None)?;
+    development(begun, carriers, plan)
+}
+
+fn development(begun: &Begun, carriers: AppCarriers, plan: AppPlan) -> Result<Live, String> {
+    let build = SuiteBuild {
+        bundle: carriers.build,
+        ..Default::default()
+    };
+    process(begun, None, carriers, plan, build, app_calls)
 }
 
 pub(super) enum AppPlan {
@@ -54,51 +121,49 @@ pub(super) enum AppPlan {
     Collection(PreparedCollection),
 }
 
+type Mapped = (exact_plan::Plan, contract::SourceMap);
+
+/// Only a missing collection port selects the collection compiler.
+fn ordinary(app: &Path, mode: CompileMode) -> Result<Option<Mapped>, contract::CompileError> {
+    match mode.compile(&test_driver::entry(app)) {
+        Err(error) if error.id == "lower-collection-port" => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+pub(super) fn suite_source(
+    app: &Path,
+    mode: CompileMode,
+) -> Result<PortCompiled, contract::CompileError> {
+    match ordinary(app, mode)? {
+        Some((plan, map)) => Ok(PortCompiled::Ordinary(plan, map)),
+        None => mode.compile_ported(&test_driver::entry(app)),
+    }
+}
+
 fn prepare(
     app: &Path,
     data: Option<PathBuf>,
     mode: CompileMode,
     carriers: &AppCarriers,
+    suite: Option<&SuitePlan>,
 ) -> Result<AppPlan, String> {
-    let entry = crate::test_driver::entry(app);
-    let compiled = match mode {
-        CompileMode::Development | CompileMode::Authored => contract::compile_path_mapped(&entry),
-        CompileMode::Verification => contract::compile_path_for_verification(&entry),
+    let collection = |compiled| {
+        let prepare = carriers
+            .prepare_collection
+            .ok_or(carried::COLLECTION_LINK)?;
+        prepare(app, data, mode, compiled).map(AppPlan::Collection)
+    };
+    let compiled = match suite.map(|s| &s.source) {
+        Some(Source::Shared(plan, map)) => Some((plan.as_ref().clone(), map.clone())),
+        Some(Source::Single(plan)) => Some(plan.take().ok_or("the test plan was already used")?),
+        Some(Source::Collection(app)) => return collection(Some(Arc::clone(app))),
+        None => ordinary(app, mode).map_err(|error| error.to_string())?,
     };
     match compiled {
-        Ok((plan, map)) => Ok(AppPlan::Ordinary(plan, map)),
-        Err(error) if error.id == "lower-collection-port" => {
-            let compile = carriers
-                .prepare_collection
-                .ok_or(carried::COLLECTION_LINK)?;
-            Ok(AppPlan::Collection(compile(app, data, mode)?))
-        }
-        Err(error) => Err(error.to_string()),
+        Some((plan, map)) => Ok(AppPlan::Ordinary(plan, map)),
+        None => collection(None),
     }
-}
-
-pub(super) fn start_process_app(
-    begun: Begun,
-    ready: Ready,
-    verifier: Option<Verifier>,
-    carriers: AppCarriers,
-    plan: AppPlan,
-) {
-    let build = SuiteBuild {
-        bundle: carriers.build,
-        ..Default::default()
-    };
-    start_process(
-        begun,
-        ready,
-        verifier,
-        None,
-        CompileMode::Development,
-        carriers,
-        plan,
-        build,
-        app_calls,
-    );
 }
 
 pub(super) fn app_calls(plain: &CoreEngine, _: &Path) -> bool {
@@ -113,90 +178,89 @@ pub(super) fn start_chosen(
     carrying: Carrying,
     calls: fn(&CoreEngine, &Path) -> bool,
 ) -> Result<Started, String> {
-    begin_prepared(Some(app), dir, hosts, move |app| {
+    begin_session(Some(app), dir, hosts, case.is_some(), move |app| {
         let carriers = carrying.into();
-        let plan = match suite.and_then(SuitePlan::compiled) {
-            Some((plan, map)) => AppPlan::Ordinary(plan.clone(), map.clone()),
-            None => {
-                let plan = prepare(app.expect("app session"), data, mode, &carriers)?;
-                if let (Some(Source::Shared(cell)), AppPlan::Ordinary(plan, map)) =
-                    (suite.map(|s| &s.source), &plan)
-                {
-                    cell.set((plan.clone(), map.clone())).ok();
-                }
-                plan
-            }
-        };
+        let plan = prepare(app.expect("app session"), data, mode, &carriers, suite)?;
         let case = case
             .map(|(case, lines)| case.prepare(&plan, lines))
             .transpose()?;
         let build = suite.map(|s| s.build.clone()).unwrap_or_default();
-        Ok(move |begun, ready| {
-            start_process(begun, ready, None, case, mode, carriers, plan, build, calls)
+        Ok(move |mut begun: Begun, ready| {
+            begun.test_faults = case.as_ref().map(|test| test.faults.clone());
+            begun.compile_mode = mode;
+            let launch = case
+                .as_ref()
+                .filter(|_| matches!(plan, AppPlan::Collection(_)))
+                .and_then(|test| {
+                    use exact_origin_state::time::{Launch, Place};
+                    let mut place = Place::default();
+                    if let Some(locale) = &test.locale {
+                        place.locale.clone_from(locale);
+                    }
+                    let time = test.clock.as_ref().map(|(time, zone)| {
+                        place.time_zone.clone_from(zone);
+                        *time
+                    });
+                    (time.is_some() || test.locale.is_some()).then_some(Launch {
+                        time,
+                        place: Some(place),
+                        ..Launch::NONE
+                    })
+                });
+            let run = || {
+                let live = process(&begun, case, carriers, plan, build, calls);
+                begun.started(ready, live);
+            };
+            if let Some(launch) = launch {
+                exact_origin_state::time::launching_with(launch, run)
+            } else {
+                run()
+            }
         })
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_process(
-    mut begun: Begun,
-    ready: Ready,
-    verifier: Option<Verifier>,
+fn process(
+    begun: &Begun,
     case: Option<test_driver::Case>,
-    mode: CompileMode,
     carriers: AppCarriers,
     plan: AppPlan,
     build: SuiteBuild,
     calls: fn(&CoreEngine, &Path) -> bool,
-) {
+) -> Result<Live, String> {
     let app = begun.app.clone().expect("app session");
-    drop(carriers.module);
-    begun.verifier = verifier;
-    begun.test_faults = case.as_ref().map(|test| test.faults.clone());
-    begun.compile_mode = mode;
-    let clock = case.as_ref().and_then(|test| test.clock.as_ref());
+    let mode = begun.compile_mode;
     let (plan, map) = match plan {
         AppPlan::Ordinary(plan, map) => (plan, map),
         AppPlan::Collection(mut prepared) => {
             prepared.offline_images = build.offline_images;
-            if let Some(start) = carriers.origin {
-                let boot = || start(begun, ready, &app, prepared, carriers.process);
-                if let Some((time, zone)) = clock {
-                    use exact_origin_state::time::{launching_with, Launch, Place};
-                    let launch = Launch {
-                        time: Some(*time),
-                        place: Some(Place {
-                            time_zone: zone.clone(),
-                            ..Place::default()
-                        }),
-                        ..Launch::NONE
-                    };
-                    return launching_with(launch, boot);
-                }
-                return boot();
-            }
-            return ready
-                .send(Err(carried::COLLECTION_LINK.into()))
-                .unwrap_or(());
+            let start = carriers.origin.ok_or(carried::COLLECTION_LINK)?;
+            return start(begun, &app, prepared, carriers, build);
         }
     };
-    let compiled = match Compiled::mapped(plan, &map, app.clone()) {
-        Ok(compiled) => compiled,
-        Err(e) => return ready.send(Err(e)).unwrap_or(()),
-    };
+    if !mode.is_authored() {
+        map.admit_hostless_calls()?;
+    }
+    let read = || SourceSites::read(&plan, &map);
+    let sites =
+        (build.sites.as_ref()).map_or_else(read, |shared| shared.get_or_init(read).clone())?;
+    let compiled = Compiled::with_sites(plan, sites, app.clone());
     let session = identity(&app);
-    let engine = match build.host {
+    let mut engine = match build.host {
         Some(build) => build(&compiled.plan().encode(), session),
         None => mode.start(&compiled, session),
-    };
-    let mut engine = match engine {
-        Ok(engine) => engine,
-        Err(e) => return ready.send(Err(e)).unwrap_or(()),
-    };
+    }
+    .map_err(|why| build.refusals(why, &app, compiled.plan(), &map, mode))?;
     if build.offline_images {
         engine.test_offline_images();
     }
-    if let Some((time, zone)) = clock {
+    if let Some(locale) = case.as_ref().and_then(|test| test.locale.as_ref()) {
+        engine.update_host_facts(|facts| {
+            facts.locale.clone_from(locale);
+            facts.resolved_locale.clone_from(locale);
+        });
+    }
+    if let Some((time, zone)) = case.as_ref().and_then(|test| test.clock.as_ref()) {
         engine.update_host_facts(|facts| {
             facts.epoch_at_zero = time.epoch_at_zero;
             facts.utc_offset = time.utc_offset;
@@ -206,51 +270,50 @@ fn start_process(
     if let Some(store) = case.and_then(|test| test.settings) {
         engine.set_root_settings(store);
     }
-    if let Err(why) = begun.prepare_dir() {
-        return drop(ready.send(Err(why)));
-    }
+    begun.prepare_dir()?;
     let carried = if !calls(&engine, &app) {
         None
+    } else if let Some(module) = carriers.module {
+        let carrier = module(&app, compiled.plan())?;
+        carried::arm_session(&carrier, begun.tell.clone());
+        Some(carrier)
     } else {
-        match build.worker(&app, compiled.plan(), &map) {
-            Ok(Some(worker)) => Some(carried::inline_carrier(worker, begun.tell.clone())),
-            Ok(None) => Some(carry((carriers.process)(&app), begun.tell.clone())),
-            Err(why) => return drop(ready.send(Err(why))),
-        }
+        let tell = begun.tell.clone();
+        let faults = begun.test_faults.as_ref();
+        let inline = build.carrier(&app, compiled.plan(), &map, faults, mode, tell.clone())?;
+        Some(inline.unwrap_or_else(|| carry((carriers.process)(&app), tell)))
     };
-    drop(map);
-    drop(compiled);
-    let _ = ready.send(Ok(()));
-    begun.run(engine, Box::new(move || mode.engine(&app)), carried)
+    Ok(begun.live(engine, Box::new(move || mode.engine(&app)), carried))
 }
 
 pub type HostEngine = fn(&[u8], u64) -> Result<CoreEngine, String>;
 
-/// One test file shares only its ordinary compilation. Collections prepare their
-/// own storage and validate its location on each launch.
+/// Tests share their compilation. Each launch validates and opens its own store.
 pub struct SuitePlan<'a> {
     source: Source<'a>,
-    build: SuiteBuild,
+    pub(super) build: SuiteBuild,
 }
 
 enum Source<'a> {
-    Single,
-    Shared(OnceCell<(exact_plan::Plan, contract::SourceMap)>),
-    Verified(&'a exact_plan::Plan, contract::SourceMap),
+    Single(Cell<Option<Mapped>>),
+    Shared(Cow<'a, exact_plan::Plan>, contract::SourceMap),
+    Collection(Arc<contract::CompiledCollection>),
 }
 
 impl<'a> SuitePlan<'a> {
-    pub fn with_offline_images(mut self, offline: bool) -> Self {
-        self.build.offline_images = offline;
+    /// Create a new package provider for each authored session and counterexample replay.
+    /// Run sessions from this plan one at a time so the verifier reads the current model.
+    pub fn with_native_sessions(
+        mut self,
+        open: impl Fn() -> test_driver::NativeAnswers + Send + Sync + 'static,
+    ) -> Self {
+        self.build.native = Some(Arc::new(open));
         self
     }
 
-    fn compiled(&self) -> Option<(&exact_plan::Plan, &contract::SourceMap)> {
-        match &self.source {
-            Source::Single => None,
-            Source::Shared(cell) => cell.get().map(|(plan, map)| (plan, map)),
-            Source::Verified(plan, map) => Some((plan, map)),
-        }
+    pub fn with_offline_images(mut self, offline: bool) -> Self {
+        self.build.offline_images = offline;
+        self
     }
 
     /// Bind authored sessions and the walk to the same compilation.
@@ -261,33 +324,83 @@ impl<'a> SuitePlan<'a> {
         host: Option<HostEngine>,
     ) -> Self {
         Self {
-            source: Source::Verified(plan, map),
+            source: Source::Shared(Cow::Borrowed(plan), map),
             build: SuiteBuild {
                 host,
+                native: None,
                 offline_images: false,
                 bundle: build,
                 cache: Some(Default::default()),
+                sites: Some(Default::default()),
             },
         }
     }
 
-    pub fn module_worker(&self, app: &Path) -> Result<Option<carried::ModuleWorker>, String> {
-        let (plan, map) = self.compiled().ok_or("missing suite plan")?;
-        self.build.worker(app, plan, map)
+    pub fn has_streams(&self) -> Result<bool, String> {
+        let Source::Shared(plan, map) = &self.source else {
+            return Err("missing suite plan".into());
+        };
+        let streams = map.event_streams()?;
+        for (name, spec) in streams {
+            spec.resolve(plan, name)?;
+        }
+        Ok(!streams.is_empty() || crate::state::streams::local_streams(plan).next().is_some())
     }
 
-    pub(super) fn new(shared: bool, build: Option<crate::cli::AppBuilder>) -> Self {
+    pub fn module_worker(&self, app: &Path) -> Result<Option<carried::ModuleWorker>, String> {
+        self.worker(app, None)
+    }
+
+    /// As [`Self::module_worker`], with `native` answering the package calls from app.ts. The
+    /// caller owns the provider's state: it resets the state on replay and includes it in the
+    /// walk's state key. A provider makes no claim about protocol coverage.
+    pub fn module_worker_with_native(
+        &self,
+        app: &Path,
+        native: test_driver::NativeAnswers,
+    ) -> Result<Option<carried::ModuleWorker>, String> {
+        self.worker(app, Some(native))
+    }
+
+    fn worker(
+        &self,
+        app: &Path,
+        native: Option<test_driver::NativeAnswers>,
+    ) -> Result<Option<carried::ModuleWorker>, String> {
+        let Source::Shared(plan, map) = &self.source else {
+            return Err("missing suite plan".into());
+        };
+        map.admit_hostless_calls()?;
+        self.build.worker(app, plan, map, native)
+    }
+
+    /// `None` when only one session may open the build.
+    pub(super) fn shared_plan(&self) -> Option<&exact_plan::Plan> {
+        match &self.source {
+            Source::Shared(plan, _) => Some(plan),
+            Source::Collection(app) => Some(app.plan.plan()),
+            Source::Single(_) => None,
+        }
+    }
+
+    pub(super) fn new(
+        compiled: PortCompiled,
+        shared: bool,
+        build: Option<crate::cli::AppBuilder>,
+    ) -> Self {
         Self {
-            source: if shared {
-                Source::Shared(OnceCell::new())
-            } else {
-                Source::Single
+            source: match compiled {
+                PortCompiled::Ordinary(plan, map) if shared => {
+                    Source::Shared(Cow::Owned(plan), map)
+                }
+                PortCompiled::Ordinary(plan, map) => Source::Single(Cell::new(Some((plan, map)))),
+                PortCompiled::Collection(app) => Source::Collection(Arc::new(app)),
             },
             build: SuiteBuild {
-                host: None,
-                offline_images: false,
                 bundle: build,
                 cache: shared.then(Default::default),
+                sites: shared.then(Default::default),
+                ..Default::default()
             },
         }
     }
@@ -295,10 +408,12 @@ impl<'a> SuitePlan<'a> {
 
 #[derive(Clone, Default)]
 pub(super) struct SuiteBuild {
+    pub native: Option<Arc<dyn Fn() -> test_driver::NativeAnswers + Send + Sync>>,
     host: Option<HostEngine>,
     offline_images: bool,
     pub bundle: Option<crate::cli::AppBuilder>,
     pub cache: Option<Arc<std::sync::OnceLock<Result<carried::Module, String>>>>,
+    sites: Option<Arc<std::sync::OnceLock<Result<SourceSites, String>>>>,
 }
 
 type Chosen<'a> = (
@@ -308,3 +423,38 @@ type Chosen<'a> = (
     Option<PathBuf>,
     CompileMode,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sessions_of_a_suite_share_what_they_keep_of_the_source_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = "component App\n  view\n    text \"Hello\" testId=\"title\"\n";
+        std::fs::write(dir.path().join("app.contract"), app).unwrap();
+        let mode = CompileMode::Authored;
+        let suite = SuitePlan::new(suite_source(dir.path(), mode).unwrap(), true, None);
+        let sites = suite.build.sites.clone().unwrap();
+        assert!(sites.get().is_none());
+        let carrying = crate::built_carrier();
+        let app = test_driver::TestApp {
+            suite: Some(&suite),
+            ..test_driver::TestApp::new(dir.path(), &carrying)
+        };
+        let test = "test \"greets\"\n  expect text \"title\" == \"Hello\"\n";
+        for test in test_driver::parse(dir.path(), test, mode).unwrap() {
+            app.authored(&test).unwrap();
+        }
+        assert!(sites.get().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_host_with_its_own_engine_starts_without_the_preview() {
+        let engine = |host| super::own_engine(Some(host));
+        assert_eq!(engine("ios"), Some("ios"));
+        assert_eq!(engine("web#detail"), Some("web"));
+        assert_eq!(engine("android"), None);
+        assert_eq!(super::own_engine(None), None);
+    }
+}

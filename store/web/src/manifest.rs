@@ -1,4 +1,4 @@
-use super::format::{checksum, damage, file_error, header, kind, u32_at, u64_at};
+use super::format::{checksum, damage, file_error, kind, u32_at, u64_at, Fields};
 use super::run;
 #[cfg(test)]
 use crate::checks::Defect;
@@ -190,23 +190,26 @@ pub(crate) fn write(
     slot: FileNumber,
     manifest: Manifest,
 ) -> Result<(), Refusal> {
-    let mut bytes = header(1);
-    bytes.extend(manifest.generation.to_le_bytes());
-    bytes.extend(manifest.epoch.to_le_bytes());
-    bytes.extend(manifest.next.to_le_bytes());
-    bytes.extend((manifest.runs().count() as u32).to_le_bytes());
-    for run in manifest.runs() {
-        bytes.extend(run.number.to_le_bytes());
-        bytes.extend(run.length.to_le_bytes());
-        bytes.extend(run.checksum.to_le_bytes());
+    let mut bytes = [0; MAX_BYTES];
+    let mut fields = Fields::new(&mut bytes);
+    fields.header(1);
+    fields.put(&manifest.generation.to_le_bytes());
+    fields.put(&manifest.epoch.to_le_bytes());
+    fields.put(&manifest.next.to_le_bytes());
+    let runs = manifest.runs.iter().flatten();
+    fields.put(&(runs.clone().count() as u32).to_le_bytes());
+    for run in runs {
+        fields.put(&run.number.to_le_bytes());
+        fields.put(&run.length.to_le_bytes());
+        fields.put(&run.checksum.to_le_bytes());
     }
-    let count = u32::from(manifest.log.is_some()) + u32::from(manifest.frozen.is_some());
-    bytes.extend(count.to_le_bytes());
-    for log in [manifest.frozen, manifest.log].into_iter().flatten() {
-        bytes.extend(log.to_le_bytes());
+    let logs = [manifest.frozen, manifest.log];
+    let logs = logs.iter().flatten();
+    fields.put(&(logs.clone().count() as u32).to_le_bytes());
+    for log in logs {
+        fields.put(&log.to_le_bytes());
     }
-    bytes.extend(manifest.first.to_le_bytes());
-    bytes.extend(checksum(&[&bytes]).to_le_bytes());
-    bytes.resize(MAX_BYTES, 0);
+    fields.put(&manifest.first.to_le_bytes());
+    fields.seal(0);
     crate::write_span!(Write, bytes.len(), files.write(slot, 0, &bytes)).map_err(file_error)
 }

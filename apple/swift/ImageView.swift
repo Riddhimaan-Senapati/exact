@@ -1,5 +1,7 @@
 import UIKit
 
+private func variableSymbol<T>(_: String, _: T, _: UIImage.SymbolConfiguration?) -> UIImage? { nil }
+
 final class SceneImageView: UIImageView {
   #if IMAGE_CONTROL_HIT
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -12,8 +14,9 @@ final class SceneImageView: UIImageView {
       return super.point(inside: point, with: event)
     }
   #endif
-  weak var edgeBinding: NSLayoutConstraint?
+  var edgeBindings: [NSLayoutConstraint] = []
   private var backdrop: (UIView, UIImageView)?
+  private var symbolValue: UInt32 = 0
   var imageEdges: UInt32 = 0 {
     didSet { if imageEdges != oldValue { remountEdges() } }
   }
@@ -28,6 +31,17 @@ final class SceneImageView: UIImageView {
   var displayedImage: UIImage? {
     didSet { refreshBitmap() }
   }
+  #if UNIFORM
+    /// The renderer resamples the whole picture, whatever its fit is.
+    private static let wholeFit: UInt32 = 4
+    /// What the renderer draws in place of this view, by the name that the scene gives it.
+    var uniformPicture: (source: String, image: CGImage)? {
+      guard kind != 2, authoredTint == nil, let image = displayedImage,
+        image.renderingMode != .alwaysTemplate, let pixels = image.cgImage
+      else { return nil }
+      return (source, pixels)
+    }
+  #endif
   private func refreshBitmap() {
     lastBlurBounds = bounds.size
     var image = displayedImage
@@ -35,6 +49,9 @@ final class SceneImageView: UIImageView {
       image = blur.render(original, bounds.size, contentMode) ?? original
     }
     if kind == 1, authoredTint != nil { image = image?.withRenderingMode(.alwaysTemplate) }
+    #if UNIFORM
+      if uniformPicture != nil { image = nil }
+    #endif
     if let backdrop { backdrop.1.image = image } else { super.image = image }
   }
   override func didMoveToWindow() {
@@ -46,6 +63,9 @@ final class SceneImageView: UIImageView {
     if imageEdges != 0 { remountEdges() }
   }
   private func remountEdges() {
+    // Offset anchors can outlive the old backdrop during a navigation transition.
+    NSLayoutConstraint.deactivate(edgeBindings)
+    edgeBindings = []
     backdrop?.0.removeFromSuperview()
     backdrop = mountImageEdges(self, imageEdges)
     backdrop?.1.preferredSymbolConfiguration = preferredSymbolConfiguration
@@ -65,20 +85,26 @@ final class SceneImageView: UIImageView {
   private weak var loader: ImageLoader?
   private var interest: (URL, UUID)?
   private var assetInterest: (NSString, UUID)?
-  var hasActiveImageInterest: Bool { interest != nil }
-  var hasDeferredLazyLoad: Bool { deferredLazyLoad }
-  private var deferredLazyLoad = false
+  var hasActiveImageInterest: Bool {
+    interest != nil || (cacheOnlyImage(kind) && assetInterest != nil)
+  }
+  var hasDeferredLazyLoad: Bool { deferredLazySize != nil }
   private var deferredLazySize: CGSize?
   private var lazyLoading = false
   private var identity = UUID()
   private var source = "", label: String?, kind: UInt32 = 0, fit: UInt32 = 0
   var loadedKind: UInt32 { kind }
+  var symbolSource: String { source }
+  var symbolFace: UIImageView { backdrop?.1 ?? self }
   private var symbolFont: UIFont?
   private var pixels = CGSize.zero, natural = CGSize.zero
   var nearbySpec: (url: URL, pixels: CGSize, fit: UInt32, scale: CGFloat)? {
     guard kind == 0, !lazyLoading, pixels != .zero, let url = URL(string: source),
       url.scheme == "https" || url.scheme == "http", url.host != nil
     else { return nil }
+    #if UNIFORM
+      let fit = Self.wholeFit
+    #endif
     return (url, pixels, fit, window?.screen.scale ?? UIScreen.main.scale)
   }
   private var loadPriority: ImagePriority = .visible
@@ -111,11 +137,8 @@ final class SceneImageView: UIImageView {
     }
   #endif
   deinit {
-    let loader = self.loader
-    let interest = self.interest
-    let assetInterest = self.assetInterest
     guard let loader, interest != nil || assetInterest != nil else { return }
-    let cancel = {
+    let cancel = { [interest, assetInterest] in
       if let (url, ticket) = interest { loader.cancel(url, ticket) }
       if let (key, ticket) = assetInterest { loader.cancelAsset(key, ticket) }
     }
@@ -140,12 +163,26 @@ final class SceneImageView: UIImageView {
     fit = 0
     loader = nil
     onNatural = nil
-    deferredLazyLoad = false
     deferredLazySize = nil
     lazyLoading = false
     decodedOnMain = false
     authoredTint = nil
     tintColor = nil
+    clipCorners(from: nil)
+    clearImageScopeTint()
+    clearLoadFailure()
+  }
+  func shows(symbol: String, _ font: UIFont?) -> Bool {
+    symbolFont == font && source.utf8.elementsEqual(symbol.utf8)
+  }
+  /// UIKit draws a symbol again when its image or size changes. A view whose next item shows
+  /// the same symbol keeps both and drops the rest of what the leaving item set. The entering
+  /// item has yet to hear the symbol's size, so its next configuration counts as renewed.
+  func keepRecycledSymbol() {
+    if imageBlur != nil { imageBlur = nil }
+    imageEdges = 0
+    (recycledImage, renewed, label, onNatural) = (true, true, nil, nil)
+    cancelImageRequest()
     clipCorners(from: nil)
     clearImageScopeTint()
     clearLoadFailure()
@@ -170,15 +207,12 @@ final class SceneImageView: UIImageView {
   }
   func cancelImage() {
     cancelImageRequest()
-    (deferredLazyLoad, deferredLazySize) = (false, nil)
+    deferredLazySize = nil
     symbolFont = nil
     (source, displayedImage, pixels, natural) = ("", nil, .zero, .zero)
   }
   func retireImage(keepingDisplay: Bool) {
-    if !keepingDisplay {
-      cancelImage()
-      return
-    }
+    guard keepingDisplay else { return cancelImage() }
     cancelImageRequest()
     loader = nil
     onNatural = nil
@@ -195,9 +229,9 @@ final class SceneImageView: UIImageView {
     loadPriority = priority
     if let (url, ticket) = interest {
       loader?.updatePriority(url, ticket, to: priority)
-    } else if deferredLazyLoad && priority != .behind && kind != 2 {
-      deferredLazyLoad = false
-      let sz = deferredLazySize ?? bounds.size
+    } else if cacheOnlyImage(kind), let (key, ticket) = assetInterest {
+      loader?.updateAssetPriority(key, ticket, to: priority)
+    } else if let sz = deferredLazySize, priority != .behind, kind != 2 {
       deferredLazySize = nil
       requestIfSized(true, in: sz)
     }
@@ -205,7 +239,7 @@ final class SceneImageView: UIImageView {
   func configure(
     source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
     loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,
-    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil
+    symbolFont: UIFont? = nil, symbolValue: UInt32 = 0, onNatural: ((CGSize?) -> Void)? = nil
   ) {
     self.lazyLoading = lazy
     let refit = self.fit != fit
@@ -229,7 +263,8 @@ final class SceneImageView: UIImageView {
     if changed {
       let previous = displayedImage
       let previousSize = natural
-      let retain = !wasRenewed && !source.isEmpty && self.kind != 2 && kind != 2
+      let retain =
+        !wasRenewed && !source.isEmpty && self.kind != 2 && kind != 2 && !cacheOnlyImage(kind)
       cancelImage()
       self.source = source
       self.kind = kind
@@ -240,10 +275,17 @@ final class SceneImageView: UIImageView {
       }
       if source.isEmpty { onNatural?(nil) }
     }
-    if kind == 2 && (changed || self.symbolFont != symbolFont) {
+    let fontChanged = kind == 2 && self.symbolFont != symbolFont
+    if kind == 2, !source.isEmpty, changed || fontChanged || self.symbolValue != symbolValue {
       self.symbolFont = symbolFont
+      self.symbolValue = symbolValue
       let configuration = symbolFont.map { UIImage.SymbolConfiguration(font: $0) }
-      func symbol() -> UIImage? { UIImage(systemName: source, withConfiguration: configuration) }
+      func symbol() -> UIImage? {
+        symbolNamed(source) {
+          variableSymbol($0, symbolValue, configuration)
+            ?? UIImage(systemName: $0, withConfiguration: configuration)
+        }
+      }
       #if VECTORS
         displayedImage = template(initialSize ?? bounds.size) ?? symbol()
       #else
@@ -252,13 +294,20 @@ final class SceneImageView: UIImageView {
       if displayedImage == nil {
         NSLog(
           "Exact refused image: unknown system symbol %@; choose an installed system symbol",
-          source)
+          plainSymbol(source))
       }
-      let size = displayedImage?.size ?? .zero
-      if !source.isEmpty && (changed || size != natural) {
+      var size = displayedImage?.size ?? .zero
+      // Symbols of one font share its line height, so labels below a row of them line up.
+      if let image = displayedImage, image.isSymbolImage {
+        let line = (symbolFont ?? .systemFont(ofSize: UIFont.labelFontSize)).lineHeight
+        size.height = max(size.height, ceil(line * image.scale) / image.scale)
+      }
+      if changed || wasRenewed || (fontChanged && size != natural) {
         natural = size
         onNatural?(displayedImage == nil ? nil : natural)
       }
+    } else if wasRenewed, kind == 2 {
+      onNatural?(natural)
     }
     #if COLOUR_SCOPES
       applyImageTint()
@@ -269,11 +318,11 @@ final class SceneImageView: UIImageView {
     }
   }
   override func layoutSubviews() {
-    if backdrop != nil && edgeBinding?.isActive != true { remountEdges() }
+    if edgeBindings.contains(where: { !$0.isActive }) { remountEdges() }
     super.layoutSubviews()
     #if VECTORS
-      if kind == 2, let resized = template(bounds.size), displayedImage !== resized {
-        displayedImage = resized
+      if kind == 2, !source.isEmpty, let icon = template(bounds.size), displayedImage !== icon {
+        displayedImage = icon
       }
     #endif
     if kind != 2 { requestIfSized(false, in: bounds.size) }
@@ -290,7 +339,7 @@ final class SceneImageView: UIImageView {
     case 5:
       mode =
         natural.width <= bounds.width && natural.height <= bounds.height ? .center : .scaleAspectFit
-    default: mode = .scaleToFill
+    default: mode = displayedImage?.isSymbolImage == true ? .scaleAspectFit : .scaleToFill
     }
     let changed = contentMode != mode
     if changed { contentMode = mode }
@@ -301,17 +350,17 @@ final class SceneImageView: UIImageView {
   }
   private func requestIfSized(_ changed: Bool, in points: CGSize) {
     guard let loader = loader, !source.isEmpty else { return }
-    if lazyLoading && loadPriority == .behind && kind == 0 && displayedImage == nil {
-      deferredLazyLoad = true
-      deferredLazySize = points
-      return
-    }
-    deferredLazyLoad = false
-    deferredLazySize = nil
+    let deferLoad = lazyLoading && loadPriority == .behind && kind == 0 && displayedImage == nil
+    deferredLazySize = deferLoad ? points : nil
+    if deferLoad { return }
     let scale = window?.screen.scale ?? UIScreen.main.scale
-    let size = CGSize(
-      width: max(1, ceil((points.width > 0 ? points.width : 512) * scale)),
-      height: max(1, ceil((points.height > 0 ? points.height : 512) * scale)))
+    #if UNIFORM
+      let (fit, size) = (Self.wholeFit, ImagePixels.whole)
+    #else
+      let size = CGSize(
+        width: max(1, ceil((points.width > 0 ? points.width : 512) * scale)),
+        height: max(1, ceil((points.height > 0 ? points.height : 512) * scale)))
+    #endif
     guard changed || size != pixels else { return }
     if kind == 0 {
       notifyImageMountRequested(from: pixels, to: size, replacing: interest != nil)
@@ -343,6 +392,13 @@ final class SceneImageView: UIImageView {
         guard (error as? URLError)?.code != .cancelled,
           (error as NSError).code != NSURLErrorCancelled
         else { return }
+        if cacheOnlyImage(self.kind) {
+          self.clearLoadFailure()
+          self.displayedImage = nil
+          self.natural = .zero
+          self.onNatural?(nil)
+          return
+        }
         self.onNatural?(nil)
         #if DEVELOPMENT
           self.loadFailure = error.localizedDescription
@@ -354,13 +410,23 @@ final class SceneImageView: UIImageView {
       if let (old, ticket) = interest {
         loader.cancel(old, ticket)
       }
-      interest = (
-        url,
-        loader.load(url, pixels: size, fit: fit, scale: scale, priority: loadPriority, done: finish)
-      )
+      // A decoded hit can finish and bind another source before load returns.
+      interest = (url, expected)
+      loader.load(
+        url, pixels: size, fit: fit, scale: scale, priority: loadPriority, ticket: expected,
+        done: finish)
+    } else if cacheOnlyImage(kind) {
+      if let (key, ticket) = assetInterest { loader.cancelAsset(key, ticket) }
+      guard let url = URL(string: source) else {
+        return finish(.failure(URLError(.badURL)))
+      }
+      let read = loader.loadCachedRemote(
+        url, pixels: size, fit: fit, scale: scale, priority: loadPriority, done: finish)
+      if identity == expected { assetInterest = read }
     } else if kind == 1 {
       if let (key, ticket) = assetInterest { loader.cancelAsset(key, ticket) }
-      assetInterest = loader.loadAsset(source, pixels: size, priority: loadPriority, done: finish)
+      assetInterest = loader.loadAsset(
+        source, pixels: size, fit: fit, priority: loadPriority, done: finish)
     } else if kind == 0 {
       onNatural?(nil)
     }

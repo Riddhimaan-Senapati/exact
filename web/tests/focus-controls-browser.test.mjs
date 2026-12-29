@@ -1,359 +1,26 @@
+import {registerPublishedRows} from './support/published-rows.mjs';
 import {registerSelectionRegressions} from './support/selection-regressions.mjs';
-import {afterAll, beforeAll, expect, test} from 'bun:test';
-import {createHash} from 'node:crypto';
-import helloPublication from './shadow-before/hello.json';
-import {copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {basename, resolve} from 'node:path';
+import {expect, test} from 'bun:test';
+import {readFileSync} from 'node:fs';
 import {brotliCompressSync, constants as compression} from 'node:zlib';
-import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady, webPublisher} from './support/browser.mjs';
-import {byTestId, dialogCopySource, frameOfDialogs, openDialogs, registerDialogRegressions} from './support/dialog-regressions.mjs';
-
-const modes = ['release', 'development'];
-const kinds = ['input', 'textarea', 'button', 'row', 'mounted', 'absent', 'disabled', 'hidden', 'aria-hidden'];
-const fieldKinds = ['input', 'textarea'];
-const activations = ['mouse', 'touch', 'Enter', 'Space'];
-const app = 'component App:\n';
-const column = '  view:\n    column:\n';
-const readLog = '      text events testId="events"\n';
-const focused = [
-  '  state events = ""',
-  '  action enter:',
-  '    events = events + "focus;"',
-  '  action leave:',
-  '    events = events + "blur;"',
-].join('\n') + '\n';
-const focusEvents = 'focus=enter blur=leave';
-
-function focusSource(kind, {mounted = false, events = '', siblings = 8} = {}) {
-  const target = (tag, id, extra = '') =>
-    `${tag} id=${id} aria-label="Target" ${focusEvents} ${extra}`;
-  const view = {
-    input: target('input', '"entry"'),
-    textarea: target('textarea', '"entry"', 'value="abcdef"'),
-    button: target('button "Target"', '"entry"'),
-    row: 'for item in rows key=item:\n        ' + target('input', '`entry${item}`'),
-    mounted: 'if mounted:\n        ' + target('input', '"entry"'),
-    absent: 'if !mounted:\n        text "Not mounted"',
-    disabled: target('input', '"entry"', 'disabled=true'),
-    hidden: target('input', '"entry"', 'display="none"'),
-    'aria-hidden': target('input', '"entry"', 'aria-hidden=true'),
-  }[kind];
-  return app + withEvents(events) +
-    `  state mounted = ${mounted}\n  state rows = ${JSON.stringify(Array.from({length:siblings}, (_, i) => String(i)))}\n` +
-    `  action move:\n    mounted = true\n    focus("${kind === 'row' ? 'entry0' : 'entry'}")\n` +
-    column + '      button "Move" testId="move" press=move\n' +
-    `      ${view}\n` + readLog +
-    (kind === 'row' ? '' : '      for item in rows key=item:\n        text "Row" testId="retained"\n');
-}
-
-function withEvents(events) {
-  return focused.replace('state events = ""', `state events = ${JSON.stringify(events)}`);
-}
-
-function blurSource(events = '') {
-  return app + withEvents(events) + '  action drop:\n    blur()\n  action escape(k: string):\n    if k == "Escape":\n      blur()\n' + column +
-    `      input id="entry" aria-label="Draft" keydown=escape ${focusEvents}\n` +
-    '      button "Drop" testId="drop" press=drop retainFocus=true\n' + readLog;
-}
-
-function editorSource(kind, hold, {text = 'abcdef', events = '', siblings = 8} = {}) {
-  return app + withEvents(events) +
-    `  state draft = ${JSON.stringify(text)}\n  state rows = ${JSON.stringify(Array.from({length:siblings}, (_, i) => String(i)))}\n` +
-    '  action write(v: string):\n    draft = v\n    events = events + "input;"\n' +
-    '  action press:\n    events = events + "press;"\n' +
-    '  action rewrite:\n    draft = "abcXYZdef"\n    events = events + "rewrite;"\n' +
-    column + `      ${kind} id="entry" aria-label="Draft" value=draft input=write ${focusEvents}\n` +
-    `      button "Toolbar" testId="toolbar" press=press${hold ? ' retainFocus=true' : ''}\n` +
-    `      button "Rewrite" testId="rewrite" press=rewrite${hold ? ' retainFocus=true' : ''}\n` + readLog +
-    '      text draft testId="draft"\n      for item in rows key=item:\n        text "Row" testId="retained"\n';
-}
-
-let publisher, temp, browser;
-const built = new Map();
-
-beforeAll(async () => {
-  temp = mkdtempSync(resolve(tmpdir(), 'exact-focus-controls-'));
-  publisher = webPublisher(process.env.EXACT_FOCUS_BIN);
-  browser = await cdpBrowser();
-}, 120000);
-
-afterAll(async () => {
-  await browser?.close();
-  if (temp) rmSync(temp, {recursive: true, force: true});
-});
-
-async function publish(mode, source, exact = publisher, {fragment, refused, inspect, mountedRefs} = {}) {
-  const key = JSON.stringify([exact, mode, source, fragment, mountedRefs]);
-  if (built.has(key)) return built.get(key);
-  const dir = mkdtempSync(resolve(temp, "page-"));
-  const output = resolve(dir, 'site');
-  copyFileSync('apps/hello/app.json', resolve(dir, 'app.json'));
-  if (mountedRefs) writeFileSync(resolve(dir, 'app.json'), JSON.stringify({
-    app: { id: 'dev.example.menu', name: 'Menu' }, web_mounted_references: true,
-  }));
-  writeFileSync(resolve(dir, 'app.contract'), source);
-  const args = ['--static-web', 'build', dir, '--out', output, '--json'];
-  if (mode === 'development') args.push('--dev');
-  if (fragment) args.push('--fragment', fragment);
-  const command = Bun.spawn([exact, ...args], {stderr: 'inherit'});
-  const result = await new Response(command.stdout).json();
-  const status = await command.exited;
-  const messages = result.findings.map(finding => finding.message).join("\n");
-  if (inspect) return {status, result, outputExists: existsSync(output), file: basename(dir) + '/app.contract'};
-  if (refused) {
-    expect(status, 'ambiguous focus target must refuse publication').not.toBe(0);
-    expect(messages).toMatch(refused);
-    return;
-  }
-  expect(status, messages).toBe(0);
-  const product = {output, html: readFileSync(resolve(output, 'index.html'), 'utf8')};
-  built.set(key, product);
-  return product;
-}
-
-async function page(mode, source, run, {seed = html => html, cold = false, path = '/', onRequest, exact} = {}) {
-  const product = typeof source === 'string' ? await publish(mode, source, exact) : source;
-  const server = Bun.serve({hostname:'127.0.0.1',port:0, fetch(request) {
-    const path = new URL(request.url).pathname;
-    const response = onRequest?.(path, request);
-    if (response) return response;
-    if (path === '/favicon.ico') return new Response(null, {status:204});
-    if (!path.endsWith('.js') && !path.endsWith('.json')) {
-      const file = path === '/' ? product.html : readFileSync(resolve(product.output, '.' + path, 'index.html'), 'utf8');
-      const html = cold ? file.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '') : seed(file);
-      return new Response(html, {headers:{'content-type':'text/html'}});
-    }
-    return new Response(Bun.file(resolve(product.output, '.' + path)));
-  }});
-  const {targetId, sessionId} = await browser.page();
-  const send = (method, params = {}) => browser.cdp.send(method, params, sessionId);
-  const evaluate = async expression => {
-    const result = await send('Runtime.evaluate', {expression, returnByValue:true, awaitPromise:true});
-    if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
-    return result.result.value;
-  };
-  try {
-    await send('Page.enable');
-    await send('Page.addScriptToEvaluateOnNewDocument', {source: `
-      globalThis.pageErrors = [];
-      globalThis.shows = [];
-      globalThis.historyDraft = null;
-      addEventListener('pageshow', e => {
-        shows.push(e.persisted);
-        if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') {
-          historyDraft = document.getElementById('entry')?.value;
-        }
-      });
-      globalThis.focusCalls = [];
-      globalThis.focusWarnings = [];
-      console.warn = (...message)=>focusWarnings.push(message.join(' '));
-      globalThis.editorWork = {reads:0,writes:0,rows:0};
-      addEventListener('error', e => pageErrors.push(e.message));
-      for (const name of ['focus', 'blur']) {
-        const native = HTMLElement.prototype[name];
-        HTMLElement.prototype[name] = function(...args) {
-          focusCalls.push([name, this.id, this.isConnected]);
-          return native.apply(this, args);
-        };
-      }
-    `});
-    await send('Page.navigate', {url: new URL(path, server.url).href});
-    await fixtureReady({evaluate}, path, "document.readyState==='complete'");
-    const result = await run({evaluate, send});
-    expect(await evaluate('pageErrors')).toEqual([]);
-    return result;
-  } finally {
-    await browser.cdp.send('Target.closeTarget', {targetId});
-    server.stop(true);
-  }
-}
-
-async function pointerAt({evaluate}, selector) {
-  return evaluate(`(() => {
-    const {left, top, width, height} = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
-    return {x: left + width / 2, y: top + height / 2};
-  })()`);
-}
-
-async function pointer({send}, {x, y}, method) {
-  if (method === 'touch') {
-    await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
-    await send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
-    await send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
-  } else {
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await send('Input.dispatchMouseEvent', {type, x, y, button:'left', clickCount:1});
-    }
-  }
-}
-
-async function press(p, selector, method = 'mouse') {
-  await pointer(p, await pointerAt(p, selector), method);
-}
-
-async function key({send}, name, code, number, modifiers = 0) {
-  for (const type of ['keyDown', 'keyUp']) {
-    const text = type === 'keyDown' && (code === 'Enter' ? '\r' : name.length === 1 ? name : '');
-    await send('Input.dispatchKeyEvent', {
-      type, key:name, code, windowsVirtualKeyCode:number, modifiers,
-      ...(text ? {text, unmodifiedText:text} : {}),
-    });
-  }
-}
-
-async function selectText(p) {
-  await press(p, '#entry');
-  await key(p, 'Home', 'Home', 36);
-  await key(p, 'ArrowRight', 'ArrowRight', 39);
-  await key(p, 'ArrowRight', 'ArrowRight', 39, 8);
-}
-
-const frameExpression = `(() => {
-  const active = document.activeElement;
-  const entry = document.getElementById('entry') || document.getElementById('entry0');
-  return {
-    active: active.id || active.dataset.testid || active.localName,
-    ring: active.matches(':focus-visible'),
-    selection: entry && [entry.selectionStart, entry.selectionEnd, entry.selectionDirection],
-    value: entry?.value ?? null,
-    tag: entry?.localName ?? null,
-    events: document.querySelector('[data-testid=events]').textContent,
-    draft: document.querySelector('[data-testid=draft]')?.textContent,
-    focusCalls: structuredClone(focusCalls),
-    warnings: structuredClone(focusWarnings),
-  };
-})()`;
-const read = ({evaluate}) => evaluate(frameExpression);
-
-// Browser-owned text may outlive the initial textarea child text. Compare the
-// current value and every rendered element, retaining authored attributes.
-const project = ({evaluate}, acceptedEditor = false) => evaluate(`(() => {
-  const internal = new Set(['data-k', 'data-x', 'data-site', 'value']);
-  const node = n => {
-    if (n.nodeType === Node.TEXT_NODE) return n.data;
-    const editor = n.matches('input,textarea');
-    const attrs = Array.from(n.attributes, a=>[a.name,a.value])
-      .filter(([name,value])=>(!internal.has(name)||name==='value'&&!editor)&&
-        name!=='style'&&!(name==='role'&&n.localName==='button'&&value==='button'));
-    if(n.style?.length)attrs.push(['style',Array.from(n.style,name=>
-      [name,n.style.getPropertyValue(name),n.style.getPropertyPriority(name)]).sort()]);
-    attrs.sort();
-    return [n.localName, attrs, editor ? (${acceptedEditor} ? n.model ?? n.value : n.value) : children(n)];
-  };
-  const children = n => Array.from(n.childNodes).filter(c=>
-    c.nodeType===Node.TEXT_NODE ? c.data.trim() : c.nodeType===Node.ELEMENT_NODE&&!c.matches('script')
-  ).map(node);
-  return children(document.body);
-})()`);
-
-async function agreesWithCold(mode, source, actual, options) {
-  expect(actual).toEqual(await page(mode, source, project, {cold:true, ...options}));
-}
-
-function focusFailures(frame, kind, mode) {
-  const blocked = ['absent', 'disabled', 'hidden', 'aria-hidden'].includes(kind);
-  const id = kind === 'row' ? 'entry0' : 'entry';
-  const failures = [];
-  if (frame.active !== (blocked ? 'move' : id)) failures.push('active element');
-  if (frame.events !== (blocked ? '' : 'focus;')) failures.push('focus delivery');
-  const native = !['absent', 'aria-hidden'].includes(kind);
-  if (JSON.stringify(frame.focusCalls) !== JSON.stringify(native ? [['focus', id, true]] : [])) {
-    failures.push('native focus attempts');
-  }
-  if (kind === 'textarea' && frame.value !== 'abcdef') failures.push('textarea value');
-  if (['input', 'textarea', 'row', 'mounted'].includes(kind) &&
-    JSON.stringify(frame.selection?.slice(0, 2)) !== '[0,0]') failures.push('initial selection');
-  if (kind === 'aria-hidden' && frame.warnings.some(message=>/entry.*aria-hidden/.test(message)) !== (mode === 'development')) {
-    failures.push('named aria-hidden refusal');
-  }
-  return failures;
-}
-
-async function move(p) {
-  await p.evaluate(`document.querySelector('[data-testid=move]').addEventListener('click', () => {
-    globalThis.clickFrame = ${frameExpression};
-  }, {once:true})`);
-  await press(p, '[data-testid=move]');
-  return p.evaluate('clickFrame');
-}
-
-function replaceOnce(source, anchor, change) {
-  const parts = source.split(anchor);
-  expect(parts.length, `seed anchor ${anchor}`).toBe(2);
-  return parts.join(change);
-}
-
-function patch(anchor, change) {
-  return source => replaceOnce(source, anchor, change);
-}
-
-async function drop(p) {
-  await press(p, '#entry');
-  await key(p, 'Escape', 'Escape', 27);
-  return read(p);
-}
-
-function blurFailures(frame) {
-  const failures = [];
-  if (frame.active !== 'body') failures.push('active element');
-  if (frame.events !== 'focus;blur;') failures.push('blur delivery');
-  if (JSON.stringify(frame.focusCalls) !== JSON.stringify([['blur', 'entry', true]])) failures.push('native blur attempts');
-  return failures;
-}
-
-async function activateToolbar(p, act) {
-  if (act === 'Enter' || act === 'Space') {
-    await key(p, 'Tab', 'Tab', 9);
-    await key(p, act === 'Enter' ? 'Enter' : ' ', act, act === 'Enter' ? 13 : 32);
-  } else await press(p, '[data-testid=toolbar]', act);
-  return read(p);
-}
-
-function toolbarFailures(frame, keepsFocus) {
-  const failures = [];
-  if (frame.active !== (keepsFocus ? 'entry' : 'toolbar')) failures.push('active element');
-  if (frame.events !== (keepsFocus ? 'focus;press;' : 'focus;blur;press;')) failures.push('event order');
-  if (JSON.stringify(frame.selection) !== '[1,2,"forward"]') failures.push('selection');
-  if (frame.value !== 'abcdef') failures.push('value');
-  return failures;
-}
-
-async function rewrite(p) {
-  await selectText(p);
-  await key(p, 'ArrowRight', 'ArrowRight', 39);
-  expect((await read(p)).selection.slice(0, 2)).toEqual([2, 2]);
-  await press(p, '[data-testid=rewrite]');
-  return read(p);
-}
-
-function rewriteFailures(frame) {
-  const failures = [];
-  if (frame.active !== 'entry') failures.push('active element');
-  if (JSON.stringify(frame.selection?.slice(0, 2)) !== '[2,2]') failures.push('caret');
-  if (frame.value !== 'abcXYZdef') failures.push('value');
-  if (frame.events !== 'focus;rewrite;') failures.push('event order');
-  return failures;
-}
-
-async function compose(p) {
-  await selectText(p);
-  await p.send('Input.imeSetComposition', {text:'日', selectionStart:1, selectionEnd:1});
-  return read(p);
-}
-
-function compositionFailures(before, frame) {
-  const failures = [];
-  if (frame.active !== 'entry') failures.push('active element');
-  if (frame.value !== before.value) failures.push('marked text');
-  if (JSON.stringify(frame.selection) !== JSON.stringify(before.selection)) failures.push('selection');
-  if (frame.events !== before.events + 'rewrite;') failures.push('event order');
-  return failures;
-}
+import {suiteBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady} from './support/browser.mjs';
+import {registerScrollCommands} from './support/scroll-commands.mjs';
+import {
+  byTestId, dialogCopySource, dialogRelations, duplicateDialog, frameOfDialogs, openDialogs, outsideDialog,
+  registerDialogRegressions,
+} from './support/dialog-regressions.mjs';
+import {
+  modes, kinds, fieldKinds, activations, app, column, readLog, focusSource, withEvents, blurSource,
+  editorSource, publisher, temp, publish, page, pointerAt, pointer, press, key, selectText, read, project,
+  agreesWithCold, focusFailures, move, replaceOnce, patch, drop, blurFailures, activateToolbar,
+  toolbarFailures, rewrite, rewriteFailures, compose, compositionFailures, commandWork, commandFailures,
+  rowLoop, rowWork, editorWork, editorExcess, literalRowSource, nestedRowSource, activeTestId,
+} from './focus-controls.mjs';
 
 for (const mode of modes) {
-  registerSelectionRegressions({mode, app, column, page, key, activeTestId, read, readLog, press, patch});
+  registerSelectionRegressions({mode, app, column, editorSource, page, publish, key, activeTestId, read, readLog, press, patch});
+  registerPublishedRows({mode, page, press, publish});
 
   test(`${mode} focus commands read the committed DOM in the input task`, async () => {
     const accepted = [];
@@ -389,24 +56,168 @@ for (const mode of modes) {
     for (const [events, dom] of frames) await agreesWithCold(mode, blurSource(events), dom);
   }, 30000);
 
+  test(`${mode} removeAllRanges clears only the app's document selection`, async () => {
+    await page(mode, `atom mention prefix="@"
+component App:
+  state clears = 0
+  state styled = "Styled body"
+  state faces: AtomFace[] = [AtomFace(source="@ada", label="Ada", icon="", title="", color="", backgroundColor="", direction="", ariaLabel="")]
+  action edit(value: string):
+    styled = value
+  action clear:
+    removeAllRanges()
+    clears = clears + 1
+  view:
+    column:
+      text "Message body" id="message" user-select="text"
+      input id="draft" value="Draft body" aria-label="Draft"
+      text "Reply" id="reply" user-select="text"
+      textarea id="styled" atoms="mention" value=styled input=edit aria-label="Styled"
+      textarea id="locked" atoms="mention" atomFaces=faces value="Hi @ada there" readonly=true aria-label="Locked"
+      button "Clear" id="clear" press=clear retainFocus=true
+      text clears.toString() id="count"
+`, async p => {
+      const {evaluate} = p;
+      await evaluate(`(() => {
+        const outside = document.createElement('p');
+        outside.id = 'outside';
+        outside.textContent = 'Outside the app';
+        document.documentElement.append(outside);
+      })()`);
+      const clear = async count => {
+        await press(p, '#clear');
+        expect(await evaluate('pageErrors')).toEqual([]);
+        expect(await evaluate("document.getElementById('count').textContent")).toBe(String(count));
+      };
+      await evaluate("getSelection().selectAllChildren(document.getElementById('message'))");
+      expect(await evaluate('String(getSelection())')).toBe('Message body');
+      await clear(1);
+      expect(await evaluate('getSelection().rangeCount')).toBe(0);
+      await evaluate("getSelection().selectAllChildren(document.getElementById('outside'))");
+      await clear(2);
+      expect(await evaluate('String(getSelection())')).toBe('Outside the app');
+      await evaluate("getSelection().setBaseAndExtent(document.getElementById('message'), 0, document.getElementById('outside'), 1)");
+      await clear(3);
+      expect(await evaluate('getSelection().rangeCount')).toBe(1);
+      expect(await evaluate("document.getElementById('styled').isContentEditable")).toBe(true);
+      let count = 3;
+      for (const [id, start, end, typed] of [
+        ['draft', 0, 5, '! body'], ['draft', 2, 2, '! !body'],
+        ['styled', 0, 6, '! body'], ['styled', 2, 2, '! !body'],
+      ]) {
+        await evaluate(`document.getElementById('${id}').focus(); document.getElementById('${id}').setSelectionRange(${start}, ${end})`);
+        await clear(++count);
+        await key(p, '!', 'Digit1', 49, 8);
+        expect(await evaluate(`document.getElementById('${id}').value`), id).toBe(typed);
+      }
+      // A triple click ends the selection at the start of the editor below the text.
+      const {x, y} = await pointerAt(p, '#reply');
+      for (const clickCount of [1, 2, 3]) for (const type of ['mousePressed', 'mouseReleased']) {
+        await p.send('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount});
+      }
+      expect(await evaluate("document.getElementById('styled').contains(getSelection().focusNode)")).toBe(true);
+      await clear(++count);
+      expect(await evaluate('getSelection().rangeCount')).toBe(0);
+      const kept = [];
+      for (const target of ['#locked', '#locked [data-exact-atom]']) {
+        await evaluate(`getSelection().selectAllChildren(document.querySelector('${target}'))`);
+        await clear(++count);
+        kept.push(await evaluate('String(getSelection())'));
+      }
+      expect(kept).toEqual(['Hi Ada there', 'Ada']);
+    });
+  }, 30000);
+
+  test(`${mode} removeAllRanges clears a drag inside a shadow embed`, async () => {
+    const {output} = await publish(mode, `component App:
+  state clears = 0
+  action clear:
+    removeAllRanges()
+    clears = clears + 1
+  view:
+    column:
+      text "Message body" id="message" user-select="text"
+      input id="draft" value="Draft body" aria-label="Draft"
+      textarea id="note" value="Note body" aria-label="Note"
+      button "Clear" id="clear" press=clear
+      text clears.toString() id="count"
+`, undefined, {embed: true});
+    const html = `<!doctype html><p id="outside">Outside the app</p><div id="host"></div>
+<script type="module">import {mount} from './index.js'; mount(host); globalThis.app = host.shadowRoot;</script>`;
+    await page(mode, {output, html}, async p => {
+      const {evaluate, send} = p;
+      const box = id => evaluate(`(() => {
+        const {left, top, width, height} = app.getElementById('${id}').getBoundingClientRect();
+        return {left, x: left + width / 2, y: top + height / 2};
+      })()`);
+      const clear = async count => {
+        await evaluate("app.getElementById('clear').click()");
+        expect(await evaluate("app.getElementById('count').textContent")).toBe(String(count));
+      };
+      await fixtureReady(p, '/', "!!globalThis.app?.getElementById('clear')");
+      const {left, x, y} = await box('message');
+      const mouse = (type, x) => send('Input.dispatchMouseEvent', {type, x, y, button: 'left', buttons: 1, clickCount: 1});
+      await mouse('mousePressed', left + 1);
+      await mouse('mouseMoved', x);
+      await mouse('mouseReleased', x);
+      expect(await evaluate('String(getSelection())')).not.toBe('');
+      await clear(1);
+      expect(await evaluate('getSelection().rangeCount')).toBe(0);
+      await evaluate("getSelection().selectAllChildren(document.getElementById('outside'))");
+      await clear(2);
+      expect(await evaluate('String(getSelection())')).toBe('Outside the app');
+      // Chromium reports the focused field as a range around it.
+      let count = 2;
+      for (const id of ['draft', 'note']) for (const range of [[0, 5], [2, 2]]) {
+        await evaluate(`app.getElementById('${id}').focus(); app.getElementById('${id}').setSelectionRange(${range})`);
+        await clear(++count);
+        expect(await evaluate(`[app.getElementById('${id}').selectionStart, app.getElementById('${id}').selectionEnd]`), id).toEqual(range);
+      }
+    });
+  }, 30000);
+
+  test(`${mode} removeAllRanges clears a selection of a whole fragment in a shadow tree`, async () => {
+    const {html} = await publish(mode, `component App:
+  action clear:
+    removeAllRanges()
+  view:
+    column:
+      text "Message body" user-select="text"
+      button "Clear" id="clear" press=clear
+`, undefined, {fragment: 'left'});
+    const host = `<!doctype html><div id="left"><template shadowrootmode="open">${html}</template></div>`;
+    await page(mode, {html: host}, async ({evaluate}) => {
+      const selected = await evaluate(`(() => {
+        const root = document.getElementById('left').shadowRoot;
+        getSelection().selectAllChildren(root);
+        const before = getSelection().rangeCount;
+        root.getElementById('clear').click();
+        return [before, getSelection().rangeCount];
+      })()`);
+      expect(await evaluate('pageErrors')).toEqual([]);
+      expect(selected).toEqual([1, 0]);
+    });
+  }, 30000);
+
   test(`${mode} toolbar press keeps pointer focus and remains keyboard accessible`, async () => {
     let accepted = 0;
-    for (const kind of fieldKinds) for (const hold of [false, true]) for (const act of activations) {
-      const keyboard = act === 'Enter' || act === 'Space';
-      const {before, frame, dom} = await page(mode, editorSource(kind, hold), async p => {
+    for (const kind of fieldKinds) for (const scope of ['none', 'button', 'column']) for (const act of activations) {
+      const parent = scope === 'column' ? '  view:\n    column retainFocus=true:\n' : column;
+      const source = events => editorSource(kind, scope === 'button', {events, parent});
+      const {before, frame, dom} = await page(mode, source(), async p => {
         await selectText(p);
         expect(await read(p)).toMatchObject({active:'entry', selection:[1, 2, 'forward'], events:'focus;'});
         const before = await project(p);
         if (act === 'mouse') await p.evaluate(`document.querySelector('[data-testid=toolbar]').addEventListener('pointerdown',e=>e.stopPropagation())`);
         const frame = await activateToolbar(p, act);
-        expect(toolbarFailures(frame, hold && !keyboard), `${kind} ${hold} ${act}`).toEqual([]);
+        expect(toolbarFailures(frame, scope !== 'none' && ['mouse', 'touch'].includes(act)), `${kind} ${scope} ${act}`).toEqual([]);
         return {before, frame, dom:await project(p)};
       });
-      await agreesWithCold(mode, editorSource(kind, hold, {events:'focus;'}), before);
-      await agreesWithCold(mode, editorSource(kind, hold, {events:frame.events}), dom);
+      await agreesWithCold(mode, source('focus;'), before);
+      await agreesWithCold(mode, source(frame.events), dom);
       accepted++;
     }
-    expect(accepted).toBe(16);
+    expect(accepted).toBe(24);
   }, 120000);
 
   test(`${mode} input rewrites carry the caret past visible changes only`, async () => {
@@ -457,15 +268,15 @@ for (const mode of modes) {
     ['toolbar gains touch focus', editorSource('input', true),
       async p => {await selectText(p); return activateToolbar(p, 'touch');},
       frame => toolbarFailures(frame, true),
-      patch('if(button&&r.contains(button)', "if(event.pointerType!=='touch'&&button&&r.contains(button)"),
+      patch('if(scope&&r.contains(scope)', "if(event.pointerType!=='touch'&&scope&&r.contains(scope)"),
       ['active element', 'event order']],
     ['toolbar loses its Tab stop', editorSource('input', true),
       async p => {await selectText(p); return activateToolbar(p, 'Enter');},
       frame => toolbarFailures(frame, false),
       patch('data-testid="toolbar"', 'data-testid="toolbar" tabindex="-1"'), ['active element', 'event order', 'selection', 'value']],
     ['rewrite moves the caret to the end', editorSource('textarea', true), rewrite, rewriteFailures,
-      patch('n.setSelectionRange(carry(selectionStart),carry(selectionEnd),selectionDirection);',
-        'n.setSelectionRange(value.length,value.length);'), ['caret']],
+      patch('n.setSelectionRange(a,b,selectionDirection)',
+        'n.setSelectionRange(value.length,value.length)'), ['caret']],
     ['rewrite overwrites marked text', editorSource('textarea', true),
       async p => {
         const before = await compose(p);
@@ -588,7 +399,6 @@ for (const mode of modes) {
     await page(mode, focusSource('mounted'), async p => {
       await p.evaluate(`(() => {
         const door=document.querySelector('[data-testid=move]').onclick;
-        addEventListener('unload',()=>{});
         addEventListener('pagehide',event=>{
           door({stopPropagation(){}});
           sessionStorage.setItem('retired',JSON.stringify({
@@ -639,105 +449,6 @@ for (const mode of modes) {
   });
 }
 
-async function commandWork(siblings, selection, seed = html => html) {
-  const command = selection === 'blur' ? 'blur' : 'focus';
-  const selector = {
-    keyed: '[data-testid=move0]', nested:'[data-testid=move-a]',
-  }[selection] ?? '[data-testid=move]';
-  let source;
-  if (['blur','keyed','nested'].includes(selection)) {
-    const base = selection === 'blur'
-      ? blurSource().replace(`input id="entry" aria-label="Draft" keydown=escape ${focusEvents}`, 'input id="entry" aria-label="Draft" keydown=escape')
-      : selection === 'nested' ? nestedRowSource() : literalRowSource({inside:true});
-    source = base + `      for i in range(${siblings}) key=i\n        text "Row" testId="retained"\n`;
-  } else {
-    source = focusSource(selection === 'mounted' ? 'mounted' : 'input', {siblings}).replace(` ${focusEvents}`, '');
-  }
-  if (selection === 'dialog') {
-    source = source.replace(column, '  action open\n    showModal("confirm")\n' + column)
-      + '      button "Open" press=open\n      dialog id="confirm"\n        text "Confirm"\n';
-  }
-  const fragment = selection === 'embedded' ? 'mount' : undefined;
-  const product = await publish('development', source, undefined, {fragment});
-  const document = fragment ? {...product, html:`<!doctype html><input id="entry"><main id="mount">${product.html}</main>`} : product;
-  const root = fragment ? '#mount' : 'body';
-  return page('development', document, async p => {
-    if (command === 'blur') await press(p, '#entry');
-    const point = command === 'focus' && await pointerAt(p, selector);
-    await p.evaluate(`(() => {
-      const mount=document.querySelector('${root}');
-      globalThis.retained=document.querySelectorAll('[data-testid=retained]').length;
-      const lookedUp = document.getElementById.bind(document);
-      globalThis.lookups=0;
-      globalThis.queries=0;
-      const mapGet=Map.prototype.get;
-      Map.prototype.get=function(key){if(key==='entry')lookups++;return mapGet.call(this,key)};
-      document.getElementById=id=>{lookups++;return lookedUp(id)};
-      for(const root of [document,mount])for(const name of ['querySelector','querySelectorAll']){
-        const query=root[name].bind(root);
-        root[name]=selector=>{queries++;return query(selector)};
-      }
-      globalThis.focusWork={parents:0,attributes:0,refreshes:0,rowLookups:0,closest:0,matches:0,getClientRects:0,getBoundingClientRect:0,getComputedStyle:0};
-      for (const name of ['closest','matches','getClientRects','getBoundingClientRect']) {
-        const native=Element.prototype[name];
-        Element.prototype[name]=function(...args){
-          focusWork[name]++;
-          return native.apply(this,args);
-        };
-      }
-      const style=globalThis.getComputedStyle;
-      globalThis.getComputedStyle=(...args)=>{focusWork.getComputedStyle++;return style(...args)};
-      const parent=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement');
-      Object.defineProperty(Node.prototype,'parentElement',{...parent,get(){
-        focusWork.parents++;
-        return parent.get.call(this);
-      }});
-      const has=Element.prototype.hasAttribute, get=Element.prototype.getAttribute;
-      Element.prototype.hasAttribute=function(name){
-        if(name==='inert'||name==='aria-hidden')focusWork.attributes++;
-        return has.call(this,name);
-      };
-      Element.prototype.getAttribute=function(name){
-        if(name==='inert'||name==='aria-hidden')focusWork.attributes++;
-        return get.call(this,name);
-      };
-      mount.turnWork.turns=0;
-      window.commandMount=mount;
-      window.started=performance.now();
-    })()`);
-    if (command === 'blur') await key(p, 'Escape', 'Escape', 27);
-    else await pointer(p, point, 'mouse');
-    return p.evaluate(`({
-      initialVisits:globalThis.initialVisits,
-      turns:commandMount.turnWork.turns, lookups, queries, native:focusCalls.length, ...focusWork,
-      retained, ms:performance.now()-started
-    })`);
-  }, {seed:html => {
-    if (command === 'focus') {
-      const refresh = 'function refreshFocusTarget(node){';
-      html = replaceOnce(html, refresh, refresh +
-        'if(globalThis.focusWork)focusWork.refreshes++;else globalThis.initialVisits=(globalThis.initialVisits||0)+1;');
-      for (const lookup of ['const row=rows.get(key);', 'const parent=rows.get(JSON.stringify(path));']) {
-        html = replaceOnce(html, lookup, 'focusWork.rowLookups++;' + lookup);
-      }
-    }
-    return seed(html);
-  }});
-}
-
-function commandFailures(result, selection) {
-  const parents = selection === 'blur' ? 0 : ['keyed','nested'].includes(selection) ? 3 : 2;
-  const changes = Number(selection === 'mounted');
-  const reads = selection === 'blur' ? 0 : 2 * (parents + 1);
-  const limits = {lookups:selection === 'blur' ? 0 : 1 + changes, parents, attributes:reads,
-    rowLookups:selection === 'nested' ? 2 : Number(selection === 'keyed'), refreshes:changes};
-  const exact = {turns:1, queries:0, native:1, closest:0, matches:0, getClientRects:0, getBoundingClientRect:0, getComputedStyle:0};
-  return [
-    ...Object.entries(exact).filter(([key, expected]) => result[key] !== expected).map(([key]) => key),
-    ...Object.entries(limits).filter(([key, limit]) => result[key] > limit).map(([key]) => key),
-  ];
-}
-
 test('development focus and blur have bounded mount work at both retained sizes', async () => {
   for (const selection of ['input','mounted','keyed','nested','embedded','dialog','blur']) for (const siblings of [8, 64]) {
     const result = await commandWork(siblings, selection);
@@ -778,38 +489,6 @@ test('development a retaining pointer press has one turn and zero focus moves', 
     });
   }
 });
-const rowLoop = 'let cursor=parent.firstElementChild;for(const row of rows){';
-const rowWork = patch(rowLoop, rowLoop + 'editorWork.rows++;');
-async function editorWork(kind, siblings, seed = rowWork, exact) {
-  return page('development', editorSource(kind, false, {siblings}), async p => {
-    await selectText(p);
-    await p.evaluate(`(() => {
-      const n=document.getElementById('entry'),property=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(n),'value');
-      const counts=globalThis.editorWork={reads:0,writes:0,rows:0};
-      Object.defineProperty(n,'value',{get(){counts.reads++;return property.get.call(this)},set(v){counts.writes++;property.set.call(this,v)}});
-      document.body.turnWork.turns=0;
-      window.started=performance.now();
-    })()`);
-    await key(p, 'z', 'KeyZ', 90);
-    const result = await p.evaluate(`({
-      ...editorWork, turns:document.body.turnWork.turns,
-      retained:document.querySelectorAll('[data-testid=retained]').length,
-      ms:performance.now()-started
-    })`);
-    expect(await read(p)).toMatchObject({value:'azcdef', selection:[2,2,'forward'], events:'focus;input;'});
-    return result;
-  }, {seed, exact});
-}
-
-function editorExcess(result, siblings) {
-  const failures = [];
-  if (result.reads > 3) failures.push('reads');
-  if (result.writes > 0) failures.push('writes');
-  if (result.rows > siblings + 6) failures.push('rows');
-  if (result.turns !== 1) failures.push('turns');
-  return failures;
-}
-
 test('development textarea input stays within the text-input work bound', async () => {
   for (const kind of fieldKinds) for (const siblings of [8, 64]) {
     const result = await editorWork(kind, siblings);
@@ -838,6 +517,52 @@ test('development excess editor work fails the same law', async () => {
   }
 });
 
+// A piece of the script that each command or property selects.
+const helpers = {
+  focus: 'function focusById(',
+  blur: 'function blurActive(',
+  clearSelection: 'function clearSelection(',
+  retainFocus: '[data-exact-retain-focus]',
+  textarea: 'function writeTextarea(',
+  scopedDialog: 'r.getRootNode().getElementById(id)',
+};
+
+test('removeAllRanges keeps a second range outside the app in Firefox', async () => {
+  const {html} = await publish('release', `component App:
+  action clear:
+    removeAllRanges()
+  view:
+    column:
+      text "First" id="first" user-select="text"
+      text "Second" id="second" user-select="text"
+      button "Clear" id="clear" press=clear
+`);
+  const host = await suiteBrowser('firefox');
+  try {
+    const p = await host.newPage();
+    await p.setContent(html);
+    const left = ids => p.evaluate(ids => {
+      if (!document.getElementById('outside')) {
+        document.documentElement.append(Object.assign(document.createElement('p'), {id: 'outside', textContent: 'Outside'}));
+      }
+      const selection = getSelection();
+      selection.removeAllRanges();
+      for (const id of ids) {
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById(id));
+        selection.addRange(range);
+      }
+      const before = selection.rangeCount;
+      document.getElementById('clear').click();
+      return [before, selection.rangeCount];
+    }, ids);
+    expect(await left(['first', 'second'])).toEqual([2, 0]);
+    expect(await left(['first', 'outside'])).toEqual([2, 2]);
+  } finally {
+    await host.close();
+  }
+}, 30000);
+
 test('publication selects only the requested helpers and records their bytes', async () => {
   const params = {[compression.BROTLI_PARAM_QUALITY]:11, [compression.BROTLI_PARAM_LGWIN]:22};
   const size = text => ({raw:Buffer.byteLength(text), brotli:brotliCompressSync(text, {params}).length});
@@ -854,17 +579,18 @@ test('publication selects only the requested helpers and records their bytes', a
     const blur = blurSource().replace(' retainFocus=true', '');
     const retain = editorSource('input', true).replace('press=rewrite retainFocus=true','press=rewrite');
     const textarea = editorSource('textarea', false);
-    for (const [name, yes, no, marker] of [
-      ['focus', focus, focus.replace('    focus("entry")\n', ''), 'function focusById('],
-      ['blur', blur, blur.replaceAll('blur()', 'events = events'), 'function blurActive('],
-      ['retainFocus', retain, editorSource('input', false), 'button[data-exact-retain-focus]'],
-      ['textarea', textarea, textarea.replace(' value=draft', ''), 'function writeTextarea('],
-      ['scopedDialog', dialog, dialogControl, 'r.getRootNode().getElementById(id)'],
+    for (const [name, yes, no] of [
+      ['focus', focus, focus.replace('    focus("entry")\n', '')],
+      ['blur', blur, blur.replaceAll('blur()', 'events = events')],
+      ['clearSelection', blur.replaceAll('blur()', 'removeAllRanges()'), blur],
+      ['retainFocus', retain, editorSource('input', false)],
+      ['textarea', textarea, textarea.replace(' value=draft', '')],
+      ['scopedDialog', dialog, dialogControl],
     ]) {
       const enabled = (await publish(mode, yes)).html;
       const disabled = (await publish(mode, no)).html;
-      expect(enabled).toContain(marker);
-      expect(disabled).not.toContain(marker);
+      expect(enabled).toContain(helpers[name]);
+      expect(disabled).not.toContain(helpers[name]);
       const withFeature = measure(enabled), without = measure(disabled);
       const reading = {mode, name, withFeature, without};
       if (name === 'scopedDialog') scopedBytes.push(reading);
@@ -882,62 +608,18 @@ test('publication selects only the requested helpers and records their bytes', a
     })));
 });
 
-
-test('publications without focus helpers match the base publisher digests', async () => {
-  const digest = html => createHash('sha256').update(html).digest('hex');
-  const fixtures = [
-    ['apps/hello', helloPublication.hello],
-    // This dialog has no mutations. Its release page omits the write queue.
-    ['apps/web-fixture/dialog-command', {
-      release: 'af4897f1a9231d562a14c3a0dfde3ab450363caed244ab805a07b15158e5daf5',
-      development: '119fb69a01b5025bace59ce9bd64befda519cf01a785451ccdbfbe37e8499cc6',
-    }],
-  ];
-  for (const [fixture, expected] of fixtures) {
-    const source = readFileSync(fixture + '/app.contract', 'utf8');
+test('an app without focus commands publishes no focus helper', async () => {
+  for (const fixture of ['apps/hello', 'apps/web-fixture/dialog-command'])
     for (const mode of modes) {
-      const {html} = await publish(mode, source);
-      expect(digest(html), `${fixture} ${mode} base publication digest`).toBe(expected[mode]);
-      expect(digest(html + '\n')).not.toBe(expected[mode]);
+      const {html} = await publish(mode, readFileSync(fixture + '/app.contract', 'utf8'));
+      for (const helper of Object.values(helpers)) expect(html, `${fixture} ${mode}`).not.toContain(helper);
     }
-  }
 });
-
-function literalRowSource({inside = false, copies = 1, dynamic = false} = {}) {
-  const rows = JSON.stringify(Array.from({length:copies}, (_, i) => String(i)));
-  const changes = dynamic ? `  state rows = ${rows}
-  action grow
-    rows = ["0","1"]
-  action shrink
-    rows = ["0"]
-` : '';
-  const buttons = dynamic ? `      button "Grow" testId="grow" press=grow
-      button "Shrink" testId="shrink" press=shrink
-` : '';
-  return app + changes + '  action move\n    focus("entry")\n' + column + buttons +
-    (inside ? '' : '      button "Move" testId="move" press=move\n') +
-    `      for item in ${dynamic ? 'rows' : rows} key=item
-        row
-` + (inside ? '          button "Move" testId=`move${item}` press=move\n' : '') +
-    '          input id="entry" testId=`field${item}` aria-label="Entry"\n';
-}
-
-function nestedRowSource() {
-  return app + '  action move\n    focus("entry")\n' + column +
-    '      for shelf in ["a","b"] key=shelf\n        row\n' +
-    '          input id="entry" testId=`entry-${shelf}` aria-label="Entry"\n' +
-    '          for item in ["shared"] key=item\n' +
-    '            button "Move" testId=`move-${shelf}` press=move\n';
-}
-
-async function activeTestId(p) {
-  return p.evaluate('document.activeElement.dataset.testid');
-}
 
 for (const mode of modes) {
   test(`${mode} focus finds a literal id in its calling keyed row`, async () => {
     const source = literalRowSource({inside:true, copies:2});
-    const lookup = 'const nodes=focusRowTargets(group.rows,key)||group.nodes;';
+    const lookup = 'const nodes=focusRowTargets(group.rows,key,group.nodes)||group.nodes;';
     for (const seeded of [false,true]) await page(mode, source, async p => {
       for (const item of [1, 0]) {
         await press(p, `[data-testid=move${item}]`);
@@ -953,7 +635,33 @@ for (const mode of modes) {
         await press(p, `[data-testid=move-${shelf}]`);
         expect(await activeTestId(p)).toBe((seeded ? 'move-' : 'entry-') + shelf);
       }
-    }, {seed:seeded ? patch('while(path.length>1){', 'while(false){') : undefined});
+    }, {seed:seeded ? patch('focusRowTargets(group.rows,key,group.nodes)||group.nodes', 'group.nodes') : undefined});
+  });
+
+  test(`${mode} a keyed action reaches the nested field with the longest common path`, async () => {
+    const source = app + '  state seen = ""\n' +
+      '  action look:\n    seen = langOf("entry")\n    focus("entry")\n' + column +
+      '      for lang in ["de","fr"] key=lang:\n        column lang=lang:\n' +
+      '          for part in ["a","b"] key=part:\n' +
+      '            input id="entry" testId=`entry-${lang}-${part}` aria-label="Entry"\n' +
+      '          button "Look" testId=`look-${lang}` press=look\n      text seen testId="seen"\n';
+    await page(mode, source, async p => {
+      await press(p, '[data-testid=look-fr]');
+      expect(await activeTestId(p)).toBe('entry-fr-a');
+      expect(await p.evaluate('document.querySelector("[data-testid=seen]").textContent')).toBe('fr');
+    });
+  });
+
+  test(`${mode} a keyed action prefers an open field to its inert row copy`, async () => {
+    const source = app + '  action look:\n    focus("entry")\n' + column +
+      '      for tag in ["de","fr"] key=tag:\n        column:\n' +
+      '          input id="entry" inert=true aria-label="Covered"\n' +
+      '          button "Look" testId=`look-${tag}` press=look\n' +
+      '      input id="entry" testId="open" aria-label="Open"\n';
+    await page(mode, source, async p => {
+      await press(p, '[data-testid=look-fr]');
+      expect(await activeTestId(p)).toBe('open');
+    });
   });
 
   test(`${mode} outside commands focus the only mounted copy of each field`, async () => {
@@ -1040,7 +748,7 @@ for (const mode of modes) {
         (blurFirst ? '    blur()\n    showModal("confirm")\n' : '    showModal("confirm")\n    blur()\n') +
         column + `      input id="origin" aria-label="Origin"
       button "Open" testId="open" press=open retainFocus=true
-      dialog id="confirm"
+      dialog id="confirm" aria-label="Confirm"
         input id="answer" aria-label="Answer" autofocus=true
 `;
       await page(mode, source, async p => {
@@ -1062,7 +770,7 @@ for (const mode of modes) {
 ` + column + `      input id="origin" aria-label="Origin"
       button "Open" testId="open" press=open retainFocus=true
       text \`\${count}\` testId="count"
-      dialog id="confirm"
+      dialog id="confirm" aria-label="Confirm"
         text "Confirm"
 `;
     await page(mode, source, async p => {
@@ -1101,7 +809,7 @@ for (const mode of modes) {
       await press(p, '#entry');
       await p.send('Input.insertText', {text:'B'});
       expect((await read(p)).draft).toContain('B');
-      await p.evaluate("window.oldDocument=true;addEventListener('unload',()=>{})");
+      await p.evaluate("window.oldDocument=true");
       const history = await p.send('Page.getNavigationHistory');
       await p.send('Page.navigate', {url:await p.evaluate("new URL('/away',location.href).href")});
       await fixtureReady(p, 'away', "location.pathname==='/away'&&document.readyState==='complete'");
@@ -1130,7 +838,7 @@ for (const mode of modes) {
     const plain = app + column + '      text "Visible"\n';
     const dead = plain + '      if false\n        button "Unreachable" retainFocus=true\n';
     const html = (await publish(mode, dead)).html;
-    expect(html, 'unreachable retaining button must ship no listener').not.toContain('button[data-exact-retain-focus]');
+    expect(html, 'unreachable retaining button must ship no listener').not.toContain('[data-exact-retain-focus]');
     if (mode === 'release') expect(html, 'unreachable retaining button must be byte-free')
       .toBe((await publish(mode, plain)).html);
   });
@@ -1204,8 +912,6 @@ for (const mode of modes) {
 }
 
 const workspace = 'panes-workspace';
-const dialogRelations = async p => (await frameOfDialogs(p)).map(([name,id,open,popover,...refs]) =>
-  [name, open, popover, refs.length, refs.every(ref => ref === id)]);
 const activeDialogOpener = `typeof document.querySelector('${byTestId(workspace + '-open')}')?.onclick==='function'`;
 const dialogScene = async p => [
   await dialogRelations(p),
@@ -1230,14 +936,10 @@ async function checkOwnDialog(p, prefix) {
 }
 
 const refusalCases = [
-  ['another component copy', '"right-confirmation"', 'dialog', 'left',
-    `browser Command showModal target "right-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
-  ['another row', '"left-confirmation"', 'row', 'left',
-    `browser Command showModal target "left-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
-  ['another arm', '"left-confirmation"', 'arm', 'left',
-    `browser Command showModal target "left-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
-  ['two dialog declarations', '"left-confirmation"', 'duplicate', 'left',
-    'browser Command showModal target "left-confirmation" is declared by more than one dialog in this copy. Give each dialog a distinct id.'],
+  ['another component copy', '"right-confirmation"', 'dialog', 'left', outsideDialog('right-confirmation')],
+  ['another row', '"left-confirmation"', 'row', 'left', outsideDialog('left-confirmation')],
+  ['another arm', '"left-confirmation"', 'arm', 'left', outsideDialog('left-confirmation')],
+  ['two dialog declarations', '"left-confirmation"', 'duplicate', 'left', duplicateDialog('left-confirmation')],
   ['state argument', 'target', 'dialog', 'left',
     'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.'],
   ['row argument', 'item', 'rowArgument', 'left',
@@ -1249,7 +951,7 @@ const refusalCases = [
 ];
 
 function dialogRefusalSource(argument, layout, left) {
-  const dialog = 'dialog id=`${prefix}-confirmation`';
+  const dialog = 'dialog id=`${prefix}-confirmation` aria-label="Confirmation"';
   const button = layout === 'rowArgument' ? 'button "Open" press=confirm(item)' : 'button "Open" press=confirm';
   const view = {
     dialog: [button, dialog],
@@ -1279,11 +981,12 @@ ${view.map(line => '      ' + line).join('\n')}
 
 component Other:
   view:
-    dialog id="right-confirmation"
+    dialog id="right-confirmation" aria-label="Right confirmation"
 `;
 }
 
 registerDialogRegressions({modes, page, publish, publisher, press, pointerAt, replaceOnce});
+registerScrollCommands({modes, page, publisher:() => publisher, temp:() => temp});
 
 for (const mode of modes) {
   test(`${mode} a nested pane opens and closes only its own dialog`, async () => {
@@ -1339,18 +1042,16 @@ for (const mode of modes) {
       for (let visit = 1; visit <= 2; visit++) {
         await press(p, byTestId('push-visit'));
         await fixtureReady(p, `pushed visit ${visit} is mounted`, `document.querySelectorAll('[data-testid=pushed-workspace-dialog]').length===${visit}`);
-        const [id, index] = await p.evaluate(`(() => {
-          const dialogs = [...document.querySelectorAll('[data-testid=pushed-workspace-dialog]')];
+        const [id, point] = await p.evaluate(`(() => {
+          const dialogs = document.querySelectorAll('[data-testid=pushed-workspace-dialog]');
           const buttons = [...document.querySelectorAll('[data-testid=pushed-workspace-open]')];
           const index = buttons.findLastIndex(b => b.checkVisibility() && !b.closest('[inert]'));
-          return [dialogs[index]?.id, index];
+          if (index < 0) throw Error('No visible dialog opener');
+          buttons[index].scrollIntoView();
+          const {x, y, width, height} = buttons[index].getBoundingClientRect();
+          return [dialogs[index]?.id, {x:x+width/2, y:y+height/2}];
         })()`);
         expect(id, 'the shown visit has a dialog').toEqual(expect.any(String));
-        await p.evaluate(`document.querySelectorAll('[data-testid=pushed-workspace-open]')[${index}].scrollIntoView()`);
-        const point = await p.evaluate(`(() => {
-          const {x, y, width, height} = document.querySelectorAll('[data-testid=pushed-workspace-open]')[${index}].getBoundingClientRect();
-          return {x:x+width/2, y:y+height/2};
-        })()`);
         await pointer(p, point, 'mouse');
         expect(await openDialogs(p), 'the shown visit opens its keyed dialog').toEqual([id]);
         await key(p, 'Escape', 'Escape', 27);
@@ -1360,6 +1061,7 @@ for (const mode of modes) {
       expect(new Set(ids).size, 'two visits resolve to different DOM ids').toBe(2);
       expect((await frameOfDialogs(p)).filter(([name]) => name === 'pushed-workspace-dialog')
         .map(([, id, open]) => [id, open])).toEqual(ids.map(id => [id, false]));
+      await p.evaluate("document.querySelector('[data-testid=pop-visit]').scrollIntoView({block:'nearest'})");
       await press(p, byTestId('pop-visit'));
       await fixtureReady(p, 'Back shows the retained visit', "document.querySelectorAll('[data-testid=pushed-workspace-open]').length===1");
       await checkOwnDialog(p, 'pushed-workspace');

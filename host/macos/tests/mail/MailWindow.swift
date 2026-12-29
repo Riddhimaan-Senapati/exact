@@ -77,7 +77,7 @@ extension ExactMacAppDelegate {
       let created = host.createdViewCount
       let recycled = host.recycledViewCount
       let loops = host.keyLoopRebuildCount
-      let scrollReports = appScrollPostedCount(host)
+      let postsBefore = host.scrollReports.postedCount
       let start = DispatchTime.now().uptimeNanoseconds
       action()
       let dispatched = DispatchTime.now().uptimeNanoseconds
@@ -111,7 +111,8 @@ extension ExactMacAppDelegate {
       layout()
       let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
       if isScroll {
-        labels.append(label + (appScrollPostedCount(host) == scrollReports ? "_quiet" : "_posted"))
+        labels.append(
+          label + (host.scrollReports.postedCount == postsBefore ? "_quiet" : "_posted"))
       } else {
         samples[label + "_dispatch", default: []].append(Double(dispatched - start) / 1e6)
       }
@@ -134,15 +135,20 @@ extension ExactMacAppDelegate {
       let bottom = min(scroll.flippedDoc.bounds.height, frame.maxY + room)
       return frame.height == 36 && top >= clip.minY && bottom <= clip.maxY
     }
-    func key(
-      _ label: String, _ value: String, _ code: UInt16, command: Bool = false,
-      repeated: Bool = false, awaitRow: Int? = nil, expecting: (String, String)? = nil
-    ) {
-      let event = NSEvent.keyEvent(
+    func keyEvent(_ value: String, _ code: UInt16, command: Bool = false, repeated: Bool = false)
+      -> NSEvent
+    {
+      NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: command ? .command : [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: repeated,
         keyCode: code)!
+    }
+    func key(
+      _ label: String, _ value: String, _ code: UInt16, command: Bool = false,
+      repeated: Bool = false, awaitRow: Int? = nil, expecting: (String, String)? = nil
+    ) {
+      let event = keyEvent(value, code, command: command, repeated: repeated)
       measure(label, awaitRow: awaitRow, expecting: expecting) {
         if command {
           precondition(host.performKeyEquivalent(with: event), "shortcut not delivered")
@@ -363,16 +369,8 @@ extension ExactMacAppDelegate {
       }
       expect("body-value", "a")
       if cycle == 0 {
-        let italic = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: .command,
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-          context: nil, characters: "i", charactersIgnoringModifiers: "i", isARepeat: false,
-          keyCode: 34)!
-        let link = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: .command,
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-          context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false,
-          keyCode: 40)!
+        let italic = keyEvent("i", 34, command: true)
+        let link = keyEvent("k", 40, command: true)
         editor.setMarkedText(
           "あ", selectedRange: NSRange(location: 1, length: 0),
           replacementRange: editor.selectedRange())
@@ -421,6 +419,8 @@ extension ExactMacAppDelegate {
           else { fatalError("palette key availability should be \(available)") }
         }
         checkPaletteKey(false)
+        // The worker can echo the edit before AppKit closes the event's undo group.
+        until("composition undo group") { editor.editorUndo.groupingLevel == 0 }
         guard host.performKeyEquivalent(with: link), editor.string == "a[海🌊]()",
           editor.selectedRange() == NSRange(location: 7, length: 0)
         else { fatalError("the app took the composer link shortcut: \(editor.string)") }
@@ -435,6 +435,7 @@ extension ExactMacAppDelegate {
         editor.setSelectedRange(NSRange(location: 2, length: 0))
         precondition(host.performKeyEquivalent(with: link))
         until("remove link") { text("body-value") == "a海🌊" }
+        until("link removal undo group") { editor.editorUndo.groupingLevel == 0 }
         editor.setSelectedRange(selection)
         precondition(host.performKeyEquivalent(with: italic), "italic not routed to composer")
         let source = editor.string
@@ -621,7 +622,8 @@ extension ExactMacAppDelegate {
     func settle() {
       precondition(scriptAppScrollSettle(host, list))
       if macCoreOffMain {
-        until("scroll settlement") { covered() }
+        // Settlement waits for rows and edits that core still owes.
+        until("scroll settlement") { !scroll.isLiveScrolling && covered() }
       }
     }
     var late = 0
@@ -646,20 +648,20 @@ extension ExactMacAppDelegate {
     func cpuPercent(_ start: clock_t, _ duration: Double) -> Double {
       100 * Double(clock() - start) / (Double(CLOCKS_PER_SEC) * duration)
     }
-    let postedBeforeKeys = appScrollPostedCount(host)
-    let quietBeforeKeys = appScrollQuietHits(host)
+    let postedBeforeKeys = host.scrollReports.postedCount
+    let quietBeforeKeys = host.scrollReports.quietHitCount
     let normalStart = clock()
     let normalSeconds = repeatKeys(40, period: 0.03, label: "repeat_j_30ms")
     let normalCPU = cpuPercent(normalStart, normalSeconds)
     let repeatStart = clock()
     let repeatSeconds = repeatKeys(120, period: 1 / 60, label: "repeat_j_60hz")
     let repeatCPU = cpuPercent(repeatStart, repeatSeconds)
-    let followPosted = appScrollPostedCount(host) - postedBeforeKeys
-    let followQuiet = appScrollQuietHits(host) - quietBeforeKeys
+    let followPosted = host.scrollReports.postedCount - postedBeforeKeys
+    let followQuiet = host.scrollReports.quietHitCount - quietBeforeKeys
     moveList(to: 0)
     settle()
-    let posted = appScrollPostedCount(host)
-    let quiet = appScrollQuietHits(host)
+    let posted = host.scrollReports.postedCount
+    let quiet = host.scrollReports.quietHitCount
     let scrollStart = clock()
     let scrollSeconds = paced(240, hz: 120) { i in
       measure("scroll") { moveList(to: Double((i + 1) * 12)) }
@@ -670,8 +672,8 @@ extension ExactMacAppDelegate {
     if abs(axis.offset - 2880) > 1 || find("thread-80") == nil || find("thread-0") != nil {
       fatalError("scroll offset \(axis.offset), maximum \(axis.maximum)")
     }
-    let scrollQuiet = appScrollQuietHits(host) - quiet
-    let scrollPosted = appScrollPostedCount(host) - posted
+    let scrollQuiet = host.scrollReports.quietHitCount - quiet
+    let scrollPosted = host.scrollReports.postedCount - posted
     moveList(to: 0)
     settle()
     // Full-height, paced travel in both directions. Count coverage before
@@ -705,12 +707,7 @@ extension ExactMacAppDelegate {
     for (direction, row) in [("k", 144), ("j", 160)] {
       let code: UInt16 = direction == "k" ? 40 : 38
       for _ in 0..<16 {
-        let event = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: [],
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-          context: nil, characters: direction, charactersIgnoringModifiers: direction,
-          isARepeat: true, keyCode: code)!
-        host.keyDown(with: event)
+        host.keyDown(with: keyEvent(direction, code, repeated: true))
       }
       until("burst " + direction) {
         text("cursor") == "Thread \(row)" && selectionVisible(row)
@@ -901,13 +898,34 @@ extension ExactMacAppDelegate {
         guard host.triggerContextMenu(for: id, at: .zero) else { fatalError("missing menu \(row)") }
         until("menu for \(row)") { !host.lastContextMenuItems.isEmpty }
         let items = host.lastContextMenuItems
-        guard items.map(\.title) == ["Archive \(row)", "Select thread"],
+        guard items.prefix(2).map(\.title) == ["Archive \(row)", "Select thread"],
           items[0].enabled == (row != 198), items[1].checked == (row == 198)
         else { fatalError("row \(row) received \(items)") }
       }
       let menus = host.menuHostStorage as! MacMenuHost
       showMenu(198)
       let earlier = menus.activeContextMenu!
+      precondition(earlier.items.count == 6)
+      let personal = earlier.items[2]
+      let work = earlier.items[3]
+      precondition(personal.state == .on && earlier.items[4].title == "Rename folder")
+      precondition(personal.accessibilityLabel() == "Folder Archive Personal")
+      precondition(work.accessibilityLabel() == "Smart folder Archive Work")
+      for (index, item) in earlier.items.enumerated() where index >= 2 {
+        precondition(item.image != nil, "missing symbol on \(item.title)")
+        #if compiler(>=6.4)
+          if #available(macOS 27, *) {
+            precondition(item.preferredImageVisibility == (index < 4 ? .visible : .automatic))
+          }
+        #endif
+      }
+      if #available(macOS 14.4, *) {
+        precondition(personal.title == "Archive" && personal.subtitle == "Personal")
+        precondition(work.title == "Archive" && work.subtitle == "Work")
+        precondition(earlier.items[4].subtitle == nil)
+      } else {
+        precondition(personal.title == "Archive Personal" && work.title == "Archive Work")
+      }
       precondition(!earlier.items[0].isEnabled && earlier.items[1].state == .on)
       precondition(host.triggerContextMenu(for: find("avatar-198")!, at: .zero))
       showMenu(199)
@@ -954,8 +972,7 @@ extension ExactMacAppDelegate {
       }
       let probe = SceneCheckboxView(nodeId: 0, frame: .zero)
       for mixed in [true, false] {
-        probe.configure(
-          checked: false, indeterminate: mixed, disabled: false, label: "Select", testId: nil)
+        probe.updateState(false, mixed: mixed)
         precondition(probe.button.state == (mixed ? .mixed : .off))
         probe.button.performClick(nil)
         precondition(probe.button.state == .on)
@@ -1082,105 +1099,7 @@ extension ExactMacAppDelegate {
     }
 
     // Exercise cache invalidation after collecting timing and memory samples.
-    let sample = SceneTextView(frame: NSRect(x: 0, y: 0, width: 72.1, height: 24))
-    sample.setFrameOrigin(scroll.contentView.documentVisibleRect.origin)
-    scroll.flippedDoc.addSubview(sample)
-    defer { sample.removeFromSuperview() }
-    func bitmap(_ spacing: Float = 0, text: String = "Sample") -> CGImage {
-      sample.configure(
-        text: text, font: .systemFont(ofSize: 13), lightInk: 0xff00_00ff,
-        darkInk: 0x0000_ffff, hasInk: true, alignment: .left, decoration: 0,
-        spacing: spacing, lineHeight: nil, clamp: 1, ellipsis: false, whitespace: 0)
-      sample.updateLayer()
-      return sample.layer!.contents! as! CGImage
-    }
-    sample.appearance = NSAppearance(named: .aqua)
-    let light = bitmap()
-    precondition(bitmap() === light)
-    sample.appearance = NSAppearance(named: .darkAqua)
-    let dark = bitmap()
-    precondition(!CFEqual(light.dataProvider!.data!, dark.dataProvider!.data!), "stale ink")
-    sample.setFrameSize(NSSize(width: 72.2, height: 24))
-    let wider = bitmap()
-    precondition(wider !== dark, "fractional size change reused the old layout")
-    precondition(bitmap(2) !== wider, "stale letter spacing")
-    sample.resetForRecycle()
-    precondition(sample.layer!.contents == nil && sample.accessibilityLabel() == "")
-    sample.appearance = NSAppearance(named: .aqua)
-    sample.setFrameSize(NSSize(width: 72.1, height: 24))
-    let restored = bitmap()
-    precondition(sample.accessibilityLabel() == "Sample")
-    if macCoreOffMain {
-      precondition(restored === light)
-      // Keep the backing scale and text fixed while the window changes profile.
-      let original = window.colorSpace
-      func checkProfile(_ profile: NSColorSpace) {
-        window.colorSpace = profile
-        let image = bitmap()
-        precondition(image.colorSpace == profile.cgColorSpace, "stale row color profile")
-        precondition(bitmap() === image)
-        let expected = packedNSColor(0xff00_00ff).usingColorSpace(profile)!
-        let data = image.dataProvider!.data! as Data
-        let pixel = stride(from: 0, to: data.count, by: 4).max { data[$0 + 3] < data[$1 + 3] }!
-        let alpha = CGFloat(data[pixel + 3])
-        precondition(alpha > 200)
-        for (index, channel) in [
-          expected.blueComponent, expected.greenComponent, expected.redComponent,
-        ].enumerated() {
-          precondition(abs(CGFloat(data[pixel + index]) - alpha * channel) <= 2, "wrong row ink")
-        }
-        sample.resetForRecycle()
-        sample.appearance = NSAppearance(named: .aqua)
-        precondition(bitmap() === image, "missed same-profile row reuse")
-      }
-      checkProfile(.sRGB)
-      checkProfile(.displayP3)
-      checkProfile(.sRGB)
-      window.colorSpace = original
-      // Use small images to reach the entry limit before the pixel budget.
-      sample.setFrameSize(NSSize(width: 32, height: 14))
-      scroll.rowImages = nil
-      let oldest = bitmap(text: "0")
-      let second = bitmap(text: "1")
-      for n in 2...128 { _ = bitmap(text: String(n)) }
-      precondition(bitmap(text: "1") === second)
-      precondition(bitmap(text: "0") !== oldest)
-      // One-off subjects must not displace a frequently drawn sender.
-      let sender = bitmap(text: "Sender")
-      for n in 0..<384 {
-        _ = bitmap(text: "Subject \(n)")
-        if n % 5 == 4 {
-          precondition(bitmap(text: "Sender") === sender, "redrew a recurring sender")
-        }
-      }
-      // A label that stops recurring must lose its second chance.
-      for n in 0..<256 { _ = bitmap(text: "New \(n)") }
-      precondition(bitmap(text: "Sender") !== sender, "held a stale sender indefinitely")
-      // Hit every slot, then force a replacement with no cold slot left.
-      scroll.rowImages = nil
-      let full = (0..<128).map { bitmap(text: "Full \($0)") }
-      for n in full.indices { precondition(bitmap(text: "Full \(n)") === full[n]) }
-      _ = bitmap(text: "Another")
-      precondition(bitmap(text: "Full 1") === full[1])
-      precondition(bitmap(text: "Full 0") !== full[0])
-      func checkBypass(_ text: String) {
-        let image = bitmap(text: text)
-        _ = bitmap(text: "other")
-        precondition(bitmap(text: text) !== image)
-      }
-      let preview = String(repeating: "é", count: 32)
-      let saved = bitmap(text: preview)
-      _ = bitmap(text: "other")
-      precondition(bitmap(text: preview) === saved)
-      checkBypass(preview + "a")
-      sample.setFrameSize(NSSize(width: 750, height: 32))
-      let compact = bitmap(text: "Status #42")
-      let fullWidth = Int(ceil(sample.bounds.width * sample.layer!.contentsScale))
-      precondition(compact.width < fullWidth / 2, "short label allocated a full row")
-      precondition(bitmap(text: "Status ✓").width == fullWidth)
-      sample.setFrameSize(NSSize(width: 750, height: 320))
-      checkBypass("oversized label")
-    }
+    checkMailRowImages(window, scroll)
     if macCoreOffMain {
       let probe = SceneScrollView(nodeId: list, frame: scroll.frame)
       probe.host = host
@@ -1249,7 +1168,7 @@ extension ExactMacAppDelegate {
       moveList(to: end)
       host.enqueueMacScroll(scroll, allowQuiet: false, interactive: false)
       host.flushMacScrollReports()
-      let before = appScrollPostedCount(host)
+      let before = host.scrollReports.postedCount
       func back(_ fraction: Double, within quiet: ClosedRange<Double> = 0...0.35) {
         host.scrollReports.quiet[list] = (
           host.snapshot!.header.revision, scroll.bounds.size,
@@ -1262,14 +1181,14 @@ extension ExactMacAppDelegate {
         back(step, within: 0...0.42)
         host.flushMacScrollReports()
       }
-      precondition(appScrollPostedCount(host) == before, "ordinary travel should stay quiet")
+      precondition(host.scrollReports.postedCount == before, "ordinary travel should stay quiet")
       back(0.34)
       precondition(host.scrollReports.pending[list]?.offset == scroll.mainAxis().offset)
       // A reversal in the same run-loop turn must replace the queued offset.
       back(0.18)
       precondition(host.scrollReports.pending[list]?.offset == scroll.mainAxis().offset)
       host.flushMacScrollReports()
-      precondition(appScrollPostedCount(host) == before + 1)
+      precondition(host.scrollReports.postedCount == before + 1)
 
       // A jump widens the quiet interval. Four small steps should trigger a
       // report before a fifth would look like another jump in either direction.
@@ -1435,7 +1354,8 @@ extension ExactMacAppDelegate {
   }
 
   @MainActor private func checkTruncatedSubjects(in document: NSView) {
-    let label = SceneTextView(frame: NSRect(x: 0, y: 0, width: 308, height: 28))
+    // Offscreen rows defer drawing until they approach the viewport.
+    let label = SceneTextView(frame: document.visibleRect)
     document.addSubview(label)
     defer { label.removeFromSuperview() }
     let subject = "Customer escalation: missing recurring events in the shared calendar"
@@ -1467,7 +1387,7 @@ extension ExactMacAppDelegate {
       func reference(_ tighten: Bool) -> Data {
         let context = CGContext(
           data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+          bytesPerRow: 0, space: macWindowRGBSpace(label.window),
           bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
             | CGBitmapInfo.byteOrder32Little.rawValue)!
         context.scaleBy(x: scale, y: scale)

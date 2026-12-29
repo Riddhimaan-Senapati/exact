@@ -1,6 +1,6 @@
 //! The GTK thread owns mounted children. The worker sees only their events.
 use super::{Action, Sender, Target};
-use crate::providers::{Address, Mounts, Services, ViewCommand};
+use crate::providers::{Address, Fields, Json, Mounts, Services, ViewCommand};
 pub use gtk4 as gtk;
 use gtk4::prelude::*;
 pub use qrcodegen;
@@ -24,7 +24,7 @@ pub struct Bindings {
 pub trait View {
     fn child(&self) -> gtk::Widget;
     fn apply(&mut self, props: &Props) -> Result<(), String>;
-    fn dispatch(&mut self, _name: &str, _fields: &crate::providers::Fields) -> Result<(), String> {
+    fn dispatch(&mut self, _name: &str, _fields: &Fields) -> Result<Json, String> {
         Err("view has no commands".into())
     }
 }
@@ -302,7 +302,7 @@ impl Mount {
         Ok(())
     }
 
-    pub fn dispatch(&mut self, command: &ViewCommand) -> bool {
+    pub fn dispatch(&mut self, command: &mut ViewCommand) -> bool {
         if !self.address.as_ref().is_some_and(|a| command.targets(a)) {
             return false;
         }
@@ -311,9 +311,13 @@ impl Mount {
                 let sent = catch_unwind(AssertUnwindSafe(|| {
                     view.dispatch(&command.name, &command.fields)
                 }));
-                if !matches!(sent, Ok(Ok(()))) {
+                // A view can decline a command that answers. It stays, and the caller hears why.
+                let declined = matches!(sent, Ok(Err(_))) && command.answers();
+                if !matches!(sent, Ok(Ok(_))) && !declined {
                     self.failed();
                 }
+                let panicked = |_| Err("the view panicked".into());
+                command.finish(sent.unwrap_or_else(panicked));
             }
         }
         true
@@ -346,60 +350,6 @@ impl Drop for Mount {
     }
 }
 
-#[test]
-fn seeded_old_widget_cannot_answer_after_remount() {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let target = Target {
-        node: 5,
-        visit: 1,
-        generation: 3,
-    };
-    let retired = Arc::default();
-    let old = Events::new(
-        tx.clone(),
-        target,
-        Arc::clone(&retired),
-        "owned".into(),
-        #[cfg(feature = "camera")]
-        Default::default(),
-    );
-    for _ in 0..33 {
-        old.emit("entered", Some("old".into()));
-    }
-    let queued = rx.try_iter().collect::<Vec<_>>();
-    assert_eq!(queued.len(), 32);
-    old.route.lease.revoke();
-    old.emit("entered", None);
-    assert!(rx.try_recv().is_err());
-    let new = Events::new(
-        tx,
-        target,
-        retired.clone(),
-        "owned".into(),
-        #[cfg(feature = "camera")]
-        Default::default(),
-    );
-    #[cfg(feature = "camera")]
-    {
-        let source = Arc::new(AtomicBool::new(true));
-        let old_feed = new.clone().source(source.clone());
-        old_feed.emit("scanned", Some("stale".into()));
-        source.store(false, Ordering::Release);
-        let Action::Child(_, stale) = rx.try_recv().unwrap() else {
-            panic!()
-        };
-        assert!(!stale.active());
-        assert!(new.active());
-    }
-    new.emit("entered", Some("new".into()));
-    let Action::Child(_, current) = rx.try_recv().unwrap() else {
-        panic!()
-    };
-    assert_eq!(current.value, r#"{"args":["new"],"exact:event":"entered"}"#);
-    assert!(current.active());
-    for action in queued {
-        assert!(matches!(action, Action::Child(_, message) if !message.active()));
-    }
-    retired.store(true, Ordering::Release);
-    assert!(!current.active());
-}
+#[cfg(test)]
+#[path = "views_tests.rs"]
+mod tests;

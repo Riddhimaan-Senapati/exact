@@ -57,6 +57,451 @@ fn changed_bundle_byte_is_refused() {
         assert_eq!(compare(&original, &seed).len(), 1);
     }
 }
+
+#[cfg(target_os = "macos")]
+fn install_link_tools(tools: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Run the direct linker and bundle ledger with stand-ins for the native tools.
+    let tool = |name: &str, body: &str| {
+        let path = tools.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    tool(
+        "cargo",
+        r#"
+pieces="session shown"
+case " $* " in
+  " fetch "*"/toolchain/lib/rustlib/src/rust/library/Cargo.toml ")
+    touch "$EXACT_APPLE_TOOLS/std-crates"
+    exit 0 ;;
+esac
+# An offline build finds the crates of the standard library only after that fetch.
+case " $* " in
+  *" --offline "*" -Zbuild-std="*) test -f "$EXACT_APPLE_TOOLS/std-crates" ;;
+esac
+case " $* " in
+  *" -p exact-apple-account-origin "*)
+    printf '%s\n' "$@" > "$EXACT_APPLE_TOOLS/account-args"
+    pieces=account_origin ;;
+esac
+links=$(printf '%s\n' "$@" | sed -n 's/ /\\ /g; s/^env\.EXACT_CORE_LINKS\.value="\(.*\)"$/\1/p')
+for piece in $pieces; do
+    touch "$EXACT_APPLE_TOOLS/$piece.a"
+    if [ -n "$links" ]; then
+        printf '%s.a: %s\n' "$piece" "$links" > "$EXACT_APPLE_TOOLS/$piece.d"
+    fi
+    printf '{"reason":"compiler-artifact","target":{"name":"exact_apple_%s"},"filenames":["%s/%s.a"]}\n' "$piece" "$EXACT_APPLE_TOOLS" "$piece"
+done
+"#,
+    );
+    // A device build compiles the standard library from the sources of this toolchain.
+    let library = tools.join("toolchain/lib/rustlib/src/rust/library");
+    fs::create_dir_all(library.join("std")).unwrap();
+    for file in ["Cargo.lock", "std/Cargo.toml"] {
+        fs::write(library.join(file), "").unwrap();
+    }
+    tool(
+        "rustc",
+        r#"
+test "$*" = "--print sysroot"
+echo "$EXACT_APPLE_TOOLS/toolchain"
+"#,
+    );
+    tool(
+        "codesign",
+        r#"
+if [ -f "$4/StandaloneIcon.png" ]; then
+    name=$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw -o - "$4/Info.plist")
+    test "$name" = AppIcon
+fi
+"#,
+    );
+    tool("xcodebuild", "echo 'Build version 1'");
+    tool(
+        "xcrun",
+        r#"
+case "$1" in
+  --find) echo "$EXACT_APPLE_TOOLS/usr/bin/swiftc" ;;
+  appintentsmetadataprocessor) ;;
+  actool)
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --platform) platform=$2 ;;
+        --minimum-deployment-target) minimum=$2 ;;
+        --app-icon) name=$2 ;;
+        *.xcassets) catalog=$1 ;;
+        --compile) bundle=$2 ;;
+      esac
+      shift
+    done
+    if [ -d "$catalog/LaunchBackground.colorset" ]; then
+      cp "$catalog/LaunchBackground.colorset/Contents.json" "$bundle/colour.json"
+    fi
+    if [ -n "${name:-}" ]; then
+      cmp icon.png "$catalog/$name.appiconset/Icon.png"
+      touch "$bundle/StandaloneIcon.png"
+    fi
+    if [ -f omit-catalog ]; then exit 0; fi
+    echo "$platform $minimum" > "$bundle/Assets.car" ;;
+  --sdk)
+    if [ "$3" = --show-sdk-path ]; then echo "$EXACT_APPLE_TOOLS"; exit 0; fi
+    sdk=$2
+    compiler=$3
+    flags=" $* "
+    while [ "$1" != -o ]; do shift; done
+    if [ "$sdk" = iphonesimulator ]; then echo org.exact.skeleton > "$2"; else touch "$2"; fi
+    case "$flags" in
+      *" -gline-tables-only "*)
+        mkdir -p "$2.dSYM/Contents/Resources/DWARF"
+        touch "$2.dSYM/Contents/Resources/DWARF/$(basename "$2")" ;;
+    esac
+    if [ "$compiler" = swiftc ]; then touch "$(dirname "$2")/../link.map"; fi ;;
+  strip) test ! -d "$2.dSYM" ;;
+  nm|swiftc|swift-stdlib-tool) ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn link_command(tools: &Path, app: &Path, owner: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_exact-apple-tool"));
+    command
+        .current_dir(app)
+        .env(
+            "PATH",
+            std::env::join_paths([tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+        )
+        .env("EXACT_APPLE_TOOLS", tools)
+        .env("EXACT_HOURLY_PRODUCTS", tools)
+        .env("EXACT_DEVICE_ICON_OWNER", owner)
+        .env_remove("EXACT_DEVICE_DSYM")
+        .env_remove("EXACT_HOURLY_SHARED_PRODUCTS");
+    command
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn device_link_saves_app_and_widget_line_tables_before_stripping() {
+    let temp = tempfile::tempdir().unwrap();
+    let tools = temp.path();
+    install_link_tools(tools);
+    let app = tools.join("app");
+    fs::create_dir_all(app.join("Widgets")).unwrap();
+    fs::write(app.join("Widgets/Train.swift"), "").unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    text \"Train\"\n",
+    )
+    .unwrap();
+    let manifest = serde_json::json!({
+        "app": {"id": "org.example.train", "name": "Train"},
+        "host": {"ios": {"widgetBundle": "Widgets"}}
+    });
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    let output = link_command(tools, &app, "xcode")
+        .env("EXACT_DEVICE_DSYM", tools.join("App.app.dSYM"))
+        .args(["build", "device", "core", "--app", "app.contract"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    for (bundle, executable) in [("App.app", "Train"), ("ExactWidgets.appex", "ExactWidgets")] {
+        let dwarf = tools.join(format!(
+            "{bundle}.dSYM/Contents/Resources/DWARF/{executable}"
+        ));
+        assert!(dwarf.is_file(), "missing {}", dwarf.display());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn account_archive_uses_the_scene_catalogue_read_by_swift() {
+    let temp = tempfile::tempdir().unwrap();
+    let tools = temp.path();
+    install_link_tools(tools);
+    let fixture = root().join("contract/tests/fixtures/account");
+    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    fs::copy(fixture.join("app.json"), tools.join("app.json")).unwrap();
+    let app = tools.join("app.contract");
+    let mut directories = std::collections::BTreeSet::new();
+    for (column, admission, detail) in [
+        ("column:", false, false),
+        ("column color-scheme=\"dark\":", true, false),
+        ("column:", false, true),
+    ] {
+        let mut text = source.replace("column:", column);
+        if detail {
+            text = text.replace(
+                "action signIn:",
+                "action signIn(e: MouseEvent):\n    let count = e.detail",
+            );
+        }
+        fs::write(&app, text).unwrap();
+        let output = link_command(tools, tools, "linker")
+            .env("EXACT_HOURLY_PRIVATE_TARGET", tools)
+            .args(["build", "simulator", "--app"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let bundle = Path::new(report["result"]["bundle"].as_str().unwrap());
+        let swift = fs::read_to_string(bundle.parent().unwrap().join("Scene.swift")).unwrap();
+        let (_, reader) = build::scene_headers(admission, false, true, true, false, false);
+        assert!(swift == reader, "unexpected Swift catalogue for {column}");
+        let args = fs::read_to_string(tools.join("account-args")).unwrap();
+        let flags = args
+            .lines()
+            .find(|arg| arg.starts_with("build.rustflags="))
+            .unwrap_or("");
+        assert!(
+            flags.contains("exact_typography") && flags.contains("exact_native"),
+            "{args}"
+        );
+        assert_eq!(flags.contains("exact_scene_admission"), admission, "{args}");
+        assert_eq!(flags.contains("exact_press_detail"), detail, "{args}");
+        let directory = args
+            .lines()
+            .skip_while(|arg| *arg != "--target-dir")
+            .nth(1)
+            .unwrap();
+        assert!(directories.insert(directory.to_owned()), "{directory}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_path_build_uses_manifest_identity_in_the_receipt_and_plist() {
+    let temp = tempfile::tempdir().unwrap();
+    let tools = temp.path();
+    install_link_tools(tools);
+    let app = tools.join("app");
+    fs::create_dir(&app).unwrap();
+    let source = app.join("app.contract");
+    fs::write(
+        &source,
+        r#"component App:
+  action copy:
+    copyText("Diary")
+  view:
+    button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    let mut manifest = serde_json::json!({
+        "app":{"name":"Diary","id":"org.example.diary","version":"2.3.4","buildNumber":"17"},
+        "grants":["clipboard.write"]
+    });
+    for (id, build) in [("org.example.diary", "17"), ("org.example.2048-ios", "23")] {
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        for target in ["device", "simulator"] {
+            let output = link_command(tools, &app, "linker")
+                .args(["build", target, "--app"])
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let product = &report["result"];
+            let bundle = Path::new(product["bundle"].as_str().unwrap());
+            let xml = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+            for (key, value) in [
+                ("CFBundleIdentifier", id),
+                ("CFBundleShortVersionString", "2.3.4"),
+                ("CFBundleVersion", build),
+            ] {
+                assert!(
+                    xml.contains(&format!("<key>{key}</key><string>{value}</string>")),
+                    "{xml}"
+                );
+            }
+            assert_eq!(product["identifier"], id);
+            let out = bundle.parent().unwrap();
+            let receipt: serde_json::Value =
+                serde_json::from_slice(&fs::read(out.join("product.json")).unwrap()).unwrap();
+            assert_eq!(receipt["signed"], target == "simulator");
+            if target == "device" {
+                let inputs = &receipt["signing_inputs"];
+                assert_eq!(inputs["nested_code"], serde_json::json!([]));
+                assert_eq!(
+                    inputs["entitlements"]["application-identifier"],
+                    format!("$(AppIdentifierPrefix){id}")
+                );
+                assert!(inputs["entitlements"]
+                    .get("keychain-access-groups")
+                    .is_none());
+                assert!(out.join("entitlements.plist").is_file());
+            }
+        }
+        manifest["host"]["ios"] =
+            serde_json::json!({"bundleId":"org.example.2048-ios","buildNumber":"23"});
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn direct_links_publish_the_declared_icon_without_relaxing_image_transport() {
+    let temp = tempfile::tempdir().unwrap();
+    let tools = temp.path();
+    install_link_tools(tools);
+    let app = tools.join("food");
+    fs::create_dir(&app).unwrap();
+    fs::copy(
+        root().join("apps/frame/assets/frame.png"),
+        app.join("icon.png"),
+    )
+    .unwrap();
+    let source = app.join("app.contract");
+    fs::write(&source, include_str!("ratchet_inputs/images.contract")).unwrap();
+
+    let write_icon = |size: &str| {
+        let json = serde_json::json!({
+            "app": {"name": "Food", "id": "io.example.food"},
+            "icons": [{"src": "icon.png", "sizes": size, "type": "image/png"}],
+            "host": {"ios": {"minimumOS": "17.0"}}
+        });
+        fs::write(app.join("app.json"), json.to_string()).unwrap();
+    };
+    let link = |target: &str, owner: &str| {
+        link_command(tools, &app, owner)
+            .args(["build", target, "core", "--app"])
+            .arg(if target == "device" {
+                Path::new("app.contract")
+            } else {
+                &source
+            })
+            .output()
+            .unwrap()
+    };
+    let build = |target: &str, owner: &str| {
+        let output = link(target, owner);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        PathBuf::from(report["result"]["bundle"].as_str().unwrap())
+    };
+    let check = |target: &str, sdk: &str| {
+        let bundle = build(target, "linker");
+        let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+        assert!(!plist.contains("NSAppTransportSecurity"), "{plist}");
+        assert!(
+            plist.contains("<key>CFBundleIconName</key><string>AppIcon</string>"),
+            "{plist}"
+        );
+        assert!(plist.contains("<key>CFBundleIdentifier</key><string>io.example.food</string>"));
+        assert!(plist.contains("<key>CFBundleShortVersionString</key><string>1.0.0</string>"));
+        let catalog = fs::read_to_string(bundle.join("Assets.car")).unwrap();
+        assert_eq!(catalog.trim(), format!("{sdk} 17.0"));
+        assert!(bundle.join("StandaloneIcon.png").is_file());
+        bundle
+    };
+
+    write_icon("1024x1024");
+    let simulator = check("simulator", "iphonesimulator");
+    let device = check("device", "iphoneos");
+
+    fs::write(app.join("omit-catalog"), "").unwrap();
+    let failure = link("device", "linker");
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stdout).contains("did not produce an app icon"));
+    assert!(!device.join("StandaloneIcon.png").exists());
+
+    let check_no_icon = |bundle: &Path| {
+        assert!(!bundle.join("Assets.car").exists());
+        assert!(!bundle.join("StandaloneIcon.png").exists());
+        assert!(!fs::read_to_string(bundle.join("Info.plist"))
+            .unwrap()
+            .contains("CFBundleIcons"));
+    };
+    assert_eq!(build("device", "xcode"), device);
+    check_no_icon(&device);
+    write_icon("512x512");
+    assert_eq!(build("simulator", "linker"), simulator);
+    check_no_icon(&simulator);
+
+    let launch = |bundle: &Path| {
+        let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+        plist.contains("<key>UIColorName</key><string>LaunchBackground</string>")
+    };
+    assert!(!launch(&simulator));
+    fs::remove_file(app.join("omit-catalog")).unwrap();
+    let mut manifest = serde_json::json!({
+        "app": {"name":"Food", "id":"io.example.food"}, "background_color": "#1a1040"
+    });
+    let write = |manifest: &serde_json::Value| {
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    };
+    write(&manifest);
+    assert_eq!(build("simulator", "linker"), simulator);
+    assert!(launch(&simulator) && simulator.join("Assets.car").is_file());
+    let colours = fs::read_to_string(simulator.join("colour.json")).unwrap();
+    assert!(colours.contains("\"0x1A\""), "{colours}");
+    assert!(!fs::read_to_string(simulator.join("Info.plist"))
+        .unwrap()
+        .contains("CFBundleIcons"));
+    manifest["icons"] = serde_json::json!([{"src":"icon.png","sizes":"1024x1024"}]);
+    write(&manifest);
+    assert_eq!(build("device", "linker"), device);
+    assert!(launch(&device) && device.join("StandaloneIcon.png").is_file());
+
+    let archived = tools.join("Launch.xcassets");
+    let output = link_command(tools, &app, "xcode")
+        .env("EXACT_DEVICE_ICON_CATALOG", &archived)
+        .args(["build", "device", "core", "--app", "app.contract"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(launch(&device) && !device.join("Assets.car").exists());
+    assert!(archived
+        .join("LaunchBackground.colorset/Contents.json")
+        .is_file());
+    assert!(!archived.join("AppIcon.appiconset").exists());
+
+    let mut manifest = serde_json::json!({
+        "app": {"name":"Food", "id":"io.example.food"},
+        "icons":[{"src":"icon.png"}],
+        "alternate_icons": [{"name":"Alt","icons":[{"src":"icon.png"}]}]
+    });
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    let archive = || {
+        let mut cmd = link_command(tools, &app, "xcode");
+        cmd.args(["build", "device", "core", "--app", "app.contract"]);
+        cmd
+    };
+    let missing = archive()
+        .env_remove("EXACT_DEVICE_ICON_CATALOG")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&missing.stdout).contains("archive worker"),
+        "{missing:?}"
+    );
+    let catalog = tools.join("Assets.xcassets");
+    let export = || {
+        archive()
+            .env("EXACT_DEVICE_ICON_CATALOG", &catalog)
+            .output()
+            .unwrap()
+    };
+    std::os::unix::fs::symlink(&app, &catalog).unwrap();
+    assert!(!export().status.success());
+    assert!(!app.join("Alt.appiconset").exists());
+    fs::remove_file(&catalog).unwrap();
+    manifest.as_object_mut().unwrap().remove("icons");
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    let linked = export();
+    assert!(linked.status.success(), "{linked:?}");
+    check_no_icon(&device);
+    assert_eq!(
+        fs::read(catalog.join("Alt.appiconset/Icon.png")).unwrap(),
+        fs::read(app.join("icon.png")).unwrap()
+    );
+    assert!(catalog.join("Alt.appiconset/Contents.json").is_file());
+    assert!(!catalog.join("AppIcon.appiconset").exists());
+}
+
 #[test]
 #[ignore = "builds the real device catalogues and captures complete unsigned bundles"]
 fn capture_device_products() -> Result<()> {
@@ -366,7 +811,11 @@ impl Checkout {
 
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
-        command.current_dir(&self.path);
+        // Cargo adds this test binary's build directories to the loader path.
+        // The second checkout must resolve libraries from its own build.
+        command
+            .current_dir(&self.path)
+            .env_remove("DYLD_FALLBACK_LIBRARY_PATH");
         // A surviving build child holds the lease if its test process is interrupted.
         let fd = self.lock.as_raw_fd();
         unsafe {
@@ -664,12 +1113,15 @@ fn stripped_hello_adds_zero_wall_clock_bytes() -> Result<()> {
 /// Hello on the core is at most 2,000,000 B, and its release link holds no forbidden
 /// object, contribution or reachable sentinel entry point. The seed is the same build on
 /// the current engine, which is over the bound and which the forbidden-object gate
-/// refuses in every group and by every sentinel. Each clause is reported, and the test
-/// fails by any.
+/// refuses in each group that engine links. Each clause is reported, and the test fails
+/// by any.
 #[test]
 #[ignore = "links Hello for a device on the current engine and on the core"]
 fn hello_on_the_core_meets_the_device_budget() -> Result<()> {
     const BOUND: u64 = 2_000_000;
+    // No shipping build links a symbolizer, and the current engine links neither a URL parser
+    // nor the copied engine's crates.
+    const SEEDED: [&str; 4] = ["css-parser", "json-parser", "motion", "std"];
     let options = Options {
         simulator: false,
         development: false,
@@ -679,13 +1131,14 @@ fn hello_on_the_core_meets_the_device_budget() -> Result<()> {
     let (core, held) = linked(build::build_core(options)?)?;
     let refused = refused.findings();
     assert!(seed.executable_bytes > BOUND, "{}", seed.executable_bytes);
-    for (group, _) in exact_apple_tool::ledger::FORBIDDEN {
+    for group in SEEDED {
         let held = refused
             .iter()
             .any(|row| row.starts_with(&format!("contribution of {group}:")));
         assert!(held, "the current engine's link holds no {group}");
     }
-    for (group, fragment) in exact_apple_tool::ledger::SENTINELS {
+    let sentinels = exact_apple_tool::ledger::SENTINELS.iter();
+    for (group, fragment) in sentinels.filter(|(group, _)| SEEDED.contains(group)) {
         let reached = format!("sentinel of {group}: {fragment} in ");
         assert!(
             refused.iter().any(|row| row.starts_with(&reached)),

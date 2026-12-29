@@ -550,6 +550,7 @@ name = "exact-android-shell"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "exact-gpu-surface",
  "jni",
  "libc",
  "ndk",
@@ -574,14 +575,18 @@ dependencies = [
  "exact-game-hosted",
  "exact-game-input",
  "exact-game-mount",
+ "exact-game-os-text",
  "exact-game-plant-life",
  "exact-game-render-core",
  "exact-game-session",
  "exact-game-sound",
+ "exact-game-surface",
  "exact-gpu-bake",
  "exact-gpu-device",
  "exact-gpu-manifest",
  "exact-gpu-metal",
+ "exact-gpu-surface",
+ "meter-view",
  "objc2 0.6.5",
  "objc2-quartz-core 0.3.2",
 ]
@@ -637,6 +642,7 @@ dependencies = [
  "exact-game-bake",
  "exact-game-core",
  "exact-game-data",
+ "exact-game-dice",
  "exact-game-drift",
  "exact-game-greybox",
  "exact-game-host",
@@ -646,9 +652,11 @@ dependencies = [
  "exact-game-render-core",
  "exact-game-session",
  "exact-game-sound",
+ "exact-game-surface",
  "exact-gpu-bake",
  "exact-gpu-device",
  "exact-gpu-manifest",
+ "exact-gpu-surface",
  "exact-gpu-vulkan",
  "jni",
  "libc",
@@ -724,6 +732,7 @@ name = "exact-game-audio-player"
 version = "0.1.0"
 dependencies = [
  "exact-game-audio",
+ "exact-game-audio-player",
  "exact-game-core",
  "exact-game-host",
  "exact-game-hosted",
@@ -907,6 +916,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-dice"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-bake",
+ "exact-game-core",
+ "exact-game-hosted",
+ "exact-game-input",
+ "exact-game-render-core",
+ "exact-game-replay",
+ "exact-game-session",
+ "exact-game-web",
+ "exact-gpu-device",
+]
+
+[[package]]
 name = "exact-game-drift"
 version = "0.1.0"
 dependencies = [
@@ -1014,6 +1039,7 @@ dependencies = [
  "exact-game-web",
  "exact-game-web-sound",
  "exact-gpu-device",
+ "exact-gpu-manifest",
  "exact-gpu-wgpu",
  "pollster",
  "serde_json",
@@ -1030,6 +1056,7 @@ dependencies = [
  "exact-game-audio",
  "exact-game-camera",
  "exact-game-clips",
+ "exact-game-clips-indexed",
  "exact-game-collide",
  "exact-game-core",
  "exact-game-input",
@@ -1250,6 +1277,9 @@ dependencies = [
  "exact-gpu-metal",
  "exact-gpu-vulkan",
  "exact-gpu-wgpu",
+ "libc",
+ "signal-hook",
+ "windows-sys 0.61.2",
  "winit",
  "x11rb 0.14.0",
 ]
@@ -1282,12 +1312,15 @@ dependencies = [
  "exact-game-core",
  "exact-game-drift",
  "exact-game-input",
+ "exact-game-music",
  "exact-game-native",
  "exact-game-session",
  "exact-game-sound",
  "exact-game-web",
  "exact-game-web-sound",
  "exact-game-web-sounding",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
 ]
 
 [[package]]
@@ -1295,12 +1328,15 @@ name = "exact-game-os-text"
 version = "0.1.0"
 dependencies = [
  "exact-game-host",
+ "exact-game-os-text",
  "exact-gpu-bake",
  "exact-gpu-device",
  "exact-gpu-manifest",
  "exact-gpu-metal",
  "exact-gpu-painter",
+ "exact-gpu-surface",
  "exact-gpu-wgpu",
+ "objc2 0.6.5",
  "pollster",
 ]
 
@@ -1606,11 +1642,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-stage"
+version = "0.1.0"
+dependencies = [
+ "exact-game-3d",
+ "exact-game-core",
+ "exact-game-post",
+ "exact-game-render-core",
+ "exact-game-web",
+]
+
+[[package]]
 name = "exact-game-starter-2d"
 version = "0.1.0"
 dependencies = [
  "exact-game-2d",
  "exact-game-core",
+ "exact-game-input",
  "exact-game-native",
  "exact-game-render-core",
  "exact-game-scenario",
@@ -1623,6 +1671,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-3d",
  "exact-game-core",
+ "exact-game-input",
  "exact-game-native",
  "exact-game-post",
  "exact-game-render-core",
@@ -1669,6 +1718,17 @@ dependencies = [
  "exact-gpu-wgpu",
  "naga 31.0.1",
  "pollster",
+]
+
+[[package]]
+name = "exact-game-surface"
+version = "0.1.0"
+dependencies = [
+ "exact-game-host",
+ "exact-game-mount",
+ "exact-game-session",
+ "exact-gpu-device",
+ "exact-gpu-surface",
 ]
 
 [[package]]
@@ -1818,9 +1878,17 @@ version = "0.1.0"
 dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
+ "exact-gpu-surface",
  "naga 31.0.1",
  "naga-types 31.0.1",
  "spirv",
+]
+
+[[package]]
+name = "exact-gpu-cells"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-surface",
 ]
 
 [[package]]
@@ -1881,6 +1949,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
  "objc2-metal 0.3.2",
  "objc2-metal-performance-shaders",
  "objc2-quartz-core 0.3.2",
@@ -1890,6 +1959,13 @@ dependencies = [
 
 [[package]]
 name = "exact-gpu-painter"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
+]
+
+[[package]]
+name = "exact-gpu-surface"
 version = "0.1.0"
 dependencies = [
  "exact-gpu-device",
@@ -1913,6 +1989,24 @@ dependencies = [
  "exact-gpu-device",
  "wgpu 30.0.2",
  "wgpu 31.0.1",
+]
+
+[[package]]
+name = "exact-linux-surface"
+version = "0.1.0"
+dependencies = [
+ "exact-game-host",
+ "exact-game-surface",
+ "exact-gpu-bake",
+ "exact-gpu-cells",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
+ "exact-gpu-surface",
+ "exact-gpu-vulkan",
+ "meter-view",
+ "pangocairo",
+ "windows",
+ "windows-numerics",
 ]
 
 [[package]]
@@ -2399,6 +2493,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "meter-view"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-surface",
+]
+
+[[package]]
 name = "naga"
 version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2784,6 +2885,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -2824,6 +2926,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -3371,6 +3474,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
+name = "signal-hook-registry"
+version = "1.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+dependencies = [
+ "errno",
+ "libc",
+]
+
+[[package]]
 name = "simd_cesu8"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3500,6 +3623,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "terminal-view"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-cells",
+ "exact-gpu-surface",
 ]
 
 [[package]]

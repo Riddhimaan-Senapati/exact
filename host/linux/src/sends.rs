@@ -1,16 +1,12 @@
 //! UI-owned HTTP submissions and crash notices (LLP 1231.000 D16).
-use crate::{reads, Http, HttpAnswer};
+use crate::{reads, record::Record, Http, HttpAnswer};
 use exact_core_engine::{Capability, HttpOwner};
 use exact_engine_api::{Reply, Ticket, Work};
-use exact_linux_api::{http_origin, read_url, Raster};
+use exact_linux_api::{http_origin, loopback_client, read_url, LOOPBACK_CLIENT_HEADER};
 use exact_plan::Plan;
-use exact_store_api::{Batch, Durability, Operation, Store, StoreDirectory};
-use exact_store_sqlite::{Sqlite, SqliteDirectory};
-use futures_channel::mpsc::UnboundedSender;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
-    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
@@ -18,14 +14,14 @@ use std::{
     thread,
 };
 
-const KEY: &[u8] = b"form-notice";
-
-pub(crate) struct Notice {
+/// The last write may have taken effect. The person answers before the next one.
+pub struct Notice {
     pub detail: String,
     pub acknowledge: mpsc::Sender<()>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+type Notify = Box<dyn Fn(Notice) + Send>;
 
 struct Request {
     work: Work<Capability>,
@@ -34,26 +30,26 @@ struct Request {
     waiting: bool,
 }
 
-pub(crate) struct Sends {
+pub struct Sends {
     service: Service,
     id: u64,
     closing: Arc<AtomicBool>,
-    #[cfg(feature = "commands")]
+    #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
     epoch: u64,
     queue: VecDeque<Request>,
     active: Option<(Ticket, thread::JoinHandle<()>)>,
-    notices: UnboundedSender<Notice>,
+    notices: Notify,
 }
 
 #[derive(Clone)]
-pub(crate) struct Service {
+pub struct Service {
     reads: reads::Reads,
     sources: Arc<HashMap<String, (String, String)>>,
     writer: Arc<Mutex<Writer>>,
 }
 
 struct Writer {
-    db: Sqlite,
+    record: Box<dyn Record>,
     sequence: u64,
     generation: u64,
     state: State,
@@ -99,11 +95,18 @@ impl Drop for Attempt {
 fn valid(work: &Work<Capability>) -> bool {
     let mut accept = false;
     let mut content = false;
+    let mut client = false;
     for (key, value) in &work.headers {
         let flag = if key.eq_ignore_ascii_case("accept") {
             &mut accept
         } else if key.eq_ignore_ascii_case("content-type") {
             &mut content
+        } else if key.eq_ignore_ascii_case(LOOPBACK_CLIENT_HEADER)
+            && !client
+            && loopback_client(&work.url, value)
+        {
+            client = true;
+            continue;
         } else {
             return false;
         };
@@ -120,9 +123,21 @@ fn valid(work: &Work<Capability>) -> bool {
 }
 
 impl Service {
-    pub(crate) fn open(path: &Path, plan: &Plan) -> Result<Self, String> {
+    #[cfg(all(target_os = "linux", feature = "sends"))]
+    pub(crate) fn open(path: &std::path::Path, plan: &Plan) -> Result<Self, String> {
+        let entry = crate::record::database::Entry::open(path, b"form-notice")?;
+        Self::over(Box::new(entry), plan)
+    }
+
+    /// Keep the notice of an unfinished write in `record`.
+    pub fn over(record: Box<dyn Record>, plan: &Plan) -> Result<Self, String> {
         let mut sources = HashMap::new();
+        // A stream carries the messages of its WebSocket.
+        let streamed = |origin: &str, method| method == "socket" || origin.starts_with("ws");
         for fetch in &plan.fetches {
+            if streamed(plan.str(fetch.origin), plan.str(fetch.method)) {
+                continue;
+            }
             let name = plan.str(plan.sources[fetch.source.0 as usize].name);
             let origin = http_origin(plan.str(fetch.url)).ok_or("missing submission origin")?;
             sources.insert(
@@ -130,15 +145,14 @@ impl Service {
                 (plan.str(fetch.method).to_owned(), origin.to_owned()),
             );
         }
-        let db = SqliteDirectory.open(path, 1).map_err(|e| e.to_string())?;
         let mut writer = Writer {
-            db,
+            record,
             sequence: 0,
             generation: 0,
             state: State::Idle,
             windows: HashMap::new(),
         };
-        if let Some(last) = writer.record()? {
+        if let Some(last) = writer.last()? {
             writer.sequence = last["sequence"]
                 .as_u64()
                 .ok_or("invalid submission number")?;
@@ -159,10 +173,10 @@ impl Service {
         })
     }
 
-    pub(crate) fn window(
+    pub fn window(
         &self,
         id: u64,
-        notices: UnboundedSender<Notice>,
+        notices: impl Fn(Notice) + Send + 'static,
         closing: Arc<AtomicBool>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Sends, String> {
@@ -178,8 +192,8 @@ impl Service {
             service: self.clone(),
             id,
             closing,
-            notices,
-            #[cfg(feature = "commands")]
+            notices: Box::new(notices),
+            #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
             epoch: 0,
             queue: VecDeque::new(),
             active: None,
@@ -188,25 +202,21 @@ impl Service {
 }
 
 impl Writer {
-    fn record(&self) -> Result<Option<Value>, String> {
-        self.db
-            .get(KEY)
-            .map_err(|e| e.to_string())?
+    fn last(&self) -> Result<Option<Value>, String> {
+        self.record
+            .read()?
             .map(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
             .transpose()
     }
 
     fn store(&mut self, record: &Value) -> Result<(), String> {
         let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
-        let batch = Batch::new([Operation::Put(KEY.into(), bytes)]).map_err(|e| e.to_string())?;
-        self.db
-            .commit(&batch, Durability::Strict)
-            .map_err(|e| e.to_string())
+        self.record.write(bytes)
     }
 
     fn clear(&mut self) {
         self.state = State::Blocked;
-        if let Ok(Some(mut record)) = self.record() {
+        if let Ok(Some(mut record)) = self.last() {
             record["pending"] = false.into();
             if self.store(&record).is_ok() {
                 self.state = State::Idle;
@@ -271,14 +281,6 @@ impl Writer {
 }
 
 impl Sends {
-    pub(crate) fn open(
-        path: &Path,
-        plan: &Plan,
-        notices: UnboundedSender<Notice>,
-    ) -> Result<Self, String> {
-        Service::open(path, plan)?.window(1, notices, Arc::default(), || {})
-    }
-
     fn notice(&self, leaving: bool) {
         let Ok(mut writer) = self.service.writer.lock() else {
             return;
@@ -320,7 +322,7 @@ impl Sends {
             acknowledge,
         };
         drop(writer);
-        let _ = self.notices.unbounded_send(notice);
+        (self.notices)(notice);
     }
 
     fn start(&mut self, work: Work<Capability>, answer: HttpAnswer, marker: Value) {
@@ -332,12 +334,11 @@ impl Sends {
             uncertain: false,
         };
         let ticket = work.capability.ticket();
-        // No pool reuse on the write path. A new connection makes one attempt.
         let result = thread::Builder::new()
             .name("exact-submit".into())
             .spawn(move || {
                 attempt.uncertain = true;
-                let result = reads::send(&reads::agent(), &work.method, &work.url, &work.body);
+                let result = reads::send(&work, answer.limit);
                 attempt.uncertain = match &result {
                     Ok(Reply::Response { status, .. }) => {
                         !matches!(status, 200..=299 | 400..=407 | 409..=499)
@@ -378,15 +379,14 @@ impl Drop for Sends {
 }
 
 impl Http for Sends {
-    fn image(&self, url: String, answer: Box<dyn FnOnce(Option<Raster>) + Send>) -> bool {
+    #[cfg(all(target_os = "linux", feature = "sends"))]
+    fn image(&self, url: String, answer: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) -> bool {
         self.service.reads.image(url, answer)
     }
 
     fn submit(&mut self, work: &Work<Capability>, answer: HttpAnswer) {
         if self.queue.len() >= 32 || !valid(work) {
-            return answer.give(reads::refused(
-                "request outside the Linux submission budget",
-            ));
+            return answer.give(reads::refused("request outside the submission budget"));
         }
         let generation = self.service.writer.lock().ok().and_then(|w| w.generation());
         self.queue.push_back(Request {
@@ -397,7 +397,7 @@ impl Http for Sends {
         });
     }
 
-    #[cfg(feature = "commands")]
+    #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
     fn window_epoch(&mut self, epoch: u64) {
         if self.epoch != epoch {
             self.epoch = epoch;
@@ -442,12 +442,16 @@ impl Http for Sends {
                 })
             {
                 request.answer.give(reads::refused("unbound HTTP source"));
-            } else if !write && work.method == "GET" {
+            } else if (!write || cfg!(feature = "web-writes")) && work.method == "GET" {
                 self.service.reads.submit(work, request.answer);
-            } else if !write && work.method == "POST" && work.cacheable {
-                self.service
-                    .reads
-                    .query(request.work.url, request.work.body, request.answer);
+            } else if !write && work.method == "POST" {
+                let client = reads::client(work).map(str::to_owned);
+                self.service.reads.post_json(
+                    request.work.url,
+                    request.work.body,
+                    client,
+                    request.answer,
+                );
             } else if !write || !matches!(work.method.as_str(), "POST" | "PATCH") || work.cacheable
             {
                 request
@@ -476,244 +480,6 @@ impl Http for Sends {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Host;
-    use rustix::event::{poll, PollFd, PollFlags};
-    use std::{
-        io::{BufRead, BufReader, Write},
-        net::{TcpListener, TcpStream},
-        time::Duration,
-    };
-
-    const LIMIT: Duration = Duration::from_secs(4);
-
-    fn receive(server: &TcpListener, path: &str) -> TcpStream {
-        let mut events = [PollFd::new(server, PollFlags::IN)];
-        assert_eq!(
-            poll(
-                &mut events,
-                Some(&rustix::time::Timespec {
-                    tv_sec: LIMIT.as_secs() as i64,
-                    tv_nsec: 0
-                })
-            )
-            .unwrap(),
-            1
-        );
-        let (stream, _) = server.accept().unwrap();
-        stream.set_read_timeout(Some(LIMIT)).unwrap();
-        let mut lines = BufReader::new(&stream).lines();
-        let line = lines.next().unwrap().unwrap();
-        assert_eq!(line, format!("POST /{path} HTTP/1.1"));
-        while !lines.next().unwrap().unwrap().is_empty() {}
-        stream
-    }
-
-    fn plan(server: &TcpListener) -> Plan {
-        contract::compile(&format!(
-            r#"source change(id: number) -> number:
-  url "http://{}/{{id}}"
-  method "POST"
-
-component App:
-  state id = 0
-  mutation saved as shape number
-  action save:
-    let next = id + 1
-    id = next
-    send saved = change(next)
-  view:
-    column:
-      button "Save" press=save testId="save"
-      text `${{match saved {{ case some(n) => n, case none => 0 }}}}` testId="status"
-"#,
-            server.local_addr().unwrap()
-        ))
-        .unwrap()
-    }
-
-    fn save(host: &mut Host<(), Sends>) {
-        host.frame().unwrap();
-        host.press(host.find("save").unwrap()).unwrap();
-    }
-
-    #[test]
-    fn seeded_submission_rechecks_the_lease_after_a_held_send() {
-        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let plan = plan(&server);
-        let root = tempfile::tempdir().unwrap();
-        let (tx, mut notices) = futures_channel::mpsc::unbounded();
-        let sends = Sends::open(root.path(), &plan, tx.clone()).unwrap();
-        assert!(Sends::open(root.path(), &plan, tx).is_err());
-        let mut host: Host<(), Sends> = Host::boot(plan, "/", (), sends, (400, 480)).unwrap();
-        save(&mut host);
-        let mut first = receive(&server, "1");
-        save(&mut host);
-        save(&mut host);
-        let (tx, rx) = mpsc::channel();
-        host.wake_with(Box::new(move || {
-            let _ = tx.send(());
-        }));
-        first
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1")
-            .unwrap();
-        rx.recv_timeout(LIMIT).unwrap();
-        host.settle().unwrap();
-        host.frame().unwrap();
-        assert_eq!(host.text("status").as_deref(), Some("0"));
-        let mut third = receive(&server, "3");
-        save(&mut host);
-        third
-            .write_all(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\n\r\n")
-            .unwrap();
-        let deadline = std::time::Instant::now() + LIMIT;
-        let notice = loop {
-            host.settle().unwrap();
-            if let Ok(notice) = notices.try_recv() {
-                break notice;
-            }
-            rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .unwrap();
-        };
-        assert!(notice.detail.contains("change"));
-        notice.acknowledge.send(()).unwrap();
-        host.settle().unwrap();
-        save(&mut host);
-        let mut fifth = receive(&server, "5");
-        fifth
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n5")
-            .unwrap();
-        let deadline = std::time::Instant::now() + LIMIT;
-        loop {
-            host.settle().unwrap();
-            host.frame().unwrap();
-            if host.text("status").as_deref() == Some("5") {
-                break;
-            }
-            rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .unwrap();
-        }
-    }
-
-    #[cfg(feature = "commands")]
-    #[test]
-    fn seeded_guarded_windows_reset_retires_a_waiting_submission() {
-        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let source = include_str!("../tests/desktop/guarded.contract")
-            .replace("component App:", &format!(
-                "source change() -> number:\n  url \"http://{}/1\"\n  method \"POST\"\n\ncomponent App:\n  mutation saved as shape number\n  action save:\n    send saved = change()", server.local_addr().unwrap()
-            ))
-            .replace("      if signedIn:", "      if signedIn:\n        button \"Save\" press=save testId=\"save\"");
-        let plan = contract::compile(&source).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let service = Service::open(root.path(), &plan).unwrap();
-        let app = crate::host::ExactApp::new(plan);
-        let window = |id| {
-            let (tx, _) = futures_channel::mpsc::unbounded();
-            let sends = service.window(id, tx, Arc::default(), || {}).unwrap();
-            let host: Host<(), Sends> = Host::boot_window(
-                &app,
-                id,
-                "/note",
-                ((), sends),
-                (540, 480),
-                exact_linux_api::desktop_links(),
-                || {},
-            )
-            .unwrap();
-            host
-        };
-        let mut first = window(1);
-        let mut issuer = window(2);
-        save(&mut first);
-        let pending = receive(&server, "1");
-        save(&mut issuer);
-        assert_eq!(issuer.provider().queue.len(), 1);
-        issuer.frame().unwrap();
-        issuer.press(issuer.find("leave").unwrap()).unwrap();
-        drop(pending);
-        assert_eq!(app.auth_epoch(), 1);
-        assert!(issuer.provider().queue.is_empty());
-        assert_eq!(service.writer.lock().unwrap().sequence, 1);
-    }
-
-    #[test]
-    fn seeded_submission_windows_share_one_marker_and_transfer_the_warning() {
-        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let plan = plan(&server);
-        let root = tempfile::tempdir().unwrap();
-        let service = Service::open(root.path(), &plan).unwrap();
-        let window = |id| {
-            let (tx, notices) = futures_channel::mpsc::unbounded();
-            let (wake, ready) = mpsc::channel();
-            let sends = service
-                .window(id, tx, Arc::default(), move || {
-                    let _ = wake.send(());
-                })
-                .unwrap();
-            let host: Host<(), Sends> =
-                Host::boot(plan.clone(), "/", (), sends, (400, 480)).unwrap();
-            (host, notices, ready)
-        };
-        let (mut a, mut notices_a, _) = window(1);
-        save(&mut a);
-        let mut first = receive(&server, "1");
-        let (mut b, mut notices_b, ready) = window(2);
-        let (mut closing, _, _) = window(3);
-        save(&mut closing);
-        closing.provider().closing.store(true, Ordering::Release);
-        save(&mut b);
-        save(&mut b);
-        assert!(notices_b.try_recv().is_err());
-        assert_eq!(service.writer.lock().unwrap().sequence, 1);
-        first
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1")
-            .unwrap();
-        ready.recv_timeout(LIMIT).unwrap();
-        closing.settle().unwrap();
-        assert_eq!(service.writer.lock().unwrap().sequence, 1);
-        b.settle().unwrap();
-        let mut second = receive(&server, "2");
-        save(&mut a);
-        second
-            .write_all(b"HTTP/1.1 504 Timeout\r\nContent-Length: 0\r\n\r\n")
-            .unwrap();
-        ready.recv_timeout(LIMIT).unwrap();
-        b.settle().unwrap();
-        let old = notices_b.try_recv().unwrap();
-        assert!(old.detail.contains("attempt 2"));
-        drop(b);
-
-        // A is suspended across both the uncertainty and acknowledgement.
-        let (mut c, mut notices_c, _) = window(4);
-        c.settle().unwrap();
-        let current = notices_c.try_recv().unwrap();
-        assert_eq!(current.detail, old.detail);
-        assert!(old.acknowledge.send(()).is_err());
-        current.acknowledge.send(()).unwrap();
-        c.settle().unwrap();
-        a.settle().unwrap();
-        assert!(notices_a.try_recv().is_err());
-        assert!(matches!(service.writer.lock().unwrap().state, State::Idle));
-        assert_eq!(service.writer.lock().unwrap().sequence, 2);
-        save(&mut a);
-        let third = receive(&server, "3");
-        drop(third);
-        drop(a);
-        drop(c);
-        drop(closing);
-        drop(service);
-        let (tx, mut notices) = futures_channel::mpsc::unbounded();
-        let sends = Sends::open(root.path(), &plan, tx).unwrap();
-        let mut restored: Host<(), Sends> = Host::boot(plan, "/", (), sends, (400, 480)).unwrap();
-        restored.settle().unwrap();
-        assert!(notices.try_recv().unwrap().detail.contains("attempt 3"));
-        save(&mut restored);
-        assert_eq!(
-            restored.provider().service.writer.lock().unwrap().sequence,
-            3
-        );
-    }
-}
+#[cfg(all(test, target_os = "linux", feature = "sends"))]
+#[path = "sends_tests.rs"]
+mod tests;

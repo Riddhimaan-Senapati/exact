@@ -48,9 +48,9 @@ component App
     Plan::decode(&compiled.encode()).unwrap()
 }
 
-fn boot(p: &Plan) -> Session {
+pub(super) fn boot(p: &Plan) -> Session {
     let mut links = crate::DYNAMIC;
-    links.fetches = Some(exact_core_fetch::FETCHES);
+    links.fetches = Some(exact_core_fetch::FAILURE_RECORDS);
     let mut s = boot_selected(p, 7, Constraints::new(20_480, 40_960), "/", 0., links).unwrap();
     if let Some(first) = s.take_revision() {
         s.acknowledge(first.epoch).unwrap();
@@ -388,21 +388,620 @@ fn arming_a_due_item_installs_without_allocating() {
 #[test]
 fn delivering_a_reply_does_not_run_future_work() {
     let p = contract::compile("component App\n  state n = 0\n  mutation a as shape number then done\n  mutation b as shape number\n  action ask\n    send b = other()\n  action done\n    n = n + 1\n  view\n    text n.toString()\n").unwrap();
-    // Select the scheduler through an authored send to a row with a continuation.
-    let mut links = crate::DYNAMIC;
-    links.data = Some(crate::SOURCES);
-    let mut s = boot_selected(&p, 7, Default::default(), "/", 0., links).unwrap();
+    let cost = |drain| {
+        let mut links = crate::DYNAMIC;
+        links.data = Some(crate::SOURCES);
+        let mut s = boot_selected(&p, 7, Default::default(), "/", 0., links).unwrap();
+        let cap = ask(&mut s);
+        let state = s.state.as_mut().unwrap();
+        state.data.as_mut().unwrap().set_follow(0, true, 20.);
+        let calls = work_tests::allocations(|| {
+            let answer = Ok(Value::Number(9.));
+            if drain {
+                s.deliver_answer_at(cap, answer, Some(10.)).unwrap();
+            } else {
+                s.deliver_answer_unlanded(cap, answer, Some(10.)).unwrap();
+            }
+        });
+        assert_eq!(s.due(), Some((20., crate::Due::Then(0))));
+        assert_eq!(s.slot(SlotsId(0)), Some(&Value::Number(0.)));
+        calls
+    };
+    assert_eq!(cost(true), cost(false));
+}
+
+fn recovery(mode: &str) -> Session {
+    let source = format!(
+        r#"component App:
+  state log = ""
+  action ask:
+    send saved = store()
+  action clear:
+    saved = none
+  action done:
+    log = `${{log}}+`
+  mutation saved as shape number {mode}
+    on failed(e):
+      log = `${{log}}${{e.message}}`
+      saved = none
+  view:
+    text `${{log}} ${{failed(saved)}}`
+"#
+    );
+    let p = contract::compile(&source).unwrap_or_else(|e| panic!("{e}"));
+    boot(&Plan::decode(&p.encode()).unwrap())
+}
+
+fn ask(s: &mut Session) -> Capability {
     s.action(ActionsId(0), &[]).unwrap();
-    let [work] = s.take_calls().try_into().ok().unwrap();
-    s.state
-        .as_mut()
-        .unwrap()
-        .data
-        .as_mut()
-        .unwrap()
-        .set_follow(0, true, 20.);
-    s.deliver_at(work.capability, Some(Value::Number(9.)), Some(10.))
+    s.take_calls().pop().unwrap().capability
+}
+
+fn failure(message: &str) -> exact_core_data::Answer {
+    Err(exact_core_data::Failure::new("error", message, ""))
+}
+
+fn log(s: &Session, expected: &str) {
+    assert_eq!(s.slot(SlotsId(0)), Some(&Value::str(expected)));
+}
+
+#[test]
+fn detached_replies_spend_only_the_sending_mounts_ticket() {
+    for reply in [failure("old"), Ok(Value::Number(1.))] {
+        let mut s = recovery("then done");
+        let a = ask(&mut s);
+        // The data book observes the committed unmount before the next send.
+        let now = s.now();
+        s.data_mut().unwrap().detach(0, now);
+        let b = ask(&mut s);
+        assert!(s.take_cancelled().is_empty());
+        assert!(matches!(s.work_state(a), TicketState::Live));
+        s.deliver_answer_at(a, reply, None).unwrap();
+        assert!(matches!(s.work_state(a), TicketState::Consumed));
+        assert!(matches!(s.work_state(b), TicketState::Live));
+        assert!(s.deliver_answer_at(a, failure("duplicate"), None).is_err());
+        assert_eq!(s.slot(s.plan.mutations[0].slot), Some(&Value::NONE));
+        assert_eq!(s.due(), None);
+        log(&s, "");
+        s.settle_work(b, Some(Value::Number(2.))).unwrap();
+        log(&s, "+");
+    }
+}
+
+#[test]
+fn detached_writes_still_refresh_their_declared_targets() {
+    for success in [true, false] {
+        let mut s = boot(&plan(false));
+        s.take_http();
+        s.action(ActionsId(0), &[]).unwrap();
+        let a = s.take_http().pop().unwrap().capability;
+        let now = s.now();
+        s.data_mut().unwrap().detach(0, now);
+        s.action(ActionsId(0), &[]).unwrap();
+        let b = s.take_http().pop().unwrap().capability;
+        let value = success.then(|| answer(&mut s, a, 1));
+        s.settle_work(a, value).unwrap();
+        assert_eq!(s.take_http().len(), usize::from(success));
+        assert!(observed(&s, &[]).contains("false true false"));
+        s.settle_work(b, None).unwrap();
+        assert_eq!(s.take_http().len(), 1);
+    }
+}
+
+#[test]
+fn detached_work_is_bounded_and_clear_only_cancels_the_current_send() {
+    let mut s = recovery("then done");
+    let mut tickets = Vec::new();
+    for _ in 0..64 {
+        tickets.push(ask(&mut s));
+        let now = s.now();
+        s.data_mut().unwrap().detach(0, now);
+    }
+    assert!(s.action(ActionsId(0), &[]).is_err());
+    assert!(s.take_calls().is_empty());
+    s.deliver_answer_at(tickets[0], failure("old"), None)
         .unwrap();
-    assert_eq!(s.due(), Some((20., crate::Due::Then(0))));
+    let live = ask(&mut s);
+    s.action(ActionsId(1), &[]).unwrap();
+    assert!(matches!(s.work_state(live), TicketState::Cancelled));
+    for &ticket in &tickets[1..] {
+        s.settle_work(ticket, Some(Value::Number(1.))).unwrap();
+    }
+    log(&s, "");
+}
+
+#[test]
+fn an_unmount_forgets_queued_handlers_but_keeps_queued_writes() {
+    let mut s = recovery("queue then done");
+    let a = ask(&mut s);
+    s.action(ActionsId(0), &[]).unwrap();
+    s.deliver_answer_unlanded(a, failure("queued"), None)
+        .unwrap();
+    let now = s.now();
+    s.data_mut().unwrap().detach(0, now);
+    assert!(matches!(s.due(), Some((_, crate::Due::Queue(0)))));
+    s.run_due().unwrap();
+    let detached = s.take_calls().pop().unwrap().capability;
+    s.settle_work(detached, Some(Value::Number(1.))).unwrap();
+    assert_eq!(s.due(), None);
+    log(&s, "");
+}
+
+#[test]
+fn accepted_failures_survive_immediate_retries() {
+    for success in [true, false] {
+        let mut s = recovery("then done");
+        let first = ask(&mut s);
+        s.deliver_answer_unlanded(first, failure("a"), None)
+            .unwrap();
+        let second = ask(&mut s);
+        let reply = if success {
+            Ok(Value::Number(2.))
+        } else {
+            failure("b")
+        };
+        s.deliver_answer_unlanded(second, reply, None).unwrap();
+        s.run_due().unwrap();
+        log(&s, "a");
+        if success {
+            assert_eq!(
+                s.slot(s.plan.mutations[0].slot),
+                Some(&Value::some(Value::Number(2.)))
+            );
+        } else {
+            assert!(observed(&s, &[]).contains("a true"));
+        }
+        s.run_due().unwrap();
+        log(&s, if success { "a+" } else { "ab" });
+        assert!(observed(&s, &[]).contains(" false"));
+        assert_eq!(s.due(), None);
+    }
+}
+
+#[test]
+fn accepted_failures_clear_only_their_own_send() {
+    let mut s = recovery("then done");
+    let first = ask(&mut s);
+    s.deliver_answer_unlanded(first, failure("a"), None)
+        .unwrap();
+    let second = ask(&mut s);
+    s.run_due().unwrap();
+    log(&s, "a");
+    assert!(matches!(s.work_state(second), TicketState::Live));
+    s.settle_work(second, Some(Value::Number(5.))).unwrap();
+    log(&s, "a+");
+}
+
+#[test]
+fn accepted_failures_run_in_parallel_acceptance_order() {
+    let mut s = recovery("parallel");
+    let first = ask(&mut s);
+    let second = ask(&mut s);
+    for (cap, message) in [(second, "b"), (first, "a")] {
+        s.deliver_answer_unlanded(cap, failure(message), None)
+            .unwrap();
+    }
+    s.run_due().unwrap();
+    log(&s, "b");
+    s.run_due().unwrap();
+    log(&s, "ba");
+    assert!(s
+        .deliver_answer_at(first, failure("duplicate"), None)
+        .is_err());
+    log(&s, "ba");
+    assert_eq!(s.due(), None);
+}
+
+#[test]
+fn accepted_failures_precede_the_next_queue_head() {
+    let mut s = recovery("queue then done");
+    let first = ask(&mut s);
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.take_calls().is_empty());
+    s.deliver_answer_unlanded(first, failure("a"), None)
+        .unwrap();
+    s.core.limits().outcome_records = s.core.outcomes().len();
+    assert!(matches!(
+        s.run_due(),
+        Err(ActionError::Core(CoreVerdict::ResourceExhausted))
+    ));
+    log(&s, "");
+    s.core.limits().outcome_records = usize::MAX;
+    s.run_due().unwrap();
+    log(&s, "a");
+    assert!(s.take_calls().is_empty());
+    s.run_due().unwrap();
+    let second = s.take_calls().pop().unwrap().capability;
+    s.deliver_answer_at(second, failure("b"), None).unwrap();
+    log(&s, "ab");
+    assert_eq!(s.due(), None);
+}
+
+#[test]
+fn accepted_failures_exclude_cancelled_and_superseded_sends() {
+    let mut s = recovery("then done");
+    let first = ask(&mut s);
+    let second = ask(&mut s);
+    s.action(ActionsId(1), &[]).unwrap();
+    for cap in [first, second] {
+        assert!(matches!(s.work_state(cap), TicketState::Cancelled));
+        assert!(s.deliver_at(cap, None, None).is_err());
+        assert!(s.deliver_at(cap, Some(Value::Number(1.)), None).is_err());
+    }
+    log(&s, "");
+    assert_eq!(s.due(), None);
+}
+
+#[test]
+fn accepted_failures_exclude_a_retired_owner() {
+    let mut old = recovery("then done");
+    let retired = ask(&mut old);
+    let mut current = boot_selected(
+        &old.plan,
+        8,
+        Constraints::new(20_480, 40_960),
+        "/",
+        0.,
+        crate::DYNAMIC,
+    )
+    .unwrap();
+    drop(old);
+    let live = ask(&mut current);
+    assert!(current
+        .deliver_answer_at(retired, failure("old"), None)
+        .is_err());
+    assert!(current
+        .deliver_at(retired, Some(Value::Number(1.)), None)
+        .is_err());
+    log(&current, "");
+    assert_eq!(current.due(), None);
+    current
+        .deliver_answer_at(live, failure("current"), None)
+        .unwrap();
+    log(&current, "current");
+}
+
+#[test]
+fn accepted_failures_keep_their_component_captures() {
+    let p = contract::compile(
+        r#"component App:
+  view:
+    column:
+      Row(label="A")
+      Row(label="B")
+component Row:
+  props:
+    label: string
+  state message = ""
+  mutation saved as shape number
+    on failed(e):
+      message = label + e.message
+  action save:
+    send saved = store()
+  view:
+    button press=save testId=label:
+      text message
+"#,
+    )
+    .unwrap();
+    let mut s = boot(&p);
+    for name in ["B", "A"] {
+        s.dispatch(s.target(name).unwrap(), EventKind::Press, None)
+            .unwrap();
+        let cap = s.take_calls().pop().unwrap().capability;
+        s.deliver_answer_at(cap, failure(name), None).unwrap();
+    }
+    let view = observed(&s, &[]);
+    assert!(view.contains("AA") && view.contains("BB"), "{view}");
+}
+
+#[test]
+fn accepted_failures_of_synchronous_requests_wait_for_a_later_turn() {
+    let p = contract::compile(
+        r#"source store(q: string) -> number:
+  url "https://door.example/save"
+  header "X-Title" "{q}"
+
+component App:
+  state count = 0
+  action ask:
+    send saved = store("a\nb")
+  mutation saved as shape number
+    on failed(e):
+      count = count + 1
+  view:
+    text count.toString()
+"#,
+    )
+    .unwrap();
+    let mut s = boot(&p);
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.take_http().is_empty());
     assert_eq!(s.slot(SlotsId(0)), Some(&Value::Number(0.)));
+    s.run_due().unwrap();
+    assert_eq!(s.slot(SlotsId(0)), Some(&Value::Number(1.)));
+    assert_eq!(s.due(), None);
+}
+
+#[test]
+fn installing_the_first_ticket_and_sample_allocates_nothing() {
+    use exact_core_data::{Call, Question, Work, READS};
+    let plan = contract::compile(
+        "component App\n  resource a = read() as shape number\n  resource b = sample() as shape number\n  view\n    text a.toString()\n",
+    ).unwrap();
+    let mut book = READS(
+        &plan,
+        exact_core_eval::lower,
+        None,
+        vec![],
+        &[],
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let call = Question::Ask {
+        #[cfg(exact_shared_answers)]
+        taken: None,
+        args: Default::default(),
+        work: Work::Call(Call {
+            forced: false,
+            refresh: false,
+            target: "a".into(),
+            source: "read".into(),
+            args: Value::list(vec![]).to_bytes(),
+        }),
+    };
+    let questions = [(0, call), (1, Question::Sample(Value::Number(1.)))].into();
+    let prepared = exact_core::CoreSession::new(7)
+        .turn(|turn| book.prepare(&plan, turn, questions, None, &|_| None))
+        .unwrap();
+    let count = super::work_tests::allocations(|| book.install(prepared, 0.));
+    assert_eq!(book.take_calls().len(), 1);
+    assert!(book.is_current(1));
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn unchanged_geometry_reuses_the_mounted_target_without_allocating() {
+    let plan = contract::compile(
+        r#"type Box = { generation: number }
+component App
+  resource box = exactGeometry("card") as shape Box
+  view
+    view id="card" width=120 height=60
+      text `${box.generation}`
+"#,
+    )
+    .unwrap();
+    let links = crate::Links {
+        data: Some(const { &crate::SOURCES.with_geometry() }),
+        ..crate::DYNAMIC
+    };
+    let mut session = boot_selected(
+        &plan,
+        1,
+        Constraints::new(120 * 64, 60 * 64),
+        "/",
+        0.,
+        links,
+    )
+    .unwrap();
+    assert!(session.reads_geometry());
+    let mut host = exact_core::HostPublication::default();
+    let mut prepare = || {
+        host.changed(false);
+        session
+            .prepare_geometry(
+                &mut host,
+                || (Default::default(), None, false),
+                |_, _| [0.; 2],
+                |_, _| None,
+            )
+            .unwrap();
+    };
+    prepare();
+    assert_eq!(work_tests::allocations(prepare), 0);
+}
+
+const CONDITIONAL_SAVE: &str = r#"source store(q: string) -> number:
+  url "https://door.example/save"
+  header "X-Title" "{q}"
+component App:
+  state editing = true
+  action toggle:
+    editing = !editing
+  view:
+    column:
+      button "Edit" press=toggle testId="toggle"
+      if editing:
+        Editor()
+component Editor:
+  mutation saved as shape number
+  action save:
+    send saved = store("title")
+  view:
+    button press=save testId="save":
+      text `${pending(saved)} ${failed(saved)}`
+"#;
+
+pub(super) fn press(s: &mut Session, name: &str) {
+    s.dispatch(s.target(name).unwrap(), EventKind::Press, None)
+        .unwrap();
+}
+
+#[test]
+fn closed_editors_drop_a_failure_left_over_from_two_refused_turns() {
+    let source = CONDITIONAL_SAVE.replace(
+        "  action save:",
+        "    on failed(e):\n      saved = none\n  action save:",
+    );
+    let mut s = boot(&contract::compile(&source).unwrap());
+    press(&mut s, "save");
+    let cap = s.take_http().pop().unwrap().capability;
+    s.core.limits().outcome_records = s.core.outcomes().len() + 1;
+    assert!(s
+        .settle_reply(cap, Ok(Value::Number(9.)), |_, _| Err(
+            CoreFault::InvalidPlan
+        ))
+        .is_err());
+    assert!(matches!(s.work_state(cap), TicketState::Consumed));
+    assert_eq!(s.data().unwrap().pending_failures().len(), 1);
+    s.core.limits().outcome_records = usize::MAX;
+    press(&mut s, "toggle");
+    assert!(s.data().unwrap().pending_failures().is_empty());
+    assert_eq!(s.due(), None);
+    press(&mut s, "toggle");
+    assert!(observed(&s, &[]).contains("false false"));
+}
+
+#[test]
+fn an_idle_save_does_not_pin_the_sending_address() {
+    for (action, failed) in [
+        ("store(\"title\")\n    saved = none", false),
+        (r#"store("a\nb")"#, true),
+    ] {
+        let source = CONDITIONAL_SAVE.replace(r#"store("title")"#, action);
+        let mut s = boot(&contract::compile(&source).unwrap());
+        let save = s.target("save").unwrap();
+        let (_, context) = s.occurrence(save).unwrap();
+        let address = context.owner_address(s.plan.mutations[0].slot.0).unwrap();
+        let before = address.strong_count();
+        press(&mut s, "save");
+        assert_eq!(address.strong_count(), before);
+        assert_eq!(s.due(), None);
+        assert!(observed(&s, &[]).contains(&format!("false {failed}")));
+        if !failed {
+            assert!(s.data().unwrap().observers().unwrap().is_empty());
+        }
+        press(&mut s, "toggle");
+        assert!(s.data().unwrap().observers().unwrap().is_empty());
+        press(&mut s, "toggle");
+        assert!(observed(&s, &[]).contains("false false"));
+    }
+}
+
+fn replying(mode: &str) -> Session {
+    let source = format!(
+        r#"component App:
+  state log = ""
+  action first:
+    send decided = decide()
+  action second:
+    send revoked = revoke()
+  action clear:
+    decided = none
+  action note(r: number):
+    log = `${{log}}${{r}},`
+  mutation decided as shape number {mode} then note
+  mutation revoked as shape number then note
+    on failed(e):
+      log = `${{log}}${{e.message}},`
+      revoked = none
+  view:
+    text log
+"#
+    );
+    let p = contract::compile(&source).unwrap_or_else(|e| panic!("{e}"));
+    boot(&Plan::decode(&p.encode()).unwrap())
+}
+
+fn sent(s: &mut Session, action: u32) -> Capability {
+    s.action(ActionsId(action), &[]).unwrap();
+    s.take_calls().pop().unwrap().capability
+}
+
+#[test]
+fn a_reply_handler_keeps_its_answer_after_the_slot_changes() {
+    let mut s = replying("");
+    let cap = sent(&mut s, 0);
+    s.deliver_answer_unlanded(cap, Ok(Value::Number(7.)), None)
+        .unwrap();
+    s.action(ActionsId(2), &[]).unwrap();
+    assert_eq!(s.slot(s.plan.mutations[0].slot), Some(&Value::NONE));
+    s.run_due().unwrap();
+    log(&s, "7,");
+    // A later answer replaces the slot before either handler runs.
+    for n in [1., 2.] {
+        let cap = sent(&mut s, 0);
+        s.deliver_answer_unlanded(cap, Ok(Value::Number(n)), None)
+            .unwrap();
+    }
+    s.run_due().unwrap();
+    log(&s, "7,1,");
+    s.run_due().unwrap();
+    log(&s, "7,1,2,");
+    assert_eq!(s.due(), None);
+}
+
+#[test]
+fn mutations_share_a_reply_handler_beside_a_failure_handler() {
+    let mut s = replying("queue");
+    let first = sent(&mut s, 0);
+    s.action(ActionsId(0), &[]).unwrap();
+    let other = sent(&mut s, 1);
+    s.deliver_answer_unlanded(first, Ok(Value::Number(1.)), None)
+        .unwrap();
+    // A refused turn leaves the answer for the next attempt.
+    s.core.limits().outcome_records = s.core.outcomes().len();
+    assert!(s.run_due().is_err());
+    s.core.limits().outcome_records = usize::MAX;
+    s.run_due().unwrap();
+    log(&s, "1,");
+    assert!(s.take_calls().is_empty());
+    s.run_due().unwrap();
+    let next = s.take_calls().pop().unwrap().capability;
+    s.deliver_answer_at(other, failure("lost"), None).unwrap();
+    s.deliver_answer_at(next, failure("unheard"), None).unwrap();
+    log(&s, "1,lost,");
+    let again = sent(&mut s, 1);
+    s.deliver_answer_at(again, Ok(Value::Number(3.)), None)
+        .unwrap();
+    log(&s, "1,lost,3,");
+    assert_eq!(s.due(), None);
+}
+
+#[test]
+fn a_reply_handler_keeps_its_component_captures() {
+    let p = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for row in ["A", "B"] key=row:
+        Row(label=row)
+      Tally(by=10)
+component Row(label: string):
+  state message = ""
+  mutation saved as shape number then done
+  action done(n: number):
+    message = `${label}${n}`
+  action save:
+    send saved = store()
+  view:
+    button press=save testId=label:
+      text message
+component Tally(by: number):
+  state sum = 0
+  mutation saved as shape number then done
+  action done(n: number):
+    sum = by * n
+  action save:
+    send saved = store()
+  view:
+    button press=save testId="C":
+      text sum.toString()
+"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut s = boot(&p);
+    for (n, name) in ["B", "A", "C"].iter().enumerate() {
+        press(&mut s, name);
+        let cap = s.take_calls().pop().unwrap().capability;
+        s.deliver_answer_at(cap, Ok(Value::Number(n as f64 + 1.)), None)
+            .unwrap();
+    }
+    let view = observed(&s, &[]);
+    for text in ["A2", "B1", "30"] {
+        assert!(view.contains(text), "{view}");
+    }
 }

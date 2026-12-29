@@ -1,24 +1,5 @@
 import UIKit
-
-#if FIELD
-  private final class FieldWriteProbe {
-    private static let key = unsafeBitCast(FieldWriteProbe.self, to: UnsafeRawPointer.self)
-    private var observation: NSKeyValueObservation?
-    var writes = 0
-    lazy var change = UIAction { [weak self] _ in self?.writes += 1 }
-
-    init(_ field: UITextField) {
-      observation = field.observe(\.text) { [weak self] _, _ in self?.writes += 1 }
-      // Live replacements send editingChanged without calling the text setter.
-      field.addAction(change, for: .editingChanged)
-      objc_setAssociatedObject(field, Self.key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    }
-
-    static func attached(to field: UITextField) -> FieldWriteProbe? {
-      objc_getAssociatedObject(field, key) as? FieldWriteProbe
-    }
-  }
-#endif
+import WebKit
 
 #if APPEARANCE && DEVELOPMENT
   extension SessionView {
@@ -33,7 +14,7 @@ import UIKit
 
 // Simulator acceptance calls the handlers below URL delivery and touch dispatch.
 extension FrameObserver {
-  func navigationWalk(_ controller: ScreenController) -> Bool {
+  @MainActor func navigationWalk(_ controller: ScreenController) -> Bool {
     guard let file = argument("--navigation-walk"), let name = argument("--tree"),
       let h = controller.sessions.first
     else { return false }
@@ -42,7 +23,9 @@ extension FrameObserver {
       guard let steps = try JSONSerialization.jsonObject(with: bytes) as? [[String: String]] else {
         throw NSError(domain: "navigation walk needs steps with string values", code: 1)
       }
-      guard let window = h.window else { return true }
+      // A full-screen presentation can detach its presenter from the window.
+      guard let window = h.window ?? h.modals.presentedWindow
+      else { return true }
       #if REPORTS
         if walk.isEmpty, steps.contains(where: { $0["rotate"] != nil }),
           h.viewport.width > h.viewport.height
@@ -56,6 +39,37 @@ extension FrameObserver {
           return true
         }
       #endif
+      lazy var nav = h.navigation.values.first {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      }
+      let pageID = steps.first?["wait-for-page"]
+      let hostedPage = pageID.flatMap { id in
+        h.views.first { h.testIdentifier($0.key) == id }?.value.subviews.first as? WKWebView
+      }
+      lazy var port = nav?.topViewController?.contentScrollView(for: .top)
+      lazy var scroll =
+        hostedPage?.scrollView ?? port
+        ?? h.views.values.lazy.compactMap { $0 as? UIScrollView }.first
+      // A drag runs while XCTest holds the checkpoint. A tap runs after its release.
+      let awaitingDrag = walk.count > walkNext && steps[walkNext]["sheet-drag"] != nil
+      let samplingTap =
+        walk.count == walkNext && walkNext > 0
+        && steps[walkNext - 1]["sample-sheet-resize"] != nil
+      if awaitingDrag || samplingTap,
+        let nav = controller.presentedViewController as? UINavigationController,
+        let owner = nav.topViewController, let page = owner.viewIfLoaded,
+        let layer = page.layer.presentation(),
+        let scroll = owner.contentScrollView(for: .top), let port = scroll.layer.presentation()
+      {
+        // The sheet scales in window coordinates. Both edges belong to the moving page.
+        let guide = layer.bounds.inset(by: page.safeAreaInsets)
+        let frame = port.convert(port.bounds, to: layer)
+        sampleSheetMotion(
+          layer, window, h, guide, frame,
+          scroll: awaitingDrag && steps[walkNext]["in-content"] != nil
+            ? port.bounds.minY + scroll.adjustedContentInset.top : nil,
+          trackPage: awaitingDrag && steps[walkNext]["page-drag"] != nil)
+      }
       if walk.count > walkNext {
         let permit = document("\(name).\(walkNext).advance")
         guard FileManager.default.fileExists(atPath: permit.path) else { return true }
@@ -64,21 +78,45 @@ extension FrameObserver {
         walkNext += 1
         walkStart = CACurrentMediaTime()
         try drive(step, controller, h, window)
-        if let label = step["check-safe-top"] {
+        if let name = step["press-bar"] { try pressBarItem(name, nav) }
+        moveWalkScroll(step, scroll, h)
+        // The collapsed bar's inset stops short of the expanded top.
+        if step["page-top"] != nil, walk.count > 1, let top = walk[1]["pageTop"] as? CGFloat {
+          hostedPage?.scrollView.contentOffset.y = top
+        }
+        if let id = step["check-safe-frame"] {
           let checkpoint = walkNext - 1
-          var positions: [[CGFloat]] = []
+          var positions: [[[Double]]] = []
+          var presenters: [[String: Any]] = []
           func sample() {
-            guard self.walk.count == checkpoint + 1,
-              let top = h.navigation.values.first?.topViewController?.viewIfLoaded,
-              let button = h.views.values.first(where: { $0.accessibilityLabel == label })
+            // A display tick can record the checkpoint before UIKit commits its layout.
+            let observing = step["check-presenter"] != nil && self.walkNext == checkpoint + 1
+            guard self.walk.count == checkpoint + 1 || (observing && self.walk.count <= steps.count)
+            else { return }
+            afterFrameCommit(sample)
+            let view = h.views.first { h.testIdentifier($0.key) == id }?.value
+            guard let v = view, v.window === window,
+              let page = h.hostViewController(for: v), let top = page.viewIfLoaded
             else { return }
             let guide = top.safeAreaLayoutGuide.layoutFrame
-            let position = [guide.minY, button.convert(button.bounds, to: top).minY]
+            let position = [rect(guide), rect(v.convert(v.bounds, to: top))]
             if positions.last != position {
               positions.append(position)
-              self.walk[checkpoint]["safeTops"] = positions
+              self.walk[checkpoint]["safeFrames"] = positions
             }
-            afterFrameCommit(sample)
+            if let key = step["check-presenter"],
+              let p = page.presentingViewController?.viewIfLoaded?.safeAreaInsets
+            {
+              let label = h.views.first { h.testIdentifier($0.key) == key }?.value as? UILabel
+              let text = label?.window === window ? label?.text ?? "" : ""
+              let edges = [p.top, p.right, p.bottom, p.left]
+              if presenters.last?["insets"] as? [CGFloat] != edges
+                || presenters.last?["text"] as? String != text
+              {
+                presenters.append(["insets": edges, "text": text])
+                self.walk[checkpoint]["presenterFrames"] = presenters
+              }
+            }
           }
           afterFrameCommit(sample)
         }
@@ -115,9 +153,34 @@ extension FrameObserver {
         if CACurrentMediaTime() - walkStart < 5 { return true }
         throw NSError(domain: "walk label did not appear: \(label)", code: 1)
       }
+      // During a change of presenter the control can be mounted behind a dimming view.
+      if walkNext > 0, let label = steps[walkNext - 1]["wait-for-control"] {
+        let ready = h.views.values.contains { view in
+          guard view is UIControl, view.window === window, view.accessibilityLabel == label else {
+            return false
+          }
+          let frame = view.convert(view.bounds, to: window)
+          return window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil) === view
+        }
+        if !ready {
+          if CACurrentMediaTime() - walkStart < 8 { return true }
+          throw NSError(domain: "walk control did not receive hits: \(label)", code: 1)
+        }
+      }
+      // WebKit can finish loading before it publishes the document height.
+      if walkNext == 1, let pageID {
+        guard let page = hostedPage, !page.isLoading,
+          page.scrollView.contentSize.height > page.bounds.height, port === page.scrollView
+        else {
+          if CACurrentMediaTime() - walkStart < 10 { return true }
+          throw NSError(domain: "page did not become the active scroller: \(pageID)", code: 1)
+        }
+      }
       // Drive the next operation only after UIKit hands control back to the new top.
       if walkNext > 0, CACurrentMediaTime() - walkStart < 3,
         h.navigation.values.contains(where: { $0.transitionCoordinator?.isAnimated == true })
+          || (controller.presentedViewController as? UINavigationController)?
+            .transitionCoordinator?.isAnimated == true
       {
         return true
       }
@@ -148,6 +211,7 @@ extension FrameObserver {
       {
         return true
       }
+      if walk.count > 0, isTurning(window, steps[walk.count - 1]) { return true }
       #if CLOCK
         if walkNext > 0, steps[walkNext - 1]["observe-wake-pair"] != nil,
           let before = walk[walkNext - 1]["clockWakes"] as? Int
@@ -239,7 +303,8 @@ extension FrameObserver {
       #endif
       let labels = h.views.compactMap { id, v -> [String: Any]? in
         guard v is UILabel || v is UIButton else { return nil }
-        let text = (v as? UILabel)?.text ?? (v as? UIButton)?.title(for: .normal) ?? ""
+        let btn = v as? UIButton
+        let text = (v as? UILabel)?.text ?? btn?.configuration?.title ?? btn?.currentTitle ?? ""
         let frame = v.convert(v.bounds, to: window).intersection(window.bounds)
         var at: UIView? = v
         var shown = v.window === window && !frame.isNull && !frame.isEmpty
@@ -248,24 +313,82 @@ extension FrameObserver {
           at = a.superview
         }
         return [
+          "testId": h.testIdentifier(id) ?? "",
           "node": id, "text": text, "frame": rect(frame.isNull ? .zero : frame),
           "shown": shown, "selected": v.accessibilityTraits.contains(.selected),
         ]
       }
       var reading: [String: Any] = [
+        "gestureEdges": controller.preferredScreenEdgesDeferringSystemGestures.rawValue,
         "statusStyle": controller.preferredStatusBarStyle.rawValue,
         "barsHidden": controller.prefersStatusBarHidden,
         "milliseconds": (CACurrentMediaTime() - walkStart) * 1000,
       ]
       reading["labels"] = labels
       reading["refusal"] = h.failure?.text ?? ""
-      if let sheet = controller.presentedViewController {
+      let sheets = Array(
+        sequence(first: controller as UIViewController) { $0.presentedViewController }.dropFirst())
+      if let sheet = sheets.last {
+        if let p = sheet.presentingViewController?.viewIfLoaded?.safeAreaInsets {
+          reading["presenterInsets"] = [p.top, p.right, p.bottom, p.left]
+        }
+        reading["presenterDetached"] = h.window == nil
+        reading["sheetDarkContent"] = sheet.preferredStatusBarStyle == .darkContent
+        reading["sheetEdges"] = sheet.preferredScreenEdgesDeferringSystemGestures.rawValue
+        reading["sheetHomeHidden"] = sheet.prefersHomeIndicatorAutoHidden
         reading["sheetBarsHidden"] = sheet.prefersStatusBarHidden
         if let stack = sheet as? UINavigationController,
           let page = stack.topViewController?.viewIfLoaded
         {
+          if let presentation = stack.sheetPresentationController {
+            reading["undimmed"] = presentation.largestUndimmedDetentIdentifier?.rawValue
+            if #available(iOS 27.0, *) {
+              reading["trailingSheet"] = presentation.preferredPlacement == .trailing
+            }
+            reading["firstStop"] = presentation.detents.first?.identifier.rawValue
+            reading["largeFirst"] = presentation.detents.first?.identifier == .large
+            reading["stop"] = presentation.selectedDetentIdentifier?.rawValue
+            // UIKit makes one container for each presentation. A freed address can come back.
+            if let container = presentation.containerView?.layer {
+              let mark = container.value(forKey: "walkFirstSeen") ?? CACurrentMediaTime()
+              container.setValue(mark, forKey: "walkFirstSeen")
+              reading["sheetPresentation"] = mark
+            }
+            reading["stopCount"] = presentation.detents.count
+            reading["hasGrabber"] = presentation.prefersGrabberVisible
+            reading["edgeAttached"] = presentation.prefersEdgeAttachedInCompactHeight
+            reading["scrollExpands"] = presentation.prefersScrollingExpandsWhenScrolledToEdge
+            reading["widthFollows"] = presentation.widthFollowsPreferredContentSizeWhenEdgeAttached
+          }
+          reading["sheetGuide"] = rect(page.safeAreaLayoutGuide.layoutFrame)
+          reading["sheetBounds"] = rect(page.bounds)
+          reading["sheetIdentity"] = String(describing: ObjectIdentifier(stack))
+          reading["sheetVisit"] = h.modalEntryGroups().last?.entries.first?.visit
+          reading["sheetFrame"] = rect(page.convert(page.bounds, to: window))
+          reading["windowBounds"] = rect(window.bounds)
+          reading["windowGuide"] = rect(window.safeAreaLayoutGuide.layoutFrame)
+          reading["compactHeight"] = window.traitCollection.verticalSizeClass == .compact
+          if walkNext > 0, steps[walkNext - 1]["sheet-note"] != nil {
+            let root = controller.view!
+            reading["windowKeyboard"] = rect(
+              root.convert(root.keyboardLayoutGuide.layoutFrame, to: window))
+          }
+          reading["windowBottom"] = window.safeAreaInsets.bottom
+          reading["sheetBottom"] = page.safeAreaInsets.bottom
+          reading["formSheet"] = stack.modalPresentationStyle == .formSheet
+          reading["fullScreen"] = stack.modalPresentationStyle == .fullScreen
+          if let entry = h.snapshot?.entries.first(where: { $0.modal_group != 0 }) {
+            reading["modalVisit"] = entry.visit
+            reading["projectedFullscreen"] =
+              entry.presentation == ScenePresentation.fullscreen.rawValue
+          }
+          reading["pageSheet"] = stack.modalPresentationStyle == .pageSheet
           reading["sheetContentFrame"] = rect(
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
+          if let port = stack.topViewController?.contentScrollView(for: .top) {
+            reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
+            reading["sheetScrollY"] = port.contentOffset.y + port.adjustedContentInset.top
+          }
         }
       }
       reading["url"] = h.session.map { session in stringBytes { exact_session_url(session, $0) } }
@@ -279,13 +402,11 @@ extension FrameObserver {
       #if ALERTS
         reading["modal"] = controller.presentedViewController != nil
         reading["alert"] = controller.presentedViewController is UIAlertController
-        var modalDepth = 0
-        var modal = controller.presentedViewController
-        while let presented = modal {
-          modalDepth += 1
-          modal = presented.presentedViewController
+        reading["modalDepth"] = sheets.count
+        if let id = walk.last?["reopenNode"] as? UInt32, let sheet = sheets.last {
+          walk[walk.count - 1]["reopened"] =
+            h.dialogues.controllers[id] === sheet && sheet.viewIfLoaded?.window === window
         }
-        reading["modalDepth"] = modalDepth
         if walk.count > 0, steps[walk.count - 1]["dismiss-sheet"] != nil {
           reading["dismissalPending"] = h.dialogues.pending != nil
         }
@@ -299,12 +420,14 @@ extension FrameObserver {
           }
         }
       #endif
-      if let nav = h.navigation.values.first(where: {
-        $0.view.window === window && !$0.view.isHidden
-      }),
-        let parent = nav.view.superview, let top = nav.topViewController?.view
-      {
-        if let port = nav.topViewController?.contentScrollView(for: .top) {
+      if let nav, let parent = nav.view.superview, let top = nav.topViewController?.view {
+        if let page = nav.topViewController { reading["barPolicy"] = barPolicy(page) }
+        if let page = hostedPage, page.window === window {
+          reading["pageTop"] = -page.scrollView.adjustedContentInset.top
+          reading["pageScroll"] = String(describing: ObjectIdentifier(page.scrollView))
+          reading["followsPage"] = port === page.scrollView
+        }
+        if let port {
           let adjusted = port.adjustedContentInset
           let track = port.verticalScrollIndicatorInsets
           reading["contentScroll"] = [
@@ -322,6 +445,7 @@ extension FrameObserver {
           "frame": rect(top.convert(top.bounds, to: window)),
           "bar": rect(nav.navigationBar.convert(nav.navigationBar.bounds, to: window)),
           "barHidden": nav.isNavigationBarHidden,
+          "guide": rect(top.safeAreaLayoutGuide.layoutFrame),
           "contentFrame": rect(top.convert(top.safeAreaLayoutGuide.layoutFrame, to: window)),
           "navigationFrame": rect(nav.view.convert(nav.view.bounds, to: window)),
           "backing": top.backgroundColor?.resolvedColor(with: top.traitCollection).cgColor.alpha
@@ -329,75 +453,14 @@ extension FrameObserver {
           "entryBackings": nav.viewControllers.map { $0.view.backgroundColor?.cgColor.alpha ?? -1 },
           "opaque": nav.view.isOpaque,
           "insidePresentedController": presented.map { nav.view.isDescendant(of: $0) } ?? false,
-          "ownedByPresentedController": nav.parent != nil
-            && nav.parent === controller.presentedViewController,
+          "ownedByPresentedController": nav.parent != nil && nav.parent === sheets.first,
         ]
       }
-      if let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first {
-        reading["scroll"] = rect(scroll.convert(scroll.bounds, to: window))
+      reading["scroll"] = scroll.map { rect($0.convert($0.bounds, to: window)) }
+      try readWalkFields(h, window, steps, into: &reading)
+      if steps.first?["check-sheet-access"] != nil {
+        reading["access"] = walkSheetAccess(h, sheets.last)
       }
-      if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
-        $0.window === window
-      }) {
-        let owner = h.navigation.first { field.isDescendant(of: $0.value.view) }
-        let shows = walkKeyboard?.shows ?? 0
-        let hides = walkKeyboard?.hides ?? 0
-        reading["field"] = [
-          "focused": field.isFirstResponder, "outlet": owner?.key ?? 0,
-          "ownerBranch": owner?.value.view.superview.map { String(describing: type(of: $0)) } ?? "",
-          "keyboard": shows > hides, "keyboardShows": shows, "keyboardHides": hides,
-        ]
-      }
-      #if FIELD
-        if let edit = editField(h) {
-          reading["edit"] = [
-            "text": edit.text ?? "", "marked": edit.markedTextRange != nil,
-            "selection": selection(edit), "enabled": edit.isEnabled,
-            "focused": edit.isFirstResponder, "secure": edit.isSecureTextEntry,
-          ]
-          if let probe = FieldWriteProbe.attached(to: edit) {
-            reading["fieldWrites"] = probe.writes
-            if walkNext > 0 && steps[walkNext - 1]["probe-field-writes"] != nil {
-              reading["retainedFields"] = h.views.values.filter { $0 is UITextField }.count
-            }
-          }
-          reading["editNode"] = edit.tag
-          if let node = h.snapshot?.node(edit.tag) {
-            reading["editGeneration"] = node.generation
-            reading["editReadonly"] = node.flags & SceneFlag.fieldReadonly != 0
-          }
-          #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-            if walkNext > 0, steps[walkNext - 1]["refocus-before-ack"] != nil {
-              reading["refocusedDraftRetained"] =
-                h.changeDrafts[UInt32(clamping: edit.tag)]?.original == edit.text
-            }
-          #endif
-          if walkNext > 0, steps[walkNext - 1]["reconcile-selection"] != nil {
-            reading["compositionStillHeld"] = h.composingFields[UInt32(clamping: edit.tag)] != nil
-          }
-          reading["mirroredEdit"] = h.views.values.first(where: {
-            $0.accessibilityLabel == "Mirror"
-          })
-          .flatMap { ($0 as? UITextField)?.text }
-        }
-      #endif
-      #if DEVELOPMENT
-        if walkNext > 0, steps[walkNext - 1]["field-turns"] != nil {
-          reading["fieldTurns"] = try turns(h)
-        }
-        if walkNext > 0, let secret = steps[walkNext - 1]["edit-secure-field"] {
-          let rows = try turns(h)
-          let encoded = try JSONSerialization.data(withJSONObject: rows)
-          let captured = String(decoding: encoded, as: UTF8.self)
-          let octets = secret.utf8.map(String.init).joined(separator: ",")
-          reading["secureCapture"] =
-            !rows.isEmpty && !captured.contains(secret) && !captured.contains(octets)
-        }
-        if walk.count > 0, steps[walk.count - 1]["field-generation"] != nil {
-          let previous = walk[walk.count - 1]["turnsBefore"] as! Int
-          reading["editTurns"] = Array(try turns(h).dropFirst(previous))
-        }
-      #endif
       reading["hits"] = Dictionary(
         h.views.values.compactMap { view -> (String, String)? in
           guard let c = view as? UIControl, let name = c.accessibilityLabel, c.window === window
@@ -503,7 +566,7 @@ extension FrameObserver {
   #endif
 
   #if REPORTS
-    private func scrollBeforeChange(_ h: SessionView, _ mode: String, _ checkpoint: Int) throws {
+    func scrollBeforeChange(_ h: SessionView, _ mode: String, _ checkpoint: Int) throws {
       guard let session = h.session, let snapshot = h.snapshot,
         let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first,
         let node = snapshot.node(scroll.tag), mainAxis(scroll).maximum > 0
@@ -545,7 +608,8 @@ extension FrameObserver {
           throw NSError(domain: h.sessionError(), code: 1)
         }
         h.take()
-        guard h.views[node.node] === scroll, snapshot.node(node.node)?.generation == node.generation
+        guard h.views[node.node] === scroll,
+          h.snapshot?.node(node.node)?.generation == node.generation
         else {
           throw NSError(domain: "walk resize replaced the scroller", code: 1)
         }
@@ -556,10 +620,22 @@ extension FrameObserver {
             domain: "walk did not leave a publication awaiting acknowledgement", code: 1)
         }
         capture()
-        walk[checkpoint]["capturedBeforeAck"] = h.acknowledgement != nil
       }
+      walk[checkpoint]["pendingAck"] = h.acknowledgement != nil
       guard let captured = h.reports.pending[node.node] else {
         throw NSError(domain: "UIKit did not capture the scroll report", code: 1)
+      }
+      if mode == "retired" {
+        h.reports.pending[node.node] = nil
+        let replay = CFRunLoopObserverCreateWithHandler(
+          nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max
+        ) { [weak self, weak h] _, _ in
+          guard let h, h.acknowledgement == nil else { return }
+          self?.walk[checkpoint]["afterAck"] = true
+          h.reports.pending[node.node] = captured
+          h.flushReports()
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), replay, .commonModes)
       }
       walk[checkpoint]["scrollRevision"] = captured.target.revision
       walk[checkpoint]["scrollSession"] = captured.session
@@ -614,6 +690,15 @@ extension FrameObserver {
       report["callbackRevision"] = captured.target.revision
       report["offset"] = mainAxis(scroll).offset
       #if DEVELOPMENT
+        if h.seeded("portrait-scroll-target") {
+          var target = captured.target
+          target.revision = walk[checkpoint]["portraitRevision"] as! UInt64
+          h.reports.pending[port.node] = ScrollReport(
+            view: scroll, session: captured.session,
+            publicationGeneration: captured.publicationGeneration,
+            target: target, offset: captured.offset, maximum: captured.maximum,
+            interactive: captured.interactive, completed: captured.completed)
+        }
         if h.seeded("rotation-cancels-scroll-observer"), let observer = h.reports.observer {
           CFRunLoopObserverInvalidate(observer)
         }
@@ -729,764 +814,4 @@ extension FrameObserver {
     }
     return points.map { [Double($0.x), Double($0.y)] }
   }
-
-  #if NAV_POP_ACCEPTANCE
-    private func deliverRetiredPop(_ h: SessionView) throws -> [String: Any] {
-      guard let retired = retiredNavigation, let snapshot = h.snapshot,
-        h.navigation.count == 1, let live = h.navigation.values.first, live !== retired,
-        let previous = live.viewControllers.dropLast().last, live.topViewController !== previous
-      else {
-        throw NSError(
-          domain: "the tab switch must retire the outlet and present a previous entry", code: 1)
-      }
-      let turnsBefore = try turns(h).count
-      let start = CACurrentMediaTime()
-      let revisionBefore = snapshot.header.revision
-      #if DEVELOPMENT
-        let postsBefore = h.navigationTrace.count
-      #endif
-      #if BACK_GUARDS
-        // UIKit announces a destination before it reports it shown, and a guarded
-        // controller posts Back only for the destination it announced.
-        h.navigationController(retired, willShow: previous, animated: true)
-      #endif
-      h.navigationController(retired, didShow: previous, animated: true)
-      var sample: [String: Any] = [
-        "turnsBefore": turnsBefore, "revisionBefore": revisionBefore,
-        "milliseconds": (CACurrentMediaTime() - start) * 1000,
-      ]
-      #if DEVELOPMENT
-        sample["posts"] = h.navigationTrace.count - postsBefore
-      #endif
-      return sample
-    }
-  #endif
-
-  private func drive(
-    _ step: [String: String], _ controller: ScreenController, _ h: SessionView, _ window: UIWindow
-  ) throws {
-    #if NAV_POP_ACCEPTANCE
-      if step["remember-navigation"] != nil {
-        guard h.navigation.count == 1, let nav = h.navigation.values.first,
-          nav.viewControllers.count == 2
-        else {
-          throw NSError(domain: "retired pop needs one outlet with a previous entry", code: 1)
-        }
-        retiredNavigation = nav
-      }
-      if step["retired-pop"] != nil {
-        walk[walk.count - 1]["retiredPop"] = try deliverRetiredPop(h)
-      }
-    #endif
-    #if NATIVE_CALLBACK_ACCEPTANCE || NAV_POP_ACCEPTANCE
-      if step["record-native-turns"] != nil {
-        walk[walk.count - 1]["nativeTurnsBefore"] = try turns(h).count
-      }
-    #endif
-    #if NATIVE_CALLBACK_ACCEPTANCE
-      if let step = step["native-request-setup"] { try prepareNativeRequest(h, step) }
-      if let name = step["native-capture"] {
-        let fixture = try NativeCallbackFixture.named(name)
-        let previous = try fixture.target(h)
-        let retired = SessionView(
-          frame: h.frame, identity: h.identity, openAtCreation: name != "back")
-        defer { retired.dispose() }
-        if name == "back" { retired.open("/detail") } else { retired.take() }
-        nativeCallbackCapture = (previous, try fixture.target(retired))
-      }
-      if let name = step["native-callback"] {
-        guard let capture = nativeCallbackCapture else {
-          throw NSError(domain: "native callback comparison needs a captured publication", code: 1)
-        }
-        walk[walk.count - 1]["nativeCallbacks"] = try checkNativeCallback(
-          h, name, capture.shown, capture.retired)
-      }
-      if let mode = step["native-request-ui"], let capture = nativeCallbackCapture {
-        walk[walk.count - 1]["nativeRequest"] = try startNativeRequest(h, capture.shown, mode: mode)
-      }
-      if step["native-abort"] != nil {
-        walk[walk.count - 1]["nativeAbort"] = try checkNativeAbort(h)
-      }
-      if let name = step["alert-action"] {
-        guard let snapshot = h.snapshot,
-          let id = snapshot.all.first(where: { snapshot.name($0) == name })
-        else {
-          throw NSError(domain: "walk alert action absent: \(name)", code: 1)
-        }
-        walk[walk.count - 1]["nativeTurnsBefore"] = try turns(h).count
-        let checkpoint = walk.count - 1
-        let deliver: AlertDelivery?
-        if let count = step["alert-queue-fill"].flatMap(Int.init) {
-          deliver = { target, close in
-            self.walk[checkpoint]["alertQueueFill"] = self.fillAlertQueue(h, count: count)
-            let queued = h.dialogues.deliverAlert(target, then: close)
-            self.walk[checkpoint]["alertActivateQueued"] = queued
-            self.walk[checkpoint]["alertPostError"] = h.failure?.text ?? ""
-            return queued
-          }
-        } else if step["alert-replace-action"] != nil {
-          deliver = { target, close in
-            let step = self.replaceAlertAction(h, target: target, close: close)
-            self.walk[checkpoint]["alertReplacement"] = step
-            return step["activateQueued"] as? Bool == true
-          }
-        } else {
-          deliver =
-            h.seeded("alert-skips-close")
-            ? { target, _ in h.nativeInput(target, .activate) } : nil
-        }
-        guard try h.dialogues.press(id, deliver: deliver) else {
-          throw NSError(domain: "walk alert action was not presented: \(name)", code: 1)
-        }
-      }
-    #endif
-    if let url = step["open"] { controller.open(url) }
-    if step["back"] != nil {
-      guard let nav = h.navigation.values.first, let entering = nav.viewControllers.dropLast().last
-      else {
-        throw NSError(domain: "walk Back requires two entries", code: 1)
-      }
-      walk[walk.count - 1]["enteringBacking"] = entering.view.backgroundColor?.cgColor.alpha ?? -1
-      nav.popViewController(animated: true)
-    }
-    if let style = step["appearance"] {
-      window.overrideUserInterfaceStyle = style == "dark" ? .dark : .light
-    }
-    if let offset = step["scroll"].flatMap(Double.init),
-      let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first
-    {
-      scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
-    }
-    #if REPORTS
-      if let batch = step["scroll-batch"] {
-        let scrolls = h.views.values.compactMap { $0 as? UIScrollView }.sorted { $0.tag < $1.tag }
-        guard scrolls.count == 2, scrolls.allSatisfy({ mainAxis($0).maximum > 0 }) else {
-          throw NSError(domain: "walk needs two scrollable lists", code: 1)
-        }
-        walk[walk.count - 1]["postedBefore"] = h.reports.posted
-        var reporting = scrolls[...]
-        if batch == "queued" {
-          let controls = h.views.values.compactMap { $0 as? UIControl }
-          guard let button = controls.first(where: { $0.accessibilityLabel == "Remove" }),
-            let snapshot = h.snapshot, let node = snapshot.node(button.tag), let session = h.session
-          else {
-            throw NSError(domain: "walk needs the presented Remove action", code: 1)
-          }
-          var target = ExactSceneTarget(
-            revision: snapshot.header.revision, node: node.node, generation: node.generation)
-          #if CAPTURED_SHOWN
-            guard let shown = snapshot.shown(target) else {
-              throw NSError(domain: "missing shown identity", code: 1)
-            }
-            var queued = false
-            guard exact_session_press(session, &target, shown.authority.raw, &queued), queued
-            else { throw NSError(domain: h.sessionError(), code: 1) }
-          #elseif !CAPTURED_SESSION
-            guard exact_session_press(session, &target) else {
-              throw NSError(domain: h.sessionError(), code: 1)
-            }
-          #else
-            throw NSError(domain: "this product has no shown press receiver", code: 1)
-          #endif
-          reporting = reporting.dropFirst()
-        }
-        for scroll in reporting {
-          scroll.setContentOffset(CGPoint(x: 0, y: mainAxis(scroll).maximum), animated: false)
-        }
-      }
-      if let identity = step["scroll-identity"] {
-        try scrollBeforeChange(h, identity, walk.count - 1)
-      }
-      if step["rotate"] != nil {
-        guard let scene = window.windowScene else {
-          throw NSError(domain: "walk cannot rotate without a window scene", code: 1)
-        }
-        let checkpoint = walk.count - 1
-        walk[checkpoint]["portraitViewport"] = [h.viewport.width, h.viewport.height]
-        walk[checkpoint]["portraitRevision"] = h.snapshot?.header.revision
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
-          self.walk[checkpoint]["rotationError"] = error.localizedDescription
-        }
-      }
-    #endif
-    #if DEVELOPMENT && FIELD_CHANGE && CAPTURED_SHOWN
-      if step["drop-draft-capture"] != nil {
-        guard let field = editField(h), field.isFirstResponder,
-          let draft = h.changeDrafts.removeValue(forKey: UInt32(clamping: field.tag)),
-          let shown = draft.owner, let text = field.text,
-          h.deliverText(shown, text, capture: FieldCapture())
-        else { throw NSError(domain: "the seed needs one held draft to post", code: 1) }
-      }
-      if step["resample-held-capture"] != nil {
-        guard let field = editField(h), field.isSecureTextEntry else {
-          throw NSError(domain: "the Return seed needs a secure editor", code: 1)
-        }
-        let id = UInt32(clamping: field.tag)
-        guard let draft = h.changeDrafts[id], draft.owner != nil, !draft.capture.isSecure else {
-          throw NSError(domain: "the Return seed needs an ordinary draft", code: 1)
-        }
-        h.changeDrafts[id]?.capture = draft.capture.extending(field)
-      }
-    #endif
-    if let name = step["focus"] {
-      guard
-        let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
-          $0.accessibilityLabel == name
-        }),
-        field.becomeFirstResponder()
-      else { throw NSError(domain: "walk cannot focus \(name)", code: 1) }
-    }
-    #if CLOCK
-      func wakeClock() {
-        #if CAPTURED_CLOCK
-          if let arm = h.wake.arm { h.wake.fire(h, arm, now: hostNow() + 60_000) }
-        #else
-          guard let session = h.session else { return }
-          if !exact_session_wake(session, hostNow() + 60_000) { h.refuse(h.sessionError()) }
-          h.take()
-        #endif
-      }
-      if step["wake-before-edit"] != nil { wakeClock() }
-    #endif
-    #if NATIVE_HINTS && CAPTURED_SESSION && !CAPTURED_SHOWN
-      if step["fill"].flatMap(Int.init) != nil {
-        throw NSError(domain: "queue fill needs a shown native input receiver", code: 1)
-      }
-    #elseif NATIVE_HINTS
-      if let count = step["fill"].flatMap(Int.init) {
-        let useLabel = h.seeded("field-fills-label")
-        guard
-          let control = h.views.values.first(where: {
-            $0.accessibilityLabel == "Fill queue" && (useLabel ? $0 is UILabel : $0 is UIButton)
-          }),
-          let snapshot = h.snapshot, let node = snapshot.node(control.tag), let session = h.session
-        else {
-          throw NSError(domain: "queue fill control is absent", code: 1)
-        }
-        var target = ExactSceneTarget(
-          revision: snapshot.header.revision, node: node.node, generation: node.generation)
-        for _ in 0..<count {
-          guard postActivation(h, session, &target) else {
-            throw NSError(domain: h.sessionError(), code: 1)
-          }
-          #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-            h.runPosted(shown: true)
-          #else
-            h.runPosted()
-          #endif
-        }
-        walk[walk.count - 1]["fillTarget"] = [
-          "accepted": count, "button": control is UIButton, "node": node.node,
-        ]
-      }
-    #endif
-    #if FIELD && IMAGES && CAPTURED_SHOWN && !CANVAS
-      if let turn = step["image-field-turn"] {
-        guard let edit = editField(h), let session = h.session, let snapshot = h.snapshot,
-          let node = snapshot.node(edit.tag), let shown = snapshot.authority,
-          h.acknowledgement == nil
-        else {
-          throw NSError(domain: "image field needs an acknowledged target", code: 1)
-        }
-        if turn == "post" {
-          var target = ExactSceneTarget(
-            revision: snapshot.header.revision, node: node.node, generation: node.generation)
-          for text in ["a", "ab"] {
-            edit.text = text
-            h.dirtyFields[node.node] = text
-            var queued = false
-            let accepted = Array(text.utf8).withUnsafeBufferPointer {
-              exact_session_text(session, &target, shown.raw, $0.baseAddress, $0.count, &queued)
-            }
-            guard accepted && queued else {
-              throw NSError(domain: "image field text did not queue", code: 1)
-            }
-          }
-        }
-        var ran = false
-        guard exact_session_run_shown(session, &ran) && ran else {
-          throw NSError(domain: "image field text did not run", code: 1)
-        }
-        h.take()
-        walk[walk.count - 1]["imageFieldTurn"] = [
-          "queued": exact_session_field_edit_queued(session, node.node, node.generation),
-          "editor": edit.text ?? "",
-        ]
-      }
-    #endif
-    #if FIELD
-      if step["probe-field-writes"] != nil {
-        guard let field = editField(h) else {
-          throw NSError(domain: "field write probe needs a mounted editor", code: 1)
-        }
-        _ = FieldWriteProbe(field)
-      }
-      if let edit = editField(h, named: step["editor"] ?? "Edit") {
-        let probe = FieldWriteProbe.attached(to: edit)
-        func undeliveredEdit(_ inject: () -> Void) {
-          let action = #selector(SessionView.edit(_:))
-          edit.removeTarget(h, action: action, for: .editingChanged)
-          if let probe { edit.removeAction(probe.change, for: .editingChanged) }
-          inject()
-          if let probe { edit.addAction(probe.change, for: .editingChanged) }
-          edit.addTarget(h, action: action, for: .editingChanged)
-        }
-        if step["secure-editor-trait"] != nil {
-          undeliveredEdit { edit.isSecureTextEntry = true }
-        }
-        if let text = step["append-text"], let probe {
-          guard edit.isFirstResponder || edit.becomeFirstResponder() else {
-            throw NSError(domain: "echo walk needs a focused editor", code: 1)
-          }
-          undeliveredEdit { edit.insertText(text) }
-          edit.sendActions(for: .editingChanged)
-          if let held = step["type-before-answer"] {
-            let checkpoint = walk.count - 1
-            undeliveredEdit { edit.insertText(held) }
-            if step["deliver-held"] != nil { edit.sendActions(for: .editingChanged) }
-            if step["refocus-before-answer"] != nil {
-              guard edit.resignFirstResponder(), edit.becomeFirstResponder() else {
-                throw NSError(domain: "echo walk could not refocus the editor", code: 1)
-              }
-              edit.selectedTextRange = edit.textRange(
-                from: edit.endOfDocument, to: edit.endOfDocument)
-            }
-            walk[checkpoint]["beforeEcho"] = edit.text
-            walk[checkpoint]["postedBeforeEcho"] = h.postedRuns
-            DispatchQueue.main.async {
-              self.walk[checkpoint]["firstAnswerEditor"] = edit.text
-              self.walk[checkpoint]["firstAnswerModel"] = h.views.values.compactMap {
-                ($0 as? UILabel)?.text
-              }
-              .first { $0.hasPrefix("Model:") }
-            }
-          }
-          if step["blur-before-answer"] != nil && !edit.resignFirstResponder() {
-            throw NSError(domain: "echo walk could not blur the editor", code: 1)
-          }
-          probe.writes = 0
-          if let route = step["leave-before-answer"] { controller.open(route) }
-        }
-        if let value = step["field-generation"] {
-          #if DEVELOPMENT
-            walk[walk.count - 1]["turnsBefore"] = try turns(h).count
-          #endif
-          edit.text = value
-          edit.sendActions(for: .editingChanged)
-        }
-        if let values = step["edits"] {
-          for value in values.split(separator: ",") {
-            edit.text = String(value)
-            edit.sendActions(for: .editingChanged)
-          }
-        }
-        if let value = step["buffer-before-ack"] {
-          let checkpoint = walk.count - 1
-          DispatchQueue.main.async {
-            self.walk[checkpoint]["ackBeforeBuffer"] = h.acknowledgement != nil
-            self.walk[checkpoint]["textBeforeBuffer"] = edit.text
-            self.walk[checkpoint]["modelBeforeBuffer"] = h.views.values.compactMap {
-              ($0 as? UILabel)?.text
-            }
-            .first { $0.hasPrefix("Model:") }
-            edit.text = value
-          }
-        }
-        if let count = step["animated-edits"].flatMap(Int.init),
-          let nav = h.navigation.values.first
-        {
-          let frame = h.frame
-          _ = h.resize(frame.insetBy(dx: 1, dy: 0))
-          let fade = CABasicAnimation(keyPath: "opacity")
-          fade.fromValue = 0.4
-          fade.toValue = 1
-          fade.duration = 1
-          nav.navigationBar.layer.add(fade, forKey: "field-bar-test")
-          let checkpoint = walk.count - 1
-          for index in 1...count {
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50 + index * 25)) {
-              if h.acknowledgement != nil && h.barsMoving() {
-                let moving = self.walk[checkpoint]["editsDuringBar"] as? Int ?? 0
-                self.walk[checkpoint]["editsDuringBar"] = moving + 1
-              }
-              edit.text = "Moving \(index)"
-              edit.sendActions(for: .editingChanged)
-              if h.failure?.text?.contains("QueueFull") == true {
-                self.walk[checkpoint]["barRefusal"] = h.failure?.text
-              }
-            }
-          }
-        }
-        if let value = step["candidate"] {
-          undeliveredEdit {
-            edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
-            edit.unmarkText()
-            edit.selectedTextRange = edit.textRange(
-              from: edit.endOfDocument, to: edit.endOfDocument)
-          }
-          edit.sendActions(for: .editingChanged)
-        }
-        if let value = step["edit"] {
-          guard edit.isFirstResponder || edit.becomeFirstResponder() else {
-            throw NSError(domain: "walk cannot become first responder for an edit", code: 1)
-          }
-          if let replacement = step["rewrite-reference"] {
-            let reference = UITextField(frame: edit.frame)
-            reference.text = value
-            reference.selectedTextRange = reference.textRange(
-              from: reference.endOfDocument, to: reference.endOfDocument)
-            reference.text = replacement
-            walk[walk.count - 1]["rewriteSelection"] = selection(reference)
-          }
-          edit.text = value
-          edit.selectedTextRange = edit.textRange(from: edit.endOfDocument, to: edit.endOfDocument)
-          edit.sendActions(for: .editingChanged)
-          if step["completion-seed"] == "each-edit" { h.fieldCompletion(edit, .end) }
-          if step["complete-before-ack"] != nil || step["return-before-ack"] != nil {
-            let checkpoint = walk.count - 1
-            DispatchQueue.main.async {
-              if h.acknowledgement != nil {
-                self.walk[checkpoint]["completionInFlight"] = h.snapshot?.header.revision
-              }
-              if let next = step["edit-before-ack"], let ack = h.acknowledgement {
-                let loop = CFRunLoopGetMain()
-                CFRunLoopRemoveObserver(loop, ack, .commonModes)
-                if step["return-before-ack"] != nil {
-                  self.walk[checkpoint]["returnBeforeAck"] =
-                    edit.delegate?.textFieldShouldReturn?(edit) == false
-                }
-                edit.text = next
-                edit.sendActions(for: .editingChanged)
-                self.completeField(edit, h, seed: nil)
-                DispatchQueue.main.async {
-                  self.walk[checkpoint]["secondEditRanBeforeAck"] =
-                    h.acknowledgement != nil && h.postedRuns == 0
-                  CFRunLoopAddObserver(loop, ack, .commonModes)
-                }
-                return
-              }
-              self.completeField(edit, h, seed: step["completion-seed"])
-              if step["refocus-before-ack"] != nil {
-                self.walk[checkpoint]["refocusedBeforeAck"] =
-                  !edit.isFirstResponder && edit.becomeFirstResponder() && h.acknowledgement != nil
-              }
-            }
-          }
-          if step["fill"].flatMap(Int.init) != nil {
-            let checkpoint = walk.count - 1
-            walk[checkpoint]["afterRefusedEdit"] = edit.text
-            walk[checkpoint]["editRefusal"] = h.failure?.text
-          }
-        }
-        if let value = step["compose"] ?? step["compose-undelivered"] {
-          guard edit.becomeFirstResponder() else {
-            throw NSError(domain: "walk cannot compose", code: 1)
-          }
-          if step["continue-readonly"] != nil {
-            guard let node = h.snapshot?.node(edit.tag), node.flags & SceneFlag.fieldReadonly != 0,
-              edit.markedTextRange != nil,
-              edit.delegate?.textField?(
-                edit, shouldChangeCharactersIn: NSRange(location: 0, length: 0),
-                replacementString: value) == true
-            else { throw NSError(domain: "UIKit must permit the marked readonly edit", code: 1) }
-          }
-          func compose() {
-            if step["replace-composition"] != nil {
-              edit.selectedTextRange = edit.textRange(
-                from: edit.beginningOfDocument, to: edit.endOfDocument)
-            }
-            edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
-          }
-          if step["compose-undelivered"] != nil { undeliveredEdit(compose) } else { compose() }
-        }
-        if step["deliver-marked"] != nil { edit.sendActions(for: .editingChanged) }
-        if step["drop-composition-capture"] != nil {
-          let id = UInt32(clamping: edit.tag)
-          guard h.compositionCapture(id, extending: FieldCapture()).isSecure else {
-            throw NSError(domain: "the seed needs a secure composition to post", code: 1)
-          }
-          h.clearCompositionCapture(id)
-        }
-        if step["unmark"] != nil || step["commit-marked"] != nil {
-          // Ending composition need not deliver another edit.
-          undeliveredEdit { edit.unmarkText() }
-          if step["reconcile-selection"] != nil {
-            edit.delegate?.textFieldDidChangeSelection?(edit)
-          }
-          if step["commit-marked"] != nil {
-            let id = UInt32(clamping: edit.tag)
-            let restore = step["restore-completion-capture"] != nil
-            let held =
-              restore ? h.compositionCapture(id, extending: FieldCapture()) : FieldCapture()
-            walk[walk.count - 1]["committedBuffer"] = edit.text
-            edit.sendActions(for: .editingChanged)
-            if let fresh = step["fresh-edit-after-completion"] {
-              walk[walk.count - 1]["reconciliationPending"] = h.composingFields[id] != nil
-              if restore {
-                guard held.isSecure, h.composingFields[id] != nil,
-                  !h.compositionCapture(id, extending: FieldCapture()).isSecure
-                else {
-                  throw NSError(domain: "the seed needs a consumed completion capture", code: 1)
-                }
-                h.retainCompositionCapture(id, held)
-              }
-              edit.text = fresh
-              edit.sendActions(for: .editingChanged)
-            }
-          }
-        }
-        if let value = step["undelivered"] {
-          guard edit.markedTextRange == nil else {
-            throw NSError(domain: "walk edit has marked text", code: 1)
-          }
-          edit.text = value
-        }
-        if step["complete-field"] != nil { completeField(edit, h, seed: step["completion-seed"]) }
-      }
-      if let secret = step["edit-secure-field"] {
-        guard
-          let field = h.views.values.compactMap({ $0 as? UITextField })
-            .first(where: { $0.accessibilityLabel == "Secret" }),
-          field.isSecureTextEntry, field.becomeFirstResponder()
-        else {
-          throw NSError(domain: "capture walk needs a focused secure field", code: 1)
-        }
-        field.text = secret
-        field.sendActions(for: .editingChanged)
-      }
-      if let name = step["keyboard-return"] { try walkFieldReturn(name, step, h) }
-    #endif
-    #if CLOCK
-      if step["wake"] != nil { wakeClock() }
-    #endif
-    #if ALERTS
-      if let name = step["show-dialog"] {
-        guard let snapshot = h.snapshot,
-          let id = h.dialogues.controllers.keys.first(where: { snapshot.name($0) == name })
-        else {
-          throw NSError(domain: "walk dialog absent: \(name)", code: 1)
-        }
-        h.dialogues.show(id)
-      }
-      if let attempt = step["dismiss-sheet"] {
-        guard let sheet = h.dialogues.owner(), let presenter = sheet.presentingViewController,
-          let presentation = sheet.presentationController, let session = h.session
-        else {
-          throw NSError(domain: "dismissal walk needs a presented session sheet", code: 1)
-        }
-        let checkpoint = walk.count - 1
-        let previous = h.dialogues.request
-        h.dialogues.presentationControllerDidAttemptToDismiss(presentation)
-        walk[checkpoint]["dismissalPosted"] =
-          h.dialogues.request == previous ? 0 : h.dialogues.request
-        if attempt == "retire" {
-          let visit = UInt32(clamping: presenter.view.tag)
-          let viewport = h.viewport
-          guard h.dialogues.controllers[visit] === presenter else {
-            throw NSError(
-              domain: "dismissal walk needs a visit presenter below the session sheet", code: 1)
-          }
-          h.open("/second")
-          walk[checkpoint]["visitRetired"] = h.dialogues.controllers[visit] == nil
-          _ = h.resize(h.frame.insetBy(dx: 12, dy: 0))
-          walk[checkpoint]["dismissalResized"] = h.viewport != viewport
-          var decision = ExactSceneNativeDecision()
-          if exact_session_native_decision(session, &decision) {
-            walk[checkpoint]["decisionAtResize"] = decision.request
-          }
-        }
-      }
-    #endif
-    #if ALERTS
-      if let source = step["replace-dialog-generation"] {
-        guard let held = h.snapshot, let owner = h.dialogues.owner(),
-          owner.presentingViewController != nil, let node = held.node(owner.view.tag),
-          var fixture = try JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any]
-        else {
-          throw NSError(domain: "generation check needs a presented dialog", code: 1)
-        }
-        let header = held.header
-        fixture["header"] = [
-          "session": header.session, "revision": header.revision + 1, "base": 0,
-          "schema": header.schema, "generation": header.generation, "whole": 1,
-          "tables": header.tables, "roots": 1,
-        ]
-        fixture["nodes"] = [
-          [
-            "node": node.node, "generation": node.generation + 1, "kind": node.kind,
-            "flags": node.flags, "x": node.x, "y": node.y, "width": node.width,
-            "height": node.height, "children_offset": 1, "children_count": 0,
-          ]
-        ]
-        fixture["children"] = [node.node]
-        let data = try JSONSerialization.data(withJSONObject: fixture)
-        guard
-          let raw = data.withUnsafeBytes({ b in
-            exact_revision_fixture(b.bindMemory(to: UInt8.self).baseAddress, b.count)
-          })
-        else {
-          throw NSError(domain: "replacement generation fixture did not decode", code: 1)
-        }
-        let replacement = Snapshot()
-        try replacement.apply(Revision(raw))
-        guard replacement.node(node.node)?.generation == node.generation + 1 else {
-          throw NSError(domain: "replacement generation did not apply", code: 1)
-        }
-        #if CAPTURED_SHOWN
-          replacement.authority = held.authority
-        #endif
-        h.snapshot = replacement
-        h.dialogues.close(node.node)
-        h.snapshot = held
-      }
-    #endif
-    #if FIELD && ALERTS
-      if step["retire"] != nil || step["reopen-sheet"] != nil {
-        try retireVisitSheet(reopen: step["reopen-sheet"], h)
-      }
-    #endif
-    #if FIELD
-      if step["dispose-secure-field"] != nil {
-        guard let field = editField(h), field.isSecureTextEntry else {
-          throw NSError(domain: "dispose check needs a mounted secure field", code: 1)
-        }
-        field.text = "Pending"
-        field.sendActions(for: .editingChanged)
-        h.dispose()
-        walk[walk.count - 1]["disposedField"] =
-          h.session == nil && (field.text ?? "").isEmpty
-      }
-    #endif
-    if let name = step["press"] {
-      guard
-        let c = h.views.values.compactMap({ $0 as? UIControl }).first(where: {
-          $0.accessibilityLabel == name
-        })
-      else { throw NSError(domain: "walk control absent: \(name)", code: 1) }
-      let r = c.convert(c.bounds, to: window)
-      guard window.hitTest(CGPoint(x: r.midX, y: r.midY), with: nil) === c else {
-        throw NSError(domain: "walk control covered: \(name)", code: 1)
-      }
-      c.sendActions(for: .touchUpInside)
-      #if FIELD
-        if let waiting = step["press-before-ack"] {
-          guard
-            let button = h.views.values.compactMap({ $0 as? UIControl }).first(where: {
-              $0.accessibilityLabel == waiting
-            }), let editor = editField(h), editor.isFirstResponder
-          else {
-            throw NSError(
-              domain: "the waiting publication needs a button and focused editor", code: 1)
-          }
-          let checkpoint = walk.count - 1
-          DispatchQueue.main.async {
-            guard let ack = h.acknowledgement else { return }
-            let loop = CFRunLoopGetMain()
-            CFRunLoopRemoveObserver(loop, ack, .commonModes)
-            self.walk[checkpoint]["pressHeldRevision"] = h.snapshot?.header.revision
-            let returns = step["return-before-waiting-press"] != nil
-            if returns {
-              self.walk[checkpoint]["returnBeforeWaitingPress"] =
-                editor.delegate?.textFieldShouldReturn?(editor) == false
-            }
-            button.sendActions(for: .touchUpInside)
-            if !returns { self.completeField(editor, h, seed: nil) }
-            DispatchQueue.main.async {
-              self.walk[checkpoint]["pressRanBeforeAck"] =
-                h.acknowledgement != nil && h.postedRuns == 0
-              CFRunLoopAddObserver(loop, ack, .commonModes)
-            }
-          }
-        }
-      #endif
-    }
-  }
-  #if NATIVE_HINTS && (!CAPTURED_SESSION || CAPTURED_SHOWN)
-    private func postActivation(
-      _ h: SessionView, _ session: UnsafeMutableRawPointer, _ target: inout ExactSceneTarget
-    ) -> Bool {
-      #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-        guard let authority = h.snapshot?.authority else { return false }
-        var queued = false
-        #if CANVAS_FIELD_EVENTS
-          return exact_canvas_post_native(
-            session, &target, authority.raw, SceneNativeEvent.activate.rawValue, 0, nil, 0, &queued)
-            && queued
-        #else
-          return exact_session_native(
-            session, &target, authority.raw, SceneNativeEvent.activate.rawValue, 0, nil, 0, &queued)
-            && queued
-        #endif
-      #else
-        var empty: UInt8 = 0
-        return exact_session_native(
-          session, &target, SceneNativeEvent.activate.rawValue, 0, &empty, 0)
-      #endif
-    }
-  #endif
-  #if FIELD && ALERTS
-    private func retireVisitSheet(reopen draft: String?, _ h: SessionView) throws {
-      guard let session = h.session, let snapshot = h.snapshot, let field = editField(h),
-        let node = snapshot.node(field.tag), let sheet = h.dialogues.owner(),
-        sheet.presentingViewController != nil, let dialog = snapshot.node(sheet.view.tag)
-      else {
-        throw NSError(domain: "reopen check needs a presented sheet with a draft", code: 1)
-      }
-      var target = ExactSceneTarget(
-        revision: snapshot.header.revision, node: node.node, generation: node.generation)
-      for _ in 0..<16 {
-        guard postActivation(h, session, &target) else {
-          throw NSError(domain: h.sessionError(), code: 1)
-        }
-      }
-      // Hold the real queue until the tab switch, or until the sheet is presented again.
-      let checkpoint = walk.count - 1
-      walk[checkpoint]["fullAtRetirement"] =
-        !postActivation(h, session, &target) && h.sessionError().contains("QueueFull")
-      h.open("/second")
-      walk[checkpoint]["retirementRefusal"] = h.failure?.text
-      guard draft != nil else {
-        for _ in 0..<16 { h.runPosted() }
-        return
-      }
-      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) {
-        h.open("/")
-        self.walk[checkpoint]["sameSheet"] =
-          h.snapshot?.node(dialog.node)?.generation == dialog.generation
-        var probe = ExactSceneTarget(
-          revision: snapshot.header.revision, node: node.node, generation: node.generation)
-        self.walk[checkpoint]["fullAtReopen"] =
-          !self.postActivation(h, session, &probe) && h.sessionError().contains("QueueFull")
-        h.dialogues.show(dialog.node)
-        self.walk[checkpoint]["reopened"] =
-          h.dialogues.controllers[dialog.node]?.presentingViewController != nil
-        for _ in 0..<16 { h.runPosted() }
-        #if DEVELOPMENT
-          if h.seeded("dialog-retries-refused-retirement") {
-            if let retired = snapshot.nativeTarget(dialog.node) {
-              DispatchQueue.main.async { h.nativeInput(retired, .close) }
-            }
-          }
-        #endif
-      }
-    }
-  #endif
 }
-
-#if NAV_POP_ACCEPTANCE
-  private final class RetiredNavigationBox {
-    var controller: UINavigationController?
-  }
-
-  extension FrameObserver {
-    var retiredNavigation: UINavigationController? {
-      get {
-        acceptanceObject(RetiredNavigationBox.self, create: RetiredNavigationBox.init).controller
-      }
-      set {
-        acceptanceObject(RetiredNavigationBox.self, create: RetiredNavigationBox.init).controller =
-          newValue
-      }
-    }
-  }
-#endif

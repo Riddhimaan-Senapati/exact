@@ -1,13 +1,56 @@
 //! Seeded W1 tests for `exact-fs` (LLP 1198 D2; LLP 1172 P12).
 
 use exact_fs::{
-    resolve_sqlite, run, run_document, run_with_context, run_with_documents, run_with_limits,
-    AppDirectories, DocumentAccess, DocumentError, DocumentErrorKind, DocumentLease, FsContext,
-    FsError, FsOp, FsResult, FsRoots, LockTable, ResultLimits, RESULT_LIMIT,
+    open_data_file, resolve_sqlite, run, run_document, run_with_context, run_with_documents,
+    run_with_limits, stage_data_file, AppDirectories, DocumentAccess, DocumentError,
+    DocumentErrorKind, DocumentLease, FsContext, FsError, FsOp, FsResult, FsRoots, LockTable,
+    ResultLimits, RESULT_LIMIT,
 };
 use exact_grants::GrantSet;
 use std::fs::File;
 use std::sync::Arc;
+
+#[cfg(not(windows))]
+#[test]
+fn seeded_deep_path_returns_to_root_once() {
+    let root = format!("/{}{}", "dir/".repeat(17), "../".repeat(17));
+    assert_eq!(
+        exact_fs::normalize(&root).unwrap(),
+        std::path::Path::new("/")
+    );
+    assert!(matches!(
+        exact_fs::normalize(&format!("{root}..")),
+        Err(FsError::OutsideRoot(_))
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn seeded_local_children_stay_with_the_selected_directory() {
+    use exact_fs::documents::{local_names, open_local_child, open_local_directory};
+    use std::{fs, io::Read};
+
+    let temp = tempfile::tempdir().unwrap();
+    let selected = temp.path().join("Notes");
+    fs::create_dir(&selected).unwrap();
+    fs::write(selected.join("Day.md"), "original").unwrap();
+    fs::write(temp.path().join("Other.md"), "outside").unwrap();
+    let root = open_local_directory(&selected).unwrap();
+    fs::rename(&selected, temp.path().join("Archive")).unwrap();
+    fs::create_dir(&selected).unwrap();
+    fs::write(selected.join("Day.md"), "replacement").unwrap();
+    fs::write(selected.join("New.md"), "another").unwrap();
+    assert_eq!(local_names(&root).unwrap(), ["Day.md"]);
+    let mut body = String::new();
+    open_local_child(&root, "Day.md")
+        .unwrap()
+        .read_to_string(&mut body)
+        .unwrap();
+    assert_eq!(body, "original");
+    for name in ["New.md", "../Other.md", r"..\Other.md"] {
+        assert!(open_local_child(&root, name).is_err());
+    }
+}
 
 fn make_app_dirs() -> (tempfile::TempDir, AppDirectories) {
     let dir = tempfile::tempdir().unwrap();
@@ -21,6 +64,123 @@ fn make_app_dirs() -> (tempfile::TempDir, AppDirectories) {
     )
     .unwrap();
     (dir, dirs)
+}
+
+#[test]
+fn seeded_a_data_file_is_a_regular_file_below_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("app");
+    std::fs::create_dir_all(folder.join("clips")).unwrap();
+    std::fs::write(folder.join("clips/one"), "one").unwrap();
+    std::fs::write(dir.path().join("secret"), "secret").unwrap();
+    let open = |name: &str| open_data_file(&folder, name);
+    let one = open("app:/data/clips/one").unwrap();
+    assert_eq!(std::io::read_to_string(one).unwrap(), "one");
+    assert!(matches!(open("app:/data/two"), Err(FsError::NotFound(_))) || cfg!(windows));
+    for name in [
+        "app:/data/two",
+        "app:/data",
+        "app:/data/",
+        "app:/data/clips",
+        "app:/data/clips//one",
+        "app:/data/../secret",
+        "app:/data/clips%2Fone",
+        "app:/data/clips\\one",
+        "app:/cache/clips/one",
+        "/clips/one",
+    ] {
+        assert!(open(name).is_err(), "{name}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(dir.path(), folder.join("out")).unwrap();
+        symlink(dir.path().join("secret"), folder.join("link")).unwrap();
+        assert!(open("app:/data/out/secret").is_err());
+        assert!(open("app:/data/link").is_err());
+        let moved = dir.path().join("moved");
+        symlink(&folder, &moved).unwrap();
+        assert!(open_data_file(&moved, "app:/data/clips/one").is_ok());
+    }
+}
+
+#[test]
+fn seeded_a_staged_data_file_replaces_its_target_only_when_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("app");
+    let stage = |name: &str| stage_data_file(&folder, name);
+    let clip = folder.join("clips/new/one");
+    // The folders above the file, and the app's own, are made on the way.
+    let mut staged = stage("app:/data/clips/new/one").unwrap();
+    staged.write_all(b"one").unwrap();
+    assert!(!clip.exists());
+    staged.publish().unwrap();
+    let mut dropped = stage("app:/data/clips/new/one").unwrap();
+    dropped.write_all(b"two").unwrap();
+    drop(dropped);
+    assert_eq!(std::fs::read(&clip).unwrap(), b"one");
+    assert_eq!(
+        std::fs::read_dir(clip.parent().unwrap()).unwrap().count(),
+        1
+    );
+    for name in [
+        "app:/data",
+        "app:/data/",
+        "app:/data/clips",
+        "app:/data/clips/new/one/two",
+        "app:/data/../secret",
+        "app:/data/a%2Fb",
+        "app:/cache/one",
+        "/one",
+    ] {
+        assert!(stage(name).is_err(), "{name}");
+    }
+    #[cfg(unix)]
+    {
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        std::os::unix::fs::symlink(&out, folder.join("link")).unwrap();
+        assert!(stage("app:/data/link/one").is_err());
+        assert!(stage("app:/data/link/new/one").is_err());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn realpath_keeps_the_namespace_root_separator() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = FsRoots {
+        bundle: Some(dir.path().to_owned()),
+        ..FsRoots::default()
+    };
+    let grants = GrantSet::parse("fs.read bundle:/").unwrap();
+    let ctx = FsContext {
+        roots: Some(&roots),
+        ..FsContext::new(&grants)
+    };
+    let expected = format!("{}/", dir.path().canonicalize().unwrap().display());
+    assert_eq!(
+        run_with_context(&ctx, FsOp::Realpath, "bundle:/", None, None).unwrap(),
+        FsResult::Text(expected)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_invalid_destination_refuses_the_app_write_before_creating_a_file() {
+    let (dir, dirs) = make_app_dirs();
+    let grants = GrantSet::parse("fs.write app:/").unwrap();
+    let result = run(
+        &grants,
+        Some(&dirs),
+        FsOp::WriteFile,
+        "app:/data/note",
+        Some("home:/other"),
+        Some(b"text"),
+    );
+    assert!(matches!(result, Err(FsError::OutsideRoot(_))), "{result:?}");
+    assert!(!dir.path().join("data/note").exists());
 }
 
 /// W1: two sessions in one process pass distinct `FsRoots` (`home:/` and `bundle:/`) and never
@@ -446,4 +606,96 @@ fn windows_fs_sources_keep_cross_platform_contract() {
         clear_pos < sync_pos,
         "self.temp.clear() must precede self.parent.sync_all()"
     );
+}
+
+/// The system can end an app in the middle of a download.
+#[cfg(unix)]
+#[test]
+fn seeded_staging_removes_what_an_ended_process_left() {
+    const CHILD: &str = "EXACT_FS_ABANDONS_IN";
+    let name = "app:/data/clips/one";
+    if let Some(folder) = std::env::var_os(CHILD) {
+        let mut staged = stage_data_file(folder.as_ref(), name).unwrap();
+        staged.write_all(b"half").unwrap();
+        std::process::exit(9);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let clips = dir.path().join("clips");
+    let abandon = || {
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "seeded_staging_removes_what_an_ended_process_left",
+            ])
+            .env(CHILD, dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(9), "{ended:?}");
+    };
+    let names = || {
+        let entries = std::fs::read_dir(&clips).unwrap();
+        let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    abandon();
+    assert_eq!(names().len(), 1);
+    // An app can give its own files any name.
+    let own = [".exact-notes.partial", "mine.partial"];
+    for name in own {
+        std::fs::write(clips.join(name), b"kept").unwrap();
+    }
+    let mut first = stage_data_file(dir.path(), name).unwrap();
+    first.write_all(b"first").unwrap();
+    assert_eq!(names().len(), own.len() + 1);
+    abandon();
+    // A file that another writer still fills stays.
+    let mut second = stage_data_file(dir.path(), "app:/data/clips/two").unwrap();
+    second.write_all(b"second").unwrap();
+    assert_eq!(names().len(), own.len() + 2);
+    first.publish().unwrap();
+    second.publish().unwrap();
+    assert_eq!(names(), [own[0], own[1], "one", "two"]);
+    assert_eq!(std::fs::read(clips.join("one")).unwrap(), b"first");
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_with_one_descriptor_free() {
+    // Limit only the child so other tests can keep opening files.
+    const CHILD: &str = "EXACT_FS_STAGE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"ulimit -n 64 && exec "$0" --exact stage_with_one_descriptor_free"#,
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{child:?}"
+        );
+        return;
+    }
+    let (dir, dirs) = make_app_dirs();
+    let grants = GrantSet::parse("fs.write app:/").unwrap();
+    let mut fds = Vec::new();
+    loop {
+        match File::open("/dev/null") {
+            Ok(fd) => fds.push(fd),
+            Err(e) if e.raw_os_error() == Some(libc::EMFILE) => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    drop(fds.pop().unwrap());
+    let result = dirs.stage(&grants, "app:/data/a");
+    drop(fds);
+    assert!(result.is_err());
+    assert!(std::fs::read_dir(dir.path().join("data"))
+        .unwrap()
+        .next()
+        .is_none());
 }

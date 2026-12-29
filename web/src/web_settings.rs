@@ -1,30 +1,34 @@
-//! Stable keys for the root settings explicitly listed by a standalone web publication.
-use super::{slot_decoder, Plan};
+//! Standalone web pages persist root slots under the app ID or a declared settings key.
+use super::{slot_decoder, Census, Plan};
+use crate::control_emission::optional;
 use crate::resource::quote;
 use crate::routes::select_template;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
     #[serde(default)]
     namespace: String,
     version: NonZeroU32,
-    pub(super) slots: BTreeMap<String, Slot>,
+    slots: BTreeMap<String, Slot>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Slot {
+struct Slot {
     #[serde(default)]
     from: Vec<Legacy>,
     #[serde(default)]
     scope: Scope,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Scope {
     #[default]
@@ -32,7 +36,7 @@ enum Scope {
     Window,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Legacy {
     key: String,
@@ -40,76 +44,164 @@ struct Legacy {
     path: Vec<String>,
 }
 
-pub(super) fn script(settings: bool, imports: bool, window: bool) -> String {
-    let script = select_template(include_str!("web-settings.js"), "legacy", imports);
-    let script = select_template(&script, "window", window);
-    select_template(&script, "settings", settings)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with("//"))
-        .collect()
+/// Use the same keys and slot types as the page that will restore the settings.
+pub struct TestSettings {
+    pub plan: Box<exact_plan::Plan>,
+    /// The `auth.web` of the published manifest.
+    pub(crate) auth: Option<contract::WebAuth>,
+    /// The resources that `event_streams` of the published manifest names.
+    pub streams: Vec<String>,
+    pub(crate) app_id: String,
+    pub(crate) settings: Option<Settings>,
+}
+
+/// Where a page of app `id` keeps the root slot `name` without a declared settings key.
+pub(crate) fn key(id: Option<&str>, name: &str) -> String {
+    prefix(id.unwrap_or_default()) + name
+}
+
+fn prefix(id: &str) -> String {
+    format!("exact:persist:v1:{id}:")
+}
+
+impl TestSettings {
+    /// The name, method and URL of each account source. The page asks for its session even if
+    /// the app names no account source for it.
+    pub fn accounts(&self) -> impl Iterator<Item = (&'static str, &'static str, &str)> {
+        self.auth
+            .iter()
+            .flat_map(crate::admission::auth::operations)
+    }
+
+    /// The page keeps persisted values under the signed-in account's own keys.
+    pub fn account(&self) -> bool {
+        crate::admission::auth::declared(&self.plan)
+    }
+
+    /// The storage key, and whether it belongs to the window. The limits are the page's own
+    /// (`web-settings.js`).
+    pub fn destination(&self, name: &str, text: &str) -> Result<(String, bool), &'static str> {
+        if let Some((key, slot)) = self.settings.as_ref().and_then(|s| s.named(name)) {
+            if text.len() > 16_384 {
+                return Err("exceeds the 16,384 bytes that the page keeps for a web setting");
+            }
+            return Ok((key, matches!(slot.scope, Scope::Window)));
+        }
+        if text.encode_utf16().count() > 65_536 {
+            return Err("exceeds the 65,536 UTF-16 code units that the page saves");
+        }
+        Ok((key(Some(&self.app_id), name), false))
+    }
+}
+
+pub(crate) fn runtime(
+    plan: &Plan,
+    persisted: &[(usize, u32)],
+    census: &Census,
+) -> Result<String, String> {
+    let settings = census.settings.as_ref();
+    let account = crate::admission::auth::declared(plan);
+    let mut plain = 0;
+    let mut windows = 0;
+    let mut restored = 0;
+    let mut has_imports = false;
+    let mut records = false;
+    let mut rows = Vec::with_capacity(persisted.len());
+    for &(index, id) in persisted {
+        let slot = &plan.slots[id as usize];
+        let name = plan.str(slot.name);
+        let shape = exact_plan_observe::record_shape(plan, slot.ty);
+        records |= shape.is_some();
+        let decode = slot_decoder(plan, slot.ty, shape.as_deref())
+            .ok_or_else(|| format!("persisted slot {name} has unsupported static-web type"))?;
+        let shaped = shape.as_deref().map(quote).unwrap_or_default();
+        if census.restored.contains(name) {
+            windows += 1;
+            restored += 1;
+            let name = quote(name);
+            rows.push(format!("[{index},PERSIST_PRE+{name},{decode},[],1]"));
+            continue;
+        }
+        let Some((key, choice)) = settings.and_then(|s| s.named(name)) else {
+            plain += 1;
+            let end = optional(shape.is_some(), || format!(",,,{shaped}"));
+            rows.push(format!(
+                "[{index},PERSIST_PRE+{},{decode}{end}]",
+                quote(name)
+            ));
+            continue;
+        };
+        let window = if matches!(choice.scope, Scope::Window) {
+            windows += 1;
+            "1"
+        } else {
+            ""
+        };
+        let end = optional(shape.is_some() || !window.is_empty(), || {
+            format!(",{window},{shaped}")
+        });
+        let imports: Vec<_> = choice.from.iter().map(|s| (&s.key, &s.path)).collect();
+        has_imports |= !imports.is_empty();
+        let imports =
+            crate::sanitize::escape_inline_script(&serde_json::to_string(&imports).unwrap());
+        let key = quote(&key);
+        rows.push(format!("[{index},{key},{decode},{imports}{end}]"));
+    }
+    let prefix = optional(plain + restored > 0, || {
+        // A publication reads what the one before it kept.
+        let prefix = prefix(census.app_id.as_deref().unwrap_or_default());
+        format!("PERSIST_PRE={},", quote(&prefix))
+    });
+    // A legacy value has no confirmed owner.
+    let script = select_template(include_str!("web-settings.js"), "tab", restored > 0);
+    let script = select_template(&script, "account", account);
+    let script = select_template(&script, "record", records);
+    let forgets = crate::commands::selected(plan).forgets;
+    let script = select_template(&script, "forget", forgets);
+    let script = select_template(&script, "legacy", has_imports && !account);
+    // The router of an app with guards hears of a `reset` itself.
+    let hears = plan.facts.route_options.restored.is_some() && plan.route_guards.is_empty();
+    let script = select_template(&script, "hears", restored > 0 && hears);
+    let script = select_template(&script, "window", windows > 0);
+    let script = select_template(&script, "origin", windows < rows.len());
+    // A `reset` gives a restored state its declared value again.
+    let initial = windows < rows.len() || restored > 0;
+    let script = select_template(&script, "initial", initial);
+    let script = select_template(&script, "settings", plain < rows.len());
+    // It holds the others, so it comes last.
+    let script = select_template(&script, "forgets", forgets);
+    let script = crate::events::compact_script(&script);
+    Ok(format!(
+        "const {prefix}PERSIST_SLOTS=[{}];\n{script}",
+        rows.join(",")
+    ))
+}
+
+/// The slots that only one tab knows.
+pub(crate) fn window_slots(plan: &Plan, census: &Census) -> BTreeSet<u32> {
+    let slots = plan.slots.iter().enumerate();
+    let window = slots.filter(|(_, slot)| {
+        let name = plan.str(slot.name);
+        let choice = census.settings.as_ref().and_then(|s| s.slots.get(name));
+        slot.owner.is_none()
+            && (census.restored.contains(name)
+                || choice.is_some_and(|c| matches!(c.scope, Scope::Window)))
+    });
+    window.map(|(id, _)| id as u32).collect()
 }
 
 impl Settings {
-    pub(super) fn runtime(
-        &self,
-        plan: &Plan,
-        persisted: &[(usize, u32)],
-    ) -> Result<String, String> {
-        let private = std::cell::OnceCell::new();
-        let mut has_imports = false;
-        let mut has_window = false;
-        let mut rows = Vec::new();
-        for &(index, id) in persisted {
-            let slot = &plan.slots[id as usize];
-            let name = plan.str(slot.name);
-            let decode = slot_decoder(plan, slot.ty)
-                .ok_or_else(|| format!("unsupported persisted setting {name}"))?;
-            let mut window = "";
-            let (key, imports) = match self.slots.get(name) {
-                Some(setting) => {
-                    if matches!(setting.scope, Scope::Window) {
-                        has_window = true;
-                        window = ",1";
-                    }
-                    has_imports |= !setting.from.is_empty();
-                    let imports = setting
-                        .from
-                        .iter()
-                        .map(|source| {
-                            let path = source
-                                .path
-                                .iter()
-                                .map(|s| quote(s))
-                                .collect::<Vec<_>>()
-                                .join(",");
-                            format!("[{},[{path}]]", quote(&source.key))
-                        })
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    (
-                        format!("exact:settings:{}:{}:{name}", self.namespace, self.version),
-                        imports,
-                    )
-                }
-                None => {
-                    let digest = private.get_or_init(|| crate::web_keep::plan_digest12(plan));
-                    (format!("exact:persist:v1:{digest}:{name}"), String::new())
-                }
-            };
-            rows.push(format!(
-                "[{index},{},{decode},[{imports}]{window}]",
-                quote(&key)
-            ));
-        }
-        Ok(format!(
-            "const PERSIST_SLOTS=[{}];\n{}",
-            rows.join(","),
-            script(true, has_imports, has_window)
-        ))
+    fn named(&self, name: &str) -> Option<(String, &Slot)> {
+        let slot = self.slots.get(name)?;
+        let key = format!("exact:settings:{}:{}:{name}", self.namespace, self.version);
+        Some((key, slot))
     }
 
-    pub(crate) fn read(manifest: &Value, plan: &Plan) -> Result<Option<Self>, String> {
+    pub(crate) fn read(
+        manifest: &Value,
+        plan: &Plan,
+        restored: &BTreeSet<String>,
+    ) -> Result<Option<Self>, String> {
         let Some(raw) = manifest.get("web_settings") else {
             return Ok(None);
         };
@@ -135,10 +227,13 @@ impl Settings {
             return Err("web_settings.slots needs at least one root persisted state".into());
         }
         for (name, slot) in &settings.slots {
-            if !plan
-                .slots
-                .iter()
-                .any(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
+            // A dial's key is the one that the script in the head reads.
+            if name.starts_with(contract_syntax::scope::DIAL_SLOT)
+                || restored.contains(name)
+                || !plan
+                    .slots
+                    .iter()
+                    .any(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
             {
                 return Err(format!(
                     "web_settings.slots.{name} must name a root state declared persist"

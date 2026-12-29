@@ -866,25 +866,78 @@ fn native_scroll_range_reports_the_key_preserved_by_reachstart() {
         report(&mut engine, list, "23/3084", Completed),
         Verdict::Accepted
     );
+    // The three inserted rows shift the reported position by 120 points.
+    // The reading row and its offset stay fixed.
+    let shifted = 23 + 3 * 40;
     let writes = engine.turns(0).pop().unwrap().writes;
+    let expected = format!("{shifted}:r0:23:3404");
     assert!(
-        writes.iter().any(|w| w.value.contains("143:r0:23:3404")),
+        writes.iter().any(|w| w.value.contains(&expected)),
         "{writes:?}"
     );
-    let p = engine.list_placement(list.node).unwrap();
-    assert_eq!((p.count, p.shift, p.end_slack), (83, 120., 0.));
+    let rows = engine.list_rows(list.node).unwrap();
+    assert_eq!((rows.count, rows.end_slack), (83, 0.));
     assert_eq!(
-        report(&mut engine, list, "143/3204", Completed),
+        report(&mut engine, list, &format!("{shifted}/3204"), Completed),
         Verdict::Accepted
     );
     assert!(engine.turns(0).pop().unwrap().writes.is_empty());
 }
 
 #[test]
+fn native_scroll_range_distinguishes_a_jump_to_the_end_from_a_reading_row() {
+    use exact_scene::Phase::{Changed, Completed};
+    let source = VIRTUAL_LIST.replace(
+        "row width=\"100%\" height=40",
+        "row width=\"100%\" height=(i < 40 ? 40 : 70)",
+    );
+    let listening = source
+        .replace(
+            "  view",
+            r#"  state position = 0
+  action moved(x: number, y: number)
+    position = y
+  view"#,
+        )
+        .replace("list id=", "list scroll=moved id=");
+    for (offset, phase) in [(2400., Completed), (3000., Changed), (3000., Completed)] {
+        let jump = |source: &str| {
+            let (mut engine, list) = boot_report(source);
+            let value = format!("{offset}/3000");
+            assert_eq!(
+                report(&mut engine, list, "0/3000", Changed),
+                Verdict::Accepted
+            );
+            assert_eq!(report(&mut engine, list, &value, phase), Verdict::Accepted);
+            (engine, list)
+        };
+        let (engine, _) = jump(&listening);
+        let writes = engine.turns(0).pop().unwrap().writes;
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        let shown = writes[0].value.parse::<f64>().unwrap();
+        if cfg!(exact_host_appkit) && offset == 3000. {
+            assert_eq!(shown, offset);
+            // Without a listener the window can settle beyond the reported clip.
+            let (engine, list) = jump(&source);
+            let window = engine.probe_window_position(list.node).unwrap();
+            assert!(window.maximum > offset);
+            let goal = if phase == Changed {
+                offset
+            } else {
+                window.maximum
+            };
+            assert_eq!(window.offset, goal);
+        } else {
+            assert!(shown > offset, "lost the row above {offset}");
+        }
+    }
+}
+
+#[test]
 fn native_scroll_range_accepts_a_fractional_position_in_the_follow_end_margin() {
     let source = VIRTUAL_LIST.replace("virtualized=true", "virtualized=true scrollFollowEnd=true");
     let (mut engine, list) = boot_report(&source);
-    assert_eq!(engine.list_placement(list.node).unwrap().end_slack, 1.);
+    assert_eq!(engine.list_rows(list.node).unwrap().end_slack, 1.);
     for offset in ["0/3000", "2999.5/3000", "3000/3000"] {
         assert_eq!(
             report(&mut engine, list, offset, exact_scene::Phase::Changed),
@@ -935,11 +988,8 @@ fn native_scroll_range_keeps_list_window_bounded_while_reporting_the_real_end() 
             .collect();
         assert_eq!(mounted.last().unwrap().0, 79);
         assert_eq!(landing.get_or_insert_with(|| mounted.clone()), &mounted);
-        #[cfg(debug_assertions)]
-        {
-            let window = engine.probe_window_position(list.node).unwrap();
-            assert_eq!((window.offset, window.maximum), (3084., 3000.));
-        }
+        let window = engine.probe_window_position(list.node).unwrap();
+        assert_eq!((window.offset, window.maximum), (3084., 3000.));
     }
 }
 
@@ -1333,4 +1383,105 @@ fn pull_to_zoom_observes_native_overscroll_and_release_without_moving_the_docume
         writes.iter().any(|w| w.value.contains("0:12")),
         "{writes:?}"
     );
+}
+
+#[test]
+fn trailing_overscroll_reaches_the_listener_without_moving_the_document() {
+    let source = VERTICAL_SCROLL
+        .replace("y: number)", "y: number, e: ScrollEvent)")
+        .replace("${x}:${y}", "${x}:${y}:${e.scrollTop}:${e.scrollHeight}");
+    let (mut engine, list) = boot_report(&source);
+    for (offset, expected) in [
+        ("300/300", Some("0:300:300:400")),
+        ("351/300", Some("0:351:351:400")),
+        ("351/300", None),
+        ("322/300", Some("0:322:322:400")),
+        ("300/300", Some("0:300:300:400")),
+        // UIKit can rest on the pixel after a fractional end.
+        ("300.25/300", None),
+        // A report without a range uses the travel of the layout.
+        ("351", None),
+        // Content that fits can still bounce.
+        ("50/0", Some("0:50:50:100")),
+        ("0/0", Some("0:0:0:100")),
+        ("351/300", Some("0:351:351:400")),
+    ] {
+        assert_eq!(
+            report(&mut engine, list, offset, exact_scene::Phase::Changed),
+            Verdict::Accepted
+        );
+        let writes = engine.turns(0).pop().unwrap().writes;
+        match expected {
+            Some(value) => assert!(
+                writes.iter().any(|w| w.value.contains(value)),
+                "{offset} {writes:?}"
+            ),
+            None => assert!(writes.is_empty(), "{offset} {writes:?}"),
+        }
+    }
+    // A relative command starts from the end of the document.
+    scroll_and_take(&mut engine, list.node, ScrollMotion::By(-12.));
+    let writes = engine.turns(0).pop().unwrap().writes;
+    assert!(
+        writes.iter().any(|w| w.value.contains("0:288:288:400")),
+        "{writes:?}"
+    );
+}
+
+#[test]
+fn visible_keys_disable_uikit_prediction_only_on_the_path_to_the_list() {
+    let plan = contract::compile(
+        r#"type Port = { visibleKeys: number[] }
+type Seen = { scroll: Port? }
+component App:
+  resource seen = exactGeometry("words", threshold=0.5) as shape Seen
+  view:
+    scroll height=100 testId="ancestor":
+      list listStyle="none" virtualized=true id="words" testId="list" height=100 estimated-item-height=40:
+        for n in range(100) key=n:
+          text n.toString() height=40
+      text (seen.scroll?.visibleKeys ?? []).join(",") testId="keys"
+      scroll height=60 testId="other":
+        text "Other" height=300
+"#,
+    )
+    .unwrap();
+    let host = HostInputs {
+        viewport: Viewport {
+            width: 320.,
+            height: 200.,
+            font: 16.,
+        },
+        platform: Box::new(Fixed),
+        column: exact_kernel_style::style::metrics::Column::Ios,
+    };
+    let links = exact_core_plan::Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
+        ..exact_core_link::DYNAMIC.in_column(host.column)
+    };
+    let mut engine: CoreEngine = CoreEngine::product(&plan, 1, host, links).unwrap();
+    engine.open("/").unwrap();
+    engine.prepare_list_viewports().unwrap();
+    let rev = engine.take_revision().unwrap().unwrap();
+    let h = rev.header;
+    engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation));
+    for (name, actual) in [("ancestor", true), ("list", true), ("other", false)] {
+        let Ok(Answered::Node(Some(id))) = engine.sync(Question::Find {
+            test_id: name.into(),
+        }) else {
+            panic!("{name}")
+        };
+        let node = rev.nodes.iter().find(|n| n.node == id).unwrap();
+        assert_eq!(
+            node.flags & exact_scene::flag::SCROLLCHANGES != 0,
+            actual,
+            "{name}"
+        );
+        if name == "ancestor" {
+            for (at, keys) in [(20., "0,1,2"), (21., "1,2"), (20., "0,1,2")] {
+                scroll_and_take(&mut engine, id, ScrollMotion::Offset(at));
+                assert_eq!(text_of(&mut engine, "keys"), keys);
+            }
+        }
+    }
 }

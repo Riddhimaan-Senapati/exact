@@ -138,6 +138,17 @@ fn a_field_role_is_judged_unless_the_field_writes_its_own_row() {
     );
     let path = app("field-own", "\"macos\": {}", design, &own);
     assert_eq!(unreachable(&path), Vec::<String>::new());
+
+    // With no class the field uses the design's background again.
+    let conditional = format!(
+        "{}\nstyle Painted\n  background-color=\"#ffffff\"\n",
+        view.replace(
+            "input value",
+            "input class=(words == \"a\" ? Painted : none) value"
+        )
+    );
+    let path = app("field-class", "\"macos\": {}", design, &conditional);
+    assert_eq!(unreachable(&path), said);
 }
 
 #[test]
@@ -147,6 +158,21 @@ fn a_disabled_prominent_button_on_ios_says_the_platform_draws_it() {
     let said = unreachable(&path);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("accent-color on iOS disabled prominent buttons: iOS draws a disabled prominent glass button grey"), "{said:?}");
+}
+
+/// The design's `AccentColor` reaches every control, so the line says when to leave it and how to
+/// colour only what names a token. A token on a control has no such choice.
+#[test]
+fn an_accent_role_says_what_to_use_instead() {
+    let instead = "name the token otherwise, as in `brand.accent`";
+    let view = SWITCHES.replace(" accent-color=\"accent.brand\"", "");
+    let design = "  AccentColor = #0b66d6\n";
+    let said = unreachable(&app("accent-role", "\"macos\": {}", design, &view));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(instead), "{said:?}");
+    let design = "  accent.brand = #0b66d6\n";
+    let said = unreachable(&app("row", "\"macos\": {}", design, SWITCHES));
+    assert!(!said[0].contains(instead), "{said:?}");
 }
 
 /// a class may set the button's style; a conditional class's accent counts; a type in
@@ -204,14 +230,12 @@ fn one_declaration_is_one_line_naming_its_hosts() {
         "the web's selects (a browser's select takes no accent-color)",
         "Linux and Windows selects (the neutral look, as the web's, draws a closed select without the accent)",
         "iOS disabled prominent buttons (iOS draws a disabled prominent glass button grey",
-        "the web's, Linux and Windows disabled prominent buttons (the neutral look draws",
+        "the web's disabled prominent buttons (a browser draws every button style as its plain button; use a background-color instead of a buttonStyle)",
+        "Linux and Windows disabled prominent buttons (the neutral look draws",
     ] {
         assert!(line.contains(part), "{part} in {line}");
     }
-    assert!(
-        line.contains("(the first at line 12; LLP 1121 D9)"),
-        "{line}"
-    );
+    assert!(line.contains("(the first at line 12)"), "{line}");
     assert!(
         line.ends_with("; not shipping one? removing `linux` from `app.json` removes linux; otherwise delete its keys"),
         "{line}"
@@ -381,4 +405,1034 @@ fn a_pale_accent_under_a_prominent_button_is_said_once() {
         contrast(&app("accent-plain", "\"ios\": {}", pale, &plain)),
         Vec::<String>::new()
     );
+}
+
+// The accent passes both checks at the default, and has its lowest ratio at another hue.
+#[test]
+fn an_accent_that_follows_a_dial_is_judged_at_its_lowest_ratio() {
+    let view = "component App\n  view\n    column\n      button \"Save\" buttonStyle=\"bordered-prominent\"\n      link \"Read\" href=\"https://example.org\"\n";
+    let path = app("accent-dial", "\"ios\": {}", "", view);
+    let said = |words: &str| {
+        let text = format!("forma t\n\ndials\n  hue: number = 295  in 0..360  step=1{words}\n\ntheme\n  AccentColor = light-dark(oklch(0.54 0.13 hue), oklch(0.66 0.15 hue))\n");
+        std::fs::write(path.with_file_name("app.forma"), text).unwrap();
+        contrast(&path)
+    };
+    assert_eq!(said(""), Vec::<String>::new());
+    let said = said("  runtime");
+    assert_eq!(said.len(), 2, "{said:?}");
+    for expected in [
+        "2.75:1 under a prominent button's white label in dark at hue=191:",
+        "4.47:1 as a link's text on the page in light at hue=186:",
+    ] {
+        assert!(said.iter().any(|s| s.contains(expected)), "{said:?}");
+    }
+}
+
+// WCAG asks 4.5:1 of text, and a link is text in the accent, so an accent that passes under a
+// white label can fail there.
+#[test]
+fn a_pale_accent_on_a_links_text_is_said_with_its_contrast() {
+    let view =
+        "component App\n  view\n    column\n      link \"Next\" href=\"https://example.org\"\n";
+    let on =
+        |targets: &str, design: &str, view: &str| contrast(&app("link", targets, design, view));
+    let pale = "  AccentColor = #e8833a\n";
+    let said = on("\"web\": {}", pale, view);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with(
+            "`AccentColor` is 2.71:1 as a link's text on the page in light: below 4.5:1"
+        ),
+        "{said:?}"
+    );
+    let dark = on(
+        "\"web\": {}",
+        "  AccentColor = light-dark(#0b66d6, #0b3d91)\n",
+        view,
+    );
+    assert!(dark[0].contains("in dark: below 4.5:1"), "{dark:?}");
+    // One accent on a page with two sides is read on both.
+    let single = on(
+        "\"web\": {}",
+        "  Canvas = light-dark(#ffffff, #121212)\n  AccentColor = #0b3d91\n",
+        view,
+    );
+    assert!(
+        single
+            .first()
+            .is_some_and(|s| s.contains("in dark: below 4.5:1")),
+        "{single:?}"
+    );
+    // A color that only one class or state gives leaves the accent for the rest. The line is the
+    // link's, not its class's.
+    let ink = "\nstyle Ink\n  color=\"#123456\"\n\nstyle Plain\n  opacity=1\n";
+    for (state, class, style) in [
+        (
+            "  state on = false\n  action flip\n    on = !on\n",
+            "(on ? Ink : Plain)",
+            ink,
+        ),
+        ("", "Lit", "\nstyle Lit\n  :hover\n    color=\"#123456\"\n"),
+    ] {
+        let part = view
+            .replace("  view", &format!("{state}  view"))
+            .replace("href", &format!("class={class} href"));
+        let line = 1 + part.lines().position(|l| l.contains("link ")).unwrap();
+        let said = on("\"web\": {}", pale, &format!("{part}{style}"));
+        assert_eq!(said.len(), 1, "{class}: {said:?}");
+        assert!(
+            said[0].ends_with(&format!("(the first at line {line})")),
+            "{class}: {said:?}"
+        );
+    }
+    let grounded = "  Canvas = #000000\n  AccentColor = #e8833a\n";
+    for (targets, design, view) in [
+        (
+            "\"web\": {}",
+            "  AccentColor = light-dark(#0b66d6, #68a5fe)\n",
+            view.to_owned(),
+        ),
+        ("\"web\": {}", grounded, view.to_owned()),
+        ("\"macos\": {}", pale, view.to_owned()),
+        (
+            "\"web\": {}",
+            pale,
+            view.replace("href", "color=\"#123456\" href"),
+        ),
+        (
+            "\"web\": {}",
+            pale,
+            format!(
+                "style Ink\n  color=\"#123456\"\n\n{}",
+                view.replace("href", "class=Ink href")
+            ),
+        ),
+        (
+            "\"web\": {}",
+            pale,
+            view.replace("href", "role=\"button\" href"),
+        ),
+        (
+            "\"web\": {}",
+            pale,
+            view.replace(
+                "link \"Next\" href=\"https://example.org\"",
+                "text \"Next\"",
+            ),
+        ),
+    ] {
+        assert_eq!(
+            on(targets, design, &view),
+            Vec::<String>::new(),
+            "{design}{view}"
+        );
+    }
+}
+
+#[test]
+fn a_sidebar_requires_a_tablist_and_an_apple_presenter() {
+    let view = r#"type Page = { platform: string }
+
+component App:
+  resource page = exactPage() as shape Page
+  state tab = "one"
+  action pick(name: string):
+    tab = name
+  view:
+    row role="tablist" toolbarPlacement="sidebar-adaptable":
+      button "One" role="tab" aria-selected=(tab == "one") press=pick("one")
+      button "Two" role="tab" aria-selected=(tab == "two") press=pick("two")
+"#;
+    let path = app("sidebar-tabs", "", "", view);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    let refused = |host, fix: &str| {
+        let errors = check(host).err().expect("unsupported sidebar");
+        assert!(
+            (errors.iter()).any(|e| e.message.contains(fix) && e.span.line == 9),
+            "{errors:?}"
+        );
+    };
+    for host in ["ios", "macos"] {
+        check(host).unwrap();
+    }
+    for host in ["android", "windows", "linux", "web"] {
+        refused(host, "requires iOS or macOS");
+    }
+    let chosen = r#"toolbarPlacement=(page.platform == "ios" || page.platform == "macos" ? "sidebar-adaptable" : "")"#;
+    let written = view.replace(r#"toolbarPlacement="sidebar-adaptable""#, chosen);
+    std::fs::write(&path, written).unwrap();
+    for host in ["ios", "macos", "android", "windows", "linux", "web"] {
+        check(host).unwrap();
+    }
+    std::fs::write(&path, view.replace("row role=\"tablist\"", "row")).unwrap();
+    refused("ios", "needs the root");
+    let favorites = include_str!("../../../../apps/duo-lab/favorites.contract");
+    std::fs::write(&path, favorites).unwrap();
+    use exact_core_plan::BindingKey;
+    let positions = |plan: &exact_plan::Plan| {
+        plan.bindings
+            .iter()
+            .filter(|b| b.is_style(exact_kernel_style::StyleId::PositionType))
+            .map(|b| b.direct_text(plan).unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let ios = || {
+        let contract::PortCompiled::Ordinary(plan, _) = check("ios").unwrap() else {
+            unreachable!()
+        };
+        positions(&plan)
+    };
+    let mut expected = positions(&contract::compile(favorites).unwrap());
+    expected.push("absolute".into());
+    assert_eq!(ios(), expected);
+    *expected.last_mut().unwrap() = "relative".into();
+    for attrs in [
+        r#"position="relative" toolbarPlacement="sidebar""#,
+        r#"toolbarPlacement="sidebar" position="relative""#,
+    ] {
+        let explicit = favorites.replace(r#"toolbarPlacement="sidebar""#, attrs);
+        std::fs::write(&path, explicit).unwrap();
+        assert_eq!(ios(), expected);
+    }
+    std::fs::write(&path, favorites).unwrap();
+    for host in ["macos", "android", "windows", "linux", "web"] {
+        let errors = check(host).err().expect("unsupported sections");
+        assert!(
+            errors.iter().any(|e| e.message.contains("requires iOS 18")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn search_placement_requires_one_editor_and_an_apple_presenter() {
+    let view = r#"component App:
+  state all = false
+  action toggle:
+    all = !all
+  view:
+    column:
+      input id="q" type="search" aria-label="Find"
+      button "All decks" aria-pressed=all aria-controls="q" toolbarPlacement="search" press=toggle
+"#;
+    let path = app("search", "", "", view);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    for host in ["ios", "macos"] {
+        check(host).unwrap();
+    }
+    let refused = |host| {
+        let errors = check(host).err().expect("unsupported search placement");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("toolbarPlacement") && e.span.line == 8),
+            "{errors:?}"
+        );
+    };
+    for host in ["android", "windows", "linux", "web"] {
+        refused(host);
+    }
+    for invalid in [
+        view.replace("aria-controls=\"q\"", ""),
+        view.replace("id=\"q\"", "id=\"other\""),
+        view.replace("type=\"search\"", "type=\"text\""),
+        view.replace("aria-pressed=all", ""),
+        format!("{view}      input id=\"q\" type=\"search\" aria-label=\"Other\"\n"),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        refused("macos");
+    }
+    let bottom = view.replace(
+        r#"toolbarPlacement="search""#,
+        r#"toolbarPlacement=(all ? "bottom" : "")"#,
+    );
+    std::fs::write(&path, bottom).unwrap();
+    check("web").unwrap();
+    let scopes = r#"component App:
+  state scope = "one"
+  action choose(value: string):
+    scope = value
+  view:
+    column:
+      input id="q" type="search" aria-label="Find"
+      select value=scope change=choose aria-controls="q" aria-label="Search in" toolbarPlacement="search":
+        option "One" value="one"
+        option "All" value="all"
+"#;
+    std::fs::write(&path, scopes).unwrap();
+    for host in ["ios", "macos"] {
+        check(host).unwrap();
+    }
+    refused("web");
+    std::fs::write(
+        &path,
+        scopes.replace("value=scope change=choose", "bind=scope"),
+    )
+    .unwrap();
+    check("ios").unwrap();
+    refused("android");
+    // Segments can show one scope as unavailable. The search bar of an iOS header cannot.
+    let indexing = scopes.replace("value=\"all\"", "value=\"all\" disabled=(scope == \"one\")");
+    let header = indexing
+        .replace("    column:\n", "    header:\n      row:\n")
+        .replace("      input", "        input")
+        .replace("      select", "        select")
+        .replace("        option", "          option");
+    for (text, host) in [(&indexing, "ios"), (&indexing, "macos"), (&header, "macos")] {
+        std::fs::write(&path, text).unwrap();
+        check(host).unwrap();
+    }
+    for text in [header.clone(), header.replace(" disabled=", " inert=")] {
+        std::fs::write(&path, &text).unwrap();
+        let errors = check("ios")
+            .err()
+            .expect("an iOS header disabled one scope");
+        assert!(errors[0]
+            .message
+            .contains("cannot show \"All\" as unavailable"));
+        assert_eq!(errors[0].span.line, 11);
+    }
+    let late = header.replace(" disabled=(scope == \"one\")", "").replace(
+        "toolbarPlacement=\"search\"",
+        "toolbarPlacement=\"search\" searchScopeActivation=\"text-entry\"",
+    );
+    assert_ne!(late, header);
+    std::fs::write(&path, late).unwrap();
+    check("ios").unwrap();
+    let errors = check("macos")
+        .err()
+        .expect("the Mac took an iOS activation");
+    assert!(
+        errors[0].message.contains("searchScopeActivation"),
+        "{errors:?}"
+    );
+    let left_out = header.replace(
+        "          option \"All\" value=\"all\" disabled=(scope == \"one\")",
+        "          if scope == \"one\":\n            option \"All\" value=\"all\"",
+    );
+    assert_ne!(left_out, header);
+    std::fs::write(&path, left_out).unwrap();
+    check("ios").unwrap();
+    for invalid in [
+        scopes.replace("value=\"one\"", "value=\"all\""),
+        scopes.replace("change=choose", ""),
+        scopes.replace(
+            r#"toolbarPlacement="search""#,
+            r#"toolbarPlacement=(scope == "one" ? "search" : "")"#,
+        ),
+        scopes.replace("select value", "select multiple=true value"),
+        scopes.replace(
+            "option \"One\" value=\"one\"",
+            "option value=\"one\":\n          text \"One\"\n          text \"This folder\"",
+        ),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        refused("ios");
+    }
+}
+
+#[test]
+fn only_the_search_of_an_ios_header_opens_and_closes_apart_from_its_field() {
+    let view = r#"component App:
+  state pad = false
+  action changed(e: ToggleEvent):
+    pad = e.newState == "open"
+  action done:
+    if pad:
+      close("q")
+  view:
+    column:
+      header:
+        input id="q" type="search" aria-label="Find" toggle=changed
+      button "Done" press=done
+"#;
+    let path = app("header-search-toggle", "", "", view);
+    let refused = |source: &str, host: &str, line: u32, fix: &str| {
+        std::fs::write(&path, source).unwrap();
+        let errors = contract::compile_path_ported_for_target(&path, host)
+            .err()
+            .expect("a search that never opens compiled");
+        assert!(
+            errors[0].message.contains(fix) && errors[0].span.line == line,
+            "{host}: {errors:?}"
+        );
+    };
+    contract::compile_path_ported_for_target(&path, "ios").unwrap();
+    let silent = view.replace(" toggle=changed", "");
+    for other in [
+        r#"component Ask:
+  action done:
+    close("q")
+  view:
+    column:
+      dialog id="q" aria-label="Find":
+        button "Done" press=done
+component App:
+  state pad = false
+  view:
+    column:
+      if pad:
+        Ask()
+      else:
+        input id="q" type="search" aria-label="Find"
+"#,
+        r#"component App:
+  state open = false
+  action changed(e: ToggleEvent):
+    open = e.newState == "open"
+  view:
+    column:
+      button "Show" popovertarget="q"
+      input id="q" popover="auto" aria-label="Find" toggle=changed
+"#,
+        r#"component App:
+  state open = false
+  action changed(e: ToggleEvent):
+    open = e.newState == "open"
+  view:
+    column:
+      button "Show" popovertarget="q"
+      input id="q" popover=(open ? "manual" : "auto") aria-label="Find" toggle=changed
+"#,
+    ] {
+        std::fs::write(&path, other).unwrap();
+        contract::compile_path_ported_for_target(&path, "web").unwrap();
+    }
+    let heard = view.replace("close(\"q\")", "pad = false");
+    for host in ["android", "linux", "macos", "web", "windows"] {
+        refused(&silent, host, 7, "Use `blur(\"q\")`");
+        refused(&heard, host, 11, "Remove toggle");
+    }
+    refused(
+        &silent.replace("header:", "row:"),
+        "ios",
+        7,
+        "Use `blur(\"q\")`",
+    );
+    refused(
+        &heard.replace("header:", "row:"),
+        "ios",
+        11,
+        "in a route's `header`",
+    );
+}
+
+#[test]
+fn a_selection_action_follows_an_observed_paragraph_on_ios() {
+    let view = r#"component App:
+  state passage = "生と生"
+  state selected = ""
+  action capture(e: Selection):
+    selected = e.text
+  action save:
+    passage = selected
+  view:
+    column:
+      text passage user-select="text" selectionchange=capture
+      button "Save word" press=save -exact-menu="selection"
+"#;
+    let path = app("paragraph-action", "", "", view);
+    contract::compile_path_ported_for_target(&path, "ios").unwrap();
+    let article = view
+        .replace(r#" user-select="text""#, "")
+        .replace("column:", r#"article user-select="text":"#);
+    std::fs::write(&path, &article).unwrap();
+    contract::compile_path_ported_for_target(&path, "ios").unwrap();
+    for (host, source, remedy) in [
+        ("macos", view.to_owned(), "requires iOS"),
+        (
+            "ios",
+            article.replace(" selectionchange", r#" user-select="none" selectionchange"#),
+            "user-select",
+        ),
+        ("web", view.to_owned(), "requires iOS"),
+        (
+            "ios",
+            view.replace(" selectionchange=capture", ""),
+            "selectionchange",
+        ),
+        (
+            "ios",
+            view.replace(" user-select=\"text\"", ""),
+            "user-select",
+        ),
+    ] {
+        std::fs::write(&path, source).unwrap();
+        let errors = contract::compile_path_ported_for_target(&path, host)
+            .err()
+            .unwrap();
+        assert!(
+            errors.iter().any(|e| e.id == "lower-menu-placement"
+                && e.message.contains("-exact-menu")
+                && e.message.contains(remedy)),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_selection_action_follows_the_editor_it_names() {
+    let view = r#"component App:
+  state word = "生と生"
+  action edit:
+    word = ""
+  view:
+    column:
+      input id="word" bind=word aria-label="Word"
+      button "Edit Reading" aria-controls="word" -exact-menu="selection" press=edit
+      button "Look Up" aria-controls="word" -exact-menu="selection" press=edit
+      textarea id="note" bind=word aria-label="Note"
+      button "Quote" aria-controls="note" -exact-menu="selection" press=edit
+"#;
+    let path = app("selection-action", "", "", view);
+    let refused = |source: &str, host: &str, line: u32, fix: &str| {
+        std::fs::write(&path, source).unwrap();
+        let errors = contract::compile_path_ported_for_target(&path, host)
+            .err()
+            .expect("a misplaced selection action compiled");
+        assert!(
+            errors.iter().any(|e| e.id == "lower-menu-placement"
+                && e.message.contains(fix)
+                && e.span.line == line),
+            "{host}: {errors:?}"
+        );
+    };
+    for host in ["ios", "macos"] {
+        contract::compile_path_ported_for_target(&path, host).unwrap();
+    }
+    for host in ["android", "windows", "linux", "web"] {
+        refused(view, host, 8, "requires iOS or macOS");
+    }
+    // The menu item can take the button's place, under the same rules.
+    let only = view.replace(r#""selection""#, r#""selection only""#);
+    std::fs::write(&path, &only).unwrap();
+    for host in ["ios", "macos"] {
+        contract::compile_path_ported_for_target(&path, host).unwrap();
+    }
+    refused(
+        &only,
+        "web",
+        8,
+        r#""selection only"` requires iOS or macOS"#,
+    );
+    let other = only.replacen(r#"aria-controls="word""#, r#"aria-controls="note""#, 1);
+    refused(&other, "ios", 8, "directly before it");
+    let shown = only.replacen("press=edit", r#"display="flex" press=edit"#, 1);
+    refused(
+        &shown,
+        "ios",
+        8,
+        r#"write a condition, as in `display=(ready ? "flex" : "none")`"#,
+    );
+    // The remedies compile. An `if` around the button alone parts it from its field.
+    let (field, quote) = ("      textarea", "      button \"Quote\"");
+    let alone = only.replacen(quote, &format!("      if word != \"\":\n  {quote}"), 1);
+    refused(&alone, "ios", 12, "directly before it");
+    let together = only
+        .replacen(field, &format!("      if word != \"\":\n  {field}"), 1)
+        .replacen(quote, &format!("  {quote}"), 1);
+    let dimmed = only.replacen("press=edit", r#"disabled=(word == "") press=edit"#, 1);
+    let display =
+        |value: &str| only.replacen("press=edit", &format!("display={value} press=edit"), 1);
+    let hidden = [
+        r#"(word == "" ? "none" : "flex")"#,
+        r#"(word == "" ? "none" : none)"#,
+        r#""none""#,
+    ]
+    .map(display);
+    for remedy in [together, dimmed].into_iter().chain(hidden) {
+        std::fs::write(&path, remedy).unwrap();
+        for host in ["ios", "macos"] {
+            contract::compile_path_ported_for_target(&path, host).unwrap();
+        }
+    }
+    // The condition is checked as any other `display`, and only the compiler computes a placement.
+    let refused_ids = |source: &str| {
+        std::fs::write(&path, source).unwrap();
+        let errors = contract::compile_path_ported_for_target(&path, "ios")
+            .err()
+            .unwrap();
+        errors.iter().map(|e| e.id.to_string()).collect::<Vec<_>>()
+    };
+    let word = display(r#"(word == "" ? "gone" : "flex")"#);
+    assert_eq!(refused_ids(&word), ["lower-attr-value"]);
+    let computed = r#"(word == "" ? "selection" : "selection only")"#;
+    let computed = only.replacen(r#""selection only""#, computed, 1);
+    assert_eq!(refused_ids(&computed), ["lower-menu-placement"]);
+    let input = r#"input id="word" bind=word"#;
+    let single = view.replacen(
+        input,
+        r#"input id="word" type="email" multiple=false bind=word"#,
+        1,
+    );
+    std::fs::write(&path, single).unwrap();
+    contract::compile_path_ported_for_target(&path, "ios").unwrap();
+    for (from, to) in [
+        (
+            input,
+            r#"input id="word" type="email" multiple=true bind=word"#,
+        ),
+        (input, r#"input id="word" type="email" multiple bind=word"#),
+        (
+            input,
+            r#"input id="word" type=(word == "" ? "email" : "text") value=word change=edit"#,
+        ),
+        (input, r#"input bind=word"#),
+        (input, r#"input id="other" bind=word"#),
+        (input, r#"input id="word" type="search" bind=word"#),
+        (input, r#"input id="word" type="password" bind=word"#),
+        (input, r#"text word id="word""#),
+        (r#"aria-controls="word" "#, ""),
+        (r#"aria-controls="word""#, r#"aria-controls="note""#),
+    ] {
+        refused(&view.replacen(from, to, 1), "ios", 8, "directly before it");
+    }
+    // The word on another input does not count.
+    let files = r#"  action pick(files: Picked[]):
+    word = ""
+  view:
+    column:
+      input type="file" multiple change=pick aria-label="Files"
+"#;
+    let beside = view.replacen("  view:\n    column:\n", files, 1);
+    std::fs::write(&path, beside).unwrap();
+    contract::compile_path_ported_for_target(&path, "ios").unwrap();
+    let apart = view.replacen("      button", "      text word\n      button", 1);
+    refused(&apart, "macos", 9, "directly before it");
+    for placement in [
+        "selection separator",
+        "edit selection",
+        " selection",
+        "only selection",
+    ] {
+        let source = view.replace(r#""selection""#, &format!("{placement:?}"));
+        refused(
+            &source,
+            "ios",
+            8,
+            "`status`, `selection` or `selection only` alone",
+        );
+    }
+}
+
+#[test]
+fn bar_priority_requires_an_apple_bar_button() {
+    let view = r#"routes nav:
+  home "/"
+component App:
+  state count = 0
+  action undo:
+    count = count + 1
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Edit"
+            button "Undo" -exact-visibility-priority="high" press=undo
+"#;
+    let path = app("bar-priority", "", "", view);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    for &host in contract::MODULE_TARGETS {
+        if matches!(host, "ios" | "macos") {
+            check(host).unwrap();
+        } else {
+            let errors = check(host).err().expect("unsupported priority");
+            assert!(
+                errors[0].message.contains("-exact-visibility-priority"),
+                "{errors:?}"
+            );
+        }
+    }
+    let bottom = view.replace(
+        "header:\n            h2 \"Edit\"",
+        r#"row role="toolbar" toolbarPlacement="bottom":"#,
+    );
+    std::fs::write(&path, &bottom).unwrap();
+    let (plan, _) = contract::compile_path_source_mapped(&path, &bottom).unwrap();
+    check("ios").unwrap();
+    assert!(check("macos").is_err());
+    assert!(contract::check_plan_target(&plan, "macos", None, &path).is_err());
+    for &host in contract::MODULE_TARGETS.iter().filter(|&&h| h != "ios") {
+        let errors = check(host).err().expect("unsupported bottom priority");
+        assert_eq!(errors.len(), 1, "{host}: {errors:?}");
+        assert!(!errors[0].message.contains("macOS"), "{host}: {errors:?}");
+    }
+    for placement in ["pinned-trailing", "overflow"] {
+        let source = view.replace(
+            r#"-exact-visibility-priority="high""#,
+            &format!(r#"toolbarPlacement="{placement}""#),
+        );
+        for invalid in [
+            source.replace("header:", "column:"),
+            source.replace(
+                "header:\n            h2 \"Edit\"",
+                r#"row role="toolbar" toolbarPlacement="bottom":"#,
+            ),
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            let errors = check("ios").err().expect("misplaced command");
+            assert!(
+                errors
+                    .iter()
+                    .all(|e| e.message.contains("first native header")
+                        && !e.message.contains("bottom")),
+                "{errors:?}"
+            );
+        }
+        std::fs::write(&path, source).unwrap();
+        check("ios").unwrap();
+        for &host in contract::MODULE_TARGETS.iter().filter(|&&h| h != "ios") {
+            let errors = check(host).err().expect("unsupported placement");
+            assert!(
+                errors.iter().any(|e| e.message.contains(placement)),
+                "{host}: {errors:?}"
+            );
+        }
+    }
+    let menu = view.replace(
+        r#"-exact-visibility-priority="high" press=undo"#,
+        r#"toolbarPlacement="overflow" popovertarget="actions"
+          column id="actions" popover="auto" role="menu":
+            button "Restore" press=undo"#,
+    );
+    std::fs::write(&path, menu).unwrap();
+    check("ios").unwrap();
+    for invalid in [
+        view.replace("high", "urgent"),
+        view.replace("header:", "column:"),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        let errors = check("ios").err().expect("invalid bar priority");
+        assert!(
+            errors[0].message.contains("-exact-visibility-priority"),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn bar_axis_requires_an_ios_bar_item() {
+    let view = r#"routes nav:
+  home "/"
+component App:
+  state reset = false
+  action play:
+    reset = !reset
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Review"
+            button "12 of 40" press=play -exact-bar-axis="horizontal-only"
+          row role="toolbar" toolbarPlacement="bottom":
+            button "Play" press=play -exact-bar-axis=(reset ? "automatic" : "vertical-preferred")
+"#;
+    let path = app("bar-axis", "", "", view);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    let (plan, map) = contract::compile_path_source_mapped(&path, view).unwrap();
+    for &host in contract::MODULE_TARGETS {
+        let saved = contract::check_plan_target(&plan, host, None, &path);
+        if host == "ios" {
+            check(host).unwrap();
+            saved.unwrap();
+        } else {
+            let errors = check(host).err().expect("unsupported bar axis");
+            assert!(errors[0].message.contains("-exact-bar-axis"), "{errors:?}");
+            let built = contract::check_plan_target(&plan, host, Some(&map), &path).unwrap_err();
+            assert_eq!(built[0].span.line, 13);
+            assert_eq!(saved.unwrap_err()[0].message, built[0].message);
+        }
+    }
+    for invalid in [
+        view.replace("horizontal-only", "vertical-only"),
+        view.replace("vertical-preferred", "vertcal-preferred"),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        let errors = check("ios").err().expect("invalid bar axis");
+        assert!(
+            errors[0].message.contains(
+                r#"`-exact-bar-axis` takes "automatic", "horizontal-only" or "vertical-preferred""#
+            ),
+            "{errors:?}"
+        );
+    }
+    for invalid in [
+        view.replace("role=\"toolbar\" ", ""),
+        view.replace("header:", "text \"Before\"\n          header:"),
+        view.replace("button \"12 of 40\" press=play", "button \"12 of 40\""),
+        view.replace("button \"Play", "column:\n              button \"Play"),
+        view.replace("button \"Play", "text \"Other\"\n            button \"Play"),
+        format!("{view}          text \"After\"\n"),
+        view.replace("header:", "header appearance=\"none\":"),
+        view.replace(
+            "button \"12",
+            "dialog aria-label=\"Actions\":\n              button \"12",
+        ),
+        view.replace(
+            "button \"12",
+            "column popover=\"auto\":\n              button \"12",
+        ),
+        view.replace("header:", "column:"),
+    ] {
+        std::fs::write(&path, &invalid).unwrap();
+        let errors = check("ios").err().unwrap_or_else(|| panic!("{invalid}"));
+        assert!(
+            errors.iter().any(|e| e.message.contains("-exact-bar-axis")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn only_an_ios_route_shows_the_title_of_its_back_control() {
+    let path = std::path::Path::new("app.contract");
+    let view = r#"type Page = { platform: string }
+routes nav:
+  home "/":
+    edit "/edit"
+component App:
+  resource page = exactPage() as shape Page
+  state draft = false
+  action cancel:
+    nav = back(nav)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBackDisplay="text":
+          header:
+            button "Cancel" id="back" press=cancel
+            h2 "Sentence"
+          text "Body"
+"#;
+    let (plan, map) = contract::compile_path_source_mapped(path, view).unwrap();
+    for &host in contract::MODULE_TARGETS {
+        let built = contract::check_plan_target(&plan, host, Some(&map), path);
+        let saved = contract::check_plan_target(&plan, host, None, path);
+        if host == "ios" {
+            built.unwrap();
+            saved.unwrap();
+            continue;
+        }
+        let built = built.unwrap_err();
+        assert_eq!(built[0].span.line, 13);
+        assert!(built[0].message.contains("navigationBackDisplay"));
+        assert_eq!(saved.unwrap_err()[0].message, built[0].message);
+    }
+    let display = r#" navigationBackDisplay="text""#;
+    let root = (view.replace(display, "")).replace(
+        r#"navigationBack="back""#,
+        r#"navigationBack="back" navigationBackDisplay="text""#,
+    );
+    contract::compile(&root).unwrap();
+    for manual in [view, &root] {
+        contract::compile(&manual.replace(r#" navigationKey=`${top(nav).id}`"#, "")).unwrap();
+    }
+    let (prefix, _) = view.split_once("        column").unwrap();
+    let arms = format!(
+        r#"{prefix}        if page.platform == "ios":
+          column navigationKey=`${{e.id}}` navigationBackDisplay="text":
+            text "Editor"
+        else:
+          column navigationKey=`${{e.id}}`:
+            text "Editor"
+"#
+    );
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(path, arms);
+    for host in ["ios", "android", "macos"] {
+        let admitted = session.check_target(path, Some(host), &mut Default::default());
+        assert!(admitted.is_ok(), "{host}: {:?}", admitted.err());
+    }
+    let chosen = r#" navigationBackDisplay=(draft ? "text" : "automatic")"#;
+    contract::compile(&view.replace(display, chosen)).unwrap();
+    for (bad, reason) in [
+        (view.replace(r#"="text""#, r#"="title""#), "takes \"text\""),
+        (
+            view.replace(display, &chosen.replace("automatic", "chevron")),
+            "takes \"text\"",
+        ),
+        (
+            (view.replace(display, "")).replace("header:", &format!("header{display}:")),
+            "belongs on a route",
+        ),
+        (
+            format!(
+                "component App:\n  view:\n    main:\n      column navigationKey=\"1\"{display}\n"
+            ),
+            "belongs on a route",
+        ),
+    ] {
+        let error = contract::compile(&bad).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn customizable_tabs_require_stable_keys_and_ipad() {
+    let source = include_str!("../../../../apps/apple-tabs/custom-v1.contract");
+    let path = app("editable-tabs", "", "", source);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    check("ios").unwrap();
+    for host in ["macos", "android", "linux", "windows", "web"] {
+        let errors = check(host).err().expect("unsupported editor");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("customizable") && e.message.contains("iPadOS 18")),
+            "{errors:?}"
+        );
+    }
+    for policy in [
+        "default",
+        "movable",
+        "pinned",
+        "optional hideable",
+        "optional\thideable",
+        "default  hideable",
+        "sidebar-only hidden-by-default",
+    ] {
+        std::fs::write(&path, source.replace("optional", policy)).unwrap();
+        check("ios").unwrap();
+    }
+    let (root, row) = source.split_once("      row role=").unwrap();
+    let nested = format!("{root}        row role={}", row.replace("\n", "\n  "));
+    let second = format!(
+        "{root}      row role={}      row role={row}",
+        row.replace("workspace", "first")
+    );
+    let tabs = row
+        .lines()
+        .map(|line| {
+            line.split_once(" aria-selected")
+                .map_or_else(|| line.to_owned(), |(start, _)| format!("{start}:"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("\n  ", "\n");
+    let component = format!("Tabs()\ncomponent Tabs:\n  view:\n    row role={tabs}\n");
+    for good in [
+        format!("{root}      {component}"),
+        second.replacen("row role=", r#"row display="none" role="#, 1),
+    ] {
+        std::fs::write(&path, good).unwrap();
+        check("ios").unwrap();
+    }
+    for (case, bad) in [
+        ("route content", nested),
+        ("route component", format!("{root}        {component}")),
+        ("second bar", second),
+        (
+            "expression",
+            source
+                .replace(r#" toolbarPlacement="fixed""#, "")
+                .replace(r#" toolbarPlacement="optional""#, "")
+                .replace(
+                    r#""sidebar-adaptable customizable""#,
+                    r#"(nav.tab == "library" ? "sidebar-adaptable customizable" : "")"#,
+                ),
+        ),
+        (
+            "search id",
+            source.replace(r#"id="search""#, "id=(nav.tab)"),
+        ),
+        ("tab id", source.replace(r#"id="stats""#, "id=(nav.tab)")),
+    ] {
+        std::fs::write(&path, bad).unwrap();
+        let errors = check("ios").err().expect(case);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("customizable") && e.message.contains("literal")),
+            "{case} {errors:?}"
+        );
+    }
+    for bad in [
+        source.replace("id=\"workspace\"", ""),
+        source.replace("optional", "fixed hideable"),
+        source.replace("optional", "optional pinned"),
+        source.replace("sidebar-adaptable customizable", "sidebar-adaptable"),
+        source.replace("id=\"stats\"", "id=\"history\""),
+        source.replace("id=\"stats\"", ""),
+        source.replace("id=\"history\"", "rel=\"search\""),
+    ] {
+        std::fs::write(&path, bad).unwrap();
+        assert!(check("ios").is_err());
+    }
+}
+
+#[test]
+fn compact_tabs_need_visible_sibling_ids_on_ios() {
+    let source = include_str!("../../../../apps/duo-lab/compact.contract");
+    let path = app("compact-tabs", "", "", source);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    check("ios").unwrap();
+    let refused = |host| {
+        let errors = check(host).err().expect("invalid compact tab");
+        assert!(
+            errors.iter().any(|e| e.message.contains("compact-in")),
+            "{errors:?}"
+        );
+    };
+    for host in ["macos", "web", "linux", "windows", "android"] {
+        refused(host);
+    }
+    let dynamic = source.replace("component App:", "type Page = { platform: string }\n\ncomponent App:\n  resource page = exactPage() as shape Page").replace(
+        r#""compact-in(library)""#,
+        r#"(page.platform == "ios" ? "compact-in(library)" : "")"#,
+    );
+    std::fs::write(&path, dynamic).unwrap();
+    for host in ["ios", "macos", "web", "linux", "windows", "android", "tvos"] {
+        let errors = check(host).err().unwrap_or_default();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("compact-in") && e.message.contains("literal")),
+            "{host}: {errors:?}"
+        );
+    }
+    let (prefix, history) = source.split_at(
+        source
+            .find("        button role=\"tab\" id=\"history\"")
+            .unwrap(),
+    );
+    for region in [
+        r#"if nav.tab == "history""#,
+        r#"for t in ["history"] key=t"#,
+    ] {
+        let indented = history
+            .lines()
+            .map(|line| format!("  {line}\n"))
+            .collect::<String>();
+        std::fs::write(&path, format!("{prefix}        {region}:\n{indented}")).unwrap();
+        check("ios").unwrap();
+    }
+    for broken in [
+        source.replace(
+            r#"role="tablist""#,
+            r#"role="tablist" aria-orientation="vertical""#,
+        ),
+        source.replace(r#"role="tablist""#, r#"role="tablist" appearance="none""#),
+        source.replace(
+            r#"role="tablist""#,
+            r#"role="tablist" navigationKey="nested""#,
+        ),
+        source.replace("compact-in(library)", "compact-in(missing)"),
+        source.replace("compact-in(library)", "compact-in(history)"),
+        source.replace("id=\"stats\"", "id=\"library\""),
+        source.replace("id=\"history\"", ""),
+        source.replace(
+            "id=\"library\"",
+            r#"id="library" toolbarPlacement="compact-in(review)""#,
+        ),
+        source.replace(
+            "id=\"library\"",
+            r#"id="library" toolbarPlacement="compact-in(history)""#,
+        ),
+        source.replace("compact-in(library)", "fixed compact-in(library)"),
+    ] {
+        std::fs::write(&path, broken).unwrap();
+        refused("ios");
+    }
 }

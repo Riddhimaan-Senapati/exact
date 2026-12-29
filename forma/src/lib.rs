@@ -42,16 +42,19 @@ mod trace;
 mod typeface;
 
 pub use bound::{MAX_AXES, MAX_REFERENCE_DEPTH, MAX_WHENS};
-pub use check::{Checked, MAX_TUPLES};
+use check::runtime::Steps;
+pub use check::{runtime::RunningDial, Checked, MAX_TUPLES};
 pub use component::{Component, Param};
 pub use css::{MAX_VALUE_BYTES, MAX_VALUE_DEPTH};
 mod file;
 pub use edit::{
     apply, apply_all, apply_all_with, undo, Declaration, EditNames, Edited, Op, WhenLine,
 };
-pub use file::{set_token_file, set_token_file_with, write_file, FileEdit, FileError};
+pub use file::{
+    set_token_file, set_token_file_with, set_token_text, write_file, FileEdit, FileError,
+};
 pub use fmt::format;
-pub use fold::{FoldError, Folded, Half, Host};
+pub use fold::{FoldError, Folded, Follow, Half, Host};
 pub use icon::Icon;
 pub use ir::FORMAT;
 pub use lex::is_name;
@@ -133,6 +136,21 @@ pub struct Role {
     /// The web draws it in the nearest accent (`--exact-accent`): a token
     /// whose value is it is written so on the JS target.
     pub accent: bool,
+}
+
+fn exact_role(row: &str) -> Option<&str> {
+    let (prefix, name) = row.split_at_checked(7)?;
+    prefix.eq_ignore_ascii_case("-exact-").then_some(name)
+}
+
+impl Role {
+    fn matches_row(&self, row: &str) -> bool {
+        if self.system {
+            self.name.eq_ignore_ascii_case(row)
+        } else {
+            exact_role(row).is_some_and(|name| self.name.eq_ignore_ascii_case(name))
+        }
+    }
 }
 
 /// What a design is checked against: the schema's vocabulary, which the
@@ -273,19 +291,18 @@ fn check_uncached(mut design: Design, vocab: &Vocab) -> Result<Folding, Vec<Diag
         &design
     };
     let (tokens, tuples, dials) = match check::check(colours, vocab) {
-        Ok(checked)
-            if refused.is_empty() && misnamed(&design, kinds(&checked.0), vocab).is_empty() =>
-        {
-            checked
-        }
-        Ok(checked) if refused.is_empty() => {
-            return Err(misnamed(&design, kinds(&checked.0), vocab))
-        }
-        // Each refusal at once: a base name misdeclared beside another refusal is said too.
         Ok(checked) => {
-            refused.extend(misnamed(&design, kinds(&checked.0), vocab));
-            refused.sort_by_key(|d| (d.line, d.col));
-            return Err(refused);
+            let bad = misnamed(&design, checked.0.iter().map(|t| t.kind), vocab);
+            if refused.is_empty() && bad.is_empty() {
+                checked
+            } else if refused.is_empty() {
+                return Err(bad);
+            } else {
+                // Each refusal at once: a base name misdeclared beside another refusal is said too.
+                refused.extend(bad);
+                refused.sort_by_key(|d| (d.line, d.col));
+                return Err(refused);
+            }
         }
         Err((mut errors, inferred)) => {
             // The checker refused: each token's kind, written or inferred.
@@ -299,7 +316,10 @@ fn check_uncached(mut design: Design, vocab: &Vocab) -> Result<Folding, Vec<Diag
         .iter()
         .map(|t| match t.values.first()? {
             Value::Color(f) => fallback(f, vocab),
-            other => Some([other.css(), other.css()]),
+            other => {
+                let c = other.css();
+                Some([c.clone(), c])
+            }
         })
         .collect();
     let mut warnings = contrast(&design, &tokens, tuples, vocab);
@@ -317,22 +337,23 @@ fn check_uncached(mut design: Design, vocab: &Vocab) -> Result<Folding, Vec<Diag
 
 /// `forma-base-kind`: a base name the design declares as anything but a length, which every
 /// reader of the design refuses (the build, a write's plan), not the lowering alone.
-fn misnamed(design: &Design, kinds: Vec<Kind>, vocab: &Vocab) -> Vec<Diagnostic> {
+fn misnamed(
+    design: &Design,
+    kinds: impl IntoIterator<Item = Kind>,
+    vocab: &Vocab,
+) -> Vec<Diagnostic> {
+    if vocab.bases.is_empty() {
+        return Vec::new();
+    }
     kinds
         .into_iter()
         .zip(&design.tokens)
-        .filter(|(k, d)| vocab.bases.contains(&d.name.value) && *k != Kind::Length)
+        .filter(|(k, d)| *k != Kind::Length && vocab.bases.contains(&d.name.value))
         .map(|(k, d)| {
             let name = &d.name;
             Diagnostic::new("forma-base-kind", format!("`{0}` is a base length (the scale's `{0}`): an app sets it to a length (`{0} = 12px`), not a {1}", name.value, k.name()), name.line, name.col)
         })
         .collect()
-}
-
-/// Each design token's kind, in the design's order, from the checked
-/// tokens: one a token, as the checker refused none.
-fn kinds(tokens: &[Checked]) -> Vec<Kind> {
-    tokens.iter().map(|t| t.kind).collect()
 }
 
 /// Each type token whose size is px in some tuple (`forma-type-fixed`,
@@ -361,151 +382,40 @@ fn type_fixed(design: &Design, tokens: &[Checked]) -> Vec<Diagnostic> {
 /// WCAG 2's text ratio, below which a declared pair is warned of.
 pub const TEXT_CONTRAST: f64 = 4.5;
 
-/// Each declared pair (`pair=`, D3) whose colours, in some tuple and scheme,
-/// fall below 4.5:1: one warning a pair, at its lowest, naming the tuple,
-/// the scheme and the ratio. A residual side (a role, a platform colour) is
-/// read at its fallback, and the warning says so; a background that is not
-/// opaque has no one ratio, and is passed over.
-fn contrast(design: &Design, tokens: &[Checked], tuples: usize, vocab: &Vocab) -> Vec<Diagnostic> {
-    let sides = |v: &Folded| -> Option<([String; 2], bool)> {
-        match v {
-            Folded::One(h) => Some(([h.clip(), h.clip()], false)),
-            Folded::Pair(l, d) => Some(([l.clip(), d.clip()], false)),
-            Folded::Host(_) => fallback(v, vocab).map(|f| (f, true)),
-        }
+fn half_rgba(h: &Half) -> [f64; 4] {
+    rgba(h.clipped())
+}
+
+fn rgba(c: exact_color::Rgba8) -> [f64; 4] {
+    [
+        f64::from(c.r) / 255.0,
+        f64::from(c.g) / 255.0,
+        f64::from(c.b) / 255.0,
+        f64::from((c.a * 255.0).round() as u8) / 255.0,
+    ]
+}
+
+fn hex_rgba(hex: &str) -> Option<[f64; 4]> {
+    let h = hex.strip_prefix('#')?.as_bytes();
+    if h.len() != 6 && h.len() != 8 {
+        return None;
+    }
+    let nib = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     };
-    let mut out = Vec::new();
-    // The checked tokens by name, the first of each.
-    let mut by_name = std::collections::HashMap::new();
-    for u in tokens.iter().rev() {
-        by_name.insert(u.name.as_str(), u);
-    }
-    for (t, declared) in tokens.iter().zip(&design.tokens) {
-        for pair in &t.pairs {
-            let under = by_name.get(pair.as_str()).copied();
-            let role = Folded::Host(Host::Role(pair.clone()));
-            let mut lowest: Option<(f64, usize, usize, bool)> = None;
-            for tuple in 0..tuples {
-                let Some((fg, a)) = t.values.get(tuple).and_then(Value::color).and_then(sides)
-                else {
-                    continue;
-                };
-                let bg = match under {
-                    Some(u) => u.values.get(tuple).and_then(Value::color).and_then(sides),
-                    None => sides(&role),
-                };
-                let Some((bg, b)) = bg else { continue };
-                for side in 0..2 {
-                    // As the badges show it, two places cut, never rounded up past
-                    // the line: 4.499 is 4.49, below 4.5.
-                    let Some(r) = ratio(&fg[side], &bg[side]).map(|r| (r * 100.0).floor() / 100.0)
-                    else {
-                        continue;
-                    };
-                    if r < TEXT_CONTRAST && lowest.is_none_or(|(l, ..)| r < l) {
-                        lowest = Some((r, tuple, side, a || b));
-                    }
-                }
-            }
-            if let Some((r, tuple, side, residual)) = lowest {
-                let modes = modes_of(design, tuple);
-                let at = if modes.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {modes},")
-                };
-                let fell = if residual {
-                    "; a role or platform colour is read at its fallback"
-                } else {
-                    ""
-                };
-                out.push(Diagnostic::new(
-                    "forma-contrast",
-                    format!(
-                        "`{}` on `{pair}` is {r:.2}:1 in{at} {}: below {TEXT_CONTRAST}:1, WCAG's ratio for text{fell}",
-                        t.name,
-                        if side == 0 { "light" } else { "dark" }
-                    ),
-                    declared.name.line,
-                    declared.name.col,
-                ));
-            }
-        }
-    }
-    out
+    let byte = |i: usize| Some(f64::from((nib(h[i])? << 4) | nib(h[i + 1])?) / 255.0);
+    Some([
+        byte(0)?,
+        byte(2)?,
+        byte(4)?,
+        if h.len() == 8 { byte(6)? } else { 1.0 },
+    ])
 }
 
-/// Tuple `tuple`'s modes off their defaults, `axis=value`, the first axis
-/// most significant.
-fn modes_of(design: &Design, tuple: usize) -> String {
-    let mut rest = tuple;
-    let mut out = vec![String::new(); design.axes.len()];
-    for (i, a) in design.axes.iter().enumerate().rev() {
-        let n = a.values.len().max(1);
-        let v = rest % n;
-        rest /= n;
-        if v != 0 {
-            out[i] = format!("{}={}", a.name.value, a.values[v]);
-        }
-    }
-    out.retain(|m| !m.is_empty());
-    out.join(" ")
-}
-
-/// The lowest contrast white text has over the colour of the token that
-/// overrides `role` (by the schema's name), over the tuples and both
-/// schemes, and whether it falls in dark: what a filled button's white
-/// label reads at on `AccentColor` (LLP 1116.019 D3). None when no token
-/// overrides the role or its colour is the host's.
-pub fn white_over(tokens: &[Checked], role: &str) -> Option<(f64, bool)> {
-    let t = tokens.iter().find(|t| t.role.as_deref() == Some(role))?;
-    white_over_token(t)
-}
-
-/// Minimum contrast for a prominent control's white label (LLP 1116.019 D3).
-pub const LABEL_CONTRAST: f64 = 3.0;
-
-fn white_over_token(t: &Checked) -> Option<(f64, bool)> {
-    let mut lowest: Option<(f64, bool)> = None;
-    for v in t.values.iter().filter_map(Value::color) {
-        let sides = match v {
-            Folded::One(h) => [*h, *h],
-            Folded::Pair(l, d) => [*l, *d],
-            Folded::Host(_) => continue,
-        };
-        for (dark, h) in [false, true].into_iter().zip(sides) {
-            if let Some(r) = ratio("#ffffff", &h.clip()) {
-                if lowest.is_none_or(|(l, _)| r < l) {
-                    lowest = Some((r, dark));
-                }
-            }
-        }
-    }
-    lowest
-}
-
-/// WCAG 2's contrast ratio of a text colour over a background, each
-/// `#rrggbb[aa]`, the text composited over the background; none when the
-/// background is not opaque or either is no such colour.
-pub fn ratio(fg: &str, bg: &str) -> Option<f64> {
-    let rgba = |hex: &str| -> Option<[f64; 4]> {
-        let h = hex.strip_prefix('#')?;
-        if !(h.len() == 6 || h.len() == 8) || !h.is_ascii() {
-            return None;
-        }
-        let at = |i: usize| {
-            u8::from_str_radix(&h[i..i + 2], 16)
-                .ok()
-                .map(|v| f64::from(v) / 255.0)
-        };
-        Some([
-            at(0)?,
-            at(2)?,
-            at(4)?,
-            if h.len() == 8 { at(6)? } else { 1.0 },
-        ])
-    };
-    let (f, b) = (rgba(fg)?, rgba(bg)?);
+fn ratio_rgba(f: [f64; 4], b: [f64; 4]) -> Option<f64> {
     if b[3] < 1.0 {
         return None;
     }
@@ -524,6 +434,344 @@ pub fn ratio(fg: &str, bg: &str) -> Option<f64> {
     Some((x.max(y) + 0.05) / (x.min(y) + 0.05))
 }
 
+/// Each declared pair (`pair=`, D3) whose colours, in some tuple and scheme,
+/// fall below 4.5:1: one warning a pair, at its lowest, naming the tuple,
+/// the scheme and the ratio. A residual side (a role, a platform colour) is
+/// read at its fallback, and the warning says so; a background that is not
+/// opaque has no one ratio, and is passed over. A pair that follows a run-time
+/// dial is read at each of the dial's values, and the warning names the one
+/// where it is lowest.
+fn contrast(design: &Design, tokens: &[Checked], tuples: usize, vocab: &Vocab) -> Vec<Diagnostic> {
+    if !tokens.iter().any(|t| !t.pairs.is_empty()) {
+        return Vec::new();
+    }
+    let sides = |v: &Folded| -> Option<([Option<Shown>; 2], bool)> {
+        match v {
+            Folded::One(h) => Some(([Some(Shown::of(h)); 2], false)),
+            Folded::Pair(l, d) => Some(([Some(Shown::of(l)), Some(Shown::of(d))], false)),
+            Folded::Host(_) => fallback(v, vocab)
+                .map(|f| ([&f[0], &f[1]].map(|c| hex_rgba(c).map(Shown::Fixed)), true)),
+        }
+    };
+    let steps: Vec<_> = design
+        .dials
+        .iter()
+        .map(|d| Steps::of(d).filter(|_| d.runtime))
+        .collect();
+    let mut out = Vec::new();
+    // The checked tokens by name, the first of each.
+    let mut by_name = std::collections::HashMap::with_capacity(tokens.len());
+    for u in tokens.iter().rev() {
+        by_name.insert(u.name.as_str(), u);
+    }
+    for (t, declared) in tokens.iter().zip(&design.tokens) {
+        if t.pairs.is_empty() {
+            continue;
+        }
+        for pair in &t.pairs {
+            let under = by_name.get(pair.as_str()).copied();
+            let role_bg = if under.is_none() {
+                sides(&Folded::Host(Host::Role(pair.clone())))
+            } else {
+                None
+            };
+            let mut lowest: Option<Lowest> = None;
+            // What earlier tuples showed over a dial's range.
+            let mut seen: Vec<[Shown; 2]> = Vec::new();
+            for tuple in 0..tuples {
+                let Some((fg, a)) = t.values.get(tuple).and_then(Value::color).and_then(sides)
+                else {
+                    continue;
+                };
+                let bg = match under {
+                    Some(u) => u.values.get(tuple).and_then(Value::color).and_then(sides),
+                    None => role_bg,
+                };
+                let Some((bg, b)) = bg else { continue };
+                for side in 0..2 {
+                    let (Some(f), Some(bg_c)) = (fg[side], bg[side]) else {
+                        continue;
+                    };
+                    let dial = f.dial().or(bg_c.dial());
+                    let found = match dial.and_then(|d| Some((d, steps[d]?))) {
+                        None => shown_ratio(f, bg_c, 0.0)
+                            .filter(|r| *r < TEXT_CONTRAST)
+                            .map(|r| (r, None)),
+                        Some(_) if seen.contains(&[f, bg_c]) => None,
+                        Some((dial, steps)) => {
+                            seen.push([f, bg_c]);
+                            over_range(f, bg_c, dial, steps)
+                        }
+                    };
+                    let Some((ratio, range)) = found else {
+                        continue;
+                    };
+                    if lowest.as_ref().is_none_or(|l| ratio < l.ratio) {
+                        lowest = Some(Lowest {
+                            ratio,
+                            tuple,
+                            side,
+                            residual: a || b,
+                            range,
+                        });
+                    }
+                }
+            }
+            if let Some(low) = lowest {
+                let modes = modes_of(design, low.tuple);
+                let at = if modes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {modes},")
+                };
+                let (value, share) = low.range.map_or_else(Default::default, |r| {
+                    let dial = &design.dials[r.dial].name.value;
+                    (
+                        format!(" at {dial}={}", exact_num::js(r.value)),
+                        format!(", at {} of {} values", r.below, r.count),
+                    )
+                });
+                let fell = if low.residual {
+                    "; a role or platform colour is read at its fallback"
+                } else {
+                    ""
+                };
+                out.push(Diagnostic::new(
+                    "forma-contrast",
+                    format!(
+                        "`{}` on `{pair}` is {:.2}:1 in{at} {}{value}: below {TEXT_CONTRAST}:1, WCAG's ratio for text{share}{fell}",
+                        t.name,
+                        low.ratio,
+                        if low.side == 0 { "light" } else { "dark" }
+                    ),
+                    declared.name.line,
+                    declared.name.col,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// One side of a pair as a host shows it: its 8-bit sRGB clip, or the formula
+/// that gives one at each value of a run-time dial.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Fixed([f64; 4]),
+    Dial(Follow),
+}
+
+impl Shown {
+    fn of(h: &Half) -> Shown {
+        match h {
+            Half::Dial(f) => Shown::Dial(**f),
+            h => Shown::Fixed(half_rgba(h)),
+        }
+    }
+
+    fn dial(self) -> Option<usize> {
+        match self {
+            Shown::Fixed(_) => None,
+            Shown::Dial(f) => Some(f.dial),
+        }
+    }
+
+    fn at(self, v: f64) -> [f64; 4] {
+        match self {
+            Shown::Fixed(c) => c,
+            Shown::Dial(f) => rgba(f.formula.at(v).srgb8()),
+        }
+    }
+}
+
+/// Where a pair is at its lowest, below the text ratio.
+struct Lowest {
+    ratio: f64,
+    tuple: usize,
+    side: usize,
+    residual: bool,
+    range: Option<OverRange>,
+}
+
+/// The value of a run-time dial where a pair is at its lowest, and at how
+/// many of its values the pair is below the text ratio.
+struct OverRange {
+    dial: usize,
+    value: f64,
+    below: usize,
+    count: usize,
+}
+
+/// A pair's ratio where the dial is `v`, as the badges show it, two places
+/// cut, never rounded up past the line: 4.499 is 4.49, below 4.5.
+fn shown_ratio(f: Shown, b: Shown, v: f64) -> Option<f64> {
+    ratio_rgba(f.at(v), b.at(v)).map(|r| (r * 100.0).floor() / 100.0)
+}
+
+/// A pair's lowest ratio over a run-time dial's values, if any is below the
+/// text ratio.
+fn over_range(f: Shown, b: Shown, dial: usize, steps: Steps) -> Option<(f64, Option<OverRange>)> {
+    let mut lowest = TEXT_CONTRAST;
+    let mut range = OverRange {
+        dial,
+        value: 0.0,
+        below: 0,
+        count: 0,
+    };
+    for v in steps.iter() {
+        let r = shown_ratio(f, b, v)?;
+        range.count += 1;
+        range.below += usize::from(r < TEXT_CONTRAST);
+        if r < lowest {
+            (lowest, range.value) = (r, v);
+        }
+    }
+    (range.below > 0).then_some((lowest, Some(range)))
+}
+
+/// Tuple `tuple`'s modes off their defaults, `axis=value`, the first axis
+/// most significant.
+fn modes_of(design: &Design, tuple: usize) -> String {
+    let mut rest = tuple;
+    let mut picks = Vec::with_capacity(design.axes.len());
+    for a in design.axes.iter().rev() {
+        let n = a.values.len().max(1);
+        let v = rest % n;
+        rest /= n;
+        if v != 0 {
+            picks.push((a.name.value.as_str(), a.values[v].as_str()));
+        }
+    }
+    let mut out = String::with_capacity(picks.len() * 16);
+    for (i, (axis, val)) in picks.into_iter().rev().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(axis);
+        out.push('=');
+        out.push_str(val);
+    }
+    out
+}
+
+/// The lowest contrast of a design's accent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccentContrast {
+    /// WCAG's ratio, truncated to the same two places as a pair's.
+    pub ratio: f64,
+    /// Whether it falls in dark.
+    pub dark: bool,
+    /// The run-time dial that the accent follows there, and its value.
+    pub at: Option<(String, f64)>,
+}
+
+impl AccentContrast {
+    /// Keep the lowest of `lowest` and what `ink` has over `under`, at each value of a dial.
+    fn lower(
+        lowest: &mut Option<AccentContrast>,
+        design: &Design,
+        [ink, under]: [Shown; 2],
+        dark: bool,
+    ) {
+        let dial = ink.dial().or(under.dial()).map(|d| &design.dials[d]);
+        let range = dial.and_then(|d| Some((d, Steps::of(d)?)));
+        let mut keep = |v: f64, at: Option<&str>| {
+            let Some(ratio) = shown_ratio(ink, under, v) else {
+                return;
+            };
+            if lowest.as_ref().is_none_or(|l| ratio < l.ratio) {
+                let at = at.map(|name| (name.to_owned(), v));
+                *lowest = Some(AccentContrast { ratio, dark, at });
+            }
+        };
+        match range {
+            Some((dial, steps)) => steps.iter().for_each(|v| keep(v, Some(&dial.name.value))),
+            None => keep(0.0, None),
+        }
+    }
+
+    /// The scheme it falls in, and the dial's value there: `dark at hue=187`.
+    pub fn place(&self) -> String {
+        let scheme = if self.dark { "dark" } else { "light" };
+        match &self.at {
+            Some((dial, v)) => format!("{scheme} at {dial}={}", exact_num::js(*v)),
+            None => scheme.to_owned(),
+        }
+    }
+}
+
+/// The lowest contrast white text has over the colour of the token that
+/// overrides `role` (by the schema's name), over the tuples, both schemes
+/// and the values of a run-time dial: what a filled button's white
+/// label reads at on `AccentColor` (LLP 1116.019 D3). None when no token
+/// overrides the role or its colour is the host's.
+pub fn white_over(folding: &Folding, role: &str) -> Option<AccentContrast> {
+    let mut tokens = folding.tokens.iter();
+    let t = tokens.find(|t| t.role.as_deref() == Some(role))?;
+    white_over_token(&folding.design, t)
+}
+
+/// Minimum contrast for a prominent control's white label (LLP 1116.019 D3).
+pub const LABEL_CONTRAST: f64 = 3.0;
+
+fn white_over_token(design: &Design, t: &Checked) -> Option<AccentContrast> {
+    const WHITE: Shown = Shown::Fixed([1.0, 1.0, 1.0, 1.0]);
+    let mut lowest = None;
+    for v in t.values.iter().filter_map(Value::color) {
+        let sides = match v {
+            Folded::One(h) => [h, h],
+            Folded::Pair(l, d) => [l, d],
+            Folded::Host(_) => continue,
+        };
+        for (dark, h) in [false, true].into_iter().zip(sides) {
+            AccentContrast::lower(&mut lowest, design, [WHITE, Shown::of(h)], dark);
+        }
+    }
+    lowest
+}
+
+/// The lowest contrast of `AccentColor` as a link's text on the page. The page is the design's
+/// `Canvas` or `-exact-background`, else the web's own. An accent of one colour on a page the
+/// design gives no second side is read in light alone, since its app may have no dark page. None
+/// when no token overrides the accent.
+pub fn accent_as_text(Folding { design, tokens, .. }: &Folding) -> Option<AccentContrast> {
+    const NIGHT: f64 = 18.0 / 255.0;
+    const PAGE: [Shown; 2] = [
+        Shown::Fixed([1.0; 4]),
+        Shown::Fixed([NIGHT, NIGHT, NIGHT, 1.0]),
+    ];
+    let role = |name: &str| tokens.iter().find(|t| t.role.as_deref() == Some(name));
+    let page = role("Canvas").or_else(|| role("background"));
+    let sides = |value: Option<&Value>| match value.and_then(Value::color) {
+        Some(Folded::One(h)) => Some([Shown::of(h); 2]),
+        Some(Folded::Pair(l, d)) => Some([Shown::of(l), Shown::of(d)]),
+        _ => None,
+    };
+    let mut lowest = None;
+    for (tuple, value) in role("AccentColor")?.values.iter().enumerate() {
+        let Some(ink) = sides(Some(value)) else {
+            continue;
+        };
+        let ground = page.map(|t| t.values.get(tuple));
+        let Some(under) = ground.map_or(Some(PAGE), &sides) else {
+            continue;
+        };
+        let pair = |v: Option<&Value>| matches!(v.and_then(Value::color), Some(Folded::Pair(..)));
+        let paired = pair(Some(value)) || pair(ground.flatten());
+        for side in 0..=usize::from(paired) {
+            AccentContrast::lower(&mut lowest, design, [ink[side], under[side]], side == 1);
+        }
+    }
+    lowest
+}
+
+/// WCAG 2's contrast ratio of a text colour over a background, each
+/// `#rrggbb[aa]`, the text composited over the background; none when the
+/// background is not opaque or either is no such colour.
+pub fn ratio(fg: &str, bg: &str) -> Option<f64> {
+    ratio_rgba(hex_rgba(fg)?, hex_rgba(bg)?)
+}
+
 /// Whether an `exports` line (D7) names token `name`, which overrides `role`
 /// if it does: its name, or the role in any spelling a row may write
 /// (`canvastext`, `secondary-label` for `-exact-secondary-label`).
@@ -537,25 +785,17 @@ pub fn exports_names(line: &str, name: &str, role: Option<&str>) -> bool {
 /// A value's fallback pair (D7): light and dark, roles at theirs.
 pub fn fallback(value: &Folded, vocab: &Vocab) -> Option<[String; 2]> {
     match value {
-        Folded::One(h) => Some([h.clip(), h.clip()]),
+        Folded::One(h) => {
+            let c = h.clip();
+            Some([c.clone(), c])
+        }
         Folded::Pair(l, d) => Some([l.clip(), d.clip()]),
-        Folded::Host(Host::Role(row)) => vocab
-            .roles
-            .iter()
-            .find(|r| {
-                let spelled = if r.system {
-                    r.name.clone()
-                } else {
-                    format!("-exact-{}", r.name)
-                };
-                spelled.eq_ignore_ascii_case(row)
+        Folded::Host(Host::Role(row)) => vocab.roles.iter().find(|r| r.matches_row(row)).map(|r| {
+            r.fallback.clone().map(|c| match exact_color::parse(&c) {
+                Some(exact_color::Parsed::Legacy(c, _)) => Half::legacy(c).clip(),
+                _ => c,
             })
-            .map(|r| {
-                r.fallback.clone().map(|c| match exact_color::parse(&c) {
-                    Some(exact_color::Parsed::Legacy(c, _)) => Half::legacy(c).clip(),
-                    _ => c,
-                })
-            }),
+        }),
         Folded::Host(Host::Platform(_, pair)) => Some(pair.clone()),
     }
 }

@@ -34,7 +34,8 @@ pub struct VoiceState {
     pub gain: Track<f32>,
     /// From 0 up to 256 at every point.
     pub pitch: Track<f32>,
-    /// The owner's world translation. `None` is heard without a place.
+    /// The place its look states, or else its entity's world translation. `None` is
+    /// heard without a place.
     pub place: Option<Vec3>,
 }
 
@@ -140,8 +141,12 @@ pub(crate) fn div_ceil_u64(mut n: u128, d: u64) -> u128 {
     quotient + u128::from(remainder != 0)
 }
 
-/// A tick's length in samples.
-pub(crate) fn tick_length(tick: Tick, rate: u32, hz: u32) -> u128 {
+/// A tick's length in samples of each channel, at `rate` samples and `hz` ticks a
+/// second. Where the rates do not divide evenly, lengths differ from tick to tick.
+///
+/// # Panics
+/// When `hz` is zero.
+pub fn tick_length(tick: Tick, rate: u32, hz: u32) -> u128 {
     let tick = tick.0 as u128;
     first_sample(tick + 1, rate, hz) - first_sample(tick, rate, hz)
 }
@@ -289,9 +294,9 @@ impl Commands {
     /// The commands for the voices whose looks presents after the serial `since`
     /// added, changed or removed, in that order, and for the listener when one did,
     /// stamped at the last tick run. A store that starts over is restated whole
-    /// after a [`AudioKind::Rebuild`], with the listener. A voice on an entity is
-    /// placed at its world pose. Its work is the rows that changed, and every row
-    /// there is when a listener changed (the look store has no index by look).
+    /// after a [`AudioKind::Rebuild`], with the listener. Its work is
+    /// the rows that changed, and every row there is when a listener changed (the look
+    /// store has no index by look).
     ///
     /// A host that restores presents before it runs a tick again, and makes its
     /// commands from that present, so the rebuild is at the tick it went back to.
@@ -302,10 +307,10 @@ impl Commands {
         changed(looks, since, read, None, &mut 0)
     }
 
-    /// A change for each voice and listener whose entity's world pose was marked
-    /// after the revision `since`; for each voice the stream placed
-    /// ([`Stream::placed`]) whose entity has no world pose now, which is heard
-    /// unplaced from then on; and for the listener when its entity's pose was taken
+    /// A change for each listener, and each voice that states no place, whose entity's
+    /// world pose was marked after the revision `since`; for each such voice the
+    /// stream placed ([`Stream::placed`]) whose entity has no world pose now, which is
+    /// heard unplaced from then on; and for the listener when its entity's pose was taken
     /// off, which hears from the origin. Stamped at the last tick run. Its work is
     /// the poses marked, read once, and the voices placed.
     pub fn from_poses(
@@ -349,9 +354,10 @@ fn poses(
     let at = last_tick(read);
     let mut out = Vec::new();
     let voice = |entity: Entity, out: &mut Vec<AudioCommand>| {
-        if let Some(voice) = looks.get::<Voice>(entity) {
+        let follows = |v: &&Voice| v.place.is_none() || seed == Some(Fault::FollowPlacedVoice);
+        if let Some(voice) = looks.get::<Voice>(entity).filter(follows) {
             let owner = Owner::Entity(entity);
-            let (key, voice) = (VoiceKey::Entity(entity), state(voice, &owner, read));
+            let (key, voice) = (VoiceKey::Entity(entity), state(voice, &owner, read, seed));
             out.push(AudioCommand::at(at, AudioKind::Change { key, voice }));
         }
     };
@@ -392,13 +398,16 @@ fn last_tick(read: &Read) -> Tick {
     Tick(read.tick().0.saturating_sub(1))
 }
 
-fn state(voice: &Voice, owner: &Owner, read: &Read) -> VoiceState {
-    let place = match owner {
+fn state(voice: &Voice, owner: &Owner, read: &Read, seed: Option<Fault>) -> VoiceState {
+    let stated = voice
+        .place
+        .filter(|_| seed != Some(Fault::IgnoreVoicePlace));
+    let place = stated.or_else(|| match owner {
         Owner::Entity(entity) => read
             .get::<WorldPose>(*entity)
             .map(|p| read.admit_world_pose(*entity, &p).translation),
         Owner::Instance { .. } => None,
-    };
+    });
     VoiceState {
         sound: voice.sound,
         bus: voice.bus,
@@ -479,7 +488,7 @@ fn changed(
                 let Some((voice, _)) = looks.row::<Voice>(owner) else {
                     continue;
                 };
-                let (key, voice) = (VoiceKey::of(owner), state(voice, owner, read));
+                let (key, voice) = (VoiceKey::of(owner), state(voice, owner, read, seed));
                 match added_or_changed {
                     Change::Added => AudioKind::Start { key, voice },
                     _ => AudioKind::Change { key, voice },
@@ -500,7 +509,7 @@ fn changed(
     if seed == Some(Fault::RestateVoices) {
         for (owner, voice) in looks.instances::<Voice>() {
             *inspected += 1;
-            let (key, voice) = (VoiceKey::of(owner), state(voice, owner, read));
+            let (key, voice) = (VoiceKey::of(owner), state(voice, owner, read, seed));
             out.push(AudioCommand::at(at, AudioKind::Change { key, voice }));
         }
     }

@@ -221,6 +221,25 @@ fn a_task_fires_each_frame_with_every_frame() {
 }
 
 #[test]
+fn a_child_s_wrong_task_body_names_the_places_without_tasks_first() {
+    let task = "  task t mount\n    scrollIntoView(\"boats\")\n  view\n    text \"a\"\n";
+    let refusal = |src: String| {
+        let error = parse(&src).unwrap_err();
+        assert_eq!(error.id, "contract-task-body", "{}", error.message);
+        error.message
+    };
+    let body = "a task body is `every(ms, action)`";
+    let root = refusal(format!("component App\n{task}"));
+    assert!(root.starts_with(body), "{root}");
+    let child = refusal(format!(
+        "component App\n  view\n    Boats()\ncomponent Boats\n{task}"
+    ));
+    let place =
+        "a component that a tab or a route shows cannot own a task: declare it in the root.";
+    assert!(child.starts_with(place) && child.contains(body), "{child}");
+}
+
+#[test]
 fn font_declarations_parse_in_shorthand_and_block_forms() {
     let file = parse(
         "font \"Body\" = \"assets/Body.ttf\"\nfont \"Display\"\n  400 = \"assets/Display.ttf\"\n  700 = \"assets/Display-Bold.otf\"\n  400 italic = \"assets/Display-Italic.ttf\"\n  100 900 = \"assets/Display-Variable.ttf\"\ncomponent App\n  view\n    text \"hello\"\n",
@@ -275,6 +294,38 @@ fn a_template_literal_ends_on_its_own_line() {
     .unwrap_err();
     assert_eq!(error.id, "syntax-unterminated-template", "{error}");
     assert_eq!(error.span.line, 5, "{error}");
+}
+
+#[test]
+fn a_template_expression_takes_no_line_comment() {
+    let text = |template: &str| {
+        let src = format!("component A:\n  state n = 4\n  view:\n    text `{template}`\n");
+        contract_syntax::parse_source(&src, 7)
+    };
+    for (template, start, end) in [
+        ("${n // 2}", 15, 19),
+        ("${// n}", 13, 17),
+        ("é ${n} ${`nested ${  n// 2  }`}", 34, 40),
+    ] {
+        let error = text(template).unwrap_err();
+        assert_eq!(error.id, "syntax-template-expr", "{template}: {error}");
+        assert_eq!(
+            error.span,
+            Span::at(4, start, end, 7),
+            "{template}: {error}"
+        );
+    }
+    // `//` in a string or in a template's own text is text.
+    for template in [
+        "${n / 2}",
+        "${n  }",
+        "${\"//\"}",
+        "${\"https://x.test/\"}",
+        "https://x.test/${n}",
+        "${`https://x.test/${n}`}",
+    ] {
+        text(template).unwrap_or_else(|e| panic!("{template}: {e}"));
+    }
 }
 
 #[test]
@@ -639,7 +690,16 @@ fn template_text_decodes_the_escapes_a_string_does_and_escaped_interpolation_is_
     // A string's refusal names the escapes it accepts too.
     let e = parse("component A\n  view\n    text \"a\\rb\"\n").unwrap_err();
     assert_eq!(e.id, "syntax-bad-escape", "{e:?}");
-    assert_eq!(e.message, format!("unknown escape `\\r`; {accepted}"));
+    let hint = r"Write `\u000d` for a carriage return or `\\r` for a backslash followed by r.";
+    assert_eq!(
+        e.message,
+        format!(r"unknown escape `\r`; {accepted}. {hint}")
+    );
+    let e = parse("component A\n  view\n    text `a\\rb`\n").unwrap_err();
+    assert_eq!(e.id, "syntax-bad-escape");
+    assert!(e.message.ends_with(hint));
+    assert_eq!(text(r"`\u000d\n`"), "\r\n");
+    assert_eq!(text(r"`\\r`"), r"\r");
     // A `\` that ends the line (trailing spaces trimmed) escapes nothing.
     let e = parse("component A\n  view\n    text \"a\\  \n").unwrap_err();
     assert_eq!(e.id, "syntax-bad-escape", "{e:?}");
@@ -997,6 +1057,80 @@ fn unsupported_numeric_spellings_do_not_compile_as_decimal_prefixes() {
 }
 
 #[test]
+fn event_offsets_include_zero_and_keep_wire_order() {
+    for schedule in [
+        "[at 5 1, at 4 2]",
+        "[at 0 1, at 1 2] close at 0",
+        "[at 1.5 true]",
+        "[at -1 false]",
+        "[] error at 4294967296",
+        "[] close",
+        "[at 1 {}] error at 1 close at 2",
+    ] {
+        let line = format!("answer events \"message\" with {schedule}\n");
+        assert!(parse(&line).is_err(), "{line}");
+    }
+    parse(
+        r#"answer events "message" with [
+  at 0 null,
+  at 0 {"text":"Hi"}
+] close at 0
+answer events "reading" with [] error at 1
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_socket_step_takes_text_and_a_close_code() {
+    use contract_syntax::{SocketCheck, Step, StreamEvent};
+    let source = r#"answer socket "wss://a.example.test" with [
+  at 0 "hello",
+  at 20 {"n": 1}
+] close 4000 at 30
+answer socket "wss://b.example.test" with [] error at 1
+test "talks":
+  expect sent "wss://a.example.test" times == 2
+  expect sent "wss://a.example.test" == "hello"
+  expect sent "wss://a.example.test" == {"n": 1}
+"#;
+    let file = parse(source).unwrap();
+    let Step::AnswerSocket { events, code, .. } = &file.launch[0] else {
+        panic!("{:?}", file.launch)
+    };
+    let value = |text: &str| StreamEvent::Value(text.into());
+    let heard = [
+        (0, value("hello")),
+        (20, value(r#"{"n":1}"#)),
+        (30, StreamEvent::Close),
+    ];
+    assert_eq!((&events[..], *code), (&heard[..], 4000));
+    let checks = file.tests[0].steps.iter().map(|step| match step {
+        Step::ExpectSocket { check, .. } => check.clone(),
+        other => panic!("{other:?}"),
+    });
+    let expected = [
+        SocketCheck::Times(2),
+        SocketCheck::Text("hello".into()),
+        SocketCheck::Json(r#"{"n":1}"#.into()),
+    ];
+    assert_eq!(checks.collect::<Vec<_>>(), expected);
+    for line in [
+        "answer socket \"wss://a\" with [] close 999 at 1",
+        "answer socket \"wss://a\" with [] close 5000 at 1",
+        "answer socket \"wss://a\" with [] error 1000 at 1",
+        "answer socket \"wss://a\" with [at 5 1, at 4 2]",
+        "answer events \"message\" with [] close 1000 at 1",
+        "answer events \"message\" with [at 0 \"a\"] close",
+        "expect sent \"wss://a\" times == 1.5",
+        "expect sent \"wss://a\" != 1",
+    ] {
+        let source = format!("test \"t\":\n  {line}\n");
+        assert!(parse(&source).is_err(), "{line}");
+    }
+}
+
+#[test]
 fn an_exact_2_stream_fixture_explains_how_to_run_independent_tests() {
     let source = r#"answer stream "/events" with 200
   event "first"
@@ -1008,10 +1142,9 @@ test "independent":
     assert_eq!(
         err.message,
         "The Exact 2 `answer stream` fixture prevents this file from running. \
-         Hostless tests cannot script streams. \
+         Use `answer events` to schedule values on a declared stream. \
          Use `answer fetch` to answer separate requests one at a time. \
-         Run an independent test in its own file with `exact test FILE`. \
-         Declared event streams run on the web."
+         Run an independent test in its own file with `exact test FILE`."
     );
     assert_eq!(err.id, "syntax-expected-step");
 }
@@ -1212,5 +1345,47 @@ fn paginated_resources_reject_conflicting_clauses_and_invalid_limits() {
             &format!("pages c: string next {invalid} => none limit 1"),
             "syntax-resource-pages-next",
         );
+    }
+}
+
+#[test]
+fn nested_list_sections_normalize_to_the_view_limit_on_a_default_stack() {
+    let nested = |pairs: usize| {
+        let mut source = String::from("component App:\n  view:\n");
+        for depth in 0..pairs {
+            let pad = " ".repeat(4 + 4 * depth);
+            source += &format!("{pad}list(height=200):\n{pad}  @rows:\n");
+        }
+        source + &" ".repeat(4 + 4 * pairs) + "text \"Leaf\"\n"
+    };
+    // 127 pairs and the leaf are 255 of the 256 view sites. Parse them on Rust's
+    // default 2 MiB thread stack, whatever `RUST_MIN_STACK` the test inherits.
+    let worker = std::thread::Builder::new().stack_size(2 << 20);
+    let parsed = worker.spawn(move || (parse(&nested(127)), parse(&nested(128))));
+    let (deepest, over) = parsed.unwrap().join().unwrap();
+    assert_eq!(over.unwrap_err().id, "syntax-view-depth");
+    let file = deepest.unwrap();
+    let (mut nodes, mut scrolls) = (&file.components[0].view, 0);
+    while let [Node::Element { tag, children, .. }] = nodes.as_slice() {
+        scrolls += usize::from(tag == "scroll");
+        nodes = children;
+    }
+    assert_eq!(scrolls, 127);
+}
+
+#[test]
+fn a_task_takes_its_gate_and_key_in_either_order() {
+    let source = |gate: &str| {
+        format!("component App:\n  task t {gate}:\n    after(5, bump)\n  view:\n    text \"a\"\n")
+    };
+    let usual = parse(&source("when n > 0 key=n")).unwrap();
+    let swapped = parse(&source("key=n when n > 0")).unwrap();
+    let [usual, swapped] = [usual, swapped].map(|f| f.components[0].tasks[0].clone());
+    assert!(matches!(&swapped.key, Some(Expr::Ident(n, _)) if n == "n"));
+    assert!(matches!(&swapped.gate, Some(Expr::Binary(BinOp::Gt, ..))));
+    assert_eq!((usual.gate.is_some(), usual.key.is_some()), (true, true));
+    for repeated in ["key=n when n > 0 key=n", "when n > 0 when n > 1"] {
+        let e = parse(&source(repeated)).unwrap_err();
+        assert_eq!(e.id, "syntax-expected-newline");
     }
 }

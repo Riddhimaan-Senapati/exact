@@ -1,35 +1,57 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::PropId;
 use exact_core::layout_seam::LayoutKind;
 use exact_core::style_ir::StylePropId as P;
 
-pub(super) fn fields(list: &List, child: Child) -> Vec<(Field, Option<Value>)> {
-    let style = |p, v| (Field::Style(p, true), Some(v));
-    let column = |id: PropId, v| {
-        (
-            Field::Column(id as u16, crate::carried_kind(id as u16).unwrap()),
-            Some(v),
-        )
+fn style(p: P, v: Value) -> (Field, Option<Value>) {
+    (Field::Style(p, true), Some(v))
+}
+
+fn column(id: PropId, v: Value) -> (Field, Option<Value>) {
+    let kind = crate::carried_kind(id as u16).unwrap();
+    (Field::Column(id as u16, kind), Some(v))
+}
+
+fn spacer_fields(size: f64, across: bool) -> Vec<(Field, Option<Value>)> {
+    // A horizontal list stretches its spacers, or leaves them without a height.
+    let [width, height] = if across {
+        [Value::Number(size), Value::str("auto")]
+    } else {
+        [Value::str("100%"), Value::Number(size)]
     };
-    let width = style(P::WIDTH, Value::str("100%"));
+    vec![
+        style(P::WIDTH, width),
+        style(P::SHRINK, Value::Number(0.)),
+        style(P::HEIGHT, height),
+        column(PropId::AccessibilityElementsHidden, Value::Bool(true)),
+    ]
+}
+
+pub(super) fn fields(list: &List, child: Child) -> Vec<(Field, Option<Value>)> {
+    // A row fills a vertical list. In a horizontal one it takes the width of its content, or of
+    // the port when it asks for all of it, and stands as the item of a flex row stands on the web.
+    let across = list.options.across();
+    let (width, direction) = match across {
+        true if !list.options.percentage_height => ("auto", "row"),
+        true => ("100%", "row"),
+        false => ("100%", "column"),
+    };
+    let width = style(P::WIDTH, Value::str(width));
     let shrink = style(P::SHRINK, Value::Number(0.));
     match child {
-        Child::Space(_, height) => vec![
-            width,
-            shrink,
-            style(P::HEIGHT, Value::Number(height)),
-            column(PropId::AccessibilityElementsHidden, Value::Bool(true)),
-        ],
+        Child::Space(_, height) => spacer_fields(height, across),
         Child::Row(i) => vec![
             width,
             shrink,
             style(P::DISPLAY, Value::str("flex")),
-            style(P::FLEX_DIRECTION, Value::str("column")),
+            style(P::FLEX_DIRECTION, Value::str(direction)),
             style(P::MIN_WIDTH, Value::Number(0.)),
             style(P::BOX_SIZING, Value::str("border-box")),
+            #[cfg(all(target_os = "ios", exact_list_selection))]
+            style(
+                P::PAD_INLINE_START,
+                Value::Number(if list.editing { 44. } else { 0. }),
+            ),
             column(PropId::ListItemKey, Value::str(&list.row(i).identity)),
             column(PropId::AccessibilityPosInSet, Value::Number((i + 1) as f64)),
             column(
@@ -42,34 +64,32 @@ pub(super) fn fields(list: &List, child: Child) -> Vec<(Field, Option<Value>)> {
 }
 
 pub(super) fn view(list: &List, child: Child, children: Vec<Node<Value>>) -> Node<Value> {
+    let mut wrapper = container(list.key(child), fields(list, child), children);
+    if matches!(child, Child::Row(_)) && list.options.percentage_height && !list.options.across() {
+        wrapper.kind = LayoutKind::VirtualRow;
+    }
+    wrapper
+}
+
+/// The space of rows that are not in the scene.
+pub(super) fn spacer(key: String, height: f64) -> Node<Value> {
+    container(key, spacer_fields(height, false), Vec::new())
+}
+
+fn container(
+    key: String,
+    fields: Vec<(Field, Option<Value>)>,
+    children: Vec<Node<Value>>,
+) -> Node<Value> {
     Node {
         row: exact_core_regions::Row {
-            key: list.key(child),
+            key,
             text: None,
             test_id: None,
         },
         declaration: crate::lists::VIEW,
         kind: LayoutKind::Container,
-        fields: fields(list, child),
+        fields,
         children,
-    }
-}
-
-#[test]
-fn wrapper_fields_fill_one_buffer() {
-    let p = contract::compile(r#"component App:
-  view:
-    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list":
-      for i in [1, 2] key=i:
-        view height=24
-"#).unwrap();
-    let session = crate::boot(&p, 1, Constraints::new(120 * 64, 96 * 64)).unwrap();
-    let list = session.list(session.target("list").unwrap()).unwrap();
-    for (child, len) in [(Child::Row(1), 10), (Child::Space(1, 12.), 4)] {
-        let mut values = Vec::new();
-        let calls = crate::state::work_tests::allocations(|| values = fields(list, child));
-        assert_eq!(calls, 1);
-        assert_eq!(values.len(), len);
-        assert_eq!(values.capacity(), len);
     }
 }

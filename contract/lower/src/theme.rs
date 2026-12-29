@@ -12,6 +12,7 @@
 //! design's `exports`.
 
 mod bind;
+pub(crate) mod dials;
 mod inherit;
 pub(crate) use inherit::unsaid_kind;
 pub(crate) mod packages;
@@ -46,6 +47,9 @@ pub(crate) struct ThemeEntry {
     pub value: String,
     /// Its text for every full app tuple (LLP 1121 D5) when it varies.
     pub slices: Vec<String>,
+    /// The canonical text for every full app tuple of a colour that follows a
+    /// run-time dial, whose `value` and `slices` are at the dial's default.
+    pub open: Vec<String>,
     /// Its kind (D3).
     pub kind: forma::Kind,
     /// Where the token was declared, including its design file.
@@ -82,14 +86,29 @@ pub(super) fn kernel_kind(kind: forma::Kind) -> Option<exact_kernel_style::style
     })
 }
 
+/// A role's id without allocating its canonical row name.
+pub(crate) fn role_id(name: &str) -> Option<u8> {
+    roles::role(name).or_else(|| {
+        if name.starts_with('-') {
+            return None;
+        }
+        const PREFIX: &[u8] = b"-exact-";
+        let mut buf = [0u8; 64];
+        if PREFIX.len() + name.len() <= buf.len() {
+            buf[..PREFIX.len()].copy_from_slice(PREFIX);
+            buf[PREFIX.len()..PREFIX.len() + name.len()].copy_from_slice(name.as_bytes());
+            let s = std::str::from_utf8(&buf[..PREFIX.len() + name.len()]).ok()?;
+            roles::role(s)
+        } else {
+            roles::role(&format!("-exact-{name}"))
+        }
+    })
+}
+
 /// A role's id, as a row writes it (`-exact-label`, `CanvasText`) or as a
 /// theme key may (LLP 1095 D4's bare `secondary-label`).
 pub(crate) fn role_named(name: &str) -> Option<(u8, String)> {
-    let id = roles::role(name).or_else(|| {
-        (!name.starts_with('-'))
-            .then(|| roles::role(&format!("-exact-{name}")))
-            .flatten()
-    })?;
+    let id = role_id(name)?;
     let role = roles::role_of(id)?;
     let row = if roles::is_css_system(role) {
         role.name.to_string()
@@ -254,9 +273,10 @@ impl Lowerer<'_> {
         targets: Vec<crate::icons::Target>,
     ) -> exact_kernel_style::style::theme::ThemeScope {
         crate::var_tokens::note(&mut self.cx, file);
+        self.sharing.properties = crate::var_tokens::Properties::new(file);
         crate::icons::clear(&mut self.cx, targets);
         self.cx.roles.clear();
-        crate::control_roles::note_accent(&mut self.cx, None);
+        crate::control_roles::note_accent(&mut self.cx, None, None);
         self.cx.axes.clear();
         self.cx.candidates.clear();
         self.cx.rows.clear();
@@ -288,7 +308,7 @@ impl Lowerer<'_> {
             if t.name.value.starts_with(crate::params::PREFIX) {
                 self.push(LowerError {
                     id: "forma-param-name",
-                    message: format!("`{}`: a token named `param.…` is a component's param, which its component's `params` section declares (D15); name this token otherwise", t.name.value),
+                    message: format!("`{}`: a token named `param.…` is a component's param, which its component's `params` section declares; name this token otherwise", t.name.value),
                     span: self.token_span(&origin, t.name.line, t.name.col),
                 });
             }
@@ -357,22 +377,29 @@ impl Lowerer<'_> {
             &self.declaration_arms,
             self.carried_rows,
         );
+        // A scoped read can fall through to a token at run time.
+        for t in &design.tokens {
+            let name = &t.name.value;
+            if self.sharing.properties.references.contains(name) {
+                self.sharing.properties.design.insert(name.clone());
+                said.words.insert(name.clone());
+            }
+        }
         // D7's retention, left for the design server before the design is
         // folded, as it does not depend on the fold.
         // A component that isn't Contract reads its params outside the views:
         // its declaration keeps each (D15), a package design's too (stage
         // 12 B1). Cache the roots; their closure is the current design's.
-        let designed = file
-            .design
-            .iter()
-            .chain(&file.package_designs)
-            .flat_map(|d| crate::params::design_tokens(d).0);
+        let component_params: usize = file.components.iter().map(|c| c.params.list.len()).sum();
         let mut retention = forma::Retention {
             bindable,
             computed: said.computed,
             computed_measure: said.computed_measure,
             words: std::mem::take(&mut said.words),
-            native_params: designed.map(|p| p.token).collect(),
+            native_params: params[component_params..]
+                .iter()
+                .map(|p| p.token.clone())
+                .collect(),
             folded: said.folded.clone(),
         };
         self.cx.retention = Some(retention.clone());
@@ -401,9 +428,18 @@ impl Lowerer<'_> {
         // A synthetic token from a literal no colour row is known to read
         // (a `fn`'s, a state's) is dropped when it does not fold.
         let mut refused: Vec<(forma::Diagnostic, Vec<scan::Synthetic>)> = Vec::new();
-        let folding = fold(&design, &mut said.synthetic, &mut |d, synthetic| {
+        let mut folding = fold(&design, &mut said.synthetic, &mut |d, synthetic| {
             refused.push((d.clone(), synthetic.to_vec()))
         });
+        let named =
+            |(d, _): &(forma::Diagnostic, _)| d.line >= SYNTHETIC || d.id == "forma-name-reserved";
+        if folding.is_none() && refused.iter().all(named) {
+            // Bind the other tokens, so that their uses are not refused too. A use of the reserved
+            // name is the CSS word.
+            let at: Vec<_> = refused.iter().map(|(d, _)| (d.line, d.col)).collect();
+            (design.tokens).retain(|t| !at.contains(&(t.name.line, t.name.col)));
+            folding = fold(&design, &mut said.synthetic, &mut |_, _| {});
+        }
         for (d, synthetic) in &refused {
             self.design_refusal(d, &origin, synthetic);
         }
@@ -420,7 +456,8 @@ impl Lowerer<'_> {
         }
         crate::control_roles::note_accent(
             &mut self.cx,
-            forma::white_over(&folding.tokens, "AccentColor"),
+            forma::white_over(&folding, "AccentColor"),
+            forma::accent_as_text(&folding),
         );
         for e in crate::params::folded(&kinded, &folding, &overridden, None) {
             self.push(e);
@@ -465,7 +502,7 @@ impl Lowerer<'_> {
         if let (Some(_), Some(theme)) = (&file.design, &file.theme) {
             self.errors.push(LowerError {
                 id: "forma-two-sources",
-                message: "this app has a design (`app.forma`) and an inline `theme`: an app has one or the other; move the entries into `app.forma`'s `theme` block (LLP 1121 D2)".into(),
+                message: "this app has a design (`app.forma`) and an inline `theme`: an app has one or the other; move the entries into `app.forma`'s `theme` block".into(),
                 span: theme.span,
             });
         }
@@ -735,6 +772,7 @@ pub fn lint_folding(file: &File) -> Option<forma::Folding> {
     };
     design.and_then(|mut d| {
         crate::params::add_to(&mut d, &params, &crate::params::identities(file));
+        let _profiles = crate::color_profile::lint_scope(file);
         stand_in_profiles(&mut d);
         forma::check_design(d, vocab_ref()).ok()
     })
@@ -1131,7 +1169,7 @@ pub(crate) fn measure_row(
             if measure_written(cx, text).is_some_and(|(_, written)| written.len() > 1)
                 && rows.iter().any(|r| r.inherited())
             {
-                return refuse("forma-inherited-axis", format!("`{}=\"{text}\"`: `{text}` varies by an app axis, and `{}` is inherited: only a colour is chosen again at a mode boundary, so an inherited row names a token with one value (LLP 1121 D7)", a.name, a.name));
+                return refuse("forma-inherited-axis", format!("`{}=\"{text}\"`: `{text}` varies by an app axis, and `{}` is inherited: only a colour is chosen again at a mode boundary, so an inherited row names a token with one value", a.name, a.name));
             }
             continue;
         };
@@ -1321,4 +1359,57 @@ pub(crate) fn token_error(
         _ => return e,
     };
     LowerError { id, message, span }
+}
+
+/// Native products read one sRGB literal per scheme. Convert only the
+/// final token value so expressions and web colours retain their space.
+pub fn native_palette(plan: &mut exact_plan::Plan) {
+    for row in &mut plan.theme {
+        if row.kind != 0 || row.slices.len != 0 {
+            continue;
+        }
+        let Some(css) = plan
+            .strings
+            .get(row.value.0 as usize)
+            .and_then(native_colour)
+        else {
+            continue;
+        };
+        // An unrelated string literal may share the original pool entry.
+        row.value = exact_plan::StrId(plan.strings.len() as u32);
+        plan.strings.push(css);
+    }
+}
+
+fn native_colour(value: &str) -> Option<String> {
+    fn side(css: &str) -> Option<String> {
+        match exact_color::parse(css)? {
+            exact_color::Parsed::Wide(w) => Some(forma::Half::Wide(w).clip()),
+            _ if css.starts_with('#') => Some(css.to_owned()),
+            _ => None,
+        }
+    }
+    if let Some(pair) = value.strip_prefix("light-dark(") {
+        let (a, b) = pair.strip_suffix(')')?.split_once(", ")?;
+        if a.starts_with('#') && b.starts_with('#') {
+            return None;
+        }
+        return Some(format!("light-dark({}, {})", side(a)?, side(b)?));
+    }
+    if value.starts_with('#') {
+        return None;
+    }
+    side(value)
+}
+
+#[test]
+fn fixed_native_colours_keep_scheme_order_and_opacity() {
+    let pair = "light-dark(oklch(1 0 0 / 0.5), #000000ff)";
+    assert_eq!(
+        native_colour(pair).as_deref(),
+        Some("light-dark(#ffffff80, #000000ff)")
+    );
+    assert_eq!(native_colour("oklch(0 0 0)").as_deref(), Some("#000000ff"));
+    assert_eq!(native_colour("light-dark(#ff0000ff, #00ff00ff)"), None);
+    assert_eq!(native_colour("-exact-secondary-label"), None);
 }

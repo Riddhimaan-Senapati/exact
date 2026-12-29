@@ -81,16 +81,41 @@ fn includes_keeps_border_colour_choices_closed_on_every_side() {
             assert!(plan_uses_colour_roles(&current), "{case}");
             assert!(plan_uses_colour_roles(&open), "{case}");
             for emit in [emit_uikit, emit_appkit] {
-                let refusal = emit(&current, false, false, true, false);
-                assert!(
-                    refusal.is_err_and(|error| error.contains("paint.border-current-colour")),
-                    "{case} should refuse currentcolor"
-                );
+                emit(&current, false, false, true, false).unwrap_or_else(|e| panic!("{case}: {e}"));
                 let links = emit(&explicit, false, false, true, false).unwrap();
                 assert!(!links.contains("parse_scalar_open"), "{case}");
                 assert_eq!(links.matches("PaintOp::border(").count(), 2, "{case}");
                 let links = emit(&open, false, false, true, false).unwrap();
                 assert!(links.contains("parse_scalar_open_with::<true>"), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn apple_popovers_use_the_first_word_of_each_closed_choice() {
+    for (first, second, sides) in [
+        ("right span-bottom", "left", &[4, 3][..]),
+        ("top right", "bottom", &[1, 2]),
+        ("center", "none", &[0]),
+        ("block-start span-inline-end", "block-end", &[1, 2]),
+        ("inline-start", "inline-end", &[5, 6]),
+    ] {
+        let source = format!(
+            r#"component App:
+  state wide = true
+  view:
+    column:
+      button "Word" popovertarget="definition"
+      column id="definition" popover="auto" position-area=(wide ? "{first}" : "{second}"):
+        text "Definition"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+            let links = emit(&plan, false, false, true, false).unwrap();
+            for side in sides {
+                assert!(links.contains(&format!("PaintOp::popover_side({side})")));
             }
         }
     }
@@ -256,19 +281,55 @@ fn empty_panel_guards_require_the_selected_calls_on_kept_rows() {
     assert_eq!(refused(&unsupported), COMPUTED);
 }
 
+fn mask(links: &str) -> u32 {
+    links
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("property_mask: "))
+        .and_then(|mask| mask.trim_end_matches(',').parse().ok())
+        .unwrap_or_else(|| panic!("{links}"))
+}
+
+#[test]
+fn property_words_follow_the_target_archive() {
+    use exact_core_plan::PROPERTY_WORDS;
+    for (attribute, portable, native) in [
+        ("", false, false),
+        (r#"navigationBar="none""#, false, true),
+        (r#"navigationGrabber="hidden""#, true, false),
+        (r#"-exact-press-haptic="none""#, true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"routes nav:
+  home "/":
+    detail "/detail" modal-on-compact
+component App:
+  view:
+    view navigationBack="back":
+      view navigationKey="1" {attribute}:
+        text "Detail"
+"#
+        ))
+        .unwrap();
+        let selected = |links: String| mask(&links) & PROPERTY_WORDS != 0;
+        let current = selected(exact_core_link::emit(&plan).unwrap());
+        assert_eq!(
+            current,
+            if cfg!(exact_native) { native } else { portable },
+            "{attribute}"
+        );
+        for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+            let links = emit(&plan, false, false, true, false).unwrap();
+            assert_eq!(selected(links), native, "{attribute}");
+        }
+    }
+}
+
 /// The product generator selects the block only for a plan whose guard calls: the links
 /// it emits hold the block's bit in their mask and in their region link, and name the
 /// binder and the baked values that admit the call; a plan whose `display` is a literal,
 /// or is bound to a slot, is given none of the three.
 #[test]
 fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
-    let mask = |links: &str| {
-        let mask = links
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("property_mask: "))
-            .and_then(|mask| mask.trim_end_matches(',').parse::<u32>().ok());
-        mask.unwrap_or_else(|| panic!("{links}"))
-    };
     let block = exact_core_plan::GUARD_CALLS;
     let selected = [
         "exact_core_plan::bind_guarded_style".to_owned(),
@@ -455,4 +516,134 @@ fn display_first_matches_the_first_entry_to_the_selected_tab() {
         .unwrap()
         .missing;
     assert_eq!(missing.keys().collect::<Vec<_>>(), COMPUTED);
+}
+
+#[test]
+fn seeded_android_rotation_checks_the_guard_and_selects_every_moving_arm() {
+    use exact_core_plan::AdmissionHost::AndroidCanvas;
+    let check = |plan: &Plan| {
+        exact_core_link::DYNAMIC
+            .admit_on(AndroidCanvas, plan, |_, _| {})
+            .unwrap()
+            .missing
+    };
+    for (values, moves) in [
+        (["90deg", "0deg", "none"], true),
+        (["none", "0 0 -1 45deg", "0deg"], true),
+        (["0deg", "none", "180deg"], true),
+        (["none", "0deg", "1turn"], false),
+    ] {
+        let [a, b, c] = values;
+        let mut plan = contract::compile(&format!(
+            r#"component App:
+  state left = false
+  state right = false
+  view:
+    text "Turn" rotate=(left ? "{a}" : (right ? "{b}" : "{c}"))
+"#
+        ))
+        .unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_android_transforms(&plan),
+            moves,
+            "{values:?}"
+        );
+        let missing = check(&plan);
+        assert!(missing.is_empty(), "{values:?} {missing:?}");
+        plan.slots[1].late = true;
+        assert!(check(&plan).contains_key("value.style.rotate"));
+    }
+}
+
+#[test]
+fn android_links_transforms_for_the_percentages_of_a_gesture_box() {
+    for (place, moves) in [
+        (r#"translate="50% 3px""#, true),
+        (r#"translate=(on ? "9px 3px" : "0px 50%")"#, true),
+        ("class=(on ? Share : Plain)", true),
+        ("style=[on ? Place(typed) : none]", true),
+        ("translate=typed", true),
+        ("translate=`${n}% 3px`", true),
+        (r#"translate=(on ? "9px 3px" : "0px 0px")"#, false),
+        ("class=(on ? Pixels : Plain)", false),
+        ("translate=chosen", false),
+        ("translate=`${n}px ${n}px`", false),
+    ] {
+        let plan = contract::compile(&format!(
+            r##"style Share:
+  translate="50% 3px"
+style Pixels:
+  translate="9px 3px"
+style Plain:
+  color="#ffffff"
+style Place(at: string):
+  translate=at
+
+component App:
+  state on = true
+  state n = 5
+  state typed = "0px 0px"
+  state chosen = "0px 0px"
+  action write(text: string):
+    typed = text
+  action flip:
+    on = !on
+    n = n + 1
+    chosen = "9px 3px"
+  view:
+    column:
+      input value=typed input=write aria-label="Place"
+      button "Flip" press=flip
+      view gesture="pan" {place}
+"##
+        ))
+        .unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_android_transforms(&plan),
+            moves,
+            "{place}"
+        );
+    }
+}
+
+/// A store can return a word that the app never writes, and the turn that reads it would fail.
+#[test]
+fn a_saved_word_cannot_choose_a_clip_or_hide_a_block_text() {
+    for (style, on, off) in [
+        ("text \"Note\" display=", "block", "none"),
+        ("view height=20 overflow=", "hidden", "visible"),
+        ("view height=20 overflow-y=", "hidden", "visible"),
+    ] {
+        let app = |saved: &str, value: &str| {
+            let source = format!(
+                "component App:\n  state word = \"{on}\"{saved}\n  state shown = true{saved}\n  derive alias = word\n  action flip:\n    word = \"{off}\"\n    shown = !shown\n  view:\n    column:\n      button \"Flip\" press=flip\n      {style}{value}\n"
+            );
+            contract::compile(&source).unwrap()
+        };
+        let part = |saved| {
+            let source = format!(
+                "component App:\n  state word = \"{on}\"{saved}\n  action flip:\n    word = \"{off}\"\n  view:\n    column:\n      button \"Flip\" press=flip\n      Part(word=word)\ncomponent Part(word: string):\n  view:\n    column:\n      {style}word\n"
+            );
+            contract::compile(&source).unwrap()
+        };
+        let choice = format!("(shown ? \"{on}\" : \"{off}\")");
+        for (plan, linked) in [
+            (app("", "word"), true),
+            (app("", "alias"), true),
+            (part(""), true),
+            (app(" persist", &choice), true),
+            (app(" persist", "word"), false),
+            (app(" persist", "alias"), false),
+            (part(" persist"), false),
+        ] {
+            for links in [
+                exact_core_link::emit(&plan),
+                exact_core_link::emit_android(&plan),
+                exact_core_link::emit_uikit(&plan, false, false, true, false),
+                exact_core_link::emit_appkit(&plan, false, false, true, false),
+            ] {
+                assert_eq!(links.is_ok(), linked, "{style}: {links:?}");
+            }
+        }
+    }
 }

@@ -230,6 +230,13 @@ fn captured_presentation(seed: bool) {
         }))
         .unwrap();
     state.handle(Op::TakeRevision).unwrap();
+    let (count, mut digest) = state.digests[state.journal.len()];
+    for (turn, record) in &state.between {
+        if let Some(call) = record.call() {
+            digest = crate::digest(digest, format!("{:?}", (turn, call)).as_bytes());
+        }
+    }
+    assert_eq!(state.checkpoint(), api::checkpoint(count, digest));
     state.handle(Op::Reopen(checkpoint.clone())).unwrap();
     assert_eq!(state.checkpoint(), checkpoint);
     let Answer::Revision(Ok(Some(r))) = state.handle(Op::TakeRevision).unwrap() else {
@@ -763,41 +770,74 @@ fn clock_command_reports_time_after_three_captured_firings() {
         assert_eq!(clock_input(&mut state, arm, at), Verdict::Accepted);
     }
     assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["3"]);
+    let outcome = cli_command(&app, &mut state, "clock", "+2", crate::cli::clock);
+    let engine_now = state.engine.deadline().unwrap().now_ms;
+    assert_eq!(engine_now, 32.);
+    assert_eq!(outcome.result["now_ms"], engine_now, "clock command result");
+}
+
+fn cli_command(
+    app: &EditApp,
+    state: &mut State<CapturedEngine>,
+    verb: &'static str,
+    target: &str,
+    handler: exact_op::Handler,
+) -> exact_op::Outcome {
+    use std::io::Write;
     let dir = crate::default_dir(&app.0).unwrap();
     let socket = crate::socket(&dir);
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mut args = std::collections::BTreeMap::new();
+    if verb == "scroll" {
+        args.insert("to", Some(exact_op::Arg::String("end".into())));
+        args.insert("by", None);
+        args.insert("drag-ms", None);
+    }
+    if verb == "press" {
+        args.insert("action", None);
+    }
     let request = exact_op::Request {
-        verb: "clock",
+        verb,
         host: None,
-        target: Some("+2".into()),
+        target: Some(target.into()),
+        more: vec![],
         flags: Default::default(),
-        args: Default::default(),
+        args,
         argv: vec![],
         cwd: app.0.clone(),
     };
+    /// Connects once the command is over. One that ends or panics without connecting
+    /// would leave the `accept` below waiting forever.
+    struct Ended<'a>(&'a Path);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            let _ = std::os::unix::net::UnixStream::connect(self.0);
+        }
+    }
+    let mut largest = 0;
     let outcome = std::thread::scope(|scope| {
-        let owner = scope.spawn(|| crate::cli::clock(&request));
+        let owner = scope.spawn(|| {
+            let _ended = Ended(&socket);
+            handler(&request)
+        });
         let (mut stream, _) = listener.accept().unwrap();
         let mut input = std::io::BufReader::new(stream.try_clone().unwrap());
         while let Some(api::Request { seq, op }) = api::receive(&mut input).unwrap() {
-            let result = state.handle(op);
-            let checkpoint = state.checkpoint();
-            api::send(
-                &mut stream,
-                &api::Reply {
-                    seq,
-                    result,
-                    checkpoint,
-                },
-            )
-            .unwrap();
+            let reply = api::Reply {
+                seq,
+                result: state.handle(op),
+                checkpoint: state.checkpoint(),
+            };
+            let mut line = Vec::new();
+            api::send(&mut line, &reply).unwrap();
+            largest = largest.max(line.len());
+            stream.write_all(&line).unwrap();
         }
         owner.join().unwrap()
     });
     std::fs::remove_file(socket).unwrap();
-    let engine_now = state.engine.deadline().unwrap().now_ms;
-    assert_eq!(engine_now, 32.);
-    assert_eq!(outcome.result["now_ms"], engine_now, "clock command result");
+    assert!(largest < 1024, "{verb} read a {largest}-byte reply");
+    outcome
 }
 
 #[test]

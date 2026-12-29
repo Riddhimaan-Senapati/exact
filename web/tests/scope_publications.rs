@@ -108,7 +108,7 @@ const LIVE: &str = r#"routes nav
     about "/about"
 
 component App
-  derive dest = "/about"
+  derive dest = top(nav).name == "home" ? "/about" : "/"
   action follow(url: string)
     nav = go(nav, url)
   view
@@ -138,9 +138,9 @@ component App
           text "Add"
         link href="/about" testId="about"
           text "About"
-        if current.name == "about" and current.name != "home"
+        if current.name == "about" && current.name != "home"
           text "Unreachable" testId="and-dead"
-        if current.name == "home" and count == 1
+        if current.name == "home" && count == 1
           text "Live state" testId="and-live"
       else
         text "About" testId="route-name"
@@ -157,7 +157,7 @@ fn cold_and_prunes_only_route_invariant_guards() {
     assert!(script.contains("and-live"), "state-based guard omitted");
 }
 #[test]
-fn live_derive_of_literal_selects_its_href_helper() {
+fn live_derive_selects_its_href_helper() {
     let output = tempfile::tempdir().unwrap();
     for development in [false, true] {
         let site = output.path().join(if development {
@@ -182,11 +182,7 @@ fn live_derive_of_literal_selects_its_href_helper() {
 #[test]
 fn dynamic_fragment_href_selects_the_wrapper() {
     let output = tempfile::tempdir().unwrap();
-    let source = LIVE.replacen(
-        "derive dest = \"/about\"",
-        "derive dest = \"/about#purpose\"",
-        1,
-    );
+    let source = LIVE.replacen("? \"/about\"", "? \"/about#purpose\"", 1);
     assert_ne!(source, LIVE);
     let site = output.path().join("site");
     publish_witness(&source, &site, false);
@@ -215,7 +211,7 @@ fn helper_publications() {
     let scalar = scalar_source();
     for (mode, development) in [("release", false), ("development", true)] {
         for (name, source) in [
-            ("literal-href", LIVE),
+            ("live-href", LIVE),
             ("scalar-fixed", scalar.as_str()),
             ("route-guards", SCALAR),
             ("stateless-key", PATTERN),
@@ -226,7 +222,7 @@ fn helper_publications() {
 }
 // A changing structural guard uses the transaction; the scalar counter stands alone.
 fn scalar_source() -> String {
-    let state_guard = "        if current.name == \"home\" and count == 1\n          text \"Live state\" testId=\"and-live\"\n";
+    let state_guard = "        if current.name == \"home\" && count == 1\n          text \"Live state\" testId=\"and-live\"\n";
     assert_eq!(SCALAR.matches(state_guard).count(), 1);
     SCALAR.replace(state_guard, "")
 }
@@ -420,7 +416,7 @@ component App
   action setPurpose
     dest = "/docs#purpose"
   action refuse
-    dest = "/missing#purpose"
+    dest = "/docs/%zz#purpose"
   view
     main navigationKey=`${current.id}` navigate=follow
       if current.name == "form"
@@ -449,7 +445,7 @@ fn action_fragment_selects_the_fragment_wrapper() {
 fn fragment_selection_follows_reaching_values() {
     let safe = ACTION_FRAGMENT
         .replace("dest = \"/docs#purpose\"", "dest = \"/docs\"")
-        .replace("dest = \"/missing#purpose\"", "dest = \"/docs\"");
+        .replace("dest = \"/docs/%zz#purpose\"", "dest = \"/docs\"");
     let input = safe
         .replace(
             "  view\n    main",
@@ -468,7 +464,7 @@ fn fragment_selection_follows_reaching_values() {
             "    dest = \"/docs#purpose\"",
             "    dest = target\n    target = \"/docs#purpose\"",
         )
-        .replace("dest = \"/missing#purpose\"", "dest = \"/docs\"");
+        .replace("dest = \"/docs/%zz#purpose\"", "dest = \"/docs\"");
     let output = tempfile::tempdir().unwrap();
     for (name, source, wrapper) in [
         ("safe", safe, false),

@@ -241,6 +241,7 @@ pub enum Outcome {
     Held { evidence: Evidence },
     False { evidence: Evidence, counterexample: Replayed },
     Unknown { obligation: String },
+    NotProven { reason: String },
 }
 
 /// One fact's claim.
@@ -272,6 +273,11 @@ impl Claim {
 
     pub fn unknown(fact: Fact, obligation: String, detail: String) -> Claim {
         Claim { fact, outcome: Outcome::Unknown { obligation }, detail, assumes: vec![] }
+    }
+
+    /// The analysis cannot decide the fact, and no edit of the app can change that.
+    pub fn not_proven(fact: Fact, reason: String, detail: String) -> Claim {
+        Claim { fact, outcome: Outcome::NotProven { reason }, detail, assumes: vec![] }
     }
 
     pub fn fact(&self) -> Fact {
@@ -309,6 +315,7 @@ impl<F> Claim<F> {
             Outcome::Held { .. } => "held",
             Outcome::False { .. } => "false",
             Outcome::Unknown { .. } => "unknown",
+            Outcome::NotProven { .. } => "not-proven",
         }
     }
 }
@@ -377,7 +384,8 @@ pub enum ExecutionOutcome {
 }
 
 /// Orthogonal coverage outcome over all declared in-scope claims (LLP 1194 D2.1).
-/// Complete means every in-scope obligation has V13 evidence (held or falsified).
+/// Complete means every in-scope obligation has V13 evidence (held or falsified), or is one
+/// that no edit of the app can settle, which the receipt names as not proven.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CoverageOutcome {
@@ -388,6 +396,9 @@ pub enum CoverageOutcome {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Receipt {
     app: String,
+    /// The platform whose files the claims are about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform: Option<String>,
     scope: Scope,
     execution: ExecutionOutcome,
     coverage: CoverageOutcome,
@@ -414,6 +425,11 @@ impl Receipt {
         properties: Vec<Claim<String>>,
     ) -> Result<Receipt, String> {
         Self::with_scope(app, Scope::Hostless, world, claims, properties, vec![])
+    }
+
+    /// The receipt of an app that ran as `platform` when it names one.
+    pub fn on(self, platform: Option<&str>) -> Receipt {
+        Receipt { platform: platform.map(str::to_owned), ..self }
     }
 
     /// Builds a fail-closed `LLP 1194` D2 receipt for any declared [`Scope`] (`LLP 1209.007` D1–D3).
@@ -452,10 +468,15 @@ impl Receipt {
             (ExecutionOutcome::Failed, CoverageOutcome::Incomplete) => "not verified, incomplete",
         };
         let scope_name = scope.as_str();
-        let verdict =
+        let mut verdict =
             format!("{word} ({scope_name}): {held} held, {falsified} false, {unknown} unknown");
+        let not_proven = count("not-proven");
+        if not_proven > 0 {
+            verdict += &format!(", {not_proven} not proven");
+        }
         Ok(Receipt {
             app,
+            platform: None,
             scope,
             execution,
             coverage,
@@ -580,7 +601,7 @@ impl Receipt {
         self.coverage
     }
 
-    /// Exit 0 only when zero defects occurred and every in-scope claim held (LLP 1194 D2.1).
+    /// Exit 0 only when zero defects occurred and no in-scope claim is unknown (LLP 1194 D2.1).
     pub fn exit_ok(&self) -> bool {
         self.execution == ExecutionOutcome::ZeroDefects
             && self.coverage == CoverageOutcome::Complete
@@ -673,6 +694,7 @@ impl<F: Display> Display for Claim<F> {
                 c.checkpoint,
             )?,
             Outcome::Unknown { obligation } => write!(f, "{name}: {verdict}; needs {obligation}")?,
+            Outcome::NotProven { reason } => write!(f, "{name}: not proven; {reason}")?,
         }
         write!(f, "; {}", self.detail)?;
         if !self.assumes.is_empty() {
@@ -689,7 +711,11 @@ impl<F: Display> Display for Claim<F> {
 
 impl Display for Receipt {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        writeln!(f, "verify {}: {}", self.app, self.verdict)?;
+        write!(f, "verify {}", self.app)?;
+        if let Some(platform) = &self.platform {
+            write!(f, " as {platform}")?;
+        }
+        writeln!(f, ": {}", self.verdict)?;
         writeln!(f, "world: {}", self.world.join("; "))?;
         for claim in &self.claims {
             writeln!(f, "{claim}")?;
@@ -740,54 +766,42 @@ mod receipt_quadrant_tests {
 
     #[test]
     fn orthogonal_execution_by_coverage_quadrants_obey_honesty_and_exit_law() {
-        // 1. (ZeroDefects, Complete) -> verified, exit_ok == true
-        let r1 = Receipt::new("app".into(), vec!["hostless".into()], all_held()).unwrap();
-        assert_eq!(r1.execution(), ExecutionOutcome::ZeroDefects);
-        assert_eq!(r1.coverage(), CoverageOutcome::Complete);
-        assert!(r1.exit_ok());
-        assert!(r1.verdict().starts_with("verified "));
+        use CoverageOutcome::{Complete, Incomplete};
+        use ExecutionOutcome::{Failed, ZeroDefects};
 
-        // 2. (ZeroDefects, Incomplete) -> incomplete (NEVER "verified"), exit_ok == false
-        let mut c2 = all_held();
-        c2[0].outcome = Outcome::Unknown { obligation: "fold runtime absent".into() };
-        let r2 = Receipt::new("app".into(), vec!["hostless".into()], c2).unwrap();
-        assert_eq!(r2.execution(), ExecutionOutcome::ZeroDefects);
-        assert_eq!(r2.coverage(), CoverageOutcome::Incomplete);
-        assert!(!r2.exit_ok());
-        assert!(!r2.verdict().contains("verified"));
-        assert!(r2.verdict().starts_with("incomplete "));
-
-        // 3. (Failed, Complete) -> not verified, exit_ok == false
-        let mut c3 = all_held();
-        c3[0].outcome = Outcome::False {
-            evidence: Evidence::Tested(walked()),
-            counterexample: Replayed {
-                inputs: vec!["press a".into()],
-                checkpoint: "cp1".into(),
-                test_contract: None,
-            },
-        };
-        let r3 = Receipt::new("app".into(), vec!["hostless".into()], c3).unwrap();
-        assert_eq!(r3.execution(), ExecutionOutcome::Failed);
-        assert_eq!(r3.coverage(), CoverageOutcome::Complete);
-        assert!(!r3.exit_ok());
-        assert!(r3.verdict().starts_with("not verified "));
-
-        // 4. (Failed, Incomplete) -> not verified, incomplete, exit_ok == false
-        let mut c4 = all_held();
-        c4[0].outcome = Outcome::False {
-            evidence: Evidence::Tested(walked()),
-            counterexample: Replayed {
-                inputs: vec!["press a".into()],
-                checkpoint: "cp1".into(),
-                test_contract: None,
-            },
-        };
-        c4[1].outcome = Outcome::Unknown { obligation: "unbounded loop".into() };
-        let r4 = Receipt::new("app".into(), vec!["hostless".into()], c4).unwrap();
-        assert_eq!(r4.execution(), ExecutionOutcome::Failed);
-        assert_eq!(r4.coverage(), CoverageOutcome::Incomplete);
-        assert!(!r4.exit_ok());
-        assert!(r4.verdict().starts_with("not verified, incomplete "));
+        let cases = [
+            (ZeroDefects, Complete, "verified "),
+            (ZeroDefects, Incomplete, "incomplete "),
+            (Failed, Complete, "not verified "),
+            (Failed, Incomplete, "not verified, incomplete "),
+        ];
+        for (execution, coverage, prefix) in cases {
+            let mut claims = all_held();
+            if execution == Failed {
+                claims[0].outcome = Outcome::False {
+                    evidence: Evidence::Tested(walked()),
+                    counterexample: Replayed {
+                        inputs: vec!["press a".into()],
+                        checkpoint: "cp1".into(),
+                        test_contract: None,
+                    },
+                };
+            }
+            if coverage == Incomplete {
+                let (index, reason) = match execution {
+                    ZeroDefects => (0, "fold runtime absent"),
+                    Failed => (1, "unbounded loop"),
+                };
+                claims[index].outcome = Outcome::Unknown { obligation: reason.into() };
+            }
+            let receipt = Receipt::new("app".into(), vec!["hostless".into()], claims).unwrap();
+            assert_eq!(receipt.execution(), execution);
+            assert_eq!(receipt.coverage(), coverage);
+            assert_eq!(receipt.exit_ok(), prefix == "verified ");
+            assert!(receipt.verdict().starts_with(prefix), "{receipt}");
+            if prefix == "incomplete " {
+                assert!(!receipt.verdict().contains("verified"));
+            }
+        }
     }
 }

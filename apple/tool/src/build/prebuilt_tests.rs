@@ -1,6 +1,63 @@
 use super::*;
 
 #[test]
+fn list_seek_registry_resident_selects_both_rows_in_order() {
+    let (header, swift) = links(true);
+    assert!(swift.contains("exact_links_border_grid(links,"));
+    assert!(header.contains("void exact_links_lists(void *);\nvoid exact_links_list_seek(void *);"));
+    assert!(swift.contains(" exact_links_lists(links)\n exact_links_list_seek(links)"));
+    assert!(swift.ends_with(" exact_links_accessibility_row_pairs(links)\n return links\n}\n"));
+}
+
+#[test]
+fn every_row_registry_without_a_list_links_no_list_row_or_row_pairs() {
+    let (header, swift) = links(false);
+    for text in [&header, &swift] {
+        assert!(!text.contains("exact_links_lists"), "{text}");
+        assert!(!text.contains("exact_links_list_seek"), "{text}");
+        assert!(!text.contains("row_pairs"), "{text}");
+    }
+    assert!(swift.contains(" exact_links_router(links)\n"));
+    assert!(swift.ends_with(" exact_links_accessibility_receipts(links)\n return links\n}\n"));
+}
+
+#[test]
+fn resident_key_includes_raw_root_manifest_and_whole_lockfile() {
+    let digest = |manifest: &str, lock: &str| {
+        let mut hash = Sha256::new();
+        hash_files(
+            &mut hash,
+            Path::new(""),
+            "Cargo.toml\0Cargo.lock\0",
+            |file| {
+                let text = match file.to_str().unwrap() {
+                    "Cargo.toml" => manifest,
+                    "Cargo.lock" => lock,
+                    _ => panic!("unexpected resident input {file:?}"),
+                };
+                Ok(text.as_bytes().to_vec())
+            },
+        )
+        .unwrap();
+        hash.finalize()
+    };
+    let baseline = "[workspace]\nmembers=['reached','unrelated']\n";
+    let reordered = "[workspace]\nmembers=['unrelated','reached']\n";
+    let reached_lock = "version = 4\n[[package]]\nname='reached'\nversion='0.1.0'\n";
+    let lock = format!("{reached_lock}[[package]]\nname='unrelated'\nversion='0.1.0'\n");
+    assert_ne!(
+        digest(baseline, &lock),
+        digest(reordered, &lock),
+        "reordering members with the lockfile fixed must change the resident key"
+    );
+    assert_ne!(
+        digest(reordered, reached_lock),
+        digest(reordered, &lock),
+        "adding an unrelated record with the manifest fixed must change the resident key"
+    );
+}
+
+#[test]
 fn authored_inert_is_selected_from_the_compiled_prop() {
     for (body, selected) in [
         ("text \"inert=true\"", false),
@@ -20,7 +77,31 @@ fn authored_inert_is_selected_from_the_compiled_prop() {
         ResidentKind::Canvas,
         ResidentKind::CanvasCalls,
     ] {
-        let flags: Vec<_> = Recipe::new(kind).swift_defines().collect();
+        let recipe = Recipe::new(kind);
+        assert_eq!(
+            recipe
+                .rust_flags(true, None)
+                .contains("exact_slider_limits"),
+            !kind.draws()
+        );
+        assert_eq!(
+            recipe
+                .rust_flags(true, None)
+                .contains("exact_pointer_samples"),
+            !kind.draws()
+        );
+        let flags: Vec<_> = recipe.swift_defines().collect();
+        for markdown in [false, true] {
+            let app = Configuration {
+                markdown,
+                ..Default::default()
+            };
+            let cfgs = recipe.rust_flags(true, Some(app));
+            assert_eq!(cfgs.contains("exact_tab_images"), !kind.draws());
+            assert_eq!(cfgs.contains("exact_show_picker"), !kind.draws());
+            assert_eq!(cfgs.contains("exact_apple_markdown"), markdown);
+        }
+        assert_eq!(flags.iter().any(|f| f == "REMOTE_TAB_ICONS"), !kind.draws());
         assert_eq!(
             flags
                 .windows(2)
@@ -291,6 +372,28 @@ fn build_record_reads_each_catalogue_input_once_per_identity_pass() {
 }
 
 #[test]
+fn initial_stamp_keeps_both_unreadable_inputs() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    fs::write(
+        &source,
+        concat!(
+            "data names: string[] from \"./names.json\"\n",
+            "data tags: string[] from \"./tags.json\"\n",
+            "component App\n  view\n    text \"Ready\"\n",
+        ),
+    )
+    .unwrap();
+    let error = stamp("initial", &app.path().join("product"), &source)
+        .err()
+        .expect("missing data");
+    let findings = error.outcome().findings;
+    assert_eq!(findings.len(), 2);
+    assert!(findings[0].message.contains("names.json"));
+    assert!(findings[1].message.contains("tags.json"));
+}
+
+#[test]
 fn resident_admission_names_both_refusals_with_source_positions() {
     let out = crate::root().join(format!("target/resident-admission-{}", std::process::id()));
     fs::create_dir_all(&out).unwrap();
@@ -299,7 +402,7 @@ fn resident_admission_names_both_refusals_with_source_positions() {
         &source,
         concat!(
             "component App\n  view\n    column\n",
-            "      text \"Text\" overflow-wrap=\"anywhere\"\n",
+            "      text \"Text\" text-wrap-style=\"balance\"\n",
             "      canvas surface=missing(1) width=12 height=12\n"
         ),
     )
@@ -310,7 +413,11 @@ fn resident_admission_names_both_refusals_with_source_positions() {
     };
     let check = |message: &str| {
         for finding in [
-            ["overflow_wrap", "plan node 1", "app.contract:4:7"],
+            [
+                "`text-wrap-style=\"balance\"`",
+                "Remove",
+                "app.contract:4:19",
+            ],
             ["missing", "plan node 2", "app.contract:5:7"],
         ] {
             assert!(
@@ -534,3 +641,82 @@ include!("prebuilt_local_tests.rs");
 #[cfg(unix)]
 #[path = "device_inputs_tests.rs"]
 mod device_inputs;
+
+/// Stands in for `xcrun`. Swift checks every declaration and skips the function bodies, which
+/// takes two seconds instead of ten. After the app's own module, the build ends without a link.
+#[cfg(target_os = "macos")]
+const DECLARATIONS_ONLY: &str = r#"#!/bin/bash
+[[ " $* " == *" -module-name "* ]] || exec /usr/bin/xcrun "$@"
+args=() app=-typecheck
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o | -L | -Xlinker | -framework) shift ;;
+    -emit-library | -static | -O* | -l* | *.a | *.o) ;;
+    -emit-module) args+=("$1") app= ;;
+    */Links.swift) args+=("$1"); cat "$EXACT_APPLE_TOOLS/seed" >> "$1" ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+/usr/bin/xcrun "${args[@]}" $app -wmo -Xfrontend -experimental-skip-all-function-bodies || exit
+[ -z "$app" ] || { echo "error: all declarations passed" >&2; exit 1; }
+"#;
+
+/// What Swift says of the development app with `seed` at the end of its `Links.swift`. The build
+/// runs in a child process, because the variable that replaces `xcrun` holds for a whole process.
+#[cfg(target_os = "macos")]
+fn development_app_declarations(folder: &str, seed: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = tempfile::tempdir().unwrap();
+    let xcrun = tools.path().join("xcrun");
+    fs::write(&xcrun, DECLARATIONS_ONLY).unwrap();
+    fs::set_permissions(&xcrun, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(tools.path().join("seed"), seed).unwrap();
+    let test = "build::prebuilt::tests::the_development_app_declares_each_name_once";
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("EXACT_APPLE_TOOLS", tools.path())
+        .env("EXACT_DECLARATIONS_PROBE", folder)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&child.stderr).into_owned()
+}
+
+/// The development app links the optional Swift of every feature, so two files that no finished
+/// app links together meet in it. The hourly row `cli-dev-ios` compiles the bodies and links.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_development_app_declares_each_name_once() {
+    if let Ok(probe) = std::env::var("EXACT_DECLARATIONS_PROBE") {
+        // Swift finds the SDK modules that it kept by the path of this folder, so the folder stays.
+        let out = products::product_directory(&probe);
+        fs::create_dir_all(&out).unwrap();
+        let action = BuildAction::RecordSwift {
+            selection: &mut String::new(),
+            archive: Some(Path::new("none.a")),
+        };
+        let app = root().join("apple/development/app.contract");
+        let host = Some(("host", &*out, &Recipe::LIVE));
+        let options = Options::development(true);
+        let built = app_product_at(options, ("host", &app), true, false, host, action, None);
+        panic!("{}", built.err().unwrap());
+    }
+    let said = development_app_declarations("declarations", "");
+    assert!(said.contains("error: all declarations passed"), "{said}");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn seeded_second_declarations_stop_the_development_app() {
+    let said = development_app_declarations(
+        "declarations-seeded",
+        "extension SceneButton { override func accessibilityActivate() -> Bool { true } }
+@MainActor func endRevealActive(_ scroll: UIScrollView) -> Bool { false }\n",
+    );
+    for refusal in [
+        "'accessibilityActivate()' has already been overridden",
+        "invalid redeclaration of 'endRevealActive'",
+    ] {
+        assert!(said.contains(refusal), "{refusal}: {said}");
+    }
+}

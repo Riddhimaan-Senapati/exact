@@ -1,33 +1,12 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { engine, mountMotion } from '../src/motion-runtime.js';
-import { webPublisher } from './support/browser.mjs';
+import { publishGestures } from './support/browser.mjs';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 
-const publisher = webPublisher(process.env.EXACT_WEB_PUBLISHER);
 let html, wasmBytes, moduleText;
 
 beforeAll(() => {
-  const repoRoot = resolve(import.meta.dir, '../..');
-  const outDir = mkdtempSync(join(tmpdir(), 'exact-apple-gestures-static-web-'));
-  const distDir = join(outDir, 'dist');
-  try {
-    const build = Bun.spawnSync(
-      [publisher, '--static-web', 'build', 'apps/apple-gestures', '--out', distDir, '--json'],
-      { cwd: repoRoot, stdout: 'pipe', stderr: 'pipe' },
-    );
-    expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
-    const envelope = JSON.parse(build.stdout.toString());
-    expect(envelope.verdict).toBe('pass');
-    expect(existsSync(join(distDir, 'exact-motion.mjs'))).toBe(true);
-    wasmBytes = readFileSync(join(distDir, 'motion.wasm'));
-    moduleText = readFileSync(join(distDir, 'exact-motion.mjs'), 'utf8');
-    html = readFileSync(join(distDir, 'index.html'), 'utf8');
-  } finally {
-    rmSync(outDir, { recursive: true, force: true });
-  }
+  ({html, wasmBytes, moduleText} = publishGestures());
 }, 60_000);
 
 test('mounted grips cancel, reorder by key, and drag across lists into an empty lane', async () => {
@@ -38,8 +17,8 @@ test('mounted grips cancel, reorder by key, and drag across lists into an empty 
     await page.route('http://localhost/**', route => {
       const path = new URL(route.request().url()).pathname;
       if (path === '/') return route.fulfill({body: html, contentType: 'text/html'});
-      if (path === '/motion.wasm') return route.fulfill({body: wasmBytes});
-      if (path === '/exact-motion.mjs') return route.fulfill({body: moduleText, contentType: 'text/javascript'});
+      if (/^\/motion\.\w+\.wasm$/.test(path)) return route.fulfill({body: wasmBytes});
+      if (/^\/exact-motion\.\w+\.mjs$/.test(path)) return route.fulfill({body: moduleText, contentType: 'text/javascript'});
       return route.abort();
     });
     await page.goto('http://localhost/');
@@ -203,7 +182,7 @@ describe('apps/apple-gestures on exact-static-web + exact-web-motion (LLP 1215.0
 });
 
 test('a photo handle without ResizeObserver reports its clip before its photo and detaches on close', async () => {
-  const previous = globalThis.__files;
+  const {__files: previous, getComputedStyle, cancelAnimationFrame} = globalThis;
   const clip = {clientWidth: 300, clientHeight: 200, getAttribute: () => null};
   const photo = Object.assign(makeFakeElement('photo'), {
     getAttribute: () => null, parentElement: clip, offsetWidth: 420, offsetHeight: 280,
@@ -217,13 +196,15 @@ test('a photo handle without ResizeObserver reports its clip before its photo an
   });
   let mounted;
   try {
+    globalThis.getComputedStyle = () => ({getPropertyValue: () => ''});
+    globalThis.cancelAnimationFrame = () => {};
     globalThis.__files = name => name === 'motion.wasm' ? wasmBytes : null;
     mounted = await mountMotion({querySelectorAll: () => [handle]});
     mounted.sync();
     expect(sizes).toEqual([[300, 200, 420, 280]]);
   } finally {
     mounted?.close();
-    globalThis.__files = previous;
+    Object.assign(globalThis, {__files: previous, getComputedStyle, cancelAnimationFrame});
   }
   expect(handle.listeners.size).toBe(0);
 });

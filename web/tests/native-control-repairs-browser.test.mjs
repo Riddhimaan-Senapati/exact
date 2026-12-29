@@ -2,9 +2,8 @@ import {beforeAll,afterAll,test,expect} from 'bun:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady,selectByTyping} from './support/browser.mjs';
-let browser,server,temp,html,ranges,site,holdRegion;
+import {turnBrowser,fixtureReady,selectByTyping} from './support/browser.mjs';
+let browser,server,temp,html,ranges,site;
 const fallback='if(r.contains(n)&&edit===n._edit)controlRepair(n)';
 const settlement = s => s.includes('if(r.contains(n)&&!(n._offer&&!run))controlRepair(n)')
  ? 'if(r.contains(n)&&!(n._offer&&!run))controlRepair(n)' : 'if(r.contains(n))controlRepair(n)';
@@ -19,13 +18,11 @@ beforeAll(async()=>{
  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:async request=>{
   const path=new URL(request.url).pathname;
   if(site&&path.startsWith('/regions/')){
-   const asset=Bun.file(resolve(site,'.'+path));
-   await holdRegion?.();
-   return new Response(asset);
+   return new Response(Bun.file(resolve(site,'.'+path)));
   }
   return new Response(html,{headers:{'content-type':'text/html'}});
  }});
- browser=await cdpBrowser();
+ browser=await turnBrowser();
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!process.env.EXACT_CONTROL_REPAIRS_MAIN)rmSync(temp,{recursive:true,force:true});expect(seedFailures).toEqual([])});
 async function page(name,mode,check,mutate=s=>s){
@@ -46,9 +43,13 @@ async function cancelGesture(kind,e,send){
  const selector=kind==='select'?'select':'input';
  await e(`globalThis.cancelEvents=[];for(const type of ['input','change','keydown','pointercancel'])document.querySelector('${selector}').addEventListener(type,e=>cancelEvents.push([e.type,e.key,e.target.value]))`);
  if(kind==='select'){await e(`(()=>{const n=document.querySelector('select');n.focus();n.value='c';n.dispatchEvent(new Event('input'));n.addEventListener('keydown',e=>{if(e.key==='Escape')n.value='b'})})()`)}else{await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await point(e,'input',.2)]});await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[await point(e,'input',.8)]})}
+ // The touch dispatch reply can arrive before Chrome delivers the input.
+ const saw=event=>fixtureReady({evaluate:e},kind+' '+event,`cancelEvents.some(([type])=>type==='${event}')`);
+ await saw('input');
  await e(`globalThis.cancelWork={repairs:0,reads:0,turns:0};globalThis.cancelStart=performance.now()`);
  console.info('CANCEL_BEFORE_'+kind+'='+JSON.stringify(await e(`({events:cancelEvents,value:document.querySelector('${selector}').value,observation:(document.querySelector('${selector}')._offer??null),model:document.querySelector('[data-testid=accepted]').textContent})`)));
  if(kind==='select')await key(send,'Escape','Escape',27);else await send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+ if(kind==='range')await saw('pointercancel');
  await e(`new Promise(done=>setTimeout(done,0))`);
  const r=await e(`({events:cancelEvents,value:document.querySelector('${selector}').value,observation:(document.querySelector('${selector}')._offer??null),model:document.querySelector('[data-testid=accepted]').textContent})`);
  console.info('CANCEL_AFTER_'+kind+'='+JSON.stringify(r));
@@ -80,7 +81,7 @@ async function lateChange(e,send,kind){
   await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await point(e,selector,.2)]});
   await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[await point(e,selector,.8)]});
  }else await e(`const n=document.querySelector('select');n.value='c';n.dispatchEvent(new Event('input'))`);
- expect(await e(`String(document.querySelector('${selector}')._offer?.value)`)).not.toBe('undefined');
+ await fixtureReady({evaluate:e},kind+' offer',`document.querySelector('${selector}')._offer?.value!==undefined`);
  const read=()=>e(`({
    model:document.querySelector('[data-testid=accepted]').textContent,
    edits:Number(document.querySelector('[data-testid=edits]').textContent),
@@ -90,6 +91,8 @@ async function lateChange(e,send,kind){
  await e('globalThis.cancelWork={repairs:0,reads:0,turns:0};globalThis.cancelStart=performance.now()');
  if(kind==='range')await send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
  else await key(send,'Escape','Escape',27);
+ await fixtureReady({evaluate:e},kind+' cancel','lateChanges>0');
+ // The cancel handler posts the repair after the event.
  await e('new Promise(done=>setTimeout(done,0))');
  expect(await e('lateChanges')).toBe(1);
  expect(await read()).toEqual({model:initial,edits:0,value:initial});
@@ -156,7 +159,12 @@ for(const mode of ['release','development']){
  test(`${mode} a cancelled composition retains the accepted text`,()=>page('refused-text',mode,async(e,send)=>{await e(`(()=>{const n=document.querySelector('input');n.focus();n.select()})()`);await send('Input.imeSetComposition',{text:'draft',selectionStart:5,selectionEnd:5});expect(await e(`document.querySelector('input').value`)).toBe('draft');await send('Input.imeSetComposition',{text:'',selectionStart:0,selectionEnd:0});expect(await e(`document.querySelector('input').value`)).toBe('Initial');expect(await e(`document.querySelector('[data-testid=accepted]').textContent`)).toBe('Initial')}));
 }
 
-function textProbe(s,excess=false){s=once(s,'<script>(()=>{',"<script>(()=>{globalThis.textWork={writes:0,turns:0};const textValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');Object.defineProperty(HTMLInputElement.prototype,'value',{...textValue,set(v){textWork.writes++;return textValue.set.call(this,v)}});");s=once(s,'function turn(body){','function turn(body){textWork.turns++;');if(excess)s=once(s,settlement(s),`${settlement(s)};n.value=n.model;`);return s}
+function textProbe(s,excess=false){
+ s=once(s,'<script>(()=>{',`<script>(()=>{globalThis.textWork={writes:0,turns:0};
+ const proto=HTMLInputElement.prototype,value=Object.getOwnPropertyDescriptor(proto,'value');
+ const count=write=>function(...args){textWork.writes++;return write.apply(this,args)};
+ Object.defineProperty(proto,'value',{...value,set:count(value.set)});
+ proto.setRangeText=count(proto.setRangeText);`);s=once(s,'function turn(body){','function turn(body){textWork.turns++;');if(excess)s=once(s,settlement(s),`${settlement(s)};n.value=n.model;`);return s}
 function textWorkFails(r){return r.writes!==1||r.turns!==1}
 for(const mode of ['release','development'])test(`${mode} refused text costs one turn and one write at 8 and 64 siblings`,async()=>{for(const n of [8,64])for(const seed of [false,true]){const r=await page(`refused-text-${n}`,mode,async(e,send)=>{await e(`textWork.writes=textWork.turns=0;globalThis.textStart=performance.now()`);await refusedText(e,send);return e(`({...textWork,ms:performance.now()-textStart})`)},s=>textProbe(s,seed));expect(textWorkFails(r),JSON.stringify(r)).toBe(seed);if(!seed)console.info(`TEXT_WORK_${mode}_${n}=`+JSON.stringify(r))}});
 async function rebuiltChoice(e,send,choice){const expected=choice==='b'?['b','b']:['',''];expect(await e(`[...document.querySelectorAll('select')].map(n=>n.value)`)).toEqual(expected);await e(`globalThis.previousSelects=[...document.querySelectorAll('select')]`);await click(e,send,'button');expect(await e(`[...document.querySelectorAll('select')].every(n=>!previousSelects.includes(n))`)).toBe(true);expect(await e(`[...document.querySelectorAll('select')].map(n=>n.value)`)).toEqual(expected);expect(await e(`[...document.querySelectorAll('select')].map(n=>n.selectedIndex)`)).toEqual(choice==='b'?[2,2]:[0,0])}
@@ -208,7 +216,7 @@ for(const mode of ['release','development']){
  test(`${mode} an untidied number reader fails Range sanitize`,async()=>{await expect(page('range-decimal',mode,decimalRange,s=>exposeNumber(once(s,readFileSync(resolve(import.meta.dir,'../src/range-number.js'),'utf8'),'function controlNumber(value,step,min,max){return Number(value)}')))).rejects.toThrow('0.85')});
  test(`${mode} published step any clamps bounds and preserves precision`,()=>page('range-any',mode,anyRange));
  test(`${mode} step any without the clamp commits the out-of-bounds input`,async()=>{
-  await expect(page('range-any',mode,anyRange,s=>once(s,"if(step?.toLowerCase()==='any')return clamped;","if(step?.toLowerCase()==='any')return Number(value);"))).rejects.toThrow('-3.25');
+  await expect(page('range-any',mode,anyRange,s=>once(s,"if(/^any$/i.test(step))return clamped;","if(/^any$/i.test(step))return Number(value);"))).rejects.toThrow('-3.25');
  });
 }
 
@@ -217,7 +225,7 @@ function flatProbe(s,excess=false){
  s=once(s,'<script>(()=>{',"<script>(()=>{globalThis.flatWork={rows:0,scans:0,repairs:0,unrelated:0};const query=Element.prototype.querySelectorAll;Element.prototype.querySelectorAll=function(...args){const result=query.apply(this,args);flatWork.scans+=result.length;return result};");
  s=once(s,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){flatWork.rows++;');
  s=once(s,'function controlRepair(n,write=false){',"function controlRepair(n,write=false){flatWork.repairs++;if(n.dataset.testid==='retained')flatWork.unrelated++;");
- if(s.includes('const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));'))s=once(s,'const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));','const old=new Map(Array.from(parent.children,n=>(flatWork.scans++,[n.dataset.k,n])));');else s=once(s,'for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);','for(const n of parent.children){flatWork.scans++;old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);}');
+ s=once(s,'for(const node of [...parent.children])','for(const node of [...parent.children].map(n=>(flatWork.scans++,n)))');
  if(excess)s=once(s,settlement(s),"for(const c of r.querySelectorAll('input'))controlRepair(c)");return s;
 }
 function flatFails(r){return r.rows>1||r.scans>1||r.repairs!==1||r.unrelated!==0}
@@ -226,8 +234,8 @@ for(const mode of ['release','development'])test(`${mode} flat controls repair o
 
 for(const mode of ['release','development'])test(`${mode} scanning flat siblings fails the same control law`,async()=>{for(const n of [8,64])expect(flatFails(await flatRun(n,mode,true))).toBe(true)});
 
-function checkboxPageBytes(s){const script=s.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];expect(script).toBeDefined();const row=Bun.TOML.parse(readFileSync(resolve(import.meta.dir,'../ratchets/native_checkbox_page.toml'),'utf8')).native_checkbox_page;expect(Buffer.byteLength(script)).toBeLessThanOrEqual(row.raw)}
-test('release whole checkbox script stays under its publication ratchet',()=>{const html=readFileSync(resolve(temp,'one-checkbox-release.html'),'utf8');checkboxPageBytes(html);expect(()=>checkboxPageBytes(once(html,'<script>(()=>{','<script>(()=>{function carry(){return fetch("/unused")}'+' '.repeat(1600)))).toThrow('toBeLessThanOrEqual')});
+function checkboxPageBytes(s){const script=[...s.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(([,js])=>js).join('');expect(script).not.toBe('');const row=Bun.TOML.parse(readFileSync(resolve(import.meta.dir,'../ratchets/native_checkbox_page.toml'),'utf8')).native_checkbox_page;const size=Buffer.byteLength(script);expect(size).toBeLessThanOrEqual(row.raw);return row.raw-size}
+test('release whole checkbox script stays under its publication ratchet',()=>{const html=readFileSync(resolve(temp,'one-checkbox-release.html'),'utf8'),spare=checkboxPageBytes(html);expect(()=>checkboxPageBytes(once(html,'<script>(()=>{','<script>(()=>{'+' '.repeat(spare+1)))).toThrow('toBeLessThanOrEqual')});
 for(const mode of ['release','development'])test(`${mode} the whole one-checkbox page handles real input without transport effects`,()=>page('one-checkbox',mode,async(e,send)=>{await click(e,send);expect(await e(`document.querySelector('input').checked`)).toBe(true);await e(`document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('input').checked`)).toBe(false);expect(await e('controlRequests')).toBe(0)},s=>once(s,'<script>(()=>{','<script>(()=>{globalThis.controlRequests=0;const controlFetch=fetch;globalThis.fetch=(...args)=>{controlRequests++;return controlFetch(...args)};')));
 
 async function flatAccepted(n,mode,seed=false){return page(`flat-accepted-${n}`,mode,async(e,send)=>{await e(`flatWork.rows=flatWork.scans=flatWork.repairs=flatWork.unrelated=0;globalThis.flatStart=performance.now();document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('input').checked`)).toBe(true);expect(await e(`document.querySelectorAll('[data-testid=retained]').length`)).toBe(n);return e(`({...flatWork,ms:performance.now()-flatStart})`)},s=>flatProbe(s,seed))}
@@ -361,27 +369,28 @@ test('the unread input listener is omitted when every controlled node has a read
  }
 });
 async function endpoints(e,send,i){const expected=JSON.parse(readFileSync(resolve(temp,'endpoint-oracle.json'),'utf8'))[i];await e(`document.querySelector('input').focus()`);for(const [at,name,number] of [[0,'Home',36],[1,'End',35]]){await key(send,name,name,number);expect(await e(`Number(document.querySelector('[data-testid=accepted]').textContent)`)).toBe(expected[at])}}
-for(const mode of ['release','development'])test(`${mode} regression subnanodecimal range endpoints agree with the runner`,async()=>{for(const i of [0,1,2])await page(`endpoint-${i}`,mode,(e,send)=>endpoints(e,send,i))});
+for(const mode of ['release','development'])test(`${mode} stepped range endpoints agree with the runner`,async()=>{for(const i of [0,1,2,3])await page(`endpoint-${i}`,mode,(e,send)=>endpoints(e,send,i))});
 
 async function endpointHome(e,send){const expected=JSON.parse(readFileSync(resolve(temp,'endpoint-oracle.json'),'utf8'))[0][0];await e(`document.querySelector('input').focus()`);await key(send,'Home','Home',36);expect(await e(`Number(document.querySelector('[data-testid=accepted]').textContent)`)).toBe(expected)}
 for(const mode of ['release','development'])test(`${mode} regression Home retains the subnanodecimal minimum`,()=>page('endpoint-0',mode,endpointHome));
 
-async function numericOracle(e){const rows=JSON.parse(readFileSync(resolve(temp,'numeric-oracle.json'),'utf8'));expect(rows.length).toBeGreaterThanOrEqual(49);expect(await e(`(${JSON.stringify(rows)}).map(row=>controlNumberProbe(...row.slice(0,4)))`)).toEqual(rows.map(row=>row[4]))}
-for(const mode of ['release','development'])test(`${mode} complete range reader operation agrees with 49 runner cases`,()=>page('range-decimal',mode,numericOracle,exposeNumber));
+async function numericOracle(e){const rows=JSON.parse(readFileSync(resolve(temp,'numeric-oracle.json'),'utf8'));expect(rows.length).toBe(55);expect(await e(`(${JSON.stringify(rows)}).map(row=>controlNumberProbe(...row.slice(0,4)))`)).toEqual(rows.map(row=>row[4]))}
+for(const mode of ['release','development'])test(`${mode} complete range reader operation agrees with 55 cases`,()=>page('range-decimal',mode,numericOracle,exposeNumber));
 
 const numericSeeds=[
  ['initial clamp','clamped=Math.min(hi,Math.max(lo,Number(value)))','clamped=Number(value)'],
- ['step snapping','let snapped=lo+Math.floor((clamped-lo)/size+0.5)*size;','let snapped=clamped;'],
- ['upper step','if(snapped>hi)snapped-=size;',''],
- ['decimal rounding','const tidy=Math.round(Math.abs(snapped)*1e9)/1e9*Math.sign(snapped);','const tidy=snapped;'],
- ['final clamp','return Math.min(hi,Math.max(lo,tidy));','return tidy;'],
- ['any precision',"if(step?.toLowerCase()==='any')return clamped;",'']
+ ['step snapping','let x=lo+Math.floor((clamped-lo)/size+0.5)*size;','let x=clamped;'],
+ ['upper step','if(x>hi&&(round(x)!==hi||round(lo)!==lo||round(size)!==size))x-=size;',''],
+ ['endpoint rounding','&&(round(x)!==hi||round(lo)!==lo||round(size)!==size)',''],
+ ['decimal rounding','const round=x=>Math.round(Math.abs(x)*1e9)/1e9*Math.sign(x);','const round=x=>x;'],
+ ['final clamp','return Math.min(hi,Math.max(lo,round(x)));','return round(x);'],
+ ['any precision',"if(/^any$/i.test(step))return clamped;",'']
 ];
 for(const mode of ['release','development'])for(const [name,anchor,replacement] of numericSeeds)test(`${mode} missing range ${name} fails the runner comparison`,async()=>{await expect(page('range-decimal',mode,numericOracle,s=>exposeNumber(once(s,anchor,replacement)))).rejects.toThrow('toEqual')});
-function numberWorkProbe(s,excess=false){s=once(s,'function controlNumber(value,step,min,max){','function controlNumber(value,step,min,max){if(globalThis.numberWork)numberWork.conversions++;');s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.numberWork)numberWork.reads++;');s=once(s,'function turn(body){','function turn(body){if(globalThis.numberWork)numberWork.turns++;');if(excess)s=once(s,'return Math.min(hi,Math.max(lo,tidy));','if(!globalThis.numberSeed){globalThis.numberSeed=true;try{controlNumber(value,step,min,max)}finally{globalThis.numberSeed=false}}return Math.min(hi,Math.max(lo,tidy));');return s}
+function numberWorkProbe(s,excess=false){s=once(s,'function controlNumber(value,step,min,max){','function controlNumber(value,step,min,max){if(globalThis.numberWork)numberWork.conversions++;');s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.numberWork)numberWork.reads++;');s=once(s,'function turn(body){','function turn(body){if(globalThis.numberWork)numberWork.turns++;');if(excess)s=once(s,'return Math.min(hi,Math.max(lo,round(x)));','if(!globalThis.numberSeed){globalThis.numberSeed=true;try{controlNumber(value,step,min,max)}finally{globalThis.numberSeed=false}}return Math.min(hi,Math.max(lo,round(x)));');return s}
 function numberFails(r){return r.conversions!==2||r.reads!==2||r.turns!==2}
 for(const mode of ['release','development'])test(`${mode} range endpoints convert once per reader beside 8 and 64 controls`,async()=>{for(const n of [8,64])for(const seed of [false,true]){const result=await page(`endpoint-0-${n}`,mode,async(e,send)=>{await e(`globalThis.numberWork={conversions:0,reads:0,turns:0};globalThis.numberStart=performance.now()`);await endpoints(e,send,0);return e(`({...numberWork,ms:performance.now()-numberStart})`)},s=>numberWorkProbe(s,seed));expect(numberFails(result),JSON.stringify(result)).toBe(seed);if(!seed)console.info(`NUMBER_WORK_${mode}_${n}=`+JSON.stringify(result))}});
-for(const mode of ['release','development'])test(`${mode} range endpoints agree live and rebuilt before and after activation`,async()=>{const read=e=>e(`({value:document.querySelector('input').value,model:document.querySelector('[data-testid=accepted]').textContent})`);for(const i of [0,1,2]){const live=await page(`endpoint-${i}`,mode,async(e,send)=>{await endpoints(e,send,i);return read(e)});for(const cold of [false,true])expect(live).toEqual(await page(`endpoint-rebuilt-${i}`,mode,read,s=>cold?s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,''):s))}});
+for(const mode of ['release','development'])test(`${mode} range endpoints agree live and rebuilt before and after activation`,async()=>{const read=e=>e(`({value:document.querySelector('input').value,model:document.querySelector('[data-testid=accepted]').textContent})`);for(const i of [0,1,2,3]){const live=await page(`endpoint-${i}`,mode,async(e,send)=>{await endpoints(e,send,i);return read(e)});for(const cold of [false,true])expect(live).toEqual(await page(`endpoint-rebuilt-${i}`,mode,read,s=>cold?s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,''):s))}});
 
 for(const mode of ['release','development'])test(`${mode} missing observed range bounds fails the native Home regression`,async()=>{await expect(page('endpoint-0',mode,endpointHome,s=>once(s,'step:n.step,min:n.min,max:n.max','step:n.step'))).rejects.toThrow('1e-10')});
 
@@ -395,24 +404,16 @@ async function countInList(e,send,windowed=false){
  if(windowed)await e('new Promise(resolve=>requestAnimationFrame(resolve))');
  expect(await listCount(e)).toBe('1');
 }
-function copiedLeaf(s){
- const row=s.match(/kept\('n7',k,\[(?:hostStyles,)?s0\],.+?(?=,kept\('n8')/)?.[0];
- expect(row).toContain('"count"');
- const kept=row.includes('[hostStyles,s0]')?'hostStyles':'';
- const inputs=kept?`${kept},s0`:'s0';
- const leaf=once(row,`kept('n7',k,[${inputs}],`,`leaf('n7',k,()=>[${inputs}],`).slice(0,-1)+',[0])';
- s=once(once(s,'const leafInputs=[1];','const leafInputs=[0,1];'),row,leaf);
- for(const n of ['n0','n6'])s=once(s,`kept('${n}',k,[${inputs}],`,`kept('${n}',k,[${kept}],`);
- return s;
-}
+// A virtual list copies its rows, so each row names what it reads.
+const unreadCounter=s=>once(s,"kept('n7',k,[s0,","kept('n7',k,[");
 for(const mode of ['release','development']){
  test(`${mode} counter directly in a copied list row updates and agrees with a cold rebuild`,async()=>{
   await page('list-counter',mode,countInList);
   await page('list-counter-styled',mode,(e,send)=>countInList(e,send,true));
   for(const mutate of [undefined,coldMarkup])expect(await page('list-counter-rebuilt',mode,listCount,mutate)).toBe('1');
  });
- test(`${mode} subscribing a copied list row freezes the counter`,async()=>{
-  await expect(page('list-counter',mode,countInList,copiedLeaf)).rejects.toThrow('Received: "0"');
+ test(`${mode} a copied list row that does not name the counter freezes it`,async()=>{
+  await expect(page('list-counter-styled',mode,(e,send)=>countInList(e,send,true),unreadCounter)).rejects.toThrow('Received: "0"');
  });
 }
 
@@ -469,8 +470,8 @@ const rangeState=e=>e(`({
  value:document.querySelector('input').value
 })`);
 const legacyNumber=s=>once(s,
- "const number=(s,f)=>/^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?$/i.test(s)&&Number.isFinite(+s)?+s:f;",
- "const number=(s,f)=>s&&Number.isFinite(+s)?+s:f;");
+ "const number=(s,f)=>/^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?$/i.test(s)&&isFinite(s)?+s:f;",
+ "const number=(s,f)=>s&&isFinite(s)?+s:f;");
 for(const mode of ['release','development']){
  test(`${mode} native range with hexadecimal step advances by one and agrees with a rebuild`,async()=>{
   const live=await page('range-hex',mode,hexStep);
@@ -488,6 +489,7 @@ function retiredProbe(s){
 async function retiredRoute(e,send,n){
  await click(e,send);
  expect(await e("document.querySelector('input').checked")).toBe(true);
+ await e('import(regionPress).then(()=>{})');
  await click(e,send,'[data-testid=next]');
  await fixtureReady({evaluate:e},'live route',"location.pathname==='/next' && !!document.querySelector('[data-testid=mount]')");
  const result=await e(`(()=>{

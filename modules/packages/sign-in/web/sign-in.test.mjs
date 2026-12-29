@@ -203,6 +203,28 @@ describe("@exact/sign-in web adapters (P9 slices + combined)", () => {
     spoof.destroy();
   });
 
+  test("a person who leaves Apple's popup cancels the sign-in; another SDK error passes through", async () => {
+    // Sign in with Apple JS rejects with a plain `SignInErrorI`: `{ error }`, no `code`.
+    let reason;
+    const session = createAppleSignInSession({
+      appleClientId: "com.exact.notes",
+      allowedOrigin: "https://app.exact.example",
+      window: {
+        location: { origin: "https://app.exact.example" },
+        AppleID: { auth: { signIn: () => Promise.reject(reason) } },
+      },
+    });
+    for (const error of ["popup_closed_by_user", "user_cancelled_authorize"]) {
+      reason = { error };
+      await expect(session.signInWithApple({ nonce: "fresh-web-nonce-0123456789" })).rejects.toMatchObject({
+        code: "Cancelled",
+      });
+    }
+    reason = { error: "invalid_client" };
+    await expect(session.signInWithApple({ nonce: "fresh-web-nonce-0123456789" })).rejects.toBe(reason);
+    session.destroy();
+  });
+
   test("seeded: Google prompt dismissal settles and a retry can start; destroy settles a hung attempt", async () => {
     const rawNonce = "fresh-web-nonce-gis-0123456789";
     let config;
@@ -329,6 +351,43 @@ describe("@exact/sign-in web adapters (P9 slices + combined)", () => {
       expect(prompts).toBe(0);
       session.destroy();
     }
+  });
+
+  test("a cancelled call ends its attempt, and the next one can start at once", async () => {
+    const nonce = "fresh-web-nonce-0123456789", origin = "https://app.exact.example";
+    const outcome = (call) =>
+      Promise.race([call.then((answer) => answer.userId, (error) => error.code), Bun.sleep(500).then(() => "pending")]);
+    let answers = false;
+    const providerBridge = {
+      authenticate: ({ provider, hashedNonce }) => answers
+        ? Promise.resolve({ origin, identityToken: makeJwt({ sub: provider, nonce: hashedNonce }) })
+        : new Promise(() => {}),
+    };
+    const context = { appleClientId: "a", googleClientId: "g", allowedOrigin: origin, providerBridge };
+    const google = createGoogleSignInSession(context), apple = createAppleSignInSession(context);
+    const both = createSignInSession(context);
+    for (const [id, signIn, other = signIn] of [
+      ["google", google.signInWithGoogle],
+      ["apple", apple.signInWithApple],
+      ["google", both.signInWithGoogle, both.signInWithApple],
+      ["apple", both.signInWithApple, both.signInWithGoogle],
+    ]) {
+      answers = false;
+      const first = new AbortController(), second = new AbortController();
+      const held = signIn({ nonce }, first.signal);
+      expect(await outcome(signIn({ nonce }))).toBe("Busy");
+      first.abort();
+      answers = true;
+      const next = signIn({ nonce }, second.signal);
+      expect(await outcome(held)).toBe("Cancelled");
+      expect(await outcome(other({ nonce }))).toBe("Busy");
+      expect(await outcome(next)).toBe(id);
+      // The page may cancel a call while the package loads, and start the next one in the same turn.
+      const late = signIn({ nonce }, first.signal), again = signIn({ nonce });
+      expect(await outcome(late)).toBe("Cancelled");
+      expect(await outcome(again)).toBe(id);
+    }
+    for (const session of [google, apple, both]) session.destroy();
   });
 
   test("seeded: an Apple destroy() after the nonce digest settles opens no sheet", async () => {

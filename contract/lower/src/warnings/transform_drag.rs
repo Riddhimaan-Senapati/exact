@@ -32,33 +32,6 @@ impl Element<'_> {
     }
 }
 
-fn rows(tag: &str, attrs: &[Attr], styles: &[StyleDecl]) -> Option<Vec<Attr>> {
-    let unwritten: Vec<_> = crate::tags::tag(tag)?
-        .fixed_styles
-        .iter()
-        .map(|(id, value)| (*id, Expr::Str((*value).into(), Span::default())))
-        .collect();
-    let class = crate::class::rows(
-        attrs,
-        &|name| {
-            styles
-                .iter()
-                .find(|s| s.name == name)
-                .map(|s| s.attrs.as_slice())
-        },
-        &unwritten,
-    )
-    .ok()?
-    .map(|(_, rows)| rows)
-    .unwrap_or_default();
-    Some(
-        class
-            .into_iter()
-            .chain(attrs.iter().filter(|a| a.name != "class").cloned())
-            .collect(),
-    )
-}
-
 fn walk<'a>(
     view: &'a [Node],
     styles: &'a [StyleDecl],
@@ -76,7 +49,7 @@ fn walk<'a>(
                 span,
                 ..
             } => {
-                let rows = rows(tag, attrs, styles);
+                let rows = super::styled_attrs(tag, attrs, styles);
                 path.push(Element {
                     tag,
                     rows,
@@ -214,7 +187,9 @@ impl StaticStyle {
         if !defaults_known {
             this.unknown = StyleMask::ALL;
         }
-        let boxed = crate::box_transform::lower(tag, false, rows).ok().flatten();
+        let boxed = crate::box_transform::lower(tag, false, rows, false)
+            .ok()
+            .flatten();
         let attrs = boxed.as_deref().unwrap_or(rows);
         for attr in attrs {
             if contract_syntax::state::state_of(&attr.name).is_some() {
@@ -234,7 +209,8 @@ impl StaticStyle {
             }
         }
         // A state part may replace a base row at runtime, regardless of source order.
-        for attr in attrs {
+        let own = |a: &&Attr| contract_syntax::state::child_of(&a.name).is_none();
+        for attr in attrs.iter().filter(own) {
             if let Some((_, name)) = contract_syntax::state::state_of(&attr.name) {
                 let row = Attr {
                     name: name.into(),
@@ -300,7 +276,16 @@ impl StaticStyle {
         if self.known(StyleId::Rotate) && s.rotate != 0.0 {
             out.push("has rotation; write `rotate=0` and put the rotation on a child outside the handle's path".into());
         }
-        if self.known(StyleId::Scale) && (s.scale <= 0.0 || !target && s.scale != 1.0) {
+        if self.known(StyleId::Transform) && !s.transform.0.is_empty() {
+            out.push(
+                "has a `transform` list; put the list on a child outside the handle's path".into(),
+            );
+        }
+        if self.known(StyleId::Scale)
+            && (s.scale.x <= 0.0
+                || s.scale.y <= 0.0
+                || !target && (s.scale.x, s.scale.y) != (1.0, 1.0))
+        {
             out.push(if target {
                 "needs a positive scale; write `scale=1`".into()
             } else {
@@ -347,13 +332,21 @@ impl StaticStyle {
             }
             for (ids, auto, name) in [
                 (
-                    [MarginTop, MarginRight, MarginBottom, MarginLeft],
+                    [
+                        MarginTop,
+                        MarginRight,
+                        MarginBottom,
+                        MarginLeft,
+                        MarginInlineStart,
+                        MarginInlineEnd,
+                    ]
+                    .as_slice(),
                     false,
                     "margin",
                 ),
-                ([Top, Right, Bottom, Left], true, "inset"),
+                ([Top, Right, Bottom, Left].as_slice(), true, "inset"),
             ] {
-                if ids.into_iter().any(|id| {
+                if ids.iter().any(|&id| {
                     self.dimension(id).is_some_and(|d| {
                         !matches!(d, Dimension::Points(0.0) | Dimension::Percent(0.0))
                             && !(auto && d == Dimension::Auto)
@@ -372,15 +365,21 @@ impl StaticStyle {
                 }
             }
         }
-        if [PaddingTop, PaddingRight, PaddingBottom, PaddingLeft]
-            .into_iter()
-            .any(|id| {
-                // A negative padding lays out as zero, as `zero_insets` admits.
-                self.dimension(id).is_some_and(
-                    |d| !matches!(d, Dimension::Points(v) | Dimension::Percent(v) if v <= 0.0),
-                )
-            })
-        {
+        if [
+            PaddingTop,
+            PaddingRight,
+            PaddingBottom,
+            PaddingLeft,
+            PaddingInlineStart,
+            PaddingInlineEnd,
+        ]
+        .into_iter()
+        .any(|id| {
+            // A negative padding lays out as zero, as `zero_insets` admits.
+            self.dimension(id).is_some_and(
+                |d| !matches!(d, Dimension::Points(v) | Dimension::Percent(v) if v <= 0.0),
+            )
+        }) {
             out.push("needs zero effective padding; write `padding=0`".into());
         }
         for ((width, style), effective) in [

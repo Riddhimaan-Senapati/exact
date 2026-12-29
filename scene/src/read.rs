@@ -4,6 +4,7 @@
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::*;
+use exact_sort::SmallSort;
 
 /// Each scroller's live offset, which the platform owns while it scrolls.
 pub type Offset<'a> = &'a dyn Fn(u32) -> (f32, f32);
@@ -15,7 +16,7 @@ pub(crate) fn input_read<T>(facts: Option<&Facts>, read: impl FnOnce() -> T) -> 
     read()
 }
 
-// An active sheet ends authored inheritance after its own flag.
+// A modal ends authored inheritance after its own flag.
 pub(crate) fn inert_at(blocked: bool, modal: impl FnOnce() -> bool) -> Option<bool> {
     if blocked {
         Some(true)
@@ -23,6 +24,24 @@ pub(crate) fn inert_at(blocked: bool, modal: impl FnOnce() -> bool) -> Option<bo
         Some(false)
     } else {
         None
+    }
+}
+
+/// What a walk from the roots carries into the children of a node.
+#[derive(Clone, Copy, Default)]
+struct Above {
+    inert: bool,
+    /// A native bar draws in place of this part of the scene.
+    #[cfg(exact_native)]
+    barred: bool,
+}
+
+impl Above {
+    fn barred(self) -> bool {
+        #[cfg(exact_native)]
+        return self.barred;
+        #[cfg(not(exact_native))]
+        false
     }
 }
 
@@ -63,6 +82,17 @@ impl PartialEq for StackEntry<'_> {
 }
 
 impl Snapshot {
+    /// Number of live nodes, including those without a platform view.
+    #[doc(hidden)]
+    pub fn node_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The node at a place in the store, whose order has no meaning.
+    pub fn item_at(&self, place: usize) -> Option<&Item> {
+        self.items.at(place)
+    }
+
     pub fn item(&self, node: u32) -> Option<&Item> {
         self.items.get(&node)
     }
@@ -70,6 +100,11 @@ impl Snapshot {
     /// Scene roots in structural order, including covered entries.
     pub fn roots(&self) -> &[u32] {
         &self.roots
+    }
+
+    /// The padding edge in the displayed border box.
+    pub fn padding_edge(&self, node: u32) -> [f64; 2] {
+        self.row::<Paint>(node).map_or([0.; 2], |(paint, _)| [paint.left.into(), paint.top.into()])
     }
 
     /// The node's parent; none for a root.
@@ -147,8 +182,14 @@ impl Snapshot {
 
     /// The applied tables, in preorder, as a fresh walk would make them.
     pub fn tables(&self) -> Tables {
-        let ids = self.roots.iter().flat_map(|&r| self.preorder(r, false));
-        let items = ids.map(|n| self.items[&n].clone()).collect();
+        let mut items = Vec::with_capacity(self.items.len());
+        let mut stack = Vec::new();
+        for &r in &self.roots {
+            self.walk_preorder_with(r, false, &mut stack, &mut |_| {}, &mut |item| {
+                items.push(item.clone());
+                true
+            });
+        }
         Tables { roots: self.roots.clone(), items, sides: self.sides.clone() }
     }
 
@@ -163,6 +204,11 @@ impl Snapshot {
     pub fn tier(&self, node: u32, host: Host) -> Option<Tier> {
         let n = self.items.get(&node)?.node;
         Some(self.sides.tier(node, host, Kind::of(n.kind)?.tier(host, n.flags)))
+    }
+
+    /// Whether the node is `display: none`: it and its subtree draw nothing.
+    pub fn display_none(&self, node: u32) -> bool {
+        self.row::<Authored>(node).is_some_and(|(r, _)| r.state & state::DISPLAYNONE != 0)
     }
 
     /// The accessible name: the authored label, else, for a role named by its content, its
@@ -180,16 +226,17 @@ impl Snapshot {
         if let Some((_, label)) = self.row::<Label>(node) {
             return Some(label.clone());
         }
+        let mut first_part: Option<&str> = None;
         let mut name = String::new();
         if !self.role(node)?.from_content() {
             return Some(name);
         }
         let mut in_paragraph = false;
-        self.walk_preorder(node, live, &mut || {}, &mut |item| {
+        self.walk_preorder(node, live, &mut |_| {}, &mut |item| {
             let id = item.node.node;
-            if id != node
-                && self.row::<Authored>(id).is_some_and(|(r, _)| r.state & state::HIDDEN != 0)
-            {
+            let hidden =
+                |(r, _): &(Authored, _)| r.state & (state::HIDDEN | state::DISPLAYNONE) != 0;
+            if id != node && self.row::<Authored>(id).is_some_and(hidden) {
                 return false;
             }
             let text = item.node.kind == Kind::Text as u32;
@@ -200,18 +247,30 @@ impl Snapshot {
                     .parent(id)
                     .and_then(|p| self.item(p))
                     .is_some_and(|parent| parent.node.kind == Kind::Text as u32);
-            let label = self.row::<Label>(id).map(|(_, s)| s);
-            if let Some(part) =
-                label.or_else(|| self.row::<Text>(id).map(|(_, s)| s)).filter(|s| !s.is_empty())
+            let label = self.row::<Label>(id).map(|(_, s)| s.as_str());
+            if let Some(part) = label
+                .or_else(|| self.row::<Text>(id).map(|(_, s)| s.as_str()))
+                .filter(|s| !s.is_empty())
             {
-                if !in_paragraph && !name.is_empty() {
-                    name.push(' ');
+                if name.is_empty() && first_part.is_none() {
+                    first_part = Some(part);
+                } else {
+                    if let Some(first) = first_part.take() {
+                        name.reserve((first.len() + 1 + part.len()).max(64));
+                        name.push_str(first);
+                    }
+                    if !in_paragraph {
+                        name.push(' ');
+                    }
+                    name.push_str(part);
                 }
-                name.push_str(part);
                 in_paragraph = text;
             }
             label.is_none()
         });
+        if let Some(first) = first_part {
+            return Some(String::from(first));
+        }
         Some(name)
     }
 
@@ -228,7 +287,14 @@ impl Snapshot {
     }
 
     pub(crate) fn inert_reading(&self, node: u32, facts: Option<&Facts>, inherits: bool) -> bool {
-        self.inert_reading_skipping(node, facts, inherits, self.has_coverage(), None)
+        self.inert_reading_skipping(
+            node,
+            facts,
+            inherits,
+            self.has_coverage(),
+            None,
+            Self::inert_boundary,
+        )
     }
 
     fn inert_reading_skipping(
@@ -238,17 +304,18 @@ impl Snapshot {
         mut inherits: bool,
         coverage: bool,
         skip_table_cover: Option<u32>,
+        boundary: impl Fn(&Self, u32) -> bool,
     ) -> bool {
         let mut at = Some(node);
         while let Some(id) = at.filter(|_| coverage || inherits) {
-            if coverage && self.covered_at(id, facts, skip_table_cover) {
+            if coverage && self.covered_at(node, id, facts, skip_table_cover) {
                 return true;
             }
             if inherits {
                 let own = input_read(facts, || {
                     self.item(id).is_some_and(|i| i.node.flags & flag::AUTHOREDINERT != 0)
                 });
-                match inert_at(own, || self.modals.contains(&id)) {
+                match inert_at(own, || boundary(self, id)) {
                     Some(true) => return true,
                     Some(false) => inherits = false,
                     None => {}
@@ -264,7 +331,8 @@ impl Snapshot {
         self.inert_reading(node, None, false)
     }
 
-    /// Nodes where a cover starts. Retained trees can hide the subtree at its root.
+    /// Nodes where a cover starts. A retained tree can hide the subtree there. Where native bars
+    /// cover a header, the subtree can hold a dialog or popover that stays uncovered.
     pub fn cover_roots(&self) -> impl Iterator<Item = u32> + '_ {
         let roots = self.covered.iter().copied();
         #[cfg(exact_native)]
@@ -274,24 +342,174 @@ impl Snapshot {
         roots
     }
 
-    /// Authored inertness, including inheritance across the tree up to a sheet boundary.
+    /// Whether an uncovered sheet, full screen or page inside one starts at `node`.
+    pub fn modal_root(&self, node: u32) -> bool {
+        self.modals.contains(&node)
+    }
+
+    /// The presenter gates closed dialogs separately. Inline alerts and
+    /// popovers still inherit from their position in the document.
+    #[cfg(exact_native)]
+    pub fn modal_dialog(&self, node: u32) -> bool {
+        let Some((dialog, _)) = self.row::<Dialog>(node) else { return false };
+        if dialog.commanded == 0 {
+            return false;
+        }
+        #[cfg(any(exact_popovers, all(exact_android_canvas, not(exact_core_product))))]
+        if dialog.kind == 3 && !self.modal_panels.is_empty() {
+            return self
+                .item(node)
+                .is_some_and(|i| self.modal_panels.contains(&(node, i.node.generation)));
+        }
+        dialog.kind != 3
+    }
+
+    /// A batch can close a dialog and reopen it in a different mode.
+    /// Test the candidate presentation against the current ancestors.
+    #[cfg(exact_native)]
+    pub fn dialog_can_open(&self, node: u32, modal: bool) -> bool {
+        self.row::<Dialog>(node).is_some_and(|(d, _)| d.commanded != 0)
+            && !self.inert_reading_skipping(
+                node,
+                None,
+                self.has_authored_inert(),
+                self.has_coverage(),
+                None,
+                |s, id| if id == node { modal } else { s.inert_boundary(id) },
+            )
+    }
+
+    /// A dialog with a popover attribute can be shown either way. Only its
+    /// presenter knows which command opened this generation.
+    #[cfg(any(exact_popovers, all(exact_android_canvas, not(exact_core_product))))]
+    pub fn set_modal_panels(&mut self, panels: Vec<(u32, u32)>) -> bool {
+        if self.modal_panels == panels {
+            return false;
+        }
+        self.modal_panels = panels;
+        true
+    }
+
+    /// Modal openings of nodes also eligible for popover presentation.
+    #[cfg(exact_native)]
+    pub fn modal_panels(&self) -> &[(u32, u32)] {
+        #[cfg(exact_popovers)]
+        return &self.modal_panels;
+        #[cfg(not(exact_popovers))]
+        &[]
+    }
+
+    #[cfg(exact_native)]
+    pub fn set_modal_panel(&mut self, _node: u32, _modal: bool) -> bool {
+        #[cfg(exact_popovers)]
+        {
+            let panel = self.item(_node).filter(|_| _modal).map(|i| (_node, i.node.generation));
+            if panel.is_some_and(|key| self.modal_panels.contains(&key)) {
+                return false;
+            }
+            let n = self.modal_panels.len();
+            self.modal_panels.retain(|&(node, _)| node != _node);
+            self.modal_panels.extend(panel);
+            panel.is_some() || n != self.modal_panels.len()
+        }
+        #[cfg(not(exact_popovers))]
+        false
+    }
+
+    fn inert_boundary(&self, node: u32) -> bool {
+        #[cfg(exact_native)]
+        if self.modal_dialog(node) {
+            return true;
+        }
+        self.modal_root(node)
+    }
+
+    fn has_inert_boundaries(&self) -> bool {
+        #[cfg(exact_native)]
+        if !self.rows::<Dialog>().is_empty() {
+            return true;
+        }
+        !self.modals.is_empty()
+    }
+
+    /// Authored inertness, including inheritance up to a modal boundary.
     pub fn authored_inert(&self, node: u32) -> bool {
-        self.inert_reading_skipping(node, None, self.has_authored_inert(), false, None)
+        self.authored_inert_with(node, |_| false)
+    }
+
+    /// A companion presenter supplies the modal roots absent from the scene tables.
+    pub fn authored_inert_with(&self, node: u32, dialog: impl Fn(u32) -> bool) -> bool {
+        self.inert_reading_skipping(node, None, self.has_authored_inert(), false, None, |s, id| {
+            s.inert_boundary(id) || dialog(id)
+        })
     }
 
     fn has_coverage(&self) -> bool {
         self.has_covered() || !self.covered.is_empty()
     }
 
-    fn covered_at(&self, id: u32, facts: Option<&Facts>, _skip: Option<u32>) -> bool {
+    /// Whether a cover that starts at `id` reaches `node`, which is `id` or inside it.
+    fn covered_at(&self, node: u32, id: u32, facts: Option<&Facts>, _skip: Option<u32>) -> bool {
         #[cfg(exact_native)]
         if _skip != Some(id)
             && (facts.is_some() || self.has_covered())
-            && input_read(facts, || self.row::<Covered>(id)).is_some_and(|(r, _)| r.whole != 0)
+            && input_read(facts, || self.bar_replaces(id))
+            && !self.layer_between(node, id, facts)
         {
             return true;
         }
+        let _ = node;
         input_read(facts, || self.covered.contains(&id))
+    }
+
+    /// Whether a native bar draws in place of `id`.
+    #[cfg(exact_native)]
+    pub(crate) fn bar_replaces(&self, id: u32) -> bool {
+        self.row::<Covered>(id).is_some_and(|(r, _)| r.whole != 0)
+    }
+
+    /// Whether a dialog or popover inside `bar` holds `node`. It is presented over the page,
+    /// so the bar that replaces the place where it is written does not cover it. Only its
+    /// presenter knows whether it is open, as for one written elsewhere in the page.
+    #[cfg(exact_native)]
+    fn layer_between(&self, node: u32, bar: u32, facts: Option<&Facts>) -> bool {
+        !self.rows::<Dialog>().is_empty()
+            && core::iter::successors(Some(node), |&id| input_read(facts, || self.parent(id)))
+                .take_while(|&id| id != bar)
+                .any(|id| input_read(facts, || self.is_layer(id)))
+    }
+
+    /// An inline dialog, which no command opens, is drawn where it is written.
+    #[cfg(exact_native)]
+    fn is_layer(&self, id: u32) -> bool {
+        self.row::<Dialog>(id).is_some_and(|(dialog, _)| dialog.commanded != 0)
+    }
+
+    /// Whether a walk that found `above` around `id` is under a native bar at `id`. None
+    /// leaves out the whole subtree, which holds no layer.
+    #[cfg(exact_native)]
+    fn barred_in_walk(&self, id: u32, above: bool) -> Option<bool> {
+        let barred = (above || self.has_covered() && self.bar_replaces(id)) && !self.is_layer(id);
+        (!barred || !self.rows::<Dialog>().is_empty()).then_some(barred)
+    }
+
+    #[cfg(exact_native)]
+    fn presenter_blocked(&self) -> bool {
+        if self.modals.is_empty() {
+            return false;
+        }
+        #[cfg(not(exact_core_no_std))]
+        if let Some(index) = &self.entry_index {
+            return index.mode().2.is_some();
+        }
+        self.rows::<crate::Entry>()
+            .values()
+            .any(|(row, _)| self.modals.contains(&row.node) && !row.presenter_live())
+    }
+
+    /// A disabled bar control remains discoverable until its presenter is covered.
+    pub fn native_chrome_control_exposed(&self, id: u32) -> bool {
+        self.is_native_chrome_item(id, None, true)
     }
 
     /// Whether `node` is an active tab control projected onto a native `UITabBarController`
@@ -299,15 +517,15 @@ impl Snapshot {
     /// button projected onto a native `UINavigationBar` `UIBarButtonItem` (`Table::ChromeItem`
     /// under a visible `Table::Chrome`). Skips ONLY the bar's own native-chrome cover while
     /// preserving authored `inert`, open modals, and any other cover.
-    fn is_native_chrome_item(&self, id: u32, facts: Option<&Facts>) -> bool {
+    fn is_native_chrome_item(&self, id: u32, facts: Option<&Facts>, allow_disabled: bool) -> bool {
         #[cfg(exact_native)]
         {
             if let Some((item, _)) = input_read(facts, || self.row::<crate::TabBarItem>(id)) {
                 if let Some((bar, _)) = input_read(facts, || self.row::<crate::TabBar>(item.bar)) {
                     let bar_visible = bar.hidden == 0;
                     let enabled = item.flags & (1 << 1) == 0;
-                    let modal_open = !self.modals.is_empty();
-                    if !bar_visible || !enabled || modal_open {
+                    let modal_open = self.presenter_blocked();
+                    if !bar_visible || (!enabled && !allow_disabled) || modal_open {
                         return false;
                     }
                     return !self.inert_reading_skipping(
@@ -315,7 +533,13 @@ impl Snapshot {
                         facts,
                         self.authored_inert != 0,
                         self.has_coverage(),
-                        Some(item.bar),
+                        if item.flags & 256 != 0 {
+                            // A sidebar link or action sits under its section's cover.
+                            input_read(facts, || self.parent(id))
+                        } else {
+                            Some(item.bar)
+                        },
+                        Self::inert_boundary,
                     );
                 }
             }
@@ -323,13 +547,19 @@ impl Snapshot {
                 if let Some((chrome, _)) =
                     input_read(facts, || self.row::<crate::Chrome>(item.route))
                 {
-                    let bar_visible = chrome.bar != 2 && chrome.header == item.header;
+                    let bar_visible = if item.flags & (1 << 6) != 0 {
+                        item.flags & (1 << 7) == 0
+                            && input_read(facts, || self.parent(item.header)) == Some(item.route)
+                            && input_read(facts, || self.role(item.header)) == Some(Role::Toolbar)
+                    } else {
+                        chrome.bar != 2 && chrome.header == item.header
+                    };
                     let enabled = item.flags & (1 << 1) == 0;
                     let readout = item.flags & (1 << 5) != 0;
-                    if !bar_visible || !enabled || readout {
+                    if !bar_visible || (!enabled && !allow_disabled) || readout {
                         return false;
                     }
-                    if !self.modals.is_empty() && !self.modals.contains(&item.route) {
+                    if self.presenter_blocked() && !self.modals.contains(&item.route) {
                         return false;
                     }
                     return !self.inert_reading_skipping(
@@ -338,29 +568,26 @@ impl Snapshot {
                         self.authored_inert != 0,
                         self.has_coverage(),
                         Some(item.header),
+                        Self::inert_boundary,
                     );
                 }
             }
         }
-        let _ = (id, facts);
+        let _ = (id, facts, allow_disabled);
         false
     }
 
-    fn authored_in_walk(&self, item: &Item, inherited: bool) -> bool {
+    pub fn authored_in_walk(&self, item: &Item, inherited: bool) -> bool {
         inert_at(item.node.flags & flag::AUTHOREDINERT != 0, || {
-            inherited && self.modals.contains(&item.node.node)
+            inherited && self.inert_boundary(item.node.node)
         })
         .unwrap_or(inherited)
     }
 
-    /// The subtree under `node` in preorder, without inert subtrees when `live`.
-    fn preorder(&self, node: u32, live: bool) -> Vec<u32> {
-        self.preorder_visiting(node, live, &mut || {})
-    }
-
+    #[cfg(test)]
     fn preorder_visiting(&self, node: u32, live: bool, visit: &mut impl FnMut()) -> Vec<u32> {
         let mut out = Vec::new();
-        self.walk_preorder(node, live, visit, &mut |item| {
+        self.walk_preorder(node, live, &mut |_| visit(), &mut |item| {
             out.push(item.node.node);
             true
         });
@@ -373,46 +600,64 @@ impl Snapshot {
         &self,
         node: u32,
         live: bool,
-        visit: &mut impl FnMut(),
+        visit: &mut impl FnMut(usize),
         enter: &mut impl FnMut(&Item) -> bool,
     ) {
-        if live && self.authored_inert != 0 {
-            return self.preorder_live(node, visit, enter);
-        }
-        let mut stack = vec![node];
-        while let Some(id) = stack.pop() {
-            visit();
-            if let Some(item) =
-                self.items.get(&id).filter(|_| !live || !self.covered_at(id, None, None))
-            {
-                if enter(item) {
-                    stack.extend(item.children.iter().rev());
-                }
-            }
-        }
+        let mut stack = Vec::new();
+        self.walk_preorder_with(node, live, &mut stack, visit, enter);
     }
 
-    fn preorder_live(
+    fn walk_preorder_with(
         &self,
         node: u32,
-        visit: &mut impl FnMut(),
+        live: bool,
+        stack: &mut Vec<(u32, Above)>,
+        visit: &mut impl FnMut(usize),
         enter: &mut impl FnMut(&Item) -> bool,
     ) {
-        let parent = self.parent(node);
-        if parent.is_some_and(|id| self.navigation_covered(id)) {
+        let check_inert = live && self.authored_inert != 0;
+        if check_inert && self.navigation_covered(node) {
             return;
         }
-        let inherited = parent.is_some_and(|id| self.inert(id));
-        let mut stack = vec![(node, inherited)];
-        while let Some((id, inherited)) = stack.pop() {
-            visit();
-            let Some(item) = self.item(id).filter(|_| !self.covered_at(id, None, None)) else {
+        // A chain of only children needs no pending siblings. Inertness around `node` does
+        // not change its name.
+        let mut next = Some((node, Above::default()));
+        let mut inline = [(0, Above::default()); 16];
+        let mut len = 0usize;
+        stack.clear();
+        while let Some((id, above)) = next.take().or_else(|| stack.pop()).or_else(|| {
+            len = len.checked_sub(1)?;
+            Some(inline[len])
+        }) {
+            visit(stack.capacity());
+            let Some(item) = self.item(id).filter(|_| !live || !self.covered.contains(&id)) else {
                 continue;
             };
-            let inert = self.authored_in_walk(item, inherited);
-            let descend = if inert { !self.modals.is_empty() } else { enter(item) };
+            #[cfg(exact_native)]
+            let Some(barred) =
+                (if live { self.barred_in_walk(id, above.barred) } else { Some(false) })
+            else {
+                continue;
+            };
+            let at = Above {
+                inert: check_inert && self.authored_in_walk(item, above.inert),
+                #[cfg(exact_native)]
+                barred,
+            };
+            let descend =
+                if at.inert { self.has_inert_boundaries() } else { at.barred() || enter(item) };
             if descend {
-                stack.extend(item.children.iter().rev().map(|&child| (child, inert)));
+                next = item.children.first().map(|&child| (child, at));
+                let siblings = item.children.iter().skip(1).rev();
+                stack.reserve(siblings.len().saturating_sub(inline.len() - len));
+                for &child in siblings {
+                    if let Some(slot) = inline.get_mut(len) {
+                        *slot = (child, at);
+                        len += 1;
+                    } else {
+                        stack.push((child, at));
+                    }
+                }
             }
         }
     }
@@ -420,18 +665,38 @@ impl Snapshot {
     /// Reading order, which is also sequential focus order: the child lists in preorder,
     /// without inert entries.
     pub fn reading_order(&self) -> Vec<u32> {
-        self.roots.iter().flat_map(|&r| self.preorder(r, true)).collect()
+        self.reading_order_visiting(|| {})
     }
 
     /// Reading order with one observation per traversal step, including covered roots.
     #[doc(hidden)]
     pub fn reading_order_visiting(&self, mut visit: impl FnMut()) -> Vec<u32> {
-        self.roots.iter().flat_map(|&r| self.preorder_visiting(r, true, &mut visit)).collect()
+        let mut out = if !self.has_coverage() && self.authored_inert == 0 {
+            Vec::with_capacity(self.items.len())
+        } else {
+            Vec::new()
+        };
+        let mut stack = Vec::new();
+        for &r in &self.roots {
+            self.walk_preorder_with(r, true, &mut stack, &mut |_| visit(), &mut |item| {
+                out.push(item.node.node);
+                true
+            });
+        }
+        out
     }
 
     /// All nodes in structural reading order, including covered entries for inspection.
     pub fn all_reading_order(&self) -> Vec<u32> {
-        self.roots.iter().flat_map(|&r| self.preorder(r, false)).collect()
+        let mut out = Vec::with_capacity(self.items.len());
+        let mut stack = Vec::new();
+        for &r in &self.roots {
+            self.walk_preorder_with(r, false, &mut stack, &mut |_| {}, &mut |item| {
+                out.push(item.node.node);
+                true
+            });
+        }
+        out
     }
 
     /// A frame in window coordinates before live scrolling or transforms.
@@ -445,40 +710,50 @@ impl Snapshot {
         Some((x, y, n.width, n.height))
     }
 
-    /// The measured first text baseline from the top of the text box, in points.
-    pub fn text_baseline(&self, node: u32) -> Option<f32> {
-        #[cfg(exact_typography)]
-        {
-            self.row::<Text>(node)?;
-            let baseline = self.row::<TextStyle>(node)?.0.baseline;
-            (baseline > 0.).then_some(baseline)
-        }
-        #[cfg(not(exact_typography))]
-        {
-            let _ = node;
-            None
-        }
-    }
-
     /// The intersected scroll clips of ancestors, in window space at offset zero.
     /// A node clips descendants, never its own paint or a sibling's.
     pub fn scroll_clip(&self, node: u32) -> Option<(f32, f32, f32, f32)> {
-        let (mut at, mut clip) = (self.parent(node), None::<(f32, f32, f32, f32)>);
+        if self.rows::<ClipRect>().is_empty() {
+            return None;
+        }
+        // Accumulate origins from the root, as hit testing does. Nothing
+        // below the nearest clip contributes to its window position.
+        let mut inline = [(0., 0., None); 32];
+        let mut len = 0;
+        let mut spill = Vec::new();
+        let mut at = self.parent(node);
         while let Some(id) = at {
-            if let Some((r, _)) = self.row::<ClipRect>(id) {
-                let (x, y, _, _) = self.window_frame(id)?;
-                let rect = (x + r.x, y + r.y, r.width, r.height);
+            at = self.parent(id);
+            let rect = self.row::<ClipRect>(id).map(|(r, _)| r);
+            if len == 0 && rect.is_none() {
+                continue;
+            }
+            let n = &self.item(id)?.node;
+            let entry = (n.x, n.y, rect);
+            if let Some(slot) = inline.get_mut(len) {
+                *slot = entry;
+                len += 1;
+            } else {
+                spill.push(entry);
+            }
+        }
+        let (mut wx, mut wy) = (0.0f32, 0.0f32);
+        let mut clip = None::<(f32, f32, f32, f32)>;
+        for &(nx, ny, rect) in inline[..len].iter().chain(&spill).rev() {
+            wx += nx;
+            wy += ny;
+            if let Some(r) = rect {
+                let next = (wx + r.x, wy + r.y, r.width, r.height);
                 clip = Some(match clip {
-                    None => rect,
+                    None => next,
                     Some((a, b, w, h)) => {
-                        let (left, top) = (a.max(rect.0), b.max(rect.1));
-                        let right = (a + w).min(rect.0 + rect.2).max(left);
-                        let bottom = (b + h).min(rect.1 + rect.3).max(top);
+                        let (left, top) = (a.max(next.0), b.max(next.1));
+                        let right = (a + w).min(next.0 + next.2).max(left);
+                        let bottom = (b + h).min(next.1 + next.3).max(top);
                         (left, top, right - left, bottom - top)
                     }
                 });
             }
-            at = self.parent(id);
         }
         clip
     }
@@ -496,21 +771,56 @@ impl Snapshot {
         self.item(node).is_some_and(|i| takes(i.node.flags) && !self.inert(node))
     }
 
-    /// Preorder with each sibling list stably sorted by the producer's stacking rank.
-    pub fn paint_order(&self) -> Vec<u32> {
-        let mut out = Vec::new();
-        let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
-        while let Some(n) = stack.pop() {
-            out.push(n);
-            stack.extend(self.ordered_children(n).into_iter().rev());
-        }
-        out
+    #[inline]
+    pub(crate) fn paint_rank(&self, node: u32) -> i64 {
+        self.row::<PaintOrder>(node).map_or(0, |(r, _)| r.rank)
     }
 
-    fn ordered_children(&self, node: u32) -> Vec<u32> {
-        let mut children = self.items[&node].children.clone();
-        children.sort_by_key(|&c| self.row::<PaintOrder>(c).map_or(0, |(r, _)| r.rank));
-        children
+    /// Stable sibling ranks and IDs, or `None` when the caller can use the child list directly.
+    pub fn rank_children<'a>(
+        &self,
+        children: &[u32],
+        inline: &'a mut [(i64, u32); 16],
+        spill: &'a mut Vec<(i64, u32)>,
+    ) -> Option<&'a [(i64, u32)]> {
+        if children.len() <= 1 || self.rows::<PaintOrder>().is_empty() {
+            return None;
+        }
+        let ranked = if let Some(out) = inline.get_mut(..children.len()) {
+            for (slot, &child) in out.iter_mut().zip(children) {
+                *slot = (self.paint_rank(child), child);
+            }
+            if out.is_sorted_by_key(|&(rank, _)| rank) {
+                return None;
+            }
+            out
+        } else {
+            if children.iter().map(|&c| self.paint_rank(c)).is_sorted() {
+                return None;
+            }
+            spill.clear();
+            spill.extend(children.iter().map(|&c| (self.paint_rank(c), c)));
+            spill.as_mut_slice()
+        };
+        ranked.small_sort_by_key(|&(rank, _)| rank);
+        Some(ranked)
+    }
+
+    /// Preorder with each sibling list stably sorted by the producer's stacking rank.
+    pub fn paint_order(&self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.items.len());
+        let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
+        let mut inline = [(0i64, 0u32); 16];
+        let mut spill = Vec::new();
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            let children = &self.items[&n].children;
+            match self.rank_children(children, &mut inline, &mut spill) {
+                None => stack.extend(children.iter().rev().copied()),
+                Some(ranked) => stack.extend(ranked.iter().rev().map(|&(_, c)| c)),
+            }
+        }
+        out
     }
 
     /// The topmost node that takes input whose hit region (its frame and slop) holds the
@@ -523,7 +833,7 @@ impl Snapshot {
                 (0., 0.),
                 (x, y),
                 offset,
-                false,
+                Above::default(),
                 #[cfg(test)]
                 &|| {},
             )
@@ -536,46 +846,62 @@ impl Snapshot {
         origin: (f32, f32),
         at: (f32, f32),
         offset: Offset,
-        inherited: bool,
+        above: Above,
         #[cfg(test)] visit: &dyn Fn(),
     ) -> Option<u32> {
         #[cfg(test)]
         visit();
-        let item = self.item(id).filter(|_| !self.covered_at(id, None, None))?;
-        let inert = self.authored_inert != 0 && self.authored_in_walk(item, inherited);
-        if inert && self.modals.is_empty() {
+        let item = self.item(id).filter(|_| !self.covered.contains(&id))?;
+        let state = Above {
+            inert: self.authored_inert != 0 && self.authored_in_walk(item, above.inert),
+            #[cfg(exact_native)]
+            barred: self.barred_in_walk(id, above.barred)?,
+        };
+        if state.inert && !self.has_inert_boundaries() {
             return None;
         }
-        let (n, s) = (&item.node, self.row::<Slop>(id).map_or(Slop::default(), |(s, _)| *s));
+        let n = &item.node;
         let (ox, oy) = (origin.0 + n.x, origin.1 + n.y);
         let within =
             |x: f32, y: f32, w: f32, h: f32| at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h;
-        let scrolls = n.flags & flag::SCROLLS != 0;
         // A ClipRect bounds descendants only, in the owner's box before its own offset (R16).
         let open = |(c, _): &(ClipRect, String)| within(ox + c.x, oy + c.y, c.width, c.height);
-        if self.row(id).is_none_or(open) {
-            let (sx, sy) = if scrolls { offset(id) } else { (0., 0.) };
-            let mut hits = self.ordered_children(id).into_iter().rev().filter_map(|c| {
+        // A covered bar is not on screen, so it does not clip a layer written in it.
+        let clip = self.row::<ClipRect>(id).filter(|_| !state.barred());
+        if !item.children.is_empty() && clip.is_none_or(open) {
+            let (sx, sy) = if n.flags & flag::SCROLLS != 0 { offset(id) } else { (0., 0.) };
+            let child_origin = (ox - sx, oy - sy);
+            let check = |child| {
                 self.hit_in(
-                    c,
-                    (ox - sx, oy - sy),
+                    child,
+                    child_origin,
                     at,
                     offset,
-                    inert,
+                    state,
                     #[cfg(test)]
                     visit,
                 )
-            });
-            if let Some(hit) = hits.next() {
-                return Some(hit);
+            };
+            let mut inline = [(0i64, 0u32); 16];
+            let mut spill = Vec::new();
+            let hit = match self.rank_children(&item.children, &mut inline, &mut spill) {
+                None => item.children.iter().rev().copied().find_map(check),
+                Some(ranked) => ranked.iter().rev().find_map(|&(_, c)| check(c)),
+            };
+            if hit.is_some() {
+                return hit;
             }
         }
         #[cfg(exact_native)]
         if !self.native_pointer(id) {
             return None;
         }
+        if !takes(n.flags) || state.inert || state.barred() {
+            return None;
+        }
+        let s = self.row::<Slop>(id).map_or(Slop::default(), |(s, _)| *s);
         let (w, h) = (n.width + s.left + s.right, n.height + s.top + s.bottom);
-        (takes(n.flags) && within(ox - s.left, oy - s.top, w, h) && !inert).then_some(id)
+        within(ox - s.left, oy - s.top, w, h).then_some(id)
     }
 
     /// The node an input names, if it is still what was shown: held at the generation the
@@ -598,6 +924,44 @@ impl Snapshot {
     #[doc(hidden)]
     pub fn accepts_target(&self, target: &Target) -> bool {
         self.target_refusal(target, None, None).is_none()
+    }
+
+    /// `accepts_target` where `inert` also knows which dialog is open.
+    pub fn accepts_target_with(&self, target: &Target, inert: impl FnOnce(u32) -> bool) -> bool {
+        match self.target_refusal(target, None, None) {
+            None => true,
+            Some(TargetRefusal::Inert) => {
+                self.item(target.node).is_some_and(|i| takes(i.node.flags)) && !inert(target.node)
+            }
+            _ => false,
+        }
+    }
+
+    /// A platform Back button represents the named control without a ChromeItem.
+    /// Only the cover of its own visible header can be crossed.
+    #[cfg(exact_native)]
+    pub fn accepts_back_target(&self, target: &Target) -> bool {
+        let id = target.node;
+        match self.target_refusal(target, None, None) {
+            None => true,
+            Some(TargetRefusal::Inert) if self.item(id).is_some_and(|i| takes(i.node.flags)) => {
+                self.rows::<Chrome>().values().any(|(bar, _)| {
+                    bar.back == id
+                        && bar.bar != 2
+                        && bar.header != 0
+                        && (!self.presenter_blocked() || self.modals.contains(&bar.node))
+                        && !self.inert_reading_skipping(
+                            id,
+                            None,
+                            self.has_authored_inert(),
+                            true,
+                            Some(bar.header),
+                            Self::inert_boundary,
+                        )
+                })
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn target_refusal(
@@ -627,7 +991,7 @@ impl Snapshot {
             }
             Some(_)
                 if self.inert_reading(node, facts, self.authored_inert != 0)
-                    && !self.is_native_chrome_item(node, facts) =>
+                    && !self.is_native_chrome_item(node, facts, false) =>
             {
                 Some(TargetRefusal::Inert)
             }
@@ -651,11 +1015,24 @@ pub(crate) fn takes(flags: u32) -> bool {
     flags & (flag::PRESSABLE | flag::EDITABLE) != 0 && flags & flag::DISABLED == 0
 }
 
+impl Node {
+    /// `opacity` as a host draws it. A pressable box has no platform look, so it fades while
+    /// it is disabled, unless its author drew that state (`styled`, the `DisabledStyled` mark).
+    pub fn drawn_opacity(&self, opacity: f32, styled: bool) -> f32 {
+        let disabled = self.kind == Kind::Pressable as u32 && self.flags & flag::DISABLED != 0;
+        if disabled && !styled && opacity == 1. {
+            0.45
+        } else {
+            opacity
+        }
+    }
+}
+
 #[cfg(exact_scene_colours)]
 impl Snapshot {
     /// A drawing reader without a platform palette stops before projecting the snapshot.
     pub fn require_literal_colours(&self, reader: &str) -> Refusal {
-        let mut rows = self.sides.colour_roles.values();
+        let mut rows = self.sides.sparse.colour_roles.values();
         rows.find_map(|(row, _)| row.refusal(reader)).map_or(Ok(()), Err)
     }
 }
@@ -664,18 +1041,19 @@ impl Snapshot {
 #[derive(Default)]
 struct TitleChoice {
     depth: usize,
-    nodes: Ids,
+    first: Option<u32>,
+    rest: Ids,
 }
 
 #[cfg(exact_scene_admission)]
 impl TitleChoice {
     fn consider(&mut self, node: u32, depth: usize) {
-        if depth > self.depth {
+        if self.first.is_none() || depth > self.depth {
             self.depth = depth;
-            self.nodes.clear();
-        }
-        if depth == self.depth {
-            self.nodes.insert(node);
+            self.first = Some(node);
+            self.rest.clear();
+        } else if depth == self.depth && self.first != Some(node) {
+            self.rest.insert(node);
         }
     }
 
@@ -684,10 +1062,11 @@ impl TitleChoice {
         scene: &'s Snapshot,
         order: impl FnOnce() -> &'a [u32],
     ) -> Option<&'s str> {
-        let id = match self.nodes.len() {
-            0 => return None,
-            1 => *self.nodes.first()?,
-            _ => *order().iter().rev().find(|id| self.nodes.contains(id))?,
+        let first = self.first?;
+        let id = if self.rest.is_empty() {
+            first
+        } else {
+            *order().iter().rev().find(|&&id| id == first || self.rest.contains(&id))?
         };
         scene.row::<DocumentTitle>(id).map(|(_, title)| title.as_str())
     }
@@ -837,10 +1216,10 @@ mod authored_inert_tests {
         assert_eq!(scene.document_title(unique), Some("Fallback"));
         use exact_schema::bars::Bar;
         for bar in [Bar::Back, Bar::Hidden, Bar::Header] {
-            scene
-                .sides
-                .chrome
-                .insert(1, (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0), String::new()));
+            scene.sides.chrome.insert(
+                1,
+                (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0), String::new()),
+            );
             if bar != Bar::Header {
                 assert_eq!(scene.document_title(unique), Some("Fallback"));
             }
@@ -856,6 +1235,143 @@ mod authored_inert_tests {
         let node = Node { node: 3, flags: flag::AUTHOREDINERT, ..Node::default() };
         scene.put_item(Item { node, children: vec![4, 5] });
         assert_eq!(scene.document_title(unique), Some("Fallback"));
+    }
+
+    /// Page 1 holds a header and a paragraph. The header holds a button, and a layer whose
+    /// box holds another button.
+    fn page_with_a_layer_in_its_header(layer: Option<Dialog>) -> Snapshot {
+        let mut scene = Snapshot::default();
+        scene.header.revision = 1;
+        scene.roots.push(1);
+        for (id, y, flags, children) in [
+            (1, 0., 0, vec![2, 7]),
+            (2, 0., 0, vec![3, 4]),
+            (3, 0., flag::PRESSABLE, vec![]),
+            (4, 50., 0, vec![5]),
+            (5, 0., 0, vec![6]),
+            (6, 0., flag::PRESSABLE, vec![]),
+            (7, 100., 0, vec![]),
+        ] {
+            scene.parents.extend(children.iter().map(|&child| (child, id)));
+            let (width, height) = (100., 40.);
+            let node = Node { node: id, generation: 1, y, flags, width, height, ..Node::default() };
+            scene.put_item(Item { node, children });
+        }
+        scene.sides.covered.insert(2, (Covered::new(2, 1), String::new()));
+        scene.sides.dialogs.extend(layer.map(|row| (4, (row, String::new()))));
+        scene
+    }
+
+    /// The buttons that take a press, checked against every other reader of the cover.
+    fn pressed_through_the_cover(scene: &Snapshot) -> Vec<u32> {
+        let order = scene.reading_order();
+        for id in 1..=7 {
+            assert_eq!(order.contains(&id), !scene.inert(id), "node {id} in {order:?}");
+        }
+        let takes = |&(id, y): &(u32, f32)| {
+            let takes = scene.accepts_target(&Target::new(1, id, 1));
+            assert_eq!(scene.hit(10., y, &|_| (0., 0.)), takes.then_some(id), "node {id}");
+            takes
+        };
+        [(3, 10.), (6, 60.)].iter().filter(|at| takes(at)).map(|at| at.0).collect()
+    }
+
+    #[cfg(exact_popovers)]
+    #[test]
+    fn only_the_open_modal_generation_escapes_an_inert_header() {
+        let layer = Dialog { node: 4, kind: 3, commanded: 1, ..Dialog::default() };
+        let mut scene = page_with_a_layer_in_its_header(Some(layer));
+        let node = Node { flags: flag::AUTHOREDINERT, ..scene.item(2).unwrap().node };
+        scene.put_item(Item { node, children: vec![3, 4] });
+        assert!(!scene.dialog_can_open(4, false));
+        assert!(scene.dialog_can_open(4, true));
+        assert!(scene.set_modal_panel(4, true));
+        assert!(!scene.set_modal_panel(4, true));
+        assert_eq!(pressed_through_the_cover(&scene), [6]);
+        scene.covered.insert(1);
+        assert!(!scene.dialog_can_open(4, true));
+        assert!(pressed_through_the_cover(&scene).is_empty());
+        scene.covered.clear();
+        let node = Node { generation: 2, ..scene.item(4).unwrap().node };
+        scene.put_item(Item { node, children: vec![5] });
+        assert!(pressed_through_the_cover(&scene).is_empty());
+        assert!(scene.set_modal_panel(4, true));
+        assert_eq!(scene.modal_panels(), [(4, 2)]);
+        assert!(scene.set_modal_panel(4, false));
+        assert!(pressed_through_the_cover(&scene).is_empty());
+    }
+
+    #[test]
+    fn the_cover_of_a_header_ends_at_a_dialog_or_popover_written_in_it() {
+        for kind in 0..=3 {
+            let layer = Dialog { node: 4, kind, commanded: 1, ..Dialog::default() };
+            let mut scene = page_with_a_layer_in_its_header(Some(layer));
+            assert_eq!(pressed_through_the_cover(&scene), [6], "dialog kind {kind}");
+            assert_eq!(scene.reading_order(), [1, 4, 5, 6, 7]);
+
+            // A page over this one covers its layers too.
+            scene.covered.insert(1);
+            assert!(pressed_through_the_cover(&scene).is_empty());
+            scene.covered.clear();
+
+            // An inert header leaves a popover inert, and a modal dialog not.
+            let node = Node { flags: flag::AUTHOREDINERT, ..scene.item(2).unwrap().node };
+            scene.put_item(Item { node, children: vec![3, 4] });
+            let modal: &[u32] = if kind == 3 { &[] } else { &[6] };
+            assert_eq!(pressed_through_the_cover(&scene), modal, "dialog kind {kind}");
+        }
+        // Content that no command opens is drawn in the header, and goes with it.
+        for inline in [None, Some(Dialog { node: 4, ..Dialog::default() })] {
+            let scene = page_with_a_layer_in_its_header(inline);
+            assert!(pressed_through_the_cover(&scene).is_empty());
+        }
+    }
+
+    #[test]
+    fn unrelated_inert_leaves_the_name_of_a_layer_in_a_covered_header() {
+        let layer = Dialog { node: 4, kind: 3, commanded: 1, ..Dialog::default() };
+        let mut scene = page_with_a_layer_in_its_header(Some(layer));
+        let role = Authored { node: 4, role: Role::Button as u32, ..Authored::default() };
+        scene.sides.roles.insert(4, (role, String::new()));
+        scene.sides.texts.insert(5, (Text { node: 5, ..Text::default() }, "Help".into()));
+        assert_eq!(scene.name(4).as_deref(), Some("Help"));
+        let node = Node { flags: flag::AUTHOREDINERT, ..scene.item(7).unwrap().node };
+        scene.put_item(Item { node, children: vec![] });
+        assert!(scene.has_authored_inert());
+        assert_eq!(scene.name(4).as_deref(), Some("Help"));
+    }
+
+    #[test]
+    fn a_covered_header_does_not_clip_a_layer_written_in_it() {
+        let layer = Dialog { node: 4, kind: 3, commanded: 1, ..Dialog::default() };
+        let mut scene = page_with_a_layer_in_its_header(Some(layer));
+        let clip =
+            |node, height| (ClipRect { node, x: 0., y: 0., width: 100., height }, String::new());
+        scene.sides.clips.insert(2, clip(2, 40.));
+        assert_eq!(pressed_through_the_cover(&scene), [6]);
+        // The layer still clips what it holds, and an uncovered header its layer.
+        scene.sides.clips.insert(4, clip(4, 5.));
+        assert_eq!(scene.hit(10., 60., &|_| (0., 0.)), None);
+        scene.sides.clips.remove(&4);
+        scene.sides.covered.clear();
+        assert_eq!(scene.hit(10., 60., &|_| (0., 0.)), None);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_search_for_a_layer_counts_its_reads() {
+        let layer = Dialog { node: 4, kind: 3, commanded: 1, ..Dialog::default() };
+        let mut scene = page_with_a_layer_in_its_header(Some(layer));
+        let reads = |scene: &Snapshot| {
+            let work = core::cell::Cell::new([0; 3]);
+            assert!(!scene.counted_inert(6, &work));
+            work.get()[2]
+        };
+        let covered = reads(&scene);
+        scene.sides.covered.clear();
+        scene.covered.insert(99);
+        // The dialog row and the parent of the button, its box and the layer.
+        assert_eq!(covered - reads(&scene), 6);
     }
 
     #[test]

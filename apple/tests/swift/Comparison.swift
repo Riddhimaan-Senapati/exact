@@ -38,6 +38,7 @@ func platformTree(_ host: SessionView) -> NSDictionary {
           "frame": rect(view.convert(view.bounds, to: space ?? host)),
           "text": (view as? UILabel)?.text ?? (view as? UITextField)?.text ?? "",
           "enabled": (view as? UIControl)?.isEnabled ?? view.isUserInteractionEnabled,
+          "interaction": view.isUserInteractionEnabled,
           "element": view.isAccessibilityElement, "hidden": view.accessibilityElementsHidden,
           "label": view.accessibilityLabel ?? "", "traits": view.accessibilityTraits.rawValue,
           "appearance": appearance(view), "children": walk(view, in: space),
@@ -249,18 +250,6 @@ func presentationChecks(_ host: SessionView, _ fresh: SessionView) -> [String] {
     }
   }
   return failures
-}
-
-func readingTexts(_ host: SessionView, node: UInt32) -> [String] {
-  guard let snapshot = host.snapshot else { return [] }
-  return windowAccessibility(host).compactMap { row -> String? in
-    guard let id = (row["node"] as? NSNumber)?.uint32Value else { return nil }
-    var at = Int64(id)
-    while at >= 0 && at != Int64(node) { at = snapshot.parent(at) }
-    guard at == Int64(node), let view = host.views[id] else { return nil }
-    return (view as? UILabel)?.text ?? (view as? UITextField)?.text
-  }
-
 }
 
 // The UIAccessibility client projection: enter at the window, respect ancestor gates and

@@ -104,7 +104,8 @@ impl<M: Mode> GraphicsQueue<M> {
             self.cx.observe(vk::Result::ERROR_DEVICE_LOST);
         }
         let idle = self.cx.finish_idle_wait(until)?;
-        let used = !self.flight.is_empty()
+        let used = self.cx.sparse_bind_pending.get()
+            || !self.flight.is_empty()
             || !self.retired.is_empty()
             || self.surfaces.values().any(present::Surface::touched);
         let rule = if self.cx.native_loss.get() {
@@ -115,6 +116,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     present::left(until)?;
                     self.cx.idle_until(until)?;
                 }
+                self.cx.sparse_bind_pending.set(false);
                 // Queue idle proves rendering complete. Present fences still own their chains.
                 if close == Close::Recover {
                     while !self.flight.is_empty() {
@@ -173,6 +175,8 @@ impl<M: Mode> GraphicsQueue<M> {
 
     fn record_loss(&mut self, reason: String) {
         self.loss = Some(reason.clone());
+        #[cfg(any(test, feature = "readback-reuse"))]
+        self.belt.spare.take();
         // A queued surface fault can reach the host after inspection lost the device.
         // Keep its native results and command index, with the generation's recovery.
         for (_, _, body) in &mut self.faults {
@@ -290,6 +294,9 @@ impl<M: Mode> Drop for GraphicsQueue<M> {
         if let Some(b) = &mut self.cx.trace.borrow_mut().boundary {
             b.abandoned = true;
         }
+        // Only the driver resources need to survive an abandoned generation.
+        #[cfg(any(test, feature = "readback-reuse"))]
+        self.belt.spare.take();
         // The context owns the instance and its loaded entry points. Retain that
         // loader mapping together with the device until process exit.
         std::mem::forget((

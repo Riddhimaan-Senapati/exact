@@ -706,7 +706,6 @@ fn restored_blocking_checks_select_their_inputs() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load_blocking(root, None).unwrap_or_else(|error| panic!("{error}"));
     for (path, id) in [
-        ("loop/src/gate.rs", "governs-pieces"),
         ("kernel/style/src/lib.rs", "loop-blocking-table-checks"),
         ("loop/src/queue.rs", "loop-queue-record-boundary"),
         ("loop/src/queue.rs", "loop-queue-ownership-refusal"),
@@ -724,6 +723,8 @@ fn restored_blocking_checks_select_their_inputs() {
         ("contract/corpus/branch.contract", "semantic-recorded-gate"),
         ("plan/src/lib.rs", "semantic-recorded-gate"),
         ("motion/src/lib.rs", "semantic-recorded-gate"),
+        ("apple/tool/src/selection.rs", "macos-host"),
+        ("apple/tool/src/selection/access.rs", "macos-host"),
     ] {
         let selection = units.select(&[path.into()].into(), |_| false, false, None);
         assert!(
@@ -778,6 +779,36 @@ fn game_scope_failures_reach_discovery_and_only_a_missing_workspace_is_absent() 
     assert!(linked.contains("symbolic link"), "{linked}");
 }
 
+impl Units {
+    pub(crate) fn game_seed_targets(
+        &self,
+        manifest: &std::path::Path,
+        args: &[&str],
+    ) -> Option<Vec<&super::Target>> {
+        use crate::hourly::artifacts::option_values;
+        let workspace = self
+            .scope
+            .as_ref()?
+            .workspaces
+            .iter()
+            .find(|w| w.manifest == manifest || w.members.contains_key(manifest))?;
+        let packages = option_values(args, "--package", "-p");
+        let excluded = option_values(args, "--exclude", "--exclude");
+        let selected = workspace.targets.iter().filter(|(dir, _)| {
+            let file = std::path::Path::new(dir).join("Cargo.toml");
+            let name = workspace.members[&file].as_str();
+            if args.contains(&"--workspace") {
+                !excluded.contains(&name)
+            } else if packages.is_empty() {
+                file == manifest
+            } else {
+                packages.contains(&name)
+            }
+        });
+        Some(selected.flat_map(|(_, targets)| targets).collect())
+    }
+}
+
 #[test]
 fn a_game_binary_at_a_custom_path_meets_its_selector_through_discovery() {
     use crate::hourly::artifacts::{refuse_empty_tests, Targets};
@@ -807,6 +838,7 @@ fn a_game_binary_at_a_custom_path_meets_its_selector_through_discovery() {
         output.success
     };
     let units = Units::load(root, None).unwrap();
+    assert!(crate::tests::seeded::omissions(&units, "").unwrap().is_empty());
     assert!(passes(&parent_game, &units.targets), "a .. game manifest selected no workspace");
     assert!(passes(check, &units.targets), "the game binary was read as a library");
     let dotted = check.replace("game/Cargo.toml", "./game/Cargo.toml");
@@ -962,16 +994,11 @@ fn real_table_policy_uses_one_discovery() {
         assert!(budget_errors.is_empty(), "{budget_errors:?}");
     }
     {
-        // runner full suite is hourly with a blocking subset.
-        let runner: Vec<_> =
-            units.units.iter().filter(|u| u.package.as_deref() == Some("exact-runner")).collect();
-        assert!(runner
-            .iter()
-            .filter(|u| u.check == "cargo test -p exact-runner --no-fail-fast")
-            .all(|u| !u.gate()));
-        assert!(runner
-            .iter()
-            .any(|u| u.gate() && u.check == "cargo test -p exact-runner --test request_class --test surface_record --no-fail-fast"));
+        let core = |id| units.units.iter().find(|u| u.id == id).unwrap();
+        let full = core("core-hourly");
+        assert!(!full.gate() && full.check == "cargo test -p exact-core");
+        let subset = core("core");
+        assert!(subset.gate() && subset.check.contains("txn_refusal::"));
     }
     {
         // every cargo unit has a seed or a reason.
@@ -995,10 +1022,11 @@ fn real_table_policy_uses_one_discovery() {
             .position(|u| u.check == "cargo test -p contract-difftest --test recorded_gate")
             .unwrap();
         assert!(units.units[recorded].gate());
-        for path in ["kernel", "runner", "contract", "plan"] {
+        for path in ["kernel/style", "engine/core", "contract", "plan"] {
             let selected = units.select(&[path.into()].into(), |_| false, false, None);
             assert!(
-                selected.hourly.iter().any(|(i, _)| *i == oracle)
+                selected.widened.is_none()
+                    && selected.hourly.iter().any(|(i, _)| *i == oracle)
                     && selected.gate.contains(&recorded),
                 "{path} must select the semantic set"
             );
@@ -1186,16 +1214,22 @@ fn budget_and_selection_match_the_exhaustive_walk() {
     let walk = super::legacy::Walk(&units);
     let paths: BTreeSet<_> =
         walk.paths().into_iter().chain(units.copy_rows.keys().map(String::as_str)).collect();
-    let compare = |units: &Units, paths: BTreeSet<String>, controls| {
-        let expected = super::legacy::Walk(units).select(&paths, controls);
+    fn compare_with(
+        units: &Units,
+        closures: &super::legacy::Closures,
+        paths: BTreeSet<String>,
+        controls: Option<&std::collections::BTreeMap<String, Vec<bool>>>,
+    ) -> super::Selection {
+        let expected = super::legacy::Walk(units).select(&paths, controls, closures);
         let actual = units.select(&paths, |_| false, false, controls);
         assert_eq!(actual.gate, expected.gate, "{paths:?}");
         assert_eq!(actual.hourly, expected.hourly, "{paths:?}");
         assert_eq!(actual.widened, expected.widened, "{paths:?}");
         actual
-    };
+    }
+    let closures = walk.closures();
     for path in &paths {
-        compare(&units, [path.to_string()].into(), None);
+        compare_with(&units, &closures, [path.to_string()].into(), None);
     }
 
     let mut selections: Vec<_> = walk
@@ -1292,6 +1326,9 @@ budget_ms = 10000
     repo.commit();
     let root = repo.directory.path();
     let units = Units::load(root, None).unwrap();
+    let compare = |units: &Units, paths, controls| {
+        compare_with(units, &super::legacy::Walk(units).closures(), paths, controls)
+    };
     let changed = || {
         repo.command(&["git", "add", "-A"]);
         let diff = crate::process::capture(

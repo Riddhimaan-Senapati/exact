@@ -818,11 +818,12 @@ fn unsafe_methods_with_cacheable_true_refused_and_caller_conditional_safe_1240_0
 
     // W1 seed: even if a buggy caller marks PUT/DELETE/PATCH/GET-with-body as cacheable = true,
     // loader must refuse to coalesce or cache them.
-    for (method, body) in [
-        ("PUT", b"{\"x\":1}".as_slice()),
-        ("DELETE", b"".as_slice()),
-        ("PATCH", b"{\"x\":2}".as_slice()),
-        ("GET", b"non-empty-get-body".as_slice()),
+    for (method, body, cacheable) in [
+        ("PUT", b"{\"x\":1}".as_slice(), true),
+        ("DELETE", b"".as_slice(), true),
+        ("PATCH", b"{\"x\":2}".as_slice(), true),
+        ("GET", b"non-empty-get-body".as_slice(), true),
+        ("GET", b"".as_slice(), false),
     ] {
         let before = w.started.len();
         e.ask_full(
@@ -831,7 +832,7 @@ fn unsafe_methods_with_cacheable_true_refused_and_caller_conditional_safe_1240_0
             vec![],
             body.to_vec(),
             false,
-            true,
+            cacheable,
         );
         e.ask_full(
             method,
@@ -839,13 +840,13 @@ fn unsafe_methods_with_cacheable_true_refused_and_caller_conditional_safe_1240_0
             vec![],
             body.to_vec(),
             false,
-            true,
+            cacheable,
         );
         l.pump(&mut e, &mut w, 0);
         assert_eq!(
             w.started.len(),
             before + 2,
-            "{method} must never coalesce even when cacheable=true"
+            "{method} must never coalesce with cacheable={cacheable}"
         );
         let x1 = w.started[before].0.clone();
         l.complete(&x1, resp(200, &[("Cache-Control", "max-age=60")], "ok"), 1);
@@ -856,13 +857,13 @@ fn unsafe_methods_with_cacheable_true_refused_and_caller_conditional_safe_1240_0
             vec![],
             body.to_vec(),
             false,
-            true,
+            cacheable,
         );
         l.pump(&mut e, &mut w, 2);
         assert_eq!(
             w.started.len(),
             before + 3,
-            "{method} must never be cached even when cacheable=true"
+            "{method} must never be cached with cacheable={cacheable}"
         );
     }
 
@@ -1351,4 +1352,131 @@ fn lru_eviction_of_many_small_entries_by_large_entry_is_proportional_and_exact()
         before_check + 1,
         "oldest unpromoted small/1 must have been evicted"
     );
+}
+
+#[test]
+fn canonical_keys_merge_duplicates_in_request_order_and_skip_validators() {
+    use crate::cache::CanonicalKey;
+
+    let k1 = CanonicalKey::new(
+        "GET",
+        "https://api.example/v1/items",
+        &[
+            ("X-Custom".into(), "b".into()),
+            ("If-None-Match".into(), "\"e1\"".into()),
+            ("x-custom".into(), "a".into()),
+            (
+                "IF-MODIFIED-SINCE".into(),
+                "Wed, 21 Oct 2015 07:28:00 GMT".into(),
+            ),
+            ("Accept".into(), "application/json".into()),
+        ],
+        b"",
+        false,
+    );
+    let k2 = CanonicalKey::new(
+        "GET",
+        "https://api.example/v1/items",
+        &[
+            ("accept".into(), "application/json".into()),
+            ("X-CUSTOM".into(), "b, a".into()),
+        ],
+        b"",
+        false,
+    );
+    assert_eq!(k1, k2);
+}
+
+#[test]
+fn invalidation_distinguishes_queries_and_nondefault_ports() {
+    let (mut l, mut e, mut w) = (Loader::new(4096), Stub::default(), SpyWire::default());
+    for url in [
+        "https://API.EXAMPLE:443/a/b/../c/./item?x=1",
+        "https://api.example/a/c/item?x=2",
+        "https://api.example:8443/a/c/item?x=1",
+    ] {
+        e.ask_url("GET", url, false);
+        l.pump(&mut e, &mut w, 0);
+        let x = w.started.last().unwrap().0.clone();
+        l.complete(&x, resp(200, &[("Cache-Control", "max-age=60")], "ok"), 0);
+        l.pump(&mut e, &mut w, 0);
+    }
+    e.ask_url("POST", "HTTPS://api.example/a/c/item?x=1#section", false);
+    l.pump(&mut e, &mut w, 1);
+    let post = w.started.last().unwrap().0.clone();
+    l.complete(&post, resp(200, &[], "ok"), 1);
+    l.pump(&mut e, &mut w, 1);
+
+    let before = w.started.len();
+    e.ask_url("GET", "https://API.EXAMPLE:443/a/b/../c/./item?x=1", false);
+    l.pump(&mut e, &mut w, 2);
+    assert_eq!(
+        w.started.len(),
+        before + 1,
+        "normalized target must be invalidated"
+    );
+
+    let before_untouched = w.started.len();
+    e.ask_url("GET", "https://api.example/a/c/item?x=2", false);
+    e.ask_url("GET", "https://api.example:8443/a/c/item?x=1", false);
+    l.pump(&mut e, &mut w, 2);
+    assert_eq!(
+        w.started.len(),
+        before_untouched,
+        "distinct query and non-default port must remain cached"
+    );
+}
+
+#[test]
+fn exls_sizes_the_manifest_and_checks_headers_and_localhost_case_insensitively() {
+    use crate::exls::{decode, encode, sha256_prefix_8, ExlsManifest, ExlsRow};
+
+    let manifest = ExlsManifest {
+        plan_sha256_prefix: sha256_prefix_8(b"test-plan"),
+        flags: 0,
+        pre_url_rows: vec![ExlsRow {
+            method: "GET".into(),
+            url: "http://LocalHost:8080/api/data".into(),
+            headers: vec![("Accept".into(), "application/json".into())],
+            body: Vec::new(),
+            limit: 0,
+        }],
+    };
+    let wire = encode(&manifest).unwrap();
+    assert_eq!(wire.capacity(), wire.len());
+    let decoded = decode(&wire, Some(b"test-plan"), false).unwrap();
+    assert_eq!(decoded.pre_url_rows.len(), 1);
+    assert_eq!(
+        decoded.pre_url_rows[0].url,
+        "http://LocalHost:8080/api/data"
+    );
+    for bad_hdr in ["COOKIE", "PrOxY-Auth", "SEC-Fetch-Mode"] {
+        let bad = ExlsManifest {
+            pre_url_rows: vec![ExlsRow {
+                method: "GET".into(),
+                url: "https://api.example/x".into(),
+                headers: vec![(bad_hdr.into(), "v".into())],
+                body: Vec::new(),
+                limit: 0,
+            }],
+            ..manifest.clone()
+        };
+        assert!(encode(&bad).is_err(), "expected {bad_hdr} to be forbidden");
+    }
+}
+
+#[test]
+fn relative_location_preserves_the_utf8_host() {
+    use crate::cache::{Cache, CanonicalKey};
+
+    let mut cache = Cache::new(4096);
+    let key = CanonicalKey::new("GET", "https://café.example/items/1", &[], b"", false);
+    let reply = resp(200, &[("Cache-Control", "max-age=60")], "before");
+    cache.store(key, &reply, 0, 1, false, false, false, false);
+    assert_eq!(cache.len(), 1);
+    cache.invalidate_related(
+        "https://café.example/items",
+        &[("Location".into(), "/items/1".into())],
+    );
+    assert_eq!(cache.len(), 0);
 }

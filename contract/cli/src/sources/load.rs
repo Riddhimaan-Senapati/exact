@@ -19,22 +19,6 @@ pub(super) fn read_units<'a, 'b>(
     loader
 }
 
-/// Keep declaration names and follow the imports that resolve even when
-/// another import still needs a manual migration.
-pub(crate) fn migration_components(
-    cx: &mut CompileCx<'_>,
-    entry: &Path,
-    root: &Path,
-) -> Option<(impl Iterator<Item = contract_syntax::Component>, Sources)> {
-    let source = super::read_entry_source(cx, root, entry).ok()?;
-    let mut loader = read_units(cx, entry, &source.text, root);
-    if loader.prepare_members().is_ok() {
-        loader.splice_members();
-    }
-    let components = loader.units.into_iter().flat_map(|u| u.file.components);
-    Some((components, loader.sources))
-}
-
 /// Continue past syntax refusals to check what parsed. The returned
 /// program is for checking only. `refused` records the missing parts.
 pub(crate) fn load_partial_in(
@@ -97,7 +81,7 @@ impl Loader<'_, '_> {
         if self.active.contains(&key) {
             return Err(vec![name_error(
                 "contract-use-cycle",
-                format!("{described} returns to a file already being loaded"),
+                format!("{described} returns to a file already being loaded. Leave out sources and APIs: every file calls those of the app's root file by name, without `use`. Move any other shared declaration to a third file"),
                 span,
             )]);
         }
@@ -153,7 +137,7 @@ impl Loader<'_, '_> {
             // `use`s name its implementations' files.
             let crate::declaration::Declaration {
                 file,
-                requirements,
+                mut requirements,
                 implementations,
             } = crate::declaration::read(
                 &key,
@@ -203,6 +187,13 @@ impl Loader<'_, '_> {
                         ),
                         span,
                     )]);
+                }
+            }
+            if self.cx.page_target.as_deref() == Some("watchos")
+                && matches!(&resolved.origin, super::Origin::Pinned(name) if name.starts_with("local/"))
+            {
+                if let Some(requirements) = &mut requirements {
+                    requirements.for_watch();
                 }
             }
             self.package_metadata.insert(used, requirements);

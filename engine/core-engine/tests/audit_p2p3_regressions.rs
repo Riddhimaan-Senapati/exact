@@ -3,6 +3,8 @@ use exact_core_engine::{CoreEngine, HostInputs, Lifecycle};
 use exact_engine_api::*;
 use exact_scene::Snapshot;
 
+mod pans;
+
 const VIEWPORT: Viewport = Viewport {
     width: 320.,
     height: 240.,
@@ -14,7 +16,8 @@ impl StyledPlatform for Fixed {
     fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
         let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
         let size = r.runs[0].style.font_size;
-        Metrics::new((text.len() as f32) * (size / 2.), size, size * 0.75)
+        let lines = text.split('\n').count() as f32;
+        Metrics::new((text.len() as f32) * (size / 2.), size * lines, size * 0.75)
     }
 }
 
@@ -510,7 +513,9 @@ component App
     ack(&mut eng2, &r0);
     assert!(eng2.dispatch_terminal_key(None, None, "m").unwrap());
     let dlg = find_node(&mut eng2, "dlg");
-    assert!(eng2.dismiss_terminal_modal("confirm", Some(dlg)).unwrap());
+    assert!(eng2
+        .dismiss_terminal_modal("confirm", Some(dlg), true)
+        .unwrap());
     assert_eq!(
         eng2.url(),
         "/detail",
@@ -843,19 +848,18 @@ fn native_scale_tracks_state_and_releases_the_compositor_at_identity() {
     let shifted = find_node(&mut engine, "shift");
     let gesture = find_node(&mut engine, "gesture");
     let check = |snap: &Snapshot, scale: f32| {
-        assert_eq!(
-            snap.row::<exact_scene::Transform>(node)
-                .map(|(row, _)| row.scale),
-            (scale != 1.0).then_some(scale)
-        );
-        let (row, _) = snap.row::<exact_scene::Transform>(shifted).unwrap();
+        use exact_scene::{Gesture, Transform};
+        let transform = |id| snap.row::<Transform>(id).map(|(r, _)| r.scale);
+        let scaled = (scale != 1.0).then_some(scale);
+        assert_eq!(transform(node), scaled);
+        let (row, _) = snap.row::<Transform>(shifted).unwrap();
         assert_eq!((row.scale, row.tx, row.ty), (scale, 10.0, 5.0));
         assert_eq!(row.touch_action, 3);
-        assert!(snap.row::<exact_scene::Transform>(gesture).is_none());
-        assert_eq!(
-            snap.row::<exact_scene::Gesture>(gesture).unwrap().0.scale,
-            scale
-        );
+        // AppKit keeps the box transform. Other hosts scale the gesture.
+        let appkit = cfg!(exact_host_appkit);
+        assert_eq!(transform(gesture), if appkit { scaled } else { None });
+        let tracked = snap.row::<Gesture>(gesture).map(|(r, _)| r.scale);
+        assert_eq!(tracked, (!appkit).then_some(scale));
     };
     check(&snap, 2.0);
     for (button, scale) in [("hide", 0.0), ("reset", 1.0)] {
@@ -895,14 +899,10 @@ fn native_gestures_are_published_from_dataset_keys_even_after_matching_values() 
         snap.row::<exact_scene::Gesture>(find_node(&mut engine, id))
             .map(|(_, text)| text.as_str())
     });
-    assert_eq!(
-        specs,
-        [
-            Some("detents(translate, 0, 300)"),
-            Some("detents(translate, 0, 200)"),
-            None
-        ]
-    );
+    let gestures = !cfg!(exact_host_appkit);
+    assert_eq!(specs[0], gestures.then_some("detents(translate, 0, 300)"));
+    assert_eq!(specs[1], gestures.then_some("detents(translate, 0, 200)"));
+    assert_eq!(specs[2], None);
 }
 
 #[cfg(exact_native)]
@@ -1072,103 +1072,6 @@ fn replace_design_plan_refusal_and_resize_refusal_preserve_live_state() {
         assert!(engine.replace_design_plan(&bad).is_err());
         let same = contract::compile(src).unwrap().encode();
         assert!(engine.replace_design_plan(&same).is_ok());
-    }
-}
-
-#[cfg(exact_native)]
-#[test]
-fn pan_deltas_preserve_the_scroll_axis_and_release_velocity() {
-    use exact_scene::{NativeEvent, Target, Transform};
-    let plan = contract::compile(
-        r#"component App:
-  state dx = 0
-  state dy = 0
-  state speed = 0
-  state cancelled = 0
-  action restore:
-    cancelled = cancelled + 1
-  action move(x: number, y: number):
-    dx = dx + x
-    dy = dy + y
-  action lift(x: number, y: number):
-    speed = x - y
-  view:
-    column:
-      view testId="drag" pan=move panrelease=lift pancancel=restore touch-action="pan-y" height=50
-      view testId="free" pan=move height=50
-      view testId="blocked" pan=move inert=true height=50
-      view testId="scroll" touch-action="pan-x" height=50
-"#,
-    )
-    .unwrap();
-    let mut engine = CoreEngine::new(
-        &plan,
-        1,
-        HostInputs {
-            column: exact_core_plan::StyleColumn::Ios,
-            ..host(VIEWPORT)
-        },
-    )
-    .unwrap();
-    engine.open("/").unwrap();
-    let revision = engine.take_revision().unwrap().unwrap();
-    let mut snap = Snapshot::default();
-    snap.apply(&revision).unwrap();
-    ack(&mut engine, &revision);
-    let [drag, free, blocked, scroll] =
-        ["drag", "free", "blocked", "scroll"].map(|id| find_node(&mut engine, id));
-    let policy = |id| snap.row::<Transform>(id).unwrap().0.touch_action;
-    assert_eq!(
-        [policy(drag), policy(free), policy(scroll)],
-        [3 | 4 | 8 | 16, 4, 2]
-    );
-    let pan = NativeEvent::named("pan").unwrap();
-    let mut send = |node, kind, value: &str| {
-        let target = Target::new(
-            snap.header.revision,
-            node,
-            snap.item(node).unwrap().node.generation,
-        );
-        let posted = engine.post(Event::Native {
-            target,
-            kind,
-            request: 0,
-            value: value.into(),
-        });
-        if posted == Verdict::Queued {
-            engine.run()
-        } else {
-            posted
-        }
-    };
-    assert_eq!(send(drag, pan, "-11.25,3"), Verdict::Accepted);
-    assert_eq!(send(drag, pan, "3.5,-1"), Verdict::Accepted);
-    assert_eq!(
-        send(drag, NativeEvent::PanRelease, "678.5,-11"),
-        Verdict::Accepted
-    );
-    assert_eq!(send(drag, NativeEvent::PanCancel, ""), Verdict::Accepted);
-    assert_eq!(
-        send(drag, NativeEvent::PanCancel, "0,0"),
-        Verdict::AppRefused
-    );
-    assert_eq!(send(free, NativeEvent::PanCancel, ""), Verdict::Dropped);
-    assert_eq!(send(free, NativeEvent::PanRelease, "1,2"), Verdict::Dropped);
-    assert_eq!(send(scroll, pan, "1,2"), Verdict::Dropped);
-    assert_eq!(send(blocked, pan, "1,2"), Verdict::Dropped);
-    for invalid in ["1", "1,2,3", "NaN,0", "0,inf", "1e40,0", "0,-1e40"] {
-        assert_eq!(send(drag, pan, invalid), Verdict::AppRefused, "{invalid}");
-    }
-    for (slot, expected) in [
-        ("dx", -7.75),
-        ("dy", 2.),
-        ("speed", 689.5),
-        ("cancelled", 1.),
-    ] {
-        assert_eq!(
-            engine.slot_by_name(slot),
-            Some(&exact_plan::Value::Number(expected))
-        );
     }
 }
 
@@ -1417,4 +1320,112 @@ fn live_design_replacement_keeps_non_keyed_and_keyed_dynamic_widths() {
             }
         }
     }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn markdown_links_follow_the_displayed_words_and_the_current_destination() {
+    let plan = contract::compile(
+        r#"component App:
+  state next = false
+  action advance:
+    next = !next
+  view:
+    column:
+      button "Next" testId="advance" press=advance
+      text (next ? "🌎 [map](https://example.org/2) and [key](http://example.org/)" : "🌎 [map](https://example.org/1) and [key](http://example.org/)") testId="guide" markup="markdown" user-select="text" data-markdown-links="true"
+      text "&lt;b&gt; [Q&amp;A](https://example.org/?a&amp;b) [end](http://example.org/)" testId="references" markup="markdown" user-select="text" data-markdown-links="true"
+      text "<https://example.org/Ab> [Q&#38;a *b* é](https://example.org/Ab?a&amp;b)" testId="upper" text-transform="uppercase" markup="markdown" user-select="text" data-markdown-links="true"
+      text "[map](https://example.org/)" testId="label" markup="markdown" data-markdown-links="true"
+      text "[map](https://example.org/)" testId="plain" markup="markdown" user-select="text"
+      text "[map](https://example.org/)" testId="toggle" markup="markdown" user-select="text" data-markdown-links=(next ? "false" : "true")
+      text "[go](javascript:alert) [bad](https://user@example.org/) [relative](//example.org/)" testId="other" markup="markdown" user-select="text" data-markdown-links="true"
+"#,
+    )
+    .unwrap();
+    let mut inputs = host(VIEWPORT);
+    inputs.column = if cfg!(exact_host_appkit) {
+        exact_core_plan::StyleColumn::Mac
+    } else {
+        exact_core_plan::StyleColumn::Ios
+    };
+    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut snap = Snapshot::default();
+    let [guide, references, upper, label, plain, toggle, other, advance] = [
+        "guide",
+        "references",
+        "upper",
+        "label",
+        "plain",
+        "toggle",
+        "other",
+        "advance",
+    ]
+    .map(|id| find_node(&mut engine, id));
+    for page in 1..=2 {
+        if page == 2 {
+            assert_eq!(engine.post(Event::Press { node: advance }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+        let revision = engine.take_revision().unwrap().unwrap();
+        snap.apply(&revision).unwrap();
+        ack(&mut engine, &revision);
+        let links = |node| {
+            snap.row::<exact_scene::ParagraphLinks>(node)
+                .map(|(_, v)| v.as_str())
+        };
+        let text = snap.row::<exact_scene::Text>(guide).unwrap();
+        assert_eq!(text.0.selectable, 1);
+        assert_eq!(text.1, "🌎 map and key");
+        #[cfg(exact_apple_markdown)]
+        assert!(snap.row::<exact_scene::MarkdownRuns>(guide).is_some());
+        assert_eq!(
+            links(guide).unwrap(),
+            format!("3:3:https://example.org/{page}\n11:3:http://example.org/\n")
+        );
+        // A character reference takes the place of one character.
+        let shown = snap.row::<exact_scene::Text>(references).unwrap();
+        assert_eq!(shown.1, "<b> Q&A end");
+        assert_eq!(
+            links(references).unwrap(),
+            "4:3:https://example.org/?a&b\n8:3:http://example.org/\n"
+        );
+        // A transform changes the words and leaves each address as written.
+        let shown = snap.row::<exact_scene::Text>(upper).unwrap();
+        assert_eq!(shown.1, "HTTPS://EXAMPLE.ORG/AB Q&A B É");
+        assert_eq!(
+            links(upper).unwrap(),
+            "0:22:https://example.org/Ab\n23:4:https://example.org/Ab?a&b\n\
+             27:1:https://example.org/Ab?a&b\n28:2:https://example.org/Ab?a&b\n"
+        );
+        assert_eq!(links(toggle).is_some(), page == 1);
+        for node in [label, plain, other] {
+            assert_eq!(links(node), None);
+        }
+    }
+}
+
+#[cfg(all(exact_native, not(exact_android_canvas)))]
+#[test]
+fn popover_default_closedby_follows_html_mode_unless_authored() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    column:\n      column id=\"a\" popover=\"auto\" testId=\"a\":\n        text \"Auto\"\n      column id=\"m\" popover=\"manual\" testId=\"m\":\n        text \"Manual\"\n      column id=\"an\" popover=\"auto\" closedby=\"none\" testId=\"an\":\n        text \"AutoNone\"\n      column id=\"ac\" popover=\"auto\" closedby=\"closerequest\" testId=\"ac\":\n        text \"AutoCloseRequest\"\n      dialog id=\"ma\" popover=\"manual\" closedby=\"any\" testId=\"ma\":\n        text \"ManualAny\"\n",
+    )
+    .unwrap();
+    let mut engine = CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let rev = engine.take_revision().unwrap().unwrap();
+    let mut snap = Snapshot::default();
+    snap.apply(&rev).unwrap();
+    let dlg = |id| snap.row::<exact_scene::Dialog>(id).unwrap().0;
+    let mut policy = |t| {
+        let d = dlg(find_node(&mut engine, t));
+        (d.kind, d.closedby)
+    };
+    assert_eq!(policy("a"), (3, 2));
+    assert_eq!(policy("m"), (3, 0));
+    assert_eq!(policy("an"), (3, 0));
+    assert_eq!(policy("ac"), (3, 1));
+    assert_eq!(policy("ma"), (3, 2));
 }

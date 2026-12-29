@@ -537,3 +537,64 @@ fn saves_bounded_history_alias_witness() {
     alias.name.push_str("-alias");
     assert!(!distinct_histories(&[rows[0].clone(), alias]));
 }
+
+#[test]
+fn saves_failure_actions_match_the_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::copy(saves_product::app().join("app.json"), app.join("app.json")).unwrap();
+    let mut payloads = vec![];
+    for mode in ["newest", "queue", "parallel"] {
+        let mut scenario = saves_product::Scenario {
+            mode: mode.into(),
+            count: if mode == "queue" { 2 } else { 1 },
+            case: "failure-arm".into(),
+            ..saves_product::base()
+        };
+        let mut source = saves_product::source(&scenario).replace(
+            "  action follow0:",
+            r#"    on failed(e):
+      writes = writes + 1
+      captured = captured + e.code + e.message + e.reason
+      saved0 = none
+  action follow0:"#,
+        );
+        if mode == "queue" {
+            source = source
+                .replace(
+                    "  body json",
+                    "  header \"X-Title\" \"{title}\"\n  body json",
+                )
+                .replace(
+                    "    send saved1 = rename(currentId, title)",
+                    r#"  action invalid:
+    send saved1 = rename(currentId, "a\nb")
+  action valid:
+    send saved1 = rename(currentId, title)"#,
+                )
+                .replace(
+                    "      text captured",
+                    r#"      button "Invalid" press=invalid testId="invalid"
+      button "Valid" press=valid testId="valid"
+      text captured"#,
+                );
+        }
+        let path = app.join("app.contract");
+        std::fs::write(&path, source).unwrap();
+        let mut options = support::options(&app, &temp.path().join(mode));
+        options.development = true;
+        let build = exact_static_web::build(&options);
+        assert_eq!(build.exit_code, 0, "{:?}", build.findings);
+        let html = std::fs::read_to_string(options.out.join("index.html")).unwrap();
+        let plan = contract::compile_path(&path).unwrap();
+        for automatic in [false, true] {
+            scenario.automatic = automatic;
+            let mut payload = saves::trace_with_plan(&scenario, plan.clone());
+            payload["name"] = format!("{mode}-{automatic}").into();
+            payload["html"] = html.clone().into();
+            payloads.push(payload);
+        }
+    }
+    assert!(compare_pages(&payloads, None));
+}

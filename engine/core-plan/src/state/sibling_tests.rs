@@ -15,6 +15,14 @@ fn pair(p: &Plan, links: crate::Links) -> [Session; 2] {
 }
 
 fn compare([fast, full]: &mut [Session; 2]) {
+    compare_scene([fast, full]);
+    // Invalidate the reads and bypass the sole keyed subject's row patch.
+    let state = full.state.as_mut().unwrap();
+    state.region.as_mut().unwrap().reads.invalidate();
+    state.force_whole = true;
+}
+
+pub(super) fn compare_scene([fast, full]: [&mut Session; 2]) {
     let (a, b) = (fast.reader(), full.reader());
     assert_eq!(a.len(), b.len());
     assert_eq!(a.epoch(), b.epoch());
@@ -25,7 +33,8 @@ fn compare([fast, full]: &mut [Session; 2]) {
     assert_eq!(fast.virtualized_list_slots(), full.virtualized_list_slots());
     for id in fast.virtualized_list_slots() {
         assert_eq!(fast.window_position(id), full.window_position(id));
-        assert_eq!(fast.list_placement(id), full.list_placement(id));
+        assert_eq!(fast.list_rows(id), full.list_rows(id));
+        assert_eq!(fast.list_shift(id), full.list_shift(id));
         assert_eq!(
             fast.window_quiet_interval(id),
             full.window_quiet_interval(id)
@@ -43,7 +52,16 @@ fn compare([fast, full]: &mut [Session; 2]) {
     }
     assert_eq!(fast.journal(), full.journal());
     #[cfg(debug_assertions)]
-    assert_eq!(fast.retained(), full.retained());
+    {
+        let [(kept, most), (whole, exact)] = [&*fast, &*full].map(retained);
+        assert_eq!(kept, whole);
+        // A refreshed list charges the root the most bytes that its text could take.
+        let estimates = crate::lists::refreshes_rows(&fast.plan);
+        assert!(
+            most == exact || estimates && most > exact,
+            "{most:?} {exact:?}"
+        );
+    }
     let take = |s: &mut Session| {
         s.take_revision().map(|r| {
             s.acknowledge(r.epoch).unwrap();
@@ -51,13 +69,17 @@ fn compare([fast, full]: &mut [Session; 2]) {
         })
     };
     assert_eq!(take(fast), take(full));
-    let region = full.state.as_mut().unwrap().region.as_mut().unwrap();
-    region.reads.invalidate();
-    if let Some((kept, _)) = &mut region.rows {
-        // A sole keyed subject can bypass the forest via a row patch.
-        // Make the control rebuild the occurrences on every affected turn.
-        kept.fns.turn = |_, _, _, _, _, _, _, _, _| Ok(None);
-    }
+}
+
+/// What a session retains, and apart from it the bytes that its root's sites charge.
+#[cfg(debug_assertions)]
+fn retained(s: &Session) -> (String, Option<usize>) {
+    let text = s.retained();
+    let Some((before, root)) = text.split_once("root ") else {
+        return (text, None);
+    };
+    let (bytes, after) = root.split_once(' ').expect("the root's bytes");
+    (format!("{before}{after}"), bytes.parse().ok())
 }
 
 /// The control visits every node. Check the difference as well as the encoded
@@ -437,8 +459,8 @@ component App:
         };
         let p = contract::compile(&format!("{source}{siblings}")).unwrap();
         let mut sessions = pair(&p, LINKS);
+        assert_eq!(sessions[0].keeps_rows(), Some(sole));
         let state = sessions[0].state.as_ref().unwrap();
-        assert_eq!(state.region.as_ref().unwrap().rows.is_some(), sole);
         assert!(matches!(
             state.derives[0].unwrap().alias,
             Some(Alias::Projection)
@@ -692,7 +714,7 @@ fn refill(sessions: &mut [Session; 2], mut offset: f64) {
         let [a, b] = sessions.each_mut().map(|s| {
             let port = s.target("port").unwrap();
             let f = s.report_window(port, offset).unwrap();
-            (f.offset, f.maximum, f.measured, f.reached_start, f.reached)
+            (f.offset, f.maximum, f.measured, f.edge)
         });
         assert_eq!(a, b);
         compare(sessions);
@@ -874,7 +896,8 @@ fn two_windows_in_one_branch_keep_their_own_readers_and_scroll_positions() {
     compare(&mut sessions);
     refill(&mut sessions, 960.);
     assert_eq!(action(&mut sessions, 0), 10);
-    assert_eq!(action(&mut sessions, 1), 8);
+    // Reuse the eight fixed rows and the list that does not read the label.
+    assert_eq!(action(&mut sessions, 1), 9);
     let s = &sessions[0];
     for (id, label) in [("row-1-40", "b"), ("row-2-0", "stable")] {
         assert_eq!(s.reader().get(s.target(id).unwrap()).unwrap().text, label);
@@ -927,7 +950,8 @@ fn selection_reuses_unchanged_items_beside_a_conditional_header() {
                 if i == selected { "here" } else { "other" }
             );
         }
-        assert_eq!(saved, 89 * 3);
+        // The other rows, and the node that holds them.
+        assert_eq!(saved, 89 * 3 + 1);
     }
 }
 
@@ -944,8 +968,8 @@ fn landing_reuses_empty_pages_outside_the_preview_band() {
     column:
       text `Page ${current}` testId="title"
       scroll width=360 height=440 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" scroll=position scrollend=commit:
-        row width=32760 flex-shrink=0:
-          for i in range(91) key=i:
+        row width=21960 flex-shrink=0:
+          for i in range(61) key=i:
             column width=360 flex-shrink=0 scroll-snap-align="start":
               if i >= current - 1 && i <= current + 1:
                 for j in range(16) key=j:
@@ -962,7 +986,7 @@ fn landing_reuses_empty_pages_outside_the_preview_band() {
         assert!(p.is_code_paged());
         let mut sessions = pair(&p, crate::DYNAMIC);
         let mut previous = 0i32;
-        for page in [1i32, 2, 90, 0] {
+        for page in [1i32, 2, 60, 0] {
             saved_nodes(&mut sessions, |s| {
                 s.action(
                     ActionsId(0),
@@ -978,7 +1002,7 @@ fn landing_reuses_empty_pages_outside_the_preview_band() {
                 format!("Page {page}").as_str()
             );
             let mut empty = 0;
-            for i in 0..91 {
+            for i in 0..61 {
                 let mounted = (page - i).abs() <= 1;
                 assert_eq!(s.target(&format!("row-{i}-15")).is_some(), mounted);
                 empty += usize::from(!mounted && (previous - i).abs() > 1);
@@ -1064,4 +1088,197 @@ fn an_empty_page_can_start_reading_a_second_condition() {
             assert_eq!(sessions[0].target("page-2").is_some(), visible);
         }
     }
+}
+
+#[test]
+fn keyed_rows_beside_virtual_window_reuse_unchanged_items() {
+    let p = contract::compile(
+        r#"component App:
+  state selected = 0
+  derive flags = range(30).map(i => i == selected)
+  action select:
+    selected = (selected + 1) % 30
+  view:
+    row:
+      column:
+        for active, i in flags key=i:
+          row:
+            text `item ${i}`
+            text (active ? "on" : "off") testId=`flag-${i}`
+      list virtualized=true height=96 width=120 estimated-item-height=24 testId="port":
+        for i in range(40) key=i:
+          view height=24:
+            text `row ${i}` testId=`wrow-${i}`
+"#,
+    )
+    .unwrap();
+    let mut sessions = core::array::from_fn(|_| panel_session(&p));
+    compare(&mut sessions);
+    refill(&mut sessions, 0.);
+    for _ in 0..3 {
+        let saved = action(&mut sessions, 0);
+        // 28 unchanged keyed rows (3 nodes each) plus the unchanged window column.
+        assert!(saved >= 28 * 3, "expected keyed row reuse, saved {saved}");
+    }
+}
+
+#[test]
+fn editing_inside_an_arm_skips_its_unchanged_rows() {
+    let p = contract::compile_at_tier(
+        r#"component App:
+  state ready = true
+  state note = "a"
+  action edit:
+    note = note == "a" ? "b" : "a"
+  action toggle:
+    ready = !ready
+  view:
+    column:
+      text "before"
+      if ready:
+        text "posted"
+        if note != "":
+          row:
+            Shell(note=note)
+            list virtualized=true height=96 width=120 estimated-item-height=24 testId="port":
+              for i in range(40) key=i:
+                view height=24:
+                  text `row ${i}`
+      else:
+        text note testId="waiting"
+        for i in range(20) key=i:
+          text `row ${i}`
+      text "after"
+      if false:
+        Shell(note="unused")
+component Shell(note: string):
+  view:
+    row:
+      text note testId="note"
+      column:
+        for i in range(20) key=i:
+          text `fixed ${i}` testId=`fixed-${i}`
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(p.component_uses.len(), 2);
+    let mut sessions = pair(&p, FRAMES);
+    refill(&mut sessions, 0.);
+    let saved = action(&mut sessions, 0);
+    assert!(saved >= 20, "expected inner sibling reuse, saved {saved}");
+    // Unmount and remount cleanly without losing parity or subsequent reuse.
+    action(&mut sessions, 1);
+    assert!(sessions[0].target("note").is_none());
+    let waiting = sessions[0].target("waiting").unwrap();
+    let saved = action(&mut sessions, 0);
+    assert!(saved >= 20, "visited the waiting list, saved {saved}");
+    assert_eq!(sessions[0].reader().get(waiting).unwrap().text, "a");
+    action(&mut sessions, 1);
+    assert!(sessions[0].target("note").is_some());
+    assert!(sessions[0].target("waiting").is_none());
+    refill(&mut sessions, 0.);
+    let saved_after_remount = action(&mut sessions, 0);
+    assert!(
+        saved_after_remount >= 20,
+        "expected reuse after remount, saved {saved_after_remount}"
+    );
+}
+
+#[test]
+fn a_component_with_two_roots_skips_the_list_beside_its_edited_label() {
+    let mut p = contract::compile_at_tier(
+        r#"component App:
+  state note = "a"
+  action edit:
+    note = note == "a" ? "b" : "a"
+  view:
+    column:
+      Entry(note=note)
+      if false:
+        Entry(note="unused")
+component Entry(note: string):
+  view:
+    column:
+      for i in range(20) key=i:
+        text `row ${i}`
+      text note testId="note"
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    // The compiler shares only bodies with one root, so lift the label out of its column.
+    let body = p.component_def(exact_plan::ComponentDefsId(0)).arm;
+    let label = p.nodes.iter().rposition(|n| n.arm == Some(body)).unwrap();
+    p.nodes.to_mut()[label].parent = None;
+    let roots = p
+        .nodes
+        .iter()
+        .filter(|n| n.arm == Some(body) && n.parent.is_none());
+    assert_eq!(roots.count(), 2);
+    let mut sessions = pair(&p, FRAMES);
+    for text in ["b", "a"] {
+        let saved = action(&mut sessions, 0);
+        assert_eq!(saved, 21, "visited the column or its rows");
+        let note = sessions[0].target("note").unwrap();
+        assert_eq!(sessions[0].reader().get(note).unwrap().text, text);
+    }
+}
+
+#[path = "window_rows_tests.rs"]
+mod window_rows;
+
+#[path = "sibling_tests/key_selection_tests.rs"]
+mod key_selection;
+mod local_owner_tests;
+mod refresh_tests;
+#[path = "sibling_tests/root_list_tests.rs"]
+mod root_lists;
+mod waiting_panel_tests;
+
+#[test]
+fn a_guard_that_stays_on_the_same_arm_keeps_its_rows() {
+    let p = contract::compile(
+        r#"component App:
+  state page = 0
+  state items = [1, 2, 3]
+  action next:
+    page = page + 1
+  action replace:
+    items = [3, 1, 4]
+  action reset:
+    page = 0
+  view:
+    column:
+      if items.length > 0:
+        text "header"
+      if page == 3:
+        column:
+          button "Reset" press=reset testId="reset"
+      elif page == 4:
+        text "done"
+        text "end"
+      else:
+        column:
+          text `page ${page}`
+          for item in items key=item:
+            button press=next testId=`show-${item}`:
+              text `item ${item}`
+"#,
+    )
+    .unwrap();
+    let mut sessions = pair(&p, crate::DYNAMIC);
+    // Keep the header and all three buttons and their labels.
+    assert_eq!(action(&mut sessions, 0), 7);
+    action(&mut sessions, 1);
+    assert!(sessions[0].target("show-2").is_none());
+    assert_eq!(action(&mut sessions, 0), 7);
+    action(&mut sessions, 0);
+    assert!(sessions[0].target("show-1").is_none());
+    assert!(sessions[0].target("reset").is_some());
+    action(&mut sessions, 0);
+    assert!(sessions[0].target("reset").is_none());
+    action(&mut sessions, 2);
+    assert!(sessions[0].target("show-4").is_some());
+    assert_eq!(action(&mut sessions, 0), 7);
 }

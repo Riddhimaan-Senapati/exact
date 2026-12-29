@@ -506,35 +506,26 @@ fn held_end(mutant: Mutant) -> Checked {
     trace.quiet()
 }
 
-/// A prepend under a live gesture waits for rest, then applies its remainder.
-fn deferred_anchor(mutant: Mutant, mounted: bool) -> Checked {
+/// A prepend under a live gesture moves the reader with the rows at once.
+fn live_anchor(mutant: Mutant) -> Checked {
     let mut trace = Trace::reading(mutant)?;
     trace.host.begin_drag();
     let report = trace.host.drag(-10.);
     trace.user(report);
     trace.edit(101, 4020., true, 20.);
     let writes = trace.frame()?;
-    ensure!(writes == 0, "a live gesture saw {writes} writes");
-    ensure!(
-        trace.core.unapplied() == 20.,
-        "unapplied {}",
-        trace.core.unapplied()
-    );
-    trace.host.anchor_mounted = mounted;
-    let report = trace.host.rest();
-    trace.user(report);
-    trace.frame()?;
-    let expected = if mounted { 1010. } else { 990. };
-    ensure!(
-        trace.host.y == expected,
-        "the rest left {}, not {expected}",
-        trace.host.y
-    );
+    ensure!(writes == 1, "a live gesture saw {writes} writes");
     ensure!(
         trace.core.unapplied() == 0.,
         "unapplied {}",
         trace.core.unapplied()
     );
+    let report = trace.host.drag(-5.);
+    trace.user(report);
+    let report = trace.host.rest();
+    trace.user(report);
+    trace.frame()?;
+    ensure!(trace.host.y == 1005., "the rest left {}", trace.host.y);
     trace.quiet()
 }
 
@@ -609,7 +600,6 @@ fn unmount(mutant: Mutant) -> Checked {
     let report = trace.host.drag(-10.);
     trace.user(report);
     trace.edit(101, 4020., true, 20.);
-    trace.frame()?;
     trace.core.retire();
     let report = trace.host.rest();
     ensure!(
@@ -688,38 +678,6 @@ fn unmeasured_start(mutant: Mutant) -> Checked {
     ensure!(
         trace.host.y == 1020.,
         "the prepend left the reader at {}",
-        trace.host.y
-    );
-    trace.quiet()
-}
-
-/// A displacement deferred by a gesture lapses in core when the reader comes to
-/// rest more than a viewport from where the run began.
-fn departed_anchor(mutant: Mutant) -> Checked {
-    let mut trace = Trace::reading(mutant)?;
-    trace.host.begin_drag();
-    let report = trace.host.drag(-10.);
-    trace.user(report);
-    trace.edit(101, 4020., true, 20.);
-    let writes = trace.frame()?;
-    ensure!(writes == 0, "a live gesture saw {writes} writes");
-    let report = trace.host.drag(-800.);
-    trace.user(report);
-    let report = trace.host.rest();
-    trace.user(report);
-    ensure!(
-        trace.core.pending().is_none(),
-        "a departed anchor stayed published"
-    );
-    ensure!(
-        trace.core.unapplied() == 0.,
-        "unapplied {}",
-        trace.core.unapplied()
-    );
-    trace.frame()?;
-    ensure!(
-        trace.host.y == 190.,
-        "the departed anchor moved the reader to {}",
         trace.host.y
     );
     trace.quiet()
@@ -876,7 +834,8 @@ fn answered_baseline(mutant: Mutant) -> Checked {
             trace.user(report);
         }
         let report = trace.host.rest();
-        let row = trace.user(report);
+        trace.user(report);
+        let row = trace.notice();
         ensure!(
             trace.core.pinned() == hold,
             "hold={hold}: pinned {}",
@@ -931,11 +890,6 @@ fn a_start_list_corrects_prepends_before_its_end_is_measured() {
 }
 
 #[test]
-fn a_deferred_anchor_lapses_when_the_reader_leaves_its_window() {
-    departed_anchor(Mutant::None).unwrap();
-}
-
-#[test]
 fn an_old_gesture_notice_cannot_release_a_new_drag() {
     let mut trace = Trace::opened(Mutant::None).unwrap();
     let notice = |epoch| Ack {
@@ -962,6 +916,62 @@ fn only_issued_sequences_advance_the_applied_total() {
 #[test]
 fn one_physical_pixel_on_a_2x_display_restores_the_pin() {
     two_x(Mutant::None).unwrap();
+}
+
+/// An empty chat that follows its end has no range to report. Its first page
+/// still opens at the measured end.
+#[test]
+fn an_empty_following_list_is_pinned_at_its_first_fill() {
+    let mut trace = Trace::new(policy(Start::Start, true), Mutant::None);
+    assert!(trace.edit(0, 0., true, 0.).is_none());
+    assert!(
+        trace.core.pinned(),
+        "an empty following list was not at its end"
+    );
+    let row = trace.edit(30, 1200., true, 0.);
+    assert!(
+        matches!(
+            row,
+            Some(Request {
+                payload: Payload::End,
+                ..
+            })
+        ),
+        "the first fill published {row:?}"
+    );
+    assert_eq!(trace.frame().unwrap(), 1);
+    trace.at_end().unwrap();
+    let mut ordinary = Trace::new(policy(Start::Start, false), Mutant::None);
+    assert!(ordinary.edit(0, 0., true, 0.).is_none());
+    assert!(ordinary.edit(30, 1200., true, 0.).is_none());
+    assert!(!ordinary.core.pinned());
+}
+
+#[test]
+fn leaving_a_paused_end_keeps_a_staged_prepend() {
+    let mut trace = Trace::new(policy(Start::Start, true), Mutant::None);
+    assert!(trace.edit(50, 2000., true, 0.).is_none());
+    let report = Report {
+        epoch: 0,
+        offset: 1400.,
+        maximum: 1400.,
+        live: false,
+        origin: Origin::User,
+    };
+    trace.core.report(report);
+    let end = trace.edit(51, 2040., true, 0.).unwrap();
+    assert_eq!(end.payload, Payload::End);
+    trace.core.set_follow_end(false, None);
+    trace.core.stage(80.);
+    assert_eq!(trace.core.pending(), Some(end));
+    assert!(trace.core.staged());
+    trace.core.report(Report {
+        offset: report.offset - BOUNDS - 1.,
+        live: true,
+        ..report
+    });
+    assert_eq!(trace.core.pending(), None);
+    assert!(trace.core.staged());
 }
 
 #[test]
@@ -992,6 +1002,12 @@ fn a_following_list_follows_same_count_streaming_growth() {
 #[test]
 fn two_coalesced_prepends_move_the_viewport_once_by_their_total() {
     prepends(Mutant::None).unwrap();
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn each_mounted_list_keeps_at_most_160_bytes_of_placement_state() {
+    assert!(core::mem::size_of::<Planner>() <= 160);
 }
 
 #[test]
@@ -1045,18 +1061,48 @@ fn an_end_cancelled_by_a_drag_at_the_end_applies_at_rest() {
 }
 
 #[test]
+fn a_cancelled_end_retries_only_after_a_newer_gesture() {
+    for newer in [false, true] {
+        let mut trace = Trace::opened(Mutant::None).unwrap();
+        let end = trace.edit(31, 1240., true, 0.).unwrap();
+        let ack = Ack {
+            sequence: end.sequence,
+            epoch: end.input_epoch + u32::from(newer),
+            run: 0,
+            applied: 0.,
+            offset: if newer { trace.host.end() } else { 60. },
+            cancelled: true,
+        };
+        let retry = trace.core.acknowledge(ack);
+        assert_eq!(trace.core.pinned(), newer);
+        assert_eq!(retry.map(|row| row.payload), newer.then_some(Payload::End));
+        assert_eq!(trace.core.acknowledge(ack), None);
+        assert_eq!(trace.core.pending(), retry);
+        if !newer {
+            // The new anchor starts at 60. From the old end this report
+            // would look like a move of more than a viewport.
+            let delta = trace.edit(32, 1280., true, 40.).unwrap();
+            assert!(matches!(delta.payload, Payload::Delta { .. }));
+            trace.user(Report {
+                epoch: ack.epoch,
+                offset: ack.offset,
+                maximum: 814.,
+                live: false,
+                origin: Origin::User,
+            });
+            assert_eq!(trace.core.pending(), Some(delta));
+        }
+    }
+}
+
+#[test]
 fn a_reader_holding_the_end_follows_at_rest() {
     held_end(Mutant::None).unwrap();
 }
 
 #[test]
-fn an_anchor_deferred_by_a_gesture_applies_its_remainder_at_rest() {
-    deferred_anchor(Mutant::None, true).unwrap();
-}
-
-#[test]
-fn an_anchor_that_left_the_window_is_cancelled_at_rest() {
-    deferred_anchor(Mutant::None, false).unwrap();
+fn a_prepend_under_a_gesture_moves_the_reader_once() {
+    live_anchor(Mutant::None).unwrap();
 }
 
 #[test]
@@ -1075,7 +1121,7 @@ fn a_reveal_supersedes_follow_for_its_turn() {
 }
 
 #[test]
-fn unmount_retires_work_the_host_deferred() {
+fn unmount_retires_work_the_host_has_not_applied() {
     unmount(Mutant::None).unwrap();
 }
 
@@ -1087,11 +1133,6 @@ fn a_sequence_applies_once_across_layout_passes() {
 #[test]
 fn seeded_applying_a_run_total_twice_is_refused() {
     assert!(prepends(Mutant::AppliesTotal).is_err());
-}
-
-#[test]
-fn seeded_writing_during_a_gesture_is_refused() {
-    assert!(deferred_anchor(Mutant::WritesWhileLive, true).is_err());
 }
 
 #[test]
@@ -1107,4 +1148,173 @@ fn seeded_reapplying_a_sequence_is_refused() {
 #[test]
 fn seeded_keying_applied_work_by_node_alone_is_refused() {
     assert!(reuse(Mutant::ForgetsIncarnation).is_err());
+}
+
+#[test]
+fn planner_footprint_stays_compact() {
+    assert!(std::mem::size_of::<Planner>() <= 112);
+}
+
+#[test]
+fn an_answer_between_an_edit_and_its_publication_leaves_only_the_remainder() {
+    let mut trace = Trace::reading(Mutant::None).unwrap();
+    let first = trace.edit(101, 4020., true, 20.);
+    trace.core.stage(15.);
+    assert_eq!(trace.core.pending(), first);
+    assert!(trace.core.staged());
+    assert_eq!(trace.core.unapplied(), 20.);
+    trace.layout(first).unwrap();
+    assert_eq!(trace.core.pending(), None);
+    assert!(trace.core.staged());
+    assert_eq!(trace.core.unapplied(), 0.);
+    let next = trace.edit(102, 4035., true, 15.).unwrap();
+    assert!(!trace.core.staged());
+    assert_eq!(next.payload, Payload::Delta { run: 1, total: 35. });
+    assert_eq!(next.sequence, first.unwrap().sequence + 1);
+    assert!(trace.edit(102, 4035., true, 0.).is_none());
+    trace.frame().unwrap();
+    assert_eq!(trace.host.y, 1035.);
+    trace.quiet().unwrap();
+}
+
+#[test]
+fn opposite_edits_before_publication_need_no_sequence() {
+    let mut trace = Trace::reading(Mutant::None).unwrap();
+    trace.core.stage(20.);
+    assert!(trace.core.staged());
+    trace.core.stage(0.);
+    assert!(!trace.core.staged());
+    assert!(trace.edit(100, 4000., true, 0.).is_none());
+    trace.quiet().unwrap();
+    let first = trace.edit(101, 4020., true, 20.).unwrap();
+    assert_eq!(first.sequence, 1);
+}
+
+#[test]
+fn visible_survivors_choose_the_shift_before_rounding() {
+    use exact_scroll_placement::visible_shift;
+    for (tops, expected) in [
+        (&[4000., 0., 0., 0., 0.][..], 0.),
+        (&[-160., 40., 40.], 40.),
+        (&[-160., 1600., 1600.0001], 1600.),
+        (&[120., -40., -40., 0.], 120.),
+        (&[120., -40., 0.], 120.),
+        (&[], 0.),
+    ] {
+        assert_eq!(visible_shift(tops.iter().copied()), expected);
+    }
+}
+
+#[test]
+fn an_edit_under_a_gesture_survives_range_changes_and_lift() {
+    for (start, travel, shift, port, finish) in [
+        (1197., -485., 1600., 380., 2312.),
+        (7800., -500., 80., 200., 7380.),
+        (100., -100., 80., 200., 80.),
+        (900., 250., 100., 200., 1250.),
+        (7700., -60., -320., 200., 7320.),
+    ] {
+        let mut trace = Trace::new(policy(Start::Start, true), Mutant::None);
+        trace.geometry.viewport = if shift == 100. { 300. } else { port };
+        trace.edit(200, 8000., true, 0.);
+        let mut position = Report {
+            epoch: 0,
+            offset: start,
+            maximum: 8000. - trace.geometry.viewport,
+            live: false,
+            origin: Origin::User,
+        };
+        trace.user(position);
+        trace.host.begin_drag();
+        trace.notice();
+        if trace.core.pinned() {
+            trace.edit(201, 8040., true, 0.);
+            position.maximum += 40.;
+            trace.user(Report {
+                origin: Origin::Layout,
+                ..position
+            });
+            assert!(trace.core.pending().is_none());
+        }
+        trace.geometry.viewport = port;
+        if shift < 0. {
+            trace.edit(202, 8080., true, 80.);
+            trace.edit(192, 7680., true, -400.);
+        } else {
+            trace.edit(202, trace.geometry.extent + shift, true, shift);
+        }
+        position.offset += travel;
+        position.live = true;
+        trace.user(position);
+        trace.notice();
+        assert_eq!(position.offset + trace.core.unapplied(), finish);
+        assert!(
+            matches!(trace.core.pending().unwrap().payload, Payload::Delta { total, .. } if total == shift)
+        );
+    }
+}
+
+#[test]
+fn a_mixed_edit_renews_the_vote_even_when_the_total_stays_the_same() {
+    let mut t = Trace::new(policy(Start::Start, false), Mutant::None);
+    t.edit(200, 8000., true, 0.);
+    t.host.begin_drag();
+    t.notice();
+    let page = t.edit(202, 8080., true, 80.).unwrap();
+    let reorder = Turn {
+        geometry: t.geometry,
+        displacement: 0.,
+        reveal: false,
+    };
+    assert!(t.core.turn(reorder).is_none());
+    assert_eq!(t.core.pending(), Some(page));
+    let next = t.core.turn_with_vote(reorder, true).unwrap();
+    assert_eq!(next.sequence, page.sequence + 1);
+    assert_eq!(next.payload, page.payload);
+}
+
+#[test]
+fn a_followed_end_carries_the_rows_into_a_newer_gesture() {
+    for displacement in [80., 0.] {
+        let mut t = Trace::new(policy(Start::Start, true), Mutant::None);
+        t.geometry.viewport = 200.;
+        t.edit(200, 8000., true, 0.);
+        t.user(Report {
+            epoch: 0,
+            offset: 7800.,
+            maximum: 7800.,
+            live: false,
+            origin: Origin::User,
+        });
+        let end = t.edit(202, 8080., true, displacement).unwrap();
+        // An idle reader goes to the new end, whatever moved.
+        assert_eq!(t.core.unapplied(), 0.);
+        t.host.begin_drag();
+        t.notice();
+        let held = t.core.pending().unwrap();
+        assert_eq!(held.sequence, end.sequence);
+        if displacement == 0. {
+            assert_eq!(end.payload, Payload::End);
+            assert_eq!(held, end);
+            continue;
+        }
+        let (run, total) = (1, displacement);
+        assert_eq!(end.payload, Payload::Follow { run, total });
+        assert_eq!(held.payload, Payload::Delta { run, total });
+        assert_eq!(t.core.unapplied(), displacement);
+        // Lift without movement still goes to the end.
+        t.notice();
+        let next = t.core.pending().unwrap();
+        assert_eq!(next.sequence, end.sequence + 1);
+        assert_eq!(next.payload, Payload::Follow { run, total });
+        t.core.acknowledge(Ack {
+            sequence: next.sequence,
+            epoch: 1,
+            run,
+            applied: total,
+            offset: 7880.,
+            cancelled: false,
+        });
+        assert_eq!((t.core.pending(), t.core.carried()), (None, 0.));
+    }
 }

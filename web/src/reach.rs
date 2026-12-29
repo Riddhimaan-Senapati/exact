@@ -1,6 +1,7 @@
 //! Reach-end admission and selected browser geometry.
+use crate::control_emission::{optional, pick};
 use exact_kernel_style::{NodeType, PropId};
-use exact_plan::{BindingKind, EventKind, Plan};
+use exact_plan::{BindingKind, BindingsRow, EventKind, Plan};
 const RUNTIME: &str = include_str!("reach.js");
 const MARGIN: &str = r#"parts=(n.getAttribute('data-exact-margin')||'100%').trim().split(/\s+/),px=s=>parseFloat(s)*(s.endsWith('%')?port/100:1),before=px(parts[0]),after=px(parts[1]||parts[0]),"#;
 
@@ -73,29 +74,39 @@ impl EdgeMargin {
     }
 }
 
-pub(crate) fn enabled(plan: &Plan) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Virtualized as u16)
+fn virtualized(binding: BindingsRow) -> bool {
+    binding.kind == BindingKind::Prop && binding.id == PropId::Virtualized as u16
 }
+
+pub(crate) fn enabled(plan: &Plan) -> bool {
+    plan.bindings.iter().any(virtualized)
+}
+
 pub(crate) fn admit(plan: &Plan, site: usize) -> Result<(), String> {
     let node = plan.node(exact_plan::NodesId(site as u32));
-    if !node
-        .handlers
-        .iter()
-        .any(|h| plan.handler(h).event == EventKind::Reachend)
-    {
+    if !super::handles(plan, &node, EventKind::Reachend) {
         return Ok(());
     }
-    let virtualized = node
-        .bindings
-        .iter()
-        .map(|b| plan.binding(b))
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Virtualized as u16);
-    if node.node_type != NodeType::List as u8 || !virtualized {
+    let mut bindings = node.bindings.iter().map(|id| plan.binding(id));
+    if node.node_type != NodeType::List as u8 || !bindings.any(virtualized) {
         return Err("reachend needs list virtualized=true and its keyed rows".into());
     }
     Ok(())
+}
+
+/// The edges of a page where a list can run from left to right.
+pub(crate) fn across(runtime: &str) -> String {
+    [
+        (
+            "n.getBoundingClientRect().top+n.clientTop",
+            "(strip?n.getBoundingClientRect().left+n.clientLeft:n.getBoundingClientRect().top+n.clientTop)",
+        ),
+        ("pending=false;", "pending=false;const strip=windowLists.get(n)?.across;"),
+        ("b.top", "b[strip?'left':'top']"),
+        ("b.bottom", "b[strip?'right':'bottom']"),
+    ]
+    .into_iter()
+    .fold(runtime.to_owned(), |source, (from, to)| source.replace(from, to))
 }
 
 pub(crate) fn runtime(
@@ -106,7 +117,17 @@ pub(crate) fn runtime(
     start: bool,
     margin: bool,
     uniform: Option<EdgeMargin>,
+    exits: bool,
 ) -> String {
+    // The copy of a departing row is not one of the rows.
+    let (tail, count) = if exits {
+        (
+            "n.querySelector(':scope>:nth-last-child(1 of :not([data-exact-leaving]))')",
+            "n.querySelectorAll(':scope>:not([data-exact-leaving])').length",
+        )
+    } else {
+        ("n.lastElementChild", "n.children.length")
+    };
     let start_only = matches!(uniform, Some(EdgeMargin::StartOnly(_)));
     let uniform = uniform.and_then(EdgeMargin::uniform).filter(|_| !contained);
     let state = if start_only { "window" } else { "w" };
@@ -115,12 +136,10 @@ pub(crate) fn runtime(
     let end_only = if start { "!start&&" } else { "" };
     let window_only = window_rows && !contained;
     let window_ref = if window_only { "w" } else { "w?" };
-    let finish = if measured_end {
+    let finish = optional(measured_end, || {
         // A reached rail can wait for the tail measurement or its queued publication.
         format!("if({end_only}{window_ref}.a&&(!armed||!(within||near&&(w.frame||!b)||w.scrolling)))w.a=null;")
-    } else {
-        String::new()
-    };
+    });
     // The real tail supplies the box even when the observation supplies the forward bound.
     let live = "b.top<top+port+after";
     let forward = if measured_end {
@@ -141,16 +160,12 @@ pub(crate) fn runtime(
         format!("{state}.next.at(-1)?.key")
     };
     // An unmounted edge needs no port rectangle, even in a fixed-height list.
-    let ready = if measured_end || (window_rows && !start_only) {
-        "b&&"
-    } else {
-        ""
-    };
+    let ready = pick(measured_end || (window_rows && !start_only), "b&&");
     let ordinary = "n.getBoundingClientRect().top+n.clientTop";
     let origin = format!("{ready}({state}.port===n?{ordinary}:0)");
     let (init, geometry, owns, bounds, top, listen) = match (window_rows, contained) {
         (false, _) => (
-            String::new(), "last=n.lastElementChild,len=n.children.length,port=n.clientHeight".into(),
+            String::new(), format!("last={tail},len={count},port=n.clientHeight"),
             String::new(), "last.getBoundingClientRect()".into(), format!("{ready}{ordinary}"),
             "n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
@@ -161,7 +176,7 @@ pub(crate) fn runtime(
         ),
         (true, true) => (
             format!("const {state}=windowLists.get(n);if({state}&&{state}.rows!=={state}.next)return;"),
-            format!("last={state}?{last}:n.lastElementChild,len={state}?.next.length??n.children.length,port={state}?{state}.height:n.clientHeight"),
+            format!("last={state}?{last}:{tail},len={state}?.next.length??{count},port={state}?{state}.height:n.clientHeight"),
             format!("({state}||n.contains(end))&&"), format!("{state}?{bounds}:last.getBoundingClientRect()"),
             format!("{state}?{origin}:{ordinary}"),
             "if(!windowLists.has(n))n.addEventListener('scroll',n._edgeQueue,{passive:true});",
@@ -175,11 +190,9 @@ pub(crate) fn runtime(
     } else {
         MARGIN.into()
     };
-    let settled = if measured && !measured_end {
+    let settled = optional(measured && !measured_end, || {
         format!("if({state}?.measured&&!{state}.measured(last))return;")
-    } else {
-        String::new()
-    };
+    });
     let bounds = if measured_end {
         format!("{window_ref}.measured?.(last)===false?0:{bounds}")
     } else {
@@ -191,17 +204,17 @@ pub(crate) fn runtime(
     let dom_page =
         "if(!len||end&&n.contains(end)&&(end!==last||len>size))armed=true;end=last;size=len;";
     let rearm = if start_only {
-        format!("if(!len||end&&{owns}(end!==last||len>size&&(!start||{second}!=={state}.next[1]?.key)))armed=true;end=last;size=len;if(start){second}={state}.next[1]?.key;")
+        format!("if(!len||end&&{owns}(end!==last||(!start?len>size:{second}!=={state}.next[1]?.key&&(len>size||{state}.keys.get({second})>1))))armed=true;end=last;size=len;if(start){second}={state}.next[1]?.key;")
     } else {
         match (window_rows, contained, start) {
             (false, _, _) => dom_page.into(),
             (true, false, false) => window_page.into(),
             (true, true, false) => format!("if(w){{{window_page}}}else{{{dom_page}}}"),
             (true, false, true) => format!(
-                "if(start){{armed||=!len||end&&(end!==last||len>size&&second!==w.next[1]?.key);end=last;size=len;second=w.next[1]?.key;}}else{{{window_page}}}"
+                "if(start){{armed||=!len||end&&(end!==last||second!==w.next[1]?.key&&(len>size||w.keys.get(second)>1));end=last;size=len;second=w.next[1]?.key;}}else{{{window_page}}}"
             ),
             (true, true, true) => format!(
-                "if(start||!w){{armed||=!len||end&&{owns}(end!==last||len>size&&(!start||second!==w.next[1]?.key));end=last;size=len;if(start)second=w.next[1]?.key;}}else{{{window_page}}}"
+                "if(start||!w){{armed||=!len||end&&{owns}(end!==last||(!start?len>size:second!==w.next[1]?.key&&(len>size||w.keys.get(second)>1)));end=last;size=len;if(start)second=w.next[1]?.key;}}else{{{window_page}}}"
             ),
         }
     };
@@ -240,9 +253,7 @@ pub(crate) fn runtime(
             ("settled", &settled),
             ("bounds", &bounds),
             ("margin", &margin_read),
-            ("approached", &if measured_end {
-                format!("near={end_only}{window_ref}.near?.(port,after,true),")
-            } else { String::new() }),
+            ("approached", &optional(measured_end, || format!("near={end_only}{window_ref}.near?.(port,after,true),"))),
             ("nonempty", &nonempty),
             ("forward-bound", &forward),
             ("rearm-on-exit", &if !window_rows {

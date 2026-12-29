@@ -35,16 +35,17 @@ function regionFragment(event){
 }
 function regionCapture(event){
   const entry=navigation.currentEntry,state=entry.getState();
-  regionState.entry=location.pathname+location.search;
+  regionState.entry=(location.pathname+location.search).replace(/^([^?]+)\/(?=\?|$)/,'$1');
   const depart=regionState.depart={key:entry.key,state};
   const {scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}=state||{};
   const compatible=typeof scope==='string'&&scope.startsWith(scopeKey);
-  const record={...host,scope:compatible?scope:scopeKey+crypto.randomUUID()};
+  const record={...host,scope:compatible?scope:scopeKey+Math.random()};
   const active=compatible&&priorRouter(router)||initial;
   const visit=active.stack.at(-1)[0];
   const path=routePath(document.activeElement),fields=path.length?{focus:path,focusVisit:visit,focusFrame:null}:{};
-  /*scroll{*/fields.scroll={visit,window:[scrollX,scrollY],nodes:Array.from(r.inert||r.hidden?[]:r.querySelectorAll(regionScrollers),n=>[routePath(n),n.scrollLeft,n.scrollTop,null])};/*}else{*//*}scroll*/
-  /*private{*/depart.paths={...fields};
+  /*scroll{*/fields.scroll={visit,window:[scrollX,scrollY],nodes:/*control.capture-nodes*/};/*}else{*//*}scroll*/
+  /*private{*/depart.source=entry;
+  depart.paths={...fields};
   const allowed=path=>!path.some(k=>privateKey.test(k));
   if(!allowed(path))Object.assign(fields,{focus:[],focusVisit:null,focusFrame:null});
   /*scroll{*/fields.scroll={...fields.scroll,nodes:fields.scroll.nodes.filter(([p])=>allowed(p))};/*}else{*//*}scroll*/

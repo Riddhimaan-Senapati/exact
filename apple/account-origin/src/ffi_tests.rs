@@ -102,7 +102,7 @@ fn an_answer_carries_its_headers_and_a_redirect_reaches_the_door() {
     let headers = encode_headers(&[("Location".into(), "https://elsewhere.example/".into())]);
     // SAFETY: `done` is boxed as `send` boxes it, and answered once.
     unsafe {
-        let done = Box::into_raw(Box::new(done)).cast();
+        let done = Box::into_raw(Box::new(CarrierRequest(None, done))).cast();
         exact_account_origin_answered(done, 307, headers.as_ptr(), headers.len(), b"x".as_ptr(), 1);
     }
     match heard.recv().unwrap() {
@@ -123,4 +123,14 @@ fn an_answer_carries_its_headers_and_a_redirect_reaches_the_door() {
         }
         failed => panic!("{failed:?}"),
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_macos_account_lease_follows_the_rows_even_with_a_different_home() {
+    let app = "com.exact.notes";
+    let root = tempfile::tempdir().unwrap();
+    let support = root.path().join(app);
+    let store = account_store(app, &support).unwrap();
+    assert_eq!(store.lease_path().parent(), Some(support.as_path()));
 }

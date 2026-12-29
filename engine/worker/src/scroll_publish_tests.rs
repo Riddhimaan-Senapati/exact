@@ -4,7 +4,7 @@ use super::*;
 fn appkit_scroll_publishes_past_queued_observers_and_deliveries() {
     let h = harness(12, true, Seed::None);
     let first = h.worker.post_scroll_or_wake(motion(1, 4, 120.)).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let owner = ContentOwnerId {
         node: 9,
         generation: 4,
@@ -28,11 +28,11 @@ fn appkit_scroll_publishes_past_queued_observers_and_deliveries() {
             .unwrap();
     }
     h.release.send(()).unwrap();
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     let mid = h.worker.drain();
     assert_eq!(mid.revision_through, first);
     assert_eq!(mid.revision.unwrap().unwrap().utf8, [1]);
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     let tail = h.worker.drain();
     assert!(tail.revision_through >= first && tail.revision_through <= second);
     assert_eq!(tail.revision.unwrap().unwrap().utf8, [2]);
@@ -48,7 +48,7 @@ fn appkit_scroll_completion_publishes_past_queued_observers_and_deliveries() {
         .worker
         .post_scroll_or_wake(Event::Observed { record, value })
         .unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let owner = ContentOwnerId {
         node: 9,
         generation: 4,
@@ -64,7 +64,7 @@ fn appkit_scroll_completion_publishes_past_queued_observers_and_deliveries() {
         })
         .unwrap();
     h.release.send(()).unwrap();
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     let settled = h.worker.drain();
     assert_eq!(settled.revision_through, done);
     assert_eq!(settled.revision.unwrap().unwrap().utf8, [7]);
@@ -73,15 +73,17 @@ fn appkit_scroll_completion_publishes_past_queued_observers_and_deliveries() {
 
 #[test]
 fn appkit_acknowledge_mid_scroll_publishes_deferred_refill_without_starvation() {
-    deferred_refill(false);
+    deferred_refill(false, false);
+    #[cfg(exact_native)]
+    deferred_refill(false, true);
 }
 
 #[test]
 fn appkit_acknowledgement_after_scroll_completion_releases_the_last_refill() {
-    deferred_refill(true);
+    deferred_refill(true, false);
 }
 
-fn deferred_refill(completed: bool) {
+fn deferred_refill(completed: bool, wheels: bool) {
     struct RefillEngine {
         dirty: u8,
         published: u8,
@@ -95,8 +97,10 @@ fn deferred_refill(completed: bool) {
         fn info(_: &u64) -> CapabilityInfo {
             panic!("no work")
         }
-        fn post(&mut self, _: Event) -> Verdict {
-            self.dirty += 1;
+        fn post(&mut self, event: Event) -> Verdict {
+            if matches!(event, Event::Observed { .. }) {
+                self.dirty += 1;
+            }
             Verdict::Queued
         }
         fn run(&mut self) -> Verdict {
@@ -170,7 +174,7 @@ fn deferred_refill(completed: bool) {
     )
     .unwrap();
     let seq1 = worker.post_scroll_or_wake(motion(1, 4, 100.)).unwrap();
-    wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    wakes.recv_timeout(HANG).unwrap();
     let rev1 = worker.drain();
     assert_eq!(rev1.revision_through, seq1);
     assert_eq!(rev1.revision.unwrap().unwrap().utf8, [1]);
@@ -181,20 +185,38 @@ fn deferred_refill(completed: bool) {
     let seq2 = worker
         .post_scroll_or_wake(Event::Observed { record, value })
         .unwrap();
-    d2_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    d2_rx.recv_timeout(HANG).unwrap();
 
     // When rev 1 is acknowledged while more scroll motion and deliveries are queued,
     // publish() must emit seq 2's refill immediately instead of starving until idle.
+    #[cfg(exact_native)]
+    let tick = || {
+        worker
+            .post_pointer_coalesced(native(
+                target,
+                NativeEvent::Wheel,
+                3,
+                "1,2,0,-3,0,0,changed,0",
+            ))
+            .unwrap()
+    };
+    #[cfg(exact_native)]
+    if wheels {
+        assert_eq!(tick(), (3, false));
+    }
     let ack_seq = worker.acknowledge(ack(1)).unwrap();
-    ack_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    ack_entered.recv_timeout(HANG).unwrap();
     let _ = wakes.try_iter().count();
-    if !completed {
+    if wheels {
+        #[cfg(exact_native)]
+        assert_eq!(tick(), (5, false));
+    } else if !completed {
         worker.post_scroll_or_wake(motion(1, 4, 300.)).unwrap();
     }
     let delivery = worker.deliver(3, reply()).unwrap();
     release_ack.send(()).unwrap();
 
-    wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    wakes.recv_timeout(HANG).unwrap();
     let rev2 = worker.drain();
     assert!(seq2 < ack_seq && ack_seq < delivery);
     assert_eq!(rev2.revision_through, ack_seq);

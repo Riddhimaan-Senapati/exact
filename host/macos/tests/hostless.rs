@@ -7,6 +7,8 @@ use exact_macos::{
 };
 use std::{collections::BTreeMap, fs, path::Path};
 
+#[path = "hostless/incremental_apply.rs"]
+mod incremental_apply;
 #[path = "tabs/selection.rs"]
 mod tab_selection;
 
@@ -269,17 +271,16 @@ fn swift_sources_pass_swift_format_on_macos() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let temp = tempfile::tempdir().unwrap();
         let mut files = Vec::new();
-        for dir in ["swift", "bench"] {
-            for entry in fs::read_dir(root.join(dir)).unwrap() {
-                let path = entry.unwrap().path();
-                if path.extension().is_some_and(|e| e == "swift") {
-                    let copy = temp.path().join(format!("{}.swift", files.len()));
-                    fs::copy(&path, &copy).unwrap();
-                    files.push((path, copy));
-                }
-            }
+        let sources = fs::read_dir(root.join("swift"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "swift"));
+        for path in sources.chain([root.join("tests/floor.swift")]) {
+            let copy = temp.path().join(format!("{}.swift", files.len()));
+            fs::copy(&path, &copy).unwrap();
+            files.push((path, copy));
         }
-        assert!(!files.is_empty());
+        assert!(files.len() > 1);
         let status = std::process::Command::new("xcrun")
             .args(["swift-format", "format", "--in-place"])
             .args(files.iter().map(|(_, copy)| copy))
@@ -310,6 +311,37 @@ fn seeded_manifest_and_plist_validation_refuses_bad_bounds_and_escapes_xml() {
     assert!(xml.contains("NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac"));
     assert!(xml.contains("<real>800</real>"));
 
+    let error = MacosAppConfig::parse_json(
+        r#"{"host":{"macos":{"window":{"named":{"main":{"width":1000}}}}}}"#,
+        "shop",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("window.named.main") && error.contains("use host.macos.window"),
+        "{error}"
+    );
+
+    let named = |entry: serde_json::Value| {
+        let manifest = serde_json::json!({"host":{"macos":{"window":{
+            "minWidth":820, "named":{"tools&more":entry}
+        }}}});
+        MacosAppConfig::parse_json(&manifest.to_string(), "shop")
+    };
+    for bad in [
+        serde_json::json!({"width":540}),
+        serde_json::json!({"minHeight":641}),
+        serde_json::json!({"height":0}),
+        serde_json::json!({"width":"wide"}),
+        serde_json::json!({"minwidth":500}),
+    ] {
+        assert!(named(bad).unwrap_err().contains("window.named.tools&more"));
+    }
+    let custom = named(serde_json::json!({"minWidth":500})).unwrap();
+    assert_eq!(custom.named_windows["tools&more"].width, 900.0);
+    assert!(render_info_plist(&custom)
+        .unwrap()
+        .contains("tools&amp;more"));
+
     // Missing host.macos falls back cleanly to defaults.
     let minimal = MacosAppConfig::parse_json(r#"{"name": "Shop"}"#, "shop").unwrap();
     assert_eq!(minimal.minimum_os, "14.0");
@@ -337,7 +369,25 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
         sel_rel.no_std,
         "release hello must select exact_core_no_std"
     );
+    assert!(sel_rel.archive_plan.text_root);
+    assert!(args_rel.iter().any(|arg| arg.contains("exact_text_root")));
+    let mut updates = cfg.clone();
+    updates.any_expression = true;
+    for (plan, config, release) in [
+        (&hello, &cfg, false),
+        (&hello, &updates, true),
+        (
+            &contract::compile("component App:\n  state n = 0\n  view:\n    text n.toString()\n")
+                .unwrap(),
+            &cfg,
+            true,
+        ),
+    ] {
+        let (_, args) = preview_recipe_args(plan, config, release).unwrap();
+        assert!(!args.iter().any(|arg| arg.contains("exact_text_root")));
+    }
     assert!(!sel_rel.styled_measure);
+    assert!(!sel_rel.heading);
     assert!(
         args_rel.iter().any(|a| a.contains("exact_core_no_std")),
         "{args_rel:?}"
@@ -351,16 +401,29 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (_, links_hello) = emit_links(&sel_rel);
     assert!(links_hello.contains("exact_session_create("));
     assert!(!links_hello.contains("exact_session_create_styled("));
+    for row in [
+        "func applyLabel(",
+        "func menuLabels(",
+        "func macMenuSymbol(",
+    ] {
+        let session = include_str!("../swift/SessionView.swift");
+        assert!(
+            !links_hello.contains(row) && !session.contains(row),
+            "{row}"
+        );
+    }
+    assert!(!include_str!("../swift/Snapshot.swift").contains("exact_snapshot_side_text("));
 
     // Interactive plan with scroll selects strictly ONE archive (`inputs`) and captured ABI.
     let interactive = contract::compile(
-        "component App:\n  state n = 0\n  action bump:\n    n = n + 1\n  view:\n    scroll height=200 width=300:\n      button \"Tap\" press=bump\n      text `${n}`\n",
+        "component App:\n  state n = 0\n  action bump:\n    n = n + 1\n  view:\n    scroll height=200 width=300:\n      button \"Tap\" press=bump\n      text `${n}` role=\"status\"\n",
     )
     .unwrap();
     let sel_int = select_for_plan(&interactive, &cfg, true);
     assert_eq!(sel_int.archive_plan.piece, "inputs");
     assert!(!sel_int.no_std);
     assert!(sel_int.styled_measure);
+    assert!(!sel_int.heading);
     let (hdr, links_int) = emit_links(&sel_int);
     assert!(!links_int.contains("ExactSceneScrollPosition"));
     assert!(hdr.contains("exact_clock_shown_scroll_quiet"));
@@ -368,7 +431,13 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
 
     // An empty dictionary can still introduce Swift type metadata in a text-only app.
     let motion = "doc.setBoundsOrigin(";
-    assert!(!include_str!("../swift/Applier.swift").contains(motion));
+    for common in [
+        include_str!("../swift/Applier.swift"),
+        include_str!("../swift/Placement.swift"),
+        include_str!("../swift/ViewRecycling.swift"),
+    ] {
+        assert!(!common.contains(motion));
+    }
     assert!(!links_hello.contains(motion));
     assert!(links_int.contains(motion));
     for pinned in [true, false] {
@@ -389,21 +458,25 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (hdr_t2, links_t2) = emit_links(&sel_t2);
     assert!(hdr_t2.contains("exact_session_font_ref"));
     assert!(links_t2.contains("MacGlyphTextView(frame: .zero)"));
+    assert!(links_t2.contains("exact_snapshot_side_text("));
 
     // P9 link omission: `apps/hello` must emit zero optional host subsystem references.
     for forbidden in [
+        "exact_snapshot_side_text(",
         "SceneScrollView(",
         "ExactSceneScrollPosition",
         "NSWorkspace.shared.open(",
         "let macChoiceMask:",
+        "let macExpandedMask:",
         "MacDialogHost(",
         "MacMenuHost(",
         "MacToolbarHost(",
         "MacMaterialView(",
         "MacDragDropHost(",
-        "SceneSecureTextField(",
-        "SceneTextField(",
-        "SceneTextAreaScroll(",
+        "SceneRecipient",
+        "SceneSecureTextField",
+        "SceneTextField",
+        "SceneTextAreaScroll",
         "SceneImageView(",
         "SceneVectorView(",
         "MacGlyphTextView(frame:",
@@ -422,6 +495,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let sel_f = select_for_plan(&field_plan, &cfg, true);
     assert!(sel_f.field);
     let (_, links_f) = emit_links(&sel_f);
+    assert!(links_f.contains("@MainActor func makeMacFieldView("));
     assert!(links_f.contains("SceneTextField(nodeId:"));
     assert!(links_f.contains("SceneSecureTextField(nodeId:"));
 
@@ -430,6 +504,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (shop_plan, _, _) = exact_macos::build::compile_app_or_origin(&shop_path.parent().unwrap())
         .expect("compile apps/shop");
     let sel_shop = select_for_plan(&shop_plan, &cfg, false);
+    assert!(sel_shop.heading);
     assert!(sel_shop.tier2, "apps/shop must select Tier-2 text");
     assert!(sel_shop.archive_plan.images, "apps/shop must select images");
     assert!(sel_shop.vectors, "apps/shop must select vectors");
@@ -561,8 +636,7 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(!links_video.contains("ExactSceneVideo?"));
     assert!(!links_video.contains("snapshot.row(id, .video)"));
 
-    // 2. Origin dev + clock build aliases `exact_origin_view_{live_clock,deadline,wake}`
-    //    and never references unexported `exact_session_fixtures` or `exact_session_url`.
+    // The Origin clock runs on its own session.
     let timed_plan = contract::compile(
         "component App:\n  state n = 0\n  action tick:\n    n = n + 1\n  task t mount:\n    every(1000, tick)\n  view:\n    text `n:${n}`\n",
     )
@@ -576,9 +650,11 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(hdr_origin.contains("exact_origin_view_live_clock"));
     assert!(hdr_origin.contains("exact_origin_view_deadline"));
     assert!(hdr_origin.contains("exact_origin_view_wake"));
-    assert!(links_origin.contains("let exact_session_live_clock = exact_origin_view_live_clock"));
-    assert!(links_origin.contains("let exact_session_deadline = exact_origin_view_deadline"));
-    assert!(links_origin.contains("let exact_session_wake = exact_origin_view_wake"));
+    for name in ["resize", "scrolled", "live_clock", "deadline", "wake"] {
+        let alias = format!("let exact_session_{name} = exact_origin_view_{name}");
+        assert!(links_origin.contains(&alias), "missing {alias}");
+    }
+    assert!(!links_origin.contains("exact_origin_view_take_renewed"));
     assert!(!links_origin.contains("exact_session_fixtures"));
     assert!(!links_origin.contains("exact_session_url"));
     assert!(links_origin.contains("func queryAppSessionURL("));
@@ -641,218 +717,8 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(menus_swift.contains("onClose"));
 }
 
-#[test]
-fn macos_p1_incremental_hit_testing_field_ime_and_subsystem_regressions_hold() {
-    let cfg = MacosAppConfig::defaults_for("Check");
-    let applier = include_str!("../swift/Applier.swift");
-    let controls = include_str!("../swift/Controls.swift");
-    let row_recycle = include_str!("../swift/RowRecycle.swift");
-    let text = include_str!("../swift/Text.swift");
-    let glyph = include_str!("../swift/GlyphText.swift");
-    let fonts = include_str!("../swift/Fonts.swift");
-    let input = include_str!("../swift/Input.swift");
-    let drag_drop = include_str!("../swift/DragDrop.swift");
-    let field = include_str!("../swift/Field.swift");
-    let session = include_str!("../swift/SessionView.swift");
-    let control_srv = include_str!("../swift/ControlServer.swift");
-    let images = include_str!("../swift/Images.swift");
-    let wake = include_str!("../swift/Wake.swift");
-    let world = include_str!("../swift/WorldView.swift");
-    let video = include_str!("../swift/VideoView.swift");
-    let scroll = include_str!("../swift/Scroll.swift");
-    let transport = include_str!("../swift/TransportHost.swift");
-    let origin = include_str!("../swift/OriginStartup.swift");
-    let vectors = include_str!("../swift/Vectors.swift");
-    let snapshot = include_str!("../swift/Snapshot.swift");
-    let build_rs = include_str!("../src/build.rs");
-
-    // 1. Incremental side-table removals, property resets, CAShapeLayer reuse, and recycle resets.
-    assert!(
-        applier.contains(
-            "r.table != SceneTable.node.rawValue && r.table != SceneTable.entry.rawValue"
-        ),
-        "Applier must dirty nodes on non-Node/non-Entry side-table removals"
-    );
-    assert!(
-        controls.contains("!(fillLayer is CAShapeLayer)"),
-        "SceneBoxView.updateLayer must not reuse a CAShapeLayer for uniform-radius CALayer fills"
-    );
-    assert!(controls.contains("removeAppMaterialFromBox(self)"));
-    assert!(controls.contains("appearance = nil"));
-    assert!(row_recycle.contains("if hoveredNode == old { hoveredNode = nil }"));
-    assert!(row_recycle.contains("view.setAccessibilityIdentifier(\"\")"));
-    assert!(row_recycle.contains("view.appearance = nil"));
-    assert!(scroll.contains("host?.clearMacScrollReports(for: oldId)"));
-    assert!(text.contains("setAccessibilityIdentifier(\"\")"));
-    assert!(glyph.contains("setAccessibilityIdentifier(\"\")"));
-    assert!(images.contains("setAccessibilityIdentifier(\"\")"));
-    assert!(vectors.contains("setAccessibilityIdentifier(\"\")"));
-    assert!(video.contains("setAccessibilityIdentifier(\"\")"));
-
-    let full_plan = contract::compile(
-        r##"routes nav:
-  home "/" Home:
-    detail "/detail" Detail
-  notfound Home
-component App:
-  state query = ""
-  action edit(v: string):
-    query = v
-  action save:
-    query = ""
-  view:
-    main:
-      header:
-        button "Save" press=save
-      outlet
-      input value=query input=edit placeholder="Find" aria-label="Find"
-      scroll height=100 width=200:
-        text "Row" white-space="nowrap"
-      image "https://img.example/a.png" alt="Logo" width=40 height=40
-component Home:
-  view:
-    column color-scheme="dark" backgroundMaterial="regular":
-      text "Home"
-component Detail:
-  view:
-    text "Detail"
-"##,
-    )
-    .unwrap();
-    let mut sel_full = select_for_plan(&full_plan, &cfg, false);
-    sel_full.nav_chrome = true;
-    let (_, links_full) = emit_links(&sel_full);
-    assert!(
-        links_full.contains("field.applyPlaceholder(\"\", colour: nil)"),
-        "SceneTextField must reset placeholder when FieldHints is removed"
-    );
-    assert!(
-        links_full.contains("scroll.applyRoundedClip(radius: 0, border: NSEdgeInsets())"),
-        "configureMacScrollView must clear rounded clip when Paint is removed"
-    );
-    assert!(
-        links_full.contains("removeAppMaterialFromBox(box)"),
-        "applyAppMaterialOnBox must remove MacMaterialView when Material is removed"
-    );
-    assert!(
-        links_full.contains("host.installedColourScopes.remove(id)")
-            && links_full.contains("host.refreshAppearances(in:"),
-        "applyAppColourScopes must reset view.appearance = nil when ColourScope is removed"
-    );
-
-    // 2. Hit-testing, modality, DragDrop Y-flip, Tab loop, nowrap/whitespace, custom fonts, Dark Mode.
-    assert!(glyph.contains("override var acceptsFirstResponder: Bool { false }"));
-    assert!(glyph.contains("isInsidePressableControl"));
-    assert!(
-        !controls.contains("alphaValue > 0.001"),
-        "SceneBoxView.hitTest must keep opacity: 0 nodes hittable"
-    );
-    assert!(controls.contains("zPosition"));
-    assert!(controls.contains("clipMaskLayer"));
-    assert!(include_str!("../swift/WindowHit.swift").contains("expandedHitBounds.contains("));
-    assert!(applier.contains("SceneLinkTextView(nodeId: id, frame: .zero)"));
-    assert!(drag_drop.contains("view.contentHit(at: point)"));
-    assert!(input.contains("!view.isHiddenOrHasHiddenAncestor"));
-    assert!(snapshot.contains("func isAccessibilityHidden(_ id: UInt32)"));
-    assert!(text.contains("macWhitespaceIsPreLine(whitespace)"));
-    assert!(text.contains("resolveMacCustomFont("));
-    assert!(text.contains("override func viewDidChangeEffectiveAppearance()"));
-    assert!(text.contains("func macViewIsDark(_ view: NSView) -> Bool"));
-    assert!(
-        applier.contains("macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)")
-    );
-    assert!(fonts.contains("postScriptName"));
-    assert!(links_full.contains(
-        "let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance"
-    ));
-    assert!(links_full
-        .contains("let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)"));
-    assert!(links_full.contains(
-        "let dark = areaScroll.superview != nil ? macViewIsDark(areaScroll) : host.isDarkAppearance"
-    ));
-    assert!(links_full.contains("macWhitespaceIsPreLine"));
-
-    // 3. Field IME pendingValue, fieldPolicy/fieldChange, placeholder clear, and re-entrant take().
-    let apply_idx = field
-        .find("func applyControlledValue(_ value: String)")
-        .unwrap();
-    let composing_idx = field[apply_idx..].find("if isComposing").unwrap();
-    let authored_idx = field[apply_idx..]
-        .find("lastAuthoredValue = value")
-        .unwrap();
-    assert!(
-        composing_idx < authored_idx,
-        "SceneTextField.applyControlledValue must check isComposing before updating lastAuthoredValue"
-    );
-    assert!(field.contains("pendingValue = nil"));
-    assert!(field.contains("var changeOnly = false"));
-    assert!(field
-        .contains("if placeholderAttributedString != nil { placeholderAttributedString = nil }"));
-    assert!(links_full.contains("SceneFlag.fieldChange"));
-    assert!(
-        !applier.contains("updatePointerTarget("),
-        "Applier.apply must not call updatePointerTarget before exact_session_acknowledge"
-    );
-    let ack_idx = session
-        .find("acknowledgeAppRevision(self, session, &ack)")
-        .unwrap();
-    let ptr_idx = session.find("updatePointerTarget(windowPoint:").unwrap();
-    assert!(
-        ack_idx < ptr_idx,
-        "SessionView.take must run updatePointerTarget after acknowledgeAppRevision"
-    );
-    assert!(
-        session.contains("if revision.header.whole == 0 && refused {\n        take()"),
-        "SessionView.take must retry take() after refusing an incremental delta"
-    );
-
-    // 4. ControlServer, Images, Wake, WorldView, VideoView, Scroll, Toolbar, Transport, Dev restamp, OriginStartup.
-    assert!(control_srv.contains("SO_NOSIGPIPE"));
-    assert!(control_srv.contains("setCancelHandler"));
-    assert!(control_srv.contains("queue: ioQueue"));
-    assert!(!control_srv.contains("makeReadSource(fileDescriptor: fd, queue: .main)"));
-    assert!(images.contains("self.flights[url] === flight"));
-    assert!(images.contains("decodeNextWaiterGroup"));
-    assert!(images.contains("evictDiskCacheIfNeeded"));
-    assert!(images.contains("parseDiskMeta"));
-    assert!(links_full.contains("#if DEVELOPMENT\n    let args = ProcessInfo.processInfo.arguments\n    if let idx = args.firstIndex(of: \"--transport-origin\")"));
-    assert!(wake.contains("self.timer === source"));
-    assert!(wake.contains("sameAppDeadlineArm(armedToken, token)"));
-    assert!(wake.contains("clampedMicros"));
-    assert!(world.contains(
-        "audio.attachIfReady(worldHandle: handle, active: window != nil && !suspended && visible)"
-    ));
-    assert!(!world.contains("?? CAMetalLayer()"));
-    assert!(!world.contains("layer = CAMetalLayer()"));
-    assert!(world.contains("exact_world_set_visible"));
-    assert!(world.contains("exact_world_set_suspended"));
-    assert!(world.contains("exact_world_ended"));
-    assert!(world.contains("viewDidChangeBackingProperties"));
-    assert!(world.contains("Unmanaged<MacWorldWake>.fromOpaque(wakePtr).release()"));
-    assert!(video.contains("scheme == \"https\" || scheme == \"http\""));
-    assert!(video.contains("$0 == \"..\""));
-    assert!(video.contains("queuePlayer.observe(\\.currentItem"));
-    assert!(!video.contains("natural.width / scale"));
-    assert!(scroll.contains("pendingBeganDecision"));
-    assert!(scroll.contains("momentumChained"));
-    assert!(scroll.contains("horizontalScroller?.hitPart == .knob"));
-    assert!(scroll.contains("verticalScroller?.hitPart == .knob"));
-    assert!(scroll.contains("axis == .horizontal && range.width > 0"));
-    assert!(scroll.contains("axis == .vertical && range.height > 0"));
-    assert!(links_full.contains("th.sync(items: [], showBack: false)"));
-    assert!(links_full.contains("win.toolbar === th.toolbar"));
-    assert!(!links_full.contains("snapshot.all"));
-    assert!(links_full.contains("activeRoutes.contains(action.route)"));
-    assert!(transport.contains("Bundle.main.bundleIdentifier"));
-    assert!(transport.contains("carrier.openKept(location: location, kept: kept)"));
-    assert!(session.contains("openAppSession(self, raw, startURL)"));
-    let select_rs =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/select.rs")).unwrap();
-    assert!(select_rs.contains("video: true,"));
-    assert!(build_rs.contains("let candidate_bundle = stage.path().join(&name)"));
-    assert!(build_rs.contains("candidate_bundle.join(\"Contents/Info.plist\")"));
-    assert!(origin.contains("Int(min(ns, UInt64(Int.max)))"));
-}
+#[path = "hostless/hit_tests.rs"]
+mod hit_tests;
 
 #[test]
 fn macos_wave4_dogfood_regressions_hold() {
@@ -860,6 +726,7 @@ fn macos_wave4_dogfood_regressions_hold() {
     let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
     let app = read("swift/App.swift");
     let applier = read("swift/Applier.swift");
+    let placement = read("swift/Placement.swift");
     let materials = read("swift/Materials.swift");
     let dialogs = read("swift/Dialogs.swift");
     let field = read("swift/Field.swift");
@@ -870,7 +737,7 @@ fn macos_wave4_dogfood_regressions_hold() {
     // 1. Launch-dark appearance + SceneTextView live dark-arm ink resolution.
     assert!(app.contains("view.appearance = explicitAppearance"));
     assert!(text.contains("override func viewDidMoveToWindow()"));
-    assert!(text.contains("hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor"));
+    assert!(text.contains("hasAuthoredInk ? packedCGColor(dark ? darkInk : lightInk)"));
 
     // 2. Default font size parity (`NSFont.systemFontSize`, never hardcoded 15pt).
     assert!(!applier.contains("snapshot.font(id) ?? 15"));
@@ -879,10 +746,9 @@ fn macos_wave4_dogfood_regressions_hold() {
     // 3. Native `<button>` face detection ignores zero-sized child text nodes.
     assert!(applier.contains("cn.width > 0.5 && cn.height > 0.5"));
 
-    // 4. `MacMaterialView` stays behind scene children and passes hits through; `z-index` sorts siblings.
-    assert!(applier
-        .contains("let existingBackdrop = parent.subviews.filter { isAppBackdropSubview($0) }"));
-    assert!(applier.contains("let za = a.element.1.layer?.zPosition ?? 0"));
+    // The AppKit window checks the order after a sibling loses its paint rank.
+    assert!(placement.contains("current.filter { isAppBackdropSubview($0)"));
+    assert!(placement.contains("($0.1.layer?.zPosition ?? 0) < ($1.1.layer?.zPosition ?? 0)"));
     assert!(materials.contains("override func hitTest(_ point: NSPoint) -> NSView?"));
 
     // 5. Rounded multi-color border wedges clip to `own[side]` with `masksToBounds = true`.
@@ -931,7 +797,8 @@ fn macos_wave4_dogfood_regressions_hold() {
     assert!(session.contains("func runProbeScriptAsync("));
     assert!(session.contains("payload[\"transport\"] = transportMetrics"));
     assert!(transport.contains("func probeMetrics() -> [String: Any]?"));
-    assert!(field.contains("else if !isBezeled && !isBordered"));
+    assert!(field.contains("let bare = !isBezeled && !isBordered"));
+    assert!(field.contains("colour ?? (bare ? (dark ? macBareDark : macBareLight) : nil)"));
 
     // 9. Modulo (`%`) in a style ternary guard + bare `<hr>` compile cleanly and emit literal-colour links.
     let mod_hr_src = r##"component App:
@@ -968,11 +835,8 @@ fn macos_wave4_dogfood_regressions_hold() {
         text "Hello"
 "#;
     let origin_rich_plan = contract::compile(origin_rich_src).expect("compile rich origin");
-    let mut sel_origin_rich = select_for_plan(
-        &origin_rich_plan,
-        &MacosAppConfig::defaults_for("rich"),
-        true,
-    );
+    let rich_config = MacosAppConfig::defaults_for("rich");
+    let mut sel_origin_rich = select_for_plan(&origin_rich_plan, &rich_config, true);
     sel_origin_rich.origin = true;
     sel_origin_rich.captured = None;
     sel_origin_rich.archive_plan.piece = "origin".to_owned();
@@ -987,79 +851,7 @@ fn macos_wave4_dogfood_regressions_hold() {
 }
 
 #[test]
-fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
-    let applier = read("swift/Applier.swift");
-    let input = read("swift/Input.swift");
-    let field = read("swift/Field.swift");
-    let session = read("swift/SessionView.swift");
-    let links = read("src/links.rs");
-
-    // 1. `O(changed)` incremental apply: no `snapshot.all.filter`, no unconditional `for id in snapshot.all` placement.
-    assert!(!applier.contains("snapshot.all.filter { set.contains($0) }"));
-    assert!(applier.contains("for id in placementIds {"));
-    assert!(applier.contains("touched: Set<UInt32>"));
-    assert!(applier.contains("onlyParents: whole ? nil : dirtyParentViews"));
-    assert!(applier.contains("includeMacOwners(&set, &placementSet, parent: snapshot.parent,"));
-    assert!(applier.contains("placement.insert(aid)"));
-    assert!(applier.contains("deferAppScrollOrder(parent, fullDesired)"));
-    let order = applier
-        .split("private func orderedDirectChildren")
-        .nth(1)
-        .unwrap();
-    assert!(order
-        .split("for id in snapshot.all")
-        .next()
-        .unwrap()
-        .contains("macScrollDocumentNode(parent)"));
-    assert!(!read("swift/Dialogs.swift").contains("snapshot.all"));
-    assert!(session.contains("\"last_apply_placements\": lastApplyPlacementCount"));
-    assert!(session.contains("\"last_apply_reorder_parents\": lastApplyReorderParentCount"));
-
-    // 2. Focus follows scene ancestry. Layout-only listeners participate in document order.
-    let keys = read("src/links_optional.rs");
-    let tier_skip = applier.find("if tier == .nothing {").unwrap();
-    assert!(applier.find("syncMacKeyListeners(").unwrap() < tier_skip);
-    assert!(keys.contains("for row in revision.nodes where row.flags & SceneFlag.fieldKey"));
-    assert!(keys.contains("host.keyListeners.update("));
-    assert!(input.contains("for id in keyListeners.order {"));
-    assert!(input.contains("current = UInt32(exactly: snapshot.parent(id))"));
-    assert!(!input.contains("snapshot.all"));
-
-    // 3. `ExactWindow` tracks `becomeKey` / `resignKey` onto `SessionView.isWindowKey` without blurring focus.
-    assert!(input.contains("override func becomeKey()"));
-    assert!(input.contains("override func resignKey()"));
-    assert!(input.contains("sessionView?.isWindowKey = false"));
-
-    // 4. Both editors take their writing settings from the field row.
-    assert!(field.contains("MacWritingSettings(field.fieldHints).apply(to: view)"));
-    assert!(links.contains("areaScroll.writingSettings = MacWritingSettings(hints)"));
-    assert!(links.contains("substitutionsOff: row.substitutions_off"));
-    assert!(links.contains("correctionOff: row.correction_off, spellingOff: row.spelling_off"));
-
-    // 5. Multi-window `MacMainMenuController` & `MacProjectedMenuItem` ownership (`LLP 1253.001` D2).
-    let menus = read("swift/Menus.swift");
-    let chrome = read("swift/Chrome.swift");
-    let links_opt = read("src/links_optional.rs");
-    assert!(menus.contains("struct MacProjectedMenuItem: Equatable"));
-    assert!(menus.contains("final class MacMainMenuController"));
-    assert!(menus.contains("func setProjectedMenuItems(_ items: [MacProjectedMenuItem])"));
-    assert!(input.contains("activateAppWindowMenus(sessionView)"));
-    assert!(chrome.contains("deactivateAppWindowMenus(sv)"));
-    assert!(links_opt.contains("func activateAppWindowMenus(_ host: SessionView)"));
-    assert!(links_opt.contains("func deactivateAppWindowMenus(_ host: SessionView)"));
-
-    // 6. WebView package AppKit slice, async policy decider, and isolated WKContentWorld height (`LLP 1253.002`).
-    let webview = manifest_dir.join("../../modules/packages/webview/swift");
-    let webview_swift = fs::read_to_string(webview.join("ExactWebView.swift")).unwrap();
-    let embed = fs::read_to_string(webview.join("ExactWebViewEmbed.swift")).unwrap();
-    assert!(webview_swift.contains("#elseif canImport(AppKit)"));
-    assert!(embed.contains("allowsContentJavaScript: Bool = true"));
-    assert!(webview_swift.contains("asyncPolicyDecider:"));
-    assert!(webview_swift.contains("WKContentWorld.world(name: \"exact.webview.measure\")"));
-
-    // 7. `Table::MenuCommand` selection, projection, and `P9` zero-cost isolation (`LLP 1253.001` D1).
+fn menus_project_only_authored_commands() {
     let menu_src = r#"component App:
   state n = 0
   action add:
@@ -1087,6 +879,12 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(!menu_links.contains("func syncAppShortcuts("));
     assert!(!menu_links.contains("snapshot.all"));
 
+    // A menu that takes no keys from a list links none of the code for it.
+    assert!(!sel_menu.list_menus && !menu_links.contains("captureKeys"));
+    let list_plan = contract::compile(include_str!("mail/list-menus.contract")).unwrap();
+    let sel_list = select_for_plan(&list_plan, &MacosAppConfig::defaults_for("list"), true);
+    assert!(sel_list.list_menus && emit_links(&sel_list).1.contains("captureKeys"));
+
     let hello_plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     let sel_hello = select_for_plan(&hello_plan, &MacosAppConfig::defaults_for("hello"), true);
     assert!(!sel_hello.menus);
@@ -1111,7 +909,6 @@ fn macos_wave5_dogfood_regressions_hold() {
     let session = read("swift/SessionView.swift");
     let snapshot = include_str!("../../../apple/scene/SceneReads.swift");
     let video = read("swift/VideoView.swift");
-    let build_rs = read("src/build.rs");
 
     // 1. CSS `min()`/`max()`/`clamp()` alias `MathOp as Op, ViewportAxis as Axis` (no E0659).
     let minmax_src = r#"component App:
@@ -1138,15 +935,13 @@ fn macos_wave5_dogfood_regressions_hold() {
     assert!(session.contains("stopMacControlServer(self)"));
     assert!(session.contains("startMacControlServerIfRequested(self)"));
 
-    // 3. Origin refusal reporting exits cleanly instead of hanging, leaves directory creation to
-    //    `exact_origin_begin`, and clears non-Origin `SelectedPlan` features when Origin is active.
+    // 3. Origin reports startup refusals and leaves directory creation to `exact_origin_begin`.
     assert!(origin.contains("hostView.presentRefusal("));
     assert!(!origin.contains("createDirectory(atPath: dir, withIntermediateDirectories: true)"));
-    assert!(build_rs.contains("if origin_envelope.is_some() {"));
 
     // 4. Horizontal scroll-snap (`SnapPort`/`SnapArea`), scroll extent clamp/resync, and
     //    stale hover-leave cleanup before scrolling or RowRecycle view reuse.
-    assert!(scroll.contains("func finishScrollSettle()"));
+    assert!(scroll.contains("func finishScrollSettle(scripted: Bool = true)"));
     assert!(scroll.contains("let snapped = snapMacScrollTarget(host, nodeId, self, cur)"));
     assert!(
         scroll.contains("let clamped = contentView.constrainBoundsRect(contentView.bounds).origin")
@@ -1154,7 +949,7 @@ fn macos_wave5_dogfood_regressions_hold() {
     assert!(scroll.contains(
         "let originClamped = abs(clamped.x - cur.x) > 0.5 || abs(clamped.y - cur.y) > 0.5"
     ));
-    assert!(scroll.contains("hovView.isDescendant(of: scroll)"));
+    assert!(read("swift/ScrollReports.swift").contains("leaveHover { hovered in"));
     assert!(applier.contains("appRowRecycleContainsOld(recyclePlan, hov)"));
 
     // 5. Preserve toolbar hit testing and the content size across toolbar changes.
@@ -1175,8 +970,8 @@ fn macos_wave5_dogfood_regressions_hold() {
     // 6. Tier-1 multi-run fallback text, block-link default LinkText ink, video box paint +
     //    AVAssetImageGenerator snapshot stills, and clipped rounded background modal sheets.
     assert!(applier.contains("let rawText = snapshot.text(id)"));
-    assert!(applier.contains("let isInsideLink: Bool = {"));
-    assert!(applier.contains("let defaultLinkLight: UInt32 = 0x0066_CCFF"));
+    assert!(applier.contains("snapshot.textInk(id, link: linkText != nil)"));
+    assert!(applier.contains("role(UInt32(at)) == .link { return (0x0066_CCFF, 0x409C_FFFF)"));
     assert!(video.contains("private func applyBoxChrome()"));
     assert!(video.contains("AVAssetImageGenerator(asset: asset)"));
     assert!(dialogs.contains("let shadowHost = NSView(frame: cardFrame)"));
@@ -1256,7 +1051,6 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(include_str!("../../../apple/image-pipeline/ImagePixels.swift").contains("fit == 4"));
     assert!(images.contains("if self.currentImage == nil { self.onNatural?(nil) }"));
     assert!(images.contains("private func tintedRasterImage("));
-    assert!(images.contains("imageLayer.contentsScale = usesCenter && kind != 2 ? 1.0 : scale"));
     assert!(images.contains("bounds.size != lastSymbolBounds"));
 
     // 5. Fields, Escape modal close, `display: none` guards, and ControlServer ergonomics.
@@ -1269,11 +1063,12 @@ fn macos_wave6_dogfood_regressions_hold() {
     let links_all = emit_links(&sel_all).1;
     assert!(!links_all.contains("else if hasPolicy ||"));
     assert!(links_all.contains("func macFieldNodeId(_ view: NSView) -> UInt32?"));
-    assert!(links_all.contains("if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }"));
-    assert!(field.contains("superview != nil ? macViewIsDark(self) : (host?.isDarkAppearance"));
+    assert!(links_all.contains("if disabled && view.alphaValue == 1 { view.alphaValue = 0.45 }"));
+    assert!(field.contains("colour ?? (dark ? macAreaDark : macAreaLight)"));
     assert!(input.contains("if modalOpen && (event.keyCode == 53"));
     assert!(input.contains("requestCloseTopmostAppDialog(self)"));
-    assert!(input.contains("var current = activeFocusedMacNodeId()"));
+    assert!(input.contains("var current = macKeyNode"));
+    assert!(input.contains("?? activeFocusedMacNodeId()"));
     assert!(session.contains("if let fid = macFieldNodeId(v)"));
     assert!(input.contains("node.width > 0 || node.height > 0 || isAppToolbarChromeNode("));
     assert!(dialogs.contains("func requestCloseTopmost()"));
@@ -1291,7 +1086,7 @@ fn macos_wave6_dogfood_regressions_hold() {
     );
     let drain_idx = session.find("drainMacWorldCommands(self)").unwrap();
     let take_idx = session
-        .find("guard let raw = exact_session_take(session)")
+        .find("guard let raw = protocolOpens.take(session)")
         .unwrap();
     assert!(
         drain_idx < take_idx,
@@ -1300,7 +1095,18 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(session.contains("closeMacWorldViews(self)"));
     assert!(world.contains("func closeHandle()"));
     assert!(world.contains(".appendingPathComponent(String(bundleId), isDirectory: true)"));
-    assert!(world.contains("private static func w3cCodeForKeyEvent(_ event: NSEvent) -> String"));
+    let flags = "override func flagsChanged(with event: NSEvent) {";
+    assert!(!input.contains(flags));
+    assert!(world.contains(&format!(
+        "{flags}\n    if !sendKeyEvent(event, down: false)"
+    )));
+    assert!(world.contains(&format!(
+        "extension SessionView {{\n  {flags}\n    if !forwardMacWorldKey(self, event: event, down: false)"
+    )));
+    assert!(world.contains("case (var w3cCode, let down)? = Self.worldKey(event, down: down)"));
+    assert!(
+        world.contains("exact_world_key(handle, $0.baseAddress, $0.count, down, event.timestamp)")
+    );
     assert!(links_all.contains("func closeMacWorldViews(_ host: SessionView)"));
     assert!(links_all.contains(
         "func forwardMacWorldKey(_ host: SessionView, event: NSEvent, down: Bool) -> Bool"
@@ -1313,8 +1119,7 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
     let build_rs = fs::read_to_string(manifest_dir.join("src/build.rs")).unwrap();
     let package_rs = fs::read_to_string(manifest_dir.join("src/package.rs")).unwrap();
 
-    // Release builds pass explicit macOS-only `debug_info: release`, run `dsymutil` before
-    // checked `/usr/bin/strip -S -x`, and swap `.app` atomically via `.prev` backup.
+    // Preserve symbols until dsymutil has extracted the release archive.
     let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     let cfg = MacosAppConfig::defaults_for("hello");
     let (sel_rel, args_rel) = preview_recipe_args(&hello, &cfg, true).unwrap();
@@ -1326,17 +1131,24 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
         .any(|a| a == "profile.release.debug=\"line-tables-only\""));
     assert!(!args_dev.iter().any(|a| a.contains("profile.release.debug")));
 
-    let dsym_idx = build_rs.find("\"/usr/bin/dsymutil\"").unwrap();
-    let strip_idx = build_rs.find("args([\"-S\", \"-x\"").unwrap();
-    assert!(
-        dsym_idx < strip_idx,
-        "dsymutil must run strictly before strip -S -x"
-    );
-    let select_rs =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/select.rs")).unwrap();
-    assert!(build_rs.contains("if !strip.status.success()"));
-    assert!(select_rs.contains("dialog_commands: true,"));
-    assert!(select_rs.contains("appkit_host: true,"));
+    let symbols_rs = include_str!("../src/symbols.rs");
+    let command = |call: &str| symbols_rs.find(call).expect(call);
+    let dsym_idx = command(r#"run_tool!("dsymutil", executable"#);
+    let strip_idx = command(r#"run_tool!("strip", "-S", "-x", executable"#);
+    assert!(dsym_idx < strip_idx, "dsymutil must precede strip");
+    for index in [dsym_idx, strip_idx] {
+        assert!(symbols_rs[index..]
+            .split_once(';')
+            .unwrap()
+            .0
+            .ends_with(")?"));
+    }
+    assert!(package_rs.contains("$crate::package::checked("));
+    assert!(package_rs.contains(r#"concat!("/usr/bin/", $name)"#));
+    let select_rs = include_str!("../src/select.rs");
+    assert!(select_rs
+        .contains("dialog_commands: true from exact_core_link::dialog_commands_required(plan)"));
+    assert!(select_rs.contains("appkit_host: true from true,"));
     assert!(build_rs.contains("dev_host_cache_key("));
     assert!(build_rs.contains("fs::copy(&template_exec"));
     assert!(build_rs.contains("codesign failed on dev host"));
@@ -1355,23 +1167,26 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
     let k3 = exact_macos::build::dev_host_cache_key("14.0", &tmp).unwrap();
     assert_ne!(k1, k3, "Swift source change must invalidate .host-key");
 
-    // `app_has_worlds` detects declared Metal worlds in app.json and ignores absent worlds.
+    // An app without a manifest draws nothing in Rust; one with a declared world does.
     assert!(!exact_macos::build::app_has_worlds(&tmp).unwrap());
-    fs::write(tmp.join("app.json"), r#"{"worlds":{"stage":"demo"}}"#).unwrap();
-    assert!(exact_macos::build::app_has_worlds(&tmp).unwrap());
-
-    // A broken module must fail before the dev host is built or launched.
-    fs::remove_file(tmp.join("app.json")).unwrap();
     fs::write(
-        tmp.join("app.contract"),
-        "component App:\n  view:\n    text \"Hi\"\n",
+        tmp.join("app.json"),
+        r#"{"app":{"id":"org.example.stage","name":"Stage"},"worlds":{"stage":"demo"}}"#,
     )
     .unwrap();
-    fs::write(tmp.join("app.ts"), "export const x = ;\n").unwrap();
-    let err = exact_macos::build::build_or_stamp_dev_host(&tmp, &tmp.join("cache")).unwrap_err();
-    assert!(err.contains("app.ts") || err.contains("macOS"), "{err}");
-
+    assert!(exact_macos::build::app_has_worlds(&tmp).unwrap());
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_broken_module_fails_before_the_dev_host_is_built() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let source = "component App:\n  view:\n    text \"Hi\"\n";
+    fs::write(app.join("app.contract"), source).unwrap();
+    fs::write(app.join("app.ts"), "export const x = ;\n").unwrap();
+    let err = exact_macos::build::build_or_stamp_dev_host(app, &app.join("cache")).unwrap_err();
+    assert!(err.contains("app.ts") || err.contains("macOS"), "{err}");
 }
 
 #[test]
@@ -1425,6 +1240,7 @@ fn llp_1258_000_macos_world_lifecycle_and_snapshot_links_hold() {
 fn llp_1258_003_frame_timer_display_link_selection_and_p9_hold() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let wake_swift = fs::read_to_string(manifest_dir.join("swift/Wake.swift")).unwrap();
+    assert!(wake_swift.contains("guard displayLink === link else { return }"));
     assert!(wake_swift.contains("host.displayLink("));
     assert!(wake_swift.contains("displayLink?.invalidate()"));
     assert!(wake_swift.contains("didChangeOcclusionStateNotification"));

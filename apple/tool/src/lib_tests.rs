@@ -2,15 +2,19 @@ use super::*;
 
 #[test]
 fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
-    for (style, accepts_passive_view) in [
-        (r#"visibility="hidden""#, false),
-        (r#"user-select="none""#, true),
-        (r#"outline-style="none""#, false),
+    let exclusion = r#"user-select="none""#;
+    for style in [
+        r#"visibility="hidden""#,
+        exclusion,
+        r#"outline-style="none""#,
+        r#"outline="none""#,
     ] {
         for (element, accepted) in [
             (r#"text "hello""#, true),
-            ("view", accepts_passive_view),
-            ("view tabindex=0", false),
+            ("view", true),
+            ("view tabindex=0", style == exclusion),
+            (r#"button "Save" appearance="none""#, style == exclusion),
+            (r#"link "Read" href="/""#, style == exclusion),
         ] {
             let source = format!("component App:\n  view:\n    {element} {style}\n");
             let plan = contract::compile(&source).unwrap();
@@ -20,6 +24,86 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
             assert_eq!(stamped, per_app, "{source}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn apple_tool_refusals_keep_the_status_and_both_streams() {
+    use std::os::unix::process::ExitStatusExt;
+    let output = |code| Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: b" ready\n".to_vec(),
+        stderr: b"FAIL: changed selection\n".to_vec(),
+    };
+    let args = ["spawn", "device", "probe"];
+    assert_eq!(checked_output("simctl", &args, output(0)).unwrap(), "ready");
+    let error = checked_output("simctl", &args, output(2)).unwrap_err();
+    let Failure::Internal(message) = error else {
+        panic!("expected a tool refusal, got {error}");
+    };
+    assert_eq!(
+        message,
+        "simctl spawn device probe refused (exit status: 2):\n ready\n\nFAIL: changed selection\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_compiler_shows_its_errors_and_names_a_missing_target() {
+    use std::os::unix::process::ExitStatusExt;
+    let refused = |stdout: &str, stderr: &str| {
+        let output = Output {
+            status: std::process::ExitStatus::from_raw(101 << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        checked_output("cargo", &["build"], output).unwrap_err()
+    };
+    let record = |level: &str, rendered: &str| {
+        serde_json::json!({"reason": "compiler-message",
+            "message": {"level": level, "rendered": rendered}})
+        .to_string()
+    };
+    let artifact = r#"{"reason":"compiler-artifact","filenames":["/target/libcfg_if.rlib"]}"#;
+    let end = r#"{"reason":"build-finished","success":false}"#;
+
+    let absent = "error[E0463]: can't find crate for `std`\n  |\n  = note: the `aarch64-apple-ios` target may not be installed\n  = help: consider downloading the target with `rustup target add aarch64-apple-ios`\n\n";
+    let progress = "   Compiling cfg-if v1.0.4\nerror: could not compile `cfg-if` (lib) due to 1 previous error\n";
+    // Cargo gives rustc's errors in its records, or prints them with `json-render-diagnostics`.
+    for failure in [
+        refused(
+            &[artifact, &record("error", absent), end].join("\n"),
+            progress,
+        ),
+        refused(&[artifact, end].join("\n"), &format!("{absent}{progress}")),
+    ] {
+        let Failure::Environment(message) = failure else {
+            panic!("expected a missing target, got {failure}");
+        };
+        assert_eq!(message, "The Rust target `aarch64-apple-ios` is not installed. From the Exact checkout, run `rustup target add aarch64-apple-ios`, then repeat this command.");
+    }
+
+    let unused = "warning: unused variable: `x`\n --> src/lib.rs:1:9\n  |\n1 |     let x = 1;\n  |         ^\nnote: the lint level is defined here\n\n";
+    let wrong = "error[E0308]: mismatched types\n --> src/lib.rs:2:5\n\n";
+    let stdout = [
+        artifact,
+        &record("warning", unused),
+        &record("error", wrong),
+    ]
+    .join("\n");
+    let swift = "App.swift:3:7: warning: 'x' was never used\n1 | func f() {\n  |   `- warning: 'x' was never used\n\nApp.swift:9:1: error: cannot find 'y' in scope\n9 | y()\n";
+    let linker = "ld: warning: ignoring duplicate libraries: '-lc'\nUndefined symbols for architecture arm64:\n  \"_f\", referenced from:\n";
+    let message = refused(&stdout, &[unused, swift, linker].concat()).to_string();
+    assert_eq!(
+        message,
+        format!(
+            "cargo build refused (exit status: 101):\n{wrong}{}{}",
+            &swift[swift.find("App.swift:9").unwrap()..],
+            &linker[linker.find("Undefined").unwrap()..],
+        )
+    );
+    // A step that fails with a warning alone still says it.
+    assert!(refused("", unused).to_string().contains("unused variable"));
 }
 
 #[test]
@@ -150,7 +234,7 @@ fn a_carrier_build_starts_under_a_raised_open_file_limit() {
     let (soft, target) = soft_open_file_limit();
     assert_eq!(soft, 256);
     let missing = std::env::temp_dir().join("exact-no-such-app");
-    assert!(crate::selection::drawing_worker(&missing, None).is_err());
+    assert!(crate::selection::drawing_worker(&missing, None, None).is_err());
     assert_eq!(soft_open_file_limit().0, target);
 }
 
@@ -190,6 +274,9 @@ fn terminating_an_exited_process_is_done_and_a_refused_signal_is_not() {
     assert!(matches!(error, Failure::Internal(message) if message == "Operation not permitted"));
 }
 
+/// An app whose data no `app.ts`, Rust module or bytecode answers.
+const UNANSWERED: &str = include_str!("../tests/unanswered.contract");
+
 #[test]
 fn build_request_checks_the_plan_before_prebuilding() {
     const PREBUILD: &str = "catalogue preparation reached";
@@ -201,6 +288,7 @@ fn build_request_checks_the_plan_before_prebuilding() {
         verb: "build",
         host: Some("ios"),
         target: Some("hello".into()),
+        more: Vec::new(),
         flags: [
             ("simulator", true),
             ("development", false),
@@ -211,8 +299,22 @@ fn build_request_checks_the_plan_before_prebuilding() {
         argv: Vec::new(),
         cwd: root(),
     };
-    let refusing = root().join("apps/caltrain/app.contract");
     let accepted = root().join("apps/hello/app.contract");
+    let unanswered = root().join(format!("target/build-unanswered-{}", std::process::id()));
+    fs::create_dir(&unanswered).unwrap();
+    fs::copy(
+        accepted.with_file_name("app.json"),
+        unanswered.join("app.json"),
+    )
+    .unwrap();
+    let refusing = unanswered.join("app.contract");
+    fs::write(&refusing, UNANSWERED).unwrap();
+    // Only its data keeps this app out of a release: `exact dev ios` opens every screen.
+    let compiled = contract::compile_path_ported_for_target(&refusing, "ios").unwrap();
+    let contract::PortCompiled::Ordinary(screens, _) = compiled else {
+        panic!("this app has no collection");
+    };
+    admit_ios_plan(&screens, refusing.parent().unwrap(), false).unwrap();
     let refused = build_request_from(&request, &refusing, prebuild_probe);
     let [finding] = refused.findings.as_slice() else {
         panic!("{:?}", refused.findings);
@@ -225,6 +327,7 @@ fn build_request_checks_the_plan_before_prebuilding() {
     );
     let real = build_request_from(&request, &refusing, build::prepare_catalogue);
     assert_eq!(real.findings[0].message, finding.message);
+    fs::remove_dir_all(&unanswered).unwrap();
     let staging = root().join(format!("target/build-admission-{}", std::process::id()));
     fs::create_dir(&staging).unwrap();
     fs::copy(
@@ -246,6 +349,57 @@ fn build_request_checks_the_plan_before_prebuilding() {
         "UIKit cannot present corner_shape on plan node 0; remove those styles or add their scene and applier translation"
     );
 
+    let details = r#"component App:
+  state expanded = false
+  action show:
+    expanded = true
+  view:
+    column:
+      button "Show details" press=show
+      if expanded:
+        p testId="details":
+          text "Details"
+"#;
+    fs::write(&unsupported, details).unwrap();
+    let refused = build_request_from(&request, &unsupported, prebuild_probe);
+    let [paragraph] = refused.findings.as_slice() else {
+        panic!("{:?}", refused.findings);
+    };
+    assert_eq!(
+        paragraph.actual.as_deref(),
+        Some("host.ios.unpresented-role.paragraph"),
+        "{paragraph:?}"
+    );
+    let site = paragraph.range.as_ref().unwrap();
+    assert_eq!((site.line, site.column), (9, 9));
+    assert_eq!(&details[site.start..site.end], "p");
+    assert!(paragraph.expected.as_deref().unwrap().contains("`text`"));
+    fs::write(&unsupported, details.replace("p testId", "text testId")).unwrap();
+    let repaired = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(repaired.findings[0].message, PREBUILD);
+
+    let frame = r#"component App:
+  view:
+    iframe "data:text/html,Hello" sandbox=""
+"#;
+    fs::write(&unsupported, frame).unwrap();
+    let resident = build::resident::Resident::preflight("frame", &staging).unwrap_err();
+    assert!(
+        resident.to_string().contains("standalone UIKit app"),
+        "{resident}"
+    );
+    fs::write(
+        &unsupported,
+        frame.replace("data:text/html,Hello", "https://example.org/"),
+    )
+    .unwrap();
+    let refused = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(refused.findings[0].id, "apple.check-failed");
+    assert!(
+        refused.findings[0].message.contains("a local HTML file"),
+        "{refused:?}"
+    );
+
     let menu = r#"component App:
   state picked = false
   action pick:
@@ -258,22 +412,27 @@ fn build_request_checks_the_plan_before_prebuilding() {
 "#;
     for source in [
         menu.to_owned(),
-        menu.replace(
-            "button \"Add\" popovertarget",
-            "button \"Add\" press=pick contextmenu=pick contextPopover",
-        ),
+        menu.replace("button \"Add\"", "row:\n        button \"Add\""),
     ] {
         fs::write(&unsupported, source).unwrap();
-        let resident = build::resident::Resident::preflight("picker", &staging).unwrap_err();
-        assert!(resident.to_string().contains("popover"), "{resident}");
-        let refused = build_request_from(&request, &unsupported, prebuild_probe);
-        assert_eq!(refused.findings[0].id, "apple.check-failed");
-        assert!(
-            refused.findings[0].message.contains("popover"),
-            "{:?}",
-            refused.findings
-        );
+        build::resident::Resident::preflight("picker", &staging).unwrap();
+        let admitted = build_request_from(&request, &unsupported, prebuild_probe);
+        assert_eq!(admitted.findings[0].message, PREBUILD);
     }
+    let source = menu.replace(
+        "button \"Add\" popovertarget",
+        "button \"Add\" press=pick contextmenu=pick contextPopover",
+    );
+    fs::write(&unsupported, source).unwrap();
+    let resident = build::resident::Resident::preflight("picker", &staging).unwrap_err();
+    assert!(resident.to_string().contains("popover"), "{resident}");
+    let refused = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(refused.findings[0].id, "apple.check-failed");
+    assert!(
+        refused.findings[0].message.contains("popover"),
+        "{:?}",
+        refused.findings
+    );
 
     // Cross-platform styles (cursor, text-transform, box-shadow, content-visibility,
     // contain-intrinsic-height) must pass both UIKit and core-plan admission on iOS.
@@ -348,4 +507,66 @@ pub(crate) fn link_directory(
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ))
     }
+}
+
+use crate::sign::Signer;
+
+#[cfg(unix)]
+#[test]
+fn a_signer_is_explicit_then_rcodesign_on_the_path() {
+    use crate::sign::{resolve, SIGNER_VARIABLE};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let unusable = tmp.path().join("rcodesign");
+    fs::write(&unusable, b"").unwrap();
+    let rcodesign = bin.join("rcodesign");
+    fs::write(&rcodesign, b"").unwrap();
+    fs::set_permissions(&rcodesign, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([tmp.path(), &bin]).unwrap();
+
+    for program in [&unusable, &tmp.path().join("missing"), &bin] {
+        let reason = resolve(Some(program.clone().into_os_string()), Some(&path)).unwrap_err();
+        assert!(reason.contains(SIGNER_VARIABLE), "{reason}");
+        assert!(reason.contains(&program.display().to_string()), "{reason}");
+    }
+    assert_eq!(
+        resolve(None, Some(&path)).unwrap(),
+        Signer::Rcodesign(rcodesign.clone())
+    );
+    let reason = resolve(None, Some(tmp.path().as_os_str())).unwrap_err();
+    assert!(
+        reason.contains(SIGNER_VARIABLE) && reason.contains("--unsigned"),
+        "{reason}"
+    );
+    assert_eq!(
+        resolve(Some(rcodesign.clone().into_os_string()), None).unwrap(),
+        Signer::Rcodesign(rcodesign.clone())
+    );
+    let codesign = bin.join("codesign");
+    fs::copy(rcodesign, &codesign).unwrap();
+    assert_eq!(
+        resolve(Some(codesign.clone().into_os_string()), Some(&path)).unwrap(),
+        Signer::Codesign(codesign)
+    );
+}
+
+#[test]
+fn rcodesign_signs_where_codesign_takes_flags() {
+    let bundle = Path::new("/build/App.app");
+    let arguments = |signer: Signer| {
+        signer
+            .command(bundle)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let rcodesign = Signer::Rcodesign(std::path::PathBuf::from("/usr/local/bin/rcodesign"));
+    assert_eq!(arguments(rcodesign), ["sign", "/build/App.app"]);
+    assert_eq!(
+        arguments(Signer::codesign()),
+        ["--force", "--sign", "-", "/build/App.app"]
+    );
 }

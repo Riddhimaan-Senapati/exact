@@ -1,10 +1,10 @@
 //! Schedules for one-shot app calls, replayed through the engine's completion door.
-use crate::results::{retired_verdict, Fault};
-use crate::walk::{self, Context, Inspect, Seen};
+use crate::results::{has_effects, retired_verdict, Fault};
+use crate::walk::{self, Context, Seen};
 use crate::world::{same_call, CallReleases, Released, World};
 use crate::{facts, Options, Seed};
 use exact_engine_api::{Call, Engine, Event, Reply, Verdict};
-use exact_session::{Carries, Provenance, Resolved};
+use exact_session::{Carries, Provenance};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -14,6 +14,7 @@ pub struct Checks {
     duplicates: u64,
     pairs: u64,
     superseded: u64,
+    unpaired: BTreeMap<String, u64>,
     pub violation: Option<String>,
     pub restore: Option<String>,
     pub gap: Option<String>,
@@ -24,12 +25,28 @@ pub struct Checks {
 }
 
 impl Checks {
+    pub fn ran(&self) -> bool {
+        self.schedules > 0
+    }
+
     pub fn coverage(&self) -> String {
-        format!(
+        let mut report = format!(
             "{} app-call schedules, {} late, {} duplicate, {} newer-first ({} superseded), {} restore pairs",
             self.schedules, self.late, self.duplicates, self.pairs, self.superseded,
             u8::from(self.tried_restore),
-        )
+        );
+        if !self.unpaired.is_empty() {
+            let targets = self
+                .unpaired
+                .iter()
+                .map(|(target, count)| format!("{target} ({count})"))
+                .collect::<Vec<_>>();
+            report.push_str(&format!(
+                "; unresolved newer-first pairs by target: {}",
+                targets.join(", ")
+            ));
+        }
+        report
     }
 
     pub fn check<E, M>(
@@ -41,7 +58,7 @@ impl Checks {
         ctx: &Context<'_>,
         options: &Options,
     ) where
-        E: Engine + Carries + Provenance + Resolved + Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
         for &ticket in &calls.latest {
@@ -54,24 +71,40 @@ impl Checks {
                 facts::joined(&seen.path)
             );
             let run = || -> Result<(), Fault> {
-                let mut engine = make()?;
-                #[cfg(test)]
-                {
-                    self.work.0 += 1;
-                    self.work.1 += seen.path.len() as u64;
-                }
-                let held = CallReleases::holding(ticket, earlier);
-                let mut released = walk::drive_calls(&mut engine, world, &seen.path, held)??;
-                if seen.path.len() <= options.depth as usize {
-                    let tick = Event::Clock { by_ms: Some(0.) };
-                    if walk::post(&mut engine, tick) == Verdict::Accepted {
-                        self.late += 1;
+                let mut replay = |hold| -> Result<_, String> {
+                    let mut engine = make()?;
+                    #[cfg(test)]
+                    {
+                        self.work.0 += 1;
+                        self.work.1 += seen.path.len() as u64;
                     }
-                    world.settle(&mut engine, &mut released)?;
-                }
-                let actual = matching(&released.calls, ticket, call)?;
-                let capability = actual.capability.clone();
-                let reply = world.answer(call)?;
+                    let holding = CallReleases::holding(ticket, hold);
+                    let mut released = walk::drive_calls(&mut engine, world, &seen.path, holding)??;
+                    let mut late = false;
+                    if seen.path.len() <= options.depth as usize {
+                        let tick = Event::Clock { by_ms: Some(0.) };
+                        late = walk::post(&mut engine, tick) == Verdict::Accepted;
+                        world.settle(&mut engine, &mut released)?;
+                    }
+                    let capability = matching(&released.calls, ticket, call)?.capability.clone();
+                    self.late += u64::from(late);
+                    Ok((engine, released, capability))
+                };
+                let mut paired = earlier;
+                let (mut engine, mut released, capability) = match (replay(earlier), earlier) {
+                    // An input or the newer call may need the older reply. The pair stays
+                    // unknown, and the newer reply is checked alone.
+                    (Err(why), Some(older)) => {
+                        *self.unpaired.entry(call.target.clone()).or_default() += 1;
+                        self.gap.get_or_insert_with(|| {
+                            format!("{name} while holding ticket {older}: {why}")
+                        });
+                        paired = None;
+                        replay(None)?
+                    }
+                    (replayed, _) => replayed?,
+                };
+                let reply = world.arrival(call, E::info(&call.capability));
                 let mut turn = engine.turns(0).len() as u64;
                 let mut fork = Arrival {
                     engine: &mut engine,
@@ -100,10 +133,10 @@ impl Checks {
                 if options.seed == Some(Seed::ResultExtraArrival) {
                     self.arrive(&mut fork, ticket, (&capability, reply), Some("duplicate"))?;
                 }
-                if let Some(older) = earlier {
+                if let Some(older) = paired {
                     let older_call = matching(&fork.released.calls, older, &calls.all[&older])?;
                     let capability = older_call.capability.clone();
-                    let reply = fork.world.answer(older_call)?;
+                    let reply = fork.world.arrival(older_call, E::info(&capability));
                     let superseded = fork.released.calls.cancelled.contains(&older);
                     self.pairs += 1;
                     self.superseded += u64::from(superseded);
@@ -121,14 +154,8 @@ impl Checks {
                 self.schedules += 1;
                 Ok(())
             };
-            match ctx.probe(&name, run).map_err(Fault::Gap).and_then(|result| result) {
-                Ok(()) => {}
-                Err(Fault::Gap(why)) => {
-                    self.gap.get_or_insert_with(|| format!("{name}: {why}"));
-                }
-                Err(Fault::Landed(why)) => {
-                    self.violation.get_or_insert_with(|| format!("{name}: {why}"));
-                }
+            if let Err(fault) = ctx.probe(&name, run) {
+                fault.record(&name, &mut self.gap, &mut self.violation);
             }
             if seen.path.len() == 1 && !self.tried_restore && !calls.cancelled.contains(&ticket) {
                 let key = (ticket, call.target.clone(), call.source.clone());
@@ -142,22 +169,9 @@ impl Checks {
                         "app-call restore for ticket {ticket} from {} to {}",
                         oldest.0, seen.observed.url
                     );
-                    #[cfg(not(test))]
-                    let run = || restore(&oldest.0, &oldest.1, seen, ticket, call, make, world);
-                    #[cfg(test)]
-                    let run = || {
-                        restore(
-                            &oldest.0,
-                            &oldest.1,
-                            seen,
-                            ticket,
-                            call,
-                            make,
-                            world,
-                            options.seed == Some(Seed::ResultRedirectsRetiredCall),
-                        )
-                    };
-                    match ctx.probe(&name, run).and_then(|result| result) {
+                    let run =
+                        || restore(&oldest.0, &oldest.1, seen, ticket, call, make, world, options);
+                    match ctx.probe(&name, run) {
                         Ok(violation) => self.restore = violation,
                         Err(why) => {
                             self.gap.get_or_insert_with(|| format!("{name}: {why}"));
@@ -176,7 +190,7 @@ impl Checks {
         retired: Option<&str>,
     ) -> Result<(), Fault>
     where
-        E: Engine + Carries + Provenance + Resolved + Inspect,
+        E: Carries + Provenance,
     {
         let observe = |engine: &mut E, work: &Released<_>| {
             walk::observe(engine, work.key(), fork.ctx).map(|state| state.key)
@@ -198,10 +212,7 @@ impl Checks {
         *fork.turn += turns.len() as u64;
         if let Some((kind, before)) = retired.zip(before) {
             let after = observe(fork.engine, fork.released)?;
-            let effects = turns
-                .iter()
-                .any(|t| !t.writes.is_empty() || !t.released.is_empty() || !t.cancelled.is_empty());
-            if verdict.delivered() || effects || after != before {
+            if verdict.delivered() || turns.iter().any(has_effects) || after != before {
                 return Err(Fault::Landed(format!(
                     "{kind} app-call reply changed the state for ticket {ticket} ({verdict:?})"
                 )));
@@ -252,10 +263,10 @@ fn restore<E, M>(
     call: &Call<E::Capability>,
     make: &M,
     world: &mut World,
-    #[cfg(test)] redirect_retired: bool,
+    _options: &Options,
 ) -> Result<Option<String>, String>
 where
-    E: Engine + Carries + Provenance,
+    E: Carries + Provenance,
     M: Fn() -> Result<E, String>,
 {
     let mut older = make()?;
@@ -278,25 +289,18 @@ where
     if !new.calls.held.contains(&ticket) {
         return Err("the restore did not leave the newer call live".into());
     }
-    let reply = world.answer(captured)?;
+    let reply = world.arrival(captured, E::info(&captured.capability));
     let before = newer.turns(0).len() as u64;
-    #[cfg(not(test))]
-    let verdict = newer.deliver(&captured.capability, reply);
+    let capability = &captured.capability;
     #[cfg(test)]
-    let verdict = {
-        let capability = if redirect_retired {
-            &new.calls.all[&ticket].capability
-        } else {
-            &captured.capability
-        };
-        newer.deliver(capability, reply)
+    let capability = if _options.seed == Some(Seed::ResultRedirectsRetiredCall) {
+        &new.calls.all[&ticket].capability
+    } else {
+        capability
     };
+    let verdict = newer.deliver(capability, reply);
     let turns = newer.turns(before);
-    if verdict.delivered()
-        || turns
-            .iter()
-            .any(|t| !t.writes.is_empty() || !t.released.is_empty() || !t.cancelled.is_empty())
-    {
+    if verdict.delivered() || turns.iter().any(has_effects) {
         let writes: Vec<_> = turns
             .into_iter()
             .flat_map(|t| t.writes)

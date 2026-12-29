@@ -1,29 +1,41 @@
+use super::SwiftFiles;
 use crate::root;
-use exact_plan::{BindingKind, NodesId, Plan};
-use exact_schema::{PropId, StyleId};
+use exact_core_plan::{node_bindings, BindingKey};
+use exact_plan::{NodesId, Plan};
+use exact_schema::{NodeType, PropId};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
 };
 
-pub(crate) const UNSUPPORTED: &str =
-    "-exact-control-size requires a standalone UIKit product. Omit it or build the app with the per-app Core archive.";
-
 pub(crate) use exact_core_plan::needs_button_metrics as sized;
 
-/// Capture the sizes and styles each button can select.
+/// Swift files for the button title and its accompanying content.
+pub(super) fn link_faces(plan: &Plan, reloadable: bool, sources: &mut Vec<PathBuf>) {
+    let subtitle = reloadable || exact_core_plan::button_subtitles(plan);
+    sources.swift(subtitle, "glass/ButtonSubtitle");
+    let fit = reloadable || exact_core_plan::shrinking_titles(plan);
+    sources.swift(fit, "glass/ButtonFit");
+    let ink = reloadable || exact_core_link::plan_uses_prominent_glass(plan);
+    sources.swift(ink, "glass/ButtonInk");
+    let spinner = reloadable || exact_core_plan::button_spinner(plan);
+    sources.swift(spinner, "glass/ButtonSpinner");
+    sources.swift(spinner, "scene/SpinnerWords");
+}
+
+/// Capture the sizes and styles each metrics-eligible button can select.
 fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32)> {
     let mut sizes = BTreeSet::new();
     let mut styles = Vec::new();
-    for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+    for binding in node_bindings(plan, node) {
         if exact_core_plan::button_size_binding(&binding)
             && !exact_core_plan::button_sizes(plan, &binding, |size| {
-                sizes.insert(size);
+                sizes.insert(exact_core_plan::measured_button_size(size as u8, 0));
             })
         {
             return Vec::new();
         }
-        if binding.kind == BindingKind::Prop && binding.id == PropId::ButtonStyle as u16 {
+        if binding.is_prop(PropId::ButtonStyle) {
             exact_core_plan::closed_string_words(plan, &binding, |word| {
                 if let Some(style) = exact_core_plan::measured_button_style(word) {
                     styles.push(style);
@@ -40,133 +52,122 @@ fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32
         .collect()
 }
 
+/// The text size categories that the page can limit a button to: all of them where one comes from
+/// data.
+pub(super) fn limits(plan: &Plan) -> BTreeSet<u8> {
+    use exact_schema::MaxTextSize;
+    let mut limits = BTreeSet::new();
+    let limit = exact_schema::StyleId::MaxTextSize;
+    for binding in plan.bindings.iter().filter(|b| b.is_style(limit)) {
+        let closed = exact_core_plan::closed_string_words(plan, &binding, |word| {
+            limits.extend(MaxTextSize::from_name(word).map(|size| size as u8));
+        });
+        if !closed {
+            limits.extend(MaxTextSize::ALL.map(|size| size as u8));
+        }
+    }
+    limits.remove(&0);
+    limits
+}
+
 #[derive(Default)]
 pub(super) struct Content {
-    glass: Option<NodesId>,
+    date_languages: BTreeSet<String>,
     symbols: BTreeSet<(String, String)>,
+    limits: BTreeSet<u8>,
     pub(super) titles: BTreeMap<(u32, u32), BTreeSet<String>>,
 }
 
-/// Qualify the face before generating its preparation set. Only images inside
-/// sized native buttons need a symbol measurement before the first layout.
-pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
+/// Collect pre-capture faces, titles, and symbols for buttons that qualify for `ButtonMetrics`
+/// (`LLP 1258.004`). Buttons with custom face overrides or runtime text fall back to `CoreLeaf`.
+pub(super) fn content(plan: &Plan) -> Content {
     let mut content = Content::default();
-    let by_node: Vec<_> = plan
-        .nodes
-        .iter()
-        .map(|n| configurations_for(plan, &n))
-        .collect();
-    for (index, faces) in by_node.iter().enumerate() {
-        for &face in faces {
-            // All four glass configurations use a different factory before iOS 26.
-            if (9..=12).contains(&face.0) {
-                content.glass.get_or_insert(NodesId(index as u32));
-            }
-            content.titles.entry(face).or_default();
+    if exact_apple_stamp::kinds::date_button(plan) {
+        // The request carries the tag as the style keeps it.
+        let mut capture = |tag: &str| {
+            let tag = exact_schema::Language::parse(tag).tag().to_owned();
+            content.date_languages.insert(tag);
+        };
+        capture("");
+        for table in &plan.locales {
+            capture(plan.str(table.name));
+        }
+        for binding in plan.bindings.iter().filter(|b| b.is_prop(PropId::Lang)) {
+            exact_core_plan::closed_string_words(plan, &binding, &mut capture);
         }
     }
-    for (index, node) in plan.nodes.iter().enumerate() {
-        let image = node.node_type == exact_schema::NodeType::Image as u8;
-        let text = node.node_type == exact_schema::NodeType::Text as u8;
-        let custom_face = node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-            b.written
-                && b.kind == BindingKind::Style
-                && match StyleId::from_bit(b.id.into()) {
-                    Some(
-                        StyleId::FontSize
-                        | StyleId::FontWeight
-                        | StyleId::FontFamily
-                        | StyleId::FontStyle
-                        | StyleId::LetterSpacing
-                        | StyleId::LineHeight
-                        | StyleId::WhiteSpace
-                        | StyleId::LineClamp,
-                    ) => true,
-                    Some(StyleId::FlexDirection) => {
-                        !exact_core_plan::binding_literal_value(plan, &b)
-                            .is_some_and(|v| v.as_str() == Some("row"))
-                    }
-                    _ => false,
-                }
-        });
-        if !text && !image && !custom_face {
-            continue;
+    let mut cache = Default::default();
+    let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
+    let eligible = mounts.button_metrics_eligible_nodes(true);
+    return_if!(!eligible.contains(&true) => content);
+    content.limits = limits(plan);
+    let mut by_node = vec![Vec::new(); eligible.len()];
+    for index in (0..eligible.len()).filter(|&i| eligible[i]) {
+        let id = NodesId(index as u32);
+        let faces = configurations_for(plan, &plan.node(id));
+        for &face in &faces {
+            content.titles.entry(face).or_default();
         }
-        let owners = exact_core_plan::ancestor_nodes(plan, Some(NodesId(index as u32)), None);
-        let Some(&owner) = owners.iter().find(|id| !by_node[id.0 as usize].is_empty()) else {
-            continue;
+        by_node[index] = faces;
+    }
+    for node in plan.nodes.iter() {
+        let prop = match NodeType::from_wire(node.node_type) {
+            Some(NodeType::Text) => PropId::Text,
+            Some(NodeType::Image) => PropId::ImageSource,
+            _ => continue,
         };
-        let faces: Vec<_> = owners
+        let faces: Vec<_> = mounts
+            .ancestors(&node)
             .into_iter()
             .flat_map(|id| &by_node[id.0 as usize])
             .collect();
-        if custom_face {
-            return Err((owner, "A sized button uses the platform title font, word wrapping and a leading symbol. Omit the face override or omit -exact-control-size."));
+        if faces.is_empty() {
+            continue;
         }
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(|b| b.kind == BindingKind::Prop)
-        {
-            if text && binding.id == PropId::Text as u16 {
-                // Core Text metrics alone do not identify UIKit's caption insets.
-                // Prepare every reachable spelling, including both arms of a choice.
-                if !exact_core_plan::closed_string_words(plan, &binding, |title| {
-                    for &face in &faces {
-                        let parts = content.titles.get_mut(face).unwrap();
-                        parts.extend(
-                            title
-                                .trim()
-                                .split(' ')
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned),
-                        );
-                    }
-                }) {
-                    return Err((owner, "A sized button needs a literal title or a choice between known titles. Omit -exact-control-size for a runtime title."));
-                }
-            }
-            if !image || binding.id != PropId::ImageSource as u16 {
+        for binding in node_bindings(plan, &node) {
+            // The other titles of the button, one to a line.
+            let listed = prop == PropId::Text && binding.is_prop(PropId::TextReservation);
+            if !listed && !binding.is_prop(prop) {
                 continue;
             }
-            let mut valid = true;
-            let closed = exact_core_plan::closed_string_words(plan, &binding, |source| {
-                let Some(role) = source.strip_prefix("symbol:") else {
-                    valid = false;
-                    return;
-                };
-                let key = exact_schema::apple_symbol_name(role);
-                if key.is_empty()
-                    || [role, key]
-                        .iter()
-                        .any(|name| name.chars().any(char::is_control))
-                {
-                    valid = false;
-                    return;
+            exact_core_plan::closed_string_words(plan, &binding, |word| {
+                if prop == PropId::Text {
+                    // Core Text metrics alone do not identify UIKit's caption insets.
+                    let titles = word.split(|c| listed && c == '\n');
+                    let words = titles.flat_map(|title| title.trim().split(' '));
+                    let words = words.filter(|s| !s.is_empty());
+                    for &face in &faces {
+                        let parts = content.titles.get_mut(face).unwrap();
+                        parts.extend(words.clone().map(str::to_owned));
+                    }
+                } else if let Some((role, key)) = exact_core_plan::button_symbol(word) {
+                    content.symbols.insert((role.to_owned(), key.to_owned()));
                 }
-                content.symbols.insert((role.to_owned(), key.to_owned()));
             });
-            if !closed || !valid {
-                return Err((owner, "A sized button needs a literal system symbol or a choice between known symbols. Use a custom button for a runtime image."));
-            }
         }
     }
-    Ok(content)
+    content
+}
+
+/// The first sized glass button. All four glass configurations use a different factory before
+/// iOS 26. The other titles a button names change its size and not its face.
+fn sized_glass(plan: &Plan) -> Option<NodesId> {
+    let mut cache = Default::default();
+    let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
+    let eligible = mounts.button_metrics_eligible_nodes(false);
+    let buttons = (0..eligible.len()).filter(|&i| eligible[i]);
+    let mut buttons = buttons.map(|i| NodesId(i as u32));
+    buttons.find(|&id| {
+        let faces = configurations_for(plan, &plan.node(id));
+        faces.iter().any(|face| (9..=12).contains(&face.0))
+    })
 }
 
 pub(crate) fn target_error(
     plan: &Plan,
     manifest: &contract::Manifest,
 ) -> Option<(NodesId, &'static str)> {
-    if !sized(plan) {
-        return None;
-    }
-    let content = match content(plan) {
-        Ok(content) => content,
-        Err(message) => return Some(message),
-    };
-    if let Some(owner) = content.glass {
+    if let Some(owner) = sized_glass(plan) {
         let Ok(version) = exact_apple_stamp::plist::minimum_os(manifest, Some("16.0")) else {
             return Some((owner, "Set host.ios.minimumOS to a valid version of 26.0 or later for sized glass buttons."));
         };
@@ -182,48 +183,91 @@ pub(crate) fn target_error(
     None
 }
 
-pub(super) fn emit(
-    plan: &Plan,
-    worker: bool,
+/// A product without a text size limit keeps the single snapshot and its callbacks.
+pub fn emit_snapshots(limits: &BTreeSet<u8>, sources: &mut Vec<PathBuf>, registry: &mut String) {
+    emit_caption_type(limits, sources, registry, "SessionButtonSnapshot");
+}
+
+fn emit_caption_type(
+    limits: &BTreeSet<u8>,
     sources: &mut Vec<PathBuf>,
-    header: &mut String,
     registry: &mut String,
+    name: &str,
 ) {
-    sources.push(root().join("apple/glass/ButtonMetrics.swift"));
-    sources.push(root().join("apple/glass/ButtonEnvironment.swift"));
-    let prefix = if worker {
-        "exact_worker"
+    if limits.is_empty() {
+        *registry += &format!("typealias {name} = ButtonSnapshot\n");
     } else {
-        "exact_session"
-    };
-    *header += &format!(
-        "typedef void (*ExactButtonMeasure)(void *, uint32_t, uint32_t, const uint8_t *, size_t, int32_t, int32_t, int32_t, ExactSceneMetrics *);\n\
-         typedef void (*ExactButtonSymbol)(void *, const uint8_t *, size_t, ExactSceneMetrics *);\n\
-         bool {prefix}_button_metrics(void *, uint64_t, void *, ExactButtonMeasure, ExactButtonSymbol, void (*)(void *));\n"
-    );
-    let content = content(plan).expect("button content passed target admission");
-    let faces = content
-        .titles
-        .into_iter()
-        .map(|((style, size), titles)| {
-            let titles: Vec<_> = titles.into_iter().collect();
-            format!("ButtonFace(style: {style}, size: {size}): {titles:?}")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let symbols = content
-        .symbols
-        .into_iter()
-        .map(|(role, key)| format!("({role:?}, {key:?})"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    *registry += &format!(
-        "let publishButtonMetrics = {prefix}_button_metrics\n\
-         let admittedButtonSymbols: [(String, String)] = [{symbols}]\n\
-         let admittedButtons: [ButtonFace: [String]] = [{faces}]\n\
-         @MainActor func buttonOpening(_ view: SessionView, _ open: Bool) -> Bool {{ false }}\n\
-         @MainActor func prepareButtonMetrics(_ view: SessionView, _ raw: UnsafeMutableRawPointer, _ open: Bool) throws {{ try ButtonEnvironment.install(view, raw, open) }}\n\
-         @MainActor func refreshButtonMetrics(_ view: SessionView) {{ ButtonEnvironment.refresh(view) }}\n\
-         @MainActor func measuredButton(_ view: SessionView, _ style: UInt32, _ size: UInt32) -> Bool {{ admittedButtons.keys.contains(ButtonFace(style: style, size: size)) }}\n"
-    );
+        sources.swift(true, "glass/ButtonTextSizes");
+        let limits: Vec<_> = limits.iter().copied().collect();
+        *registry += &format!(
+            "typealias {name} = ButtonTextSizes\n\
+             let admittedButtonLimits: [UInt32] = {limits:?}\n"
+        );
+    }
+}
+
+impl Content {
+    pub(super) fn emit(
+        self,
+        worker: bool,
+        sources: &mut Vec<PathBuf>,
+        header: &mut String,
+        registry: &mut String,
+    ) {
+        sources.push(root().join("apple/glass/ButtonMetrics.swift"));
+        sources.push(root().join("apple/glass/ButtonEnvironment.swift"));
+        let prefix = if worker {
+            "exact_worker"
+        } else {
+            "exact_session"
+        };
+        *header += &format!(
+            "typedef void (*ExactButtonMeasure)(void *, uint32_t, uint32_t, const uint8_t *, size_t, int32_t, int32_t, int32_t, ExactSceneMetrics *);\n\
+             typedef void (*ExactButtonSymbol)(void *, const uint8_t *, size_t, ExactSceneMetrics *);\n\
+             bool {prefix}_button_metrics(void *, uint64_t, void *, ExactButtonMeasure, ExactButtonSymbol, void (*)(void *));\n"
+        );
+        *registry += "@MainActor func refreshMeasuredFaces(_ view: SessionView) {\n";
+        if !self.titles.is_empty() {
+            *registry += "  view.refreshButtonAppearance()\n";
+        }
+        if !self.date_languages.is_empty() {
+            *registry +=
+                "  for (id, face) in view.views { (face as? SceneDatePicker)?.apply(view, id) }\n";
+        }
+        *registry += "}\n";
+        if self.date_languages.is_empty() {
+            emit_snapshots(&self.limits, sources, registry);
+        } else {
+            sources.swift(true, "glass/DateMetrics");
+            emit_caption_type(&self.limits, sources, registry, "CaptionSnapshot");
+            let tags: Vec<_> = self.date_languages.into_iter().collect();
+            *registry += &format!(
+                "typealias SessionButtonSnapshot = DateMetrics\nlet dateLanguages = {tags:?}\n"
+            );
+        }
+        let faces = self
+            .titles
+            .into_iter()
+            .map(|((style, size), titles)| {
+                let titles: Vec<_> = titles.into_iter().collect();
+                format!("ButtonFace(style: {style}, size: {size}): {titles:?}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let faces = if faces.is_empty() { ":" } else { &faces };
+        let symbols = self
+            .symbols
+            .into_iter()
+            .map(|(role, key)| format!("({role:?}, {key:?})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        *registry += &format!(
+            "let publishButtonMetrics = {prefix}_button_metrics\n\
+             let admittedButtonSymbols: [(String, String)] = [{symbols}]\n\
+             let admittedButtons: [ButtonFace: [String]] = [{faces}]\n\
+             @MainActor func buttonOpening(_ view: SessionView, _ open: Bool) -> Bool {{ false }}\n\
+             @MainActor func prepareButtonMetrics(_ view: SessionView, _ raw: UnsafeMutableRawPointer, _ open: Bool) throws {{ try ButtonEnvironment.install(view, raw, open) }}\n\
+             @MainActor func refreshButtonMetrics(_ view: SessionView) {{ ButtonEnvironment.refresh(view) }}\n"
+        );
+    }
 }

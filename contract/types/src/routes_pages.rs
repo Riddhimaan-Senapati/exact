@@ -3,7 +3,7 @@
 //! compile-time `pages=<expr>` expressions of type `string[]`.
 
 use crate::{err, infer, record_source, ComponentTypes, Scope, Shapes, Ty, TypeError};
-use contract_syntax::{Attr, Expr, RouteDecl};
+use contract_syntax::{Attr, Expr, File, RouteDecl, RouteParamKindAst};
 
 /// Whether a route's `pages=` expression names an external data source
 /// (`pages=source(lit...)`) rather than a pure compile-time Contract expression
@@ -16,7 +16,7 @@ pub fn is_external_pages_call(expr: &Expr, shapes: &Shapes) -> bool {
         && !shapes.static_data.contains_key(name)
         && !shapes.map.contains_key(name)
         && !shapes.tagged_enums.contains_key(name)
-        && exact_plan::Stdlib::from_name(name).is_none()
+        && !crate::shadows::stdlib_reserves_name(name)
         && !contract_syntax::scope::STATUS_CALLS.contains(&name.as_str())
         && !matches!(name.as_str(), "path" | "t" | "formatId")
 }
@@ -51,8 +51,8 @@ pub(crate) fn pages_source(
             unreachable!();
         };
         let mut param_tys = Vec::with_capacity(args.len());
-        for arg in args {
-            param_tys.push(match arg {
+        for (i, arg) in args.iter().enumerate() {
+            let ty = match arg {
                 Expr::Number(..) => Ty::Number,
                 Expr::Str(..) => Ty::String,
                 Expr::Bool(..) => Ty::Bool,
@@ -66,7 +66,9 @@ pub(crate) fn pages_source(
                         other.span(),
                     )
                 }
-            });
+            };
+            let declared = crate::declared::argument(arg, i, source, &ty, root_scope, shapes);
+            param_tys.push(declared.unwrap_or(ty));
         }
         crate::account::other(source, field.span)?;
         let list = Ty::List(Box::new(Ty::String));
@@ -132,4 +134,67 @@ fn first_impure_ident<'a>(expr: &'a Expr, root_scope: &Scope) -> Option<&'a str>
         None
     }
     walk(expr, root_scope, &mut Vec::new())
+}
+
+/// Check a concrete page or example URL against its declared capture type.
+pub fn validate_typed_param(
+    raw: &str,
+    kind: &RouteParamKindAst,
+    file: &File,
+) -> Result<(), String> {
+    match kind {
+        RouteParamKindAst::Text => Ok(()),
+        RouteParamKindAst::SafeUint => {
+            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("expected non-negative safe integer (`uint`)".into());
+            }
+            if raw.len() > 1 && raw.starts_with('0') {
+                return Err("`uint` parameter cannot have leading zeroes".into());
+            }
+            let n: u64 = raw
+                .parse()
+                .map_err(|_| "expected non-negative safe integer (`uint`)".to_string())?;
+            if n > 9_007_199_254_740_991 {
+                return Err("exceeds JavaScript safe integer maximum (`2^53 - 1`)".into());
+            }
+            Ok(())
+        }
+        RouteParamKindAst::SafeInt => {
+            let digits = raw.strip_prefix('-').unwrap_or(raw);
+            if digits.is_empty()
+                || !digits.bytes().all(|b| b.is_ascii_digit())
+                || raw == "-0"
+                || (digits.len() > 1 && digits.starts_with('0'))
+            {
+                return Err("expected canonical safe integer (`int`)".into());
+            }
+            let n: i64 = raw
+                .parse()
+                .map_err(|_| "expected canonical safe integer (`int`)".to_string())?;
+            if !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&n) {
+                return Err(
+                    "exceeds JavaScript safe integer range (`-(2^53-1)..=(2^53-1)`)".into(),
+                );
+            }
+            Ok(())
+        }
+        RouteParamKindAst::Bool if matches!(raw, "true" | "false") => Ok(()),
+        RouteParamKindAst::Bool => Err("expected `true` or `false` (`bool`)".into()),
+        RouteParamKindAst::Enum(ename) => {
+            let allowed: Vec<&str> = file
+                .enums
+                .iter()
+                .find(|e| e.name == *ename)
+                .map(|e| e.variants.iter().map(|v| v.name.as_str()).collect())
+                .unwrap_or_default();
+            if allowed.contains(&raw) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "not a variant of enum `{ename}` (expected one of: {})",
+                    allowed.join(", ")
+                ))
+            }
+        }
+    }
 }

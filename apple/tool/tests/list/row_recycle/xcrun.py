@@ -63,6 +63,50 @@ elif links_text.count(open_hook) == 1:
 else:
     sys.exit("Links.swift: expected one attachAcceptanceSuites declaration")
 
+if mode == "kana":
+    slide = "    policy.finish(in: session, shift: shift)"
+    discard = '    if CommandLine.arguments.contains("discard-origin") { return }\n' + slide
+    edit("TransformHost.swift", [(slide, discard)])
+    placement = "if framing { rememberPlacement(self, id, target.layer) }"
+    skip = 'if framing, !CommandLine.arguments.contains("discard-placement") { rememberPlacement(self, id, target.layer) }'
+    edit("ApplierMount.swift", [(placement, skip)])
+    capture = "    let rowMoves = captureRowMoves(self, revision, whole: whole)"
+    refuse = "\n    if kanaRefuses(self) { throw NSError(domain: \"refused by the probe\", code: 1) }"
+    edit("ApplierApply.swift", [(capture, capture + refuse)])
+    args.append(str(fixtures / "Kana.swift"))
+    run_xcrun()
+
+if mode == "pager":
+    args.append(str(fixtures / "Pager.swift"))
+    anchor = "  var bodyFont: UIFont?"
+    work = "  func worked(_ kind: String, _ id: UInt32) {"
+    edit("Applier.swift", [
+        (anchor, "  var probe: Pager?\n" + anchor),
+        (work, work + '\n    probe?.work[kind, default: 0] += 1'),
+    ])
+    transfer = "  guard revision.header.whole == 0,"
+    disable = '  if CommandLine.arguments.contains("--original") { return [] }\n'
+    edit("PageReuse.swift", [(transfer, disable + transfer)])
+    guard = "    let recycle = prepareRowRecycle(snapshot, revision, removed)"
+    fresh = "        view = makeControlView(self, type) ?? type.init()"
+    paint = "        let item = layers[id] ?? takePooledLayer() ?? CALayer()"
+    edit("ApplierApply.swift", [
+        (guard, guard + "\n    probe?.inspect(self, removed, revision)"),
+    ])
+    edit("ApplierMount.swift", [
+        (fresh, '        worked("newView", id)\n' + fresh),
+        (paint, paint.replace("CALayer()", '{ worked("newLayer", id); return CALayer() }()')),
+    ])
+    typo = "    cached?.applied = (next, text)"
+    edit("Typography.swift", [(typo, '    if applyingRevision { worked("typeset", id) }\n' + typo)])
+    measure = "final class StyledTextMeasurer {"
+    miss = "    let metrics = resources.measure(runs, paragraph, bytes, width)"
+    edit("TextMeasurement.swift", [
+        (measure, measure + "\n  var layouts = 0"),
+        (miss, "    layouts += 1\n" + miss),
+    ])
+    run_xcrun()
+
 args.append(str(fixtures / "RowChecks.swift"))
 
 recycle_edits = [
@@ -146,22 +190,22 @@ edit(
     "ApplierTake.swift",
     [
         (
-            "      #else\n        autofocus = try apply(revision)",
+            "      #else\n        autofocus = try withHatchApply(self) { try apply(revision) }",
             "      #else\n"
             "        if rowRecycleChecks?.interceptRevision(self, revision) == true {\n"
             "          take()\n"
             "          return\n"
             "        }\n"
-            "        autofocus = try apply(revision)",
+            "        autofocus = try withHatchApply(self) { try apply(revision) }",
         )
     ],
 )
 
+reset_tail = "\n    scroll.delegate = delegate\n    reports.retire(id)"
 reports_edits = [
     (
-        "    reports.pending.removeValue(forKey: id)",
-        "    reports.pending.removeValue(forKey: id)\n"
-        "    rowRecycleChecks?.recordAfterScrollReset(scroll)",
+        reset_tail,
+        reset_tail + "\n    rowRecycleChecks?.recordAfterScrollReset(scroll)",
     ),
     (
         "    let (header, axis) = (snapshot.header, mainAxis(scroll))",
@@ -174,9 +218,19 @@ if seed == "scroll":
         (
             "    scroll.panGestureRecognizer.isEnabled = false\n"
             "    if #available(iOS 17.4, *) { scroll.stopScrollingAndZooming() }\n"
+            "    resetAuthoredSwipe(self, scroll)\n"
+            "    resetListSelection(scroll)\n"
             "    scroll.setContentOffset(.zero, animated: false)\n"
             "    scroll.panGestureRecognizer.isEnabled = true",
-            "    // Seeded: leave inner scroller motion and deceleration active.",
+            "    // Seeded: leave inner scroller motion and deceleration active.\n"
+            "    resetAuthoredSwipe(self, scroll)\n"
+            "    resetListSelection(scroll)",
+        )
+    )
+    reports_edits.append(
+        (
+            "      retireScrollInset(id, scroll, keepingDisplay: false)\n",
+            "      // Seeded: leave the old row's insets.\n",
         )
     )
 edit("Reports.swift", reports_edits)
@@ -227,9 +281,10 @@ if "ImageView.swift" in original:
             "  func resetRecycledImage() {",
         ),
         (
-            "      assetInterest = loader.loadAsset(source, pixels: size, priority: loadPriority, done: finish)",
+            "      assetInterest = loader.loadAsset(\n"
+            "        source, pixels: size, fit: fit, priority: loadPriority, done: finish)",
             "      recycleProbeRequests.append(\"\\(Int(size.width))x\\(Int(size.height))\")\n"
-            "      assetInterest = loader.loadAsset(source, pixels: size, priority: loadPriority) { [weak self] result in\n"
+            "      assetInterest = loader.loadAsset(source, pixels: size, fit: fit, priority: loadPriority) { [weak self] result in\n"
             "        if let self, let checks = findRowRecycleChecks(from: self),\n"
             "          checks.holdImageCompletion(self, result, finish: finish)\n"
             "        {\n"
@@ -261,12 +316,9 @@ if "ImageView.swift" in original:
             )
         )
     edit("ImageView.swift", image_edits)
+    queue_size = "      self.queueImageSize(session, revision, id, n.generation, source, size)"
     host_edits = [
-        (
-            "      self.pendingImageSizes[id] = (r, source)",
-            "      self.rowRecycleChecks?.recordImageSize(id)\n"
-            "      self.pendingImageSizes[id] = (r, source)",
-        )
+        (queue_size, "      self.rowRecycleChecks?.recordImageSize(id)\n" + queue_size)
     ]
     if seed == "image-asks":
         host_edits.append(
@@ -279,7 +331,17 @@ if "ImageView.swift" in original:
 elif seed in ("image", "image-asks"):
     sys.exit(f"{seed} seed requires ImageView.swift")
 
-known_seeds = set(recycle_seeds) | {"", "scroll", "hover", "image", "image-asks"}
+if seed == "blur-order":
+    frame = "          geometry.append(id)"
+    edit("ApplierApply.swift", [(frame + "\n          replaced.append(id)", frame)])
+if seed == "blur-pair":
+    paired = "let pairedChildSet = recycledPairedChildren(recycle, snapshot)"
+    adopt = "    adoptRecycledViews(recycled)"
+    edit("ApplierApply.swift", [("      " + paired, ""), (adopt, adopt + "\n    " + paired)])
+
+known_seeds = set(recycle_seeds) | {
+    "", "scroll", "hover", "image", "image-asks", "blur-order", "blur-pair"
+}
 if seed not in known_seeds:
     sys.exit(f"unknown EXACT_ROW_RECYCLE_SEED {seed!r}")
 

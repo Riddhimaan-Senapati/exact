@@ -1,10 +1,11 @@
-//! The one traversal of a view and of an expression: what is directly under a
-//! [`Node`] or an [`Expr`], with the names bound over it. A pass that only
+//! The one traversal of a view, of an expression and of a statement: what is directly under a
+//! [`Node`], an [`Expr`] or a [`Stmt`], with the names bound over it. A pass that only
 //! descends uses these instead of matching every kind, so a new kind is
 //! one edit here. A pass that rebuilds a tree, or that treats a kind
 //! differently, keeps its own match.
 
-use crate::ast::{Attr, EnumMatchArm, Expr, Node, TemplatePart, ViewMatchArm};
+use crate::ast::{Attr, EnumMatchArm, Expr, Node, Stmt, TemplatePart, ViewMatchArm};
+use crate::stack::Stack;
 
 /// The names a node or an expression binds over one list or operand under
 /// it: a `for`'s item and position over its body, a `match`'s `some(x)` or
@@ -68,6 +69,7 @@ pub enum ScopedChildLists<'a> {
 impl<'a> Iterator for ScopedChildLists<'a> {
     type Item = (&'a [Node], Binds<'a>);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Fixed { items, front, back } => {
@@ -86,6 +88,7 @@ impl<'a> Iterator for ScopedChildLists<'a> {
 }
 
 impl DoubleEndedIterator for ScopedChildLists<'_> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         match self {
             Self::Fixed { items, front, back } => {
@@ -107,26 +110,23 @@ pub enum ScopedChildListsMut<'a> {
     /// Fixed 0..=2 mutable child lists.
     Fixed {
         /// First child list.
-        first: Option<(&'a mut [Node], Binds<'a>)>,
+        first: Option<(&'a mut Vec<Node>, Binds<'a>)>,
         /// Second child list.
-        second: Option<(&'a mut [Node], Binds<'a>)>,
+        second: Option<(&'a mut Vec<Node>, Binds<'a>)>,
     },
     /// Multi-arm match mutable child lists.
     Arms(std::slice::IterMut<'a, ViewMatchArm>),
 }
 
 impl<'a> Iterator for ScopedChildListsMut<'a> {
-    type Item = (&'a mut [Node], Binds<'a>);
+    type Item = (&'a mut Vec<Node>, Binds<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Fixed { first, second } => first.take().or_else(|| second.take()),
-            Self::Arms(it) => it.next().map(|arm| {
-                (
-                    arm.body.as_mut_slice(),
-                    Binds::slice(arm.pattern.bindings()),
-                )
-            }),
+            Self::Arms(it) => it
+                .next()
+                .map(|arm| (&mut arm.body, Binds::slice(arm.pattern.bindings()))),
         }
     }
 }
@@ -135,12 +135,9 @@ impl DoubleEndedIterator for ScopedChildListsMut<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         match self {
             Self::Fixed { first, second } => second.take().or_else(|| first.take()),
-            Self::Arms(it) => it.next_back().map(|arm| {
-                (
-                    arm.body.as_mut_slice(),
-                    Binds::slice(arm.pattern.bindings()),
-                )
-            }),
+            Self::Arms(it) => it
+                .next_back()
+                .map(|arm| (&mut arm.body, Binds::slice(arm.pattern.bindings()))),
         }
     }
 }
@@ -151,12 +148,14 @@ pub struct ChildLists<'a>(ScopedChildLists<'a>);
 impl<'a> Iterator for ChildLists<'a> {
     type Item = &'a [Node];
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next().map(|(list, _)| list)
     }
 }
 
 impl DoubleEndedIterator for ChildLists<'_> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         self.0.next_back().map(|(list, _)| list)
     }
@@ -169,13 +168,13 @@ impl<'a> Iterator for ChildListsMut<'a> {
     type Item = &'a mut [Node];
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next().map(|(list, _)| list)
+        self.0.next().map(|(list, _)| list.as_mut_slice())
     }
 }
 
 impl DoubleEndedIterator for ChildListsMut<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.0.next_back().map(|(list, _)| list)
+        self.0.next_back().map(|(list, _)| list.as_mut_slice())
     }
 }
 
@@ -312,32 +311,106 @@ impl Node {
     /// and in source order otherwise.
     pub fn walk(nodes: &[Node]) -> Walk<'_> {
         Walk {
-            stack: vec![nodes.iter()],
+            stack: Stack::new(nodes),
         }
     }
 }
 
+impl Stmt {
+    /// The expressions this statement holds itself, in source order. A gate that an outcome
+    /// `match` takes from its resource is not one: normalization writes it.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let (first, args, key): (_, &[Expr], _) = match self {
+            Self::Let { expr, .. } | Self::Assign { expr, .. } => (Some(expr), &[], None),
+            Self::If { cond, .. } => (Some(cond), &[], None),
+            Self::Match { subject, .. } | Self::MatchArms { subject, .. } => {
+                (Some(subject), &[], None)
+            }
+            Self::Command { args, .. } | Self::Call { args, .. } => (None, args, None),
+            Self::Send { args, key, .. } => (None, args, key.as_ref()),
+            Self::Refresh { .. } | Self::More { .. } | Self::Retry { .. } => (None, &[], None),
+        };
+        first.into_iter().chain(args).chain(key)
+    }
+
+    /// [`Self::exprs`], mutable.
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let (first, args, key): (_, &mut [Expr], _) = match self {
+            Self::Let { expr, .. } | Self::Assign { expr, .. } => (Some(expr), &mut [], None),
+            Self::If { cond, .. } => (Some(cond), &mut [], None),
+            Self::Match { subject, .. } | Self::MatchArms { subject, .. } => {
+                (Some(subject), &mut [], None)
+            }
+            Self::Command { args, .. } | Self::Call { args, .. } => (None, args, None),
+            Self::Send { args, key, .. } => (None, args, key.as_mut()),
+            Self::Refresh { .. } | Self::More { .. } | Self::Retry { .. } => (None, &mut [], None),
+        };
+        first.into_iter().chain(args).chain(key)
+    }
+
+    /// The blocks directly under this statement, in source order.
+    pub fn blocks(&self) -> Vec<&[Stmt]> {
+        match self {
+            Self::If {
+                then, otherwise, ..
+            } => vec![then, otherwise],
+            Self::Match { some, none, .. } => vec![&some.1, none],
+            Self::MatchArms { arms, .. } => arms.iter().map(|arm| &*arm.body).collect(),
+            Self::Call { body, .. } => vec![body],
+            _ => vec![],
+        }
+    }
+
+    /// [`Self::blocks`], mutable, each with the names bound over it.
+    pub fn scoped_blocks_mut(&mut self) -> Vec<(&mut Vec<Stmt>, Binds<'_>)> {
+        match self {
+            Self::If {
+                then, otherwise, ..
+            } => vec![(then, Binds::NONE), (otherwise, Binds::NONE)],
+            Self::Match { some, none, .. } => {
+                vec![(&mut some.1, Binds::one(&some.0)), (none, Binds::NONE)]
+            }
+            Self::MatchArms { arms, .. } => {
+                let arms = arms.iter_mut();
+                arms.map(|arm| (&mut arm.body, Binds::slice(arm.pattern.bindings())))
+                    .collect()
+            }
+            Self::Call { body, .. } => vec![(body, Binds::NONE)],
+            _ => vec![],
+        }
+    }
+}
+
+const NODE_WALK_INLINE: usize = 8;
+const EXPR_WALK_INLINE: usize = 6;
+
 /// The iterator [`Node::walk`] returns.
 pub struct Walk<'a> {
-    stack: Vec<std::slice::Iter<'a, Node>>,
+    stack: Stack<&'a [Node], NODE_WALK_INLINE>,
 }
 
 impl<'a> Iterator for Walk<'a> {
     type Item = &'a Node;
 
+    #[inline]
     fn next(&mut self) -> Option<&'a Node> {
-        while let Some(top) = self.stack.last_mut() {
-            if let Some(node) = top.next() {
-                for list in node.child_lists().rev() {
-                    if !list.is_empty() {
-                        self.stack.push(list.iter());
-                    }
-                }
-                return Some(node);
-            }
-            self.stack.pop();
+        let (node, rest) = self.stack.pop()?.split_first()?;
+        if !rest.is_empty() {
+            self.stack.push(rest);
         }
-        None
+        // Most nodes have one child list and bind no names.
+        if let Node::Element { children, .. } = node {
+            if !children.is_empty() {
+                self.stack.push(children);
+            }
+            return Some(node);
+        }
+        for list in node.child_lists().rev() {
+            if !list.is_empty() {
+                self.stack.push(list);
+            }
+        }
+        Some(node)
     }
 }
 
@@ -361,6 +434,7 @@ impl Expr {
         std::iter::from_fn(move || self.next_operand(&mut at))
     }
 
+    #[inline]
     fn next_operand(&self, at: &mut usize) -> Option<(&Expr, Binds<'_>)> {
         let mut binds = Binds::NONE;
         let operand: &Expr = match self {
@@ -554,13 +628,25 @@ impl Expr {
     /// This expression and every one under it, each before its operands
     /// and in source order otherwise.
     pub fn walk(&self) -> impl Iterator<Item = &Expr> {
-        let mut stack = vec![self];
+        let mut first = Some(self);
+        let mut parents = Stack::<_, EXPR_WALK_INLINE>::new((self, 0));
         std::iter::from_fn(move || {
-            let e = stack.pop()?;
-            let at = stack.len();
-            stack.extend(e.operands());
-            stack[at..].reverse();
-            Some(e)
+            if let Some(root) = first.take() {
+                return Some(root);
+            }
+            while let Some((parent, at)) = parents.last_mut() {
+                if let Some((child, _)) = parent.next_operand(at) {
+                    if !matches!(
+                        child,
+                        Expr::Ident(..) | Expr::Number(..) | Expr::Str(..) | Expr::Bool(..)
+                    ) {
+                        parents.push((child, 0));
+                    }
+                    return Some(child);
+                }
+                parents.pop();
+            }
+            None
         })
     }
 }
@@ -672,5 +758,65 @@ mod tests {
         }
         binders(d, &mut bound);
         assert_eq!(bound, ["v", "x", "i"]);
+    }
+
+    #[test]
+    fn deep_node_and_expr_walks_overflow_in_preorder() {
+        let mut src = String::from("component App\n  view\n");
+        let depth = NODE_WALK_INLINE + 6;
+        for d in 0..depth {
+            let indent = "  ".repeat(d + 2);
+            src.push_str(&format!("{indent}if true\n"));
+            src.push_str(&format!("{indent}  box\n"));
+        }
+        let leaf_indent = "  ".repeat(depth + 2);
+        src.push_str(&format!("{leaf_indent}text \"leaf\"\n"));
+        for d in (0..depth).rev() {
+            let indent = "  ".repeat(d + 2);
+            src.push_str(&format!("{indent}else\n"));
+            src.push_str(&format!("{indent}  span\n"));
+        }
+        let file = parse(&src).expect("deep view parses");
+        let walked = tags(&file.components[0].view);
+        let mut expected = Vec::new();
+        fn rec_nodes(nodes: &[Node], out: &mut Vec<String>) {
+            for n in nodes {
+                match n {
+                    Node::Element { tag, .. } => out.push(tag.clone()),
+                    Node::When { .. } => out.push("if".into()),
+                    _ => {}
+                }
+                for list in n.child_lists() {
+                    rec_nodes(list, out);
+                }
+            }
+        }
+        rec_nodes(&file.components[0].view, &mut expected);
+        assert_eq!(walked, expected);
+
+        let mut expr = String::from("x0");
+        for i in 1..=(EXPR_WALK_INLINE + 8) {
+            expr = format!("({expr} + x{i})");
+        }
+        let expr_file = parse(&format!("component App\n  derive d = {expr}\n")).expect("parses");
+        let root = &expr_file.components[0].derives[0].expr;
+        let walked_idents: Vec<&str> = root
+            .walk()
+            .filter_map(|e| match e {
+                Expr::Ident(n, _) => Some(n.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut expected_idents = Vec::new();
+        fn rec_expr<'a>(e: &'a Expr, out: &mut Vec<&'a str>) {
+            if let Expr::Ident(n, _) = e {
+                out.push(n.as_str());
+            }
+            for child in e.operands() {
+                rec_expr(child, out);
+            }
+        }
+        rec_expr(root, &mut expected_idents);
+        assert_eq!(walked_idents, expected_idents);
     }
 }

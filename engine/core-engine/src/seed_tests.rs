@@ -16,9 +16,7 @@ pub(crate) enum Seed {
     /// A scroll is judged by the visits of every tab in one order, and not by the selected
     /// tab's stack.
     FlatTabs,
-    /// A plan with no tab reads its route declarations to learn that it has none.
-    ScannedRoutes,
-    /// A scroll against a waiting change projects the live scene though one was kept.
+    /// Project coverage already known from the published or cached scene.
     RepeatedCoverage,
     /// A scroll reads nothing of the rows a waiting change moves.
     BlindCoverage,
@@ -47,8 +45,6 @@ pub(crate) enum Seed {
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
 {
     /// Compare a revision built from a delta's rows with the one the comparison of a whole
     /// projection with the acknowledged tables builds for the same turn, byte for byte, the
@@ -85,7 +81,7 @@ where
             }
         };
         let header = built.map_or_else(Default::default, |r| r.header);
-        let compared = publisher::Publisher::compared(header, held, &projection.tables);
+        let compared = Revision::compared(header, held, &projection.tables);
         let bytes = |r: Option<&Revision>| {
             r.map(|r| {
                 let mut normalized = r.clone();

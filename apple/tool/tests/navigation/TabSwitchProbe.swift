@@ -1,11 +1,61 @@
 import ObjectiveC
 import UIKit
 
+// Request only the accessory trait for Play and capture the session report.
+struct ExactContentOwnerId {
+  var node: UInt32 = 21
+  var generation: UInt32 = 1
+}
+
+struct ExactSafeAreaInsets {
+  var top, right, bottom, left: Float
+}
+
+struct ExactLayoutRegions {}
+
+enum FoldHost {
+  static func sampleRegions(of: UIView, families: UInt8) -> ExactLayoutRegions {
+    fatalError("unexpected region request")
+  }
+}
+
+extension Snapshot {
+  var header: Snapshot { self }
+  var revision: UInt64 { 1 }
+}
+
+extension SessionView {
+  var session: SessionView? { self }
+
+  func samplePlacement() -> UInt16? {
+    reportedPlacement = nil
+    _ = sampleViewGeometry(self)
+    return reportedPlacement
+  }
+}
+
+func exact_session_next_view_geometry(
+  _: SessionView, _ cursor: inout Int, _: inout ExactContentOwnerId
+) -> UInt16 {
+  defer { cursor += 1 }
+  return cursor == 0 ? 512 : 0
+}
+
+@MainActor func exact_session_update_view_geometry(
+  _ session: SessionView, _: UInt64, _: ExactContentOwnerId, _: UnsafePointer<ExactLayoutRegions>?,
+  _: UnsafePointer<ExactSafeAreaInsets>?, _: UnsafePointer<ExactSafeAreaInsets>?,
+  _ placement: UInt16
+) -> Int {
+  session.reportedPlacement = placement
+  return 1
+}
+
 // Records what `TabBarHost` asks of UIKit in a window on each sync: every tab bar hide or show, and
 // for every tab selection whether the selected slot already holds the outlet's navigation
 // controller and whether animations were on.
 @MainActor
 final class RecordingWindow: UIWindow {
+  var frameUpdates: [Bool] = []
   var nav: UINavigationController?
   var barCalls: [Bool] = []
   var selections: [(holdsNav: Bool, animated: Bool)] = []
@@ -19,6 +69,13 @@ final class RecordingWindow: UIWindow {
   func check(_ ok: Bool, _ message: String) {
     if !ok { failures.append(message) }
   }
+}
+
+@MainActor func nativeViewsShown(_ host: SessionView) {
+  guard let window = host.window as? RecordingWindow, let tabs = window.nav?.tabBarController else {
+    return
+  }
+  window.frameUpdates.append(tabs.view.isHidden)
 }
 
 @available(iOS 18.0, *)
@@ -57,6 +114,20 @@ extension UITabBarController {
   }
 }
 
+@MainActor
+private final class LayoutProbe: UIView {
+  var passes = 0
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    passes += 1
+  }
+}
+
+private final class PlayButton: UIButton {
+  override var canBecomeFirstResponder: Bool { true }
+}
+
 @main
 @MainActor
 struct TabSwitchMain {
@@ -92,9 +163,9 @@ struct TabSwitchMain {
     snap.sideTexts.texts[4] = "8:Settings4:gear0:"
     session.snapshot = snap
 
-    func sync(selected: UInt32, hidden: Bool) {
+    func sync(selected: UInt32, hidden: Bool, accessory: UInt32 = 0) {
       snap.tabBarRow = ExactSceneTabBar(
-        node: 2, outlet: 10, selected_index: selected, hidden: hidden ? 1 : 0, accessory: 0)
+        node: 2, outlet: 10, selected_index: selected, hidden: hidden ? 1 : 0, accessory: accessory)
       snap.itemRows[3] = ExactSceneTabBarItem(
         node: 3, bar: 2, ordinal: 0, flags: selected == 0 ? 1 : 0)
       snap.itemRows[4] = ExactSceneTabBarItem(
@@ -142,8 +213,48 @@ struct TabSwitchMain {
       window.barCalls.isEmpty && window.selections.isEmpty && tabs() === tbc,
       "unchanged: hidden \(window.barCalls), selections \(window.selections.count)")
 
-    // 3. A tab switch moves the stack into the selected slot before UIKit shows it.
-    sync(selected: 1, hidden: false)
+    // Keep pending work in both controllers until UIKit lays out the hierarchy.
+    if let tbc {
+      tbc.view.layoutIfNeeded()
+      nav.view.frame.size.height -= 1
+      let probes = [tbc.view!, nav.view!].map { parent in
+        let probe = LayoutProbe(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        parent.addSubview(probe)
+        probe.setNeedsLayout()
+        return probe
+      }
+      session.layoutTabBarHost()
+      window.check(probes.allSatisfy { $0.passes == 0 }, "resize: forced child layout")
+      tbc.view.layoutIfNeeded()
+      window.check(probes.allSatisfy { $0.passes > 0 }, "resize: missing child layout")
+      probes.forEach { $0.removeFromSuperview() }
+      checkShown("resize")
+
+      // Seed the frame UIKit can leave when the bar changes edges.
+      let bar = tbc.tabBar
+      if let parent = bar.superview {
+        let original = bar.frame
+        let covering = parent.convert(tbc.view.bounds, from: tbc.view)
+        bar.frame = covering
+        window.check(!tbc.view.layer.needsLayout(), "resize: pending layout before recovery")
+        session.layoutTabBarHost()
+        window.check(tbc.view.layer.needsLayout(), "resize: stranded full-size bar")
+        window.check(bar.frame == covering, "resize: overrode the native bar frame")
+        window.check(window.barCalls.isEmpty, "resize: changed bar visibility")
+        bar.frame = original
+        tbc.view.layoutIfNeeded()
+        session.layoutTabBarHost()
+        window.check(!tbc.view.layer.needsLayout(), "resize: invalidated a settled bar")
+      } else {
+        window.check(false, "resize: unmounted bar")
+      }
+    }
+
+    // 3. The renderer disables animations while applying the revision.
+    UIView.performWithoutAnimation {
+      sync(selected: 1, hidden: false)
+      window.check(!UIView.areAnimationsEnabled, "switch: enabled animations for the renderer")
+    }
     window.check(window.selections.count == 1, "switch: \(window.selections.count) selections")
     window.check(window.barCalls.isEmpty, "switch: the bar was hidden or shown: \(window.barCalls)")
     if #available(iOS 26.0, *) {
@@ -172,6 +283,74 @@ struct TabSwitchMain {
     checkSelections("re-entry")
     checkShown("re-entry")
 
+    session.navigation[10] = nil
+    sync(selected: 1, hidden: true)
+    window.check(tabs()?.view.isHidden == true, "empty tabs stayed visible")
+    session.navigation[10] = nav
+    sync(selected: 1, hidden: true)
+    window.check(window.frameUpdates == [true, false], "drawing missed the tab controller change")
+
+    if #available(iOS 26, *), let tabs = tabs() {
+      let strip = UIStackView(frame: CGRect(x: 0, y: 0, width: 300, height: 44))
+      let play = PlayButton()
+      play.setTitle("Play", for: .normal)
+      strip.addArrangedSubview(UILabel())
+      strip.addArrangedSubview(UIProgressView())
+      strip.addArrangedSubview(play)
+      session.views[20] = strip
+      session.views[21] = play
+      sync(selected: 1, hidden: false, accessory: 20)
+      window.layoutIfNeeded()
+      guard let wrapper = tabs.bottomAccessory?.contentView else {
+        fatalError("missing accessory")
+      }
+      window.makeKey()
+      window.check(play.becomeFirstResponder(), "Play could not take focus")
+      let scroll = UIScrollView(frame: nav.view.bounds)
+      scroll.contentSize = CGSize(width: scroll.bounds.width, height: 3000)
+      nav.topViewController?.view.addSubview(scroll)
+      tabs.tabBarMinimizeBehavior = .onScrollDown
+      for size in [UIContentSizeCategory.large, .accessibilityExtraLarge] {
+        window.traitOverrides.preferredContentSizeCategory = size
+        for offset in [600, 0] {
+          scroll.contentOffset.y = CGFloat(offset)
+          window.layoutIfNeeded()
+          let trait = play.traitCollection.tabAccessoryEnvironment
+          window.check(trait == .inline || trait == .regular, "no mounted trait")
+          let expected: UInt16 = trait == .inline ? 0x8000 : 0x4000
+          window.check(session.samplePlacement() == expected, "wrong placement")
+          window.check(play.isFirstResponder && play.superview === strip, "lost Play")
+        }
+      }
+      let inline = wrapper.traitCollection.tabAccessoryEnvironment == .inline
+      let changes: [UITabAccessory.Environment] =
+        inline ? [.regular, .inline] : [.inline, .regular]
+      for trait in changes {
+        let count = session.viewportRequests
+        wrapper.traitOverrides.tabAccessoryEnvironment = trait
+        window.layoutIfNeeded()
+        window.check(play.isFirstResponder, "trait change lost Play")
+        window.check(session.viewportRequests > count, "missed accessory trait change")
+        window.check(
+          session.samplePlacement() == (trait == .inline ? 0x8000 : 0x4000),
+          "stale accessory placement")
+      }
+      session.retireTabBarAccessory(20)
+      window.check(session.samplePlacement() == 0, "stale detached trait")
+      let count = session.viewportRequests
+      wrapper.traitOverrides.tabAccessoryEnvironment = changes[0]
+      window.check(session.viewportRequests == count, "observed detached accessory")
+
+      // Isolate the sync notification from UIKit's trait callbacks on mount.
+      sync(selected: 1, hidden: false, accessory: 20)
+      session.views[22] = UIView(frame: strip.frame)
+      window.rootViewController = nil
+      let beforeSwap = session.viewportRequests
+      sync(selected: 1, hidden: false, accessory: 22)
+      window.check(session.viewportRequests > beforeSwap, "missed accessory swap")
+    } else {
+      print("ACCESSORY_UNAVAILABLE")
+    }
     session.detachTabBarHost()
     if window.failures.isEmpty {
       print("TAB_SWITCH_PASSED")

@@ -10,6 +10,14 @@ const OLD_HEAD: Id = Id {
     title: "The signed head is older than three days",
 };
 
+/// No origin is set, or the one that is set cannot be read (LLP 1172.025.001).
+const OFFLINE: Id = Id {
+    name: "toolchain.offline",
+    class: Class::Environment,
+    severity: Severity::Error,
+    title: "The toolchain origin is unavailable",
+};
+
 pub fn run(request: &Request) -> Outcome {
     let unset = "set EXACT_TOOLCHAIN_ORIGIN to an HTTPS URL, or run \
                  exact-bootstrap APP DIRECTORY CACHE --airgapped-origin -- update [--check]";
@@ -17,97 +25,92 @@ pub fn run(request: &Request) -> Outcome {
     let releases = request.flag("releases");
     let all_pages = request.flag("all-pages");
     let trust_root_arg = request.path("trust-root");
-    if all_pages && !releases {
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::CLI_UNEXPECTED_ARGUMENT,
-            "--all-pages requires --releases",
-        )
-        .lost("No catalog or pin was checked.")
-        .fix(Fix::command(
-            "Pass --check --releases --all-pages",
-            Applicability::None,
-            ["exact", "update", "--check", "--releases", "--all-pages"],
-        ))]);
-    }
-    if trust_root_arg.is_some() && !releases {
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::CLI_UNEXPECTED_ARGUMENT,
-            "--trust-root requires --releases",
-        )
-        .lost("No catalog or pin was checked.")
-        .fix(Fix::command(
-            "Pass --check --releases --trust-root <path>",
-            Applicability::None,
-            ["exact", "update", "--check", "--releases"],
-        ))]);
-    }
-    if releases {
-        if !check {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::CLI_MISSING_ARGUMENT,
-                "--releases is read-only and requires --check",
-            )
-            .lost("No catalog was read and app.json was not changed.")
-            .fix(Fix::command(
-                "List verified releases read-only",
-                Applicability::None,
-                ["exact", "update", "--check", "--releases", "--json"],
-            ))]);
-        }
-        let anchor = trust_root_arg
-            .or_else(|| {
-                std::env::var_os("EXACT_TOOLCHAIN_TRUST_ROOT")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-            })
-            .unwrap_or_else(|| request.cwd.clone());
-        let result = std::env::var_os("EXACT_TOOLCHAIN_ORIGIN")
-            .filter(|origin| !origin.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| Refusal::new("toolchain.offline", unset))
-            .and_then(|origin| {
-                exact_toolchain::catalog::list_releases(&origin, &anchor, all_pages, false)
-            });
-        return match result {
-            Ok(catalog) => Outcome::new(serde_json::json!(catalog), catalog.text()),
-            Err(error) => Outcome::refused(vec![finding(error)]),
+    let list = ["exact", "update", "--check", "--releases"];
+    if !releases && (all_pages || trust_root_arg.is_some()) {
+        let (flag, example) = if all_pages {
+            ("--all-pages", "--all-pages")
+        } else {
+            ("--trust-root", "--trust-root <path>")
         };
+        let msg = format!("{flag} requires --releases");
+        let fix = Fix::command(
+            format!("Pass --check --releases {example}"),
+            Applicability::None,
+            list.into_iter().chain(all_pages.then_some(flag)),
+        );
+        let d = Diagnostic::new(ids::CLI_UNEXPECTED_ARGUMENT, msg)
+            .lost("No catalog or pin was checked.")
+            .fix(fix);
+        return Outcome::refused(vec![d]);
     }
-    let result = std::env::var_os("EXACT_TOOLCHAIN_ORIGIN")
-        .filter(|origin| !origin.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| Refusal::new("toolchain.offline", unset))
-        .and_then(|origin| exact_toolchain::update(&request.cwd, &origin, check));
-    match result {
-        Ok(update) => {
-            let mut outcome = Outcome::new(serde_json::json!(update), update.text());
-            if check && update.head_age_warning {
-                let mut age = Diagnostic::new(
-                    OLD_HEAD,
-                    "Confirm the current head with the release operator.",
-                )
-                .lost("The toolchain pin is unchanged.")
-                .fix(Fix::command(
-                    "Recheck after confirming the current head",
-                    Applicability::None,
-                    ["exact", "update", "--check"],
-                ));
-                age.doc = "LLP 1172.025.001".into();
-                outcome.findings.push(age);
-            }
-            outcome
-        }
-        Err(error) => Outcome::refused(vec![finding(error)]),
+    if releases && !check {
+        return Outcome::refused(vec![Diagnostic::new(
+            ids::CLI_MISSING_ARGUMENT,
+            "--releases is read-only and requires --check",
+        )
+        .lost("No catalog was read and app.json was not changed.")
+        .fix(Fix::command(
+            "List verified releases read-only",
+            Applicability::None,
+            list.into_iter().chain(["--json"]),
+        ))]);
     }
+    let env_path = |key| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let refused = |error| Outcome::refused(vec![finding(error)]);
+    let anchor = releases.then(|| {
+        trust_root_arg
+            .or_else(|| env_path("EXACT_TOOLCHAIN_TRUST_ROOT"))
+            .unwrap_or_else(|| request.cwd.clone())
+    });
+    let Some(origin) = env_path("EXACT_TOOLCHAIN_ORIGIN") else {
+        return refused(Refusal::new("toolchain.offline", unset));
+    };
+    if let Some(anchor) = anchor {
+        return exact_toolchain::catalog::list_releases(&origin, &anchor, all_pages, false)
+            .map(|catalog| Outcome::new(serde_json::json!(catalog), catalog.text()))
+            .unwrap_or_else(refused);
+    }
+    let update = match exact_toolchain::update(&request.cwd, &origin, check) {
+        Ok(update) => update,
+        Err(error) => return refused(error),
+    };
+    let mut outcome = Outcome::new(serde_json::json!(update), update.text());
+    if check && update.head_age_warning {
+        let mut age = Diagnostic::new(
+            OLD_HEAD,
+            "Confirm the current head with the release operator.",
+        )
+        .lost("The toolchain pin is unchanged.")
+        .fix(Fix::command(
+            "Recheck after confirming the current head",
+            Applicability::None,
+            ["exact", "update", "--check"],
+        ));
+        age.doc = "LLP 1172.025.001".into();
+        outcome.findings.push(age);
+    }
+    outcome
 }
 
 fn finding(error: Refusal) -> Diagnostic {
-    let diagnostic = if let Some(entry) = catalog::find(error.code) {
+    let offline = error.code == OFFLINE.name;
+    let known = catalog::find(error.code).map(|entry| entry.id);
+    let mut diagnostic = if let Some(id) = offline.then_some(OFFLINE).or(known) {
         let own = error.remedy.iter().map(|remedy| format!("; {remedy}"));
         let said = own.fold(error.reason.clone(), |said, own| said + &own);
-        Diagnostic::new(entry.id, said)
+        Diagnostic::new(id, said)
     } else {
         Diagnostic::new(ids::CLI_INTERNAL, error.to_string()).actual(error.code)
+    };
+    let step = if offline {
+        diagnostic.doc = "LLP 1172.025.001".into();
+        "Set EXACT_TOOLCHAIN_ORIGIN to an origin this computer can reach, then check it"
+    } else {
+        "Check the origin after repairing the reported input"
     };
     diagnostic
         .lost(match error.code {
@@ -123,7 +126,7 @@ fn finding(error: Refusal) -> Diagnostic {
             _ => "The toolchain pin is unchanged.",
         })
         .fix(Fix::command(
-            "Check the origin after repairing the reported input",
+            step,
             Applicability::None,
             ["exact", "update", "--check"],
         ))

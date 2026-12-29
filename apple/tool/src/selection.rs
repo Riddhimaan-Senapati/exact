@@ -1,10 +1,48 @@
+pub use crate::build::sharing::share_html_required;
 use crate::Result;
-use exact_apple_stamp::classify::{container_nodes, has_heading};
-use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
+pub use exact_apple_stamp::classify::uses_any_prop as native_property;
+use exact_apple_stamp::classify::{self, container_nodes, has_heading};
+pub(crate) use exact_apple_stamp::classify::{node_props, node_styles};
+pub(crate) use exact_apple_stamp::kinds::kind_refusals;
+pub use exact_apple_stamp::kinds::{control_kind, literal_string};
+use exact_apple_stamp::kinds::{native_kind, scene_table};
+use exact_core_plan::{
+    enclosing_row, handles, node_bindings, presentation, AdmissionHost, BindingKey, ComponentCache,
+    Mounts, StyleOptOuts,
+};
+use exact_engine_origin::ClockEntries;
 use exact_plan::bytecode::instructions_of;
 use exact_plan::collection::{Admission, CollectionPlan};
-use exact_schema::{NodeType, PropId, StyleId, StyleMask};
+use exact_plan::{BindingKind, Code, EventKind, NodesId, NodesRow, Plan};
+use exact_schema::{ControlKind, NodeType, PropId, StyleId, StyleMask};
 include!("../../link_table.rs");
+
+impl crate::admit::Playback {
+    /// Both Apple hosts use the same audio player and optional observers.
+    pub fn foreground_audio(plan: &Plan, seeks: bool) -> Self {
+        use exact_core_plan::native_tables::{buffer_event, is_audio, media_parts};
+        let mut selected = Self::default();
+        for node in plan.nodes.iter().filter(|node| is_audio(plan, node)) {
+            selected.audio = true;
+            selected.audio_reports |= seeks
+                || !node.handlers.is_empty()
+                || crate::admit::last_prop(plan, &node, PropId::CurrentTime).is_some();
+            for id in node.handlers.iter() {
+                let event = plan.handler(id).event;
+                selected.audio_ticks |= event == EventKind::Timeupdate;
+                selected.audio_buffering |= buffer_event(event) || event == EventKind::Playing;
+            }
+        }
+        selected.audio_part = selected.audio && media_parts(plan, true).next().is_some();
+        selected.audio_reports |= selected.audio_part;
+        selected
+    }
+}
+
+/// A signed update may supply a computed delay absent from the bundled app.
+pub fn timer_delays(plan: &Plan, any_expression: bool) -> bool {
+    plan.has_timer_delays() || any_expression
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RequestFlag(pub(crate) bool);
@@ -38,109 +76,72 @@ pub(crate) struct RequiredLinks {
 }
 
 pub(crate) fn app_sources(bytes: &[u8]) -> Result<Vec<String>> {
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
+    let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
     Ok(exact_core_plan::app_sources(&plan))
 }
 
-pub fn required_inputs(plan: &exact_plan::Plan) -> bool {
+pub(crate) fn has_node(plan: &Plan, kind: NodeType) -> bool {
+    plan.nodes.iter().any(|n| n.node_type == kind as u8)
+}
+
+pub fn required_inputs(plan: &Plan) -> bool {
     !plan.timers.is_empty()
         || plan.nodes.iter().any(|node| {
             matches!(
-                exact_schema::NodeType::from_wire(node.node_type),
-                Some(exact_schema::NodeType::List | exact_schema::NodeType::ScrollView)
+                NodeType::from_wire(node.node_type),
+                Some(NodeType::List | NodeType::ScrollView)
             )
         })
 }
 
 pub(crate) fn required_links(bytes: &[u8]) -> Result<RequiredLinks> {
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
+    let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
     Ok(required_plan_links(&plan))
 }
 
-pub(crate) fn required_plan_links(plan: &exact_plan::Plan) -> RequiredLinks {
-    scan_required_links(
-        plan,
-        false,
-        || plan.needs_account_classification(),
-        |f| plan.each_code(f),
-    )
+pub(crate) fn required_plan_links(plan: &Plan) -> RequiredLinks {
+    scan_required_links(plan, false)
 }
 
-pub(crate) fn required_collection_links(opened: &CollectionPlan) -> RequiredLinks {
-    let plan = opened.plan();
-    scan_required_links(
-        plan,
-        true,
-        || opened.needs_account_classification(),
-        |f| {
-            plan.each_code(f);
-            for site in &opened.declaration().sites {
-                f(site.argument);
-            }
-        },
-    )
-}
+fn scan_required_links(units: &impl exact_plan::units::Units, origin: bool) -> RequiredLinks {
+    use exact_plan::{Opcode, Stdlib, StrId};
+    use Stdlib::*;
 
-fn scan_required_links(
-    plan: &exact_plan::Plan,
-    origin: bool,
-    needs_account: impl FnOnce() -> bool,
-    each_unit: impl FnOnce(&mut dyn FnMut(exact_plan::Code)),
-) -> RequiredLinks {
-    use exact_plan::{BindingKind, Opcode, Stdlib, StrId};
-
-    let node = |kind: NodeType| plan.nodes.iter().any(|n| n.node_type == kind as u8);
+    let plan = units.plan();
+    let node = |kind| has_node(plan, kind);
+    // FormatTime alone uses the built-in formatter unless the plan selects a locale.
     let mut format = plan.format.is_some();
     let mut geometry = false;
     let mut seek = false;
-    let mut transport = !plan.sequences.is_empty();
-    let mut surface_answer = false;
-    for row in &plan.resources {
-        let name = plan.str(row.source);
-        transport |= name == "exactTransport";
-        surface_answer |= name == "exactSurface";
-    }
-    each_unit(&mut |code| {
+    let resource = |name: &str| plan.resources.iter().any(|r| plan.str(r.source) == name);
+    let transport = !plan.sequences.is_empty() || resource("exactTransport");
+    let surface_answer = resource("exactSurface");
+    units.each_unit(&mut |code| {
         for instruction in instructions_of(plan.read_code_at(code).0).flatten() {
             let args = instruction.args;
             match instruction.op {
                 Opcode::Command => {
                     seek |= args[1] == 7 && plan.str(StrId(args[0] as u32)) == "scrollIntoView";
                 }
-                Opcode::Call => {
-                    if let Some(f) = Stdlib::from_wire(args[0] as u8) {
-                        match f {
-                            Stdlib::FormatTime if plan.format.is_none() => {}
-                            Stdlib::FormatTime
-                            | Stdlib::FormatDate
-                            | Stdlib::FormatNumber
-                            | Stdlib::ToFixed
-                            | Stdlib::FormatDecimal
-                            | Stdlib::FormatDay => format = true,
-                            Stdlib::Frame
-                            | Stdlib::Measure
-                            | Stdlib::RangeFrame
-                            | Stdlib::ElementFromPoint
-                            | Stdlib::ElementsFromPoint
-                            | Stdlib::QuerySelectorAll => geometry = true,
-                            _ => {}
-                        }
-                    }
-                }
+                Opcode::Call => match Stdlib::from_wire(args[0] as u8) {
+                    Some(
+                        FormatDate | FormatDateRange | FormatDuration | RelativeTime | FormatNumber
+                        | ToFixed | FormatDecimal | FormatDay,
+                    ) => format = true,
+                    Some(
+                        Frame | Measure | RangeFrame | ElementFromPoint | ElementsFromPoint
+                        | QuerySelectorAll | ScrollMetrics | LangOf,
+                    ) => geometry = true,
+                    _ => {}
+                },
                 _ => {}
             }
         }
     });
     let lists = node(NodeType::List);
     if lists && !seek {
-        let (mut group, mut handle) = (false, false);
-        for binding in plan.bindings.iter() {
-            if binding.kind == BindingKind::Prop {
-                group |= binding.id == PropId::ReorderGroup as u16;
-                handle |= binding.id == PropId::ReorderFor as u16;
-            }
-        }
-        seek = group && handle;
+        seek = native_property(plan, &[PropId::ReorderGroup])
+            && native_property(plan, &[PropId::ReorderFor]);
     }
     let external = |name| !origin || plan.str(name) != "exactTime";
     let requests = !plan.fetches.is_empty()
@@ -154,7 +155,7 @@ fn scan_required_links(
         || !plan.route_splits.is_empty()
         || !plan.route_windows.is_empty();
     RequiredLinks {
-        requests: requests.then(|| RequestFlag(needs_account())),
+        requests: requests.then(|| RequestFlag(units.needs_account_classification())),
         transport: transport.then_some(()),
         router: plan.router.is_some().then_some(()),
         settings: (!origin && plan.root_settings_required()).then_some(()),
@@ -167,73 +168,57 @@ fn scan_required_links(
         components: components.then_some(()),
     }
 }
-macro_rules! presenter {
-    (core) => {
+macro_rules! names {
+    (@presenter core) => {
         true
     };
-    (request) => {
+    (@presenter request) => {
         false
     };
-}
-macro_rules! names {
     ($($name:ident => $field:ident [$catalogue:ident $($selection:tt)*]),*) => {
         const NAMES: &[&str] = &[$(stringify!($name)),*];
-        const PRESENTERS: &[bool] = &[$(presenter!($catalogue)),*];
+        const PRESENTERS: &[bool] = &[$(names!(@presenter $catalogue)),*];
     };
 }
 apple_links!(names);
 
+pub mod appkit;
 mod canvas;
+pub use canvas::app_drawers_requested;
 #[cfg(test)]
 pub(crate) use canvas::canvas;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use canvas::drawing_worker;
-pub(crate) use canvas::{app_canvas, app_drawers_requested, resident_canvas, CanvasSelection};
-
-pub fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
-    use exact_plan::{Opcode, StrId};
-    let id = exact_core_plan::direct(&plan.read_code_at(expr).0, Opcode::Str)?;
-    Some(plan.str(StrId(id)))
-}
+pub(crate) use canvas::{app_canvas, resident_canvas, CanvasSelection};
 
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
     swift_registry(bytes).map(|(registry, _)| registry)
 }
 
 pub(crate) fn swift_registry(bytes: &[u8]) -> Result<((String, String), bool)> {
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
-    let required = required_plan_links(&plan);
-    registry(&plan, &required, Registry::Ordinary)
+    let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
+    let selected = required_rows(&required_plan_links(&plan));
+    let borders = plan.bindings.iter().any(|b| border_width(&b));
+    Ok((
+        emit_registry(&selected, accessibility(&plan), None, borders)?,
+        plan.router.is_some(),
+    ))
+}
+
+fn open_collection(envelope: &[u8]) -> Result<CollectionPlan> {
+    CollectionPlan::decode_with_account(envelope, Admission::Open, CollectionPlan::decode)
+        .map_err(|e| e.to_string().into())
 }
 
 pub(crate) fn swift_origin_registry(envelope: &[u8]) -> Result<((String, String), bool)> {
-    let opened =
-        CollectionPlan::decode_with_account(envelope, Admission::Open, CollectionPlan::decode)
-            .map_err(|e| e.to_string())?;
-    let required = required_collection_links(&opened);
-    let collection = OriginCollection::for_plan(&opened);
-    let clock = ClockEntries::for_plan(&opened).bits();
-    let account = opened.account_partition().is_some();
+    let opened = open_collection(envelope)?;
+    let selected = required_rows(&scan_required_links(&opened, true));
     let plan = opened.plan();
-    let ((mut header, mut swift), router) = registry(
-        plan,
-        &required,
-        Registry::Origin {
-            collection,
-            clock,
-            account,
-        },
-    )?;
-    let open = origin_open(&opened);
-    if open != "exact_origin_view_open" {
-        header += &format!("bool {open}(void *, const uint8_t *, size_t);\n");
-    }
-    swift += &format!("let exact_session_open = {open}\n");
-    Ok(((header, swift), router))
-}
-
-pub(crate) fn origin_open(opened: &CollectionPlan) -> &'static str {
-    opener(ClockEntries::for_plan(opened))
+    let accessible = accessibility(plan);
+    Ok((
+        emit_registry(&selected, accessible, Some(&opened), false)?,
+        plan.router.is_some(),
+    ))
 }
 
 /// The opener that boots with the clock reads `entries` names.
@@ -246,122 +231,17 @@ pub(crate) fn opener(entries: ClockEntries) -> &'static str {
     }
 }
 
-/// The collection entries an origin product's archive compiles, decided from the plan by
-/// the rule every host's selection follows ([`CollectionLinks::for_plan`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OriginCollection {
-    /// Ascending primary key: the flat reader and entries.
-    Flat,
-    /// A declared order: the projected fold, window checks and store entries.
-    Projected,
-    /// The projected entries and Notebook's selected write entry.
-    Notebook,
+mod origin;
+pub(crate) use origin::{OriginArchive, OriginCollection};
+
+fn border_width(b: &exact_plan::BindingsRow) -> bool {
+    use StyleId::*;
+    matches!(
+        b.style_id(),
+        Some(BorderWidthTop | BorderWidthRight | BorderWidthBottom | BorderWidthLeft)
+    )
 }
 
-/// The envelope reader and the owned code representation compiled into its archive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OriginArchive {
-    pub collection: OriginCollection,
-    pub paged_code: bool,
-}
-
-impl OriginArchive {
-    pub(crate) fn for_envelope(envelope: &[u8]) -> Result<Self> {
-        let opened =
-            CollectionPlan::decode_with_account(envelope, Admission::Open, CollectionPlan::decode)
-                .map_err(|e| e.to_string())?;
-        let paged_code = opened.plan().needs_code_paging();
-        Ok(Self {
-            collection: OriginCollection::for_plan(&opened).check(opened)?,
-            paged_code,
-        })
-    }
-
-    pub(crate) fn with_updates(mut self, updates: bool) -> Self {
-        self.paged_code |= updates;
-        self
-    }
-}
-
-impl OriginCollection {
-    fn for_plan(opened: &CollectionPlan) -> Self {
-        if notebook_write_stamps(opened) {
-            Self::Notebook
-        } else if opened.declaration().projected_order().is_some() {
-            Self::Projected
-        } else {
-            Self::Flat
-        }
-    }
-
-    /// The generated registry calls the constructor exported only by its archive.
-    pub(crate) fn constructor(self) -> &'static str {
-        match self {
-            Self::Flat => "exact_origin_links_create_flat",
-            Self::Projected => "exact_origin_links_create_projected",
-            Self::Notebook => "exact_origin_links_create_notebook",
-        }
-    }
-
-    /// Refuse, by the collection's name, a plan whose declaration these entries do not carry.
-    pub(crate) fn check(self, opened: CollectionPlan) -> Result<Self> {
-        let links = match self {
-            Self::Flat => CollectionLinks::FLAT,
-            Self::Projected => CollectionLinks::FLAT.with_projected_order(),
-            Self::Notebook => CollectionLinks::NOTEBOOK,
-        };
-        links.select(opened).map_err(|reason| {
-            format!("{reason}; an Apple origin product carries the flat or the projected entries")
-        })?;
-        Ok(self)
-    }
-
-    /// The origin archive's Cargo features for this selection.
-    pub(crate) fn features(self) -> &'static [&'static str] {
-        match self {
-            Self::Flat => &[],
-            Self::Projected => &["--features", "projected-order"],
-            Self::Notebook => &["--features", "notebook-write-stamps"],
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Registry {
-    Ordinary,
-    /// An origin's collection entries, the clock entries its product binds, and account scope.
-    Origin {
-        collection: OriginCollection,
-        clock: u8,
-        account: bool,
-    },
-}
-
-fn registry(
-    plan: &exact_plan::Plan,
-    required: &RequiredLinks,
-    registry: Registry,
-) -> Result<((String, String), bool)> {
-    use exact_schema::StyleId::{
-        BorderWidthBottom, BorderWidthLeft, BorderWidthRight, BorderWidthTop,
-    };
-    let edges = [
-        BorderWidthTop,
-        BorderWidthRight,
-        BorderWidthBottom,
-        BorderWidthLeft,
-    ];
-    let borders = matches!(registry, Registry::Ordinary)
-        && plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && edges.iter().any(|edge| *edge as u16 == b.id)
-        });
-    let selected = required_rows(required);
-    Ok((
-        emit_registry(&selected, accessibility(plan), registry, borders)?,
-        required.router.is_some(),
-    ))
-}
 fn required_rows(required: &RequiredLinks) -> Vec<&'static str> {
     macro_rules! select {
         ($($name:ident => $field:ident [$($selection:tt)*]),*) => {
@@ -372,7 +252,7 @@ fn required_rows(required: &RequiredLinks) -> Vec<&'static str> {
 }
 #[cfg(test)]
 fn emit(selected: &[&str], accessible: bool) -> Result<(String, String)> {
-    emit_registry(selected, accessible, Registry::Ordinary, false)
+    emit_registry(selected, accessible, None, false)
 }
 pub(crate) fn link_border_grid(header: &mut String, swift: &mut String) {
     header.push_str("void exact_links_border_grid(void *, float);\n");
@@ -383,17 +263,18 @@ pub(crate) fn link_border_grid(header: &mut String, swift: &mut String) {
 fn emit_registry(
     selected: &[&str],
     accessible: bool,
-    registry: Registry,
+    origin: Option<&CollectionPlan>,
     borders: bool,
 ) -> Result<(String, String)> {
-    let (mut header, mut swift) = match registry {
-        Registry::Ordinary => (
+    let collection = origin.map(OriginCollection::for_plan);
+    let entries = origin.map(ClockEntries::for_plan);
+    let (mut header, mut swift) = match collection.zip(entries) {
+        None => (
             "void *exact_links_create(void);\nvoid *exact_links_create_deferred(void);\n".to_owned(),
             "import UIKit\nfunc appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer {\n    let links = (openAtCreation ? exact_links_create() : exact_links_create_deferred())!\n".to_owned(),
         ),
-        Registry::Origin {
-            collection, clock, ..
-        } => {
+        Some((collection, entries)) => {
+            let clock = entries.bits();
             let create = collection.constructor();
             (
                 format!("void *{create}(uint8_t);\n"),
@@ -404,44 +285,41 @@ fn emit_registry(
     if borders {
         link_border_grid(&mut header, &mut swift);
     }
-    if let Registry::Origin {
-        collection,
-        account,
-        ..
-    } = registry
-    {
-        let projected = collection == OriginCollection::Projected;
-        for (used, name) in [
-            (projected, "projected"),
-            (account && collection == OriginCollection::Flat, "account"),
-            (
-                account && collection != OriginCollection::Flat,
-                "account_projected",
-            ),
-        ] {
-            if used {
-                header += &format!("void exact_origin_links_{name}(void *);\n");
-                swift += &format!("    exact_origin_links_{name}(links)\n");
-            }
+    let mut link = |prefix: &str, name: &str| {
+        header += &format!("void {prefix}_{name}(void *);\n");
+        swift += &format!("    {prefix}_{name}(links)\n");
+    };
+    if let Some(collection) = collection {
+        if collection == OriginCollection::Projected {
+            link("exact_origin_links", "projected");
+        }
+        if origin.is_some_and(|o| o.account_partition().is_some()) {
+            let name = match collection {
+                OriginCollection::Flat => "account",
+                _ => "account_projected",
+            };
+            link("exact_origin_links", name);
         }
     }
     let mut receipts = false;
     // Every core row selects receipts; a list row installs row pairs, so it is selected last.
-    let list_row = |name: &&&str| matches!(**name, "lists" | "list_seek");
-    let (lists, others): (Vec<&&str>, Vec<&&str>) = selected.iter().partition(list_row);
-    for name in others.into_iter().chain(lists) {
+    let rows = |list| {
+        selected
+            .iter()
+            .filter(move |&&name| matches!(name, "lists" | "list_seek") == list)
+    };
+    for name in rows(false).chain(rows(true)) {
         let Some(index) = NAMES.iter().position(|known| known == name) else {
             return Err(format!("unknown link {name}; extend apple/link_table.rs").into());
         };
         receipts |= PRESENTERS[index];
-        let prefix = match (registry, *name) {
-            (Registry::Origin { .. }, "lists" | "list_seek" | "requests" | "requests_account") => {
+        let prefix = match (origin, *name) {
+            (Some(_), "lists" | "list_seek" | "requests" | "requests_account") => {
                 "exact_origin_links"
             }
             _ => "exact_links",
         };
-        header += &format!("void {prefix}_{name}(void *);\n");
-        swift += &format!("    {prefix}_{name}(links)\n");
+        link(prefix, name);
     }
     if accessible {
         // Protocol links preserve the publisher; presenter links choose receipts or row pairs.
@@ -452,12 +330,18 @@ fn emit_registry(
         } else {
             "walk"
         };
-        header += &format!("void exact_links_accessibility_{publisher}(void *);\n");
-        swift += &format!("    exact_links_accessibility_{publisher}(links)\n");
+        link("exact_links_accessibility", publisher);
     }
     swift += "    return links\n}\n";
     if !selected.contains(&"router") {
         swift += "extension SessionView { func presentEntries() throws {} }\n";
+    }
+    if let Some(entries) = entries {
+        let open = opener(entries);
+        if open != "exact_origin_view_open" {
+            header += &format!("bool {open}(void *, const uint8_t *, size_t);\n");
+        }
+        swift += &format!("let exact_session_open = {open}\n");
     }
     Ok((header, swift))
 }
@@ -469,154 +353,359 @@ mod account_tests;
 #[path = "selection_tests.rs"]
 mod tests;
 
-/// Multiple tab roots and authored hints select the native scene catalogue.
-pub fn native_hints(plan: &exact_plan::Plan) -> bool {
-    plan.routes
-        .iter()
-        .filter(|route| route.tab)
-        .nth(1)
-        .is_some()
+pub fn native_hints(plan: &Plan) -> bool {
+    uikit_native_hints(plan, true)
+}
+
+/// The local origin archive reports scroll offsets without the native list placement table.
+pub(crate) fn uikit_native_hints(plan: &Plan, list_placement: bool) -> bool {
+    shared_hints(plan, list_placement)
+        || exact_apple_stamp::classify::url_results(plan)
+        || accessibility_focus(plan)
+        || exact_core_link::plan_uses_alpha_shadow(plan)
+        || control_label(plan)
+        || menu_commands(plan)
+        || icon_rows(plan)
+        || selection_actions(plan)
+        || keyboard_actions(plan)
+        || scan_text(plan)
+        || marked_input(plan)
+        || composition(plan)
+        || paste(plan)
+        || exact_core_link::plan_paints_accent(plan)
+        || selects_style(plan, |id| {
+            exact_core_plan::paint::field(id.name()).is_some_and(|field| field.is_timeline())
+        })
+        || exact_core_plan::field_decorations(plan)
+        || !plan.result_actions().is_empty()
+}
+
+// MenuCommand is in the native catalogue. A shortcut alone has a standalone row.
+pub fn menu_commands(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| {
+        // A computed placement is that of a selection action.
+        b.is_prop(PropId::MenuPlacement)
+            && literal_string(plan, b.expr).is_some_and(|value| {
+                value.split_whitespace().any(|word| {
+                    !matches!(
+                        word,
+                        "none"
+                            | "dock"
+                            | "status"
+                            | "selection"
+                            | "only"
+                            | "search"
+                            | "separator"
+                            | "keyboard"
+                            | "capture-text-from-camera"
+                    )
+                })
+            })
+    })
+}
+
+/// Whether a button or link stands in the menu of the app's icon.
+pub fn icon_rows(plan: &Plan) -> bool {
+    exact_core_plan::native_tables::plan_uses_menu_placement(plan, "dock")
+}
+
+/// Whether a button joins the selection menu of a field.
+pub fn selection_actions(plan: &Plan) -> bool {
+    exact_core_plan::native_tables::plan_uses_menu_placement(plan, "selection")
+}
+
+pub(crate) fn keyboard_actions(plan: &Plan) -> bool {
+    exact_core_plan::native_tables::plan_uses_menu_placement(plan, "keyboard")
+}
+
+pub(crate) fn scan_text(plan: &Plan) -> bool {
+    exact_core_plan::native_tables::plan_uses_menu_placement(plan, "capture-text-from-camera")
+}
+
+pub(crate) fn shortcuts(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::AccessibilityKeyShortcuts])
+}
+
+/// Whether a button can name a button of a game controller.
+pub fn pad_buttons(plan: &Plan) -> bool {
+    exact_core_plan::names_shortcut(plan, exact_stdlib::shortcut::names_gamepad)
+}
+
+/// Whether a button can name Command-Z, with or without Shift. A computed value can name it later.
+pub(crate) fn undo_button(plan: &Plan) -> bool {
+    let undoes = |chord: &str| {
+        let parts: Vec<_> = chord.split('+').map(str::to_ascii_lowercase).collect();
+        let command = |part: &String| matches!(part.as_str(), "meta" | "command" | "cmd");
+        parts.split_last().is_some_and(|(key, held)| {
+            key == "z"
+                && held.iter().any(command)
+                && held.iter().all(|p| command(p) || p == "shift")
+        })
+    };
+    plan.nodes.iter().any(|node| {
+        node_bindings(plan, &node).any(|b| {
+            b.is_prop(PropId::AccessibilityKeyShortcuts)
+                && literal_string(plan, b.expr)
+                    .is_none_or(|keys| keys.split_whitespace().any(undoes))
+        })
+    })
+}
+
+/// Whether an app reads the texts beside an element's name. Its other spoken names travel
+/// with the description.
+pub(crate) fn control_hints(plan: &Plan) -> bool {
+    use exact_scene_images::Kind::{Button, Field, Image, NativeView, Pressable, Switch};
+    exact_core_plan::access_options(plan)
+        || plan.nodes.iter().any(|n| {
+            if !has_prop(plan, &n, PropId::AccessibilityHint) {
+                return false;
+            }
+            match native_kind(plan, &n) {
+                Some(Button | Pressable | Field | Switch | Image) => true,
+                Some(NativeView) => false,
+                _ => {
+                    has_prop(plan, &n, PropId::Href)
+                        || crate::admit::last_prop(plan, &n, PropId::AccessibilityRole)
+                            .is_some_and(|b| names_role(plan, b.expr, &["link", "img", "image"]))
+                }
+            }
+        })
+}
+
+pub fn shared_native_hints(plan: &Plan) -> bool {
+    shared_hints(plan, true)
+}
+
+fn shared_hints(plan: &Plan, list_placement: bool) -> bool {
+    let mut tabs = plan.routes.iter().filter(|route| route.tab);
+    tabs.nth(1).is_some()
+        || exact_core_plan::share_results_required(plan)
         || field_insets(plan)
+        || markdown_labels(plan)
+        || field_selection(plan)
+        || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || window_keys(plan)
-        || fields::content_insets(plan, exact_schema::NodeType::Text)
+        || fields::content_insets(plan, |node| node.node_type == NodeType::Text as u8)
+        || exact_core_plan::symbol_runs(plan)
         || exact_core_link::plan_uses_foreground_blur(plan)
         || plan
             .bindings
             .iter()
-            .any(|b| exact_core_plan::presentation::rotates(&b))
+            .any(|b| presentation::rotates(&b))
         || press_haptics(plan)
-        || scroll_drag_start(plan)
-        || exact_apple_stamp::classify::system_bars(plan)
+        // The transform row carries the double-tap policy even on a scroll with no listeners.
+        || (exact_core_plan::max_zoom(plan)
+            && plan.bindings.iter().any(|b| b.is_style(StyleId::TouchAction)))
+        || exact_core_plan::scroll_drags(plan)
+        || exact_core_plan::snap_changes(plan)
+        || classify::system_bars(plan)
         || authored_native_hints(plan)
+        || exact_core_plan::presentation::has_section_disclosures(plan)
         // The placement table is native (LLP 1172.002.001).
-        || exact_core_plan::lists::places(plan)
+        || list_placement && exact_core_plan::lists::places(plan)
+        || exact_core_plan::lists::has_scroll_from_end(plan)
 }
 
-fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
+fn authored_native_hints(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
+        b.kind == BindingKind::Prop
             && PropId::from_wire(b.id)
                 .is_some_and(|p| exact_scene::NATIVE_PROPS.contains(&p.name()))
     }) || native_style_group(plan, "fields")
 }
 
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
-pub fn appearance(plan: &exact_plan::Plan) -> bool {
+pub fn appearance(plan: &Plan) -> bool {
     view_region_styles(plan)
+        // Scroll ports also carry an implied relative position for layout.
+        || plan.bindings.iter().any(|b| {
+            b.written
+                && b.is_style(StyleId::PositionType)
+                && !exact_core_plan::visibility::declaration(&b)
+                && literal_string(plan, b.expr) != Some("static")
+        })
         || native_property(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
         || selects_style(plan, |style| {
             let field = style.name();
-            !StyleMask::LAYOUT.has(style)
+            (!StyleMask::LAYOUT.has(style)
+                && !matches!(
+                    style,
+                    StyleId::OutlineStyle
+                        | StyleId::PositionArea
+                        | StyleId::Resize
+                        | StyleId::ScrollBehavior
+                ))
                 || field.starts_with("border_")
-                || ["overflow_x", "overflow_y"].contains(&field)
+                || ["order", "overflow_x", "overflow_y"].contains(&field)
         })
 }
 
 // These styles need a view even if the box has no other presentation.
-pub(crate) fn view_region_styles(plan: &exact_plan::Plan) -> bool {
+pub(crate) fn view_region_styles(plan: &Plan) -> bool {
     style_reads(plan, |_, _, text| {
         (text.contains("--exact-layout-margins-") || text.contains("--exact-readable-content-"))
             && exact_kernel_style::style::env::reads_local_region(text)
     })
 }
 
-pub(crate) fn emits_paint(plan: &exact_plan::Plan) -> bool {
-    selects_style(plan, |style| {
-        let field = style.name();
-        matches!(field, "background_color" | "background_image") || field.starts_with("border_")
+/// Whether a list asks for the readable guide of its view.
+pub(crate) fn readable_rows(plan: &Plan) -> bool {
+    style_reads(plan, |_, _, text| {
+        text == exact_kernel_style::style::metrics::READABLE_ROW_INSET
     })
 }
 
-fn selects_style(plan: &exact_plan::Plan, selects: impl Fn(StyleId) -> bool) -> bool {
+pub(crate) fn group_opacity(plan: &Plan) -> bool {
+    container_nodes(plan).any(|id| {
+        let node = plan.node(id);
+        node_styles(plan, &node).any(|b| b.is_style(StyleId::Opacity))
+            && node_styles(plan, &node).any(|b| b.style_id().is_some_and(paint_style))
+    })
+}
+
+fn paint_style(style: StyleId) -> bool {
+    let field = style.name();
+    matches!(field, "background_color" | "background_image") || field.starts_with("border_")
+}
+
+pub(crate) use exact_core_link::plan_uses_background_layers as background_layers;
+pub use exact_core_plan::native_tables::{popover_anchor as mac_popover_anchor, popover_rect};
+pub(crate) fn popover_anchor(plan: &Plan) -> bool {
+    exact_core_plan::native_tables::uikit_popover_anchor(plan)
+        || exact_apple_stamp::popovers::page_menu_anchor(plan, crate::admit::inactive_site)
+}
+
+pub(crate) fn popover_side(plan: &Plan) -> bool {
+    exact_core_plan::native_tables::uikit_popover_side(plan)
+        || exact_apple_stamp::popovers::page_menu_anchor(plan, crate::admit::inactive_site)
+}
+
+pub fn mac_popover_side(plan: &Plan) -> bool {
+    mac_popover_anchor(plan) || selects_style(plan, |style| style == StyleId::PositionArea)
+}
+
+pub(crate) fn emits_paint(plan: &Plan) -> bool {
+    selects_style(plan, paint_style)
+}
+
+fn selects_style(plan: &Plan, selects: impl Fn(StyleId) -> bool) -> bool {
     plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
+        b.style_id().is_some_and(&selects)
             && !exact_core_plan::visibility::declaration(&b)
             && (b.id != StyleId::UserSelect as u16 || exact_core_plan::selection_binding(plan, &b))
-            && StyleId::from_bit(b.id.into()).is_some_and(&selects)
     })
+}
+
+pub fn selectable_articles(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        exact_core_plan::literal_text(plan, &node, PropId::SemanticTag) == Some("article")
+            && node_bindings(plan, &node).any(|b| exact_core_plan::selection_binding(plan, &b))
+    })
+}
+
+pub fn selection_labels(plan: &Plan) -> bool {
+    exact_core_plan::uses_selection_group(plan, true)
+        && (inline_paragraphs(plan)
+            || plan.nodes.iter().any(|node| {
+                node_bindings(plan, &node).any(|b| {
+                    b.is_style(StyleId::TextBoxTrim)
+                        || exact_core_plan::selection_binding(plan, &b)
+                            && node.node_type == NodeType::View as u8
+                            && exact_core_plan::literal_text(plan, &node, PropId::SemanticTag)
+                                != Some("article")
+                })
+            }))
 }
 
 /// A text container needs the styled measurer even when its runs use the default font.
-pub fn inline_paragraphs(plan: &exact_plan::Plan) -> bool {
+pub fn inline_paragraphs(plan: &Plan) -> bool {
     container_nodes(plan).any(|parent| plan.node(parent).node_type == NodeType::Text as u8)
 }
 
 /// A leaf's authored state is already applied by the accessibility presenter.
-pub(crate) fn accessibility_hidden(plan: &exact_plan::Plan) -> bool {
-    container_nodes(plan).any(|parent| {
-        plan.node(parent)
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .any(|binding| {
-                binding.kind == exact_plan::BindingKind::Prop
-                    && binding.id == exact_schema::PropId::AccessibilityElementsHidden as u16
+pub(crate) fn accessibility_hidden(plan: &Plan) -> bool {
+    container_nodes(plan)
+        .any(|id| has_prop(plan, &plan.node(id), PropId::AccessibilityElementsHidden))
+}
+
+/// A dynamic role can produce a heading; the property id comes from the kernel table.
+pub fn heading(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::AccessibilityRole])
+}
+
+pub fn control_label(plan: &Plan) -> bool {
+    property_values(plan, PropId::SemanticTag)
+        .any(|expr| literal_string(plan, expr) == Some("label"))
+}
+
+fn extends(plan: &Plan, image: bool) -> bool {
+    plan.nodes.iter().any(|node| {
+        (node.node_type == NodeType::Image as u8) == image
+            && node_bindings(plan, &node).any(|b| {
+                b.is_prop(PropId::SafeAreaExtend) && literal_string(plan, b.expr) != Some("none")
             })
     })
 }
 
-/// A dynamic role can produce a heading; the property id comes from the kernel table.
-pub fn heading(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::AccessibilityRole])
+pub fn box_edges(plan: &Plan) -> bool {
+    extends(plan, false)
 }
 
-pub fn control_kind(
-    plan: &exact_plan::Plan,
-    n: &exact_plan::NodesRow,
-) -> Option<exact_schema::ControlKind> {
-    let (mut ty, mut role, mut has_val) = (None, None, false);
-    for b in n
-        .bindings
-        .iter()
-        .map(|i| plan.binding(i))
-        .filter(|b| b.kind == exact_plan::BindingKind::Prop)
-    {
-        match PropId::from_wire(b.id) {
-            Some(PropId::Type) => ty = literal_string(plan, b.expr),
-            Some(PropId::AccessibilityRole) => role = literal_string(plan, b.expr),
-            Some(PropId::Value | PropId::Start) => has_val = true,
-            _ => {}
-        }
-    }
-    exact_schema::ControlKind::from_parts(NodeType::Control, ty, role, has_val)
+pub fn image_edges(plan: &Plan) -> bool {
+    extends(plan, true)
 }
 
-fn native_kind(
-    plan: &exact_plan::Plan,
-    node: &exact_plan::NodesRow,
-) -> Option<exact_scene_images::Kind> {
-    let ty = NodeType::from_wire(node.node_type)?;
-    let control = if ty == NodeType::Control {
-        control_kind(plan, node)
-    } else {
-        None
-    };
-    exact_scene_images::kind_of_schema(ty, control)
+pub fn sized_control(plan: &Plan, kind: exact_schema::text::ControlSample) -> bool {
+    use exact_schema::text::ControlSample::*;
+    plan.nodes.iter().any(|node| {
+        let matches = match kind {
+            Button => exact_core_plan::button(plan, &node),
+            Field => node.node_type == NodeType::TextInput as u8,
+            Select => control_kind(plan, &node) == Some(exact_schema::ControlKind::Select),
+        };
+        matches
+            && exact_core_plan::node_bindings(plan, &node)
+                .any(|b| exact_core_plan::button_size_binding(&b))
+    })
 }
 
 /// Whether this UIKit product links `Select.swift`.
-pub(crate) fn select_control(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+pub(crate) fn select_control(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || exact_core_link::plan_uses_select(plan))
 }
 
-pub(crate) fn slider(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+pub(crate) fn slider(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || native(plan, "Range"))
 }
 
+pub(crate) fn stepper(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
+    !canvas && (all_controls || exact_core_plan::needs_stepper(plan))
+}
+
+pub(crate) fn color_well(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
+    !canvas && (all_controls || exact_core_plan::needs_color_well(plan))
+}
+
 /// Whether this UIKit product links `Switch.swift`.
-pub(crate) fn switch_control(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+pub(crate) fn switch_control(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || exact_core_plan::needs_switch(plan))
 }
 
 /// Select the system document picker only for file controls or a reloadable host.
-pub(crate) fn file_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+pub(crate) fn file_picker(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || native(plan, "File"))
 }
 
+pub fn scroll_edge_bar(plan: &Plan) -> bool {
+    plan.router.is_some()
+        && property_values(plan, exact_schema::PropId::Hatch)
+            .any(|code| literal_string(plan, code) == Some("scroll-edge-bar"))
+}
+
 /// Select Swift sources with the complete catalogue. The base catalogue omits Image.
-pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
+pub fn native(plan: &Plan, kind: &str) -> bool {
     let Some(want) = exact_scene_images::Kind::named(kind).filter(|k| k.name() == kind) else {
         return false;
     };
@@ -626,95 +715,160 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 }
 
 mod fields;
-pub use fields::{date_picker, growing_textarea, textarea};
+pub(crate) use exact_core_plan::native_tables::textarea_dismissal;
+pub use exact_core_plan::native_tables::uses_field_length as field_length;
+pub use exact_core_plan::native_tables::uses_text_popover as text_popover;
+pub use exact_engine_origin::plan_reads_wall_clock as reads_wall_clock;
+pub use exact_origin_state::time::reads_region;
+pub use fields::{
+    alert_default, bare_field, block_handles, block_moves, date_picker, field_graphemes,
+    field_submit, field_without_value, growing_textarea, header_default, markdown_editor,
+    password_field, prompt_fields, search_field, spaced_field, textarea, textarea_input,
+};
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
-    DatePickers,
+    alert_nodes, caret_color, field_completion, field_handles, field_insets, field_policy,
+    field_refuses, secure_field_text, suggestions, unsupported_keyboard_contexts, DatePickers,
 };
 
-fn scene_table() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")
+pub(crate) fn keyboard_context(plan: &Plan) -> bool {
+    property_values(plan, PropId::KeyboardContext)
+        .next()
+        .is_some()
 }
 
-#[derive(Debug)]
-pub(crate) struct KindRefusal {
-    pub key: String,
-    pub description: String,
-    pub guidance: String,
-    pub nodes: Vec<exact_plan::NodesId>,
+pub(crate) fn keyboard_accessory(plan: &Plan) -> bool {
+    fields::textareas(plan).any(|node| has_prop(plan, &node, PropId::KeyboardAccessory))
 }
 
-pub(crate) fn kind_refusals(plan: &exact_plan::Plan, draws: bool) -> Vec<KindRefusal> {
-    let mut sites = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for (index, node) in plan.nodes.iter().enumerate() {
-        if let Some(kind) =
-            native_kind(plan, &node).filter(|kind| !kind.presented(exact_scene_images::Host::Uikit))
-        {
-            sites
-                .entry(kind.name())
-                .or_default()
-                .push(exact_plan::NodesId(index as u32));
-        }
-    }
-    if sites.is_empty() {
-        return Vec::new();
-    }
-    let scene = scene_table();
-    scene["kinds"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|row| {
-            let refusal = row.get("uikit_refusal")?;
-            if draws && row["uikit_drawer"] == true {
-                return None;
-            }
-            Some(KindRefusal {
-                nodes: sites.remove(row["name"].as_str().unwrap())?,
-                key: refusal["key"].as_str().unwrap().into(),
-                description: refusal["description"].as_str().unwrap().into(),
-                guidance: refusal["guidance"].as_str().unwrap().into(),
-            })
+/// Whether a text field hears either end of a composition. One observer serves both.
+pub(crate) fn composition(plan: &Plan) -> bool {
+    composition_start(plan) || field_handles(plan, EventKind::Compositionend)
+}
+
+pub(crate) fn composition_start(plan: &Plan) -> bool {
+    field_handles(plan, EventKind::Compositionstart)
+}
+
+/// Whether a text field hands pasted text and files to the app.
+pub(crate) fn paste(plan: &Plan) -> bool {
+    field_handles(plan, EventKind::Paste)
+}
+
+pub(crate) fn marked_input(plan: &Plan) -> bool {
+    fields::inputs(plan).any(|node| {
+        node.handlers.iter().any(|id| {
+            let handler = plan.handler(id);
+            handler.event == EventKind::Input
+                && plan.action(handler.action).params.len > handler.args.len + 1
         })
-        .collect()
-}
-
-fn has_reorder_handle(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
-    node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && exact_schema::PropId::from_wire(b.id) == Some(exact_schema::PropId::ReorderFor)
     })
 }
-pub(crate) fn uses_box_transforms(plan: &exact_plan::Plan) -> bool {
-    if exact_core_link::plan_uses_translate(plan) || exact_core_plan::presentation::hears_pan(plan)
-    {
+
+pub(crate) fn field_selection(plan: &Plan) -> bool {
+    field_handles(plan, EventKind::Selectionchange)
+}
+
+pub(crate) fn smart_typing(plan: &Plan) -> bool {
+    use PropId::{SmartDashes, SmartInsertDelete, SmartQuotes};
+    native_property(plan, &[SmartQuotes, SmartDashes, SmartInsertDelete])
+}
+
+pub fn writing_suggestions(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::WritingSuggestions])
+}
+
+pub(crate) fn next_on_pad(plan: &Plan) -> bool {
+    use exact_apple_stamp::popovers::{all_closed_words, last_prop};
+
+    let may_be = |binding: Option<exact_plan::BindingsRow>, values: &[&str]| {
+        let Some(b) = binding else { return false };
+        let excluded = |s: &str| !values.iter().any(|v| v.eq_ignore_ascii_case(s));
+        !all_closed_words(plan, &b, excluded)
+    };
+    fields::inputs(plan).any(|node| {
+        let prop = |id| last_prop(plan, &node, id);
+        let mode = || prop(PropId::InputMode).or_else(|| prop(PropId::Type));
+        let otp = |token: &str| token.eq_ignore_ascii_case("one-time-code");
+        handles(plan, &node, EventKind::Submit)
+            && may_be(prop(PropId::EnterKeyHint), &["next"])
+            && may_be(mode(), &["numeric", "number", "decimal"])
+            && !prop(PropId::Autocomplete)
+                .and_then(|b| literal_string(plan, b.expr))
+                .is_some_and(|s| s.split_ascii_whitespace().any(otp))
+    })
+}
+
+pub(crate) fn row_menus(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|link| {
+        has_prop(plan, &link, PropId::ContextPopover)
+            && has_prop(plan, &link, PropId::Href)
+            && classify::ancestor_nodes(plan, link.parent, link.arm)
+                .into_iter()
+                .any(|id| {
+                    let node = plan.node(id);
+                    node.node_type == NodeType::List as u8
+                        || node_props(plan, &node)
+                            .any(|b| exact_core_plan::presentation::grouped_row(&b))
+                })
+    })
+}
+
+pub(crate) fn has_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> bool {
+    node_bindings(plan, node).any(|b| b.is_prop(prop))
+}
+
+pub(crate) fn property_values(plan: &Plan, prop: PropId) -> impl Iterator<Item = Code> + '_ {
+    plan.bindings
+        .iter()
+        .filter(move |b| b.is_prop(prop))
+        .map(|b| b.expr)
+}
+
+/// UIKit's own interaction sends `contextmenu` for a link that opens a menu, without the event's
+/// record. A tab's menu asks whether the tab has such an action.
+pub(crate) fn context_events(plan: &Plan) -> bool {
+    plan.takes_event_record(EventKind::Contextmenu, 0)
+        || plan.nodes.iter().any(|node| {
+            exact_core_plan::handles(plan, &node, EventKind::Contextmenu)
+                && !(has_prop(plan, &node, PropId::ContextPopover)
+                    && has_prop(plan, &node, PropId::Href))
+        })
+}
+
+pub(crate) fn listens(plan: &Plan, event: EventKind) -> bool {
+    plan.handlers.iter().any(|h| h.event == event)
+}
+
+pub(crate) fn uses_box_transforms(plan: &Plan) -> bool {
+    if exact_core_link::plan_uses_translate(plan) || presentation::hears_pan(plan) {
         return true;
     }
     let vectors = vector_sites(plan);
     plan.nodes.iter().enumerate().any(|(site, node)| {
-        exact_core_plan::presentation::uses_box_transform(
-            plan,
-            &node,
-            vectors.contains(&(site as u32)),
-        )
+        presentation::uses_box_transform(plan, &node, vectors.contains(&(site as u32)))
     })
 }
 
 fn gesture_carried_style(id: u32) -> bool {
-    id == exact_schema::StyleId::Translate as u32
-        || id == exact_schema::StyleId::TranslatePercent as u32
-        || id == exact_schema::StyleId::TranslateZ as u32
-        || id == exact_schema::StyleId::Scale as u32
-        || id == exact_schema::StyleId::Opacity as u32
-        || id == exact_schema::StyleId::TouchAction as u32
+    use StyleId::*;
+    matches!(
+        StyleId::from_bit(id),
+        Some(Translate | TranslatePercent | TranslateZ | Scale | Opacity | TouchAction)
+    )
+}
+/// A page of a stack paints its outer element.
+pub fn page_fills(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|n| {
+        has_prop(plan, &n, PropId::NavigationKey)
+            && node_styles(plan, &n).any(|b| b.is_style(StyleId::BackgroundColor))
+    })
 }
 /// A wrapped sheet heading needs the styled presenter to centre each line.
-pub fn text_styles(plan: &exact_plan::Plan) -> bool {
+pub fn text_styles(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| {
-        n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && exact_scene_images::uikit_style(b.id.into())
-                    .is_some_and(|r| r.3 && !(r.2 && !b.written && has_heading(plan, &n)))
+        node_styles(plan, &n).any(|b| {
+            exact_scene_images::uikit_style(b.id.into())
+                .is_some_and(|r| r.3 && !(r.2 && !b.written && has_heading(plan, &n)))
         })
     }) || exact_core_plan::native_tables::needs_sheet_headers(plan)
 }
@@ -724,38 +878,40 @@ pub use exact_core_plan::{format_tier2_promotion_diagnostic, tier2_carried_style
 /// every authored plan node and property (outside SVG vector sites) that promotes an Apple
 /// build from Tier 1 (`0 B` `exact-text`) to Tier 2 (`exact-text` + `CoreTextShaper` +
 /// `GlyphTextView`).
-pub fn tier2_text_promotions(plan: &exact_plan::Plan) -> Vec<Tier2Promotion> {
+pub fn tier2_text_promotions(plan: &Plan) -> Vec<Tier2Promotion> {
     exact_core_plan::tier2_text_promotions(plan, &vector_sites(plan))
 }
 
 /// Whether the authored plan promotes to Tier-2 inline text outside SVG vector sites
 /// (`LLP 1186.003` D1, `LLP 1236.000` D3).
-pub fn needs_tier2_text(plan: &exact_plan::Plan) -> bool {
+pub fn needs_tier2_text(plan: &Plan) -> bool {
     !tier2_text_promotions(plan).is_empty()
 }
 
 /// Every unsupported authored style is refused before a platform revision is applied.
-pub fn style_refusals(plan: &exact_plan::Plan) -> Vec<(u32, &'static str)> {
+pub fn style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     style_refusals_for_tier(plan, false)
 }
 
 /// Unsupported authored style refusals for Tier 1 (`tier2 = false`) or Tier 2 (`tier2 = true`).
-pub fn style_refusals_for_tier(plan: &exact_plan::Plan, tier2: bool) -> Vec<(u32, &'static str)> {
+pub fn style_refusals_for_tier(plan: &Plan, tier2: bool) -> Vec<(u32, &'static str)> {
     style_refusals_for_product(plan, tier2, false)
 }
 
 pub(crate) fn style_refusals_for_product(
-    plan: &exact_plan::Plan,
+    plan: &Plan,
     tier2: bool,
     canvas: bool,
 ) -> Vec<(u32, &'static str)> {
-    use exact_schema::StyleId;
-    let vectors = exact_apple_stamp::classify::authored_vector_sites(plan);
+    let vectors = classify::authored_vector_sites(plan);
+    let mut cache = ComponentCache::default();
+    let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut cache), AdmissionHost::UIKit);
+    let mounts = &opt_outs.mounts;
     // An unrelated promotion can coexist with a native row. A promotion
     // inherited by the row or introduced within its content cannot.
     let mut promoted = std::collections::BTreeSet::new();
     let mut parents = std::collections::BTreeSet::new();
-    if tier2 && requires_label_breaks(plan) {
+    if tier2 && (requires_label_breaks(plan) || line_room(plan) || numerals(plan)) {
         promoted.extend(
             exact_core_plan::tier2_text_promotions(plan, &vectors)
                 .into_iter()
@@ -765,61 +921,53 @@ pub(crate) fn style_refusals_for_product(
         // An unresolved wrap or alignment can select it later in this row.
         for (i, node) in plan.nodes.iter().enumerate() {
             if !vectors.contains(&(i as u32))
-                && node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-                    b.kind == exact_plan::BindingKind::Style
-                        && matches!(
-                            StyleId::from_bit(b.id.into()),
-                            Some(StyleId::OverflowWrap | StyleId::TextAlign)
-                        )
-                        && exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str)
-                            .is_none()
+                && node_styles(plan, &node).any(|b| {
+                    matches!(
+                        StyleId::from_bit(b.id.into()),
+                        Some(StyleId::OverflowWrap | StyleId::TextAlign)
+                    ) && b.direct_text(plan).is_none()
                 })
             {
                 promoted.insert(i as u32);
             }
         }
         for &site in &promoted {
-            parents
-                .extend(ancestor_nodes(plan, Some(exact_plan::NodesId(site)), None).map(|id| id.0));
+            parents.insert(site);
+            let node = plan.node(NodesId(site));
+            parents.extend(mounts.ancestors(&node).into_iter().map(|id| id.0));
         }
     }
-    let menus = std::cell::OnceCell::new();
-    exact_apple_stamp::classify::uikit_style_nodes(plan, vectors)
+    let leaf = exact_core_plan::leaf_test(plan);
+    let hidden = mounts.hidden_content(&leaf);
+    let anchored = exact_apple_stamp::popovers::anchored(mounts, crate::admit::inactive_site);
+    classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
-            let mut style =
-                exact_apple_stamp::classify::uikit_node_style(plan, exact_plan::NodesId(i as u32));
-            let reorder_handle = has_reorder_handle(plan, &n);
+            let site = NodesId(i as u32);
+            let mut style = classify::uikit_node_style(site, &opt_outs, &leaf, &hidden, &anchored);
+            let reorder_handle = has_prop(plan, &n, PropId::ReorderFor);
             let (parents, promoted) = (&parents, &promoted);
-            let menus = &menus;
-            let competing_pan = n
-                .handlers
-                .iter()
-                .any(|h| plan.handler(h).event == exact_plan::EventKind::Pan)
+            let promoted_here = std::cell::LazyCell::new(move || {
+                let promoted_parent = |id: &NodesId| promoted.contains(&id.0);
+                parents.contains(&site.0) || mounts.ancestors(&n).iter().any(promoted_parent)
+            });
+            let competing_pan = handles(plan, &n, EventKind::Pan)
                 && (canvas
-                    || exact_core_plan::presentation::may_have_gesture(plan, &n)
+                    || presentation::may_have_gesture(plan, &n)
                     || reorder_handle
-                    || n.bindings.iter().any(|id| {
-                        let b = plan.binding(id);
-                        b.kind == exact_plan::BindingKind::Prop
-                            && matches!(
-                                exact_schema::PropId::from_wire(b.id),
-                                Some(
-                                    exact_schema::PropId::HeightDragFor
-                                        | exact_schema::PropId::TransformDragFor
-                                )
-                            )
+                    || node_bindings(plan, &n).any(|b| {
+                        b.is_prop(PropId::HeightDragFor) || b.is_prop(PropId::TransformDragFor)
                     }));
             let is_input = n.node_type == NodeType::TextInput as u8;
             styles
                 .filter_map(move |b| {
                     let id = b.id as u32;
                     let conflicts = (id == StyleId::Hyphens as u32
-                        || id == StyleId::TextBoxTrim as u32)
+                        || id == StyleId::ContentTransition as u32
+                        || id == StyleId::TextBoxTrim as u32
+                        || exact_core_plan::gaps_lines(plan, &b))
                         && !promoted.is_empty()
-                        && (parents.contains(&(i as u32))
-                            || ancestor_nodes(plan, n.parent, n.arm)
-                                .any(|id| promoted.contains(&id.0)));
+                        && *promoted_here;
                     let (name, carried) = style(&b, conflicts);
                     if canvas
                         && (id == StyleId::BackgroundImage as u32
@@ -831,10 +979,6 @@ pub(crate) fn style_refusals_for_product(
                         return Some((i as u32, name));
                     }
                     let carried = carried
-                        // UIKit positions only admitted menu popovers itself.
-                        || (id == StyleId::PositionArea as u32
-                            && n.node_type == NodeType::View as u8
-                            && menus.get_or_init(|| crate::admit::bar_menu_nodes(plan)).contains(&exact_plan::NodesId(i as u32)))
                         || (tier2 && tier2_carried_style(id))
                         || (gesture && gesture_carried_style(id))
                         || (reorder_handle && id == StyleId::TouchAction as u32)
@@ -843,57 +987,139 @@ pub(crate) fn style_refusals_for_product(
                 })
                 .chain(competing_pan.then_some((i as u32, "pan")))
         })
-        .filter(|&(id, _)| !crate::admit::inactive_site(plan, exact_plan::NodesId(id)))
-        .chain(exact_core_plan::presentation::invalid_handles(plan))
+        .filter(|&(id, _)| !crate::admit::inactive_site(plan, NodesId(id)))
+        .chain(presentation::invalid_handles(plan))
         .collect()
 }
 
-pub(crate) fn scroll_drag_start(plan: &exact_plan::Plan) -> bool {
-    plan.handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Scrolldragstart)
+/// Element reveals end with three literal options in block, inline, behavior order.
+/// A keyed list seek has its own window placement.
+pub(crate) fn smooth_end_reveal(plan: &Plan) -> bool {
+    use exact_plan::{Opcode, StrId};
+    if !plan.strings.iter().any(|s| s == "smooth") {
+        return false;
+    }
+    plan.actions.iter().any(|action| {
+        let mut options = [None; 3];
+        instructions_of(plan.read_code_at(action.body).0)
+            .flatten()
+            .any(|ins| {
+                let word = || plan.str(StrId(ins.args[0] as u32));
+                let matched = ins.op == Opcode::Command
+                    && ins.args[1] == 4
+                    && word() == "scrollIntoView"
+                    && options[0] == Some("end")
+                    && options[2] == Some("smooth");
+                options = [options[1], options[2], (ins.op == Opcode::Str).then(word)];
+                matched
+            })
+    })
+}
+
+/// Whether a reveal of a list's row is smooth. The behavior is always a literal, and the outer row
+/// and the offset after it can take several instructions, so the word counts anywhere since the last
+/// stored value or command.
+pub(crate) fn smooth_row_reveal(plan: &Plan) -> bool {
+    use exact_plan::{Opcode, StrId};
+    plan.actions.iter().any(|action| {
+        let mut smooth = false;
+        instructions_of(plan.read_code_at(action.body).0)
+            .flatten()
+            .any(|ins| {
+                let word = || plan.str(StrId(ins.args[0] as u32));
+                match ins.op {
+                    Opcode::Str => smooth |= word() == "smooth",
+                    Opcode::StoreSlot => smooth = false,
+                    Opcode::Command => {
+                        return core::mem::take(&mut smooth)
+                            && ins.args[1] == 7
+                            && word() == "scrollIntoView"
+                    }
+                    _ => {}
+                }
+                false
+            })
+    })
+}
+
+pub(crate) fn scroll_drag_end(plan: &Plan) -> bool {
+    listens(plan, EventKind::Scrolldragend)
 }
 
 /// Lists read offsets for windowing and edges. Plain scrollers need reports
-/// only for authored callbacks (LLP 1172.005 E2).
-pub fn reports(plan: &exact_plan::Plan) -> bool {
-    plan.nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::List as u8)
+/// only for authored callbacks (LLP 1172.005 E2), such as the `toggle` of a row's swipe.
+pub fn reports(plan: &Plan) -> bool {
+    exact_core_plan::geometry_scroll_phase(plan)
+        || has_node(plan, NodeType::List)
+        || exact_core_plan::uses_scroll_metrics(plan)
+        || exact_core_plan::snap_changes(plan)
+        || exact_core_plan::presentation::has_swipe_toggles(plan)
         || plan.handlers.iter().any(|handler| {
             matches!(
                 handler.event,
-                exact_plan::EventKind::Scroll
-                    | exact_plan::EventKind::Scrollend
-                    | exact_plan::EventKind::Scrolldragstart
+                EventKind::Scroll
+                    | EventKind::Scrollend
+                    | EventKind::Scrolldragstart
+                    | EventKind::Scrolldragend
+                    | EventKind::Intersect
             )
         })
 }
-/// Select a native wake handler when the engine can report a deadline.
-pub fn clock(plan: &exact_plan::Plan) -> bool {
-    !exact_core_plan::never_wakes(plan)
+
+pub(crate) fn material_container(plan: &Plan) -> bool {
+    container_nodes(plan).any(|id| {
+        let node = plan.node(id);
+        has_prop(plan, &node, PropId::BackgroundMaterial)
+            || has_prop(plan, &node, PropId::GlassGroup)
+    })
 }
-fn ancestor_nodes(
-    plan: &exact_plan::Plan,
-    start: Option<exact_plan::NodesId>,
-    start_arm: Option<exact_plan::ArmsId>,
-) -> impl Iterator<Item = exact_plan::NodesId> {
-    exact_apple_stamp::classify::ancestor_nodes(plan, start, start_arm).into_iter()
+
+/// A list of leaf rows cannot enclose another row. Include conditional
+/// containers, component bodies and custom overlays as well as native ones.
+pub(crate) fn moving_mounts(plan: &Plan) -> bool {
+    let scroll = has_node(plan, NodeType::ScrollView);
+    alerts(plan)
+        || sdui(plan)
+        || scroll && reports(plan)
+        || (scroll || has_node(plan, NodeType::List))
+            && (native_property(plan, &[PropId::ReorderGroup])
+                || container_nodes(plan).any(|id| {
+                    let node = plan.node(id);
+                    node.arm.is_some()
+                        || node_styles(plan, &node).any(|b| {
+                            b.id == StyleId::PositionType as u16
+                                && literal_string(plan, b.expr).is_none_or(|s| s == "absolute")
+                        })
+                }))
+}
+
+/// Select a native wake handler when the engine can report a deadline, and for sounds, whose
+/// voices start and end on the engine's clock.
+pub fn clock(plan: &Plan) -> bool {
+    !exact_core_plan::never_wakes(plan) || exact_core_plan::sounds_required(plan)
+}
+
+/// Wake with the display's frames for `every(frame)`.
+pub fn frame_timers(plan: &Plan) -> bool {
+    plan.timers.iter().any(|t| t.frame)
 }
 
 /// An image below a pressable control must pass the hit to that control.
-pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
-    plan.nodes
-        .iter()
-        .filter(|node| node.node_type == NodeType::Image as u8)
-        .any(|image| {
-            ancestor_nodes(plan, image.parent, image.arm).any(|parent| {
-                let node_type = plan.node(parent).node_type;
-                node_type == NodeType::Control as u8 || node_type == NodeType::Pressable as u8
+pub(crate) fn image_control_hit(plan: &Plan) -> bool {
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    plan.nodes.iter().any(|node| {
+        node.node_type == NodeType::Image as u8
+            && mounts.ancestors(&node).into_iter().any(|parent| {
+                matches!(
+                    NodeType::from_wire(plan.node(parent).node_type),
+                    Some(NodeType::Control | NodeType::Pressable)
+                )
             })
-        })
+    })
 }
 
+pub mod headers;
 pub(crate) mod symbols;
 pub use symbols::SymbolIndex;
 
@@ -902,457 +1128,327 @@ pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
     Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
-/// An accessibility role or state selects the accessibility presenter and the reader of state
-/// (LLP 1172.023.000 R11): a binding of a state prop, or a role binding whose code
-/// names a role the table presents with that source. A role computed from data, which the
-/// build cannot read, selects it too.
-pub fn accessibility(plan: &exact_plan::Plan) -> bool {
-    accessibility_rows(plan, None)
-}
-
-pub fn landmarks(plan: &exact_plan::Plan) -> bool {
-    accessibility_rows(plan, Some("LANDMARKS"))
-}
-
+mod access;
+use access::names_role;
+pub(crate) use access::{
+    access_disabled, accessibility_focus, disclosures, element_access, radio_segments,
+    status_announcements,
+};
+pub use access::{accessibility, has_role, key_groups, landmarks, segments, spoken_ranges};
 mod keys;
-pub(crate) use keys::{separator_keys, window_keys};
+pub(crate) use keys::{
+    canvas_keyboard, key_box, key_canvas, separator_base, separator_keys, window_keys,
+};
 
-pub(crate) fn status_announcements(plan: &exact_plan::Plan) -> bool {
-    accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))
-}
-
-pub fn status_role(plan: &exact_plan::Plan) -> bool {
-    let roles = ["status".to_owned()];
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_schema::PropId::AccessibilityRole as u16
-            && names_role(plan, b.expr, &roles)
-    })
-}
-
-pub(crate) fn radio_segments(plan: &exact_plan::Plan) -> bool {
-    use exact_scene::Role;
-    let has = |role: Role| {
-        let roles = [role.name().to_owned()];
-        plan.nodes.iter().any(|node| {
-            crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
-                .is_some_and(|b| names_role(plan, b.expr, &roles))
-                && !node.bindings.iter().any(|id| {
-                    let b = plan.binding(id);
-                    b.kind == exact_plan::BindingKind::Style
-                        && b.id == StyleId::Appearance as u16
-                        && literal_string(plan, b.expr) == Some("none")
-                })
-                && (role == Role::Radiogroup
-                    || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
-        })
-    };
-    native_property(plan, &[PropId::AccessibilityChecked])
-        && has(Role::Radiogroup)
-        && has(Role::Radio)
-}
-
-fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
-    if flag.is_some() && !native_property(plan, &[PropId::AccessibilityRole]) {
-        return false;
-    }
-    let scene = scene_table();
-    let rows = |key: &str| scene[key].as_array().unwrap();
-    let props: Vec<_> = rows("states")
-        .iter()
-        .filter(|_| flag.is_none())
-        .filter_map(|s| s["prop"].as_str().and_then(PropId::from_name))
-        .collect();
-    let mut names = vec![];
-    for r in rows("roles")
-        .iter()
-        .filter(|r| r["uikit"]["feature"] == "accessibility")
-        .filter(|r| flag.is_none_or(|flag| r["uikit"]["swift_flag"] == flag))
-    {
-        names.push(r["name"].as_str().unwrap().to_string());
-        names.extend(
-            r["aliases"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|a| a.as_str().unwrap().to_string()),
-        );
-    }
-    native_property(plan, &props)
-        || (!names.is_empty()
-            && plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == PropId::AccessibilityRole as u16
-                    && names_role(plan, b.expr, &names)
-            }))
-}
-
-/// Whether a role binding's code can name one of `roles`: a string it pushes has one as a
-/// token, or it reads anything but constants.
-fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String]) -> bool {
-    use exact_plan::{Opcode, StrId};
-    instructions_of(plan.code_at(code)).any(|decoded| {
-        let Ok(i) = decoded else { return true };
-        match i.op {
-            Opcode::Str => plan
-                .str(StrId(i.args[0] as u32))
-                .split_ascii_whitespace()
-                .any(|token| roles.iter().any(|r| r.eq_ignore_ascii_case(token))),
-            Opcode::Number | Opcode::Bool | Opcode::Return => false,
-            _ => true,
-        }
-    })
+fn appearance_none(plan: &Plan, node: &NodesRow) -> bool {
+    node_styles(plan, node)
+        .filter(|b| b.is_style(StyleId::Appearance))
+        .last()
+        .is_some_and(|b| literal_string(plan, b.expr) == Some("none"))
 }
 
 /// The worker does not use the label's hyphenation or trim its line boxes.
-pub fn requires_label_breaks(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                exact_schema::StyleId::from_bit(b.id.into()),
-                Some(exact_schema::StyleId::Hyphens | exact_schema::StyleId::TextBoxTrim)
-            )
-    })
+pub fn requires_label_breaks(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| matches!(b.style_id(), Some(StyleId::Hyphens | StyleId::TextBoxTrim)))
+}
+
+/// A field's atoms come in the same scene row as a Markdown label's runs.
+pub fn markdown_labels(plan: &Plan) -> bool {
+    exact_core_plan::field_atoms(plan)
+        || plan.nodes.iter().any(|n| {
+            n.node_type == NodeType::Text as u8
+                && crate::admit::last_prop(plan, &n, PropId::Markup).is_some_and(|b| {
+                    literal_string(plan, b.expr).is_none_or(|s| s.eq_ignore_ascii_case("markdown"))
+                })
+        })
+}
+
+pub fn numerals(plan: &Plan) -> bool {
+    use exact_plan_kernel_helpers::uses::{uses, Capability};
+    uses(plan).has(Capability::Numerals)
 }
 
 /// Optional typography fields select a separate catalogue; unused styles change no core records.
-pub fn typography(plan: &exact_plan::Plan) -> bool {
+pub fn typography(plan: &Plan) -> bool {
+    // `-exact-system` counts on the line height that a text style gives a label.
+    // Each paragraph passes its language with the attributes of its text.
+    if markdown_labels(plan)
+        || exact_core_plan::needs_system_spacing(plan)
+        || exact_core_plan::text_language(plan)
+    {
+        return true;
+    }
     plan.nodes.iter().any(|n| {
-        n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-            if n.node_type == NodeType::Text as u8
-                && b.kind == exact_plan::BindingKind::Prop
-                && b.id == PropId::Markup as u16
-            {
-                return literal_string(plan, b.expr)
-                    .is_none_or(|s| s.eq_ignore_ascii_case("markdown"));
-            }
-            b.kind == exact_plan::BindingKind::Style
-                && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
-                    !(r.2 && !b.written && has_heading(plan, &n))
-                        && exact_scene::TYPOGRAPHY_STYLES.contains(&r.0)
-                })
+        node_styles(plan, &n).any(|b| {
+            exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
+                !(r.2 && !b.written && has_heading(plan, &n))
+                    && exact_scene::TYPOGRAPHY_STYLES.contains(&r.0)
+            })
         })
     })
 }
 
-/// Native dialogs and invokers select their own presentation and input adapter.
-pub fn alerts(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && match PropId::from_wire(b.id) {
-                Some(PropId::Commandfor | PropId::Popovertarget | PropId::Popover) => true,
-                Some(PropId::SemanticTag) => names_role(plan, b.expr, &["dialog".into()]),
-                Some(PropId::AccessibilityRole) => {
-                    names_role(plan, b.expr, &["alertdialog".into()])
-                }
-                _ => false,
-            }
-    })
+/// Whether a text sets its capitals or how its line is cut.
+pub fn face_options(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_style(StyleId::FontVariantCaps) || b.is_style(StyleId::AllowsTightening))
 }
 
-pub(crate) fn prompt_fields(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::{BindingKind, NodesId};
+pub fn symbol_value(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_style(StyleId::SymbolValue))
+}
 
-    let alert_role = ["alertdialog".into()];
-    plan.nodes.iter().enumerate().any(|(index, field)| {
-        field.node_type == NodeType::TextInput as u8
-            && ancestor_nodes(plan, Some(NodesId(index as u32)), None).any(|id| {
-                plan.node(id)
-                    .bindings
-                    .iter()
-                    .map(|id| plan.binding(id))
-                    .any(|row| {
-                        row.kind == BindingKind::Prop
-                            && row.id == PropId::AccessibilityRole as u16
-                            && names_role(plan, row.expr, &alert_role)
-                    })
+pub fn symbol_replace(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_style(StyleId::SymbolEffect) && b.direct_text(plan) != Some("none"))
+}
+
+/// Whether a symbol can take the filled form of its name.
+pub fn symbol_variants(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_style(StyleId::SymbolVariant))
+}
+
+/// Whether a text can keep both ends of a line that is too long for its box.
+pub fn middle_ellipsis(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| exact_core_plan::cuts_middle(plan, &b))
+}
+
+pub use exact_core_plan::line_room;
+
+pub use exact_core_plan::needs_dialogs as alerts;
+
+pub fn modal_panels(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        has_prop(plan, &node, PropId::Popover)
+            && node_props(plan, &node).any(|b| {
+                b.id == PropId::SemanticTag as u16 && names_role(plan, b.expr, &["dialog"])
             })
     })
 }
 
-fn native_style_group(plan: &exact_plan::Plan, group: &str) -> bool {
+pub fn dialog_sheet(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let props = || node_props(plan, &node);
+        props().any(|b| b.id == PropId::SemanticTag as u16 && names_role(plan, b.expr, &["dialog"]))
+            && !props().any(|b| {
+                b.id == PropId::AccessibilityRole as u16
+                    && literal_string(plan, b.expr) == Some("alertdialog")
+            })
+    })
+}
+
+fn native_style_group(plan: &Plan, group: &str) -> bool {
     plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
+        b.kind == BindingKind::Style
             && exact_scene::uikit_style(b.id.into())
                 .is_some_and(|r| exact_scene::NATIVE_STYLE_GROUPS.contains(&(r.0, group)))
     })
 }
-pub fn colour_scopes(plan: &exact_plan::Plan) -> bool {
+pub fn colour_scopes(plan: &Plan) -> bool {
     native_style_group(plan, "colour_scope")
+        || (route_sheets(plan) && exact_core_plan::presentation::has_grouped_rows(plan))
 }
-pub fn scroll_indicators(plan: &exact_plan::Plan) -> bool {
+pub fn scroll_indicators(plan: &Plan) -> bool {
     native_style_group(plan, "indicators")
 }
-pub fn snap(plan: &exact_plan::Plan) -> bool {
+pub fn snap(plan: &Plan) -> bool {
     native_style_group(plan, "snap")
 }
-pub(crate) fn press_haptics(plan: &exact_plan::Plan) -> bool {
+pub fn press_haptics(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {
-        node.bindings
-            .iter()
-            .any(|id| exact_core_plan::active_press_cue(plan, &plan.binding(id)))
+        node_bindings(plan, &node).any(|b| exact_core_plan::active_press_cue(plan, &b))
             && (matches!(
                 NodeType::from_wire(node.node_type),
                 Some(NodeType::TextInput | NodeType::Pressable)
             ) || (node.node_type == NodeType::Control as u8
                 && matches!(
                     control_kind(plan, &node),
-                    Some(exact_schema::ControlKind::Button | exact_schema::ControlKind::Select)
+                    Some(ControlKind::Button | ControlKind::Select)
                 ))
                 || exact_core_plan::has_press_action(plan, &node))
     })
 }
-pub fn visual_effects(plan: &exact_plan::Plan) -> bool {
+pub fn visual_effects(plan: &Plan) -> bool {
     native_style_group(plan, "effects") || native_property(plan, &[PropId::DisabledStyled])
 }
-pub fn appearance_effects(plan: &exact_plan::Plan) -> bool {
+pub fn appearance_effects(plan: &Plan) -> bool {
     visual_effects(plan) || snap(plan)
 }
 
-/// Whether the plan binds any of these native properties.
-pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
-    })
+pub use exact_core_plan::route_sheets;
+
+/// An inspector attaches beside a page of a split. Without one it is only a sheet.
+pub fn attached_inspectors(plan: &Plan) -> bool {
+    !plan.route_inspectors.is_empty() && !plan.route_splits.is_empty()
 }
-pub fn autofocus(plan: &exact_plan::Plan) -> bool {
+
+pub fn autofocus(plan: &Plan) -> bool {
     native_property(plan, &[PropId::Autofocus])
 }
 
-pub fn pinned_headers(plan: &exact_plan::Plan) -> bool {
+pub fn pinned_headers(plan: &Plan) -> bool {
     plan.nodes.iter().enumerate().any(|(index, node)| {
-        node.bindings.iter().any(|id| {
-            let b = plan.binding(id);
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == exact_schema::StyleId::PositionType as u16
+        node_styles(plan, &node).any(|b| {
+            b.id == StyleId::PositionType as u16
                 && literal_string(plan, b.expr).is_none_or(|v| v == "sticky")
-        }) && exact_core_plan::Site::section_header(plan, exact_plan::NodesId(index as u32))
+        }) && exact_core_plan::Site::section_header(plan, NodesId(index as u32))
     })
 }
 
-pub fn header_search(plan: &exact_plan::Plan) -> bool {
-    plan.router.is_some()
-        && plan.nodes.iter().any(|node| {
-            node.node_type == NodeType::TextInput as u8
-                && node.bindings.iter().any(|id| {
-                    let b = plan.binding(id);
-                    b.kind == exact_plan::BindingKind::Prop
-                        && b.id == PropId::Type as u16
-                        && literal_string(plan, b.expr).is_none_or(|value| value == "search")
-                })
-                && ancestor_nodes(plan, node.parent, node.arm).any(|parent| {
-                    plan.node(parent).bindings.iter().any(|id| {
-                        let b = plan.binding(id);
-                        b.kind == exact_plan::BindingKind::Prop
-                            && b.id == PropId::SemanticTag as u16
-                            && literal_string(plan, b.expr) == Some("header")
-                    })
-                })
+pub(crate) fn may_return_word(plan: &Plan, binding: &exact_plan::BindingsRow, word: &str) -> bool {
+    use exact_core_plan::binding_closed_values_with;
+    use exact_plan::{Opcode::*, StrId};
+
+    // A literal replaces any condition value. A jump carries the arm's
+    // result to its join, and dropping match locals leaves the result intact.
+    let mut incoming = std::collections::BTreeSet::new();
+    let mut possible = true;
+    for step in instructions_of(plan.code_at(binding.expr)) {
+        let Ok(i) = step else { return true };
+        possible |= incoming.remove(&i.pc);
+        if matches!(i.op, JumpIfFalse | JumpIfNone) || (i.op == Jump && possible) {
+            incoming.insert(i.args[0] as usize);
+        }
+        possible = match i.op {
+            Str => plan.str(StrId(i.args[0] as u32)) == word,
+            DropLocal | Return => possible,
+            _ => true,
+        };
+    }
+    // A slot or derive can itself have a closed set of values.
+    possible
+        && binding_closed_values_with::<{ u32::MAX }>(plan, binding, true, |value| {
+            (value.as_str()? != word).then_some(())
         })
+        .is_none()
 }
 
-pub fn navigation_chrome(plan: &exact_plan::Plan) -> bool {
-    plan.router.is_some()
-        && (native_property(
-            plan,
-            &[
-                PropId::NavigationBar,
-                PropId::NavigationScroll,
-                PropId::ViewportFit,
-            ],
-        ) || plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Navigate))
+mod bars;
+pub(crate) use bars::{
+    back_title, clear_bars, context_menu_actions, large_titles, late_bar, leading_titles,
+    prominent_header_button, tab_targets, uikit_navigation_chrome,
+};
+pub use bars::{
+    header_search, header_shortcuts, header_subtitle, hidden_bars, navigation_chrome,
+    search_controls, tab_contexts, tab_drops, tab_fade, tab_menus, uikit_search,
+};
+use bars::{is_header, projects_bar};
+
+pub(crate) fn size_classes(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| exact_core_plan::geometry_size_classes(plan, row))
 }
-pub fn local_drops(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::EventKind::{Dragenter, Dragleave, Dragover};
+
+pub(crate) fn accessory_environment(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| exact_core_plan::geometry_tab_accessory(plan, row))
+}
+
+pub(crate) fn canvas_traits(plan: &Plan) -> impl Iterator<Item = (&'static str, &'static str)> {
+    [
+        accessory_environment(plan).then_some((
+            "resource.exactGeometry.tabAccessoryEnvironment",
+            "The iOS Canvas host cannot read `tabAccessoryEnvironment`. Omit this field and use an accessory layout that fits both placements.",
+        )),
+        size_classes(plan).then_some((
+            "resource.exactGeometry.sizeClasses",
+            "The iOS Canvas host cannot read `horizontalSizeClass` or `verticalSizeClass`. Remove these fields from the `exactGeometry` shape or remove the canvas.",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+pub(crate) fn unlinked_file_drops(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    file_drops(plan).then_some((
+        "dropAccept",
+        "Use dropAccept=\"x-exact/file\" in a standalone UIKit app without Canvas or an origin collection, or remove the file target.",
+    ))
+}
+
+pub fn file_drops(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|binding| {
+        binding.is_prop(PropId::DropAccept)
+            && binding
+                .direct_text(plan)
+                .is_some_and(exact_core_plan::file_drop_filter)
+    })
+}
+
+pub fn local_drops(plan: &Plan) -> bool {
+    use EventKind::{Dragenter, Dragleave, Dragover, Drop};
     native_property(plan, &[PropId::TransferType])
         && (native_property(plan, &[PropId::DropAccept])
             || plan
                 .handlers
                 .iter()
-                .any(|h| matches!(h.event, Dragenter | Dragover | Dragleave)))
+                .any(|h| matches!(h.event, Drop | Dragenter | Dragover | Dragleave)))
 }
 
-pub fn drag_links(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::TransferText, PropId::TransferFiles])
-}
-pub fn drag_assets(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::TransferPictures, PropId::TransferFiles])
-}
-pub fn spring_links(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::Springload])
-}
-pub fn hrefs(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::Href])
-}
-pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool) -> bool {
-    plan.resources.iter().any(|row| {
-        plan.str(row.source) == "exactGeometry"
-            && plan.type_(row.ty).fields.iter().any(|field| {
-                let field = plan.field(field);
-                plan.str(field.name) == "observations"
-                    && (!regions_only
-                        || plan.type_(field.ty).elem.is_some_and(|ty| {
-                            plan.type_(ty).fields.iter().any(|id| {
-                                matches!(
-                                    plan.str(plan.field(id).name),
-                                    "safeAreaCorners"
-                                        | "layoutMargins"
-                                        | "layoutMarginsCorners"
-                                        | "readableContent"
-                                        | "readableContentCorners"
-                                )
-                            })
-                        }))
-            })
-    })
+pub fn link_moves(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::TransferEffect])
 }
 
-pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
-    reads_resource(plan, "exactGeometry", &["scroll"])
+pub fn drag_results(plan: &Plan) -> bool {
+    plan.takes_event_record(EventKind::Dragend, 0)
 }
 
-pub fn viewport(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::ViewportFit])
-        || geometry_observations(plan, false)
-        || reads_viewport(
-            plan,
-            &[
-                "safeAreaTop",
-                "safeAreaRight",
-                "safeAreaBottom",
-                "safeAreaLeft",
-            ],
-        )
-}
-
-pub(crate) fn reads_local_safe_area(text: &str) -> bool {
-    text.contains(exact_kernel_style::style::env::LOCAL_PREFIX)
-}
-
-pub(crate) fn reads_window_safe_area(text: &str) -> bool {
-    text.split("env(")
-        .skip(1)
-        .any(|body| body.trim_start().starts_with("safe-area-inset-"))
-}
-
-// A local region adds one leading dash to the document name.
-fn reads_layout_region(text: &str) -> bool {
-    exact_kernel_style::style::env::Region::ALL
-        .iter()
-        .any(|region| text.contains(region.prefix()))
-}
-
-pub fn native_chain(plan: &exact_plan::Plan) -> bool {
-    plan.resources
-        .iter()
-        .any(|row| plan.str(row.source) == "exactNativeChain")
-}
-
-/// Select the two optional document measurements independently.
-pub fn appkit_window_insets(plan: &exact_plan::Plan) -> (bool, bool) {
-    use exact_kernel_style::style::env::{SCREEN_PREFIX, WINDOW_PREFIX};
-    let reads = |prefix: &str| style_reads(plan, |_, _, text| text.contains(prefix));
-    if native_chain(plan) {
-        return (true, true);
-    }
-    (reads(WINDOW_PREFIX), reads(SCREEN_PREFIX))
-}
-
-/// A window can receive additional insets even with its normal title bar.
-pub fn appkit_viewport(plan: &exact_plan::Plan) -> bool {
-    viewport(plan)
-        || style_reads(plan, |_, _, text| {
-            reads_local_safe_area(text) || reads_window_safe_area(text) || reads_layout_region(text)
-        })
-}
-
-pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
-    plan.handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Keyboardgeometrychange)
-}
-
-fn reads_viewport(plan: &exact_plan::Plan, names: &[&str]) -> bool {
-    reads_resource(plan, "exactViewport", names)
-}
-
-pub fn reads_resource(plan: &exact_plan::Plan, source: &str, names: &[&str]) -> bool {
-    plan.resources.iter().any(|res| {
-        let reads = |id| names.contains(&plan.str(plan.field(id).name));
-        plan.str(res.source) == source && plan.type_(res.ty).fields.iter().any(reads)
-    })
-}
-
-/// Preferences need reports on trait changes even at a fixed window size.
-pub fn viewport_preferences(plan: &exact_plan::Plan) -> bool {
-    reads_viewport(
+pub fn drag_links(plan: &Plan) -> bool {
+    native_property(
         plan,
         &[
-            "screenReader",
-            "prefersReducedMotion",
-            "prefersReducedTransparency",
-            "prefersContrast",
-            "prefersColorScheme",
+            PropId::TransferText,
+            PropId::TransferType,
+            PropId::TransferFiles,
         ],
     )
 }
-
-/// Opt-in foldable posture & layout-region sampling selection (LLP 1245.000 S1, P9).
-pub fn fold_env(plan: &exact_plan::Plan) -> bool {
-    if !plan.route_splits.is_empty() || keyboard_geometry(plan) || viewport_preferences(plan) {
-        return true;
-    }
-    if reads_viewport(
-        plan,
-        &[
-            "devicePosture",
-            "horizontalViewportSegments",
-            "verticalViewportSegments",
-            "segments",
-            "keyboardHeight",
-        ],
-    ) {
-        return true;
-    }
-    style_reads(plan, |_, _, text| {
-        text.contains("viewport-segment-")
-            || text.contains("env(-exact-")
-            || reads_layout_region(text)
-    })
+pub use exact_apple_stamp::drag_files::drag_files;
+pub fn drag_assets(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::TransferPictures, PropId::TransferFiles])
 }
-
-pub(crate) fn style_reads(
-    plan: &exact_plan::Plan,
-    reads: impl Fn(u16, exact_plan::Code, &str) -> bool,
-) -> bool {
-    use exact_plan::{BindingKind, Operand, StrId};
-    plan.bindings
-        .iter()
-        .filter(|b| b.kind == BindingKind::Style)
-        .any(|b| {
-            instructions_of(plan.code_at(b.expr)).flatten().any(|i| {
-                i.op.operands().iter().zip(i.args).any(|(kind, arg)| {
-                    matches!(kind, Operand::Str) && reads(b.id, b.expr, plan.str(StrId(arg as u32)))
-                })
-            })
-        })
+pub fn spring_links(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::Springload])
 }
+pub fn hrefs(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::Href])
+}
+#[path = "../../inset_readers.rs"]
+pub mod inset_readers;
+pub(crate) use inset_readers::style_reads;
+
+mod viewport;
+pub use viewport::{
+    appkit_viewport, appkit_window_insets, color_differentiation, fold_env, geometry_scroll,
+    keyboard_geometry, show_borders, viewport, viewport_preferences,
+};
+pub(crate) use viewport::{keyboard_drag, reads_layout_region, resource_usage};
+
+pub use exact_core_plan::geometry_hierarchy as native_chain;
+pub use exact_core_plan::reads_resource;
 
 /// SVG admission belongs to the build-time lowering, including every descendant's bindings.
-pub fn vector_sites(plan: &exact_plan::Plan) -> std::collections::BTreeSet<u32> {
-    exact_apple_stamp::classify::vector_sites(plan)
-}
+pub use classify::vector_sites;
 
 /// UIKit selects the identifier reader from the plan's compiled property bindings.
-pub fn test_identifiers(plan: &exact_plan::Plan) -> bool {
+pub fn test_identifiers(plan: &Plan) -> bool {
     native_property(plan, &[PropId::TestId])
 }
 
 /// Opt-in SDUI host bridge selection (`LLP 1210.000`, `P9`: 0 B on apps without SDUI surfaces).
-pub(crate) fn sdui(plan: &exact_plan::Plan) -> bool {
+pub(crate) fn sdui(plan: &Plan) -> bool {
     let has_x3rs_fetch = plan.fetches.iter().any(|fetch| {
         plan.fetch_parts(fetch.headers).any(|(name, value)| {
             name.eq_ignore_ascii_case("Accept") && value == "application/vnd.exact.x3rs+bin"
@@ -1361,14 +1457,15 @@ pub(crate) fn sdui(plan: &exact_plan::Plan) -> bool {
     if has_x3rs_fetch {
         return true;
     }
-    let surfaces = ["remote-surface".into(), "widget-surface".into()];
-    plan.bindings.iter().any(|binding| {
-        binding.kind == exact_plan::BindingKind::Prop
-            && binding.id == exact_schema::PropId::SemanticTag as u16
-            && names_role(plan, binding.expr, &surfaces)
-    })
+    let surfaces = ["remote-surface", "widget-surface"];
+    property_values(plan, PropId::SemanticTag).any(|code| names_role(plan, code, &surfaces))
 }
 
 #[cfg(test)]
 #[path = "selection_border_tests.rs"]
 mod border_tests;
+
+pub fn shared_labels(plan: &Plan) -> bool {
+    exact_core_plan::shared_elements(plan)
+        && exact_core_plan::presentation::uses_layout_motion(plan)
+}

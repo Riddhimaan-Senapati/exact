@@ -1,5 +1,5 @@
 use super::format::{
-    boundary, checksum, damage, entry_header, file_error, header, kind, u32_at, u64_at, Checksum,
+    boundary, checksum, damage, entry_header, file_error, kind, u32_at, u64_at, Checksum, Fields,
     Wide, ENTRY_HEADER, UNIT,
 };
 use super::rows::{CARRIED, CHECKSUMMED, COPIED};
@@ -72,13 +72,13 @@ pub(crate) fn initialize(
     epoch: Epoch,
     number: u64,
 ) -> Result<Log, Refusal> {
-    let mut first = header(2);
     let next = number.checked_add(1).ok_or(Refusal::Full)?;
-    let identity = [epoch.to_le_bytes(), next.to_le_bytes()];
-    let identity = identity.as_flattened();
-    first.extend_from_slice(identity);
-    first.extend(checksum(&[identity]).to_le_bytes());
-    first.resize(PAGE, 0);
+    let mut first = [0; PAGE];
+    let mut fields = Fields::new(&mut first);
+    fields.header(2);
+    fields.put(&epoch.to_le_bytes());
+    fields.put(&next.to_le_bytes());
+    fields.seal(16);
     crate::write_span!(Write, first.len(), files.write(file, 0, &first)).map_err(file_error)?;
     crate::write_span!(Sync, 0, files.flush(file)).map_err(file_error)?;
     Ok(Log {
@@ -104,8 +104,7 @@ pub(crate) fn measure(batch: &Batch) -> (u64, u64) {
     batch.entries().fold((RECORD_OVERHEAD as u64, 0), entry)
 }
 
-pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32, u64) {
-    let record_bytes = measure(batch).0 as usize;
+pub(crate) fn encode(batch: &Batch, log: &Log, number: u64, record_bytes: usize) -> (Vec<u8>, u32) {
     let length = record_bytes - RECORD_OVERHEAD;
     let mut record = Frame {
         bytes: Vec::with_capacity(framed_length(log.end, record_bytes)),
@@ -113,15 +112,14 @@ pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32, u6
         checksum: Checksum::default(),
     };
     let length = length as u32;
-    for field in [
-        &length.to_le_bytes()[..],
-        &(!length).to_le_bytes(),
-        &number.to_le_bytes(),
-        &log.through.to_le_bytes(),
-        &log.previous.to_le_bytes(),
-    ] {
-        record.write(field, true);
-    }
+    let mut prefix = [0; PREFIX];
+    let mut fields = Fields::new(&mut prefix);
+    fields.put(&length.to_le_bytes());
+    fields.put(&(!length).to_le_bytes());
+    fields.put(&number.to_le_bytes());
+    fields.put(&log.through.to_le_bytes());
+    fields.put(&log.previous.to_le_bytes());
+    record.write(&prefix, true);
     for (key, value) in batch.entries() {
         record.write(&entry_header(key, value), true);
         record.write(key, true);
@@ -131,7 +129,7 @@ pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32, u6
     }
     let crc = record.checksum.finish();
     record.write(&crc.to_le_bytes(), false);
-    (record.bytes, crc, record_bytes as u64)
+    (record.bytes, crc)
 }
 
 struct Frame {
@@ -144,14 +142,14 @@ impl Frame {
     fn write(&mut self, mut bytes: &[u8], checksummed: bool) {
         while !bytes.is_empty() {
             if self.left == 0 {
-                self.bytes.extend([0; CONTINUATION]);
+                self.bytes.extend_from_slice(&[0; CONTINUATION]);
                 self.left = PAGE - CONTINUATION;
             }
             let (part, rest) = bytes.split_at_checked(self.left).unwrap_or((bytes, &[]));
             if checksummed {
                 self.checksum.extend(&mut self.bytes, part);
             } else {
-                self.bytes.extend(part);
+                self.bytes.extend_from_slice(part);
             }
             self.left -= part.len();
             bytes = rest;
@@ -379,7 +377,7 @@ impl<F: FileLayer> Reader<'_, F> {
                     return Ok(false);
                 };
                 copied += part.len();
-                self.rows.buffers[buffer].extend(&self.bytes[part]);
+                self.rows.buffers[buffer].extend_from_slice(&self.bytes[part]);
             }
             self.rows.count(COPIED, size);
             let stored = &self.rows.buffers[buffer];

@@ -1,6 +1,7 @@
 //! Finite strings: assignment admission differs from expression unification.
 use super::{checks, err, infer, Ref, Scope, Shapes, Ty, TypeError};
 use contract_syntax::Expr;
+use exact_plan::Stdlib;
 
 pub(super) fn contains(ty: &Ty) -> bool {
     match ty {
@@ -46,12 +47,20 @@ fn accepts(
     if !bounded && have.is_some_and(|t| checks::can_unify(want, t)) {
         return true;
     }
+    // Check the original items before falling back to inference. Inferring
+    // nested calls here multiplies the work at each enclosing argument.
+    if let Some(accepted) = list_call(want, expr, scope, shapes) {
+        return accepted
+            && want.list_maximum().is_none_or(|max| {
+                super::list_maximum::fits(max, expr, have, scope, shapes, writer)
+            });
+    }
     let child = |e: &Expr, scope: &Scope| accepts(want, e, None, scope, shapes, writer);
     let constrained = || bounded || contains(want);
     let fits = |have: &Ty| match (want, have) {
         (Ty::BoundedList(item, max), Ty::List(got) | Ty::BoundedList(got, _)) => {
             checks::can_unify(item, got)
-                && super::list_maximum::fits(*max, expr, have, scope, shapes, writer)
+                && super::list_maximum::fits(*max, expr, Some(have), scope, shapes, writer)
         }
         (Ty::BoundedList(..), _) => false,
         _ => checks::can_unify(want, have),
@@ -83,9 +92,19 @@ fn accepts(
             child(body, &inner)
         }
         _ => match (want, expr, have) {
-            (Ty::Enum(values), Expr::Str(value, _), _) => values.contains(value),
-            (Ty::Option(inner), Expr::Some(v, _), _) => {
+            (Ty::Enum(values), Expr::Str(value, span), _)
+                if !shapes.defaulted_inputs.contains_key(span) =>
+            {
+                values.contains(value)
+            }
+            (Ty::Option(inner), Expr::Some(v, _), _)
+                if !super::optional_chain::is_option(v, scope, shapes) =>
+            {
                 accepts(inner, v, None, scope, shapes, writer)
+            }
+            (Ty::Option(inner), Expr::Call(name, args, _), _) if name == super::BUILTIN_SOME => {
+                let held = |v| accepts(inner, v, None, scope, shapes, writer);
+                args.iter().all(|v| held(v) || child(v, scope))
             }
             (Ty::BoundedList(_, n), Expr::List(xs, _), _) if xs.len() > *n as usize => false,
             (Ty::List(t) | Ty::BoundedList(t, _), Expr::List(xs, _), _) => {
@@ -102,6 +121,32 @@ fn accepts(
             _ => infer(expr, scope, shapes).is_ok_and(|t| fits(&t)),
         },
     }
+}
+
+/// Check the inputs of a call that only keeps existing items. Other calls
+/// need their inferred result type, even when they take the same inputs.
+fn list_call(want: &Ty, expr: &Expr, scope: &Scope, shapes: &Shapes) -> Option<bool> {
+    let Expr::Call(name, args, _) = expr else {
+        return None;
+    };
+    if !contains(want) || shapes.fns.contains_key(name) {
+        return None;
+    }
+    // A slice can fit even when its input is longer than the destination.
+    let want = match want {
+        Ty::BoundedList(item, _) => &Ty::List(item.clone()),
+        _ => want,
+    };
+    let holds = |list: &Ty, e: &Expr| accepts(list, e, None, scope, shapes, false);
+    Some(match (want, Stdlib::from_name(name)?, args.as_slice()) {
+        (Ty::List(_), Stdlib::Concat, [a, b]) => holds(want, a) && holds(want, b),
+        (Ty::List(_), Stdlib::Slice | Stdlib::Filter | Stdlib::SortBy, [a, ..]) => holds(want, a),
+        (Ty::List(_), Stdlib::Flat, [a]) => holds(&Ty::List(Box::new(want.clone())), a),
+        (Ty::Option(item), Stdlib::First | Stdlib::At, [a, ..]) => {
+            holds(&Ty::List(item.clone()), a)
+        }
+        _ => return None,
+    })
 }
 
 /// An operand of `==` or `!=`, inferred so that a string literal on the
@@ -128,7 +173,7 @@ pub(super) fn operand(
         }
         _ => {
             let ty = infer(e, scope, shapes)?;
-            compare_literal(&ty, opposite, shapes)?;
+            compare_literal(&ty, opposite, scope, shapes)?;
             return Ok(ty);
         }
     };
@@ -139,15 +184,22 @@ pub(super) fn operand(
 /// A string literal compared with a value of `ty` is one of its enum's
 /// members. A comparison with a value that is not a literal is not judged:
 /// a dynamic string may be wider than the enum.
-pub(super) fn compare_literal(ty: &Ty, expr: &Expr, shapes: &Shapes) -> Result<(), TypeError> {
+pub(super) fn compare_literal(
+    ty: &Ty,
+    expr: &Expr,
+    scope: &Scope,
+    shapes: &Shapes,
+) -> Result<(), TypeError> {
     match (ty, expr) {
-        (Ty::Option(item), Expr::Some(value, _)) => compare_literal(item, value, shapes),
+        (Ty::Option(item), Expr::Some(value, _)) => compare_literal(item, value, scope, shapes),
         (Ty::List(item) | Ty::BoundedList(item, _), Expr::List(values, _))
             if item.contains_enum() =>
         {
-            (values.iter()).try_for_each(|value| compare_literal(item, value, shapes))
+            (values.iter()).try_for_each(|value| compare_literal(item, value, scope, shapes))
         }
-        (Ty::Enum(members), Expr::Str(value, span)) if !members.contains(value) => {
+        (Ty::Enum(members), Expr::Str(value, span))
+            if !members.contains(value) && !shapes.defaulted_inputs.contains_key(span) =>
+        {
             // In the expanded root a child's body reads its props as the
             // use passed them: the comparison is judged where it was written.
             if let Some(candidate) = &shapes.expanded_comparison {
@@ -158,7 +210,11 @@ pub(super) fn compare_literal(ty: &Ty, expr: &Expr, shapes: &Shapes) -> Result<(
                 "type-enum-comparison",
                 format!(
                     "{value:?} is not a declared member of `{ty}`{}",
-                    meant(value, members)
+                    if scope.probing {
+                        String::new()
+                    } else {
+                        meant(value, members)
+                    }
                 ),
                 *span,
             )
@@ -198,7 +254,7 @@ pub(super) fn check_authored_root(
         let scope = types.component_scope(&expanded.root, &types.components[0]);
         let index = super::uses::component_index(file);
         super::uses::walk_uses(&root.view, &scope, types, file, &index, true, &mut authored);
-        for b in &root.provides {
+        for b in root.provider_bindings() {
             authored.keep(infer(&b.expr, &scope, &types.shapes));
         }
         for error in authored.errors {
@@ -247,11 +303,11 @@ pub(super) fn assignment_error(target: &str, want: &Ty, expr: &Expr, have: &Ty) 
         }
         if have.list_maximum().is_some_and(|n| n > *max) {
             message.push_str(&format!(
-                "; cap the result to at most {max} items with `.slice(0, {max})` (or `.prepend(item, {max})` / `.toggle(item, {max})`), or raise the declared bound on `{target}`"
+                "; cap the result to at most {max} items with `.slice(0, {max})` for the first or `.slice(-{max})` for the last (or `.prepend(item, {max})` / `.toggle(item, {max})`), or raise the declared bound on `{target}`"
             ));
         } else if matches!(have, Ty::List(_)) {
             message.push_str(&format!(
-                "; cap the list to at most {max} items with `.slice(0, {max})` so it fits `{want}`"
+                "; cap the list to at most {max} items with `.slice(0, {max})` for the first or `.slice(-{max})` for the last, so it fits `{want}`"
             ));
         }
     }

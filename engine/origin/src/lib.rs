@@ -24,12 +24,14 @@ use exact_collection_door::{
 #[cfg(not(target_os = "android"))]
 pub use exact_core_engine::RowPairConfig;
 use exact_core_engine::{Capability as CoreCapability, CoreEngine};
+pub use exact_core_plan::host_facts::DeliveryFacts;
 use exact_core_plan::Links;
+pub use exact_core_plan::RootSettings;
 use exact_data_seam::{FailureKind as RunnerFailure, Outcome, Response};
 use exact_engine_api::reply_authority::{ReplyEpoch, ReplyStamp};
 use exact_engine_api::*;
 use exact_origin_state::{
-    DrawRefusal, Field, Head, Op, OriginAnswer, OriginCounts, OriginState, OriginWork, Point,
+    time, DrawRefusal, Field, Head, Op, OriginAnswer, OriginCounts, OriginState, OriginWork, Point,
     PortRefusal, ProjectedOrderLinks, RecordedDraw, WindowLinks, RECOVERY,
 };
 use exact_plan::collection::{Admission, CollectionPlan, Declaration, SERVED};
@@ -42,11 +44,14 @@ pub use catalog::{catalog, descriptor, shape_id};
 pub use exact_origin_state::Draws;
 pub use exact_plan::collection::notebook_write_stamps;
 pub use links::{
-    development_plan, reads_elapsed_clock, reads_wall_clock, ClockEntries, CollectionLinks,
-    SelectedCollection,
+    development_plan, plan_reads_wall_clock, reads_elapsed_clock, reads_wall_clock, ClockEntries,
+    CollectionLinks, SelectedCollection,
 };
 pub use paged::{PageCounts, PageLoop, PageSlot, PagingLinks};
 pub use served::{ServedCounts, SourceCapability};
+
+include!("../../api/src/forward.rs");
+include!("../../api/src/wrap.rs");
 
 mod catalog;
 mod development;
@@ -64,6 +69,7 @@ mod served_outcome_tests;
 mod served_tests;
 #[cfg(test)]
 mod set_places_tests;
+mod settle;
 mod styled;
 
 /// Adapt a plain [`Platform`] text measurer to [`StyledPlatform`] for [`CoreEngine`].
@@ -194,6 +200,8 @@ struct Door {
 }
 
 struct Pending {
+    #[cfg(exact_page)]
+    page: Option<fn(u64) -> (bool, bool)>,
     declaration: Declaration,
     window: SlotsId,
     key_index: usize,
@@ -227,11 +235,68 @@ pub struct Collecting {
 const SHAPE_VERSION: u32 = 1;
 
 impl Collecting {
-    /// Enable or disable opt-in virtualized list row replacement pairs on the inner engine
-    /// (`LLP 1251.000`).
-    #[cfg(not(target_os = "android"))]
-    pub fn set_row_pairs(&mut self, config: Option<RowPairConfig>) {
-        self.engine.set_row_pairs(config);
+    forward_methods! { Collecting;
+        /// Enable or disable opt-in virtualized list row replacement pairs on the inner engine
+        /// (`LLP 1251.000`).
+        #[cfg(not(target_os = "android"))]
+        pub fn set_row_pairs(&mut self, config: Option<RowPairConfig>);
+        /// Install the store of the root component's persisted state, before the first open.
+        pub fn set_root_settings(&mut self, store: std::sync::Arc<dyn RootSettings>);
+        /// Share the root component's persisted state in `store` with the other windows of
+        /// `app`, before the first open.
+        #[cfg(not(exact_core_product))]
+        pub fn share_settings(
+            &mut self,
+            app: std::sync::Arc<exact_core_engine::ExactApp>,
+            store: std::sync::Arc<dyn RootSettings>,
+        );
+        /// The display's pixels to a point, before the first open.
+        #[cfg(all(target_os = "ios", not(exact_no_system_spacing)))]
+        pub fn set_display_scale(&mut self, scale: f32);
+        #[cfg(exact_wall_clock)]
+        pub fn set_wall_clock(&mut self, sample: fn(&mut exact_core_plan::host_facts::HostFacts) -> Result<(f64, f64), &'static str>);
+        /// What `exactDelivery()` reads, before the first open.
+        pub fn set_delivery(&mut self, delivery: DeliveryFacts) -> Verdict;
+        /// Whether the underlying engine has an open session.
+        pub fn is_open(&self) -> bool;
+        /// Current committed elapsed session clock in milliseconds.
+        pub fn now_ms(&self) -> f64;
+        /// Return `(resource_name, failure_message)` for every failed resource.
+        pub fn failed_resources(&self) -> Vec<(String, String)>;
+        /// Active 32-hex account header seal when account mode is enabled.
+        pub fn account_seal(&self) -> Option<&str>;
+        /// Take the updated `EXKP` kept-answers image when any declared `keep` resource changed.
+        pub fn take_kept(&mut self) -> Option<Vec<u8>>;
+    }
+
+    /// The streams that the host reads, as [`CoreEngine::declare_event_streams`] takes them.
+    /// Call before the first request of the session goes out.
+    #[cfg(all(feature = "event-streams", not(exact_event_streams)))]
+    pub fn declare_event_streams(&mut self, rows: &str) {
+        self.engine.declare_event_streams(rows);
+    }
+
+    /// What the streams ask of the host, once it has the requests of the same turn.
+    #[cfg(feature = "event-streams")]
+    pub fn take_stream_commands(&mut self) -> Vec<exact_core_engine::StreamCommand> {
+        self.dispatch(CoreEngine::take_stream_commands)
+    }
+
+    /// Run what one input of stream connection `id` causes.
+    #[cfg(feature = "event-streams")]
+    pub fn stream_input(
+        &mut self,
+        id: u64,
+        input: exact_core_engine::StreamInput<'_>,
+        now: f64,
+    ) -> Verdict {
+        self.dispatch(|engine| engine.stream_input(id, input, now))
+    }
+
+    /// Take the persisted values that other windows of the app saved.
+    #[cfg(not(exact_core_product))]
+    pub fn take_shared_settings(&mut self) {
+        self.turn(CoreEngine::sync_auth_fence);
     }
 
     /// Open an ascending primary-key origin or a flat served collection with
@@ -307,7 +372,11 @@ impl Collecting {
                 platform: Box::new(PlainPlatform(host)),
                 column: exact_core_plan::StyleColumn::Web,
             };
-            CoreEngine::new_with_accounts(plan, session, inputs)
+            #[allow(unused_mut)]
+            let mut engine = CoreEngine::new_with_accounts(plan, session, inputs)?;
+            #[cfg(exact_native)]
+            engine.select_dialog_commands()?;
+            Ok(engine)
         })
     }
 
@@ -418,6 +487,8 @@ impl Collecting {
             check_window: links.ranked.map(|ranked| ranked.check_window),
             served,
             pending: Some(Pending {
+                #[cfg(exact_page)]
+                page: None,
                 declaration,
                 window,
                 key_index,
@@ -433,34 +504,21 @@ impl Collecting {
         })
     }
 
-    /// Keep the collection window in sync with an authored viewport change.
+    /// Take a whole sample of the window.
     #[cfg(feature = "development")]
-    pub fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
-        self.resize_using(viewport, |engine, size| {
-            engine.resize_with_insets(size, insets)
-        })
+    pub fn resize_with_sample(&mut self, sample: ViewportSample) -> Verdict {
+        self.measured(|engine| engine.resize_with_sample(sample))
     }
 
-    fn resize_using(
-        &mut self,
-        viewport: Viewport,
-        apply: impl FnOnce(&mut CoreEngine, Viewport) -> Verdict,
-    ) -> Verdict {
+    /// Take what the host measured of its window, a page or a mounted view. The collection's
+    /// window of rows follows the height of the viewport.
+    pub fn measured(&mut self, report: impl FnOnce(&mut CoreEngine) -> Verdict) -> Verdict {
         while self.engine.posted_len() > 0 {
             let _ = self.run();
         }
         let before = self.engine.next_turn_index();
-        let verdict = apply(&mut self.engine, viewport);
-        self.after_turns(before);
-        if verdict == Verdict::Accepted {
-            self.viewport = viewport;
-            if let Some(hook_rc) = self.hook.as_ref() {
-                let mut hook = hook_rc.borrow_mut();
-                let due = hook.state.set_viewport(viewport.height as f64);
-                hook.due |= due;
-            }
-        }
-        self.publish_owed();
+        let verdict = report(&mut self.engine);
+        self.settle(before);
         verdict
     }
 
@@ -474,23 +532,62 @@ impl Collecting {
         Some(RefMut::map(hook.borrow_mut(), |h| &mut h.state))
     }
 
-    /// Whether the underlying engine has an open session.
-    pub fn is_open(&self) -> bool {
-        self.engine.is_open()
+    /// Sample this window when the partition finishes opening. The scene can change
+    /// while the collection writer is preparing its first answer.
+    #[cfg(exact_page)]
+    pub fn set_initial_page(&mut self, page: fn(u64) -> (bool, bool)) {
+        if let Some(pending) = &mut self.pending {
+            pending.page = Some(page);
+        }
     }
 
-    /// Current committed elapsed session clock in milliseconds.
-    pub fn now_ms(&self) -> f64 {
-        self.engine.now_ms()
+    #[cfg(exact_page)]
+    pub fn set_window_visibility(&mut self, focused: bool, hidden: bool) -> Result<bool, String> {
+        self.dispatch(|engine| engine.set_window_visibility(focused, hidden))
+            .map_err(|_| "window visibility refused".into())
     }
 
     /// Current wall-clock host facts (`epoch_at_zero`, `utc_offset`).
-    pub fn wall_time(&self) -> exact_origin_state::time::WallTime {
+    pub fn wall_time(&self) -> time::WallTime {
         let (epoch_at_zero, utc_offset) = self.engine.wall_time();
-        exact_origin_state::time::WallTime {
+        time::WallTime {
             epoch_at_zero,
             utc_offset,
         }
+    }
+
+    /// Sample elapsed time without advancing the session or firing an armed timer.
+    pub fn sample_elapsed(&mut self) -> f64 {
+        self.engine.read_live_now().unwrap_or_else(|| self.now_ms())
+    }
+
+    /// Publish one desktop wall sample without changing the elapsed clock or launch seed.
+    pub fn refresh_wall_clock(&mut self, sample: &time::WallSample) -> Verdict {
+        self.refresh_wall_and_locale(sample, None)
+    }
+
+    /// Publish the sampled language and regional format in the same turn as the clock.
+    pub fn refresh_wall_and_locale(
+        &mut self,
+        sample: &time::WallSample,
+        locales: Option<(String, String, Vec<String>)>,
+    ) -> Verdict {
+        self.turn(|engine| {
+            engine.update_host_facts(|facts| {
+                facts.epoch_at_zero = sample.time.epoch_at_zero;
+                facts.utc_offset = sample.time.utc_offset;
+                facts.time_zone.clone_from(&sample.zone);
+                if let Some((language, format, languages)) = locales {
+                    #[cfg(any(not(exact_core_product), exact_localized))]
+                    {
+                        facts.preferred_languages = languages;
+                    }
+                    facts.resolved_locale.clone_from(&language);
+                    facts.locale = language;
+                    facts.format_locale = format;
+                }
+            })
+        })
     }
 
     /// Read a committed root slot value by name.
@@ -506,16 +603,6 @@ impl Collecting {
     /// Read a settled scalar resource value by name.
     pub fn resource(&self, name: &str) -> Option<&Value> {
         self.engine.resource_by_name(name)
-    }
-
-    /// Return `(resource_name, failure_message)` for every failed resource.
-    pub fn failed_resources(&self) -> Vec<(String, String)> {
-        self.engine.failed_resources()
-    }
-
-    /// Active 32-hex account header seal when account mode is enabled.
-    pub fn account_seal(&self) -> Option<&str> {
-        self.engine.account_seal()
     }
 
     /// Format a sealed secret handle for `name` using this engine's account seal.
@@ -545,6 +632,13 @@ impl Collecting {
         match self.state() {
             Some(s) => s.finish_replay(),
             None => Ok(()),
+        }
+    }
+
+    /// Demand the window's rows again: another window's commit moved the store's head.
+    pub fn read_again(&mut self) {
+        if let Some(mut state) = self.state_mut() {
+            state.read_again();
         }
     }
 
@@ -590,6 +684,12 @@ impl Collecting {
     /// Lend the open origin engine the release host's sample of elapsed time.
     pub fn live_clock(&mut self, sample: Box<dyn FnMut() -> f64>) -> Verdict {
         self.engine.lend_uncaptured_clock(sample)
+    }
+
+    /// Let actions ask the host where a field draws a range of its text.
+    #[cfg(any(exact_range_frames, not(exact_core_product)))]
+    pub fn read_ranges(&mut self, reader: exact_core_plan::RangeReader) {
+        self.engine.read_ranges(reader);
     }
 
     /// Settle every timer due by `cutoff_ms` on the live clock independently of its current
@@ -645,11 +745,6 @@ impl Collecting {
     /// The shape and version this engine's rows carry.
     pub fn shape(&self) -> (u32, u32) {
         (self.shape, SHAPE_VERSION)
-    }
-
-    fn value(&self, row: &Row) -> Result<Value, &'static str> {
-        let served_order = self.check_window.is_some();
-        row_value((self.shape, &self.fields, served_order), row)
     }
 
     fn mint(
@@ -819,6 +914,8 @@ impl Collecting {
     }
 
     fn answer(&self, reply: CollectionReply, read: u64) -> Result<OriginAnswer, &'static str> {
+        let shape = (self.shape, &self.fields[..], self.check_window.is_some());
+        let window_answer = |rows| OriginAnswer::Window { read, rows };
         Ok(match reply {
             CollectionReply::Opened(result) => OriginAnswer::Opened(
                 result
@@ -840,10 +937,9 @@ impl Collecting {
             CollectionReply::Edited(EditDelivery::Reconcile { op }) => {
                 OriginAnswer::Reconcile { op: runner_op(op) }
             }
-            CollectionReply::Read(Err(why)) => OriginAnswer::Window {
-                read,
-                rows: Err(port_refusal("collection-window", why)),
-            },
+            CollectionReply::Read(Err(why)) => {
+                window_answer(Err(port_refusal("collection-window", why)))
+            }
             CollectionReply::Replaced(Err(ReplaceRefusal::Port(
                 why @ (OriginRefusal::RecoveryRequired
                 | OriginRefusal::Store(
@@ -861,7 +957,6 @@ impl Collecting {
             CollectionReply::Paged(result) => {
                 let page = (self.served.as_ref()).and_then(|served| served.paging.as_ref());
                 let page = page.ok_or("a page answers no paged collection")?;
-                let shape = (self.shape, &self.fields[..], self.check_window.is_some());
                 return (page.links.answer)(page, *result, shape);
             }
             CollectionReply::Read(Ok(ref window))
@@ -875,26 +970,23 @@ impl Collecting {
                 );
             }
             CollectionReply::Read(Ok(window)) if window.rows.iter().any(served::inexact) => {
-                OriginAnswer::Window {
-                    read,
-                    rows: Err(refusal(
-                        "collection-window",
-                        "a stored key is a number past 2^53 - 1, which no row shows exactly; \
-                         serve the collection again to replace its rows",
-                        "InexactNumber",
-                    )),
-                }
+                window_answer(Err(refusal(
+                    "collection-window",
+                    "a stored key is a number past 2^53 - 1, which no row shows exactly; \
+                     serve the collection again to replace its rows",
+                    "InexactNumber",
+                )))
             }
-            CollectionReply::Read(Ok(window)) => OriginAnswer::Window {
-                read,
-                rows: Ok((
-                    runner_head(window.head),
-                    (window.rows.iter())
-                        .map(|presented| self.value(&presented.row))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )),
-            },
+            CollectionReply::Read(Ok(window)) => {
+                let rows = row_values(shape, window.rows.iter().map(|presented| &presented.row))?;
+                window_answer(Ok((runner_head(window.head), rows)))
+            }
         })
+    }
+
+    /// Restore the installation's saved answers before the collection publishes its first rows.
+    pub fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
+        self.open_selected_with(url, |engine, url| engine.open_kept(url, kept))
     }
 
     /// Open with account-keyed `keep` answers (`LLP 1172.009` step 3) without linking any auth crate.
@@ -909,11 +1001,6 @@ impl Collecting {
         })
     }
 
-    /// Take the updated `EXKP` kept-answers image when any declared `keep` resource changed.
-    pub fn take_kept(&mut self) -> Option<Vec<u8>> {
-        self.engine.take_kept()
-    }
-
     fn open_selected(&mut self, url: &str) -> Result<String, Refusal> {
         self.open_selected_with(url, |engine, url| engine.open(url))
     }
@@ -924,21 +1011,30 @@ impl Collecting {
         open_fn: impl FnOnce(&mut CoreEngine, &str) -> Result<String, Refusal>,
     ) -> Result<String, Refusal> {
         if !self.engine.is_open() {
-            let start = exact_origin_state::time::launch_clock();
-            let start =
-                if start.is_finite() && (0.0..=exact_origin_state::MAX_CLOCK_MS).contains(&start) {
-                    start
-                } else {
-                    0.0
-                };
-            self.engine.set_boot_clock(start);
-            let wall = exact_origin_state::time::launch_time();
-            let place = exact_origin_state::time::launch_place();
+            #[cfg(exact_page)]
+            if let Some(page) = self.pending.as_ref().and_then(|pending| pending.page) {
+                let (focused, hidden) = page(self.session);
+                self.engine
+                    .set_window_visibility(focused, hidden)
+                    .map_err(|_| Refusal {
+                        reason: exact_location::Reason::Table,
+                        detail: "window visibility refused".into(),
+                        fix: "supply the scene state before opening the collection",
+                    })?;
+            }
+            self.engine.set_boot_clock(time::launch_clock());
+            let wall = time::launch_time();
+            let place = time::launch_place();
             if wall != Default::default() || place.is_some() {
                 self.engine.update_host_facts(|facts| {
                     facts.epoch_at_zero = wall.epoch_at_zero;
                     facts.utc_offset = wall.utc_offset;
                     if let Some(p) = place {
+                        #[cfg(any(not(exact_core_product), exact_localized))]
+                        {
+                            facts.preferred_languages = p.preferred_languages;
+                        }
+                        facts.resolved_locale.clone_from(&p.locale);
                         facts.locale = p.locale;
                         facts.format_locale = p.format_locale;
                         facts.time_zone = p.time_zone;
@@ -947,11 +1043,7 @@ impl Collecting {
                 });
             }
         }
-        let before = self.engine.next_turn_index();
-        let opened = open_fn(&mut self.engine, url);
-        self.after_turns(before);
-        self.publish_owed();
-        let opened = opened?;
+        let opened = self.turn(|engine| open_fn(engine, url))?;
         if let Some(pending) = self.pending.take() {
             let height = self.viewport.height as f64;
             let state = OriginState::new(
@@ -982,46 +1074,48 @@ impl Collecting {
     }
 }
 
-/// A stored row as the window shows it, read by the collection's row shape, its field
-/// kinds and whether it is in served order; a row of another shape or kind is refused.
-pub(crate) fn row_value(
+/// Decode the entire window or page before publishing any of its rows.
+fn row_values<'a>(
     (shape, fields, served_order): (u32, &[RowField], bool),
-    row: &Row,
-) -> Result<Value, &'static str> {
-    let bad = || "a row of another shape";
+    rows: impl ExactSizeIterator<Item = &'a Row>,
+) -> Result<Vec<Value>, &'static str> {
+    let bad = "a row of another shape";
     let expected_len = fields.len() + usize::from(served_order);
-    if (row.shape, row.version) != (shape, SHAPE_VERSION)
-        || row.fields.len() != expected_len
-        || (served_order && !matches!(row.fields.last(), Some(records::Value::Unsigned(_))))
-    {
-        return Err(bad());
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        if (row.shape, row.version) != (shape, SHAPE_VERSION)
+            || row.fields.len() != expected_len
+            || (served_order && !matches!(row.fields.last(), Some(records::Value::Unsigned(_))))
+        {
+            return Err(bad);
+        }
+        let mut out = Vec::with_capacity(fields.len());
+        for (field, kind) in row.fields.iter().zip(fields) {
+            let value = match (field, kind.kind) {
+                (records::Value::Null, _) if kind.optional => {
+                    out.push(Value::Option(None));
+                    continue;
+                }
+                (records::Value::Number(n), TypeKind::Number) => Value::Number(*n),
+                (records::Value::Signed(n), TypeKind::Number) => Value::Number(*n as f64),
+                (records::Value::Boolean(b), TypeKind::Bool) => Value::Bool(*b),
+                (records::Value::Text(s), TypeKind::String) => Value::str(s),
+                _ => return Err(bad),
+            };
+            out.push(if kind.optional {
+                Value::some(value)
+            } else {
+                value
+            });
+        }
+        values.push(Value::record(out));
     }
-    let fields = row.fields[..fields.len()]
-        .iter()
-        .zip(fields)
-        .map(|(field, kind)| match (field, kind.kind) {
-            (records::Value::Null, _) if kind.optional => Ok(Value::Option(None)),
-            (field, scalar) => {
-                let value = match (field, scalar) {
-                    (records::Value::Number(n), TypeKind::Number) => Value::Number(*n),
-                    (records::Value::Signed(n), TypeKind::Number) => Value::Number(*n as f64),
-                    (records::Value::Boolean(b), TypeKind::Bool) => Value::Bool(*b),
-                    (records::Value::Text(s), TypeKind::String) => Value::str(s),
-                    _ => return Err(bad()),
-                };
-                Ok(match kind.optional {
-                    true => Value::some(value),
-                    false => value,
-                })
-            }
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Value::record(fields))
+    Ok(values)
 }
 
 fn refusal(code: &'static str, message: &str, reason: &str) -> PortRefusal {
     PortRefusal {
-        code,
+        code: Some(code),
         message: message.into(),
         reason: reason.into(),
     }
@@ -1125,23 +1219,23 @@ fn row_fields(plan: &Plan, declaration: &Declaration) -> Result<Vec<RowField>, S
 /// Give the plan one root slot that holds the presented window, initialised as the
 /// declared repeat's subject was (an empty list), and make that subject load it.
 fn feed_window(plan: &mut Plan, declaration: &Declaration) -> Result<SlotsId, String> {
-    let list = match plan
-        .types
-        .iter()
-        .position(|t| t.kind == TypeKind::List && t.elem == Some(declaration.shape))
-    {
-        Some(at) => TypesId(at as u32),
-        None => {
-            let name = plan.types[declaration.shape.0 as usize].name;
-            plan.types.push(TypesRow {
+    let shape = declaration.shape;
+    let list = plan.types.iter().enumerate().find_map(|(i, ty)| {
+        let id = TypesId(i as u32);
+        (ty.kind == TypeKind::List && ty.elem == Some(shape) && plan.list_maximum(id).is_none())
+            .then_some(id)
+    });
+    let list = list.unwrap_or_else(|| {
+        plan.append_type(
+            TypesRow {
                 kind: TypeKind::List,
-                elem: Some(declaration.shape),
+                elem: Some(shape),
                 fields: Default::default(),
-                name,
-            });
-            TypesId(plan.types.len() as u32 - 1)
-        }
-    };
+                name: plan.type_(shape).name,
+            },
+            0,
+        )
+    });
     let region = declaration.region.0 as usize;
     let init = plan.regions[region].subject;
     let name = exact_plan::StrId(plan.strings.len() as u32);
@@ -1214,27 +1308,12 @@ impl Engine for Collecting {
 
     fn take_work(&mut self) -> Vec<Work<Capability>> {
         let work = self.engine.take_work().into_iter();
-        work.map(|work| Work {
-            capability: Capability::Engine(work.capability),
-            target: work.target,
-            method: work.method,
-            url: work.url,
-            headers: work.headers,
-            body: work.body,
-            forced: work.forced,
-            cacheable: work.cacheable,
-        })
-        .chain(self.take_source_work().map(|work| Work {
-            capability: Capability::Source(work.capability),
-            target: work.target,
-            method: work.method,
-            url: work.url,
-            headers: work.headers,
-            body: work.body,
-            forced: work.forced,
-            cacheable: work.cacheable,
-        }))
-        .collect()
+        work.map(wrap_work(|cap, _| Capability::Engine(cap)))
+            .chain(
+                self.take_source_work()
+                    .map(wrap_work(|cap, _| Capability::Source(cap))),
+            )
+            .collect()
     }
 
     fn take_cancelled(&mut self) -> Vec<Ticket> {
@@ -1244,57 +1323,23 @@ impl Engine for Collecting {
     }
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
-        self.resize_using(viewport, Engine::resize)
+        self.measured(|engine| engine.resize(viewport))
     }
 
-    fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
-        self.engine.acknowledge(shown)
-    }
-
-    fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
-        self.engine.refuse(shown)
-    }
-
-    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        self.engine.take_revision()
+    forward_engine!(history Collecting);
+    forward_methods! { Collecting;
+        fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict;
+        fn refuse(&mut self, shown: Acknowledgement) -> Verdict;
+        fn take_revision(&mut self) -> Result<Option<Revision>, String>;
     }
 
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         self.open_selected(url)
     }
-
-    fn url(&self) -> String {
-        self.engine.url()
-    }
-
-    fn turns(&self, from: u64) -> Vec<Turn> {
-        self.engine.turns(from)
-    }
-
-    fn next_turn_index(&self) -> u64 {
-        self.engine.next_turn_index()
-    }
-
-    fn forget_turns(&mut self, before: u64) {
-        self.engine.forget_turns(before)
-    }
 }
 
 impl ShownInputs for Collecting {
-    fn shown_identity(&mut self) -> ShownIdentity {
-        self.engine.shown_identity()
-    }
-
-    fn post_shown(
-        &mut self,
-        identity: ShownIdentity,
-        revision: u64,
-        generation: u32,
-        input: impl Into<ShownInput>,
-    ) -> Verdict {
-        self.engine
-            .post_shown(identity, revision, generation, input)
-    }
+    forward_engine!(shown Collecting);
 }
 
 impl Calls for Collecting {
@@ -1302,19 +1347,7 @@ impl Calls for Collecting {
         self.engine
             .take_calls()
             .into_iter()
-            .map(
-                |Call {
-                     capability,
-                     target,
-                     source,
-                     args,
-                 }| Call {
-                    capability: Capability::Engine(capability),
-                    target,
-                    source,
-                    args,
-                },
-            )
+            .map(wrap_call(|cap, _| Capability::Engine(cap)))
             .collect()
     }
 }

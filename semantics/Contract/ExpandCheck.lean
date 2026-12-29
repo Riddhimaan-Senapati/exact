@@ -106,6 +106,29 @@ private def listPanel : CProgram :=
   | .ok { view := [.element _ _ _ _ [.element "list" _ _ _ [.each ..]]], .. } => true
   | _ => false
 
+-- The label is only for the button. The handler forwards the value to
+-- write through a sibling call, even though only the derive reads it.
+private def siblingCaptures : CProgram :=
+  { root := { name := "App", view := [
+      .use 0 "Child" [("label", .str "Save"), ("value", .str "x")] []] },
+    components := [{
+      name := "Child",
+      props := [{ name := "label", ty := .string }, { name := "value", ty := .string }],
+      states := [{ name := "saved", ty := .string, init := .str "" }],
+      derives := [{ name := "result", ty := .string, body := .var "value" }],
+      actions := [
+        { name := "save", params := [], body := [.command "clear" [], .command "write" []] },
+        { name := "clear", params := [], body := [.assign "saved" (.str "")] },
+        { name := "write", params := [], body := [.assign "saved" (.var "result")] }],
+      view := [.element "button" [.var "label"] [] [("press", "save", [])] []] }] }
+
+#guard match Expand.expand siblingCaptures with
+  | .ok { actions := [save, clear, write],
+          view := [.element _ _ _ [("press", "save#1", [.str "x"])] _], .. } =>
+    save.params == [("@capture:1:1", .string)] && clear.params.isEmpty && write.params == save.params &&
+    (save.body matches [.call "clear#1" [], .call "write#1" [.var "@capture:1:1"]])
+  | _ => false
+
 -- The corpus's fixed device facts cannot reveal a refresh sent to the
 -- wrong resource. Check the component action's effects before settlement.
 private def childFacts : CProgram :=
@@ -207,15 +230,26 @@ private def idleTie : CProgram :=
   | (c, .ok) => (lookup "last" c.slots).any (Value.same (.num 1))
   | _ => false
 
-/-- Both checks for one case, as lines: `#expand-error`, `#struct`, `#types`
-(each with what differs, or `ok`), then the flat observation after
-`#flat` and the component-level one after `#comp`. -/
-def report (comp : CProgram) (flat : Program) (o : Oracle) (events : List Observe.Event) :
+-- A child's timer or mutation is refused, by the meaning and by the expander.
+#guard
+  let timer : TaskDecl :=
+    { name := "beat", kind := .every, ms := .num 0x4049000000000000, action := "tick" }
+  let save : MutationDecl := { name := "save", ty := .number }
+  let page (child : CComponent) : CProgram := { root := { name := "App" }, components := [child] }
+  let accepts (p : CProgram) :=
+    ((CompSem.cboot p {}).2 matches .ok, (Expand.expand p).isOk)
+  accepts (page { name := "Child" }) == (true, true) &&
+  accepts (page { name := "Child", tasks := [timer] }) == (false, false) &&
+  accepts (page { name := "Child", mutations := [save] }) == (false, false)
+
+/-- Compare the two expansions before lowering. Compare the observations
+of the lowered actions with the original component actions. -/
+def report (comp : CProgram) (expanded flat : Program) (o : Oracle) (events : List Observe.Event) :
     List String :=
   let structural := match Expand.expand comp with
     | .error e => ["#expand-error " ++ e]
     | .ok l =>
-      ["#struct " ++ (structDiff l flat).getD "ok", "#types " ++ (typeDiff l flat).getD "ok"]
+      ["#struct " ++ (structDiff l expanded).getD "ok", "#types " ++ (typeDiff l expanded).getD "ok"]
   structural ++ ["#flat"] ++ Observe.run flat o events ++ ["#comp"] ++ CompSem.crun comp o events
 
 end Contract.ExpandCheck

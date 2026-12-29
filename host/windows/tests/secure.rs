@@ -2,6 +2,9 @@
 //! A separate UIA client queries only this test's password window.
 #[path = "field/desktop.rs"]
 mod desktop;
+#[allow(dead_code)]
+#[path = "desktop/process.rs"]
+mod process;
 
 use desktop::{pixels, send, show, window};
 use display::Host;
@@ -12,8 +15,6 @@ use exact_windows_editor::{
 use exact_windows_password::{Element, Focus, Password};
 use std::{
     cell::Cell,
-    os::windows::io::AsRawHandle,
-    process::Command,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -21,7 +22,7 @@ use windows::{
     core::Result,
     Win32::{
         Foundation::*,
-        System::{Com::*, DataExchange::GetClipboardSequenceNumber, Variant::VT_BSTR},
+        System::{Com::*, Threading::*, Variant::VT_BSTR},
         UI::{
             Accessibility::*,
             Input::{Ime::*, KeyboardAndMouse::*},
@@ -31,7 +32,7 @@ use windows::{
         },
     },
 };
-use windows_core::{implement, w, Interface};
+use windows_core::{implement, w, Interface, HSTRING};
 
 #[implement(ITfEditSession)]
 struct Reader {
@@ -139,7 +140,7 @@ fn read_from_client(target: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_client(hwnd: HWND) {
+fn check_client(hwnd: HWND, desktop: &HSTRING) {
     let native = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -163,21 +164,18 @@ fn check_client(hwnd: HWND) {
         hwnd.0 as usize,
         native.0 as usize
     );
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", TEST, "--nocapture"])
-        .env(CLIENT, target)
-        .spawn()
-        .unwrap();
-    let handle = HANDLE(child.as_raw_handle());
+    let program = std::env::current_exe().unwrap();
+    let arguments = format!("--ignored --exact {TEST} --nocapture");
+    let variables = Some(&[(CLIENT, target.as_str())][..]);
+    // Windows delivers messages only between threads of one desktop.
+    let (child, _) = unsafe {
+        process::start_with(desktop, program.to_str().unwrap(), &arguments, variables).unwrap()
+    };
     let deadline = Instant::now() + Duration::from_secs(12);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the UIA client timed out");
-        }
+    while unsafe { WaitForSingleObject(*child.0, 0) } == WAIT_TIMEOUT {
+        assert!(Instant::now() < deadline, "the UIA client timed out");
         unsafe {
-            MsgWaitForMultipleObjectsEx(Some(&[handle]), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            MsgWaitForMultipleObjectsEx(Some(&[*child.0]), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             let mut msg = MSG::default();
             if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -185,10 +183,12 @@ fn check_client(hwnd: HWND) {
             }
         }
     }
+    let mut code = 0;
     unsafe {
         DestroyWindow(native).unwrap();
+        GetExitCodeProcess(*child.0, &mut code).unwrap();
     }
-    assert!(child.wait().unwrap().success());
+    assert_eq!(code, 0);
 }
 
 unsafe extern "system" fn dispatch(
@@ -209,7 +209,7 @@ struct Mounted(HWND, Box<Element>);
 
 impl Mounted {
     fn new(hwnd: HWND, label: String) -> Result<Self> {
-        let element = Box::new(Element::new(hwnd, label));
+        let element = Box::new(Element::new(hwnd, label, false));
         unsafe {
             SetWindowSubclass(hwnd, Some(dispatch), 1, &*element as *const _ as usize).ok()?;
         }
@@ -255,6 +255,7 @@ fn type_unit(hwnd: HWND, unit: u16) -> u16 {
 // the same order used when activating a password field.
 fn interrupt_services(
     focus: &Focus,
+    mask: &Store,
     thread: &ITfThreadMgr,
     normal: &ITfDocumentMgr,
     hwnd: HWND,
@@ -262,28 +263,34 @@ fn interrupt_services(
 ) -> Result<()> {
     unsafe {
         let disabled = thread.GetFocus()?;
-        assert!(focus.character(0xd83e)?.is_none());
+        assert!(focus.character(0xd83e, mask)?.is_none());
         thread.SetFocus(normal)?;
-        assert_eq!(focus.character(0xdd8a).unwrap_err().code(), E_ACCESSDENIED);
+        assert_eq!(
+            focus.character(0xdd8a, mask).unwrap_err().code(),
+            E_ACCESSDENIED
+        );
         thread.SetFocus(&disabled)?;
-        assert!(focus.character(0xdd8a)?.is_none());
+        assert!(focus.character(0xdd8a, mask)?.is_none());
         assert!(ImmAssociateContext(hwnd, legacy).is_invalid());
-        assert_eq!(focus.character(65).unwrap_err().code(), E_ACCESSDENIED);
+        assert_eq!(
+            focus.character(65, mask).unwrap_err().code(),
+            E_ACCESSDENIED
+        );
         assert_eq!(ImmAssociateContext(hwnd, HIMC::default()), legacy);
         thread.SetFocus(&disabled)?;
-        assert_eq!(focus.character(65)?, Some('A'));
+        assert_eq!(focus.character(65, mask)?, Some('A'));
     }
     Ok(())
 }
 
 #[test]
-#[ignore = "requires exclusive use of an unlocked Windows desktop"]
+#[ignore = "requires a signed-in Windows session with TSF"]
 fn password_is_private_and_ordinary_input_returns() -> Result<()> {
     if let Ok(target) = std::env::var(CLIENT) {
         return read_from_client(&target);
     }
     let plan = contract::compile(include_str!("password.contract")).unwrap();
-    let mut host: Host = Host::boot(plan, "/", (), (), (480, 120)).unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), Default::default(), (480, 120)).unwrap();
     let node = host.find("passphrase").unwrap();
     host.set_focus(Some(node));
     host.frame().unwrap();
@@ -310,8 +317,9 @@ fn password_is_private_and_ordinary_input_returns() -> Result<()> {
     // Secure entry must also work as the very first field on this STA.
     {
         let first = Focus::acquire(hwnd)?;
-        assert_eq!(first.character(65)?, Some('A'));
-        assert_eq!(first.character(3)?, None);
+        let mask = password.display(hwnd)?;
+        assert_eq!(first.character(65, &mask)?, Some('A'));
+        assert_eq!(first.character(3, &mask)?, None);
     }
     let ordinary = Store::new(
         hwnd,
@@ -356,7 +364,8 @@ fn password_is_private_and_ordinary_input_returns() -> Result<()> {
         let empty = pixels(hwnd, rect);
         let mut value = Vec::new();
         for unit in "a\u{301}🦊東".encode_utf16() {
-            if let Some(ch) = focus.character(type_unit(hwnd, unit))? {
+            let mask = password.display(hwnd)?;
+            if let Some(ch) = focus.character(type_unit(hwnd, unit), &mask)? {
                 let edit = password
                     .insert(ch.encode_utf8(&mut [0; 4]))
                     .unwrap()
@@ -378,18 +387,19 @@ fn password_is_private_and_ordinary_input_returns() -> Result<()> {
         host.frame().unwrap();
         assert!(host.field_text(node) == "a\u{301}🦊東");
         assert!(ordinary.take_edits().is_empty());
-        check_client(hwnd);
+        check_client(hwnd, window.1.as_ref().unwrap().as_ref());
         password.select(0..value.len()).unwrap();
         unsafe {
-            let sequence = GetClipboardSequenceNumber();
+            // The field answers these itself, so none reaches a window that has a clipboard.
             for msg in [WM_COPY, WM_CUT, WM_UNDO] {
-                assert_eq!(SendMessageW(hwnd, msg, None, None).0, 0);
+                let answer = mounted.1.message(msg, WPARAM(0), LPARAM(0));
+                assert_eq!(answer, Some(LRESULT(0)));
             }
-            assert_eq!(GetClipboardSequenceNumber(), sequence);
             assert!(ImmGetContext(hwnd).is_invalid());
             verify_disabled(&thread.GetFocus()?, binding.client())?;
         }
-        interrupt_services(&focus, &thread, &normal, hwnd, legacy)?;
+        let mask = password.display(hwnd)?;
+        interrupt_services(&focus, &mask, &thread, &normal, hwnd, legacy)?;
         assert_eq!(password.mask().selection, 0..3);
         assert!(unsafe { mounted.1.provider().GetPatternProvider(UIA_TextPatternId) }.is_err());
     }

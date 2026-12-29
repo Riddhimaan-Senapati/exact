@@ -2,13 +2,344 @@ use super::*;
 use crate::selection::OriginCollection;
 
 #[test]
+fn only_a_persisted_state_selects_the_preference_store() {
+    for (root_settings, piece, kept) in [
+        (true, "origin", true),
+        (false, "origin", false),
+        (true, "account-origin", true),
+        (false, "account-origin", false),
+    ] {
+        let flags = origin_product::target_flags(&CoreArchivePlan {
+            root_settings,
+            piece: piece.into(),
+            catalogue: "rust-native".into(),
+            ..Default::default()
+        });
+        assert_eq!(flags.contains(&"exact_root_settings"), kept, "{piece}");
+    }
+}
+
+#[test]
+fn a_mac_app_with_a_collection_gets_the_parts_its_plan_selects() {
+    let parts: [(fn(&mut CoreArchivePlan), &str); 16] = [
+        (|p| p.mac_access_sets = true, "exact_access_sets"),
+        (|p| p.mac_table = true, "exact_mac_table"),
+        (|p| p.mac_type_select = true, "exact_mac_type_select"),
+        (|p| p.mac_key_groups = true, "exact_mac_key_groups"),
+        (|p| p.font_smoothing = true, "exact_font_smoothing"),
+        (|p| p.mac_swipes = true, "exact_mac_swipes"),
+        (|p| p.mac_focus = true, "exact_mac_focus"),
+        (|p| p.mac_characters = true, "exact_mac_characters"),
+        (|p| p.select_control = true, "exact_select_control"),
+        (|p| p.slider_limits = true, "exact_slider_limits"),
+        (|p| p.suggestions = true, "exact_suggestions"),
+        (|p| p.box_edges = true, "exact_box_edges"),
+        (|p| p.scroll_clip = true, "exact_scroll_clip"),
+        (|p| p.scroll_zoom = true, "exact_scroll_zoom"),
+        (|p| p.list_selection = true, "exact_list_selection"),
+        (|p| p.bundle_version = true, "exact_bundle_version"),
+    ];
+    for (select, flag) in parts {
+        let mut plan = CoreArchivePlan {
+            appkit_host: true,
+            catalogue: "rust-native".into(),
+            ..Default::default()
+        };
+        assert!(!origin_product::target_flags(&plan).contains(&flag));
+        select(&mut plan);
+        assert!(
+            origin_product::target_flags(&plan).contains(&flag),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn origin_archives_have_distinct_directories_under_a_shared_target() {
+    use OriginCollection::{Flat, Projected};
+    let target = Path::new("shared");
+    let out = Path::new("product");
+    for (probe, timer, collection, name) in [
+        (false, false, Flat, "rust-origin"),
+        (false, false, Projected, "rust-origin-projected"),
+        (true, false, Flat, "rust-origin-probes"),
+        (true, false, Projected, "rust-origin-projected-probes"),
+        (false, true, Flat, "rust-origin-timer"),
+        (false, true, Projected, "rust-origin-projected-timer"),
+    ] {
+        let actual =
+            origin_product::archive_directory(out, Some(target), probe, (collection, timer));
+        assert_eq!(actual, target.join(name));
+    }
+}
+
+#[test]
+fn local_origin_links_only_the_text_readers_its_plan_uses() -> Result<()> {
+    let out = tempfile::tempdir()?;
+    let source = out.path().join("app.contract");
+    let editor = include_str!("../../tests/origin/outbox.contract");
+    for (app, runs, subtitle) in [
+        (editor.to_string(), false, false),
+        (
+            editor.replace("text n.body", r#"text n.body markup="markdown""#),
+            true,
+            false,
+        ),
+        (
+            editor.replace(
+                r#"button "Add" press=add"#,
+                r#"button press=add flex-direction="column":
+        text "Add"
+        text draft"#,
+            ),
+            false,
+            true,
+        ),
+    ] {
+        fs::write(&source, app)?;
+        let app = contract::compile_path_collection_mapped(&source).unwrap();
+        let archive = crate::selection::OriginArchive::for_envelope(&app.envelope)?;
+        let (_, args) = origin_product::command(
+            out.path(),
+            (catalogue::target(true), false),
+            ("rust-native", "shown"),
+            (false, archive, &Default::default()),
+        )?;
+        let directory = &args.windows(2).find(|a| a[0] == "--target-dir").unwrap()[1];
+        for (flag, suffix, enabled) in [
+            ("exact_apple_markdown", "-markdown", runs),
+            ("exact_button_subtitles", "-subtitles", subtitle),
+        ] {
+            assert_eq!(args.iter().any(|arg| arg.contains(flag)), enabled, "{flag}");
+            assert_eq!(
+                Path::new(directory)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(suffix),
+                enabled,
+                "{directory}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn local_origin_separates_development_and_optional_controls() -> Result<()> {
+    let out = tempfile::tempdir()?;
+    let source = root().join("apps/notes/fixtures/local/app.contract");
+    let app = contract::compile_path_collection_mapped(&source).unwrap();
+    let mut archive = crate::selection::OriginArchive::for_envelope(&app.envelope)?;
+    archive.conditional_pan = true;
+    for development in [false, true] {
+        for (gestures, select_control, live_options) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, true, true),
+        ] {
+            archive.widget_values = gestures;
+            let hooks = swift_hooks::SwiftHooks {
+                gestures,
+                select_control,
+                live_options,
+                ..Default::default()
+            };
+            let (_, args) = origin_product::command(
+                out.path(),
+                (catalogue::target(true), development),
+                ("rust-native", "shown"),
+                (false, archive, &hooks),
+            )?;
+            let directory = &args.windows(2).find(|a| a[0] == "--target-dir").unwrap()[1];
+            let name = Path::new(directory).file_name().unwrap().to_str().unwrap();
+            for (enabled, suffix, cfg) in [
+                (development, "-development", "exact_ios_development"),
+                (archive.widget_values, "-widgets", "exact_widget_values"),
+                (gestures, "-gestures", "exact-apple-session/gestures"),
+                (select_control, "-select", "exact_select_control"),
+                (live_options, "-live-options", "exact_live_options"),
+            ] {
+                assert_eq!(
+                    args.iter().any(|a| a.contains(cfg)),
+                    enabled,
+                    "{cfg}: {args:?}"
+                );
+                assert_eq!(name.contains(suffix), enabled, "{name}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn origin_archive_matches_the_swift_readers() {
+    let out = tempfile::tempdir().unwrap();
+    for (press_detail, context_events, access_focus, background_layers, popover, apple_backdrop) in [
+        (false, false, false, false, false, false),
+        (true, false, false, false, false, false),
+        (false, true, false, false, false, false),
+        (false, false, true, false, false, false),
+        (false, false, false, true, false, false),
+        (true, false, false, false, true, false),
+        (false, false, false, false, false, true),
+    ] {
+        let mut hooks = swift_hooks::SwiftHooks {
+            press_detail,
+            pointer_samples: context_events,
+            context_events,
+            access_focus,
+            background_layers,
+            alerts: true,
+            apple_backdrop,
+            popover_side: popover,
+            popover_anchor: popover,
+            popover_rect: popover,
+            ..Default::default()
+        };
+        let mut swift = String::new();
+        hooks.emit(&mut swift);
+        let mut selected = crate::selection::OriginArchive {
+            widget_values: false,
+            collection: OriginCollection::Flat,
+            markdown_runs: false,
+            list_pins: false,
+            list_selection: false,
+            geometry: false,
+            code: Default::default(),
+            localized: false,
+            bundle_version: false,
+            wall_clock: false,
+            page: false,
+            root_settings: false,
+            system_spacing: false,
+            text_language: false,
+            box_edges: false,
+            scroll_clip: false,
+            scroll_zoom: false,
+            inset_clip: false,
+            button_subtitles: false,
+            text_size_limit: false,
+            conditional_pan: false,
+            slider_limits: false,
+            keyboard_context: false,
+            shared_labels: false,
+            suggestions: false,
+        };
+        let native = press_detail || context_events || access_focus || apple_backdrop;
+        let catalogue = if native { "rust-native" } else { "rust" };
+        let mut command = |list_selection, images, box_edges, modes, dials| {
+            selected.code.theme_modes = modes;
+            selected.code.dials = dials;
+            selected.list_selection = list_selection;
+            selected.box_edges = box_edges;
+            hooks.images = images;
+            let (_, args) = origin_product::command(
+                out.path(),
+                (catalogue::target(true), false),
+                (catalogue, "shown"),
+                (false, selected, &hooks),
+            )
+            .unwrap();
+            args
+        };
+        let paths =
+            [(false, false), (true, false), (false, true), (true, true)].map(|(modes, dials)| {
+                let args = command(false, false, false, modes, dials);
+                args.windows(2).find(|a| a[0] == "--target-dir").unwrap()[1].clone()
+            });
+        assert_eq!(
+            paths
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4,
+            "{paths:?}"
+        );
+        let args = command(false, false, false, false, false);
+        assert_eq!(args, command(false, true, false, false, false));
+        let extended = command(false, false, true, false, false);
+        for flag in ["exact_box_edges", "-box-edges"] {
+            assert!(!args.iter().any(|arg| arg.contains(flag)));
+            assert!(extended.iter().any(|arg| arg.contains(flag)));
+        }
+        if native {
+            let mut directory = |images| {
+                let args = command(true, images, false, false, false);
+                assert_eq!(
+                    args.iter().any(|arg| arg.contains("exact_canvas_images")),
+                    images
+                );
+                args.windows(2).find(|a| a[0] == "--target-dir").unwrap()[1].clone()
+            };
+            assert_ne!(directory(false), directory(true));
+        }
+        assert_eq!(swift.contains("tapCount"), press_detail);
+        assert_eq!(swift.contains("func paintDialogBackdrop("), apple_backdrop);
+        for (flag, selected) in [
+            ("exact_press_detail", press_detail),
+            ("-press-detail", press_detail),
+            ("exact_context_events", context_events),
+            ("exact_pointer_samples", context_events),
+            ("-samples", context_events),
+            ("-context", context_events),
+            ("exact_access_focus", access_focus),
+            ("-access-focus", access_focus),
+            ("exact_background_layers", background_layers),
+            ("-background-layers", background_layers),
+            ("exact_apple_backdrop", apple_backdrop),
+            ("-apple-backdrop", apple_backdrop),
+            ("exact_popover_side", popover),
+            ("-popover-side", popover),
+            ("exact_popover_anchor", popover),
+            ("exact_popover_rect", popover),
+            ("-popover-anchor", popover),
+            ("exact_native", native),
+            ("exact_typography", native),
+        ] {
+            assert_eq!(
+                args.iter().any(|arg| arg.contains(flag)),
+                selected,
+                "{args:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn local_origin_binds_site_installation_only_in_development() {
+    for options in [Options::development(true), Options::release(false)] {
+        let (mut header, mut swift) = (String::new(), String::new());
+        origin_product::startup(
+            &mut header,
+            &mut swift,
+            &mut Vec::new(),
+            options,
+            false,
+            None,
+            None,
+        );
+        let entry = "exact_origin_view_development_sites";
+        assert_eq!(header.contains(entry), options.development);
+        assert_eq!(swift.contains(entry), options.development);
+        assert_eq!(
+            swift.contains("SessionView.installDevelopmentSites"),
+            options.development
+        );
+    }
+}
+
+#[test]
 fn scroll_reports_use_the_origin_session_for_every_callback() {
     let (mut header, mut swift) = (String::new(), String::new());
     origin_product::startup(
         &mut header,
         &mut swift,
         &mut Vec::new(),
-        false,
+        Options::release(false),
         false,
         None,
         None,
@@ -35,6 +366,7 @@ const RELEASE: Options = Options {
 
 const CONSTRUCTOR: &[u8] = b"18exact_apple_origin11open_styled";
 const IDENTIFIERS: &[u8] = b"_exact_origin_view_identifiers";
+const SCROLL_INPUT: &[u8] = b"_exact_origin_view_scrolled";
 const ORDINARY_CONSTRUCTORS: &[&[u8]] = &[b"_exact_clock_shown_create", b"_exact_session_create"];
 /// The projected specialisation by its live symbols' mangled parts: the origin's projected
 /// advance and the store's ordered staging (`stage_ordered::<true>`). The fold inlines away.
@@ -214,11 +546,9 @@ fn check_live(app: &str, map: &[u8], collection: Option<OriginCollection>) -> Re
         )
         .into());
     }
-    if origin && !names.iter().any(|name| scroll_input(name)) {
-        return Err(format!("{app}: selected origin constructor has no scroll input").into());
-    }
     let registry = [
         IDENTIFIERS,
+        SCROLL_INPUT,
         b"_exact_apple_origin_product_links".as_slice(),
         b"_exact_origin_links_lists",
     ];
@@ -259,10 +589,6 @@ fn check_live(app: &str, map: &[u8], collection: Option<OriginCollection>) -> Re
     Ok(())
 }
 
-fn scroll_input(name: &[u8]) -> bool {
-    contains(name, b"exact_engine_host") && name.ends_with(b"4Host12scroll_input")
-}
-
 fn contains(bytes: &[u8], part: &[u8]) -> bool {
     bytes.windows(part.len()).any(|window| window == part)
 }
@@ -298,7 +624,7 @@ fn check_origin_of(product: &Product, source: &Path, expected_open: &str) -> Res
         return Err("Notebook must compile to a collection envelope".into());
     };
     assert_eq!(
-        crate::selection::origin_open(&compiled.plan),
+        crate::selection::opener(exact_engine_origin::ClockEntries::for_plan(&compiled.plan)),
         expected_open,
         "origin_open selector must match the fixture's literal opener"
     );
@@ -341,10 +667,11 @@ fn check_origin_clock(map: &[u8], open: &str, wake: bool) -> Result<()> {
     if entries != [expected.as_bytes()]
         || (!elapsed && names.iter().any(|name| contains(name, b"5clock9open_live")))
         || names.iter().any(|name| {
+            // Every opener routes the URL through clock::open_location, even without a clock.
+            let setup = contains(name, b"exact_apple_origin5clock")
+                && !contains(name, b"exact_apple_origin5clock13open_location");
             !wall && (contains(name, b"5clock9wall_time") || contains(name, b"5clock9open_wall"))
-                || plain
-                    && (contains(name, b"exact_apple_origin5clock")
-                        || contains(name, b"16extending_launch"))
+                || plain && (setup || contains(name, b"16extending_launch"))
         })
     {
         return Err(
@@ -372,7 +699,17 @@ fn clock_setup_entries_are_refused_when_their_facts_are_unused() -> Result<()> {
     }
     let plain =
         b"# Symbols:\n# Address\tSize\tFile  Name\n0x1000\t0x10\t[  1] _exact_origin_view_open\n";
-    check_origin_clock(plain, "exact_origin_view_open", false)?;
+    let mut routed = plain.to_vec();
+    routed.extend_from_slice(
+        b"0x1010\t0x10\t[  1] __RNvNtC0_18exact_apple_origin5clock13open_location\n",
+    );
+    check_origin_clock(&routed, "exact_origin_view_open", false)?;
+    routed
+        .extend_from_slice(b"0x1020\t0x10\t[  1] __RNvNtC0_18exact_apple_origin5clock9monotonic\n");
+    refuse(
+        check_origin_clock(&routed, "exact_origin_view_open", false),
+        "Notebook clock setup selection differs",
+    );
     let mut linked = plain.to_vec();
     linked.extend_from_slice(b"0x1010\t0x10\t[  1] __RINv16extending_launch\n");
     refuse(
@@ -629,10 +966,13 @@ fn the_origin_carrier_links_scrolling_input() -> Result<()> {
         fs::read(product.bundle.join(origin_product::RESOURCE)).map_err(|e| e.to_string())?;
     check_map("notebook", &map, Some(&envelope))?;
     check_origin_clock(&map, "exact_origin_view_open", false)?;
-    // A release compiled with INPUTS=false loses this host entry.
-    let (missing, kept): (Vec<_>, Vec<_>) = map
-        .split_inclusive(|&byte| byte == b'\n')
-        .partition(|line| scroll_input(line.strip_suffix(b"\n").unwrap_or(line)));
+    let (missing, kept): (Vec<_>, Vec<_>) =
+        map.split_inclusive(|&byte| byte == b'\n')
+            .partition(|line| {
+                line.strip_suffix(b"\n")
+                    .unwrap_or(line)
+                    .ends_with(SCROLL_INPUT)
+            });
     assert_eq!(
         missing.len(),
         1,
@@ -640,7 +980,7 @@ fn the_origin_carrier_links_scrolling_input() -> Result<()> {
     );
     refuse(
         check_map("notebook", &kept.concat(), Some(&envelope)),
-        "notebook: selected origin constructor has no scroll input",
+        "notebook: 0 live _exact_origin_view_scrolled entries",
     );
     Ok(())
 }
@@ -666,10 +1006,10 @@ fn origin_product_links_once_and_ordinary_products_keep_their_bytes() -> Result<
     let selected = crate::selection::OriginArchive::for_envelope(&envelope)?;
     let archive = origin_product::archive(
         out,
-        catalogue::target(RELEASE.simulator),
+        (catalogue::target(RELEASE.simulator), RELEASE.development),
         "rust",
         "shown",
-        (false, selected, false),
+        (false, selected, &Default::default()),
     )?;
     assert!(archive.is_file());
     let seed = SeedDirectory::new("wrong-archive")?;
@@ -968,4 +1308,49 @@ fn archive_argument(args: &mut [String]) -> Result<&mut String> {
         .try_into()
         .map_err(|_| "the link needs one origin archive")?;
     Ok(archive)
+}
+
+#[test]
+fn list_selection_follows_the_binding_on_both_apple_hosts() {
+    for appkit_host in [false, true] {
+        for list_selection in [false, true] {
+            let flags = origin_product::target_flags(&CoreArchivePlan {
+                appkit_host,
+                list_selection,
+                catalogue: "rust-native".into(),
+                ..Default::default()
+            });
+            assert_eq!(flags.contains(&"exact_list_selection"), list_selection);
+            // Without this choice the engine keeps every resolver, also that of `aria-actions`.
+            assert!(!flags.contains(&"exact_core_product"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "links the origin field and dialog sources against the iOS simulator SDK"]
+fn origin_input_and_modal_blur_link_together() -> Result<()> {
+    let seed = SeedDirectory::new("modal")?;
+    let notebook = root().join("apps/notes/release/app.contract");
+    let source = seed.0.join("app.contract");
+    fs::copy(notebook.with_file_name("app.json"), seed.0.join("app.json"))?;
+    let body = fs::read_to_string(notebook)?.replace(
+        "  view:\n    column gap=8:",
+        r#"  action review:
+    blur()
+    showModal("review")
+  view:
+    column gap=8:
+      button "Review" press=review
+      dialog id="review" aria-label="Review":
+        text draft"#,
+    );
+    fs::write(&source, body)?;
+    build_seed_of("notebook", &source, true, &seed.0, &|args| {
+        assert!(args.iter().any(|p| p.ends_with("/Field.swift")));
+        assert!(args.iter().any(|p| p == "DIALOG_COMMANDS"));
+        assert!(!args.iter().any(|p| p.ends_with("/ModalBlur.swift")));
+        Ok(())
+    })?;
+    Ok(())
 }

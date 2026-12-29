@@ -156,9 +156,8 @@ impl Rewrite {
         let mut input = budget;
         self.out.clear();
         self.out.reserve(output);
-        let after = self.after.clone();
         let mut edits = frozen
-            .range(Excluded(after.as_slice()), Unbounded)
+            .range(Excluded(self.after.as_slice()), Unbounded)
             .peekable();
         let mut paths: [Path; FORMAT_RUNS] = Default::default();
         while output > 0 {
@@ -322,7 +321,7 @@ impl Rewrite {
                     let charge = ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len) + dead;
                     input = input.saturating_sub(charge);
                     self.after.clear();
-                    self.after.extend(key);
+                    self.after.extend_from_slice(key);
                     for (at, cursor) in self.cursors.iter_mut().enumerate().take(runs.len()) {
                         if same >> (at + 1) & 1 != 0 {
                             cursor.advance();
@@ -334,22 +333,24 @@ impl Rewrite {
                 }
                 // The leaf level, then a page of a level above for each turn of the loop,
                 // so a level is written within the budget as the blocks are.
-                Stage::Index => match self.tree.page(self.offset) {
-                    Some(page) => self.pending = page,
-                    None => {
-                        let (footer, checksum) = self
+                Stage::Index => {
+                    if self.pending.capacity() > run::BLOCK_BYTES {
+                        self.pending = Vec::new();
+                    }
+                    if !self.tree.write_page_into(self.offset, &mut self.pending) {
+                        let checksum = self
                             .tree
-                            .footer(
+                            .write_footer_into(
                                 self.offset,
                                 (self.rows, self.deletes),
                                 self.max_key,
                                 self.last,
+                                &mut self.pending,
                             )
                             .ok_or(Refusal::Full)?;
                         self.stage = Stage::Ready { checksum };
-                        self.pending = footer;
                     }
-                },
+                }
                 Stage::Ready { .. } => break,
             }
         }
@@ -889,10 +890,15 @@ impl<F: FileLayer + FileInventory, L> WebStore<F, L> {
 
     /// Asks the host for each job's output and the two files after them: the next log
     /// and the next output.
-    fn ask(&mut self) {
-        let outputs = [&self.rewrite, &self.merge].map(|job| job.as_ref().map(|job| job.file));
-        self.requests.needed = outputs.into_iter().flatten().collect();
-        self.requests.needed.extend(upcoming(self.ahead));
+    pub(crate) fn ask(&mut self) {
+        let needed = &mut self.requests.needed;
+        needed.clear();
+        for job in [&self.rewrite, &self.merge].into_iter().flatten() {
+            needed.push(job.file);
+        }
+        for file in upcoming(self.ahead) {
+            needed.push(file);
+        }
     }
 
     /// Starts `job` on the next file number, with `last` its output's last commit.
@@ -1222,11 +1228,8 @@ fn file_ready(
 }
 
 /// The next log and the next output, where the high-water mark has room for both.
-pub(crate) fn upcoming(ahead: FileNumber) -> Vec<FileNumber> {
-    match ahead.checked_add(2) {
-        Some(_) => vec![ahead, ahead + 1],
-        None => Vec::new(),
-    }
+pub(crate) fn upcoming(ahead: FileNumber) -> std::ops::Range<FileNumber> {
+    ahead..ahead.checked_add(2).unwrap_or(ahead)
 }
 
 #[cfg(unix)]

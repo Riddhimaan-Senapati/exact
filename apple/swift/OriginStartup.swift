@@ -128,7 +128,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
       deadline?.cancel()
       var session: UnsafeMutableRawPointer?
       let fromParked = pendingReadySession != nil
-      let status: ExactOriginStatus
+      let status: ExactOriginProgress
       if let parked = pendingReadySession {
         pendingReadySession = nil
         openingViewport = pendingReadyViewport
@@ -161,10 +161,20 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
           dropStart()
           return
         }
+        do {
+          try installOriginSites(self, session)
+        } catch {
+          exact_session_free(session)
+          dropStart()
+          closeOriginDelivery(self)
+          show(String(describing: error), retry: ExactOriginNever)
+          return
+        }
         let font = bodyFont
         let host = SessionView(frame: area, identity: 1, openAtCreation: false)
         transferOriginDelivery(self, to: host)
         host.session = session
+        attachRangeReader(host, session)
         let changed = area.size != openingViewport.size || font != openingViewport.font
         if changed
           && !exact_origin_view_resize(session, Float(area.width), Float(area.height), font)
@@ -178,7 +188,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         host.font = font
         mounted = host
         view.addSubview(host)
-        host.open("exact3:///", launching: true)
+        host.open(openingShortcut(self, "exact3:///"), launching: true)
         originStartupWitness(self, "mounted")
         dropStart()
       default:
@@ -262,6 +272,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
   ) {
     guard let scene = scene as? UIWindowScene else { return }
+    connectShortcut(self, options)
     let window = UIWindow(windowScene: scene)
     originStartupWitness(self, "connected")
     view.backgroundColor = .systemBackground
@@ -291,13 +302,16 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
   }
 }
 
-// Delivery hooks for an origin product without `delivery.json`; one with it gets non-generic
-// hooks in `Links.swift`, which outrank these and resolve the delivered plan before the start.
-@inline(__always)
-private func originDeliveryPlan<T: UIViewController>(_: T) -> String? { nil }
+// Links.swift supplies a more specific hook for development sites and for signed updates.
+private func installOriginSites(_: some UIViewController, _: UnsafeMutableRawPointer) throws {}
 
-@inline(__always)
-private func transferOriginDelivery<T: UIViewController>(_: T, to _: SessionView) {}
+private func originDeliveryPlan(_: some UIViewController) -> String? { nil }
 
-@inline(__always)
-private func closeOriginDelivery<T: UIViewController>(_: T) {}
+private func transferOriginDelivery(_: some UIViewController, to _: SessionView) {}
+
+private func closeOriginDelivery(_: some UIViewController) {}
+
+@MainActor private func connectShortcut(_: some UIViewController, _: UIScene.ConnectionOptions) {}
+@MainActor private func openingShortcut(_: some UIViewController, _ fallback: String) -> String {
+  fallback
+}

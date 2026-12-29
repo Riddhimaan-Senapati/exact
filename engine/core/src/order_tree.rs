@@ -9,7 +9,7 @@ use core::cell::Cell;
 use core::cell::{Ref, RefMut};
 pub(crate) use storage::OrderPool;
 
-const FANOUT: usize = 32;
+pub(crate) const FANOUT: usize = 32;
 const MIN: usize = FANOUT / 2;
 /// Up to six entries need no order arena.
 const SMALL_LIMIT: usize = 6;
@@ -68,15 +68,23 @@ struct Block {
     parent: Option<u64>,
     entries: Vec<Entry>,
 }
-fn copy_entries(entries: &[Entry]) -> Result<Vec<Entry>, CoreFault> {
+fn copy_entries(entries: &[Entry], for_insert: bool) -> Result<Vec<Entry>, CoreFault> {
+    let len = entries.len();
+    let cap = if !for_insert {
+        len
+    } else if len < FANOUT {
+        (len * 2).clamp(len + 1, FANOUT)
+    } else {
+        len + 1
+    };
     let mut copy = Vec::new();
-    copy.try_reserve_exact(entries.len())?;
+    copy.try_reserve_exact(cap)?;
     copy.extend_from_slice(entries);
     Ok(copy)
 }
 
 fn split_entries(entries: &mut Vec<Entry>, at: usize) -> Result<Vec<Entry>, CoreFault> {
-    let right = copy_entries(&entries[at..])?;
+    let right = copy_entries(&entries[at..], false)?;
     entries.truncate(at);
     Ok(right)
 }
@@ -94,18 +102,24 @@ impl Block {
 enum Small {
     One((SlotId, u32)),
     Slice(Box<[(SlotId, u32)]>, u32),
+    #[cfg(debug_assertions)]
+    Empty(u64, u64),
 }
 impl Small {
     fn entries(&self) -> &[(SlotId, u32)] {
         match self {
             Self::One(entry) => core::slice::from_ref(entry),
             Self::Slice(entries, _) => entries,
+            #[cfg(debug_assertions)]
+            Self::Empty(..) => &[],
         }
     }
     fn rendered(&self) -> u32 {
         match self {
             Self::One((_, width)) => *width,
             Self::Slice(_, count) => *count,
+            #[cfg(debug_assertions)]
+            Self::Empty(..) => 0,
         }
     }
     fn try_clone(&self) -> Result<Self, CoreFault> {
@@ -197,6 +211,12 @@ impl CountedOrderTree {
     pub fn counters(&self) -> OrderCounters {
         match &self.repr {
             Repr::Tree(t) => t[0].counters(),
+            #[cfg(debug_assertions)]
+            Repr::Small(Small::Empty(steps, splits), _) => OrderCounters {
+                tree_steps: *steps,
+                nodes_split_or_merged: *splits,
+                ..OrderCounters::default()
+            },
             Repr::Small(..) => OrderCounters::default(),
         }
     }
@@ -269,19 +289,6 @@ impl CountedOrderTree {
             insert: children,
         }))
     }
-    pub fn remove_contribution(
-        &mut self,
-        handle: SlotId,
-    ) -> Result<Option<crate::splices::SpliceEdit>, CoreFault> {
-        let (index, remove) = self.remove(handle)?;
-        Ok(
-            (remove != 0).then_some(crate::splices::SpliceEdit::Replace {
-                index,
-                remove,
-                insert: Vec::new(),
-            }),
-        )
-    }
     pub fn move_contribution(
         &mut self,
         handle: SlotId,
@@ -296,6 +303,15 @@ impl CountedOrderTree {
             },
         ))
     }
+    fn change_tree<R>(
+        t: &mut BTree,
+        f: impl FnOnce(&mut BTree) -> Result<R, CoreFault>,
+    ) -> Result<R, CoreFault> {
+        let mut candidate = t.clone();
+        let result = f(&mut candidate)?;
+        *t = candidate;
+        Ok(result)
+    }
     /// Returns the rendered insertion index in the pre-insert sequence.
     pub fn insert_at(
         &mut self,
@@ -303,7 +319,12 @@ impl CountedOrderTree {
         handle: SlotId,
         rendered_width: u32,
     ) -> Result<u32, CoreFault> {
-        self.change(|tree| tree.insert_in_turn(index, handle, rendered_width))
+        if let Repr::Tree(t) = &mut self.repr {
+            return Self::change_tree(&mut t[0], |c| {
+                c.insert_in_turn(index, handle, rendered_width)
+            });
+        }
+        self.insert_in_turn(index, handle, rendered_width)
     }
     pub(crate) fn insert_in_turn(
         &mut self,
@@ -349,9 +370,27 @@ impl CountedOrderTree {
             }
         }
     }
+    fn demote_if_empty(&mut self) {
+        let Repr::Tree(t) = &self.repr else { return };
+        if t[0].len() == 0 {
+            #[cfg(debug_assertions)]
+            let small = {
+                let c = t[0].counters();
+                Small::Empty(c.tree_steps, c.nodes_split_or_merged)
+            };
+            #[cfg(not(debug_assertions))]
+            let small = Small::Slice(Box::default(), 0);
+            self.repr = Repr::Small(small, t[0].storage.shared_pool());
+        }
+    }
     /// Returns the rendered start and width before removal.
     pub fn remove(&mut self, h: SlotId) -> Result<(u32, u32), CoreFault> {
-        self.change(|tree| tree.remove_in_turn(h))
+        if let Repr::Tree(t) = &mut self.repr {
+            let (before, removed) = Self::change_tree(&mut t[0], |c| c.remove_run(&[h]))?;
+            self.demote_if_empty();
+            return Ok((before, removed.rendered_count));
+        }
+        self.remove_in_turn(h)
     }
     pub(crate) fn remove_in_turn(&mut self, h: SlotId) -> Result<(u32, u32), CoreFault> {
         match &mut self.repr {
@@ -376,7 +415,24 @@ impl CountedOrderTree {
                 }
                 Ok((before, width))
             }
-            Repr::Tree(t) => t[0].remove_in_turn(h),
+            Repr::Tree(t) => {
+                let (before, removed) = t[0].remove_run(&[h])?;
+                self.demote_if_empty();
+                Ok((before, removed.rendered_count))
+            }
+        }
+    }
+    /// Remove the adjacent prefix of these unit-width rows in one leaf.
+    pub(crate) fn remove_rows(&mut self, rows: &[SlotId]) -> Result<(u32, usize), CoreFault> {
+        if let Repr::Tree(t) = &mut self.repr {
+            let (before, removed) = t[0].remove_run(rows)?;
+            debug_assert_eq!(removed.rendered_count, removed.logical_count);
+            self.demote_if_empty();
+            Ok((before, removed.logical_count as usize))
+        } else {
+            let (before, width) = self.remove_in_turn(rows[0])?;
+            debug_assert_eq!(width, 1);
+            Ok((before, 1))
         }
     }
     pub fn move_to_post_removal(
@@ -384,7 +440,17 @@ impl CountedOrderTree {
         h: SlotId,
         dest: u32,
     ) -> Result<(u32, u32, u32), CoreFault> {
-        self.change(|tree| tree.move_in_turn(h, dest))
+        if let Repr::Tree(t) = &mut self.repr {
+            if dest >= t[0].len() {
+                return Err(CoreFault::OutOfBounds);
+            }
+            return Self::change_tree(&mut t[0], |c| {
+                let (from, removed) = c.remove_run(&[h])?;
+                let to = c.insert_in_turn(dest, h, removed.rendered_count)?;
+                Ok((from, to, removed.rendered_count))
+            });
+        }
+        self.move_in_turn(h, dest)
     }
     pub(crate) fn move_in_turn(
         &mut self,
@@ -393,6 +459,28 @@ impl CountedOrderTree {
     ) -> Result<(u32, u32, u32), CoreFault> {
         if dest >= self.len() {
             return Err(CoreFault::OutOfBounds);
+        }
+        if let Repr::Small(small, _) = &mut self.repr {
+            let entries = match small {
+                Small::One(entry) => core::slice::from_mut(entry),
+                Small::Slice(entries, _) => entries,
+                #[cfg(debug_assertions)]
+                Small::Empty(..) => &mut [],
+            };
+            let pos = entries
+                .iter()
+                .position(|&(s, _)| s == h)
+                .ok_or(CoreFault::StaleBase)?;
+            let dest = dest as usize;
+            let from: u32 = entries[..pos].iter().map(|&(_, w)| w).sum();
+            let width = entries[pos].1;
+            if pos < dest {
+                entries[pos..=dest].rotate_left(1);
+            } else if dest < pos {
+                entries[dest..=pos].rotate_right(1);
+            }
+            let to: u32 = entries[..dest].iter().map(|&(_, w)| w).sum();
+            return Ok((from, to, width));
         }
         let (from, width) = self.remove_in_turn(h)?;
         let to = self.insert_in_turn(dest, h, width)?;
@@ -404,15 +492,6 @@ impl CountedOrderTree {
             Repr::Tree(t) => Repr::Tree(try_box(t[0].clone())?),
         };
         Ok(Self { repr })
-    }
-    fn change<T>(
-        &mut self,
-        edit: impl FnOnce(&mut Self) -> Result<T, CoreFault>,
-    ) -> Result<T, CoreFault> {
-        let mut candidate = self.try_clone()?;
-        let result = edit(&mut candidate)?;
-        *self = candidate;
-        Ok(result)
     }
     pub fn iter(&self) -> OrderCursor<'_> {
         match &self.repr {
@@ -448,12 +527,10 @@ impl BTree {
         {
             let mut work = self.work.get();
             (work.node_copies, work.copy_bytes) = self.storage.copied();
-            work
+            return work;
         }
         #[cfg(not(debug_assertions))]
-        {
-            Default::default()
-        }
+        Default::default()
     }
     fn block_index(&self, id: u64) -> usize {
         #[cfg(debug_assertions)]
@@ -468,7 +545,7 @@ impl BTree {
         self.storage.block(self.block_index(id))
     }
     fn edit(&mut self, id: u64) -> Result<RefMut<'_, Block>, CoreFault> {
-        self.storage.edit(id)
+        self.storage.edit(id, false)
     }
     fn locate(
         &self,
@@ -552,8 +629,7 @@ impl BTree {
         }
         let mut id = self.root;
         'descend: loop {
-            let block = self.block(id);
-            for entry in &block.entries {
+            for entry in &self.block(id).entries {
                 let width = if rendered {
                     entry.counts.rendered_count
                 } else {
@@ -607,8 +683,11 @@ impl BTree {
             let (len, parent, first) = (b.entries.len(), b.parent, b.entries.first().copied());
             drop(b);
             if len > FANOUT {
-                let right = split_entries(&mut self.edit(id)?.entries, MIN)?;
-                let left = copy_entries(&self.block(id).entries)?;
+                let (left, right) = {
+                    let mut b = self.edit(id)?;
+                    let right = split_entries(&mut b.entries, MIN)?;
+                    (copy_entries(&b.entries, false)?, right)
+                };
                 if parent.is_none() && matches!(first.map(|e| e.target), Some(Target::Row(_))) {
                     self.adopt(id, &left)?;
                 }
@@ -630,7 +709,7 @@ impl BTree {
                 } else {
                     let p = self.allocate(Block {
                         parent: None,
-                        entries: copy_entries(&[left, right])?,
+                        entries: copy_entries(&[left, right], false)?,
                     })?;
                     self.edit(id)?.parent = Some(p);
                     self.edit(sibling)?.parent = Some(p);
@@ -680,14 +759,7 @@ impl BTree {
                 }
                 id = p;
             } else {
-                if let (
-                    1,
-                    Some(Entry {
-                        target: Target::Child(child),
-                        ..
-                    }),
-                ) = (len, first)
-                {
+                if let (1, Some(Target::Child(child))) = (len, first.map(|e| e.target)) {
                     let leaf = self
                         .block(child)
                         .entries
@@ -755,8 +827,12 @@ impl BTree {
         if placed_by_locator && !self.storage.locate_new(handle.slot, leaf)? {
             return Err(CoreFault::StaleBase);
         }
-        let mut block = self.edit(leaf)?;
-        block.entries.try_reserve(1)?;
+        let mut block = self.storage.edit(leaf, true)?;
+        if block.entries.len() == FANOUT {
+            block.entries.try_reserve_exact(1)?;
+        } else {
+            block.entries.try_reserve(1)?;
+        }
         let target = Target::Row(handle);
         block.entries.insert(pos, Entry { target, counts });
         let fits = block.entries.len() <= FANOUT;
@@ -791,23 +867,33 @@ impl BTree {
         self.counts.add(counts);
         Ok(rendered)
     }
-    fn remove_in_turn(&mut self, h: SlotId) -> Result<(u32, u32), CoreFault> {
+    fn remove_run(&mut self, rows: &[SlotId]) -> Result<(u32, Counts), CoreFault> {
         let mut path = [(0, 0); LEVELS];
         let mut depth = 0;
-        let before = self.locate(h, |block, at| {
+        let before = self.locate(rows[0], |block, at| {
             path[depth] = (block, at);
             depth += 1;
         })?;
         let (leaf, index) = path[0];
         let mut block = self.edit(leaf)?;
-        let removed = block.entries.remove(index).counts;
+        let count = 1 + block.entries[index + 1..]
+            .iter()
+            .zip(&rows[1..])
+            .take_while(|(entry, id)| entry.target == Target::Row(**id))
+            .count();
+        let mut removed = Counts::default();
+        for entry in block.entries.drain(index..index + count) {
+            removed.add(entry.counts);
+        }
         let underfull = block.entries.len() < MIN;
         drop(block);
         if leaf != self.root {
-            self.storage.forget_slot(h.slot)?;
+            for id in &rows[..count] {
+                self.storage.forget_slot(id.slot)?;
+            }
             if underfull {
                 self.rebalance(leaf)?;
-                return Ok((before.rendered_count, removed.rendered_count));
+                return Ok((before.rendered_count, removed));
             }
         }
         // The same children occupy the same entries up to the root.
@@ -815,7 +901,7 @@ impl BTree {
             self.edit(parent)?.entries[i].counts.subtract(removed);
         }
         self.counts.subtract(removed);
-        Ok((before.rendered_count, removed.rendered_count))
+        Ok((before.rendered_count, removed))
     }
 }
 
@@ -882,3 +968,23 @@ impl Iterator for OrderCursor<'_> {
     }
 }
 impl ExactSizeIterator for OrderCursor<'_> {}
+
+#[test]
+fn a_removal_span_stops_at_a_stale_generation_or_a_marker() {
+    let mut order = CountedOrderTree::default();
+    let ids = (0..8).map(SlotId::initial).collect::<Vec<_>>();
+    for (i, &id) in ids.iter().enumerate() {
+        order
+            .insert_in_turn(i as u32, id, u32::from(i != 4))
+            .unwrap();
+    }
+    let stale = SlotId {
+        generation: ids[2].generation + 1,
+        ..ids[2]
+    };
+    assert_eq!(order.remove_rows(&[ids[1], stale]), Ok((1, 1)));
+    assert_eq!(order.remove_rows(&[stale]), Err(CoreFault::StaleBase));
+    assert_eq!(order.remove_rows(&[ids[2], ids[3], ids[5]]), Ok((1, 2)));
+    assert_eq!(order.select_logical(1), Ok(ids[4]));
+    assert_eq!(order.select_rendered(1), Ok((ids[5], 0)));
+}

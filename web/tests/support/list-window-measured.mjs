@@ -22,7 +22,7 @@ function travelSource(source, ordinary, port) {
   if (port === 'element') source = once(source, 'height=480 overflow-y="auto"', 'height=100 overflow-y="auto"');
   source = once(source, 'state count = 0', 'state count = 10');
   source = once(source, 'prepended = prepended + 12', 'prepended = prepended + 1');
-  const maximum = ordinary ? ' max-height=400' : '';
+  const maximum = ordinary ? ' min-height="0%"' : '';
   source = once(source, 'row height=96 gap=8', `row height=(position == 5 ? 400 : 100)${maximum} overflow="hidden" gap=8`);
   source = once(source, 'height=96 flex=1', 'height="100%" flex=1');
   return once(source, 'estimated-item-height=96', 'estimated-item-height=100');
@@ -98,7 +98,7 @@ export function measuredSource(source, selection, port) {
   }
   const height = first ? '(position == 0 ? 1200 : 64)' : deep ? '(position == 2 ? 1200 : 64)' :
     selection === '-approach-short' ? '(position == 0 ? 33 : 32)' : '(position == 0 ? 875 : 876)';
-  const maximum = ordinary ? ` max-height=${deep ? 1200 : 876}` : '';
+  const maximum = ordinary ? ' min-height="0%"' : '';
   source = once(source, 'row height=96 gap=8', `row height=${height}${maximum} overflow="hidden" gap=8`);
   source = once(source, 'height=96 flex=1', 'height="100%" flex=1');
   if (selection.startsWith('-deep-mixed')) source = source.trimEnd() + '\n' + [
@@ -450,6 +450,9 @@ function holdScrollEnd() {
   document.addEventListener('scrollend', event => {
     if (window.holdScrollEnd) event.stopImmediatePropagation();
   }, true);
+  addEventListener('scroll', event => {
+    if (window.holdScroll) event.stopImmediatePropagation();
+  }, true);
 }
 
 // A large scroll runs the band before paint, without requesting a frame.
@@ -588,12 +591,15 @@ async function edgeSequence(page, port, frames, scenario, settlesInside = false)
   await frames(page);
   const first = await sample();
   expect(first.edges, 'the first measured approach reports the end').toBe(1);
-  if (scenario === 'S6') {
+  if (scenario === 'S6' || scenario === 'S6-quiet') {
     await page.getByTestId(first.leading.key.replace('row-', 'detail-')).evaluate(link => link.click());
     await page.getByTestId('detail').waitFor();
+    // Chrome does not always send a scroll event when Back restores the document's position.
+    await page.evaluate(quiet => { window.holdScroll = quiet; }, scenario === 'S6-quiet');
     await page.goBack();
     await page.getByTestId(first.tail.key).waitFor();
     await frames(page);
+    await page.evaluate(() => { window.holdScroll = false; });
     const restored = await sample();
     expect(restored.offset, 'Back restores the previous offset').toBe(first.offset);
     console.info('WINDOW_EDGE_SEQUENCE=' + JSON.stringify({ scenario, port, reports: restored.edges, first, after: restored }));
@@ -687,7 +693,8 @@ async function edgeSequence(page, port, frames, scenario, settlesInside = false)
 
 async function approachWork(page, port, frames, size) {
   await prepare(page, port, size);
-  await page.setViewportSize({ width: 420, height: port === 'document' ? 120 : 160 });
+  // Chromium's wheel does not scroll an element in a window of 160 px, on any page.
+  await page.setViewportSize({ width: 420, height: port === 'document' ? 120 : 260 });
   if (port === 'element') await page.getByTestId('list').evaluate(list => { list.style.height = '120px'; });
   await frames(page);
   const list = page.getByTestId('list');
@@ -957,9 +964,9 @@ async function retryNextGesture(page, port, frames) {
   await page.setViewportSize({ width: 420, height: port === 'document' ? 100 : 160 });
   await frames(page);
   const initial = await portGeometry(page, port);
+  expect(initial.rail, 'the tall row is still at its estimate').toBe(1100);
   const sample = () => portGeometry(page, port);
   await refusalAttempts(page);
-  await page.evaluate(() => { window.holdRowMeasurements = 'row-20'; });
   await goTo(page, port, initial.railStart + 750, true);
   await frames(page);
   await page.evaluate(() => { window.holdScrollEnd = true; });
@@ -1156,8 +1163,10 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     }));
 
   const heldMeasurements = [pauseRowMeasurements, holdScrollEnd];
+  // A first paint can measure the tall row before the refused crossing begins.
+  const heldTail = [...heldMeasurements, () => { window.holdRowMeasurements = 'row-20'; }];
   function sequence(port, mode, scenario, change = html => html, suffix = '', settlesInside = false) {
-    const short = ['S1', 'S2', 'S3', 'S6', 'S7', 'S8', 'return'].includes(scenario);
+    const short = ['S1', 'S2', 'S3', 'S6', 'S6-quiet', 'S7', 'S8', 'return'].includes(scenario);
     const fixture = settlesInside ? '-edge-short-settled' : short ? '-edge-short-page' : '-edge-long-page';
     const name = '-' + scenario + suffix;
     changeDocument(port + '-' + mode + fixture, name, html => change(holdGrowingBand(html)));
@@ -1167,13 +1176,13 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     test(`scroll before append ${port} ${mode}`, () =>
       withPage(port, mode, page => scrollBeforeAppend(page, port, frames), '-scroll-before-append'));
     test(`retry next gesture ${port} ${mode}`, () =>
-      withPage(port, mode, page => retryNextGesture(page, port, frames), '-retry-next-gesture', heldMeasurements));
+      withPage(port, mode, page => retryNextGesture(page, port, frames), '-retry-next-gesture', heldTail));
     for (const kind of ['stepped', 'not-fit']) test(`width ${kind} crossing ${port} ${mode}`, () =>
       withPage(port, mode, page => widthApproach(page, port, frames, kind), '-approach-tall', holdScrollEnd));
   }
   for (const mode of ['release', 'development']) for (const port of ['element', 'document']) {
-    for (const scenario of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'return']) {
-      if ((scenario === 'S8' && port !== 'document') || (scenario === 'S11' && port !== 'element')) continue;
+    for (const scenario of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S6-quiet', 'S7', 'S8', 'S9', 'S10', 'S11', 'return']) {
+      if ((['S6-quiet', 'S8'].includes(scenario) && port !== 'document') || (scenario === 'S11' && port !== 'element')) continue;
       test(scenario === 'return' ? `${port} ${mode} a return to the measured end within one gesture` :
         `edge sequence ${scenario} on ${port} in ${mode}`, () => sequence(port, mode, scenario));
     }
@@ -1255,14 +1264,18 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
             '-approach-retry-ordinary', holdScrollEnd));
       }
     }
-    test(`${mode} ordinary list keeps its geometry after width, font and input`, async () => {
-      for (const input of [undefined, 'pixel', 'press', 'focus']) await withPage('element', mode,
-        page => deepReset(page, 'element', frames, 'width', { input, ordinary: true }), '-deep-ordinary', pauseRowMeasurements);
-      await withPage('element', mode, page => deepReset(page, 'element', frames, 'font', { ordinary: true }), '-deep-ordinary');
-      await withPage('element', mode, page => deepReset(page, 'element', frames, 'width', { first: true, ordinary: true }),
-        '-deep-first-ordinary', pauseRowMeasurements);
-      await withPage('element', mode, page => mixedPlacement(page, frames, true), '-deep-mixed-ordinary');
-    });
+    const geometry = `${mode} ordinary list keeps its geometry`;
+    for (const input of [undefined, 'pixel', 'press', 'focus'])
+      test(`${geometry} after width / ${input ?? 'no input'}`, () =>
+        withPage('element', mode, page => deepReset(page, 'element', frames, 'width', { input, ordinary: true }),
+          '-deep-ordinary', pauseRowMeasurements));
+    test(`${geometry} after font load`, () =>
+      withPage('element', mode, page => deepReset(page, 'element', frames, 'font', { ordinary: true }), '-deep-ordinary'));
+    test(`${geometry} after width on the first row`, () =>
+      withPage('element', mode, page => deepReset(page, 'element', frames, 'width', { first: true, ordinary: true }),
+        '-deep-first-ordinary', pauseRowMeasurements));
+    test(`${geometry} with mixed placement`, () =>
+      withPage('element', mode, page => mixedPlacement(page, frames, true), '-deep-mixed-ordinary'));
   }
   const neverReport = html => once(html, 'if(within&&armed){armed=false;', 'if(false){armed=false;');
   const alwaysReport = html => once(html, 'if(within&&armed){armed=false;', 'if(true){armed=false;');
@@ -1298,7 +1311,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     ]) {
       const suffix = '-' + control + '-' + name.replaceAll(' ', '-');
       changeDocument('element-release' + fixture, suffix, html => change(probe(html)));
-      const result = withPage('element', 'release', run, fixture + suffix, heldMeasurements);
+      const result = withPage('element', 'release', run, fixture + suffix, name === 'new gesture' ? heldTail : heldMeasurements);
       if (reading) expect(await failure(result)).toMatch(new RegExp(reading));
       else await result;
     }

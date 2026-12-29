@@ -1,12 +1,48 @@
 //! Desktop input stays live while the app has a pinned preference.
 use super::{worker::Action, Sender};
-use crate::paint::Palette;
-use gtk4::{gio, glib, prelude::*, Settings, Window};
+use crate::{host::WindowFacts, paint::Palette};
+use exact_plan::pointers::{FINGER, MOUSE};
+use gtk4::{gdk, gio, glib, prelude::*, Settings, Window};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct System {
     pub dark: bool,
     pub accent: Option<u32>,
+    /// The person turned the desktop's animations off.
+    pub reduced: bool,
+    /// The bits of `exact_plan::pointers`; none when the desktop names no device.
+    pub pointers: u32,
+}
+
+/// What the window tells its app beside its size.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Seen {
+    pub system: System,
+    /// The window fills its display.
+    pub full: bool,
+    /// How far the window has scrolled its page to the right and down.
+    pub page: [f32; 2],
+}
+
+impl Seen {
+    pub fn hear(&mut self, action: &Action) {
+        match *action {
+            Action::Appearance(system) => self.system = system,
+            Action::Screen(full) => self.full = full,
+            Action::Page(at) => self.page = at,
+            _ => {}
+        }
+    }
+
+    pub fn facts(self) -> WindowFacts {
+        WindowFacts {
+            full: self.full,
+            dark: self.system.dark,
+            reduced: self.system.reduced,
+            pointers: self.system.pointers,
+            page: self.page,
+        }
+    }
 }
 
 pub(super) fn resolve(preference: u8, system: System) -> Palette {
@@ -46,9 +82,31 @@ fn dark(gtk: &Settings, desktop: Option<&gio::Settings>) -> bool {
         })
 }
 
+/// What each device adds to the pointers at hand. X always has a pointer of its own for tests,
+/// which is no device.
+fn pointers(devices: impl IntoIterator<Item = (gdk::InputSource, bool)>) -> u32 {
+    use gdk::InputSource as Source;
+    let bits = devices.into_iter().map(|device| match device {
+        (Source::Touchscreen, _) => FINGER,
+        (Source::Mouse | Source::Touchpad | Source::Trackpoint, false) => MOUSE,
+        _ => 0,
+    });
+    bits.fold(0, |all, bit| all | bit)
+}
+
+fn at_hand(window: &Window) -> u32 {
+    let seat = gtk4::prelude::WidgetExt::display(window).default_seat();
+    let devices = seat.map(|seat| seat.devices(gdk::SeatCapabilities::ALL_POINTING));
+    pointers(devices.into_iter().flatten().map(|device| {
+        let test = device.name().contains("XTEST");
+        (device.source(), test)
+    }))
+}
+
 pub(super) struct Watch {
     gtk: Settings,
-    signals: Option<[glib::SignalHandlerId; 2]>,
+    seat: Option<(gdk::Seat, [glib::SignalHandlerId; 2])>,
+    signals: Option<[glib::SignalHandlerId; 3]>,
     desktop: Option<(gio::Settings, glib::SignalHandlerId)>,
 }
 
@@ -66,6 +124,8 @@ fn read(window: &Window, desktop: Option<&gio::Settings>) -> System {
     System {
         dark: dark(&window.settings(), desktop),
         accent,
+        reduced: !window.settings().is_gtk_enable_animations(),
+        pointers: at_hand(window),
     }
 }
 
@@ -91,7 +151,22 @@ impl Watch {
             let os = desktop.clone();
             move |_: &Settings| changed(os.as_ref())
         };
+        let seat = gtk4::prelude::WidgetExt::display(window)
+            .default_seat()
+            .map(|seat| {
+                let changed = changed.clone();
+                let os = desktop.clone();
+                // A seat may still list a device while it says that it left.
+                let later = move |_: &gdk::Seat, _: &gdk::Device| {
+                    let (changed, os) = (changed.clone(), os.clone());
+                    glib::idle_add_local_once(move || changed(os.as_ref()));
+                };
+                let added = seat.connect_device_added(later.clone());
+                let removed = seat.connect_device_removed(later);
+                (seat, [added, removed])
+            });
         let theme = gtk.connect_gtk_theme_name_notify(update.clone());
+        let moves = gtk.connect_gtk_enable_animations_notify(update.clone());
         let prefer = gtk.connect_gtk_application_prefer_dark_theme_notify(update);
         let desktop = desktop.map(|os| {
             let id = os.connect_changed(Some("color-scheme"), move |os, _| changed(Some(os)));
@@ -103,7 +178,8 @@ impl Watch {
         }
         Self {
             gtk,
-            signals: Some([theme, prefer]),
+            seat,
+            signals: Some([theme, moves, prefer]),
             desktop,
         }
     }
@@ -116,8 +192,30 @@ impl Drop for Watch {
                 self.gtk.disconnect(id);
             }
         }
+        if let Some((seat, signals)) = self.seat.take() {
+            for id in signals {
+                seat.disconnect(id);
+            }
+        }
         if let Some((os, id)) = self.desktop.take() {
             os.disconnect(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gdk::InputSource as Source;
+
+    #[test]
+    fn each_device_adds_its_pointer() {
+        let (touch, mouse) = ((Source::Touchscreen, false), (Source::Mouse, false));
+        assert_eq!(pointers([touch]), FINGER);
+        assert_eq!(pointers([mouse]), MOUSE);
+        assert_eq!(pointers([(Source::Touchpad, false)]), MOUSE);
+        assert_eq!(pointers([touch, mouse]), FINGER | MOUSE);
+        assert_eq!(pointers([touch, (Source::Mouse, true)]), FINGER);
+        assert_eq!(pointers([(Source::Keyboard, false)]), 0);
     }
 }

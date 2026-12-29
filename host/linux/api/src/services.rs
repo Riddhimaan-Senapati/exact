@@ -1,13 +1,7 @@
 //! Select a GTK resource presenter from the complete plan (LLP 1231.000 D30).
 use super::*;
 
-pub fn needs_clock(plan: &Plan) -> bool {
-    exact_origin_state::time::reads_wall_clock(plan)
-        || plan
-            .bindings
-            .iter()
-            .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Datetime as u16)
-}
+pub use origin::needs_clock;
 
 /// A read of exactActivities never grants authority to send.
 pub fn sends(plan: &Plan) -> bool {
@@ -55,6 +49,7 @@ pub(super) fn check(app: &App, plan: &Plan) -> Result<bool, String> {
         Some(Payload::Activities(_)) => {}
         #[cfg(feature = "activity-queries")]
         Some(Payload::ActivityQueries(..)) => {}
+        None => return Ok(clock(app, plan)),
         _ => return Ok(false),
     }
     let provider = app.provider(plan);
@@ -64,7 +59,12 @@ pub(super) fn check(app: &App, plan: &Plan) -> Result<bool, String> {
     } else {
         provider
     };
-    if select(plan) != Some(provider) {
+    let base = match provider {
+        // Its window also shows untimed build facts.
+        Provider::TimedCommands if !needs_clock(plan) => Provider::Facts,
+        _ => provider.base(),
+    };
+    if select(plan) != Some(base) {
         return Err("Linux presenter does not match the plan's services".into());
     }
     Ok(needs_clock(plan))

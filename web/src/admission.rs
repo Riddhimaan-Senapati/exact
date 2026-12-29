@@ -8,50 +8,83 @@ use exact_diag::Diagnostic;
 use std::path::Path;
 
 use crate::{
-    diagnostic::{refusal, STATIC},
+    diagnostic::{input_error, refusal, unsupported, STATIC},
     provenance,
 };
 
-/// Check a saved or unsaved Contract entry with the release web publisher.
+/// Check a saved or unsaved Contract entry with the web publisher.
 pub fn check_source(entry: &Path, source: &str) -> Vec<Diagnostic> {
     let mut session = contract::CompileSession::new();
     session.set_contract_overlay(entry, source);
     check_session(entry, &mut session)
 }
 
-/// Run web admission against the editor's entry and imported buffers.
+/// Run web admission against the editor's entry and imported buffers. The development page keeps
+/// parts that a release leaves out, so it can refuse an app that a release accepts.
 pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Vec<Diagnostic> {
+    let refused = |finding: &Diagnostic| finding.severity == exact_diag::Severity::Error;
+    let mut findings = check_build(entry, session, false);
+    if !findings.iter().any(refused) {
+        findings.extend(
+            check_build(entry, session, true)
+                .into_iter()
+                .filter(refused),
+        );
+    }
+    findings
+}
+
+fn check_build(
+    entry: &Path,
+    session: &mut contract::CompileSession,
+    development: bool,
+) -> Vec<Diagnostic> {
     let app = entry.parent().unwrap_or(Path::new("."));
     // The publisher uses a canonical root. The overlay itself may not exist on disk.
     let root = app.canonicalize().unwrap_or_else(|_| app.to_owned());
     let path = entry.file_name().map(|name| root.join(name));
     let entry = path.as_deref().unwrap_or(entry);
-    let compiled = match session.compile_path_mapped_with_omissions(entry, false) {
+    let compiled = match session.compile_path_mapped_with_omissions(entry, development) {
         Ok(compiled) => compiled,
         Err(errors) => {
             return errors
                 .into_iter()
-                .map(|e| compile_refusal(e, entry, &root))
+                .map(|e| crate::diagnostic::compiler_refusal(e, entry, &root, Some(session)))
                 .collect()
         }
     };
     let options = crate::Build {
         app: root.clone(),
         out: Default::default(),
-        development: false,
+        development,
         fragment: None,
     };
-    let mut findings =
-        match crate::prepare_checked(&options, &mut Default::default(), Some(&compiled)) {
-            Err(errors) => errors,
-            Ok(prepared) => {
-                return prepared
-                    .warnings
-                    .into_iter()
-                    .filter(|w| w.id == crate::app_data::types::SKIPPED.name)
-                    .collect()
-            }
-        };
+    let mut census = crate::census::Census::default();
+    census.check_only = true;
+    let mut findings = match crate::prepare_checked(&options, &mut census, Some(&compiled)) {
+        Err(errors) => errors,
+        Ok(prepared) => prepared
+            .warnings
+            .into_iter()
+            .filter(|w| {
+                w.id == crate::app_data::types::SKIPPED.name
+                    || w.id == crate::diagnostic::SHARE_TARGET.name
+                    || w.id == crate::diagnostic::MOTION_IGNORED.name
+                    || w.id == crate::diagnostic::REPEATED_SHEET.name
+                    || w.id == crate::diagnostic::CANVAS_KEYBOARD.name
+                    || w.id == crate::diagnostic::KEPT_OFF.name
+            })
+            .collect(),
+    };
+    let manifest = compiled.1.admitted_manifest();
+    if manifest.is_some_and(|(manifest, _)| manifest.json["multiTouchWorlds"].get(0).is_some()) {
+        let message = "`multiTouchWorlds` in app.json has no effect on web. Set `multiTouch: true` in the game's page.mjs for the web.";
+        let warning = Diagnostic::new(exact_diag::ids::CHECK_WARNING, message);
+        findings.push(warning.actual("multiTouchWorlds"));
+    }
+    if findings.is_empty() {
+        return findings;
+    }
 
     // Published provenance includes the app directory. The check API returns
     // paths within the app, including sources supplied by an editor overlay.
@@ -66,10 +99,11 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
             ))
         })
         .collect();
-    for range in findings
-        .iter_mut()
-        .filter_map(|finding| finding.range.as_mut())
-    {
+    for range in findings.iter_mut().flat_map(|f| {
+        f.range
+            .iter_mut()
+            .chain(f.related.iter_mut().map(|r| &mut r.range))
+    }) {
         if let Some(relative) = sources.get(Path::new(&range.file)) {
             range.file = relative.to_string_lossy().into_owned();
         }
@@ -84,51 +118,16 @@ enum Source<'a> {
 
 pub(crate) fn authored_account(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
     if let Some((message, fix)) = contract::Manifest::web_account_refusal(manifest) {
-        return Err(refusal(STATIC, message, fix).into());
+        return Err(unsupported(message, fix));
     }
     Ok(())
-}
-
-pub(crate) fn compile_refusal(e: contract::CompileError, entry: &Path, app: &Path) -> Diagnostic {
-    if e.id == "target-account-unsupported" {
-        for fix in [contract::WEB_FIX, contract::WEB_PATHS] {
-            if let Some(message) = e.message.strip_suffix(&format!(". {fix}")) {
-                return refusal(STATIC, message, fix);
-            }
-        }
-        return refusal(STATIC, &e.message, contract::WEB_FIX);
-    }
-    if e.id != "app-auth-required" {
-        return crate::diagnostic::compiler_refusal(e, entry, app);
-    }
-    let mut d = account_refusal(e.auth_required_construct().unwrap_or(&e.message), None);
-    let file = e.file.as_deref().unwrap_or(entry);
-    if let Ok(text) = std::fs::read_to_string(file) {
-        let start = text
-            .split_inclusive('\n')
-            .take(e.span.line.saturating_sub(1) as usize)
-            .map(str::len)
-            .sum::<usize>();
-        d.range = Some(exact_diag::Range::in_text(
-            file.strip_prefix(app).unwrap_or(file).to_string_lossy(),
-            &text,
-            start + e.span.col.saturating_sub(1) as usize,
-            start + e.span.end_col.saturating_sub(1) as usize,
-        ));
-    }
-    d
 }
 
 pub(crate) fn authored_data(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
     if let Some(words) = manifest["data"].as_array() {
         for word in words.iter().filter_map(serde_json::Value::as_str) {
-            crate::projection::props::data_name(word).map_err(|why| {
-                refusal(
-                    crate::diagnostic::INPUT,
-                    why,
-                    "Rename the word in app.json and Contract",
-                )
-            })?;
+            crate::projection::props::data_name(word)
+                .map_err(input_error("Rename the word in app.json and Contract"))?;
         }
     }
     Ok(())
@@ -144,18 +143,13 @@ pub(crate) fn snapshot_data(
     use crate::projection::props;
 
     let mut selected = Plan::new(plan);
-    selected.facts.route_arms = Some(crate::regions::selection(plan, runner));
+    selected.facts.route_arms = Some(crate::regions::selection(plan, runner)).into();
     for (site, node) in plan.nodes.iter().enumerate() {
         if !crate::regions::included(&selected, node.parent, node.arm) {
             continue;
         }
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(props::dataset)
-        {
-            let scope = props::site_scope(plan, node.parent, node.arm);
+        for binding in crate::plan::bindings(plan, &node).filter(props::dataset) {
+            let scope = crate::expr::Scope::at_arm(plan, node.arm);
             let diagnostic = |why: String| {
                 let mut diagnostic = refusal(
                     STATIC,
@@ -196,13 +190,10 @@ pub(crate) fn omit_native_hatch_props(plan: &mut exact_plan::Plan) {
     }
     let mut omitted = Vec::new();
     for node in plan.nodes.iter() {
-        let hatch = node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .find(props::hatch);
+        let hatch = crate::plan::bindings(plan, &node).find(props::hatch);
         if let Some(hatch) = hatch.filter(|h| {
-            props::hatch_word(plan, h.expr).is_some_and(|word| !plan.handles_hatch(word, "web"))
+            crate::plan::literal_string(plan, h.expr)
+                .is_some_and(|word| !plan.handles_hatch(word, "web"))
         }) {
             for id in node.bindings.iter() {
                 let binding = plan.binding(id);
@@ -219,22 +210,147 @@ pub(crate) fn omit_native_hatch_props(plan: &mut exact_plan::Plan) {
     }
 }
 
-fn authored_hatches(
+fn can_paint_progressive_blur(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use exact_kernel_style::PropId;
+    let Some(material) = crate::plan::first_prop(plan, node, PropId::BackgroundMaterial) else {
+        return false;
+    };
+    if let Some(value) = crate::bindings::fixed_value(plan, material.expr) {
+        return value.as_str() == Some("progressive-blur");
+    }
+    let mut scope = crate::expr::Scope::at_arm(plan, node.arm);
+    scope.validate_only = true;
+    let mut blur = false;
+    // Leave an unbounded material to the material writer's own diagnostic.
+    let values = crate::expr::finite(plan, material.expr, &scope, &mut |value| {
+        blur |= value.as_str() == Some("progressive-blur");
+        Ok(String::new())
+    });
+    values.is_err() || blur
+}
+
+fn authored_nodes(
     plan: &Plan,
     manifest: &serde_json::Value,
     map: &contract::SourceMap,
     app: &Path,
     census: &mut crate::census::Census,
 ) {
+    use crate::plan::{first_prop, scalar_literal};
     use crate::projection::props;
+    use exact_kernel_style::{NodeType, PropId};
     for (site, node) in plan.view_nodes() {
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(props::hatch)
+        if exact_core_plan::native_tables::is_audio(plan, &node) {
+            for (id, name) in [
+                (PropId::StartTime, "startTime"),
+                (PropId::EndTime, "endTime"),
+            ] {
+                if let Some(binding) = first_prop(plan, &node, id) {
+                    let mut diagnostic = refusal(
+                        STATIC,
+                        format!("Audio `{name}` requires a standalone iOS app."),
+                        format!("Remove `{name}` from the audio"),
+                    );
+                    diagnostic.range =
+                        provenance::binding(map, site, &binding, app).map(|(_, range)| range);
+                    census.record_refusal(format!("node:{site}:{name}"), diagnostic);
+                }
+            }
+        }
+        if let Some(binding) = first_prop(plan, &node, PropId::NavigationDetent) {
+            if !exact_core_plan::native_tables::names_known_stops(plan, &node, &binding) {
+                let mut diagnostic = refusal(
+                    STATIC,
+                    "`navigationDetent` names a height that the sheet’s route does not declare.",
+                    "In every branch, name one or more heights of the route’s `detents`, spelled as there and each once",
+                );
+                diagnostic.range =
+                    provenance::binding(map, site, &binding, app).map(|(_, range)| range);
+                census.record_refusal(format!("node:{site}:navigationDetent"), diagnostic);
+            }
+        }
+        if node.node_type == NodeType::TextInput as u8 {
+            if let Err(why) = props::password_type(plan, site) {
+                let mut diagnostic = refusal(
+                    crate::diagnostic::INPUT,
+                    why,
+                    r#"Use a constant type or choose between "text" and "password""#,
+                );
+                diagnostic.range = first_prop(plan, &node, PropId::Type)
+                    .and_then(|b| provenance::binding(map, site, &b, app).map(|(_, range)| range))
+                    .or_else(|| provenance::range(map, site, app).ok());
+                census.record_refusal(format!("node:{site}"), diagnostic);
+            }
+        }
+        if node.node_type == NodeType::List as u8
+            && first_prop(plan, &node, PropId::Virtualized)
+                .and_then(|b| scalar_literal(plan, b.expr))
+                == Some(exact_plan::Value::Bool(true))
+            && crate::css_sheet::fixed_ancestors(plan).contains(&exact_plan::NodesId(site as u32))
         {
-            let word = props::hatch_word(plan, binding.expr);
+            let mut diagnostic = refusal(
+                crate::diagnostic::INPUT,
+                "A virtualized row moves with its window. Put the fixed box outside the `list`.",
+                "Move the box beside the virtualized list",
+            );
+            diagnostic.range = provenance::range(map, site, app).ok();
+            census.record_refusal(format!("node:{site}"), diagnostic);
+        }
+        if let Some([why, fix]) = crate::swipes::refusal(plan, &node) {
+            let mut diagnostic = refusal(STATIC, why, fix);
+            diagnostic.range = provenance::range(map, site, app).ok();
+            census.record_refusal(format!("node:{site}"), diagnostic);
+        }
+        if let Some(why) = crate::list_window::end_refusal(plan, exact_plan::NodesId(site as u32)) {
+            let mut diagnostic = refusal(
+                crate::diagnostic::INPUT,
+                why,
+                "Use a `list virtualized=true` with a height, or with `flex=1 min-height=0`, and one keyed row",
+            );
+            diagnostic.range = provenance::range(map, site, app).ok();
+            census.record_refusal(format!("node:{site}"), diagnostic);
+        }
+        for index in node.bindings.iter() {
+            let binding = plan.binding(index);
+            if crate::grouped::is_prop(&binding, PropId::Id)
+                && props::idref::reserved_alert_id(plan, site, binding.expr)
+            {
+                census.record_refusal(
+                    format!("binding:{}", index.0),
+                    refusal(
+                        STATIC,
+                        format!(
+                            "An id beginning with `{}` is reserved for alert titles and messages",
+                            props::idref::ALERT_PREFIX
+                        ),
+                        "Choose a different prefix for the id and its references",
+                    ),
+                );
+            }
+            if crate::grouped::is_prop(&binding, PropId::ProgressiveBlurRadius)
+                && !can_paint_progressive_blur(plan, &node)
+            {
+                census.record_refusal(
+                    format!("binding:{}", index.0),
+                    refusal(
+                        STATIC,
+                        r#"progressiveBlurRadius needs backgroundMaterial="progressive-blur" on the same box"#,
+                        "Set the material or remove progressiveBlurRadius",
+                    ),
+                );
+            }
+            if crate::grouped::is_prop(&binding, PropId::SharedElement) {
+                if let Some([why, fix]) =
+                    crate::routes::slide::shared_refusal(plan, exact_plan::NodesId(site as u32))
+                {
+                    census
+                        .record_refusal(format!("binding:{}", index.0), refusal(STATIC, why, fix));
+                }
+            }
+            if !props::hatch(&binding) {
+                continue;
+            }
+            let word = crate::plan::literal_string(plan, binding.expr);
             let (message, fix) = match word {
                 Some(word) if plan.handles_hatch(word, "web") => {
                     let hosts = manifest["hatches"]
@@ -260,10 +376,7 @@ fn authored_hatches(
             };
             let mut diagnostic = refusal(STATIC, message, fix);
             diagnostic.range = provenance::range(map, site, app).ok();
-            census.refusals.insert(
-                (format!("node:{site}"), diagnostic.message.clone(), None),
-                diagnostic,
-            );
+            census.record_refusal(format!("node:{site}"), diagnostic);
         }
     }
 }
@@ -274,10 +387,11 @@ pub(crate) fn admit(
     map: &contract::SourceMap,
     app: &Path,
     snapshot: bool,
-    style_candidate: bool,
+    turn_candidate: bool,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
-    authored_hatches(plan, manifest, map, app, census);
+    authored_nodes(plan, manifest, map, app, census);
+    crate::head::admit(plan, map, app, census);
     crate::projection::styles::control_paint(plan, census)
         .map_err(|(site, why)| reject(&why, Some(Source::Node(site)), map, app))?;
     if let Err((name, why)) =
@@ -288,25 +402,45 @@ pub(crate) fn admit(
         return Err(diagnostic.into());
     }
     let live = crate::resource::live(plan, snapshot);
-    if !live && (snapshot || !style_candidate) {
+    if !live && (snapshot || !turn_candidate) {
         admit_static(plan, map, app, census)?;
     }
-    let unsupported_surface = plan.view_nodes().find_map(|(id, n)| {
-        (n.surface.is_some()
-            && ((snapshot || census.fragment.is_some())
-                || (!plan.facts.drawings.admits(plan, &n) && !plan.facts.worlds.admits(plan, &n))))
-        .then_some(id)
-    });
+    for (site, node) in plan.view_nodes() {
+        let Some(surface) = node.surface else {
+            continue;
+        };
+        let why = match crate::projection::nodes::undrawn(plan, &node) {
+            Some(why) => why,
+            None if snapshot || census.fragment.is_some() => {
+                let name = plan.str(plan.surface(surface).name);
+                format!("surface {name:?} needs a live standalone document")
+            }
+            None => continue,
+        };
+        let mut diagnostic = refusal(
+            STATIC,
+            why,
+            "Give the surface a drawer or remove its canvas",
+        );
+        diagnostic.range = provenance::range(map, site, app).ok();
+        census.record_refusal(format!("node:{site}"), diagnostic);
+    }
     let standalone = !snapshot && census.fragment.is_none() && census.embed.is_none();
-    let mut missing_resource = None;
+    if !standalone && crate::commands::selected(plan).locale {
+        return Err(refusal(
+            STATIC,
+            "setLocale needs a live standalone document",
+            "Remove setLocale or publish a standalone page without snapshots",
+        )
+        .into());
+    }
     let mut delivery = None;
+    let mut unsupplied_record = None;
     if live {
         for row in &plan.resources {
             let source = plan.str(row.source);
-            if crate::resource::sources::platform(plan, row)
-                || crate::world::resource(plan, row)
+            if crate::resource::sources::bypasses_request(plan, row)
                 || crate::modules::resource(plan, row)
-                || crate::app_data::esm::resource(plan, row)
                 || plan.fetch_named(source).is_some()
             {
                 continue;
@@ -316,66 +450,67 @@ pub(crate) fn admit(
                 delivery.get_or_insert(name);
                 continue;
             }
-            missing_resource.get_or_insert(name);
+            if source == exact_plan_analysis::surface_record::SOURCE {
+                unsupplied_record.get_or_insert(name);
+                continue;
+            }
+            let repair = exact_core_plan::lists::repair_for(&format!("resource.{source}"));
+            let mut diagnostic = refusal(
+                STATIC,
+                format!("`{name}` reads `{source}`, which the web does not provide"),
+                match repair {
+                    Some(repair) => format!("Remove the resource `{name}`. {repair}"),
+                    None => format!("Remove the resource `{name}`"),
+                },
+            );
+            diagnostic.range = provenance::declared(map, name, app).ok().flatten();
+            census.record_refusal("plan:resource", diagnostic);
         }
     }
     let requirements = [
         (
             !standalone && crate::commands::selected(plan).root_font,
             "setRootFontSize on a live standalone document",
-            None,
         ),
         (
             !standalone && crate::commands::selected(plan).scheme,
             "setScheme on a live standalone document",
-            None,
-        ),
-        (
-            missing_resource.is_some(),
-            "a resource answer or refresh",
-            missing_resource.map(Source::Declaration),
         ),
         (
             clock::requirement(plan, snapshot).is_some(),
             clock::requirement(plan, snapshot).unwrap_or("a timer"),
-            None,
         ),
-        (!plan.sequences.is_empty(), "a sequence clock", None),
+        (!plan.sequences.is_empty(), "a sequence clock"),
         (
             !plan.module_events.is_empty() && !plan.facts.modules.enabled(),
             "a module event",
-            None,
-        ),
-        (
-            unsupported_surface.is_some(),
-            "a drawing surface",
-            unsupported_surface.map(Source::Node),
         ),
         (
             !plan.faces.is_empty() && (census.fragment.is_some() || census.embed.is_some()),
             "an external font in an embedded document",
-            None,
         ),
         (
             !plan.keyframes.is_empty() && census.fragment.is_some(),
             "standalone document scope for CSS keyframes",
-            None,
         ),
     ];
-    for (needed, requirement, source) in requirements {
+    for (needed, requirement) in requirements {
         if needed {
-            let d = reject(requirement, source, map, app);
-            census
-                .refusals
-                .insert(("plan:requirement".into(), d.message.clone(), None), d);
+            let d = reject(requirement, None, map, app);
+            census.record_refusal("plan:requirement", d);
         }
     }
-    if let Some(name) = delivery {
-        let mut diagnostic = refusal(
-            STATIC,
-            format!("The web target does not support `exactDelivery()` for resource `{name}`"),
-            format!("Remove `{name}` and its reads from the web app, or build for a native host"),
-        );
+    let host_record = delivery.map(|name| (
+        name,
+        format!("The web target cannot publish this `exactDelivery()` shape or lifetime for resource `{name}`"),
+        format!("Remove `{name}` or use a fixed record with version, buildNumber or production"),
+    )).or_else(|| unsupplied_record.map(|name| (
+        name,
+        format!("Nothing in this app supplies the `exactSurface` record for resource `{name}`"),
+        "For a game, declare the canvas surface in app.json \"worlds\". For a page with no canvas, declared worlds or account sign-in, add modules/web/index.mjs with \"modules\": [\"app-sources\"] and publish a live standalone document".into(),
+    )));
+    if let Some((name, message, fix)) = host_record {
+        let mut diagnostic = refusal(STATIC, message, fix);
         match provenance::declared(map, name, app) {
             Ok(range) => diagnostic.range = range,
             Err(error) => diagnostic.message.push_str(&format!(". {error}")),
@@ -389,28 +524,60 @@ pub(crate) fn admit(
     }
 }
 
+/// These features can update a route without navigation.
+pub(crate) fn live(plan: &Plan) -> bool {
+    clock::enabled(plan)
+        || crate::live_reads::enabled(plan)
+        || !plan.conditional_mutations().is_empty()
+        || auth::declared(plan)
+        || crate::texts::enabled(plan)
+        || crate::commands::selected(plan).locale
+}
+
 pub(crate) fn account_sources(
     plan: &exact_plan::Plan,
     map: &contract::SourceMap,
     app: &Path,
     manifest: &serde_json::Value,
 ) -> Result<(), Box<Diagnostic>> {
+    // Without an account operation the page carries no account runtime and sends no cookie.
+    let Some(name) = plan.account_call() else {
+        return Ok(());
+    };
     if matches!(contract::web_auth(manifest), Ok(Some(_))) {
+        // The runtime sets the login generation itself, on requests whose answers it can check
+        // (LLP 1172.009 E5).
+        if plan.fetches.iter().any(|f| {
+            plan.fetch_parts(f.headers)
+                .any(|(name, _)| name.eq_ignore_ascii_case("Exact-Login"))
+        }) {
+            return Err(unsupported(
+                "the `Exact-Login` header is reserved: `auth.web` sets it on every request to the account origin",
+                "Remove the `Exact-Login` header from the source",
+            ));
+        }
+        if manifest
+            .get("event_streams")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|streams| !streams.is_empty())
+        {
+            return Err(unsupported(
+                "`event_streams` cannot confirm `Exact-Login`, which `auth.web` requires of every answer",
+                "Remove `event_streams`, or read the same data through a declared HTTP source",
+            ));
+        }
         return Ok(());
     }
-    if let Some(name) = plan.account_call() {
-        let range = plan
-            .resources
-            .iter()
-            .find(|r| plan.str(r.source) == name)
-            .and_then(|r| {
-                provenance::declared(map, plan.str(r.name), app)
-                    .ok()
-                    .flatten()
-            });
-        return Err(account_refusal(&format!("`{name}`"), range).into());
-    }
-    Ok(())
+    let range = plan
+        .resources
+        .iter()
+        .find(|r| plan.str(r.source) == name)
+        .and_then(|r| {
+            provenance::declared(map, plan.str(r.name), app)
+                .ok()
+                .flatten()
+        });
+    Err(account_refusal(&format!("`{name}`"), range).into())
 }
 
 pub(crate) fn account_refusal(name: &str, range: Option<exact_diag::Range>) -> Diagnostic {
@@ -423,40 +590,47 @@ pub(crate) fn account_refusal(name: &str, range: Option<exact_diag::Range>) -> D
     diagnostic
 }
 
+/// Whether a loop repeats a site that answers events or changes with the state. On a route with its
+/// own local actions, only what those write changes.
+pub(crate) fn repeats_active(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    let active = || {
+        !node.handlers.is_empty()
+            || crate::plan::bindings(plan, node).any(|b| {
+                !crate::projection::props::fixed_markup(plan, node, &b)
+                    && crate::active::reads_changing_state(plan, b.expr)
+                    && (!plan.facts.local_actions || crate::active::depends_on_route(plan, b.expr))
+            })
+    };
+    plan.repeated(node.arm) && active() && !crate::bindings::dead_length_site(plan, node)
+}
+
 pub(crate) fn admit_static(
     plan: &Plan,
     map: &contract::SourceMap,
     app: &Path,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
+    let routed = plan.router.map(|_| plan.unselected());
     for (site, node) in plan.view_nodes() {
-        let active = !node.handlers.is_empty()
-            || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-                !crate::projection::props::inert_binding(&b)
-                    && !crate::projection::props::dataset(&b)
-                    && !crate::bindings::fixed_style(plan, &b)
-                    && crate::active::reads_state(plan, b.expr)
-            });
-        if active
-            && repeated(plan, node.parent, node.arm)
-            && !crate::bindings::dead_length_site(plan, &node)
-        {
+        if plan.facts.route_arms.is_some() && !crate::regions::emitted_node(plan, &node) {
+            continue;
+        }
+        if let Some(probe) = &routed {
+            crate::bindings::styles::static_route_lengths(probe, &node, census);
+        }
+        if repeats_active(plan, &node) {
             let d = refusal(
                 crate::diagnostic::REPEATED,
                 format!("Node {site} is an active site inside a repeated region"),
                 "Move the active site outside the loop, or add per-instance active lowering",
             )
             .range(provenance::range(map, site, app).map_err(|e| reject(&e, None, map, app))?);
-            census
-                .refusals
-                .insert((format!("node:{site}"), d.message.clone(), None), d);
+            census.record_refusal(format!("node:{site}"), d);
         }
     }
     if crate::active::changing_regions(plan) {
         let d = reject("mutable region structure", None, map, app);
-        census
-            .refusals
-            .insert(("plan:region".into(), d.message.clone(), None), d);
+        census.record_refusal("plan:region", d);
     }
     for resource in &plan.resources {
         if crate::active::resource_inputs(plan, resource)
@@ -468,9 +642,7 @@ pub(crate) fn admit_static(
                 map,
                 app,
             );
-            census
-                .refusals
-                .insert(("plan:resource".into(), d.message.clone(), None), d);
+            census.record_refusal("plan:resource", d);
         }
     }
     Ok(())
@@ -504,21 +676,10 @@ fn reject(
     d
 }
 
-// A loop may enclose ordinary nodes and conditional regions before the active site.
-pub(crate) fn repeated(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> bool {
-    parent.is_some_and(|id| {
-        let node = plan.node(id);
-        repeated(plan, node.parent, node.arm)
-    }) || arm.is_some_and(|id| {
-        let region = &plan.regions[plan.arms[id.0 as usize].region.0 as usize];
-        region.kind == exact_plan::RegionKind::Each || repeated(plan, region.parent, region.arm)
-    })
-}
-
 #[cfg(test)]
 #[path = "../tests/support/hatch-plan.rs"]
 mod hatch_plan_tests;
+
+#[cfg(test)]
+#[path = "labelled_by_tests.rs"]
+mod labelled_by;

@@ -109,6 +109,8 @@ pub(super) struct Slot {
 pub(super) struct Shared {
     #[cfg(debug_assertions)]
     pub(super) link_created_on: std::sync::OnceLock<std::thread::ThreadId>,
+    #[cfg(debug_assertions)]
+    pub(super) qos: std::sync::OnceLock<u32>,
     slot: Mutex<Slot>,
     arrived: Condvar,
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -153,7 +155,7 @@ impl Shared {
         let now_ns = ffi::host_time_ns();
         let mut slot = self.slot();
         let fresh = Pending { drawable, update };
-        let mut released = Vec::with_capacity(2);
+        let mut released: [Option<Pending>; 2] = [None, None];
         let mut pause = false;
         let mut stored = false;
         #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -161,10 +163,10 @@ impl Shared {
         #[cfg(not(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions)))]
         let drops_paused = true;
         if slot.paused && drops_paused {
-            released.push(fresh);
+            released[0] = Some(fresh);
             pause = true;
         } else if slot.stopping || slot.generation != generation {
-            released.push(fresh);
+            released[0] = Some(fresh);
         } else {
             slot.awaiting_resize = false;
             slot.delivered += 1;
@@ -175,10 +177,10 @@ impl Shared {
             } else {
                 0
             };
-            released.extend(slot.pending.replace(Pending { update, ..fresh }));
+            released[0] = slot.pending.replace(Pending { update, ..fresh });
             pause = slot.idle >= IDLE_UPDATES;
             if pause {
-                released.extend(slot.pending.take());
+                released[1] = slot.pending.take();
                 slot.paused = true;
             } else {
                 stored = true;
@@ -687,6 +689,11 @@ impl PacingProbe {
                 .get()
                 .is_some_and(|id| Some(*id) == self.pacing_thread)
         })
+    }
+
+    /// The pacing thread's quality of service, a class in `<sys/qos.h>`.
+    pub fn qos(&self) -> Option<u32> {
+        self.shared.upgrade()?.qos.get().copied()
     }
 
     /// How many of the pacing state, its pending drawable and the link are alive.

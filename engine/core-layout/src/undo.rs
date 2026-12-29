@@ -1,8 +1,6 @@
-use super::{NodeMeta, SlotId};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-use exact_layout::{FragmentArena, NodeKey, Solver};
+use super::{NodeMeta, OwnedTextRun, Rc, SlotId};
+use alloc::{boxed::Box, vec::Vec};
+use exact_layout::{FragmentArena, LinesId, NodeKey, Solver};
 
 pub(super) enum DriverUndo {
     Insert {
@@ -33,8 +31,22 @@ pub(super) enum DriverUndo {
         slot: SlotId,
         at: usize,
     },
-    AbsAdded(SlotId),
-    AbsRemoved(SlotId),
+    Absolute(SlotId, bool),
+    MathReader(SlotId, bool),
+    InlineLines(SlotId, Option<LinesId>),
+    RunChildren(SlotId, Option<Vec<NodeKey>>),
+    Intrinsic(SlotId, Option<(f32, f32)>),
+    Reservation(SlotId, Option<Rc<str>>),
+    FaceRoom(SlotId, Option<(f32, i32)>),
+    TextRuns(SlotId, Option<Rc<[OwnedTextRun]>>),
+    Covered(SlotId, bool),
+    /// What a box of a column had taken as distance.
+    #[cfg(all(target_vendor = "apple", not(exact_no_system_spacing)))]
+    Spaced(SlotId, Option<[f32; 2]>),
+    Asides(Vec<super::aside::Aside>),
+    DirtyButton(SlotId, bool),
+    #[cfg(any(target_os = "ios", test))]
+    TitleInsets(i32),
     ButtonChanged {
         key: NodeKey,
         old: Option<(bool, Solver)>,

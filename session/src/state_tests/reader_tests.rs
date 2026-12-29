@@ -55,11 +55,112 @@ component App:
 }
 
 #[test]
+fn authored_duo_hinge_matches_the_active_uikit_division() {
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.test_work = Some(Vec::new());
+    for (width, height, hinge, expected) in [
+        (951., 669., Some([455.5, 40.]), [455.5, 40., 0., 0.]),
+        (669., 951., Some([320., 40.]), [0., 0., 320., 40.]),
+        (951., 669., None, [475.5, 0., 0., 0.]),
+        (669., 951., None, [0., 0., 475.5, 0.]),
+    ] {
+        let size = exact_engine_api::Viewport {
+            width,
+            height,
+            ..state.engine.viewport_sample().viewport()
+        };
+        let op = Op::TestViewport(size, None, true, hinge, Default::default());
+        assert_eq!(wired_verdict(&mut state, op), Verdict::Accepted);
+        let fold = state.engine.viewport_sample().fold;
+        assert_eq!(
+            [fold.hinge_x, fold.hinge_w, fold.hinge_y, fold.hinge_h],
+            expected
+        );
+    }
+}
+
+/// One commit brings the size and the position. Half a turn at one size is a commit only for its reader.
+#[test]
+fn a_turn_of_the_screen_is_one_commit() {
+    use api::TestOrientation::{LandscapeLeft, LandscapeRight};
+    let mut size = exact_engine_api::DEFAULT_VIEWPORT;
+    (size.width, size.height) = (844., 390.);
+    for (name, field, expected) in [
+        (
+            "read",
+            "orientationType",
+            ["landscape-primary 844", "landscape-secondary 844"],
+        ),
+        ("unread", "height", ["390 844"; 2]),
+    ] {
+        let kind = if name == "read" { "string" } else { "number" };
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("app.contract");
+        std::fs::write(
+            &entry,
+            format!("type Screen = {{ {field}: {kind}, width: number }}\ncomponent App:\n  resource v = exactViewport() as shape Screen\n  view:\n    text `${{v.{field}}} ${{v.width}}`\n"),
+        )
+        .unwrap();
+        let app = exact_core_engine::Compiled::new(&entry).unwrap();
+        let make = move || exact_core_engine::CoreEngine::compiled_for_test(&app, 7, false);
+        let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+        state.handle(Op::Open("/".into())).unwrap();
+        state.test_work = Some(Vec::new());
+        let mut commits = Vec::new();
+        let mut take = |state: &mut State<exact_core_engine::CoreEngine>| {
+            let Answer::Revision(Ok(taken)) = state.handle(Op::TakeRevision).unwrap() else {
+                panic!("no revision")
+            };
+            commits.extend(taken.map(|revision| {
+                let h = revision.header;
+                let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+                assert_eq!(
+                    wired_verdict(state, Op::Acknowledge(ack)),
+                    Verdict::Accepted
+                );
+                h.revision
+            }));
+        };
+        take(&mut state);
+        for (orientation, text) in [LandscapeLeft, LandscapeRight].into_iter().zip(expected) {
+            let op = Op::TestViewport(size, None, false, None, orientation);
+            assert_eq!(wired_verdict(&mut state, op), Verdict::Accepted);
+            assert_eq!(state.engine.screen().unwrap(), [text]);
+            take(&mut state);
+        }
+        let turns = if name == "read" { 3 } else { 2 };
+        assert_eq!(commits, (1..=turns).collect::<Vec<_>>(), "{name}");
+    }
+}
+
+#[test]
+fn authored_duo_replays_older_square_viewports_as_columns() {
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.test_work = Some(Vec::new());
+    let size = exact_engine_api::Viewport {
+        width: 600.,
+        height: 600.,
+        ..state.engine.viewport_sample().viewport()
+    };
+    let request = serde_json::json!({"test_viewport": [size, null, true, [210, 24]]});
+    let op = serde_json::from_value(request).unwrap();
+    assert_eq!(wired_verdict(&mut state, op), Verdict::Accepted);
+    let fold = state.engine.viewport_sample().fold;
+    assert_eq!((fold.cols, fold.rows, fold.hinge_x), (2, 1, 210.));
+}
+
+#[test]
 fn a_test_viewport_cannot_change_a_live_session() {
     let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
     let before = state.checkpoint();
     let sample = state.engine.viewport_sample();
-    let op = Op::TestViewport(sample.viewport(), Some([47., 0., 34., 0.]));
+    let op = Op::TestViewport(
+        sample.viewport(),
+        Some([47., 0., 34., 0.]),
+        false,
+        None,
+        Default::default(),
+    );
     assert_eq!(wired_verdict(&mut state, op), Verdict::AppRefused);
     assert_eq!(state.checkpoint(), before);
     assert_eq!(state.engine.viewport_sample(), sample);
@@ -151,7 +252,7 @@ component App:
 }
 
 #[test]
-fn a_test_preference_needs_an_authored_session_and_replays_at_its_checkpoint() {
+fn seeded_test_operations_require_an_authored_session_and_preferences_replay() {
     let (_app, mut state) = clock_fixture(
         "preferences",
         r#"type Media = { prefersReducedMotion: bool }
@@ -171,7 +272,28 @@ component App:
         height: 800.,
         ..state.engine.viewport_sample().viewport()
     };
-    for op in [prefer.clone(), Op::TestViewport(size, None)] {
+    for op in [
+        prefer.clone(),
+        Op::TestPointerMount {
+            node: 1,
+            by: [0., 1.],
+        },
+        Op::TestBurst,
+        Op::TestDismissBrowser,
+        Op::TestSend {
+            slot: "saved".into(),
+            defer: true,
+        },
+        Op::TestDefer(api::ReplySelector::Fetch(
+            "https://example.org/".into(),
+            None,
+        )),
+        Op::TestRelease {
+            selector: api::ReplySelector::Call("save".into()),
+            times: None,
+        },
+        Op::TestViewport(size, None, false, None, Default::default()),
+    ] {
         assert_eq!(wired_verdict(&mut state, op), Verdict::AppRefused);
     }
     assert_eq!(state.checkpoint(), initial);
@@ -188,4 +310,166 @@ component App:
         ));
         assert_eq!(state.engine.screen().unwrap(), [text]);
     }
+}
+
+#[test]
+fn input_replies_leave_state_writes_in_the_session() {
+    use crate::api::selection::{Query, Selection, Target};
+    use crate::cli::{clock, press, scroll};
+    let source = r#"component App:
+  state count = 0
+  state payload = ""
+  action change:
+    payload = `PAYLOAD${count}`
+    count = count + 1
+  view:
+    column:
+      button "Change" press=change testId="x"
+      text `Count ${count} size ${payload.length}`
+      scroll height=60 width=200 testId="port":
+        column height=200 flex-shrink=0
+"#
+    .replace("PAYLOAD", &"x".repeat(4096));
+    let (app, mut state) = clock_fixture("input-replies", &source);
+    // A selection advances the checkpoint count without adding an engine turn.
+    assert!(matches!(
+        state.select(Query::Select(Target::TestId("x".into()))),
+        Ok(Selection::Mounted(_))
+    ));
+    for count in 1..=2 {
+        let result = cli_command(&app, &mut state, "press", "x", press);
+        assert!(result.findings.is_empty(), "{:?}", result.findings);
+        assert_eq!(result.result["url"], "/");
+        assert_eq!(
+            state.engine.screen().unwrap(),
+            ["Change".to_string(), format!("Count {count} size 4097")]
+        );
+    }
+    let result = cli_command(&app, &mut state, "clock", "+7", clock);
+    assert_eq!(result.result["now_ms"], 7.);
+    let result = cli_command(&app, &mut state, "scroll", "port", scroll);
+    assert_eq!(result.result["position"]["offset"], 140.);
+    let refused = cli_command(&app, &mut state, "scroll", "x", scroll);
+    assert_eq!(refused.findings[0].id, "session.refused");
+    assert_eq!(refused.result["checkpoint"], state.checkpoint());
+    let turn = state.record(&api::Range::Last).unwrap().pop().unwrap();
+    let cause = format!("turn {} ({})", turn.turn, turn.commit);
+    assert!(refused.findings[0].message.contains(&cause));
+    let result = cli_command(&app, &mut state, "clock", "+3", clock);
+    assert_eq!(result.result["now_ms"], 10.);
+}
+
+#[test]
+fn seeded_reopening_before_a_browser_call_releases_its_ticket() {
+    let (_app, mut state) = clock_fixture(
+        "browser-rewind",
+        r#"type BrowserResult = { action: string }
+component App:
+  mutation result as shape BrowserResult
+  action launch:
+    send result = openBrowser("https://example.org")
+  action save:
+    send result = saveItem("Tea")
+  view:
+    column:
+      button "Open" press=launch testId="open"
+      button "Save" press=save testId="save"
+"#,
+    );
+    state.enable_test_work(&Default::default());
+    let before = state.checkpoint();
+    let press = |state: &mut State<CapturedEngine>, target| {
+        let node = state.test_node(target).unwrap();
+        assert_eq!(
+            wired_verdict(state, Op::Input(Event::Press { node })),
+            Verdict::Accepted
+        );
+        state.take_asked().pop().unwrap()
+    };
+    let browser = press(&mut state, "open");
+    assert_eq!(browser.source, "openBrowser");
+    assert!(state.hold_browser(browser.ticket));
+    assert!(!state.waiting_for_calls());
+    state.handle(Op::Reopen(before)).unwrap();
+    let save = press(&mut state, "save");
+    assert_eq!(save.source, "saveItem");
+    assert_eq!(save.ticket, browser.ticket);
+    let waiting = state.waiting_for_calls();
+    let dismissal = wired_verdict(&mut state, Op::TestDismissBrowser);
+    assert_eq!((waiting, dismissal), (true, Verdict::Dropped));
+}
+
+#[test]
+fn seeded_reopening_a_superseded_send_reuses_its_deferred_result() {
+    for deferral in [
+        Op::TestSend {
+            slot: "saved".into(),
+            defer: true,
+        },
+        Op::TestDefer(api::ReplySelector::Call("writeItem".into())),
+    ] {
+        reopen_a_superseded_send(deferral);
+    }
+}
+
+fn reopen_a_superseded_send(deferral: Op) {
+    let (_app, mut state) = clock_fixture(
+        "send-rewind",
+        r#"component App:
+  mutation saved as shape string
+  action save:
+    send saved = writeItem("A")
+  view:
+    button("Save", press=save, testId="save")
+"#,
+    );
+    state.enable_test_work(&Default::default());
+    state.handle(deferral).unwrap();
+    let press = |state: &mut State<CapturedEngine>| {
+        let node = state.test_node("save").unwrap();
+        assert_eq!(
+            wired_verdict(state, Op::Input(Event::Press { node })),
+            Verdict::Accepted
+        );
+        state.take_asked().pop().unwrap()
+    };
+    let first = press(&mut state);
+    let reply = Reply::Called(Ok(exact_plan::Value::str("A").to_bytes()));
+    assert!(!state.called(first.epoch, first.ticket, reply.clone()));
+    let before = state.checkpoint();
+    press(&mut state);
+    state.handle(Op::Reopen(before)).unwrap();
+    let restored = state.take_asked().pop().expect("restore the first call");
+    assert_eq!(restored.ticket, first.ticket);
+    assert_eq!(restored.saved, Some(reply));
+}
+
+#[test]
+fn a_stream_asks_for_its_own_format_once() {
+    let (app, mut state) = clock_fixture(
+        "stream-format",
+        r#"source lines() -> string:
+  url "https://fixture.example/lines"
+  header "accept" "application/x-ndjson"
+component App:
+  state count = 0
+  resource line = lines() as shape string else empty()
+  action heard:
+    count = count + 1
+  view:
+    text line
+"#,
+    );
+    let manifest = r#"{"app":{"id":"dev.exact.lines","name":"Lines"},
+        "event_streams":{"line":{"on_event":"heard"}}}"#;
+    std::fs::write(app.0.join("app.json"), manifest).unwrap();
+    let entry = app.0.join("app.contract");
+    let (plan, map) = contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
+    let faults = crate::test_faults::Faults::default();
+    faults.lock().prepare_streams(&plan, &map).unwrap();
+    state.enable_test_work(&faults.lock());
+    state.serve_fetches(&faults);
+    assert_eq!(state.streams.len(), 1);
+    let accept = ("Accept".into(), "application/x-ndjson".into());
+    assert_eq!(state.work[0].headers, [accept]);
 }

@@ -12,12 +12,44 @@ use exact_engine_api::Ticket;
 use exact_plan::{Plan, Value};
 use exact_terminal::image::Decoded;
 use exact_terminal::inline::Inline;
+use exact_terminal::keys::{Decoder, TermInput};
 use exact_terminal::reload::{render_overlay_grid, OverlayTone};
 use exact_terminal::{CallHandler, Host, Key, Mode, MouseEvent, MouseKind, Vt};
 use std::collections::HashMap;
 
 fn compile_terminal(src: &str) -> Plan {
     contract::compile_terminal(src).expect("compile terminal contract")
+}
+
+#[test]
+fn clipped_surface_paints_only_complete_glyphs() {
+    use exact_terminal::{raster::blit_cells, CellFrame, CellRect, Grid, Style, CELL_STRIDE};
+
+    let mut raw = [0; 6 * CELL_STRIDE];
+    // A continuation's bytes are ignored, even if they encode another wide scalar.
+    for (cell, ch) in raw
+        .chunks_exact_mut(CELL_STRIDE)
+        .zip("界Xa\u{17d8}界Y".chars())
+    {
+        cell[..4].copy_from_slice(&(ch as u32).to_le_bytes());
+    }
+    let frame = CellFrame::new(6, 1, raw.into()).unwrap();
+    let mut grid = Grid::new(6, 1);
+    let rect = grid.bounds();
+    grid.put(0, 0, "日", 2, Style::default(), rect);
+    grid.put(3, 0, "月", 2, Style::default(), rect);
+    for x in 0..rect.w {
+        for w in 1..=rect.w - x {
+            let clip = CellRect { x, w, ..rect };
+            let mut expected = grid.clone();
+            for (col, text, width) in [(0, "界", 2), (2, "a", 1), (3, "\u{17d8}", 3)] {
+                expected.put(col, 0, text, width, Style::default(), clip);
+            }
+            let mut actual = grid.clone();
+            blit_cells(&mut actual, rect, clip, &frame);
+            assert_eq!(actual, expected, "{clip:?}");
+        }
+    }
 }
 
 #[test]
@@ -377,6 +409,71 @@ component App
 }
 
 #[test]
+fn a_bordered_scroller_keeps_its_border_and_reaches_its_last_row() {
+    let items: String = (1..=10)
+        .map(|i| format!("        text \"Row {i}\" id=\"row-{i}\"\n"))
+        .collect();
+    let src = format!(
+        r#"
+component App
+  action onKey(k: string)
+    if k == "b"
+      scrollBy("list", 0, 999)
+    if k == "v"
+      scrollIntoView("row-10", block="end")
+    if k == "s"
+      scrollIntoView("row-4", block="start")
+  view
+    column keydown=onKey width="100%" height="100%"
+      scroll id="list" height="6lh" width="10ch" border="thin solid light-dark(#000000, #ffffff)"
+{items}"#
+    );
+    let mut host =
+        Host::boot(compile_terminal(&src), "/", (), (), Mode::Fullscreen, 20, 8).unwrap();
+    let boxed = |rows: [&str; 4]| {
+        let rows: String = rows.iter().map(|row| format!("│{row:<8}│\n")).collect();
+        format!("┌────────┐\n{rows}└────────┘")
+    };
+    let mut vt = Vt::new(&host);
+    let mut screen = |host: &mut Host| {
+        vt.render(host);
+        vt.text(false).trim_end().to_string()
+    };
+    let top = boxed(["Row 1", "Row 2", "Row 3", "Row 4"]);
+    let middle = boxed(["Row 4", "Row 5", "Row 6", "Row 7"]);
+    let end = boxed(["Row 7", "Row 8", "Row 9", "Row 10"]);
+    assert_eq!(screen(&mut host), top);
+
+    for (reveal, expected) in [
+        (Key::Named("End"), &end),
+        (Key::Char('b'), &end),
+        (Key::Char('v'), &end),
+        (Key::Char('s'), &middle),
+    ] {
+        host.handle_key(reveal.clone()).unwrap();
+        assert_eq!(screen(&mut host), *expected, "{reveal:?}");
+        host.handle_key(Key::Named("Home")).unwrap();
+        assert_eq!(screen(&mut host), top);
+    }
+
+    // The border remains a wheel target.
+    for expected in [middle, end] {
+        host.handle_mouse(MouseEvent {
+            col: 0,
+            row: 0,
+            kind: MouseKind::WheelDown,
+        })
+        .unwrap();
+        assert_eq!(screen(&mut host), expected);
+    }
+
+    // Hiding the bottom border cannot add another row of travel.
+    host.commit_presented(host.stage_slice(0, 5, true));
+    assert!(!host.scroll_primary(exact_terminal::ROW));
+    assert!(host.scroll_primary(-exact_terminal::ROW));
+}
+
+#[test]
 fn nested_scroll_into_view_accounts_for_inner_scroll_offset_and_crlf_textarea_moves_lines() {
     let inner_rows: String = (1..=10)
         .map(|i| format!("          button id=\"inner-{i}\" testId=\"inner-{i}\"\n            text \"Inner {i}\"\n"))
@@ -587,6 +684,43 @@ component App
     );
 }
 
+/// `maxlength` counts UTF-16 units, cuts what a person types or pastes and keeps a longer
+/// text that the app set.
+#[test]
+fn a_field_keeps_its_maxlength() {
+    for kind in ["input maxlength=5", "textarea maxlength=5"] {
+        let backspace = Key::Named("Backspace");
+        let mut host = editor(kind, "ab");
+        host.handle_paste("cd🙂").unwrap();
+        assert_body(&mut host, "abcd");
+        host.handle_key(Key::Char('é')).unwrap();
+        host.handle_key(Key::Char('x')).unwrap();
+        assert_body(&mut host, "abcdé");
+        host.handle_key(Key::Named("Home")).unwrap();
+        host.handle_paste("xyz").unwrap();
+        assert_body(&mut host, "abcdé");
+        host.handle_key(Key::Named("Delete")).unwrap();
+        host.handle_paste("xyz").unwrap();
+        host.handle_key(backspace.clone()).unwrap();
+        host.handle_key(Key::Char('w')).unwrap();
+        assert_body(&mut host, "wbcdé");
+
+        let mut host = editor(kind, "🙂longer");
+        host.handle_key(backspace).unwrap();
+        host.handle_key(Key::Char('z')).unwrap();
+        assert_body(&mut host, "🙂longe");
+    }
+    let mut host = editor("textarea maxlength=3", "ab");
+    host.handle_paste("\r\n\r\n").unwrap();
+    assert_body(&mut host, "ab\n");
+    let mut host = editor("input type=\"email\" multiple maxlength=5", "a@b");
+    host.handle_paste(".c,d").unwrap();
+    assert_body(&mut host, "a@b.c");
+    let mut host = editor("input type=\"number\" maxlength=1", "12");
+    host.handle_key(Key::Char('3')).unwrap();
+    assert_body(&mut host, "123");
+}
+
 fn editor(kind: &str, value: &str) -> Host {
     let src = format!(
         r#"
@@ -659,6 +793,25 @@ fn mouse_targets_presented_rows_after_vertical_and_horizontal_scrolling() {
 }
 
 #[test]
+fn a_right_to_left_rail_shows_its_first_cards() {
+    let src = r#"
+component App
+  view
+    column width="100%" height="100%" direction="rtl"
+      scroll width="100%" height="1lh" overflow-x="auto" overflow-y="hidden"
+        row
+          for word in ["one", "two", "three"] key=word
+            column width="5ch" flex-shrink=0
+              text word
+"#;
+    // A terminal app reads from right to left by its table. The style stands in for one.
+    let plan = contract::compile(src).unwrap();
+    let host = Host::boot(plan, "/", (), (), Mode::Fullscreen, 10, 2).unwrap();
+    let screen = host.stage_frame().grid.text();
+    assert_eq!(screen.lines().next(), Some("two  one"));
+}
+
+#[test]
 fn extending_a_grapheme_in_the_middle_keeps_the_next_edit_before_the_suffix() {
     let mut host = editor("input", "az");
     host.handle_key(Key::Named("ArrowLeft")).unwrap();
@@ -670,6 +823,32 @@ fn extending_a_grapheme_in_the_middle_keeps_the_next_edit_before_the_suffix() {
     host.frame();
     host.handle_key(Key::Named("Backspace")).unwrap();
     assert_body(&mut host, "a\u{301}z");
+}
+
+#[test]
+fn an_ellipsis_replaces_a_wide_last_glyph_that_does_not_fit() {
+    for (value, shown) in [
+        ("abcd", "abcd"),
+        ("ab界", "ab界"),
+        ("abcde", "abc…"),
+        ("abc界", "abc…"),
+    ] {
+        let src = format!(
+            r#"
+component App
+  view
+    column width="100%" height="100%"
+      text "{value}" width="4ch" white-space="nowrap" text-overflow="ellipsis"
+"#
+        );
+        let host = Host::boot(compile_terminal(&src), "/", (), (), Mode::Fullscreen, 8, 2).unwrap();
+        let screen = host.stage_frame().grid.text();
+        assert_eq!(
+            screen.lines().next(),
+            Some(shown),
+            "{value} in four columns"
+        );
+    }
 }
 
 #[test]
@@ -707,4 +886,282 @@ fn mouse_maps_the_password_mask_and_empty_hard_lines() {
     host.handle_mouse(click).unwrap();
     host.handle_key(Key::Char('!')).unwrap();
     assert_body(&mut host, "a\n!\nb");
+}
+
+/// A `display: none` run in a paragraph makes no run and no width, as CSS
+/// Display 3 §2.5 says and the browser lays it out: the paragraph is as wide
+/// as its shown runs, whether the hidden one is plain text, `strong`, holds
+/// runs of its own, or is hidden by state after the first layout.
+#[test]
+fn a_hidden_run_takes_no_width_in_its_paragraph() {
+    let src = r#"component App
+  state hide = false
+  action toggle
+    hide = !hide
+  view
+    column width="100%" height="100%" align-items="flex-start"
+      button press=toggle aria-keyshortcuts="t" testId="toggle"
+        text "t"
+      text testId="plain"
+        text "ab"
+        text "cd"
+      text testId="shown"
+        text "ab"
+        text "WWWWWWWWWW"
+        text "cd"
+      text testId="hidden"
+        text "ab"
+        text "WWWWWWWWWW" display="none"
+        text "cd"
+      text testId="strong"
+        text "ab"
+        strong "WWWWWWWWWW" display="none"
+        text "cd"
+      text testId="nested"
+        text "ab"
+        text display="none"
+          text "WWWWW"
+          strong "WWWWW"
+        text "cd"
+      text testId="none"
+        text "WWWWWWWWWW" display="none"
+      text testId="toggled"
+        text "ab"
+        text "WWWWWWWWWW" display=(hide ? "none" : "flex")
+        text "cd"
+"#;
+    let mut host =
+        Host::boot(compile_terminal(src), "/", (), (), Mode::Fullscreen, 40, 12).unwrap();
+    let _ = host.frame();
+    let width = |host: &mut Host, id: &str| {
+        let node = host.find_by_test_id(id).unwrap();
+        host.snapshot().window_frame(node).unwrap().2
+    };
+    let (plain, shown) = (width(&mut host, "plain"), width(&mut host, "shown"));
+    assert!(shown > plain, "{shown} > {plain}");
+    for id in ["hidden", "strong", "nested"] {
+        assert_eq!(width(&mut host, id), plain, "{id}");
+    }
+    assert_eq!(width(&mut host, "none"), 0.0);
+    assert_eq!(width(&mut host, "toggled"), shown);
+    host.handle_key(Key::Char('t')).unwrap();
+    let _ = host.frame();
+    assert_eq!(width(&mut host, "toggled"), plain);
+    host.handle_key(Key::Char('t')).unwrap();
+    let _ = host.frame();
+    assert_eq!(width(&mut host, "toggled"), shown);
+}
+
+#[test]
+fn shortcuts_match_modifiers_in_any_order_and_the_key_without_case() {
+    // Each button adds its own digit, so the sum names the buttons that ran.
+    let src = r#"
+component App
+  state ran = 0
+  action add(n: number)
+    ran = ran + n
+  view
+    column width="100%" height="100%"
+      input id="field" aria-label="Field"
+      button press=add(1) aria-keyshortcuts="Meta+S"
+        text "1"
+      button press=add(10) aria-keyshortcuts="Meta+Shift+S"
+        text "2"
+      button press=add(100) aria-keyshortcuts="Control+S"
+        text "3"
+      button press=add(1000) aria-keyshortcuts="Shift+Control+S"
+        text "4"
+      button press=add(10000) aria-keyshortcuts="Alt+S"
+        text "5"
+      button press=add(100000) aria-keyshortcuts="Shift+Alt+S"
+        text "6"
+      button press=add(1000000) aria-keyshortcuts="Mod+K Control+Plus"
+        text "7"
+      text `ran=${ran}.`
+"#;
+    let ran = |bytes: &[u8], in_field: bool| {
+        let mut host =
+            Host::boot(compile_terminal(src), "/", (), (), Mode::Fullscreen, 40, 12).unwrap();
+        let _ = host.frame();
+        // The field has the focus at first.
+        if !in_field {
+            host.handle_key(Key::Named("Tab")).unwrap();
+        }
+        assert_eq!(host.focused() == host.find_by_id("field"), in_field);
+        for input in Decoder::new().feed(bytes) {
+            let TermInput::Key(key) = input else {
+                panic!("{input:?} is no key");
+            };
+            host.handle_key(key).unwrap();
+        }
+        let screen = host.frame().grid.text();
+        let (_, after) = screen.split_once("ran=").unwrap();
+        after.split_once('.').unwrap().0.parse::<u32>().unwrap()
+    };
+    // `CSI code ; modifiers u` is the kitty protocol. The other bytes are what a
+    // terminal without it sends.
+    for (bytes, expected) in [
+        (&b"\x1b[115;9u"[..], 1),  // Meta+S
+        (b"\x1b[115;10u", 10),     // Shift+Meta+S
+        (b"\x1b[115;5u", 100),     // Control+S
+        (b"\x13", 100),            // Control+S, or Control+Shift+S unreported
+        (b"\x1b[115;6u", 1000),    // Control+Shift+S
+        (b"\x1b[107;5u", 1000000), // Control+K
+        (b"\x1b[43;5u", 1000000),  // Control and the plus key
+        (b"\x1b[115;13u", 0),      // Control+Meta+S
+        (b"\x1b[120;9u", 0),       // Meta+X
+    ] {
+        for in_field in [false, true] {
+            assert_eq!(ran(bytes, in_field), expected, "{bytes:?} {in_field}");
+        }
+    }
+    // Alt can type a character, so a field keeps it.
+    for (bytes, expected) in [
+        (&b"\x1b[115;3u"[..], 10000), // Alt+S
+        (b"\x1bs", 10000),
+        (b"\x1b[115;4u", 100000), // Alt+Shift+S
+        (b"\x1bS", 100000),
+        (b"s", 0),
+    ] {
+        assert_eq!(ran(bytes, false), expected, "{bytes:?}");
+        assert_eq!(ran(bytes, true), 0, "{bytes:?} in the field");
+    }
+}
+
+#[test]
+fn a_field_draws_its_hint_in_the_colour_of_its_placeholder() {
+    use exact_terminal::{image::Protocol, ColorDepth, Rgb};
+    let plan = compile_terminal(
+        r##"
+component App
+  state name = ""
+  state code = ""
+  action write(next: string)
+    name = next
+  action enter(next: string)
+    code = next
+  view
+    column width="100%"
+      input value=name input=write placeholder="Name" aria-label="Name"
+      input value=code input=enter placeholder="Code" aria-label="Code"
+        ::placeholder
+          color = (name == "" ? "light-dark(#203040, #a0b0c0)" : "#c01000")
+"##,
+    );
+    let mut host = Host::boot(plan, "/", (), (), Mode::Fullscreen, 20, 4).expect("boot");
+    // The second cell, because the first can hold the caret.
+    let hint = |host: &mut Host, row, colors, dark| {
+        host.set_capabilities(colors, Protocol::Blocks, (8, 16), dark);
+        let style = host.frame().grid.cell(1, row).style;
+        (style.fg, style.faint)
+    };
+    let full = ColorDepth::TrueColor;
+    assert!(hint(&mut host, 0, full, false).1);
+    let light = hint(&mut host, 1, full, false);
+    assert_eq!(light, (Some(Rgb(0x20, 0x30, 0x40)), false));
+    let dark = hint(&mut host, 1, full, true);
+    assert_eq!(dark, (Some(Rgb(0xa0, 0xb0, 0xc0)), false));
+
+    host.handle_key(Key::Char('A')).unwrap();
+    let changed = hint(&mut host, 1, full, true);
+    assert_eq!(changed, (Some(Rgb(0xc0, 0x10, 0)), false));
+    let reduced = hint(&mut host, 1, ColorDepth::Ansi16, true);
+    assert_eq!(reduced, (Some(Rgb(255, 0, 0)), false));
+    // Without colours only faint text tells the hint from a value.
+    let mono = hint(&mut host, 1, ColorDepth::Monochrome, true);
+    assert_eq!(mono, (None, true));
+}
+
+/// No target names a terminal, so its compile accepts the dial and the frame follows it.
+#[test]
+fn a_dial_recolours_a_terminal_in_the_nearest_colour_it_has() {
+    use exact_terminal::{image::Protocol, ColorDepth, Rgb};
+    let app = tempfile::tempdir().unwrap();
+    let design = "forma dials\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime\n\ntheme\n  ink = oklch(0.55 0.2 hue)\n  AccentColor = oklch(0.55 0.2 hue)\n  same = AccentColor\n  onto = AccentColorText\n";
+    std::fs::write(app.path().join("app.forma"), design).unwrap();
+    let entry = app.path().join("app.contract");
+    let source = r#"component App:
+  action pick:
+    setDial("hue", 25)
+  action teal:
+    setDial("hue", 190)
+  view:
+    column width="100%":
+      text "Hue" color="ink"
+      text "Accent" color="AccentColor"
+      text "Ink" color="AccentColorText" background-color="AccentColor"
+      text "Alias" color="same"
+      row height="3lh" width="10ch" border="1px solid AccentColor"
+      text "Onto" color="onto"
+      text "Page" color="CanvasText" background-color="Canvas"
+      text "Mark" color="LinkText" background-color="Highlight"
+      button "Pick" press=pick aria-keyshortcuts="p"
+      button "Teal" press=teal aria-keyshortcuts="t"
+"#;
+    std::fs::write(&entry, source).unwrap();
+    let plan = contract::compile_path_terminal(&entry).unwrap();
+    let product = exact_core_link::emit_terminal_module(&plan).unwrap();
+    assert!(product.contains(".with_accent_roles("), "{product}");
+    let mut host = Host::boot(plan, "/", (), (), Mode::Fullscreen, 20, 13).unwrap();
+    let read = |host: &mut Host, colors| {
+        host.set_capabilities(colors, Protocol::Blocks, (8, 16), false);
+        let grid = &host.frame().grid;
+        let accent = grid.cell(0, 0).style.fg;
+        assert_eq!(grid.cell(0, 1).style.fg, accent);
+        assert_eq!(grid.cell(0, 2).style.bg, accent);
+        assert_eq!(grid.cell(0, 3).style.fg, accent);
+        assert_eq!(grid.cell(0, 4).style.fg, accent);
+        let ink = grid.cell(0, 2).style.fg;
+        assert_eq!(grid.cell(0, 7).style.fg, ink);
+        // Other roles keep the colours of the terminal, as they do without a dial.
+        for row in [8, 9] {
+            let style = &grid.cell(0, row).style;
+            assert_eq!((style.fg, style.bg), (None, None), "row {row}");
+        }
+        (accent, ink)
+    };
+    let white = Some(Rgb(255, 255, 255));
+    let check = |host: &mut Host, full, reduced| {
+        assert_eq!(read(host, ColorDepth::TrueColor), (Some(full), white));
+        assert_eq!(read(host, ColorDepth::Ansi16).0, Some(reduced));
+        assert_eq!(read(host, ColorDepth::Monochrome), (None, None));
+    };
+    check(&mut host, Rgb(126, 78, 215), Rgb(128, 128, 128));
+    host.handle_key(Key::Char('p')).unwrap();
+    check(&mut host, Rgb(204, 39, 46), Rgb(255, 0, 0));
+    host.handle_key(Key::Char('t')).unwrap();
+    assert_eq!(
+        read(&mut host, ColorDepth::TrueColor),
+        (Some(Rgb(0, 146, 139)), Some(Rgb(0, 0, 0)))
+    );
+}
+
+/// The words of a Markdown text are read once: what they spell starts no Markdown, and their
+/// looks and addresses reach the cells (LLP 1211 D4).
+#[test]
+fn a_markdown_text_draws_its_styles_and_reads_its_source_once() {
+    let src = r##"component App
+  state plain = false
+  action toggle
+    plain = !plain
+  view
+    column
+      button press=toggle aria-keyshortcuts="t"
+        text "t"
+      text "\\# h &amp;lt;" markup="markdown"
+      text (plain ? "word" : "**word**") markup="markdown"
+      text "Q&amp;A [Go](https://example.org/Ab)" markup="markdown" text-transform="uppercase"
+"##;
+    let mut host = Host::boot(compile_terminal(src), "/", (), (), Mode::Fullscreen, 40, 6).unwrap();
+    let mut vt = Vt::new(&host);
+    let bytes = vt.render(&mut host);
+    let text = vt.text(false);
+    let lines: Vec<_> = text.lines().map(str::trim_end).collect();
+    assert_eq!(lines[1..4], ["# h &lt;", "word", "Q&A GO"]);
+    assert!(bytes.contains("https://example.org/Ab"), "{bytes:?}");
+    let bold = |host: &mut Host, row: usize| host.frame().grid.cell(0, row).style.bold;
+    assert!(!bold(&mut host, 1) && bold(&mut host, 2));
+    // The words stay, so only their looks change.
+    host.handle_key(Key::Char('t')).unwrap();
+    assert!(!bold(&mut host, 2));
 }

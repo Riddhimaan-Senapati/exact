@@ -7,9 +7,38 @@ pub(crate) fn texture(
     d: &TextureDesc,
     levels: u32,
 ) -> Option<Obj<dyn MTLTexture>> {
+    device.newTextureWithDescriptor(&*describe(d, levels)?)
+}
+
+pub(crate) fn placed_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    d: &TextureDesc,
+    levels: u32,
+) -> Option<Obj<dyn MTLTexture>> {
+    if !device.supportsFamily(MTLGPUFamily::Apple6) && !device.supportsFamily(MTLGPUFamily::Mac2) {
+        return None;
+    }
+    let t = describe(d, levels)?;
+    let needs = device.heapTextureSizeAndAlignWithDescriptor(&t);
+    if needs.size == 0 || needs.align == 0 {
+        return None;
+    }
+    let heap = MTLHeapDescriptor::new();
+    heap.setType(MTLHeapType::Placement);
+    heap.setStorageMode(MTLStorageMode::Private);
+    heap.setHazardTrackingMode(MTLHazardTrackingMode::Tracked);
+    heap.setSize(needs.size.checked_next_multiple_of(needs.align)?);
+    let heap = device.newHeapWithDescriptor(&heap)?;
+    // SAFETY: Zero satisfies the queried alignment. The texture retains the heap.
+    unsafe { heap.newTextureWithDescriptor_offset(&t, 0) }
+}
+
+pub(crate) fn describe(d: &TextureDesc, levels: u32) -> Option<Retained<MTLTextureDescriptor>> {
     let t = texture_descriptor().ok()?;
     t.setPixelFormat(pixel_format(d.format));
-    t.setTextureType(if d.layers > 0 {
+    t.setTextureType(if d.shape() == TextureShape::Volume {
+        MTLTextureType::Type3D
+    } else if d.layers > 0 {
         MTLTextureType::Type2DArray
     } else if d.samples != SampleCount::One {
         MTLTextureType::Type2DMultisample
@@ -20,7 +49,8 @@ pub(crate) fn texture(
     unsafe {
         t.setWidth(d.size.width as usize);
         t.setHeight(d.size.height as usize);
-        t.setArrayLength(d.layers.max(1) as usize);
+        t.setDepth(d.depth(0) as usize);
+        t.setArrayLength(d.array_layers() as usize);
         t.setMipmapLevelCount(levels as usize);
         t.setSampleCount(samples(d.samples));
     }
@@ -40,7 +70,7 @@ pub(crate) fn texture(
     } else {
         MTLStorageMode::Private
     });
-    device.newTextureWithDescriptor(&t)
+    Some(t)
 }
 
 pub(super) fn contents(
@@ -58,21 +88,71 @@ pub(crate) fn zero(buffer: &ProtocolObject<dyn MTLBuffer>) -> Result<(), &'stati
     Ok(())
 }
 
-pub(crate) fn write(
-    buffer: &ProtocolObject<dyn MTLBuffer>,
-    offset: usize,
-    bytes: &[u8],
-) -> Result<(), &'static str> {
-    let len = buffer.length();
-    assert!(offset <= len && bytes.len() <= len - offset);
-    // SAFETY: D2 belt ownership gives the CPU this disjoint range until commit.
-    unsafe {
-        contents(buffer)?
-            .as_ptr()
-            .add(offset)
-            .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len())
+/// The retained shared allocation keeps its CPU address valid across submissions.
+/// Only the encoding thread writes, and only after the previous owner retires.
+#[derive(Clone)]
+pub(crate) struct Upload {
+    buffer: Obj<dyn MTLBuffer>,
+    base: NonNull<u8>,
+    len: usize,
+}
+
+impl Upload {
+    pub fn new(buffer: Obj<dyn MTLBuffer>) -> Result<Self, &'static str> {
+        Ok(Self {
+            base: contents(&buffer)?,
+            len: buffer.length(),
+            buffer,
+        })
     }
-    Ok(())
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn buffer(&self) -> &Obj<dyn MTLBuffer> {
+        &self.buffer
+    }
+
+    #[inline]
+    pub(crate) fn write(&self, offset: usize, bytes: &[u8]) {
+        self.write_rows(offset, bytes.len(), bytes, bytes.len(), bytes.len(), 1)
+    }
+
+    #[inline]
+    pub(crate) fn write_rows(
+        &self,
+        offset: usize,
+        pitch: usize,
+        src: &[u8],
+        src_pitch: usize,
+        row: usize,
+        count: usize,
+    ) {
+        if count == 0 || row == 0 {
+            return;
+        }
+        let len = self.len;
+        let dst_bytes = pitch.checked_mul(count).expect("row staging overflow");
+        let src_end = (count - 1)
+            .checked_mul(src_pitch)
+            .and_then(|n| n.checked_add(row));
+        assert!(row <= pitch && row <= src_pitch && offset <= len && dst_bytes <= len - offset);
+        assert!(src_end.is_some_and(|n| n <= src.len()));
+        let base = self.base.as_ptr();
+        // SAFETY: validated bounds; `base` points to disjoint staging storage owned until commit.
+        unsafe {
+            let dst = base.add(offset);
+            if pitch == src_pitch && row == pitch {
+                dst.copy_from_nonoverlapping(src.as_ptr(), dst_bytes);
+            } else {
+                for y in 0..count {
+                    dst.add(y * pitch)
+                        .copy_from_nonoverlapping(src.as_ptr().add(y * src_pitch), row);
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn read(
@@ -83,7 +163,12 @@ pub(crate) fn read(
 ) -> Result<Vec<u8>, &'static str> {
     assert!(row <= pitch && height <= buffer.length() / pitch);
     let base = contents(buffer)?.as_ptr();
-    let mut bytes = Vec::with_capacity(row * height);
+    let total = row * height;
+    if row == pitch {
+        // SAFETY: D2 completion covers each initialized row in this retained buffer.
+        return Ok(unsafe { std::slice::from_raw_parts(base, total) }.to_vec());
+    }
+    let mut bytes = Vec::with_capacity(total);
     for y in 0..height {
         // SAFETY: D2 completion covers each initialized row in this retained buffer. Padding is never read.
         bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(base.add(y * pitch), row) });
@@ -151,34 +236,36 @@ impl TextureCopy<'_> {
             height: self.rect.height as usize,
             depth: 1,
         };
+        let volume = self.texture.textureType() == MTLTextureType::Type3D;
+        let slice = if volume { 0 } else { self.layer as usize };
         let origin = MTLOrigin {
             x: self.rect.x as usize,
             y: self.rect.y as usize,
-            z: 0,
+            z: if volume { self.layer as usize } else { 0 },
         };
         // SAFETY: D2 validates subresources and rectangles; staging covers aligned rows.
         unsafe {
             if read {
                 blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                     self.texture,
-                    self.layer as usize,
+                    slice,
                     self.level as usize,
                     origin,
                     size,
                     self.buffer,
                     self.offset,
                     self.pitch,
-                    0,
+                    if volume { self.pitch * size.height } else {0},
                 );
             } else {
                 blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                     self.buffer,
                     self.offset,
                     self.pitch,
-                    0,
+                    if volume { self.pitch * size.height } else {0},
                     size,
                     self.texture,
-                    self.layer as usize,
+                    slice,
                     self.level as usize,
                     origin,
                 );
@@ -187,13 +274,38 @@ impl TextureCopy<'_> {
     }
 }
 
-pub(crate) fn bind(enc: &Encoder, vertex: bool, slot: u8, b: &Bound) {
+pub(crate) fn bind(enc: &Encoder, vertex: bool, slot: u8, b: &Bound, offsets: &[u32]) {
     let s = slot as usize;
     // SAFETY: D2's verified stage map bounds each typed slot; binding creation retains the validated range or object.
     unsafe {
         match (b, vertex) {
-            (Bound::Buffer(b, o, _), true) => enc.setVertexBuffer_offset_atIndex(Some(b), *o, s),
-            (Bound::Buffer(b, o, _), false) => enc.setFragmentBuffer_offset_atIndex(Some(b), *o, s),
+            (Bound::Buffer(b, o, _), true) => {
+                enc.setVertexBuffer_offset_atIndex(Some(b), o.resolve(offsets), s)
+            }
+            (Bound::Buffer(b, o, _), false) => {
+                enc.setFragmentBuffer_offset_atIndex(Some(b), o.resolve(offsets), s)
+            }
+            (Bound::Heap(heap), vertex) => {
+                let Heap { textures, ids } = &**heap;
+                let stage = if vertex {
+                    MTLRenderStages::Vertex
+                } else {
+                    MTLRenderStages::Fragment
+                };
+                for tex in textures {
+                    enc.useResource_usage_stages(
+                        ProtocolObject::from_ref(&**tex),
+                        MTLResourceUsage::Read,
+                        stage,
+                    );
+                }
+                let ptr = NonNull::from(&ids[0]).cast();
+                if vertex {
+                    enc.setVertexBytes_length_atIndex(ptr, size_of_val(ids.as_ref()), s);
+                } else {
+                    enc.setFragmentBytes_length_atIndex(ptr, size_of_val(ids.as_ref()), s);
+                }
+            }
             (Bound::Texture(t), true) => enc.setVertexTexture_atIndex(Some(t), s),
             (Bound::Texture(t), false) => enc.setFragmentTexture_atIndex(Some(t), s),
             (Bound::Sampler(t), true) => enc.setVertexSamplerState_atIndex(Some(t), s),
@@ -267,17 +379,8 @@ pub(crate) fn draw(
                     IndexFormat::Uint16 => (MTLIndexType::UInt16, 2),
                     IndexFormat::Uint32 => (MTLIndexType::UInt32, 4),
                 };
-                // A zero-instance draw never fetches indices; its unused wire span can exceed the slice.
-                let count = if i.start == i.end {
-                    0
-                } else {
-                    (v.end - v.start) as usize
-                };
-                let offset = if count == 0 {
-                    o
-                } else {
-                    o + v.start as usize * width
-                };
+                let count = (v.end - v.start) as usize;
+                let offset = o + v.start as usize * width;
                 if *base == 0 && i.start == 0 {
                     enc.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
                         primitive,
@@ -300,21 +403,20 @@ pub(crate) fn draw(
                     );
                 }
             }
-            Command::DrawIndirect(h, o) => enc.drawPrimitives_indirectBuffer_indirectBufferOffset(
-                primitive,
-                resources.buffer(h.index),
-                *o as usize,
-            ),
-            Command::DrawIndexedIndirect(h, o) => {
+            Command::DrawIndirect(h, o) | Command::MultiDrawIndirectCount(h, o, ..) => {
+                let (buf, offset) =
+                    indirect_clamped.unwrap_or_else(|| (&**resources.buffer(h.index), *o as usize));
+                enc.drawPrimitives_indirectBuffer_indirectBufferOffset(primitive, buf, offset);
+            }
+            Command::DrawIndexedIndirect(h, o)
+            | Command::MultiDrawIndexedIndirectCount(h, o, ..) => {
                 let (idx_buf, f, idx_off) = index.expect("validated index buffer");
                 let ty = match f {
                     IndexFormat::Uint16 => MTLIndexType::UInt16,
                     IndexFormat::Uint32 => MTLIndexType::UInt32,
                 };
-                let (ind_buf, ind_off) = match indirect_clamped {
-                    Some((buf, off)) => (buf, off),
-                    None => (&**resources.buffer(h.index), *o as usize),
-                };
+                let (ind_buf, ind_off) =
+                    indirect_clamped.unwrap_or_else(|| (&**resources.buffer(h.index), *o as usize));
                 enc.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
                     primitive, ty, idx_buf, idx_off, ind_buf, ind_off,
                 );
@@ -329,17 +431,13 @@ pub(crate) fn copy_image(
     src: &ProtocolObject<dyn MTLTexture>,
     dst: &ProtocolObject<dyn MTLTexture>,
 ) {
-    let origin = MTLOrigin { x: 0, y: 0, z: 0 };
-    let size = MTLSize {
-        width: src.width(),
-        height: src.height(),
-        depth: 1,
+    let region = Rect {
+        x: 0,
+        y: 0,
+        width: src.width() as u32,
+        height: src.height() as u32,
     };
-    // SAFETY: D2 checks equal extents and formats, a single sample and slice,
-    // and blit-capable textures on the same device. Only mip zero is copied.
-    unsafe {
-        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(src, 0, 0, origin, size, dst, 0, 0, origin)
-    }
+    copy_region(blit, src, &region, dst, [0, 0]);
 }
 
 pub(crate) fn copy_region(

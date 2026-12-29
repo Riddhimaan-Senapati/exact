@@ -23,6 +23,7 @@ struct AllocationCounts {
     calls: usize,
     largest: usize,
     bytes: usize,
+    freed: usize,
 }
 
 thread_local! {
@@ -49,6 +50,12 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = ALLOCATIONS.try_with(|count| {
+            if let Some(mut counts) = count.get() {
+                counts.freed += layout.size();
+                count.set(Some(counts));
+            }
+        });
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -448,6 +455,9 @@ fn readings_sqlite() {
     }
 }
 
+const MAP_EDIT_ALLOCATIONS: usize = 48;
+const SQLITE_EDIT_ALLOCATIONS: usize = 53;
+
 fn allocation_bound(allocations: usize, limit: usize) -> Result<(), usize> {
     if allocations > limit {
         println!("refused {allocations} allocations against a bound of {limit}");
@@ -467,20 +477,24 @@ fn allocation_bounds() {
         println!("map, {retained} retained");
         let mut map = Engine::new(&SCHEMA, memory()).unwrap();
         let count = point_cost(&mut map, retained, EDITS, false);
-        assert_eq!(allocation_bound(count, 107 * EDITS), Ok(()));
+        assert_eq!(
+            allocation_bound(count, MAP_EDIT_ALLOCATIONS * EDITS),
+            Ok(())
+        );
         let mut map = Engine::new(&SCHEMA, memory()).unwrap();
         let count = window_cost(&mut map, retained, REFILLS);
-        assert_eq!(allocation_bound(count, 4_820 * (REFILLS + 2)), Ok(()));
+        assert_eq!(allocation_bound(count, 2_650 * (REFILLS + 2)), Ok(()));
         println!("SQLite, {retained} retained");
         sqlite(|store| {
             let mut engine = Engine::new(&SCHEMA, store).unwrap();
             let count = point_cost(&mut engine, retained, EDITS, false);
-            assert_eq!(allocation_bound(count, 118 * EDITS + 20), Ok(()));
+            let bound = SQLITE_EDIT_ALLOCATIONS * EDITS + 20;
+            assert_eq!(allocation_bound(count, bound), Ok(()));
         });
         sqlite(|store| {
             let mut engine = Engine::new(&SCHEMA, store).unwrap();
             let count = window_cost(&mut engine, retained, REFILLS);
-            assert_eq!(allocation_bound(count, 4_830 * (REFILLS + 2)), Ok(()));
+            assert_eq!(allocation_bound(count, 2_670 * (REFILLS + 2)), Ok(()));
         });
     }
 }
@@ -492,6 +506,38 @@ fn allocation_bounds_refuse_an_extra_allocation_per_edit() {
     for retained in [1_000, 8_000] {
         let mut map = Engine::new(&SCHEMA, memory()).unwrap();
         let count = point_cost(&mut map, retained, EDITS, true);
-        assert_eq!(allocation_bound(count, 107 * EDITS), Err(count));
+        assert_eq!(
+            allocation_bound(count, MAP_EDIT_ALLOCATIONS * EDITS),
+            Err(count)
+        );
+        sqlite(|store| {
+            let mut engine = Engine::new(&SCHEMA, store).unwrap();
+            let count = point_cost(&mut engine, retained, EDITS, true);
+            let bound = SQLITE_EDIT_ALLOCATIONS * EDITS + 20;
+            assert_eq!(allocation_bound(count, bound), Err(count));
+        });
     }
+}
+
+#[test]
+fn retired_tickets_and_jobs_release_their_storage() {
+    let mut engine = Engine::new(&SCHEMA, memory()).unwrap();
+    let tickets: Vec<_> = (0..64)
+        .map(|_| engine.source_grant(1).begin_page(MESSAGES, all()).unwrap())
+        .collect();
+    for ticket in tickets {
+        engine.source_grant(1).cancel_page(&ticket).unwrap();
+    }
+    engine.mark_hole(MESSAGES, &all()).unwrap();
+    assert!(!engine.reclaim().unwrap());
+
+    // Keep the store alive so dropping the engine measures only its own buffers.
+    ALLOCATIONS.set(Some(AllocationCounts::default()));
+    let _store = engine.into_store();
+    let bytes = ALLOCATIONS.take().unwrap().freed;
+    println!("engine retained {bytes} bytes");
+    assert!(
+        bytes <= 1024,
+        "retired tickets and jobs retained {bytes} bytes"
+    );
 }

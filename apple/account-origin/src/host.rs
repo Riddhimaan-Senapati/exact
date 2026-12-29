@@ -19,18 +19,20 @@
 //! kept until it has. While the system prewarms the app nothing is read: the door opens when
 //! the app becomes active.
 //!
-//! Each scene's controller owns its origin, and so its own handle on the credential store, as
+//! The scene's controller owns its origin, and so its own handle on the credential store, as
 //! another process would: the store's lease fences every write across handles, and a door
 //! follows a login another handle changed at its next pump, which the host runs at every
-//! activation. The one-open-sign-in reservation is a handle's, so two scenes may each show
-//! a sheet; the store commits one login, and the other door follows it.
+//! activation. An app with one window has an origin for its scene. An app with several has one
+//! origin for them all ([`Many`]), because a second one could not open the partition, and its
+//! window would show the account's rows after a sign-out in the first (LLP 1172.009.001).
 //!
 //! The door retires its engine at every change of login, whoever made it. The origin counts
 //! the engines it has shown: each new one is a new mount, and the host shows it in a fresh
 //! session view, so nothing a person typed under one account reaches another. A view of an
 //! earlier mount is refused. A partition's engine is mounted once its writer answered its first
 //! read, whatever a refresh or a request waits on, so its first presented revision already
-//! shows the account's rows.
+//! shows the account's rows. In an app with several windows a change of login ends the mounts
+//! of all of them, and nothing answers it until the host has taken every view out.
 //!
 //! Every request the origin hands the carrier has an id, a token request's included. When the
 //! shown engine cancels a request, the login that asked for it retires, or the sign-in attempt
@@ -40,10 +42,12 @@
 use crate::carrier::{Answer, Carrier, Completion, ExchangeGate, HostTransport, Inbox};
 use crate::launch::Launch;
 use crate::startup::{prime, Answers, Start, Trying};
+use crate::windows::Shows;
 use exact_apple_auth::answer;
-use exact_auth_door::{AccountDoor, AccountEngine, Phase, SharedStore, SignInStep, SignInTicket};
-use exact_auth_oauth::{AccountSnapshot, AccountState, AuthConfig};
-use exact_engine_api::{CallFailure, CallFailureKind, Engine, Reply, Ticket, Verdict};
+use exact_auth_door::{AccountDoor, AccountEngine, Many, One, Phase};
+use exact_auth_door::{Proof, SharedStore, SignInStep, SignInTicket};
+use exact_auth_oauth::{AccountSnapshot, AccountState, AuthConfig, AuthError};
+use exact_engine_api::{CallFailure, CallFailureKind, Reply, Verdict};
 use exact_secrets::LeasedBackend;
 use exact_store_api::StoreDirectory;
 use exact_store_file_host::NativeDirectory;
@@ -62,6 +66,8 @@ pub enum Startup {
 /// What the origin's start thread prepares: the envelope's bytes, the store's handle and the
 /// sign-in configuration the door's first read of the store is made for.
 pub struct Prepared<B> {
+    #[cfg(feature = "app-sources")]
+    pub script: Option<Vec<u8>>,
     pub envelope: Vec<u8>,
     pub backend: B,
     pub auth: AuthConfig,
@@ -70,22 +76,32 @@ pub struct Prepared<B> {
 /// Launches the door from the envelope the start thread read, on the pumping thread.
 pub type Launcher<D> = Box<dyn FnOnce(Vec<u8>) -> Result<Launch<D>, String>>;
 
-type Landed<B> = (Vec<u8>, Arc<B>, Answers);
+struct Landed<B> {
+    envelope: Vec<u8>,
+    backend: Arc<B>,
+    answers: Answers,
+    #[cfg(feature = "app-sources")]
+    script: Option<Vec<u8>>,
+}
 
 /// A request the carrier has not answered: the login generation that asked, and the shown
-/// engine's ticket or the sign-in attempt it is for. A refresh is for neither.
-struct Flight {
+/// engine's request or the sign-in attempt it is for. A refresh is for neither.
+struct Flight<A> {
     generation: u64,
-    ticket: Option<Ticket>,
+    asked: Option<A>,
     attempt: Option<SignInTicket>,
     gate: Option<Arc<ExchangeGate>>,
 }
 
-/// The account origin of one session controller.
-pub struct AccountOrigin<B: LeasedBackend + 'static, D: StoreDirectory + 'static = NativeDirectory>
+/// The account origin of one session controller, or of all the windows of an app.
+pub struct AccountOrigin<B, D = NativeDirectory, W = One>
+where
+    B: LeasedBackend + 'static,
+    D: StoreDirectory + 'static,
+    W: Shows,
 {
     /// Declared before `store`, which it borrows, so it is dropped first.
-    door: Option<AccountDoor<'static, Trying<B>, D>>,
+    door: Option<AccountDoor<'static, Trying<B>, D, W>>,
     /// Boxed so its address holds while the origin moves. Set once, never replaced or moved
     /// out.
     store: Option<Box<SharedStore<Trying<B>>>>,
@@ -100,28 +116,27 @@ pub struct AccountOrigin<B: LeasedBackend + 'static, D: StoreDirectory + 'static
     auth: Option<AuthConfig>,
     /// Whether the app is active, so the door opens once the store and launch are prepared.
     active: bool,
-    /// The manifest's callback, which every sheet returns to.
-    callback: String,
+    profile: Option<(String, url::Url)>,
+    #[cfg(feature = "app-sources")]
+    app: Option<crate::app::App>,
     carrier: Arc<dyn Carrier>,
     inbox: Arc<Inbox>,
-    /// The door's generation and phase of the engine shown now.
-    shown: Option<(u64, Phase)>,
-    /// The engine shown now, counted from 1; 0 while none is.
-    mount: u64,
+    shown: W::Mounts,
+    /// The engines shown so far.
     mounts: u64,
     /// Completions refused because their engine had retired.
     stale: u64,
     /// The last request id handed out; token requests are numbered with the rest.
     requests: u64,
     /// Each request the carrier has not answered, by id.
-    in_flight: HashMap<u64, Flight>,
+    in_flight: HashMap<u64, Flight<W::Asked>>,
     /// Requests the origin told the carrier to cancel.
     cancelled: u64,
     /// Why the origin could not begin or its door could not open.
     failure: Option<String>,
 }
 
-impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D> {
+impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> AccountOrigin<B, D, W> {
     /// An origin over `backend`, launched by `launch`, whose sheet and requests `carrier`
     /// carries; `wake` asks the host to pump, from any thread. Nothing is read while
     /// `startup` is `Prewarming`.
@@ -149,14 +164,16 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
     ) -> Self {
         let start = Start::spawn(
             move || {
-                let Prepared {
-                    envelope,
+                let prepared = prepare()?;
+                let backend = Arc::new(prepared.backend);
+                let answers = prime(&backend, prepared.auth);
+                Ok(Landed {
+                    envelope: prepared.envelope,
                     backend,
-                    auth,
-                } = prepare()?;
-                let backend = Arc::new(backend);
-                let answers = prime(&backend, auth);
-                Ok((envelope, backend, answers))
+                    answers,
+                    #[cfg(feature = "app-sources")]
+                    script: prepared.script,
+                })
             },
             wake.clone(),
         );
@@ -170,7 +187,9 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
     pub fn starting(carrier: Arc<dyn Carrier>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
             door: None,
-            callback: String::new(),
+            profile: None,
+            #[cfg(feature = "app-sources")]
+            app: None,
             store: None,
             launch: None,
             starting: None,
@@ -180,8 +199,7 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             active: true,
             carrier,
             inbox: Inbox::new(wake),
-            shown: None,
-            mount: 0,
+            shown: Default::default(),
             mounts: 0,
             stale: 0,
             requests: 0,
@@ -200,7 +218,6 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         if self.store.is_some() {
             return false;
         }
-        self.callback = launch.config.auth.callback_uri.clone();
         self.auth = Some(launch.config.auth.clone());
         self.store = Some(Box::new(SharedStore::new(store)));
         self.launch = Some(launch);
@@ -243,10 +260,17 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             config,
             product,
             directories,
+            user_info,
         } = launch;
-        let opened = store
-            .backend()
-            .trying(|| AccountDoor::launch_in(config, product, store, directories, wake));
+        self.profile = user_info.map(|url| (config.auth.issuer.clone(), url));
+        // The windows that wait open here too: the primed read goes with the scope.
+        let opened = store.backend().trying(|| {
+            let mut door = W::launch(config, product, store, directories, wake)?;
+            #[cfg(all(target_vendor = "apple", exact_root_settings))]
+            door.set_account_settings(exact_apple_session::account_settings);
+            W::opened(&mut door, &self.shown);
+            Ok(door)
+        });
         match opened {
             Ok(door) => self.door = Some(door),
             Err(why) => self.failure = Some(why),
@@ -298,8 +322,15 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
     pub fn pump(&mut self) -> bool {
         if let Some(landed) = self.starting.as_ref().and_then(|(start, _)| start.take()) {
             let (_, launch) = self.starting.take().expect("the start lands once");
-            let launched = landed.and_then(|(envelope, backend, answers)| {
-                Ok((Trying::primed(backend, Some(answers)), launch(envelope)?))
+            let launched = landed.and_then(|read| {
+                #[cfg(feature = "app-sources")]
+                if let Some(script) = read.script {
+                    self.app = Some(crate::app::App::new(&read.envelope, script)?);
+                }
+                Ok((
+                    Trying::primed(read.backend, Some(read.answers)),
+                    launch(read.envelope)?,
+                ))
             });
             return match launched {
                 Ok((store, launch)) => self.install(store, launch),
@@ -324,9 +355,22 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         let Some(door) = self.door.as_mut() else {
             return false;
         };
-        for completion in self.inbox.take() {
+        let auth = self
+            .auth
+            .as_ref()
+            .expect("an open door has a configuration");
+        let completions = self.inbox.take();
+        #[cfg(feature = "app-sources")]
+        let completions = completions.into_iter().chain(
+            self.app
+                .as_ref()
+                .and_then(crate::app::App::inbox)
+                .into_iter()
+                .flat_map(Inbox::take),
+        );
+        for completion in completions {
             let verdict = match completion {
-                Completion::Authorized(ticket, callback) => door.authorized(&ticket, callback),
+                Completion::Authorized(ticket, proof) => door.proved(&ticket, proof),
                 Completion::Exchanged(id, ticket, done) => {
                     self.in_flight.remove(&id);
                     door.exchanged(&ticket, done)
@@ -339,6 +383,8 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
                     self.in_flight.remove(&id);
                     door.refreshed(&ticket, done)
                 }
+                #[cfg(feature = "app-sources")]
+                Completion::Called(capability, reply) => door.deliver(&capability, reply),
                 Completion::Answered(id, capability, reply) => {
                     self.in_flight.remove(&id);
                     door.deliver(&capability, reply)
@@ -352,15 +398,32 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         for work in door.take_sign_in() {
             let ticket = work.ticket().clone();
             match work.step() {
-                SignInStep::Authorize { url } => {
+                step @ (SignInStep::Authorize { .. } | SignInStep::Password) => {
+                    let password = matches!(step, SignInStep::Password);
+                    let url = if let SignInStep::Authorize { url } = step {
+                        url
+                    } else {
+                        &auth.token_endpoint
+                    };
                     let inbox = self.inbox.clone();
                     inbox.owe();
                     self.carrier.authorize(
                         url,
-                        &self.callback,
-                        Box::new(move |end, url| {
-                            let callback = answer(end, &url);
-                            inbox.push(Completion::Authorized(ticket, callback));
+                        &auth.callback_uri,
+                        Box::new(move |end, text| {
+                            let proof = answer(end, &text).and_then(|value| {
+                                if !password {
+                                    return Ok(Proof::Callback(value));
+                                }
+                                let (username, password) = value
+                                    .split_once('\0')
+                                    .ok_or(AuthError::AuthorizationRefused)?;
+                                Ok(Proof::Password(exact_auth_oauth::Credentials {
+                                    username: username.into(),
+                                    password: password.into(),
+                                }))
+                            });
+                            inbox.push(Completion::Authorized(ticket, proof));
                         }),
                     );
                 }
@@ -370,13 +433,16 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
                     let gate = Arc::new(ExchangeGate::default());
                     let flight = Flight {
                         generation: door.generation(),
-                        ticket: None,
+                        asked: None,
                         attempt: Some(ticket.clone()),
                         gate: Some(gate.clone()),
                     };
                     self.in_flight.insert(id, flight);
                     let inbox = self.inbox.clone();
-                    let transport = HostTransport::gated(self.carrier.clone(), id, gate);
+                    self.requests += u64::from(self.profile.is_some());
+                    let transport =
+                        HostTransport::gated(self.carrier.clone(), id, gate, self.profile.clone())
+                            .configured(auth);
                     inbox.owe();
                     off_main(move || match work.exchange_with(&transport) {
                         Some(done) => inbox.push(Completion::Exchanged(id, ticket, done)),
@@ -391,13 +457,16 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             let gate = Arc::new(ExchangeGate::default());
             let flight = Flight {
                 generation: door.generation(),
-                ticket: None,
+                asked: None,
                 attempt: None,
                 gate: Some(gate.clone()),
             };
             self.in_flight.insert(id, flight);
             let inbox = self.inbox.clone();
-            let transport = HostTransport::gated(self.carrier.clone(), id, gate);
+            self.requests += u64::from(self.profile.is_some());
+            let transport =
+                HostTransport::gated(self.carrier.clone(), id, gate, self.profile.clone())
+                    .configured(auth);
             inbox.owe();
             off_main(move || {
                 let done = step.refresh_with(&transport);
@@ -407,15 +476,17 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         for work in door.take_work() {
             let (inbox, carrier) = (self.inbox.clone(), self.carrier.clone());
             let capability = work.capability().clone();
-            let ticket = AccountEngine::info(capability.engine()).ticket;
+            let asked = W::asked(&capability);
             let generation = capability.generation();
             let id = self.requests + 1;
             // The carrier only takes the request: the door holds the store's lease while it
             // does, and nothing waits for the answer here.
             let owed = inbox.clone();
+            let picture = work.picture().cloned();
             let sent = door.dispatch(&work, move |out| {
                 owed.owe();
                 let request = crate::Request {
+                    picture,
                     id,
                     method: out.method.into(),
                     url: out.url.into(),
@@ -429,21 +500,35 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             });
             if sent.is_ok() {
                 self.requests = id;
-                let (ticket, attempt) = (Some(ticket), None);
                 let flight = Flight {
                     generation,
-                    ticket,
-                    attempt,
+                    asked: Some(asked),
+                    attempt: None,
                     gate: None,
                 };
                 self.in_flight.insert(id, flight);
             }
         }
-        let cancelled = door
-            .engine()
-            .map(Engine::take_cancelled)
-            .unwrap_or_default();
-        for call in door.take_calls() {
+        let cancelled = W::cancelled(door, &self.shown);
+        let calls = door.take_calls();
+        #[cfg(feature = "app-sources")]
+        let scope = (door.generation(), door.snapshot().generation);
+        #[cfg(feature = "app-sources")]
+        if let Some(app) = &mut self.app {
+            app.follow(scope);
+        }
+        for call in calls {
+            #[cfg(feature = "app-sources")]
+            if let Some(app) = &mut self.app {
+                app.ask(
+                    scope,
+                    call,
+                    &self.inbox,
+                    #[cfg(feature = "account-files")]
+                    door.account_files(),
+                );
+                continue;
+            }
             let failure = CallFailure::new(
                 CallFailureKind::Unavailable,
                 format!(
@@ -453,50 +538,36 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             );
             door.deliver(&call.capability, Reply::Called(Err(failure)));
         }
-        let open = door.attempt().cloned();
-        self.cancel(|flight| flight.ticket.is_some_and(|t| cancelled.contains(&t)));
-        // A token exchange for an attempt that ended, or that another replaced, stops.
-        self.cancel(|flight| flight.attempt.is_some() && flight.attempt != open);
+        self.cancel(|flight| {
+            (flight.asked.as_ref()).is_some_and(|asked| cancelled.contains(asked))
+        });
+        self.cancel_ended_exchange();
         self.follow_engine()
     }
 
-    /// Count a new mount when the door shows another engine than the one shown, or none. A
-    /// partition's engine is shown once its writer answered its first read, so the first
-    /// revision a view presents of it holds its rows, whatever a refresh or a request waits
-    /// on; until then none is shown, and a view of the engine before it is refused.
+    /// A token exchange for an attempt that ended, or that another replaced, stops.
+    fn cancel_ended_exchange(&mut self) {
+        let door = self.door.as_ref();
+        let open = door.and_then(|door| door.attempt().cloned());
+        self.cancel(|flight| flight.attempt.is_some() && flight.attempt != open);
+    }
+
+    /// Count a new mount for each window whose engine the door replaced, or took away:
+    /// whether the host mounts again.
     fn follow_engine(&mut self) -> bool {
         let Some(door) = self.door.as_mut() else {
             return false;
         };
-        let current = door
-            .engine()
-            .is_some()
-            .then(|| (door.generation(), door.phase()));
-        if current == self.shown {
-            return false;
-        }
-        let (generation, read) = (door.generation(), door.read_landed());
+        let changed = W::follow(door, &mut self.shown, &mut self.mounts);
         // Every request of a retired login stops: its answer would be refused anyway.
+        let generation = door.generation();
         self.cancel(|flight| flight.generation != generation);
-        if matches!(current, Some((_, Phase::Inside))) && !read {
-            let shown = self.mount != 0;
-            self.mount = 0;
-            return shown;
-        }
-        self.shown = current;
-        self.mount = match current {
-            Some(_) => {
-                self.mounts += 1;
-                self.mounts
-            }
-            None => 0,
-        };
-        true
+        changed
     }
 
     /// Tell the carrier to cancel each request in flight that `stops`. Each leaves the flight
     /// then, and the carrier answers it once, refused.
-    fn cancel(&mut self, stops: impl Fn(&Flight) -> bool) {
+    fn cancel(&mut self, stops: impl Fn(&Flight<W::Asked>) -> bool) {
         let mut ids: Vec<u64> = self
             .in_flight
             .iter()
@@ -507,9 +578,11 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         for id in ids {
             let flight = self.in_flight.remove(&id);
             self.cancelled += 1;
-            let tell_carrier = flight.and_then(|f| f.gate).is_none_or(|gate| gate.cancel());
-            if tell_carrier {
-                self.carrier.cancel(id);
+            let request = flight
+                .and_then(|f| f.gate)
+                .map_or(Some(id), |gate| gate.cancel());
+            if let Some(request) = request {
+                self.carrier.cancel(request);
             }
         }
     }
@@ -519,23 +592,43 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         self.cancelled
     }
 
-    /// The engine shown now, counted from 1; 0 while none is.
-    pub fn mount(&self) -> u64 {
-        self.mount
-    }
-
-    /// The shown engine, when `mount` is still the one shown: a view of an earlier mount is
-    /// refused, so what it posts never reaches another login's engine.
+    /// The engine shown as `mount`, when it still is: a view of an earlier mount is refused,
+    /// so what it posts never reaches another login's engine.
     pub fn engine_for(&mut self, mount: u64) -> Result<&mut AccountEngine, String> {
-        if mount == 0 || mount != self.mount {
-            return Err("StaleGeneration; the account changed: show the view now mounted".into());
-        }
-        self.engine().ok_or_else(|| "no engine is shown".into())
+        let door = self.door.as_mut();
+        door.and_then(|door| W::shown(door, &self.shown, mount))
+            .ok_or_else(|| "StaleGeneration; the account changed: show the view now mounted".into())
     }
 
-    /// The shown engine, whichever mount it is.
-    pub fn engine(&mut self) -> Option<&mut AccountEngine> {
-        self.door.as_mut()?.engine()
+    #[cfg(feature = "account-streams")]
+    pub(crate) fn inside(&self) -> bool {
+        self.phase() == Some(exact_auth_door::Phase::Inside)
+            && self.door.as_ref().is_some_and(|d| !d.leaving())
+    }
+
+    #[cfg(feature = "account-streams")]
+    pub(crate) fn connect_stream(
+        &mut self,
+        mount: u64,
+        request: &crate::view::streams::Request,
+        stop: std::rc::Weak<dyn Fn()>,
+        open: &mut dyn FnMut(Vec<(String, String)>),
+    ) -> Result<(), exact_auth_door::Unopened> {
+        use exact_auth_door::Unopened;
+        if !self.inside() {
+            return Err(Unopened::Retired);
+        }
+        let door = self.door.as_mut().ok_or(Unopened::Retired)?;
+        let target = grant_url(&request.url)?;
+        door.open_window_stream(
+            door.generation(),
+            |door| W::shown(door, &self.shown, mount),
+            target.as_str(),
+            request.headers.clone(),
+            open,
+        )?;
+        door.retire_stream(stop);
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Option<&AccountSnapshot> {
@@ -560,13 +653,21 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
     pub fn settled(&self) -> bool {
         let door = self.door.as_ref().is_none_or(|door| door.settled());
         let reading = self.starting.is_some() || self.unlocking.is_some();
-        door && !reading && self.inbox.outstanding() == 0
+        door && !reading && self.outstanding() == 0
     }
 
     /// How many sheets, token requests, refreshes and requests handed to the host have not
     /// answered yet.
     pub fn outstanding(&self) -> usize {
-        self.inbox.outstanding()
+        let count = self.inbox.outstanding();
+        #[cfg(feature = "app-sources")]
+        let count = count
+            + self
+                .app
+                .as_ref()
+                .and_then(crate::app::App::inbox)
+                .map_or(0, Inbox::outstanding);
+        count
     }
 
     /// When the host pumps again with no wake.
@@ -612,7 +713,93 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
     }
 }
 
-impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> Drop for AccountOrigin<B, D> {
+impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D> {
+    /// The engine shown now, counted from 1; 0 while none is.
+    pub fn mount(&self) -> u64 {
+        self.shown.id
+    }
+
+    /// The shown engine, whichever mount it is.
+    pub fn engine(&mut self) -> Option<&mut AccountEngine> {
+        self.door.as_mut()?.engine()
+    }
+}
+
+/// The origin of an app with several windows. When [`Self::pump`] says that the host mounts
+/// again, the host asks for [`Self::mount_in`] each window. When the login changed it is 0 in
+/// every window, and [`Self::leaving`] says so: the host takes every window's view out in the
+/// same turn, with all that the view presents, and then calls [`Self::views_gone`].
+impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D, Many> {
+    /// Open window `id` at `url`. An id never names a second window.
+    pub fn open_window(&mut self, id: u64, url: &str) {
+        self.shown.open(id, url);
+        if let Some(door) = &mut self.door {
+            door.open_window(id, url);
+        }
+        self.wake();
+    }
+
+    /// Window `id` closed: its own requests and its own sign-in end, and its edits are still
+    /// saved.
+    pub fn close_window(&mut self, id: u64) {
+        self.shown.close(id);
+        if let Some(door) = &mut self.door {
+            door.close_window(id);
+        }
+        #[cfg(test)]
+        if self.shown.seed == tests::Seed::KeepsRequests {
+            return;
+        }
+        self.cancel(|flight| (flight.asked.as_ref()).is_some_and(|(window, _)| *window == id));
+        self.cancel_ended_exchange();
+        self.wake();
+    }
+
+    /// The engine that window `id` shows now, counted from 1 for the whole app; 0 while it
+    /// shows none.
+    pub fn mount_in(&self, id: u64) -> u64 {
+        self.shown.mount(id)
+    }
+
+    /// Whether the login changed and its answers wait for [`Self::views_gone`].
+    pub fn leaving(&self) -> bool {
+        self.door.as_ref().is_some_and(|door| door.leaving())
+    }
+
+    /// No window has a view of the login that ended any more.
+    pub fn views_gone(&mut self) {
+        if let Some(door) = &mut self.door {
+            door.views_gone();
+        }
+        self.wake();
+    }
+
+    /// The window that asked for the sign-in now open, whose sheet opens over it; 0 without one.
+    pub fn signing_in(&self) -> u64 {
+        let door = self.door.as_ref();
+        door.and_then(|door| door.signing_in()).unwrap_or(0)
+    }
+
+    /// The app quits: close every window and wait, for `within` at most, until the admitted
+    /// edits are saved and the partition has closed.
+    pub fn finish(&mut self, within: std::time::Duration) {
+        for id in self.shown.ids() {
+            self.close_window(id);
+        }
+        let end = Instant::now() + within;
+        while matches!(self.phase(), Some(Phase::Inside | Phase::Closing)) && Instant::now() < end {
+            if self.leaving() {
+                self.views_gone();
+            }
+            self.pump();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> Drop
+    for AccountOrigin<B, D, W>
+{
     /// Every request in flight stops with the origin.
     fn drop(&mut self) {
         self.cancel(|_| true);
@@ -635,4 +822,37 @@ fn off_main(work: impl FnOnce() + Send + 'static) {
         .name("exact-account-token".into())
         .spawn(work)
         .expect("a token thread starts");
+}
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+pub(crate) mod tests;
+
+#[cfg(feature = "account-streams")]
+fn grant_url(address: &str) -> Result<url::Url, exact_auth_door::Unopened> {
+    use exact_auth_door::Unopened;
+    let mut target =
+        url::Url::parse(address).map_err(|_| Unopened::Refused("Invalid stream address".into()))?;
+    let scheme = match target.scheme() {
+        "ws" | "http" => "http",
+        "wss" | "https" => "https",
+        _ => return Err(Unopened::Refused("Invalid stream scheme".into())),
+    };
+    target
+        .set_scheme(scheme)
+        .map_err(|_| Unopened::Refused("Invalid stream scheme".into()))?;
+
+    Ok(target)
+}
+
+#[cfg(all(test, feature = "account-streams"))]
+#[test]
+fn sockets_use_the_corresponding_http_grant() {
+    for (socket, fetch) in [
+        ("ws://127.0.0.1:8080/a", "http://127.0.0.1:8080/a"),
+        ("wss://feed.example:8443/b", "https://feed.example:8443/b"),
+    ] {
+        assert_eq!(grant_url(socket).unwrap().as_str(), fetch);
+    }
+    assert!(grant_url("file:///feed").is_err());
 }

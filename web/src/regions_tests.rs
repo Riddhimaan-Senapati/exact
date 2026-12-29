@@ -1,6 +1,118 @@
 use exact_plan::{asm::Asm, Code, EventKind, Opcode, Stdlib};
 use std::{fs, process::Command};
 
+#[test]
+fn controls_mounted_after_entry_keep_their_styles_in_both_route_views() {
+    let source = r##"routes nav:
+  home "/"
+  second "/second/:id" render=request
+component App:
+  state n = 0
+  action step:
+    n = n + 1
+  view:
+    column:
+      if top(nav).name == "home":
+        link "Second" href="/second/item"
+      if top(nav).name == "second":
+        link "Home" href="/"
+        if n > 0:
+          button "Tool" appearance="none":
+            :hover:
+              background-color="#ff0000"
+      button `Step ${n}` press=step
+"##;
+    let (dir, built) = crate::tests::build_app(
+        r#"{"app":{"id":"test.store","name":"Store"}}"#,
+        source,
+        false,
+    );
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let regions = &built.result["regions"];
+    assert!(regions["continuation"].is_string());
+    let template = regions["templates"]["second"].as_str().unwrap();
+    for path in ["routes/1.html", template.trim_start_matches('/')] {
+        let script = fs::read_to_string(dir.path().join("out").join(path)).unwrap();
+        assert!(script.contains("'data-exact-control'"), "{path}");
+    }
+}
+
+#[test]
+fn split_scripts_adopt_the_rows_already_in_a_virtualized_list() {
+    let source = r##"routes nav:
+  home "/" render=build
+  item "/item/:id" render=request
+component App:
+  state more = false
+  action show:
+    more = true
+  view:
+    column:
+      button "Show" press=show
+      if top(nav).name == "home":
+        link "Item" href="/item/a"
+        list virtualized=true height=200:
+          for name in (more ? ["b"] : []) key=name:
+            text name
+      if top(nav).name == "item":
+        link "Home" href="/"
+        list virtualized=true height=200:
+          for name in (more ? ["b"] : ["a"]) key=name:
+            text name
+"##;
+    let (dir, built) = crate::tests::build_app(
+        r#"{"app":{"id":"test.lists","name":"Lists"}}"#,
+        source,
+        false,
+    );
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let read = |path: &str| fs::read_to_string(dir.path().join("out").join(path)).unwrap();
+    let continuation = built.result["regions"]["continuation"].as_str().unwrap();
+    for (path, published, adopts) in [
+        ("routes/1.html", true, true),
+        // This list is empty in the markup, so its first script has nothing to adopt.
+        ("index.html", false, false),
+        (continuation.trim_start_matches('/'), false, true),
+    ] {
+        let text = read(path);
+        assert_eq!(text.contains("data-window-item="), published, "{path}");
+        assert_eq!(text.contains("windowAdopt(state,rows);"), adopts, "{path}");
+        let retires = text.contains("regionState.retire=()=>{hidden=true;windowDropTree(r);");
+        assert_eq!(retires, path.ends_with(".html"), "{path}");
+    }
+}
+
+#[test]
+fn cold_timers_use_the_full_route_table_for_parameter_positions() {
+    let source = r#"routes nav
+  home "/" render=build
+  early "/early/:zone/:day" render=request
+  late "/late/:day/:time/:zone" render=request
+component App
+  view
+    text "Calendar"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = super::Plan::new(&compiled);
+    let prelude = super::cold::Prelude::default();
+    let late = prelude.timer_route(&plan, 2);
+    let early = prelude.timer_route(&plan, 1);
+    let local = late.replace("coldParams[0]", "coldParams[2]");
+    let run = crate::tests::run_js(&format!(
+        r#"
+        function early(location){{{early}return routeTop()[4]}}
+        function late(location){{{late}return routeTop()[4]}}
+        function local(location){{{local}return routeTop()[4]}}
+        const visit={{pathname:'/late/tu/noon/west',search:''}};
+        console.log(JSON.stringify([late(visit),early({{pathname:'/early/east/mo',search:''}}),local(visit)]));
+    "#
+    ));
+    let values: Vec<Vec<String>> = serde_json::from_slice(&run).unwrap();
+    assert_eq!(values[0], ["west", "tu", "noon"]);
+    assert_eq!(values[1], ["east", "mo", ""]);
+    assert_eq!(values[2], ["", "tu", "west"]);
+}
+
 const APP: &str = r#"
 routes nav
   home "/" render=build
@@ -137,6 +249,7 @@ fn typed_navigate_handlers_publish_the_selected_route() {
                     crate::ColdEntries::CompareDeferred,
                     crate::drawing::Transport::Worker,
                     Some(&checked),
+                    None,
                     &mut std::path::Path::canonicalize,
                 )
                 .unwrap_or_else(|findings| panic!("{shape}: {findings:?}"));

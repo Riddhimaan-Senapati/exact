@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { cdpBrowser, chromium } from '../../tools/browser/launch.mjs';
+import { routeScripts } from './support/route-scripts.mjs';
 import { fixtureReady } from './support/browser.mjs';
 
 const sizes = [0, 8, 64, 512];
@@ -26,7 +27,9 @@ beforeAll(async () => {
   server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     fetch(request) {
-      if (new URL(request.url).pathname === '/cold-start-rows') {
+      const path = new URL(request.url).pathname;
+      if (path.startsWith('/regions/')) return routeScripts().region(dirname(fixture), path);
+      if (path === '/cold-start-rows') {
         coldRequests++;
         return Response.json([37]);
       }
@@ -44,7 +47,7 @@ afterAll(async () => {
   if (temp && !process.env.EXACT_TOKEN_EDIT_SITE) rmSync(temp, { recursive: true, force: true });
 });
 
-async function page(size, publication, check, cold = false, { inject, mutate } = {}) {
+async function page(size, publication, check, cold = false, { inject, mutate, inspector = true } = {}) {
   const { targetId, sessionId } = await browser.page();
   const send = (method, params) => browser.cdp.send(method, params, sessionId);
   const evaluate = async expression => {
@@ -66,7 +69,7 @@ async function page(size, publication, check, cold = false, { inject, mutate } =
     await fixtureReady({ evaluate }, 'edit fixture',
       `location.href===${JSON.stringify(url)}&&document.readyState==='complete'&&!!document.querySelector('[data-testid]')`);
     if (!cold && publication.startsWith('development')) {
-      expect(await evaluate('!!document.body.sessionHost'), 'development fixture installed its session surface').toBe(true);
+      expect(await evaluate('!!document.body.sessionHost'), 'development session surface').toBe(inspector);
     }
     return await check(evaluate, send);
   } finally {
@@ -218,6 +221,22 @@ test('a changed keyed node-style record reaches its mounted readers', async () =
   }
   console.info('TOKEN_EDIT_KEYED=' + JSON.stringify(work));
   law(work);
+}, 30000);
+
+test('a missing inspector script leaves the page interactive after the recovery reload', async () => {
+  await page('keyed-512', 'development', async evaluate => {
+    await fixtureReady({evaluate}, 'interactive without the inspector',
+      "performance.getEntriesByType('navigation')[0].type==='reload'&&!!document.querySelector('[data-testid=remove]')?.onclick");
+    expect(await evaluate(`(() => {
+      const first = document.querySelector('[data-testid=draft-0]');
+      document.querySelector('[data-testid=remove]').click();
+      return [first.isConnected, !!document.querySelector('[style*="undefined"]'), self.activationErrors];
+    })()`)).toEqual([false, false, []]);
+  }, false, {
+    inspector: false,
+    inject: 'self.activationErrors=[]; addEventListener("error", e=>activationErrors.push(e.message))',
+    mutate: html => html.replace(/src="\/regions\/[\w-]{43}\.js"/, 'src="/regions/missing.js"'),
+  });
 }, 30000);
 
 test('invalid tables and a real document reload leave the edit unapplied', async () => {
@@ -394,7 +413,7 @@ async function coldResource(coldEdit, mutateHost = html => html) {
 test('an edit before open releases the first turn’s request exactly once',async()=>{
   await coldResource(true);
   await coldResource(false);
-  const firstTurn="const opened=hostOpen(hostURL());\n      if(opened.Err)throw Error(opened.Err.fix);";
+  const firstTurn='const opened=hostOpen(hostURL());if(opened.Err)throw Error(opened.Err.fix);';
   await expect(coldResource(true,html=>once(html,firstTurn,'prepared=view();commitView();')))
     .rejects.toThrow('cold edit releases the first turn request');
 });
@@ -617,7 +636,7 @@ test('an edit after a mode turn preserves native gates without touching child li
   await keepsGates();
   for (const cold of [true,false]) {
     await page('mode-edit','release-edited',async evaluate=>{
-      expect(await evaluate("document.querySelector('[data-testid=surface]').style.paddingTop")).toBe('16px');
+      expect(await evaluate("getComputedStyle(document.querySelector('[data-testid=surface]')).paddingTop")).toBe('16px');
       if (!cold) {
         await evaluate("document.querySelector('[data-testid=flip]').click()");
         expect(await evaluate('document.body.dataset.exactMode')).toBe('density=roomy');
@@ -846,7 +865,7 @@ test('a viewport edit preserves keyless nodes and row identity', async () => {
     });
     for (const cold of [true,false]) {
       await page(fixture,'release-edited',async evaluate=>{
-        expect(await evaluate(`[...document.querySelectorAll('[data-testid=viewport-row]')].map(n=>n.style.opacity)`))
+        expect(await evaluate(`[...document.querySelectorAll('[data-testid=viewport-row]')].map(n=>getComputedStyle(n).opacity)`))
           .toEqual(Array(size).fill('0.8'));
       },cold);
     }
@@ -922,8 +941,9 @@ async function mismatchedInspection(extra, seed = html => html) {
 
 test('cold inspection refuses reversed same-tag siblings',async()=>{
   await mismatchedInspection(false);
-  await expect(mismatchedInspection(false,html=>once(html,
-    "||node.dataset.testid!==row.attrs['data-testid']","")))
+  await expect(mismatchedInspection(false,html=>once(once(html,
+    "||node.dataset.testid!==row.attrs['data-testid']",""),
+    'if(node.dataset.k&&adoptSite(node.dataset.k)!==adoptSite(row.key))','if(false)')))
     .rejects.toThrow('cold inspection refuses unverified server children');
 });
 test('cold inspection refuses an extra server sibling',async()=>{
@@ -967,8 +987,11 @@ async function cachedEdit(seed, check, breakReceipt) {
       const receipt='const decision=await decideEdit(id,accept);';
       source=once(source,receipt,seed==='held'?move+receipt:receipt+move);
     }
-    const back="await call('Page.navigateToHistoryEntry',{entryId:previous.id});";
+    const back="case 'back': {";
     source=once(source,back,back+`
+      const history=await call('Page.getNavigationHistory');
+      const previous=history.entries[history.currentIndex-1];
+      await call('Page.navigateToHistoryEntry',{entryId:previous.id});
       await ready("location.search===''&&sessionStorage.getItem('cached')==='true'&&!!document.body.sessionHost");
       await waitForLoad();
       await settleTraversal(previous.url);
@@ -1234,8 +1257,8 @@ test('hiding a subtree does not visit its style readers', async () => {
       },cold);
     }
   }
-  await expect(hideSubtree(64, html=>once(html,'for(const node of old.values())node.remove();',
-    'for(const node of old.values()){node.querySelectorAll("[data-site]");node.remove();}')))
+  await expect(hideSubtree(64, html=>once(html,'old.set(node.dataset.k,node);else node.remove();',
+    'old.set(node.dataset.k,node);else{node.querySelectorAll("[data-site]");node.remove();}')))
     .rejects.toThrow('hiding visits no removed style descendants');
 }, 30000);
 

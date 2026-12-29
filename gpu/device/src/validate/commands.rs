@@ -1,7 +1,12 @@
-use super::{Changed, Live, Validation, Validator, arena, require, text};
+use super::{Changed, Live, SmallHandleSet, Validation, Validator, arena, require, text};
 use crate::*;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+pub(super) fn rect_fits(x: u32, y: u32, w: u32, h: u32, size: Size) -> bool {
+    x.checked_add(w).is_some_and(|e| e <= size.width)
+        && y.checked_add(h).is_some_and(|e| e <= size.height)
+}
 
 impl<'a> Validator<'a> {
     pub(super) fn create_texture<V: Validation>(
@@ -11,7 +16,7 @@ impl<'a> Validator<'a> {
         levels: u32,
     ) -> Result<(), String> {
         require(
-            d.size.width > 0 && d.size.height > 0 && d.usage.0 != 0 && d.usage.0 & !63 == 0,
+            d.size.width > 0 && d.size.height > 0 && d.usage.0 & 63 != 0 && d.usage.0 & !127 == 0,
             "invalid texture descriptor; fix: supply size and supported usages",
         )?;
         crate::validate_compute::validate_storage_texture_desc(d)?;
@@ -33,10 +38,16 @@ impl<'a> Validator<'a> {
                 "compressed texture descriptor; fix: use block-aligned single-sample sampled dimensions",
             )?;
         }
+        if d.shape() == TextureShape::Volume {
+            require(
+                d.layers > 0 && !d.format.is_compressed(),
+                "volume texture; fix: supply a positive depth and an uncompressed format",
+            )?;
+        }
         if d.layers > 0 {
             require(
                 d.samples == SampleCount::One
-                    && d.format != Format::Depth32Float
+                    && !d.format.is_depth()
                     && !d.usage.contains(TextureUsage::RENDER_ATTACHMENT)
                     && !d.usage.contains(TextureUsage::TRANSIENT),
                 "array texture; fix: make an array a sampled single-sample colour texture",
@@ -52,7 +63,13 @@ impl<'a> Validator<'a> {
         }
         require(
             levels > 0
-                && levels <= u32::BITS - d.size.width.max(d.size.height).leading_zeros()
+                && levels
+                    <= u32::BITS
+                        - d.size
+                            .width
+                            .max(d.size.height)
+                            .max(d.depth(0))
+                            .leading_zeros()
                 && (levels == 1 || d.samples == SampleCount::One),
             "texture mip count; fix: supply one level through the full single-sample mip chain",
         )?;
@@ -66,59 +83,117 @@ impl<'a> Validator<'a> {
         layout: &Handle<BindGroupLayout>,
         entries: &[Binding],
     ) -> Result<(), String> {
-        let Live::Layout(expected, _) = self.table.get(Kind::BindGroupLayout, layout)? else {
-            unreachable!()
-        };
+        let indexed = self.table.binding_layout(layout)?;
+        let expected = &indexed.kinds;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut slots = vec![0; indexed.dynamic.len()];
         require(
             expected.len() == entries.len(),
             "binding count; fix: supply each declared binding",
         )?;
-        let mut seen = BTreeSet::new();
-        for e in entries {
-            require(
-                seen.insert(e.binding),
-                "duplicate binding; fix: supply each binding once",
-            )?;
+        let mut seen_mask = 0u64;
+        let mut seen_extra = BTreeSet::new();
+        for (index, e) in entries.iter().enumerate() {
+            let fresh = if e.binding < 64 {
+                let bit = 1u64 << e.binding;
+                let was = seen_mask & bit != 0;
+                seen_mask |= bit;
+                !was
+            } else {
+                seen_extra.insert(e.binding)
+            };
+            require(fresh, "duplicate binding; fix: supply each binding once")?;
             let kind = expected
                 .get(&e.binding)
                 .ok_or("unknown binding; fix: match the layout")?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Ok(i) = indexed.dynamic.binary_search(&e.binding) {
+                slots[i] = index;
+                if let BindingResource::Buffer(_, base, _) = e.resource {
+                    require(
+                        base.is_multiple_of(256),
+                        "dynamic binding alignment; fix: align the base offset to 256 bytes",
+                    )?;
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = index;
             match (&e.resource, kind) {
+                (resource, kind) if let Some(width) = kind.texture_heap_width() => {
+                    let views = resource.sampled_views();
+                    require(
+                        views.len() == width as usize,
+                        "texture heap width; fix: match the layout's view count",
+                    )?;
+                    for v in views {
+                        let (.., d) = self.table.view_info(v)?;
+                        require(
+                            d.usage.contains(TextureUsage::TEXTURE_BINDING)
+                                && d.shape() == TextureShape::Array
+                                && d.samples == SampleCount::One
+                                && !d.format.is_depth()
+                                && !matches!(d.format, Format::R32Uint | Format::R32Float),
+                            "texture heap requires sampled float array views",
+                        )?;
+                    }
+                }
                 (
                     BindingResource::Buffer(b, o, s),
                     BindingKind::Uniform | BindingKind::StorageRead,
                 ) => {
                     require(*s > 0, "empty binding; fix: supply a positive buffer size")?;
-                    self.table.buffer(
-                        b,
-                        if *kind == BindingKind::Uniform {
-                            BufferUsage::UNIFORM
-                        } else {
-                            BufferUsage::STORAGE
-                        },
-                        *o,
-                        *s,
-                    )?;
+                    let usage = if *kind == BindingKind::Uniform {
+                        BufferUsage::UNIFORM
+                    } else {
+                        BufferUsage::STORAGE
+                    };
+                    self.table.buffer(b, usage, *o, *s)?;
                 }
                 (
                     BindingResource::Texture(v),
-                    BindingKind::Texture | BindingKind::DepthTexture | BindingKind::TextureArray,
+                    BindingKind::Texture
+                    | BindingKind::DepthTexture
+                    | BindingKind::TextureArray
+                    | BindingKind::Texture3d,
                 ) => {
-                    let t = self.table.view(v)?;
-                    let d = self.table.texture(&t)?;
+                    let (.., d) = self.table.view_info(v)?;
                     require(
                         d.usage.contains(TextureUsage::TEXTURE_BINDING),
                         "texture binding usage; fix: declare TEXTURE_BINDING",
                     )?;
+                    require(
+                        d.format.is_depth() == (*kind == BindingKind::DepthTexture)
+                            && (!d.format.is_depth() || d.samples == SampleCount::One),
+                        "texture sample type; fix: bind single-sample depth views as DepthTexture",
+                    )?;
+                    if *kind == BindingKind::Texture {
+                        require(
+                            d.format != Format::R32Uint,
+                            "uint texture format; fix: bind R32Uint as TextureUint",
+                        )?;
+                    }
+                    if matches!(kind, BindingKind::TextureArray | BindingKind::Texture3d) {
+                        require(
+                            !matches!(d.format, Format::R32Uint | Format::R32Float),
+                            "filtered array or volume binding; fix: use a filterable float format or bind R32Float with TextureArrayUnfilterable or Texture3dUnfilterable",
+                        )?;
+                    }
                     self.table.layer(
-                        (d.layers > 0) == (*kind == BindingKind::TextureArray),
-                        "texture dimension; fix: bind an array view where the layout declares TextureArray and a plain view elsewhere",
+                        d.shape() == kind.texture_shape(),
+                        "texture dimension; fix: match the declared 2D, array or volume view",
                     )?;
                 }
                 (
                     BindingResource::Sampler(s),
                     BindingKind::Sampler | BindingKind::ComparisonSampler,
                 ) => {
-                    self.table.get(Kind::Sampler, s)?;
+                    let Live::Sampler { comparison } = self.table.get(Kind::Sampler, s)? else {
+                        unreachable!()
+                    };
+                    require(
+                        *comparison == (*kind == BindingKind::ComparisonSampler),
+                        "sampler kind mismatch; fix: match sampler comparison to the layout",
+                    )?;
                 }
                 _ => crate::validate_compute::validate_compute_binding(
                     &self.table,
@@ -127,8 +202,16 @@ impl<'a> Validator<'a> {
                 )?,
             }
         }
-        self.table
-            .add(Kind::BindGroup, h, Live::Group(*layout, entries.to_vec()))
+        self.table.add(
+            Kind::BindGroup,
+            h,
+            Live::Group(
+                *layout,
+                Box::from(entries),
+                #[cfg(not(target_arch = "wasm32"))]
+                slots.into_boxed_slice(),
+            ),
+        )
     }
 
     pub(super) fn create_render_pipeline<V: Validation>(
@@ -155,7 +238,8 @@ impl<'a> Validator<'a> {
         )?;
         require(
             d.targets.iter().all(|t| {
-                t.format != Format::Depth32Float
+                !t.format.is_depth()
+                    && !t.format.is_atomic_image()
                     && !t.format.is_compressed()
                     && t.write_mask & !15 == 0
             }),
@@ -167,8 +251,8 @@ impl<'a> Validator<'a> {
                 "nonfinite depth bias; fix: supply a finite slope bias",
             )?;
             require(
-                depth.format == Format::Depth32Float && depth.stencil == StencilState::default(),
-                "invalid depth/stencil format; fix: use Depth32Float with stencil disabled",
+                depth.format.is_depth() && depth.stencil == StencilState::default(),
+                "invalid depth/stencil format; fix: use Depth16Unorm or Depth32Float with stencil disabled",
             )?;
         }
         let desc = Live::Pipeline(Arc::new(d.clone()));
@@ -185,50 +269,7 @@ impl<'a> Validator<'a> {
         mip: u32,
     ) -> Result<(), String> {
         let data = arena(self.frame, bytes)?;
-        let d = self.table.texture(h)?;
-        let levels = match self.table.get(Kind::Texture, h)? {
-            Live::Texture(_, levels) => *levels,
-            _ => unreachable!(),
-        };
-        require(
-            mip < levels,
-            "texture mip level; fix: write an allocated level",
-        )?;
-        self.table.layer(
-            layer < d.layers.max(1),
-            "texture write layer; fix: write a layer below the texture's count",
-        )?;
-        require(
-            d.usage.contains(TextureUsage::COPY_DST)
-                && d.samples == SampleCount::One
-                && d.format != Format::Depth32Float,
-            "texture write usage; fix: use a single sample color COPY_DST texture",
-        )?;
-        let mip_w = (d.size.width >> mip).max(1);
-        let mip_h = (d.size.height >> mip).max(1);
-        require(
-            region.width > 0
-                && region.height > 0
-                && region
-                    .x
-                    .checked_add(region.width)
-                    .is_some_and(|e| e <= mip_w)
-                && region
-                    .y
-                    .checked_add(region.height)
-                    .is_some_and(|e| e <= mip_h),
-            "texture write bounds; fix: keep region inside texture",
-        )?;
-        let (bw, bh) = d.format.block_size();
-        if bw > 1 {
-            require(
-                region.x.is_multiple_of(bw)
-                    && region.y.is_multiple_of(bh)
-                    && (region.width.is_multiple_of(bw) || region.x + region.width == mip_w)
-                    && (region.height.is_multiple_of(bh) || region.y + region.height == mip_h),
-                "compressed texture write alignment; fix: align region origin and interior extent to block size",
-            )?;
-        }
+        let d = self.write_region(h, region, layer, mip)?;
         let row = d.format.row_bytes(region.width);
         let rows = u64::from(d.format.block_rows(region.height));
         require(
@@ -237,15 +278,53 @@ impl<'a> Validator<'a> {
         )
     }
 
+    pub(super) fn write_region(
+        &self,
+        h: &Handle<Texture>,
+        region: &Rect,
+        layer: u32,
+        mip: u32,
+    ) -> Result<&TextureDesc, String> {
+        let (d, levels) = self.table.texture_levels(h)?;
+        require(
+            mip < levels,
+            "texture mip level; fix: write an allocated level",
+        )?;
+        self.table.layer(
+            layer < d.slices(mip),
+            "texture write layer; fix: write a layer below the texture's count",
+        )?;
+        require(
+            d.usage.contains(TextureUsage::COPY_DST)
+                && d.samples == SampleCount::One
+                && !d.format.is_depth(),
+            "texture write usage; fix: use a single sample color COPY_DST texture",
+        )?;
+        let m = d.size.mip(mip);
+        require(
+            region.width > 0
+                && region.height > 0
+                && rect_fits(region.x, region.y, region.width, region.height, m),
+            "texture write bounds; fix: keep region inside texture",
+        )?;
+        let (bw, bh) = d.format.block_size();
+        if bw > 1 {
+            require(
+                region.x.is_multiple_of(bw)
+                    && region.y.is_multiple_of(bh)
+                    && (region.width.is_multiple_of(bw) || region.x + region.width == m.width)
+                    && (region.height.is_multiple_of(bh) || region.y + region.height == m.height),
+                "compressed texture write alignment; fix: align region origin and interior extent to block size",
+            )?;
+        }
+        Ok(d)
+    }
+
     pub(super) fn begin_render_pass<V: Validation>(
         &mut self,
         p: &'a PassDesc,
     ) -> Result<(), String> {
-        let mip_size = |size: Size, mip: u32| Size {
-            width: (size.width >> mip).max(1),
-            height: (size.height >> mip).max(1),
-        };
-        let mut writes = BTreeSet::new();
+        let mut writes = SmallHandleSet::default();
         let mut extent = None;
         for (v, depth) in p
             .colors
@@ -253,8 +332,7 @@ impl<'a> Validator<'a> {
             .map(|a| (&a.view, false))
             .chain(p.depth.iter().map(|a| (&a.view, true)))
         {
-            let (h, base_mip, mip_count, explicit_mip) = self.table.view_info(v)?;
-            let d = self.table.texture(&h)?;
+            let (h, base_mip, mip_count, explicit_mip, d) = self.table.view_info(v)?;
             require(
                 writes.insert(h.index),
                 "duplicate attachment; fix: attach a texture once",
@@ -264,11 +342,10 @@ impl<'a> Validator<'a> {
                 "attachment mip count; fix: attach a single-mip view in a render pass",
             )?;
             require(
-                d.usage.contains(TextureUsage::RENDER_ATTACHMENT)
-                    && (d.format == Format::Depth32Float) == depth,
+                d.usage.contains(TextureUsage::RENDER_ATTACHMENT) && d.format.is_depth() == depth,
                 "attachment format or usage; fix: use the declared color/depth attachment format",
             )?;
-            let shape = (mip_size(d.size, base_mip), d.samples);
+            let shape = (d.size.mip(base_mip), d.samples);
             if let Some(e) = extent {
                 require(
                     e == shape,
@@ -279,10 +356,8 @@ impl<'a> Validator<'a> {
         }
         for a in &p.colors {
             if let Some(resolve) = a.resolve {
-                let (target, to_mip, to_count, to_explicit) = self.table.view_info(&resolve)?;
-                let to = self.table.texture(&target)?;
-                let (source, from_mip, _, _) = self.table.view_info(&a.view)?;
-                let from = self.table.texture(&source)?;
+                let (target, to_mip, to_count, to_explicit, to) = self.table.view_info(&resolve)?;
+                let (_, from_mip, _, _, from) = self.table.view_info(&a.view)?;
                 require(
                     !to_explicit || to_count == 1,
                     "resolve mip count; fix: resolve into a single-mip view",
@@ -301,7 +376,7 @@ impl<'a> Validator<'a> {
                 require(
                     multisampled
                         && to.samples == SampleCount::One
-                        && mip_size(from.size, from_mip) == mip_size(to.size, to_mip)
+                        && from.size.mip(from_mip) == to.size.mip(to_mip)
                         && from.format == to.format
                         && to.usage.contains(TextureUsage::RENDER_ATTACHMENT),
                     if two {
@@ -316,7 +391,7 @@ impl<'a> Validator<'a> {
                 )?;
             }
         }
-        let mut reads = BTreeSet::new();
+        self.pass_reads.clear();
         for h in &p.reads {
             let d = self.table.texture(h)?;
             require(
@@ -327,20 +402,17 @@ impl<'a> Validator<'a> {
                 !writes.contains(&h.index),
                 "pass samples what it writes; fix: use separate input and attachment textures",
             )?;
-            reads.insert(*h);
+            self.pass_reads.insert(*h);
         }
-        for a in &p.colors {
-            if let ColorLoad::Clear(values) = a.load {
-                require(
-                    values.iter().all(|x| x.value().is_finite()),
-                    "nonfinite clear; fix: supply finite colors",
-                )?;
-            }
-        }
-        if let Some(DepthAttachment {
-            load: DepthLoad::Clear(v),
-            ..
-        }) = &p.depth
+        require(
+            p.colors.iter().all(|a| match a.load {
+                ColorLoad::Clear(values) => values.iter().all(|value| value.value().is_finite()),
+                ColorLoad::Load => true,
+            }),
+            "nonfinite clear; fix: supply finite colors",
+        )?;
+        if let Some(d) = &p.depth
+            && let DepthLoad::Clear(v) = d.load
         {
             require(
                 (0.0..=1.0).contains(&v.value()),
@@ -349,11 +421,9 @@ impl<'a> Validator<'a> {
         }
         self.pass = Some(p);
         self.pass_extent = extent.map(|(size, _)| size);
-        self.pass_reads = reads;
         self.constant = false;
         self.pipeline = None;
-        self.groups.clear();
-        self.vertices.clear();
+        self.clear_pass_bindings();
         self.indexed = None;
         self.forget(Changed::Pass);
         Ok(())
@@ -382,12 +452,11 @@ impl<'a> Validator<'a> {
             s.format == t.format && source.index != target.index,
             "copy textures; fix: copy between two textures of one format",
         )?;
-        let fits = |x: u32, y: u32, size: &Size| {
-            x.checked_add(r.width).is_some_and(|v| v <= size.width)
-                && y.checked_add(r.height).is_some_and(|v| v <= size.height)
-        };
         require(
-            r.width > 0 && r.height > 0 && fits(r.x, r.y, &s.size) && fits(x, y, &t.size),
+            r.width > 0
+                && r.height > 0
+                && rect_fits(r.x, r.y, r.width, r.height, s.size)
+                && rect_fits(x, y, r.width, r.height, t.size),
             "copy region; fix: copy a nonempty region inside both textures",
         )?;
         // WebGPU copies a depth texture only whole.
@@ -395,18 +464,14 @@ impl<'a> Validator<'a> {
             x == 0 && y == 0 && r.width == size.width && r.height == size.height
         };
         require(
-            s.format != Format::Depth32Float || (whole(r.x, r.y, &s.size) && whole(x, y, &t.size)),
+            !s.format.is_depth() || (whole(r.x, r.y, &s.size) && whole(x, y, &t.size)),
             "depth copy region; fix: copy the whole of a depth texture",
         )?;
         let (bw, bh) = s.format.block_size();
         if bw > 1 {
             require(
-                r.x.is_multiple_of(bw)
-                    && r.y.is_multiple_of(bh)
-                    && x.is_multiple_of(bw)
-                    && y.is_multiple_of(bh)
-                    && r.width.is_multiple_of(bw)
-                    && r.height.is_multiple_of(bh),
+                [r.x, x, r.width].into_iter().all(|v| v.is_multiple_of(bw))
+                    && [r.y, y, r.height].into_iter().all(|v| v.is_multiple_of(bh)),
                 "compressed copy alignment; fix: align copy origins and extent to block size",
             )?;
         }
@@ -414,29 +479,27 @@ impl<'a> Validator<'a> {
     }
 
     pub(super) fn present(&self, target: &PresentTarget) -> Result<(), String> {
-        let h = match target {
-            PresentTarget::Surface { texture: h, .. } | PresentTarget::SharedTexture(h) => h,
-            PresentTarget::CompletedImage(i) => &i.texture,
-        };
-        let d = self.table.texture(h)?;
+        let d = self.table.texture(target.texture())?;
         require(
-            !matches!(
-                d.format,
-                Format::Depth32Float | Format::R32Uint | Format::R32Float | Format::Rg16Float
-            ) && !d.format.is_compressed()
+            !d.format.is_depth()
+                && !matches!(
+                    d.format,
+                    Format::R32Uint | Format::R32Float | Format::Rg16Float
+                )
+                && !d.format.is_compressed()
+                && !d.format.is_atomic_image()
                 && d.samples == SampleCount::One
                 && d.layers == 0,
             "present format; fix: present a single sample uncompressed color texture that is no array",
         )?;
         match target {
             PresentTarget::Surface { surface, .. } => {
-                require(
-                    self.table.surfaces.contains(surface),
-                    &format!(
+                if !self.table.surfaces.contains(surface) {
+                    return Err(format!(
                         "surface {} is not attached; fix: attach surface {} before presenting",
                         surface.0, surface.0
-                    ),
-                )?;
+                    ));
+                }
                 require(
                     d.usage.contains(TextureUsage::RENDER_ATTACHMENT),
                     "surface usage; fix: declare RENDER_ATTACHMENT",

@@ -8,6 +8,22 @@ crate::types::id_types! {
     FeatureSetId: u32, Script: u32, Lang: u32, BidiLevel: u8,
 }
 
+impl FeatureSetId {
+    /// Text with letter spacing. Its shaper turns off the optional ligatures that a font applies by
+    /// default, `liga` and `clig` (CSS Text 3 §7.2), and keeps the required ones.
+    pub const SPACED: Self = Self(1);
+    /// Digits of one width, `tnum` (CSS Fonts 4 §6.7, `tabular-nums`).
+    pub const TABULAR: Self = Self(2);
+
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn has(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
 /// A face in the catalogue and its CSS pixel size. The face index alone is
 /// serialized in glyph records; size participates in every measurement key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -35,7 +51,8 @@ impl FontInstance {
 
     /// Sentinel face-index base for portable generic CSS font requests resolved
     /// lazily by `Shaper::fallback` (`family`: `0` = sans/system-ui, `1` = serif,
-    /// `2` = monospace, `3` = rounded; bit `0x08` = italic).
+    /// `2` = monospace, `3` = rounded, `4` = Exact's own for headings and buttons, which a
+    /// platform's shaper sets as `0`; bit `0x08` = italic).
     pub const GENERIC_BASE: u32 = 0xFFFF_FF00;
 
     /// Construct a portable generic CSS font request at the initial CSS size.
@@ -118,6 +135,12 @@ impl ShapeParagraph {
         bytes.text.push(ch);
         bytes.hash = bytes.hash.wrapping_mul(0x100000001b3) ^ u64::from(ch);
     }
+    /// Appends one chunk of a paragraph while keeping the scalar hash current.
+    pub fn push_str(&mut self, text: &str) {
+        let bytes = alloc::rc::Rc::make_mut(&mut self.0);
+        bytes.text.push_str(text);
+        bytes.hash = hash_paragraph_str(bytes.hash, text);
+    }
     /// Whether the two are one allocation: equal without a comparison.
     pub fn ptr_eq(&self, other: &Self) -> bool {
         alloc::rc::Rc::ptr_eq(&self.0, &other.0)
@@ -135,20 +158,24 @@ impl Default for ShapeParagraph {
         Self::with_capacity(0)
     }
 }
+#[inline]
+fn hash_paragraph_str(seed: u64, text: &str) -> u64 {
+    if text.is_ascii() {
+        text.bytes()
+            .fold(seed, |h, b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+    } else {
+        text.chars()
+            .fold(seed, |h, ch| h.wrapping_mul(0x100000001b3) ^ u64::from(ch))
+    }
+}
 impl From<&str> for ShapeParagraph {
     fn from(text: &str) -> Self {
-        let mut paragraph = Self::with_capacity(text.len());
-        for ch in text.chars() {
-            paragraph.push(ch);
-        }
-        paragraph
+        Self::from(String::from(text))
     }
 }
 impl From<String> for ShapeParagraph {
     fn from(text: String) -> Self {
-        let hash = text
-            .chars()
-            .fold(0u64, |h, ch| h.wrapping_mul(0x100000001b3) ^ u64::from(ch));
+        let hash = hash_paragraph_str(0, &text);
         Self(alloc::rc::Rc::new(ParagraphBytes { text, hash }))
     }
 }
@@ -356,6 +383,12 @@ pub trait Shaper {
         core::task::Poll::Ready(None)
     }
     fn metrics(&mut self, font: FontId) -> FontMetrics;
+    /// The face that `style` asks for at its weight and size, before any fallback. Its metrics are
+    /// the strut's (CSS 2 §10.8.1). A shaper that resolves weights in `fallback` implements this
+    /// method, and one that wraps another forwards it.
+    fn primary(&mut self, style: &FontStyle) -> FontId {
+        style.font
+    }
     fn fallback(
         &mut self,
         text: &str,
@@ -384,6 +417,10 @@ pub trait Shaper {
         self.fallback(&text[target], style, lang)
     }
     fn word_boundaries(&mut self, text: &str, lang: Lang) -> Option<Segmentation>;
+    /// The shaper's own number for a BCP 47 tag. A shaper that keeps none shapes as unspecified.
+    fn language(&mut self, _tag: &str) -> Lang {
+        Lang::default()
+    }
     fn capabilities(&self) -> ShaperCapabilities;
 }
 #[derive(Clone, Debug)]
@@ -406,9 +443,15 @@ impl Shaper for DeterministicShaper {
                 && req.target.end <= req.context.end
                 && req.context.end <= req.paragraph.len()
         );
-        let mut glyphs: Vec<_> = req.paragraph[req.target.clone()]
-            .char_indices()
-            .map(|(offset, ch)| Glyph {
+        let slice = &req.paragraph[req.target.clone()];
+        let cap = if slice.is_ascii() {
+            slice.len()
+        } else {
+            slice.chars().count()
+        };
+        let mut glyphs = Vec::with_capacity(cap);
+        glyphs.extend(slice.char_indices().map(|(offset, ch)| {
+            Glyph {
                 id: ch.into(),
                 advance: self.em,
                 x_offset: 0.,
@@ -416,8 +459,8 @@ impl Shaper for DeterministicShaper {
                 cluster: (req.target.start + offset)
                     .try_into()
                     .expect("paragraph exceeds cluster range"),
-            })
-            .collect();
+            }
+        }));
         if req.level.0 % 2 == 1 {
             glyphs.reverse()
         }

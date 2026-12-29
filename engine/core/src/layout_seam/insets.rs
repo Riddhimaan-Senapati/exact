@@ -1,4 +1,5 @@
 use super::*;
+use crate::SmallSort;
 use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 
 #[derive(Clone, Copy, Default)]
@@ -7,11 +8,22 @@ pub struct FontCalculation {
     pub reads_root: bool,
     pub reads_parent: bool,
     pub reads_viewport: bool,
+    pub reads_pane: bool,
 }
 
-pub type FontResolver = fn(u32, f64, [f32; 2], f32, f32) -> Option<FontCalculation>;
+/// Read the pane lazily. A viewport or root length needs no ancestor walk.
+#[derive(Clone, Copy)]
+pub struct FontBases<'a> {
+    pub viewport: [f32; 2],
+    pub root: f32,
+    pub parent: f32,
+    pub pane: &'a dyn Fn() -> [Option<i32>; 2],
+}
+
+pub type FontResolver = fn(u32, f64, FontBases<'_>) -> Option<FontCalculation>;
 pub(crate) const FONT_VIEWPORT: u8 = 1 << 4;
 pub(crate) const FONT_ROOT: u8 = 1 << 5;
+pub(crate) const FONT_PANE: u8 = 1 << 6;
 
 /// A session’s environment samples and the boxes whose computed styles read them.
 pub(crate) struct Insets {
@@ -40,7 +52,7 @@ trait Readers {
 }
 
 #[derive(Default)]
-struct Subscribed([BTreeSet<SlotId>; 6]);
+struct Subscribed([BTreeSet<SlotId>; 7]);
 
 impl Readers for Subscribed {
     fn mark(
@@ -75,15 +87,26 @@ impl Readers for Subscribed {
     }
 
     fn reading(&self, edges: u8) -> Result<Vec<SlotId>, CoreFault> {
-        let mut readers = BTreeSet::new();
+        let (mut count, mut total) = (0u8, 0usize);
         for (edge, held) in self.0.iter().enumerate() {
-            if edges & (1 << edge) != 0 {
-                readers.extend(held.iter().copied());
+            if edges & (1 << edge) != 0 && !held.is_empty() {
+                (count, total) = (count + 1, total + held.len());
             }
         }
         let mut out = Vec::new();
-        out.try_reserve(readers.len())?;
-        out.extend(readers);
+        if total == 0 {
+            return Ok(out);
+        }
+        out.try_reserve_exact(total)?;
+        for (edge, held) in self.0.iter().enumerate() {
+            if edges & (1 << edge) != 0 {
+                out.extend(held.iter().copied());
+            }
+        }
+        if count > 1 {
+            out.small_sort();
+            out.dedup();
+        }
         Ok(out)
     }
 }
@@ -94,9 +117,20 @@ impl Insets {
         (id, px): (u32, f64),
         root: f32,
         parent: f32,
+        pane: &dyn Fn() -> [Option<i32>; 2],
     ) -> Option<FontCalculation> {
         let (resolve, viewport) = self.font?;
-        resolve(id, px, viewport, root, parent)
+        let axes = core::cell::LazyCell::new(pane);
+        resolve(
+            id,
+            px,
+            FontBases {
+                viewport,
+                root,
+                parent,
+                pane: &|| *axes,
+            },
+        )
     }
 
     fn update_font_viewport(
@@ -135,6 +169,77 @@ impl Insets {
 }
 
 impl LayoutSeam {
+    // The box being mounted has no row yet. Its parent and every fixed
+    // allocation come from this turn, before the solver measures any text.
+    pub(super) fn font_pane(
+        &self,
+        driver: Option<&dyn LayoutDriver>,
+        id: SlotId,
+        parent: Option<SlotId>,
+    ) -> [Option<i32>; 2] {
+        let mut axes = [None; 2];
+        let Some(driver) = driver else { return axes };
+        let mut at = Some(id);
+        while let Some(slot) = at {
+            if let Some((width, height)) = driver.pane_size(slot) {
+                axes[0].get_or_insert(width);
+                if height.is_some() {
+                    axes[1] = height;
+                    break;
+                }
+            }
+            at = if slot == id {
+                parent
+            } else {
+                self.rows.get(slot).and_then(|row| row.parent)
+            };
+        }
+        axes
+    }
+
+    pub(super) fn restyle_pane_fonts(
+        &mut self,
+        owner: SlotId,
+        j: &mut TxnJournal,
+        driver: &mut Option<Box<dyn LayoutDriver>>,
+    ) -> Result<(), CoreFault> {
+        let Some(held) = self.insets.as_deref().filter(|e| e.font.is_some()) else {
+            return Ok(());
+        };
+        for id in held.readers.reading(FONT_PANE)? {
+            let mut at = Some(id);
+            while let Some(slot) = at {
+                if slot == owner {
+                    self.restyle(id, j, driver)?;
+                    break;
+                }
+                at = self.row(slot)?.parent;
+            }
+        }
+        Ok(())
+    }
+
+    fn diff_edges(a: [i32; 4], b: [i32; 4]) -> u8 {
+        (0..4).fold(0, |m, i| m | (u8::from(a[i] != b[i]) << i))
+    }
+
+    fn apply_env(
+        &mut self,
+        readers: Vec<SlotId>,
+        j: &mut TxnJournal,
+        driver: &mut Option<Box<dyn LayoutDriver>>,
+    ) -> Result<(), CoreFault> {
+        if let Some(driver) = driver.as_deref_mut() {
+            driver.set_env(&self.insets.as_deref().unwrap().env)?;
+        }
+        self.clear_mount_memo();
+        self.needs_flush = true;
+        for id in readers {
+            self.restyle(id, j, driver)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn set_insets(
         &mut self,
         values: [i32; 4],
@@ -145,22 +250,14 @@ impl LayoutSeam {
         if values == held.values {
             return Ok(());
         }
-        let changed = (0..4)
-            .filter(|&edge| values[edge] != held.values[edge])
-            .fold(0, |edges, edge| edges | 1 << edge);
-        let readers = held.readers.reading(changed)?;
+        let readers = held
+            .readers
+            .reading(Self::diff_edges(values, held.values))?;
         j.before_insets(held.values)?;
         j.before_layout_env(held.env)?;
         held.values = values;
         held.env.safe_area = values.map(|v| v as f32 / 64.0);
-        if let Some(driver) = driver.as_deref_mut() {
-            driver.set_env(&held.env)?;
-        }
-        self.needs_flush = true;
-        for id in readers {
-            self.restyle(id, j, driver)?;
-        }
-        Ok(())
+        self.apply_env(readers, j, driver)
     }
 
     pub(super) fn set_layout_env(
@@ -178,10 +275,8 @@ impl LayoutSeam {
         if held.env == env && held.values == values && !font_changed {
             return Ok(());
         }
-        let changed = (0..4)
-            .filter(|&edge| values[edge] != held.values[edge])
-            .fold(0, |edges, edge| edges | 1 << edge);
-        let changed = changed | if font_changed { FONT_VIEWPORT } else { 0 };
+        let changed =
+            Self::diff_edges(values, held.values) | (u8::from(font_changed) * FONT_VIEWPORT);
         let readers = if changed != 0 {
             held.readers.reading(changed)?
         } else {
@@ -193,14 +288,7 @@ impl LayoutSeam {
         }
         j.before_layout_env(held.env)?;
         held.env = env;
-        if let Some(driver) = driver.as_deref_mut() {
-            driver.set_env(&held.env)?;
-        }
-        self.needs_flush = true;
-        for id in readers {
-            self.restyle(id, j, driver)?;
-        }
-        Ok(())
+        self.apply_env(readers, j, driver)
     }
 
     pub(crate) fn restore_font_viewport(&mut self, previous: [f32; 2]) {
@@ -244,6 +332,7 @@ pub fn enable_with_env(session: &mut crate::CoreSession, env: LayoutEnv) {
 }
 
 fn install(session: &mut crate::CoreSession, env: LayoutEnv, values: [i32; 4]) {
+    session.layout.clear_mount_memo();
     session.layout.insets = Some(Box::new(Insets {
         values,
         env,
@@ -258,6 +347,7 @@ fn install(session: &mut crate::CoreSession, env: LayoutEnv, values: [i32; 4]) {
 impl crate::CoreSession {
     /// Install the font evaluator selected by this product before mounting its first root.
     pub fn link_font_calculations(&mut self, resolve: FontResolver, viewport: [f32; 2]) {
+        self.layout.clear_mount_memo();
         if let Some(held) = self.layout.insets.as_mut() {
             held.font = Some((resolve, viewport));
         }
@@ -274,6 +364,7 @@ impl crate::Turn<'_> {
                 return Ok(());
             }
             let readers = held.readers.reading(FONT_VIEWPORT)?;
+            s.layout.clear_mount_memo();
             for id in readers {
                 s.layout
                     .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)?;

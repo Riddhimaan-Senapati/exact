@@ -29,21 +29,11 @@ pub fn uses_data(plan: &Plan, used: &Counts) -> bool {
             .any(|row| plan.str(row.package).starts_with("local/"))
 }
 
-/// Compile a complete admitted stateless plan to the core wire format with the
-/// product's links. Root constraints are supplied by the host in 1/64 px.
-pub fn translate(plan: &Plan, space: Constraints, links: Links) -> Result<Vec<u8>, String> {
-    translate::with_support(
-        plan,
-        space,
-        links.lookup::<{ u32::MAX }>(),
-        &mut code::Scan::default(),
-        links,
-    )
-}
-
 /// Link transport diagnostics only for plans that inspect failure records.
-pub fn needs_failure_records(used: &Counts) -> bool {
-    used.contains_key("opcode.FailureMutation")
+pub fn needs_failure_records<const SELECT: u32>(plan: &Plan, used: &Counts) -> bool {
+    plan.handles_failures()
+        || (SELECT & MUTATION_OWNERS != 0 && plan.reads_local_failure())
+        || used.contains_key("opcode.FailureMutation")
         || used.contains_key("opcode.FailureResource")
         || used.contains_key("opcode.FailureMoreResource")
 }
@@ -62,20 +52,34 @@ pub fn require_supported<const SELECT: u32>(admission: &Admission) -> Result<(),
     })
 }
 
-pub(super) fn inspect(
-    p: &Plan,
+pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32, const DOCUMENT: bool>(
+    input: exact_plan::input::PlanView<'_>,
     lookup: impl Fn(&str) -> Option<Lower>,
+    host: impl FnOnce(Links) -> AdmissionHost,
     scan: &mut code::Scan,
     links: Links,
+    site: impl FnMut(AdmissionSite, &str),
 ) -> Result<Admission, String> {
-    inspect_selected::<true, { u32::MAX }>(
-        p.into(),
-        lookup,
-        links.admission_host(),
-        scan,
-        links,
-        |_, _| {},
-    )
+    let p = (links.decoder.validate)(input, links.admits_pages::<SELECT>())
+        .map_err(|e| format!("invalid format-7 plan: {e}"))?;
+    #[cfg(exact_core_product)]
+    p.check_page_target(exact_plan::page::HOST_PLATFORM)?;
+    if p.kernel_schema_digest != catalog::KERNEL_DIGEST {
+        return Err("kernel schema digest differs; recompile the plan".into());
+    }
+    theme::in_batch(&links, p, || {
+        let admission =
+            inspection::inspect_rows::<DATA, SELECT, DOCUMENT>(p, lookup, host, scan, links, site)?;
+        #[cfg(any(exact_update_kinds, not(exact_core_product)))]
+        let mut admission = admission;
+        #[cfg(exact_update_kinds)]
+        if let Some(own) = links.decoder.kinds {
+            kinds::refuse_others(p, own, &mut admission);
+        }
+        #[cfg(not(exact_core_product))]
+        links.drop_inert(&mut admission);
+        Ok(admission)
+    })
 }
 
 /// A plan row responsible for a development admission finding.
@@ -88,4 +92,39 @@ pub enum AdmissionSite {
     Binding(exact_plan::BindingsId),
     NodeBinding(exact_plan::NodesId, exact_plan::BindingsId),
     Resource(exact_plan::ResourcesId),
+    Action(exact_plan::ActionsId),
+}
+
+#[cfg(not(exact_core_no_std))]
+impl AdmissionSite {
+    pub fn binding(self, plan: &Plan) -> Option<exact_plan::BindingsRow> {
+        match self {
+            Self::Binding(id) | Self::NodeBinding(_, id) => Some(plan.binding(id)),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn check_derives<'a>(
+    p: &Plan,
+    scan: &mut code::Scan,
+    code_at: &impl Fn(exact_plan::Code) -> exact_plan::CodeSlice<'a>,
+    record: &mut impl FnMut(&str, usize),
+) {
+    for row in &p.derives {
+        let body = code_at(row.body);
+        let alias = state::direct(&body, Opcode::LoadSlot).map(SlotsId);
+        if row.unsettled && row.owner.is_none() {
+            scan.walk(&body, |i| {
+                if matches!(
+                    i.op,
+                    Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound
+                ) {
+                    record("derives.computed-or-scoped", 1);
+                }
+            });
+        } else if !row.unsettled && alias.is_some_and(|slot| p.slot(slot).ty != row.ty) {
+            record("derives.alias-type", 1);
+        }
+    }
 }

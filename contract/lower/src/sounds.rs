@@ -5,7 +5,6 @@
 //! and rate, for a voice's length) and what the hosts decode (the path).
 
 use super::*;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::Component as PathComponent;
 
@@ -48,7 +47,7 @@ impl Lowerer<'_> {
             if !seen.insert(sound.source.as_str()) {
                 continue;
             }
-            let bytes = read(&root, &sound.source, sound.span)?;
+            let (resolved, bytes) = read(&root, &sound.source, sound.span)?;
             let wav = parse(&bytes).map_err(|why| LowerError {
                 id: "lower-sound-format",
                 message: format!(
@@ -68,10 +67,15 @@ impl Lowerer<'_> {
                     sound.span,
                 );
             }
-            let digest: String = Sha256::digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let digest = crate::cx::digest(&bytes);
+            if let Some(reads) = &mut self.cx.reads {
+                reads.assets.push(crate::cx::AssetRead::Local {
+                    path: root.join(&sound.source),
+                    resolved,
+                    digest,
+                });
+            }
+            let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
             self.b
                 .sound(&sound.source, wav.frames, wav.rate, wav.channels, &digest);
         }
@@ -81,7 +85,11 @@ impl Lowerer<'_> {
 
 /// The file's bytes, after `font`'s path rules (`fonts.rs`): a portable
 /// relative path under the app's `assets/`, inside the app directory.
-fn read(root: &Path, source: &str, span: Span) -> Result<Vec<u8>, LowerError> {
+fn read(
+    root: &Path,
+    source: &str,
+    span: Span,
+) -> Result<(std::path::PathBuf, Vec<u8>), LowerError> {
     let path = Path::new(source);
     let inside = exact_plan::is_portable_asset_path(source)
         && !path.is_absolute()
@@ -120,7 +128,8 @@ fn read(root: &Path, source: &str, span: Span) -> Result<Vec<u8>, LowerError> {
     if !canonical.starts_with(root) {
         return Err(unreadable("it resolves outside the app directory".into()));
     }
-    std::fs::read(&canonical).map_err(|e| unreadable(e.to_string()))
+    let bytes = std::fs::read(&canonical).map_err(|e| unreadable(e.to_string()))?;
+    Ok((canonical, bytes))
 }
 
 /// Walk a RIFF/WAVE file's chunks to `data`, skipping any it does not need
@@ -195,34 +204,5 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Wav, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sounds_share_wav_fixtures_with_android() {
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/sounds.json")).unwrap();
-        for case in cases.as_array().unwrap() {
-            let hex = case["hex"].as_str().unwrap();
-            let bytes: Vec<u8> = (0..hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-                .collect();
-            let result = parse(&bytes);
-            if let Some(frames) = case["frames"].as_u64() {
-                assert_eq!(
-                    result.unwrap(),
-                    Wav {
-                        frames: frames as u32,
-                        rate: case["rate"].as_u64().unwrap() as u32,
-                        channels: case["channels"].as_u64().unwrap() as u8,
-                    },
-                    "{}",
-                    case["name"]
-                );
-            } else {
-                assert!(result.is_err(), "{}: {result:?}", case["name"]);
-            }
-        }
-    }
-}
+#[path = "sounds_tests.rs"]
+mod tests;

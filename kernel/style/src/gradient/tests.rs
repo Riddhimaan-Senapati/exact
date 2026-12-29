@@ -286,35 +286,6 @@ fn a_radial_extent_is_measured_from_its_centre() {
 }
 
 #[test]
-fn transparent_takes_its_neighbours_hue_on_each_side() {
-    let white = Color::rgba(255, 255, 255, 255);
-    let red = Color::rgba(255, 0, 0, 255);
-    let ramp = premultiplied_ramp(&[(0.0, Color::TRANSPARENT), (1.0, white)]);
-    assert_eq!(ramp, [(0.0, Color::rgba(255, 255, 255, 0)), (1.0, white)]);
-    // In the middle, one position, two hues: red's side, then white's.
-    let ramp = premultiplied_ramp(&[(0.0, red), (0.5, Color::TRANSPARENT), (1.0, white)]);
-    assert_eq!(
-        ramp,
-        [
-            (0.0, red),
-            (0.5, Color::rgba(255, 0, 0, 0)),
-            (0.5, Color::rgba(255, 255, 255, 0)),
-            (1.0, white)
-        ]
-    );
-    // Two partial alphas of different hues are sampled premultiplied: the
-    // mix leans to the more opaque end, never to grey.
-    let half_red = Color::rgba(255, 0, 0, 64);
-    let blue = Color::rgba(0, 0, 255, 255);
-    let ramp = premultiplied_ramp(&[(0.0, half_red), (1.0, blue)]);
-    assert_eq!(ramp.len(), 9);
-    let (at, mid) = ramp[4];
-    assert_eq!(at, 0.5);
-    // premultiplied: r = 255*64*.5 / 159.5 ≈ 51, b = 255*255*.5 / 159.5 ≈ 204
-    assert_eq!((mid.r(), mid.g(), mid.b(), mid.a()), (51, 0, 204, 160));
-}
-
-#[test]
 fn scheme_aware_stops_resolve_per_appearance() {
     let g = parse("linear-gradient(light-dark(#fff, #000), transparent)");
     assert!(g.is_scheme_aware());
@@ -671,4 +642,48 @@ fn legacy_stops_interpolate_as_written() {
         parse("linear-gradient(rgb(255 0 0), #00f)").interpolation(false),
         None
     );
+}
+
+/// CSS Syntax 3 §4.3.13 requires a digit after the decimal point.
+/// Check unitless zero and the sign of a radius before rounding to f32.
+#[test]
+fn a_gradient_number_is_a_css_number() {
+    for bad in [
+        "linear-gradient(5.deg, red, blue)",
+        "linear-gradient(0., red, blue)",
+        "linear-gradient(1e-50, red, blue)",
+        "linear-gradient(red 5.%, blue)",
+        "linear-gradient(red 5.px, blue)",
+        "linear-gradient(red 5.e1%, blue)",
+        "linear-gradient(red 0., blue)",
+        "linear-gradient(red 1e-50, blue)",
+        "conic-gradient(from 5.deg, red, blue)",
+        "conic-gradient(red 5.deg, blue)",
+        "conic-gradient(red 5.%, blue)",
+        "radial-gradient(circle 5.px, red, blue)",
+        "radial-gradient(circle 1e-50, red, blue)",
+        "radial-gradient(circle -1e-50px, red, blue)",
+        "radial-gradient(ellipse 50% -1e-50%, red, blue)",
+        "radial-gradient(at 5.px 0px, red, blue)",
+        "radial-gradient(at 5.% 0%, red, blue)",
+        "radial-gradient(at 0. 0, red, blue)",
+        "radial-gradient(at 1e-50 0, red, blue)",
+    ] {
+        assert!(BackgroundImage::check(bad).is_err(), "{bad}");
+    }
+    for good in [
+        "linear-gradient(5.5deg, red, blue)",
+        "linear-gradient(1e-50deg, red, blue)",
+        "linear-gradient(-0, red, blue)",
+        "linear-gradient(0.0, red, blue)",
+        "linear-gradient(0e+99, red, blue)",
+        "linear-gradient(red .5%, blue)",
+        "linear-gradient(red +5e0px, blue)",
+        "linear-gradient(red 0, blue)",
+        "conic-gradient(red 5.5deg, blue)",
+        "radial-gradient(circle 5.5px at .5px 0, red, blue)",
+        "radial-gradient(circle -0px at -1e-50% 0, red, blue)",
+    ] {
+        assert!(BackgroundImage::check(good).is_ok(), "{good}");
+    }
 }

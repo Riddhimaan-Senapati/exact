@@ -4,12 +4,13 @@
 //! declares `component_defs`, lowers their bodies under component-local name tables, and
 //! emits `component_uses` and `component_slots` rows.
 
-use crate::{err, LowerError, Lowerer};
+use crate::scroll_bounds::Parents;
+use crate::{err, fieldset, LowerError, Lowerer, Ref, Ty};
 use contract_syntax::{Attr, Component, Expr, Node, Span};
 use exact_plan::{
     ActionsId, ActionsRange, ArgsRange, ArmsId, ComponentDefsId, ComponentSlotsRow,
-    ComponentUsesRow, DerivesId, DerivesRange, NodesId, RegionKind, SlotsId, SlotsRange, TypesId,
-    Value,
+    ComponentUsesRow, DerivesId, DerivesRange, NodesId, RegionKind, ResourcesId, SlotsId,
+    SlotsRange, TypesId, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +24,13 @@ pub(crate) use crate::components_admit::{prepare_with_expanded_tier, Prepared};
 pub(crate) struct ContextKey {
     pub(crate) popover_child: bool,
     pub(crate) a11y_merged: bool,
+    /// The `with style` rows around the call ([`crate::components_styles`]), 0 for none.
+    pub(crate) style: u32,
 }
+
+/// A helper can put the same call under a popover and an ordinary parent.
+/// Admission requires both occurrences to agree on accessibility merging.
+pub(crate) type SiteContexts = BTreeMap<(String, Span, bool), ContextKey>;
 
 impl ContextKey {
     pub(crate) fn suffix(self) -> &'static str {
@@ -36,7 +43,10 @@ impl ContextKey {
     }
 
     pub(crate) fn def_name(self, base: &str) -> String {
-        format!("{base}{}", self.suffix())
+        match self.style {
+            0 => format!("{base}{}", self.suffix()),
+            style => format!("{base}{}$style{style}", self.suffix()),
+        }
     }
 }
 
@@ -47,8 +57,9 @@ pub(crate) struct CompiledDef<'a> {
     pub(crate) arm: ArmsId,
     pub(crate) instance: u32,
     pub(crate) context: ContextKey,
+    group: Option<DerivesId>,
     props: Vec<Option<DerivesId>>,
-    /// Action-prop placeholder actions, aligned with `component.props` (`Some` only for `Ty::Action`).
+    /// Action placeholders in the same order as the value inputs.
     action_props: Vec<Option<ActionsId>>,
     /// Local state slots owned by `arm`.
     slots: Vec<SlotsId>,
@@ -66,6 +77,7 @@ pub(crate) struct Mappings<'a> {
     slots: Vec<SlotsId>,
     derives: Vec<DerivesId>,
     actions: Vec<ActionsId>,
+    resources: Vec<ResourcesId>,
     slot_names: std::collections::HashMap<&'a str, Result<usize, usize>>,
     action_names: std::collections::HashMap<&'a str, usize>,
     action_prop_types: BTreeMap<usize, usize>,
@@ -80,6 +92,7 @@ impl<'a> Mappings<'a> {
             slots: Vec::new(),
             derives: Vec::new(),
             actions: Vec::new(),
+            resources: Vec::new(),
             slot_names: std::collections::HashMap::new(),
             action_names: std::collections::HashMap::new(),
             action_prop_types: BTreeMap::new(),
@@ -91,7 +104,10 @@ impl<'a> Mappings<'a> {
 #[derive(Default)]
 pub(crate) struct Compiled<'a> {
     pub(crate) defs: BTreeMap<(String, ContextKey), CompiledDef<'a>>,
-    pub(crate) site_contexts: BTreeMap<(String, Span), ContextKey>,
+    pub(crate) site_contexts: SiteContexts,
+    pub(crate) styled: crate::components_styles::Styled<'a>,
+    /// Known answers of [`Lowerer::fill_parents`].
+    pub(crate) fill_parents: BTreeMap<(String, Parents), Parents>,
     pub(crate) active_component: usize,
     pub(crate) active_props: Vec<Option<DerivesId>>,
     pub(crate) active_action_prop_types: BTreeMap<usize, usize>,
@@ -100,6 +116,14 @@ pub(crate) struct Compiled<'a> {
     pub(crate) active_def: Option<ComponentDefsId>,
     /// Each lowered declaration's name tables, for choices compiled after it.
     mappings: BTreeMap<u32, Mappings<'a>>,
+}
+
+impl<'a> Compiled<'a> {
+    /// The view of the shared component `name`.
+    pub(crate) fn view(&self, name: &str) -> Option<&'a [Node]> {
+        let def = self.defs.iter().find(|((shared, _), _)| shared == name);
+        def.map(|(_, def)| def.component.view.as_slice())
+    }
 }
 
 fn expr_reads<'a>(value: &'a Expr, names: &mut BTreeSet<&'a str>, bound: &mut Vec<&'a str>) {
@@ -116,47 +140,108 @@ fn expr_reads<'a>(value: &'a Expr, names: &mut BTreeSet<&'a str>, bound: &mut Ve
     }
 }
 
-pub(crate) fn component_reads(component: &Component) -> (BTreeSet<&str>, Vec<usize>) {
-    if component.props.is_empty() && component.derives.is_empty() {
-        return Default::default();
+/// Whether the view or a derive of `c` reads `name` from outside `c`.
+pub(crate) fn reads_outer(c: &Component, name: &str) -> bool {
+    if c.declares(name) {
+        return false;
     }
-    fn view<'a>(nodes: &'a [Node], names: &mut BTreeSet<&'a str>, bound: &mut Vec<&'a str>) {
-        for node in nodes {
-            if let Node::Each { list, key, .. } = node {
-                expr_reads(list, names, bound);
-                let start = bound.len();
-                if let Some((_, binds)) = node.scoped_child_lists().next() {
-                    bound.extend(binds.iter());
-                }
-                expr_reads(key, names, bound);
-                bound.truncate(start);
-            } else if let Node::Element {
-                positional, attrs, ..
-            } = node
-            {
-                for value in positional.iter().chain(
-                    attrs
-                        .iter()
-                        .flat_map(contract_syntax::inline::attribute_values),
-                ) {
-                    expr_reads(value, names, bound);
-                }
-            } else {
-                for value in node.exprs() {
-                    expr_reads(value, names, bound);
-                }
-            }
-            for (children, binds) in node.scoped_child_lists() {
-                let start = bound.len();
+    let mut names = BTreeSet::new();
+    view_reads(&c.view, true, &mut names, &mut Vec::new());
+    for derive in &c.derives {
+        expr_reads(&derive.expr, &mut names, &mut Vec::new());
+    }
+    names.contains(name)
+}
+
+/// Whether `expr` reads a resource of `c`, which its caller lacks.
+pub(crate) fn reads_own_resource(c: &Component, expr: &Expr) -> bool {
+    if c.resources.is_empty() {
+        return false;
+    }
+    let mut names = BTreeSet::new();
+    expr_reads(expr, &mut names, &mut Vec::new());
+    c.resources.iter().any(|r| names.contains(r.name.as_str()))
+}
+
+/// Whether `name` is the root's for a device fact that another component reads.
+fn is_hoisted(name: &str) -> bool {
+    name.find('@').is_some_and(|at| at > 0)
+}
+
+/// The page's router by the name that no component can declare, and by its own if `plain`.
+pub(crate) fn router_names(name: &str, at: Ref, plain: bool) -> Vec<(String, Ref, Ty)> {
+    let page = contract_syntax::inline::page_router(name);
+    let names = [Some(page), plain.then(|| name.to_owned())];
+    let router = |name| (name, at, Ty::Record("Router".into()));
+    names.into_iter().flatten().map(router).collect()
+}
+
+/// The router's name in `types`, if the component `c` reads the page's router by it.
+pub(crate) fn router_read<'t>(types: &'t contract_types::Types, c: &Component) -> Option<&'t str> {
+    let routed = types.shapes.reads_router(&c.name);
+    let router = types.shapes.route_slot.as_deref().filter(|_| routed)?;
+    (!c.declares(router)).then_some(router)
+}
+
+/// Match the prop indices assigned by `component_scope`.
+pub(crate) fn component_inputs(c: &Component) -> impl Iterator<Item = &contract_syntax::Param> {
+    c.props.iter().chain(&c.injects)
+}
+
+fn view_reads<'a>(
+    nodes: &'a [Node],
+    web_target: bool,
+    names: &mut BTreeSet<&'a str>,
+    bound: &mut Vec<&'a str>,
+) {
+    for node in nodes {
+        if let Node::Each { list, key, .. } = node {
+            expr_reads(list, names, bound);
+            let start = bound.len();
+            if let Some((_, binds)) = node.scoped_child_lists().next() {
                 bound.extend(binds.iter());
-                view(children, names, bound);
-                bound.truncate(start);
+            }
+            expr_reads(key, names, bound);
+            bound.truncate(start);
+        } else if let Node::Element {
+            tag,
+            positional,
+            attrs,
+            ..
+        } = node
+        {
+            for value in positional.iter().chain(
+                attrs
+                    .iter()
+                    .filter(|a| web_target || !crate::dataset::custom(tag, &a.name))
+                    .flat_map(contract_syntax::inline::attribute_values),
+            ) {
+                expr_reads(value, names, bound);
+            }
+        } else {
+            for value in node.exprs() {
+                expr_reads(value, names, bound);
             }
         }
+        for (children, binds) in node.scoped_child_lists() {
+            let start = bound.len();
+            bound.extend(binds.iter());
+            view_reads(children, web_target, names, bound);
+            bound.truncate(start);
+        }
+    }
+}
+
+pub(crate) fn component_reads(
+    component: &Component,
+    web_target: bool,
+) -> (BTreeSet<&str>, Vec<usize>) {
+    if component.props.is_empty() && component.injects.is_empty() && component.derives.is_empty() {
+        return Default::default();
     }
     let (mut names, mut bound) = (BTreeSet::new(), Vec::new());
-    view(&component.view, &mut names, &mut bound);
-    crate::components_frames::extra_framed_reads(component, &mut names);
+    view_reads(&component.view, web_target, &mut names, &mut bound);
+    crate::components_frames::extra_framed_reads(component, web_target, &mut names);
     let order = derive_order(component, &mut names);
     (names, order)
 }
@@ -207,8 +292,9 @@ impl<'a> Lowerer<'a> {
         &mut self,
         called_comps: &'a [Component],
         defs: &BTreeMap<(String, ContextKey), ()>,
-        site_contexts: &BTreeMap<(String, Span), ContextKey>,
+        site_contexts: &SiteContexts,
         body_instances: &BTreeMap<String, Vec<contract_syntax::Instance>>,
+        owners: &[contract_syntax::Owner],
     ) -> Result<(), LowerError> {
         let unit = self.b.constant(&Value::Unit);
         self.components.site_contexts = site_contexts.clone();
@@ -218,6 +304,10 @@ impl<'a> Lowerer<'a> {
             .skip(1)
             .map(|(ci, c)| (c.name.as_str(), (ci, c)))
             .collect();
+        let grouped =
+            crate::components_frames::grouped_calls(self.root, &comp_by_name, self.cx.native_scene);
+        let styled = self.styled_defs(&comp_by_name, defs, owners);
+        let defs = styled.as_ref().unwrap_or(defs);
         let mut roots = BTreeMap::new();
         for (name, context) in defs.keys() {
             let Some(&(ci, c)) = comp_by_name.get(name.as_str()) else {
@@ -236,23 +326,35 @@ impl<'a> Lowerer<'a> {
                 root
             });
             let start = self.b.plan().derives.len() as u32;
-            let (read, derives) = component_reads(c);
-            let mut props = Vec::with_capacity(c.props.len());
+            let (read, derives) = component_reads(c, self.cx.web_target);
+            let mut props = Vec::with_capacity(ct.props.len());
             let def_name = context.def_name(&c.name);
-            for (pi, p) in c.props.iter().enumerate() {
+            for (pi, p) in component_inputs(c).enumerate() {
                 let pty = &ct.props[pi];
                 let id = if !matches!(pty, contract_types::Ty::Action(_))
                     && read.contains(p.name.as_str())
                 {
                     let ty = self.ty_id(pty)?;
-                    let id = self.b.derive(&format!("{def_name}::{}", p.name), ty, unit);
+                    let prop = format!("{def_name}::{}", p.name);
+                    let id = self.b.derive(&prop, ty, unit);
                     self.b.set_derive_unsettled(id, Some(arm));
+                    self.derive_site(prop, p.span, instance);
                     Some(id)
                 } else {
                     None
                 };
                 props.push(id);
             }
+            let group = if grouped.contains(name.as_str()) {
+                let ty = self.ty_id(&Ty::Bool)?;
+                let group = format!("{def_name}::{}", fieldset::GROUP);
+                let id = self.b.derive(&group, ty, unit);
+                self.b.set_derive_unsettled(id, Some(arm));
+                self.derive_site(group, c.span, instance);
+                Some(id)
+            } else {
+                None
+            };
             let range = DerivesRange {
                 start,
                 len: self.b.plan().derives.len() as u32 - start,
@@ -314,7 +416,8 @@ impl<'a> Lowerer<'a> {
                             .map(|idx| slots[idx])
                     })
                     .collect();
-                self.local_write(&a.body, &mut writes);
+                self.local_write(a, instance, &mut writes);
+                self.pane_writes(&a.body, &mut writes)?;
                 writes.sort_unstable_by_key(|s| s.0);
                 writes.dedup();
                 let action_name = format!("{def_name}::{}", a.name);
@@ -331,9 +434,11 @@ impl<'a> Lowerer<'a> {
             }
 
             let action_props_start = self.b.plan().actions.len() as u32;
-            let mut action_props = Vec::with_capacity(c.props.len());
-            for (pi, p) in c.props.iter().enumerate() {
-                let aid = if let contract_types::Ty::Action(Some(param_tys)) = &ct.props[pi] {
+            let mut action_props = Vec::with_capacity(ct.props.len());
+            for (pi, p) in component_inputs(c).enumerate() {
+                let aid = if let Some(param_tys) =
+                    crate::components_frames::action_prop_params(&ct.props[pi])
+                {
                     let mut params: Vec<(String, TypesId)> = Vec::with_capacity(param_tys.len());
                     for (idx, ty) in param_tys.iter().enumerate() {
                         params.push((format!("arg{idx}"), self.ty_id(ty)?));
@@ -369,6 +474,7 @@ impl<'a> Lowerer<'a> {
                     arm,
                     instance,
                     context: *context,
+                    group,
                     props,
                     action_props,
                     slots,
@@ -382,22 +488,44 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// Record where the plan's newest derive is declared. Each derive of the plan has its row here.
+    pub(crate) fn derive_site(&mut self, name: String, span: Span, instance: u32) {
+        if let Some(sites) = &mut self.sites {
+            sites.derives.push(crate::sites::Declared {
+                name,
+                span,
+                instance,
+                component: None,
+            });
+        }
+    }
+
     /// Pass 2: lower each declared component's derives and view under its own name
     /// tables, then restore the root's.
     pub(crate) fn lower_component_bodies(&mut self) -> Result<(), LowerError> {
         let mut root = Mappings::new(self.root);
         self.swap_mappings(&mut root);
         let flags = (self.menu_parent, self.button_context);
-        let lowered = self.lower_bodies();
+        // Each call can put the body in a different element.
+        let flex = self.parent_horizontal_flex.take();
+        let labels = std::mem::take(&mut self.labels);
+        let lowered = self.lower_bodies(&root.slots, &root.resources);
         (self.menu_parent, self.button_context) = flags;
+        self.parent_horizontal_flex = flex;
+        self.labels = labels;
         self.components.active_def = None;
         self.swap_mappings(&mut root);
         lowered
     }
 
-    fn lower_bodies(&mut self) -> Result<(), LowerError> {
+    fn lower_bodies(
+        &mut self,
+        root_slots: &[SlotsId],
+        root_resources: &[ResourcesId],
+    ) -> Result<(), LowerError> {
         let unit = self.b.constant(&Value::Unit);
         let mut child_templates = None;
+        let hoists = self.root.resources.iter().any(|r| is_hoisted(&r.name));
         for def in self.components.defs.values().cloned().collect::<Vec<_>>() {
             let (c, ct) = (def.component, &self.types.components[def.ci]);
             let scope = self.types.component_scope(c, ct);
@@ -409,7 +537,7 @@ impl<'a> Lowerer<'a> {
             let mut action_names =
                 crate::root_names::first(c.actions.iter().map(|a| a.name.as_str()));
             let mut action_prop_types = BTreeMap::new();
-            for (pi, (p, aid)) in c.props.iter().zip(&def.action_props).enumerate() {
+            for (pi, (p, aid)) in component_inputs(c).zip(&def.action_props).enumerate() {
                 if let Some(aid) = aid {
                     let idx = actions.len();
                     actions.push(*aid);
@@ -421,19 +549,85 @@ impl<'a> Lowerer<'a> {
             tables.action_names = action_names;
             tables.action_prop_types = action_prop_types;
             tables.active = (def.ci, def.props, Some(def.instance));
+            for r in &c.resources {
+                let name = contract_syntax::inline::hoisted(&c.name, &r.name);
+                let Some((contract_types::Ref::Resource(i), _)) =
+                    self.sharing.root_scope.lookup(&name)
+                else {
+                    return err(
+                        "lower-uninlined-use",
+                        format!("missing hoisted device fact `{name}`"),
+                        r.span,
+                    );
+                };
+                tables.resources.push(root_resources[i as usize]);
+            }
+            let mut scope = scope;
+            // A copy of a child in this body reads the child's device facts by the root's names.
+            if hoists {
+                let mut names = BTreeSet::new();
+                view_reads(&c.view, true, &mut names, &mut Vec::new());
+                crate::components_frames::extra_framed_reads(c, true, &mut names);
+                for name in names.into_iter().filter(|name| is_hoisted(name)) {
+                    if let Some((Ref::Resource(i), ty)) = self.sharing.root_scope.lookup(name) {
+                        let bound = Ref::Resource(tables.resources.len() as u32);
+                        scope.push(vec![(name.to_owned(), bound, ty.clone())]);
+                        tables.resources.push(root_resources[i as usize]);
+                    }
+                }
+            }
+            // Only the root owns the media-query viewport: `component_scope` gives every other
+            // component an unbound `@exact_rm`, so bind the root's resource here.
+            if let (
+                Some((contract_types::Ref::Resource(u32::MAX), ty)),
+                Some((contract_types::Ref::Resource(i), _)),
+            ) = (
+                scope.lookup(contract_syntax::EXACT_RM_RESOURCE),
+                self.sharing
+                    .root_scope
+                    .lookup(contract_syntax::EXACT_RM_RESOURCE),
+            ) {
+                let bound = contract_types::Ref::Resource(tables.resources.len() as u32);
+                let frame = vec![(
+                    contract_syntax::EXACT_RM_RESOURCE.to_owned(),
+                    bound,
+                    ty.clone(),
+                )];
+                tables.resources.push(root_resources[i as usize]);
+                scope.push(frame);
+            }
+            // The router is the root's too. A component that a route names can read it, and so
+            // can a copy of one in this body, which reads it apart from a name of the body's own.
+            if let (Some(name), Some(router)) =
+                (&self.types.shapes.route_slot, self.b.plan().router)
+            {
+                let bound = contract_types::Ref::Slot(tables.slots.len() as u32);
+                tables.slots.push(router);
+                scope.push(router_names(name, bound, !c.declares(name)));
+            }
+            let around = self.rows_around(def.context);
+            self.bind_page_states(&around, root_slots, &mut tables.slots, &mut scope);
+            self.inherited_styles = vec![around];
             self.swap_mappings(&mut tables);
             self.derives = vec![DerivesId(0); c.derives.len()];
             for &di in &def.derives {
                 let ty = self.ty_id(&ct.derives[di])?;
-                let id = self.b.derive(&c.derives[di].name, ty, unit);
+                let d = &c.derives[di];
+                let id = self.b.derive(&d.name, ty, unit);
                 self.b.set_derive_unsettled(id, Some(def.arm));
+                self.derive_site(d.name.clone(), d.span, def.instance);
                 self.derives[di] = id;
+            }
+            if let Some(group) = def.group {
+                let i = self.derives.len() as u32;
+                self.derives.push(group);
+                scope.push(vec![(fieldset::GROUP.into(), Ref::Derive(i), Ty::Bool)]);
             }
             self.components.active_def = Some(def.id);
             (self.menu_parent, self.button_context) = (
                 def.context
                     .popover_child
-                    .then_some(crate::menu_rows::Parent::Popover),
+                    .then_some(crate::menu_rows::Parent::Menu),
                 None,
             );
             // Compile local state initializers (evaluated in the def's frame upon instance creation).
@@ -467,6 +661,10 @@ impl<'a> Lowerer<'a> {
                 inner.push(params);
                 self.action_body(def.local_actions[ai], &a.body, &inner)?;
             }
+            if !c.tasks.is_empty() {
+                self.def_timers(def.id, &c.tasks, &scope)
+                    .map_err(|mut errors| errors.remove(0))?;
+            }
             let mut view = std::borrow::Cow::Borrowed(c.view.as_slice());
             if def.context.a11y_merged {
                 crate::a11y_merge::mark_merged_view(view.to_mut(), c.span)?;
@@ -475,9 +673,11 @@ impl<'a> Lowerer<'a> {
                     let mut templates = BTreeMap::new();
                     for ((name, _), child) in &self.components.defs {
                         if !child.framed && !templates.contains_key(name) {
-                            if let Ok(template) =
-                                crate::a11y_merge::component_template(child.component)
-                            {
+                            if let Ok(template) = crate::a11y_merge::component_template(
+                                self.file,
+                                child.component,
+                                router_read(self.types, child.component),
+                            ) {
                                 templates.insert(name.clone(), template);
                             }
                         }
@@ -488,7 +688,8 @@ impl<'a> Lowerer<'a> {
                     .map_err(|mut errs| errs.remove(0))?;
             }
             let outer_arm_owners = std::mem::take(&mut self.sharing.svg_arm_owners);
-            self.nodes(&view, None, Some(def.arm), &scope, 0, None)?;
+            let view = self.scene_view(&view);
+            self.nodes(&view, None, Some(def.arm), &scope, 0, None);
             self.sharing.svg_arm_owners = outer_arm_owners;
             self.swap_mappings(&mut tables);
             self.components.mappings.insert(def.id.0, tables);
@@ -502,6 +703,7 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.slots, &mut m.slots);
         swap(&mut self.derives, &mut m.derives);
         swap(&mut self.actions, &mut m.actions);
+        swap(&mut self.resources, &mut m.resources);
         swap(&mut self.slot_names, &mut m.slot_names);
         swap(&mut self.action_names, &mut m.action_names);
         let c = &mut self.components;
@@ -543,29 +745,33 @@ impl<'a> Lowerer<'a> {
         locals: u16,
         parent_tag: Option<&str>,
     ) -> Result<(), LowerError> {
-        let context = self
+        let popover = self
+            .menu_parent
+            .is_some_and(crate::menu_rows::Parent::popover);
+        let style = self.style_here();
+        let Some(def) = self
             .components
             .site_contexts
-            .get(&(name.to_owned(), span))
-            .copied()
-            .unwrap_or_default();
-        let Some(def) = self.components.defs.get(&(name.to_owned(), context)) else {
+            .get(&(name.to_owned(), span, popover))
+            .map(|&context| ContextKey { style, ..context })
+            .and_then(|context| self.components.defs.get(&(name.to_owned(), context)))
+        else {
             return err(
                 "lower-uninlined-use",
                 format!("component `{name}` was not inlined"),
                 span,
             );
         };
+        let grouped = def.group.is_some();
         let (id, component, props, action_props) = (
             def.id,
             def.component,
             def.props.clone(),
             def.action_props.clone(),
         );
+        self.check_style_inputs(name, crate::components_styles::named(args), scope)?;
         let mut codes = Vec::new();
-        for (prop, _) in component
-            .props
-            .iter()
+        for (prop, _) in component_inputs(component)
             .zip(&props)
             .filter(|(_, row)| row.is_some())
         {
@@ -577,6 +783,10 @@ impl<'a> Lowerer<'a> {
                 );
             };
             codes.push(self.expr_code(&arg.value, scope, locals)?);
+        }
+        if grouped {
+            let group = fieldset::condition(scope, span).unwrap_or(Expr::Bool(false, span));
+            codes.push(self.expr_code(&group, scope, locals)?);
         }
         let use_id = self.b.component_use(
             ComponentUsesRow {
@@ -591,7 +801,7 @@ impl<'a> Lowerer<'a> {
         // Slice-B: emit `component_use_frames` when this def takes action props OR this use
         // supplies `children` for a `slot` / `Node::Children`.
         let mut action_bindings: Vec<(ActionsId, Vec<exact_plan::Code>)> = Vec::new();
-        for (prop, aid) in component.props.iter().zip(&action_props) {
+        for (prop, aid) in component_inputs(component).zip(&action_props) {
             if aid.is_none() {
                 continue;
             }
@@ -645,7 +855,14 @@ impl<'a> Lowerer<'a> {
             if let Some(inst) = host_instance {
                 self.site_slot_hosts.push(inst);
             }
-            let lowered_fill = self.nodes_ordered(
+            let parents = self.fill_parents(name, self.parents)?;
+            let outer = std::mem::replace(&mut self.parents, parents);
+            // The element around `children` in the body lays the fill out, not the caller's.
+            let outer_flex = self.parent_horizontal_flex.take();
+            self.fills.push((fill_arm, (parent, arm)));
+            let rows = self.rows_of_children(name, args);
+            self.inherited_styles.push(rows);
+            self.nodes_ordered(
                 children,
                 None,
                 Some(fill_arm),
@@ -654,10 +871,13 @@ impl<'a> Lowerer<'a> {
                 locals,
                 parent_tag,
             );
+            self.inherited_styles.pop();
+            self.fills.pop();
+            self.parents = outer;
+            self.parent_horizontal_flex = outer_flex;
             if host_instance.is_some() {
                 self.site_slot_hosts.pop();
             }
-            lowered_fill?;
             Some(fill_arm)
         } else {
             None

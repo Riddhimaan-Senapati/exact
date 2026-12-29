@@ -332,32 +332,21 @@ fn model_pause_holds_the_senders_press(app: Fixture, seed: PauseSeed) -> Result<
 }
 
 fn check_compiler_refusals(check: &str) {
-    // A child's mutation is a root row of its use's own, lifted only where
-    // no view unmounts it, so no view pauses it; a child's task is refused.
-    for (kind, source, id, message) in [
-        (
-            "mutation",
-            "component A\n  state on = true\n  view\n    if on\n      Composer()\ncomponent Composer\n  mutation sent as shape string\n  view\n    text \"x\"\n",
-            "syntax-child-request-place",
-            "`Composer` owns mutation `sent`, and this use sits under an `if`",
-        ),
-        (
-            "task",
-            "component A\n  view\n    Sheet()\ncomponent Sheet\n  state n = 0\n  task reveal mount\n    after(1, bump)\n  action bump\n    n = n + 1\n  view\n    text \"x\"\n",
-            "type-child-resource",
-            "only the root, the root file's first component (`A`), may declare a `task`: a timer is the app's; `Sheet` is a child",
-        ),
-    ] {
-        let file = contract_syntax::parse(source).unwrap();
-        let error = contract_types::check(&file, contract_lower::tags::style)
-            .err()
-            .unwrap_or_else(|| {
-                panic!("compiler admitted a child {kind}; reopen owner pause ({check})")
-            });
-        assert_eq!(error.id, id);
-        assert!(error.message.starts_with(message), "{}", error.message);
-        println!("{kind} compiler refusal [{}]: {}", error.id, error.message);
-    }
+    let source = "component A\n  view\n    for on in [1] key=on\n      Sheet()\ncomponent Sheet\n  state n = 0\n  task reveal mount\n    after(1, bump)\n  action bump\n    n = n + 1\n  view\n    text \"x\"\n";
+    let file = contract_syntax::parse(source).unwrap();
+    let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let error = contract_lower::lower(&checked, &analysis, None)
+        .err()
+        .unwrap_or_else(|| {
+            panic!("compiler admitted a child task in this row. Reopen owner pause ({check})")
+        });
+    assert_eq!(error.id, "syntax-child-request-place");
+    assert!(
+        error.message.starts_with("`Sheet` owns task `reveal`"),
+        "{}",
+        error.message
+    );
 }
 
 fn model_with_work(app: Fixture) -> exact_model::Model<Fixture> {

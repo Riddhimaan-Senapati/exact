@@ -54,6 +54,76 @@ fn product_module_name_derives_unicode_xid_swift_module_and_avoids_collisions() 
     assert_eq!(product_module_name("ExactVectors"), "ExactVectorsApp");
     assert_eq!(product_module_name("_Concurrency"), "_ConcurrencyApp");
     assert_eq!(product_module_name("@Concurrency"), "_ConcurrencyApp");
+    assert_eq!(product_module_name("BackgroundTasks"), "BackgroundTasksApp");
+    assert_eq!(
+        product_module_name("ExactBackgroundAdapter"),
+        "ExactBackgroundAdapterApp"
+    );
+}
+
+/// Swift ignores imports that match the app's own module name.
+#[test]
+fn every_module_the_apple_host_sources_import_is_reserved() {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn swift_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || matches!(&*name, "tests" | "test" | "fixtures" | "target") {
+                continue;
+            }
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                swift_files(&entry.path(), out);
+            } else if kind.is_file() && name.ends_with(".swift") && !name.ends_with("Tests.swift") {
+                out.push(entry.path());
+            }
+        }
+    }
+
+    fn imported_module(line: &str) -> Option<&str> {
+        let mut words = line.split_whitespace().skip_while(|word| {
+            word.starts_with('@')
+                || matches!(
+                    *word,
+                    "public" | "package" | "internal" | "fileprivate" | "private"
+                )
+        });
+        if words.next()? != "import" {
+            return None;
+        }
+        let path = match words.next()? {
+            "class" | "struct" | "enum" | "func" | "protocol" | "typealias" | "var" | "let" => {
+                words.next()?
+            }
+            path => path,
+        };
+        path.split('.').next()
+    }
+
+    assert_eq!(
+        imported_module("public import struct ExactModules.CallContext"),
+        Some("ExactModules")
+    );
+    let apple = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    swift_files(apple, &mut files);
+    let mut imports: BTreeMap<String, BTreeSet<&Path>> = BTreeMap::new();
+    for file in &files {
+        let source = fs::read_to_string(file).unwrap();
+        for module in source.lines().filter_map(imported_module) {
+            imports
+                .entry(module.to_owned())
+                .or_default()
+                .insert(file.strip_prefix(apple).unwrap());
+        }
+    }
+    assert!(imports.contains_key("UIKit") && imports.contains_key("BackgroundTasks"));
+    imports.retain(|module, _| product_module_name(module) == *module);
+    assert!(imports.is_empty(), "unreserved Swift imports: {imports:?}");
 }
 
 #[test]
@@ -79,25 +149,12 @@ fn manifest_display_name_skips_blank_short_name() {
     manifest.json = serde_json::json!({"app": {"id": "org.example.notes", "name": "Notes"}, "short_name": " ", "name": "N\u{0001}otes"});
     manifest.id = "org.example.notes".into();
     manifest.name = "Notes".into();
-    let err = options_from_manifest(
-        &manifest,
-        crate::Flavor::Development,
-        BundleOverrides::default(),
-        "Hello",
-        None,
-    )
-    .unwrap_err();
+    let err =
+        options_from_manifest(&manifest, BundleOverrides::default(), "Hello", None).unwrap_err();
     assert_eq!(err.code, "stamp.invalid-manifest");
     assert!(err.message.contains("`name`") && err.message.contains("U+0001"));
     manifest.json["name"] = serde_json::json!("R&D");
-    let (opts, _) = options_from_manifest(
-        &manifest,
-        crate::Flavor::Development,
-        BundleOverrides::default(),
-        "Hello",
-        None,
-    )
-    .unwrap();
+    let opts = options_from_manifest(&manifest, BundleOverrides::default(), "Hello", None).unwrap();
     assert!(
         render_info_plist(&opts).contains("<key>CFBundleDisplayName</key><string>R&amp;D</string>")
     );
@@ -107,16 +164,85 @@ fn manifest_display_name_skips_blank_short_name() {
         "short_name": "Notes"
     });
     manifest.name = "N\u{0001}otes".into();
-    let bad_native = options_from_manifest(
-        &manifest,
-        crate::Flavor::Development,
-        BundleOverrides::default(),
-        "Hello",
-        None,
-    )
-    .unwrap_err();
+    let bad_native =
+        options_from_manifest(&manifest, BundleOverrides::default(), "Hello", None).unwrap_err();
     assert_eq!(bad_native.code, "stamp.invalid-manifest");
     assert!(bad_native.message.contains("`app.name`") && bad_native.message.contains("U+0001"));
+}
+
+fn ios_options(ios: Value) -> Result<PlistOptions, StampError> {
+    PlistOptions::minimal("org.example.music", "Music").with_manifest(&contract::Manifest {
+        json: serde_json::json!({"host": {"ios": ios}}),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn alternate_icons_follow_the_selected_device_families() {
+    for (ios, ipad) in [
+        (serde_json::json!({}), true),
+        (serde_json::json!({"deviceFamily":["iphone"]}), false),
+    ] {
+        let mut opts = ios_options(ios).unwrap();
+        opts.asset_icon = Some("AppIcon".into());
+        assert!(!render_info_plist(&opts).contains("ExactAlternateIcons"));
+        opts.alternate_icons = vec!["Paper".into(), "Alt".into()];
+        let xml = render_info_plist(&opts);
+        let roster = "<key>ExactAlternateIcons</key><array><string>Paper</string><string>Alt</string></array>";
+        assert!(xml.contains(roster));
+        // Xcode owns the icon dictionaries when archiving.
+        opts.asset_icon = None;
+        assert!(render_info_plist(&opts).contains(roster));
+        assert!(xml.contains("<key>CFBundleIcons</key>"));
+        assert_eq!(xml.contains("<key>CFBundleIcons~ipad</key>"), ipad);
+        assert_eq!(
+            xml.matches("<key>Alt</key>").count(),
+            if ipad { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn seeded_manifest_checks_device_families_and_local_network_text() {
+    use serde_json::json;
+
+    assert_eq!(ios_options(json!({})).unwrap().device_family, [1, 2]);
+    for (family, id) in [("iphone", 1), ("ipad", 2)] {
+        let opts = ios_options(json!({"deviceFamily": [family]})).unwrap();
+        assert_eq!(opts.device_family, [id]);
+    }
+    let bad = ios_options(json!({"deviceFamily": ["phone"]})).unwrap_err();
+    assert!(bad.message.contains("host.ios.deviceFamily"));
+    let bad = ios_options(json!({"localNetworking": "Bad\u{1}"})).unwrap_err();
+    assert!(bad.message.contains("host.ios.localNetworking") && bad.message.contains("U+0001"));
+}
+
+#[test]
+fn seeded_local_network_description_preserves_explicit_transport_settings() {
+    use serde_json::json;
+
+    let render = |ats| {
+        let opts = ios_options(json!({
+            "localNetworking": "Sync music & photos.",
+            "appTransportSecurity": ats
+        }))
+        .unwrap();
+        let xml = render_info_plist(&opts);
+        assert!(xml.contains(
+            "<key>NSLocalNetworkUsageDescription</key><string>Sync music &amp; photos.</string>"
+        ));
+        xml
+    };
+    assert!(render(json!({})).contains("<key>NSAllowsLocalNetworking</key><true/>"));
+    assert!(!render(json!({"allowsLocalNetworking": false})).contains("NSAppTransportSecurity"));
+    for ats in [
+        json!({"allowsArbitraryLoads": true}),
+        json!({"allowsArbitraryLoads": true, "allowsLocalNetworking": true}),
+    ] {
+        let xml = render(ats);
+        assert!(xml.contains("<key>NSAllowsArbitraryLoads</key><true/>"));
+        assert!(!xml.contains("NSAllowsLocalNetworking"), "{xml}");
+    }
 }
 
 #[test]
@@ -127,6 +253,7 @@ fn plist_minimal_keeps_prebuilt_defaults_and_renders_parameterized_scene_delegat
     assert_eq!(opts.module_name, "ExactHello");
 
     let default_xml = render_info_plist(&opts);
+    assert!(default_xml.contains("<key>UILaunchScreen</key><dict/>"));
     assert!(default_xml.contains("<key>CFBundleExecutable</key><string>Hello</string>"));
     assert!(default_xml
         .contains("<key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string>"));
@@ -140,4 +267,152 @@ fn plist_minimal_keeps_prebuilt_defaults_and_renders_parameterized_scene_delegat
     assert!(xml.contains("<key>CFBundleDisplayName</key><string>R&amp;D</string>"));
     assert!(xml
         .contains("<key>UISceneDelegateClassName</key><string>Plant_Life.SceneDelegate</string>"));
+}
+
+#[test]
+fn a_launch_colour_is_named_in_the_launch_screen() {
+    let mut opts = PlistOptions::minimal("org.example.dusk", "Dusk");
+    opts.launch_colour = true;
+    assert!(render_info_plist(&opts).contains(
+        "<key>UILaunchScreen</key><dict><key>UIColorName</key><string>LaunchBackground</string></dict>"
+    ));
+}
+
+#[test]
+fn manifest_background_tasks_derive_physical_slots_and_leave_plain_apps_unchanged() {
+    let empty = contract::Manifest::default();
+    let plain = PlistOptions::minimal("com.example.dash", "Dash")
+        .with_background_tasks(&empty)
+        .unwrap();
+    let plain_xml = render_info_plist(&plain);
+    assert!(!plain_xml.contains("UIBackgroundModes"));
+    assert!(!plain_xml.contains("BGTaskSchedulerPermittedIdentifiers"));
+
+    let mut manifest = contract::Manifest::default();
+    manifest.json = serde_json::json!({
+        "background_tasks": [
+            { "id": "vehicle", "kind": "refresh", "handler": "refreshVehicle" },
+            { "id": "weather", "kind": "refresh", "handler": "refreshWeather" },
+            { "id": "index", "kind": "processing", "handler": "rebuildIndex", "constraints": { "network": "any" } },
+            { "id": "outbox", "kind": "processing", "handler": "drainOutbox", "constraints": { "network": "connected" } },
+            { "id": "vacuum", "kind": "processing", "handler": "vacuumDb", "constraints": { "network": "any", "ios": { "requiresExternalPower": true } } },
+            { "id": "backup", "kind": "processing", "handler": "backupMedia", "constraints": { "network": "unmetered", "ios": { "requiresExternalPower": true } } },
+            { "id": "nights", "kind": "module", "handler": "keepNights" }
+        ]
+    });
+    let specs = background_tasks_from_manifest("com.example.dash", &manifest).unwrap();
+    assert_eq!(specs.len(), 7);
+    // The system schedules no task of the app's own module.
+    let own = specs.iter().find(|s| s.id == "nights").unwrap();
+    assert_eq!(own.slot_identifier, None);
+    assert_eq!(
+        specs
+            .iter()
+            .find(|s| s.id == "vehicle")
+            .unwrap()
+            .slot_identifier
+            .as_deref(),
+        Some("com.example.dash.refresh")
+    );
+    assert_eq!(
+        specs
+            .iter()
+            .find(|s| s.id == "weather")
+            .unwrap()
+            .slot_identifier
+            .as_deref(),
+        Some("com.example.dash.refresh")
+    );
+
+    let wired = PlistOptions::minimal("com.example.dash", "Dash")
+        .with_background_tasks(&manifest)
+        .unwrap();
+    let xml = render_info_plist(&wired);
+    assert!(xml.contains(
+        "<key>UIBackgroundModes</key><array><string>fetch</string><string>processing</string></array>"
+    ));
+    assert!(xml.contains(
+        "<key>BGTaskSchedulerPermittedIdentifiers</key><array>\
+         <string>com.example.dash.processing</string>\
+         <string>com.example.dash.processing.network</string>\
+         <string>com.example.dash.processing.network-power</string>\
+         <string>com.example.dash.processing.power</string>\
+         <string>com.example.dash.refresh</string>\
+         </array>"
+    ));
+
+    for bad in [
+        serde_json::json!({ "background_tasks": [
+            { "id": "vehicle", "kind": "refresh", "handler": "a" },
+            { "id": "vehicle", "kind": "refresh", "handler": "b" }
+        ]}),
+        serde_json::json!({ "background_tasks": [
+            { "id": "vehicle", "kind": "refresh" }
+        ]}),
+        serde_json::json!({ "background_tasks": [
+            { "id": "vehicle", "kind": "refresh", "handler": "1bad" }
+        ]}),
+        serde_json::json!({ "background_tasks": [
+            { "id": "vehicle", "kind": "refresh", "handler": "run", "constraints": { "ios": { "requiresExternalPower": true } } }
+        ]}),
+        serde_json::json!({ "background_tasks": [
+            { "id": "vehicle", "kind": "refresh", "handler": "run", "unknown": 1 }
+        ]}),
+        serde_json::json!({ "background_tasks": [
+            { "id": "nights", "kind": "module", "handler": "run", "constraints": { "network": "any" } }
+        ]}),
+        serde_json::json!({ "background_tasks": [
+            { "id": "vehicle", "kind": "refresh", "handler": "run", "constraints": null }
+        ]}),
+        serde_json::json!({ "background_tasks": [
+            { "id": "vehicle", "kind": "processing", "handler": "run", "constraints": { "ios": { "requiresExternalPower": null } } }
+        ]}),
+        serde_json::json!({ "background_tasks": [
+            { "id": "vehicle", "kind": "processing", "handler": "run", "constraints": { "android": { "charging": "yes" } } }
+        ]}),
+    ] {
+        let mut m = contract::Manifest::default();
+        m.json = bad;
+        assert!(PlistOptions::minimal("com.example.dash", "Dash")
+            .with_background_tasks(&m)
+            .is_err());
+    }
+}
+
+#[test]
+fn shortcuts_keep_explicit_items_and_add_each_destination_once() {
+    let explicit = serde_json::json!({
+        "UIApplicationShortcutItemType": "deck",
+        "UIApplicationShortcutItemTitle": "My Deck",
+        "UIApplicationShortcutItemUserInfo": {"url":"/deck"}
+    });
+    let mut manifest = contract::Manifest::default();
+    manifest.json = serde_json::json!({
+        "host":{"ios":{"infoPlist":{"UIApplicationShortcutItems":[explicit]}}},
+        "shortcuts":[
+            {"name":"Deck","url":"/deck"},
+            {"name":"Long title","short_name":"Review & study","url":"/review",
+             "description":"Today","apple":{"symbol":"book"}},
+            {"name":"Next","url":"/next","description":""},
+            {"name":"Again","url":"/review"}
+        ]
+    });
+    let opts = PlistOptions::minimal("org.example.cards", "Cards")
+        .with_manifest(&manifest)
+        .unwrap();
+    let items = opts.info_keys["UIApplicationShortcutItems"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0], explicit);
+    assert_eq!(items[1]["UIApplicationShortcutItemTitle"], "Review & study");
+    assert_eq!(items[1]["UIApplicationShortcutItemSubtitle"], "Today");
+    assert_eq!(items[1]["UIApplicationShortcutItemIconSymbolName"], "book");
+    assert_eq!(items[2]["UIApplicationShortcutItemTitle"], "Next");
+    assert!(items[2].get("UIApplicationShortcutItemSubtitle").is_none());
+    assert_eq!(
+        items[1]["UIApplicationShortcutItemUserInfo"]["url"],
+        "/review"
+    );
+    assert!(render_info_plist(&opts).contains("Review &amp; study"));
 }

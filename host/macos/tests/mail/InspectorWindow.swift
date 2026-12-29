@@ -24,6 +24,17 @@ extension ExactMacAppDelegate {
     resize(1024)
     press("enter")
     press("inspect")
+    if !expectsWorker {
+      // This block runs after the scene that opens the split and before any later one.
+      var fits: Bool?
+      DispatchQueue.main.async {
+        let page = view("panel")
+        let pane = page?.superview as? AppRoutePane
+        fits = pane != nil && abs(page!.frame.width - pane!.bounds.width) < 1
+      }
+      until("missing the first split scene") { fits != nil }
+      precondition(fits == true, "the first split frame kept the document width")
+    }
     func attached() -> Bool {
       guard let id = find("panel"), let panel = host.views[id], let detail = view("detail"),
         let entry = host.snapshot?.entries.first(where: { $0.node == id })
@@ -40,6 +51,18 @@ extension ExactMacAppDelegate {
     let native = NSSplitViewItem(inspectorWithViewController: NSViewController())
     precondition(abs(pane.bounds.width - native.minimumThickness) < 1)
     pane.additionalSafeAreaInsets = NSEdgeInsets(top: 13, left: 7, bottom: 17, right: 11)
+    func checkArea(_ owner: NSView) {
+      guard checksChain else { return }
+      until("screen area did not follow the inspector") {
+        guard let w = owner.window, let screen = w.screen,
+          let readout = find("reported").flatMap({ host.snapshot?.text($0) })
+        else { return false }
+        guard let area = screen.auxiliaryTopLeftArea else { return readout.hasSuffix("/0,0") }
+        let rect = owner.convert(w.convertFromScreen(area), from: nil)
+        let top = owner.isFlipped ? rect.minY : owner.bounds.maxY - rect.maxY
+        return readout.hasSuffix("/\(Int((rect.minX * 2).rounded())),\(Int((top * 2).rounded()))")
+      }
+    }
     func checkPane() {
       window.layoutIfNeeded()
       until("inspector used document edges") {
@@ -53,12 +76,13 @@ extension ExactMacAppDelegate {
       if checksChain {
         until("native chain disagreed with inspector safe area") {
           let values = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top]
-          return host.snapshot?.text(find("reported")!)
-            == values.map { String(Int($0.rounded())) }.joined(separator: ",")
+          let expected = values.map { String(Int($0.rounded())) }.joined(separator: ",")
+          return host.snapshot?.text(find("reported")!).hasPrefix(expected + "/") == true
         }
       }
     }
     checkPane()
+    checkArea(pane)
     let toolbar = window.toolbar
     window.toolbar = NSToolbar(identifier: "Inspector")
     checkPane()
@@ -81,6 +105,67 @@ extension ExactMacAppDelegate {
         return abs(sheet.bounds.width - host.bounds.width) < 1
       }
     }
+    guard
+      let picker = view("mode")?.subviews.first(where: { $0 is NSSegmentedControl })
+        as? NSSegmentedControl, picker.selectedSegment == 1,
+      window.makeFirstResponder(picker), window.firstResponder === picker
+    else { fatalError("cannot focus inspector picker") }
+    func chooseWithArrow(_ owner: NSWindow, left: Bool) {
+      until("lost inspector picker focus in \(owner === window ? "column" : "sheet")") {
+        owner.firstResponder === picker
+      }
+      let key = left ? "\u{f702}" : "\u{f703}"
+      let arrow = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
+        context: nil, characters: key, charactersIgnoringModifiers: key,
+        isARepeat: false, keyCode: left ? 123 : 124)!
+      owner.sendEvent(arrow)
+      until("inspector picker did not switch") {
+        host.snapshot?.text(find("selection")!) == (left ? "Map" : "Activities")
+      }
+      for backward in [false, true] {
+        let key = backward ? "\u{19}" : "\t"
+        let event = NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: backward ? [.shift] : [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
+          context: nil, characters: key, charactersIgnoringModifiers: key,
+          isARepeat: false, keyCode: 48)!
+        owner.sendEvent(event)
+        let actual = host.activeFocusedMacNodeId()
+        precondition(owner.makeFirstResponder(picker))
+        if backward {
+          owner.selectKeyView(preceding: picker)
+        } else {
+          owner.selectKeyView(following: picker)
+        }
+        let expected = host.activeFocusedMacNodeId()
+        guard owner.firstResponder !== picker, let expected, actual == expected else {
+          fatalError(
+            "Picker Tab backward=\(backward), key \(String(describing: actual)), command \(String(describing: expected))"
+          )
+        }
+        precondition(owner.makeFirstResponder(picker))
+      }
+    }
+    resize(390, 430)
+    checkSheet(panel)
+    let compactSheet = host.routeSheets.front!
+    checkArea(compactSheet.contentView!)
+    for height: CGFloat in [635, 430] {
+      resize(390, height)
+      until("large inspector did not follow its presenter") {
+        guard let content = compactSheet.contentView else { return false }
+        return panel.window === compactSheet && picker.window === compactSheet
+          && content.bounds.height == window.contentLayoutRect.height
+          && panel.frame.maxY == content.bounds.maxY && !host.routeSheets.probePending
+      }
+    }
+    chooseWithArrow(compactSheet, left: true)
+    resize(1024)
+    until("picker did not return", attached)
+    checkArea(panel.superview!)
+    chooseWithArrow(window, left: false)
     guard let draft = (view("draft") as? SceneTextAreaScroll)?.textArea,
       window.makeFirstResponder(draft)
     else { fatalError("cannot focus inspector editor") }
@@ -110,11 +195,12 @@ extension ExactMacAppDelegate {
     guard let title = view("title") as? NSTextField, window.makeFirstResponder(title),
       let editor = title.currentEditor() as? NSTextView
     else { fatalError("cannot focus inspector title") }
-    func checkTitle(_ owner: NSWindow, _ range: NSRange) {
-      until("lost inspector title or its selection") {
+    func checkTitle(_ owner: NSWindow, _ range: NSRange, _ text: String = "North") {
+      until("expected inspector title \(text) with selection \(range)") {
         guard let current = title.currentEditor() as? NSTextView else { return false }
         return owner.firstResponder === current && current.selectedRange() == range
-          && current.string == "North"
+          && current.string == text && !current.hasMarkedText()
+          && host.snapshot?.text(find("title")!) == text
       }
     }
     let span = NSRange(location: 1, length: 3)
@@ -127,6 +213,23 @@ extension ExactMacAppDelegate {
     resize(1024)
     until("title did not return", attached)
     checkTitle(window, caret)
+    // A single-line editor belongs to its window. Finish its composition
+    // before the next editor takes the field and its selected range.
+    let first = title.currentEditor() as! NSTextView
+    first.setMarkedText(
+      "かな", selectedRange: NSRange(location: 1, length: 1), replacementRange: span)
+    precondition(first.hasMarkedText())
+    resize(390, 430)
+    checkSheet(panel)
+    let middle = NSRange(location: 2, length: 1)
+    checkTitle(host.routeSheets.front!, middle, "Nかなh")
+    let second = title.currentEditor() as! NSTextView
+    second.setMarkedText(
+      "語", selectedRange: NSRange(location: 1, length: 0), replacementRange: second.selectedRange())
+    precondition(second.hasMarkedText())
+    resize(1024)
+    until("title did not return after composition", attached)
+    checkTitle(window, NSRange(location: 3, length: 0), "Nか語h")
     precondition(window.makeFirstResponder(host))
     func reader() -> SceneScrollView { view("reader") as! SceneScrollView }
     func move(_ offset: CGFloat) {

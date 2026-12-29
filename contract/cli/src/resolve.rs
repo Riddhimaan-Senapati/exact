@@ -250,17 +250,23 @@ pub(crate) fn resolve_reading_in(
         ));
     }
     if let Some(slug) = spec.strip_prefix("local/") {
-        if *from != Origin::App {
+        if !matches!(from, Origin::App | Origin::Package { .. }) {
             return Err((
                 "contract-use-local",
-                format!("Import `{spec}` from an app source."),
+                format!("Import `{spec}` from an app or package source."),
             ));
         }
         // Resolve the reserved namespace before package lookup, even on a
         // refusal. The schema reader validates the specifier and the roster.
         consulted.push(app_root.join("app.json"));
-        let inputs = exact_module_schema::local::inputs(app_root, spec)
-            .map_err(|why| ("contract-use-local", why))?;
+        let bound = policy.as_ref().map(|policy| policy.root.as_path());
+        let inputs = exact_module_schema::local::inputs_within(app_root, spec, bound);
+        // The repair of a refused link can be in any of these.
+        if inputs.is_err() && app_root.join("modules").join(slug).is_symlink() {
+            let above = app_root.ancestors().skip(1);
+            consulted.extend(above.map(|folder| folder.join("package.json")));
+        }
+        let inputs = inputs.map_err(|why| ("contract-use-local", why))?;
         consulted.extend(inputs);
         return Ok(Resolved {
             key: app_root.join("modules").join(slug).join("module.contract"),
@@ -443,37 +449,8 @@ fn workspace_root<'a>(
             let Some(manifest) = manifest else {
                 return false;
             };
-            let workspaces = &manifest["workspaces"];
-            let patterns = workspaces
-                .as_array()
-                .or_else(|| workspaces["packages"].as_array());
-            let Some(relative) = app.strip_prefix(root).ok() else {
-                return false;
-            };
-            let options = glob::MatchOptions {
-                require_literal_separator: true,
-                ..Default::default()
-            };
-            let mut included = false;
-            for pattern in patterns
-                .into_iter()
-                .flatten()
-                .filter_map(serde_json::Value::as_str)
-            {
-                let (pattern, include) = pattern
-                    .strip_prefix('!')
-                    .map_or((pattern, true), |p| (p, false));
-                let pattern = pattern
-                    .strip_prefix("./")
-                    .unwrap_or(pattern)
-                    .trim_end_matches('/');
-                if glob::Pattern::new(pattern)
-                    .is_ok_and(|pat| pat.matches_path_with(relative, options))
-                {
-                    included = include;
-                }
-            }
-            included
+            app.strip_prefix(root)
+                .is_ok_and(|member| exact_module_schema::local::linked::includes(&manifest, member))
         })
 }
 
@@ -610,6 +587,13 @@ fn package(
                 origin: Origin::Pinned(name),
             });
         }
+        let built = crate::root::checkout();
+        if crate::root::sdk_root() == built && !crate::root::is_checkout(&built) {
+            return Err((
+                "contract-use-unreadable",
+                format!("cannot read `{spec}`: there is no exact3 checkout at {}, the path recorded when this program was built; restore it or build the program again", built.display()),
+            ));
+        }
         return Err((
             "contract-use-standard-unavailable",
             format!("standard module `{spec}` is not available in this tree; remove its import and uses or restore its pinned checkout declaration and use the package's root name"),
@@ -635,13 +619,12 @@ fn package(
             };
             ("contract-use-package", message)
         })?;
-    // The manifest is the package's, where it really is: a linked directory,
-    // or Bun's `file:` install of per-file links, leads to the library's
-    // own `package.json`, and the package is the directory that holds it.
     consulted.extend(nearer);
     // The install's own path too: relinking it to another directory changes
     // what it resolves to without touching either directory's files.
     consulted.push(found.join("package.json"));
+    // A package manager can link the directory or individual files.
+    // The canonical manifest identifies the package root in either case.
     let manifest = found.join("package.json").canonicalize().map_err(|e| {
         (
             "contract-use-unreadable",
@@ -658,7 +641,10 @@ fn package(
             .get_or_insert_with(|| declared(policy.as_deref_mut(), dir, &name, boundary))
             .as_ref()
             .and_then(|(at, version)| {
-                let path = version.as_str()?.strip_prefix("file:")?;
+                let version = version.as_str()?;
+                let path = version
+                    .strip_prefix("file:")
+                    .or_else(|| version.strip_prefix("link:"))?;
                 at.join(path).join("package.json").canonicalize().ok()
             });
         if linked.as_deref() != Some(&manifest) {
@@ -851,6 +837,20 @@ fn condition(target: &serde_json::Value) -> Option<&str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn builtins_and_pinned_declarations_cannot_look_up_local_providers() {
+        let refusal = |from| {
+            let app = Path::new("app");
+            let mut consulted = Vec::new();
+            let result = resolve("local/one", app, &from, app, &mut consulted);
+            assert!(consulted.is_empty());
+            result.err().unwrap().0
+        };
+        assert_eq!(refusal(Origin::Builtin), "contract-use-path");
+        let pinned = Origin::Pinned("@exact/clipboard".into());
+        assert_eq!(refusal(pinned), "contract-use-local");
+    }
 
     #[test]
     fn exports_map_a_subpath_through_a_string_an_object_or_a_condition() {

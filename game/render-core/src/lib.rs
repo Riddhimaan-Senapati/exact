@@ -84,6 +84,10 @@ mod counted;
 mod depth_fit;
 mod faults;
 mod frame;
+#[cfg(not(target_arch = "wasm32"))]
+mod profiling;
+#[cfg(not(target_arch = "wasm32"))]
+pub use profiling::ProducerRange;
 mod gpu;
 mod keyed;
 mod keys;
@@ -134,6 +138,8 @@ pub use records::Record;
 pub use renderer::{RenderCounters, RenderFault, Renderer};
 pub use report::Capacity;
 pub use schedule::{PassCamera, PassTarget, ScheduledPass, SCHEDULE};
+#[cfg(not(any(target_arch = "wasm32", exact_baked_shaders)))]
+pub use shader::half_precision;
 pub use shader::Shader;
 pub use snippet::{FieldBlend, ShaderSnippet, SnippetField, SnippetValue};
 pub use view::{ViewMath, ORTHOGRAPHIC_DEPTH};

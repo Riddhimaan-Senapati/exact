@@ -15,6 +15,10 @@ impl StyledPlatform for Fixed {
 /// `count` 40-point rows in a 200-point port: twenty end at 600, two hundred at
 /// 7800. Row 180 grows by 20 points once a row is added to two hundred.
 fn source(options: &str, count: usize) -> String {
+    page_source(options, count, 76, 1)
+}
+
+fn page_source(options: &str, count: usize, prepend: usize, append: usize) -> String {
     format!(
         r#"component App
   state count = {count}
@@ -22,9 +26,11 @@ fn source(options: &str, count: usize) -> String {
   action jump
     scrollIntoView("feed", 0, block="start")
   action add
-    count = count + 1
+    count = count + {append}
   action prepend
     before = before + 2
+  action page
+    before = {prepend} - before
   view
     column width="100%" height="100%"
       button testId="jump" press=jump
@@ -33,6 +39,8 @@ fn source(options: &str, count: usize) -> String {
         text "Add"
       button testId="prepend" press=prepend
         text "Prepend"
+      button testId="page" press=page
+        text "Toggle page"
       list id="feed" virtualized=true listStyle="none" estimated-item-height=40 testId="list" width="100%" height=200 {options}
         for i in range(before + count) key=i - before
           row testId=`item-${{i}}` width="100%" height=(i == 180 && count > 200 ? 60 : 40)
@@ -60,12 +68,20 @@ impl Lab {
     /// `pixel` is the host's points per physical pixel, zero when unknown; a
     /// host that does not place lists passes none.
     fn boot_with(options: &str, count: usize, pixel: Option<f64>) -> Self {
-        let plan = contract::compile(&source(options, count)).unwrap();
+        Self::from_source(&source(options, count), pixel)
+    }
+
+    fn from_source(source: &str, pixel: Option<f64>) -> Self {
+        Self::with_screen(source, pixel, 400.)
+    }
+
+    fn with_screen(source: &str, pixel: Option<f64>, screen: f32) -> Self {
+        let plan = contract::compile(source).unwrap();
         assert!(exact_core_link::admit(&plan).unwrap().missing.is_empty());
         let host = HostInputs {
             viewport: Viewport {
                 width: 320.,
-                height: 400.,
+                height: screen,
                 font: 16.,
             },
             platform: Box::new(Fixed),
@@ -84,6 +100,20 @@ impl Lab {
         lab
     }
 
+    #[cfg(any(target_os = "ios", exact_host_appkit))]
+    fn commands(&mut self) -> Vec<exact_core_engine::HostCommand> {
+        let h = self.snapshot.header;
+        let mut commands = self
+            .engine
+            .take_acknowledged_host_commands(Acknowledgement::new(
+                h.session,
+                h.revision,
+                h.generation,
+            ));
+        commands.extend(self.engine.take_host_commands());
+        commands
+    }
+
     fn find(&mut self, test_id: &str) -> u32 {
         let Ok(Answered::Node(Some(node))) = self.engine.sync(Question::Find {
             test_id: test_id.into(),
@@ -95,14 +125,18 @@ impl Lab {
 
     fn take(&mut self) -> Option<Revision> {
         let revision = self.engine.take_revision().unwrap()?;
-        self.snapshot.apply(&revision).unwrap();
+        self.present(&revision);
+        Some(revision)
+    }
+
+    fn present(&mut self, revision: &Revision) {
+        self.snapshot.apply(revision).unwrap();
         let h = revision.header;
         assert_eq!(
             self.engine
                 .acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
             Verdict::Accepted
         );
-        Some(revision)
     }
 
     fn row(&self) -> Option<ScrollPlacement> {
@@ -118,10 +152,14 @@ impl Lab {
     }
 
     fn press(&mut self, test_id: &str) {
+        self.run_press(test_id);
+        self.take();
+    }
+
+    fn run_press(&mut self, test_id: &str) {
         let node = self.find(test_id);
         assert_eq!(self.engine.post(Event::Press { node }), Verdict::Queued);
         assert_eq!(self.engine.run(), Verdict::Accepted);
-        self.take();
     }
 
     /// A drag or its deceleration, then rest at `offset`.
@@ -181,6 +219,10 @@ impl Lab {
 
     /// The host's answer to the published row, as the UIKit consumer sends it.
     fn answer(&mut self, row: ScrollPlacement, applied: f64, offset: f64) {
+        self.respond(row, applied, offset, false);
+    }
+
+    fn respond(&mut self, row: ScrollPlacement, applied: f64, offset: f64, cancelled: bool) {
         let h = self.snapshot.header;
         let (record, value) = placement_observation(
             h.session,
@@ -189,7 +231,7 @@ impl Lab {
             [row.sequence, row.input_epoch, row.run],
             applied,
             offset,
-            false,
+            cancelled,
         );
         assert_eq!(record.phase, Phase::Completed as u32);
         assert_eq!(
@@ -252,6 +294,98 @@ fn prepends_publish_their_cumulative_displacement_until_answered() {
 }
 
 #[test]
+fn rows_that_move_inside_a_section_leave_the_host_no_vote() {
+    let source = |rows: usize| {
+        format!(
+            r#"component App
+  state every = 0
+  state first = 0
+  action prepend
+    every = every + 2
+  action prependFirst
+    first = first + 2
+  view
+    column width="100%" height="100%"
+      button testId="prepend" press=prepend
+        text "Prepend"
+      button testId="prepend-first" press=prependFirst
+        text "Prepend to the first section"
+      list virtualized=true listStyle="plain" testId="list" width="100%" height=200
+        for s in range(12) key=s
+          section
+            for i in range(every + (s == 0 ? first : 0) + {rows}) key=(s == 0 ? i - first : i) - every
+              row width="100%" height=40
+                text `Row ${{i}}`
+"#
+        )
+    };
+    // Two rows of 52 points, with the card's spacing, arrive at the start of a section.
+    let mut lab = Lab::from_source(&source(60), Some(0.));
+    lab.drag_to(900., 12. * 60. * 52. - 200.);
+    lab.press("prepend");
+    let row = lab
+        .row()
+        .expect("the reader's rows moved inside the section");
+    assert_eq!((row.kind, row.total), (2, 104.));
+
+    // The reader is in the second section. The wrappers show how far it moved itself.
+    let mut lab = Lab::from_source(&source(4), Some(0.));
+    let mut offset = 300.;
+    lab.drag_to(offset, 12. * 4. * 52. - 200.);
+    for (button, kind, total) in [
+        ("prepend-first", 1, 104.),
+        ("prepend", 2, 208.),
+        ("prepend-first", 1, 104.),
+    ] {
+        lab.press(button);
+        let row = lab.row().expect("rows above the reader moved the reader");
+        assert_eq!((row.kind, row.total), (kind, total), "{button}");
+        offset += f64::from(total);
+        lab.answer(row, f64::from(total), offset);
+    }
+}
+
+#[test]
+fn an_answer_from_the_displayed_list_waits_for_the_frame_in_flight() {
+    let mut lab = Lab::boot("");
+    lab.drag_to(400., 600.);
+    lab.press("prepend");
+    let shift = lab.row().unwrap();
+
+    lab.run_press("add");
+    let next = lab.engine.take_revision().unwrap().unwrap();
+    lab.answer(shift, 80., 480.);
+    lab.present(&next);
+    assert_eq!(lab.row(), Some(shift));
+
+    lab.take().expect("withdraw the answered shift");
+    assert_eq!(lab.row(), None);
+    assert!(lab.take().is_none());
+}
+
+#[test]
+fn the_first_and_resized_ports_fill_before_any_scroll_report() {
+    let list = source("initial-item-count=1", 200).replace("height=200", "height=\"50%\"");
+    let mut lab = Lab::from_source(&list, Some(0.));
+    assert!(lab.mounted("item-4"));
+    assert!(!lab.mounted("item-14"));
+
+    assert_eq!(
+        lab.engine.resize(Viewport {
+            width: 320.,
+            height: 1200.,
+            font: 16.,
+        }),
+        Verdict::Accepted
+    );
+    lab.take().unwrap();
+    assert!(lab.mounted("item-14"));
+    assert!(!lab.mounted("item-199"));
+    assert_eq!(lab.row(), None);
+    assert!(lab.take().is_none());
+}
+
+#[test]
 fn a_host_that_does_not_place_lists_receives_no_request() {
     let mut lab = Lab::boot_with("scrollFollowEnd=true", 20, None);
     lab.drag_to(600., 600.);
@@ -262,31 +396,35 @@ fn a_host_that_does_not_place_lists_receives_no_request() {
     assert_eq!(lab.row(), None);
 }
 
-/// A host without a placement consumer refuses `scroll-start="end"`; the
-/// hostless session here is one, so only the iOS admission accepts it.
 #[test]
-fn only_ios_admits_a_list_that_starts_at_its_end() {
+fn opening_at_the_end_requires_a_placement_consumer() {
+    use exact_core_plan::AdmissionHost::*;
     let plan = contract::compile(&source(r#"scroll-start="end""#, 20)).unwrap();
     assert!(exact_core_link::admit_ios(&plan, false)
         .unwrap()
         .missing
         .is_empty());
-    let hostless = exact_core_link::admit(&plan).unwrap();
-    assert!(
-        hostless.missing.contains_key("list.window-policy"),
-        "{:?}",
-        hostless.missing
-    );
+    exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
+    for host in [Portable, AndroidCanvas, AppKit, AndroidHybrid] {
+        let admission = exact_core_link::DYNAMIC
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        assert_eq!(
+            admission.missing.contains_key("list.window-policy"),
+            matches!(host, Portable | AndroidCanvas)
+        );
+    }
 }
 
-/// A short drag whose live reports the host suppressed breaks the pin: its
-/// epoch notice marks the settled report as the reader's.
+/// The last movement can be the first to leave a quiet interval.
 #[test]
 fn a_short_drag_without_live_reports_breaks_the_pin() {
     let mut lab = Lab::long("scrollFollowEnd=true");
     lab.drag_to(7800., 7800.);
     lab.notice(1, 7800.);
+    lab.engine.set_scroll_interactive(true);
     lab.scroll(7780., 7800.);
+    lab.engine.set_scroll_interactive(false);
     lab.notice(1, 7780.);
     lab.press("add");
     assert_eq!(
@@ -307,6 +445,140 @@ fn a_reveal_from_the_end_of_a_pinned_list_keeps_its_destination() {
             lab.mounted("item-0"),
             "pinned={pinned}: the revealed row is not mounted"
         );
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn the_initial_top_wins_over_the_end_until_the_reader_returns() {
+    let mut lab = Lab::long(r#"scroll-start="end" scrollFollowEnd=true scrollTop=0"#);
+    assert!(lab.row().is_none(), "the initial top competed with the end");
+    lab.drag_to(7800., 7800.);
+    lab.press("add");
+    assert_eq!(lab.row().map(|row| row.kind), Some(0));
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn an_authored_jump_supersedes_follow_only_when_the_top_changes() {
+    let app = source("scrollFollowEnd=true scrollTop=requested", 200)
+        .replace("state before", "state requested = 7800\n  state before")
+        .replace(
+            "count = count + 1",
+            "count = count + 1\n    requested = 400",
+        );
+    let mut lab = Lab::from_source(&app, Some(0.5));
+    assert!(lab.mounted("item-199"), "the first window missed scrollTop");
+    lab.drag_to(7800., 7800.);
+    lab.press("add");
+    assert!(
+        lab.row().is_none(),
+        "an end competed with the authored jump"
+    );
+    lab.scroll(400., 7860.);
+    lab.press("add");
+    assert!(lab.row().is_none(), "the jump left the reader pinned");
+    lab.drag_to(7900., 7900.);
+    lab.press("add");
+    assert_eq!(lab.row().map(|row| row.kind), Some(0));
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn a_reveal_to_the_last_row_resumes_following_at_the_reported_end() {
+    let app = source("scrollFollowEnd=true", 200).replace(
+        r#"scrollIntoView("feed", 0, block="start")"#,
+        r#"scrollIntoView("feed", 199, block="end")"#,
+    );
+    let mut lab = Lab::from_source(&app, Some(0.5));
+    lab.press("jump");
+    assert_ne!(lab.find("item-199"), 0);
+    lab.scroll(7800., 7800.);
+    lab.press("add");
+    assert_eq!(lab.row().map(|row| row.kind), Some(0));
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn an_element_reveal_supersedes_a_deferred_end_even_when_already_visible() {
+    use exact_core_engine::{HostCommand, RevealPosition};
+
+    for (block, offset) in [("end", 480.), ("nearest", 600.)] {
+        let app = source("scrollFollowEnd=true", 20)
+            .replace("row testId=", "row id=`target${i}` testId=")
+            .replace(
+                r#"scrollIntoView("feed", 0, block="start")"#,
+                &format!(r#"scrollIntoView("target16", block="{block}", behavior="instant")"#),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(600., 600.);
+        lab.notice(1, 600.);
+        lab.press("add");
+        assert_eq!(lab.row(), None);
+        // Layout reports the larger range while the finger stays still.
+        lab.scroll(600., 640.);
+        assert_eq!(lab.row(), None);
+        lab.press("jump");
+        let end = lab.row().unwrap();
+        assert_eq!((end.kind, end.input_epoch), (0, 1));
+        let target = lab.find("item-16");
+        assert!(lab.commands().iter().any(|command| {
+            matches!(command, HostCommand::Reveal(id, RevealPosition::Align { .. }) if *id == target)
+        }));
+        // AppKit consumes the superseded row at the clip's actual position.
+        lab.respond(end, 0., offset, true);
+        lab.notice(1, offset);
+        if offset != 600. {
+            lab.scroll(offset, 640.);
+        }
+        lab.press("add");
+        assert_ne!(lab.row().map(|row| row.kind), Some(0), "{block}");
+        lab.press("prepend");
+        assert_eq!(lab.row().map(|row| (row.kind, row.total)), Some((1, 80.)));
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn an_append_cannot_follow_the_end_over_a_reveal_before_the_range_report() {
+    use exact_core_engine::{HostCommand, RevealPosition};
+    let app = source("scrollFollowEnd=true", 20)
+        .replace("row testId=", "row id=`target${i}` testId=")
+        .replace(
+            r#"scrollIntoView("feed", 0, block="start")"#,
+            "count = count + 1\n    scrollIntoView(\"target16\", block=\"nearest\", behavior=\"instant\")",
+        );
+    for (separate, report_range) in [(true, false), (true, true), (false, false), (false, true)] {
+        let app = if separate {
+            app.replace("count = count + 1\n    scrollIntoView", "scrollIntoView")
+        } else {
+            app.clone()
+        };
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(600., 600.);
+        lab.notice(1, 600.);
+        if separate {
+            lab.press("add");
+            assert_eq!(lab.row(), None);
+        }
+        lab.press("jump");
+        let target = lab.find("item-16");
+        assert!(lab.commands().iter().any(|command| {
+            matches!(command, HostCommand::Reveal(id, RevealPosition::Align { .. }) if *id == target)
+        }));
+        // The target is visible. AppKit cancels any deferred End without moving the clip.
+        let end = lab.row().expect("the reveal must carry the measured end");
+        assert_eq!((end.kind, end.input_epoch), (0, 1));
+        lab.respond(end, 0., 600., true);
+        if report_range {
+            lab.scroll(600., 640.);
+        }
+        lab.notice(1, 600.);
+        assert_eq!(lab.row(), None, "rest followed the append over the reveal");
+        lab.press("add");
+        assert_eq!(lab.row(), None);
+        lab.press("prepend");
+        assert_eq!(lab.row().map(|row| (row.kind, row.total)), Some((1, 80.)));
     }
 }
 
@@ -332,20 +604,131 @@ fn a_measured_row_above_the_reader_publishes_its_growth() {
     assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 20.)));
 }
 
-/// A displacement deferred by a gesture lapses when the reader rests more than
-/// a viewport away from where it began.
+/// A host's vote sees only the rows that one scene moves. A picture in the visible
+/// row 12 leaves the rows above it in place, and a followed end stays the end.
 #[test]
-fn a_deferred_displacement_lapses_when_the_reader_leaves_its_window() {
-    let mut lab = Lab::long("scrollFollowEnd=true");
-    lab.drag_to(7800., 7800.);
+fn a_picture_that_loads_above_the_reader_moves_the_list_in_the_same_scene() {
+    let feed = |follow| {
+        format!(
+            r#"component App
+  view
+    list virtualized=true listStyle="none" estimated-item-height=40 testId="list" width="100%" height=200 scrollFollowEnd={follow}
+      for i in range(200) key=i
+        row width="100%" min-height=40
+          if i == 8 || i == 12 || i == 194
+            image "https://door.example/first.png" testId=`picture-${{i}}`
+"#
+        )
+    };
+    for (at, row, live, placement) in [
+        (400., 8, false, Some((1, 60.))),
+        (400., 8, true, Some((1, 60.))),
+        (400., 12, false, None),
+        (7800., 194, false, Some((0, 0.))),
+    ] {
+        let mut lab = Lab::from_source(&feed(at == 7800.), Some(0.));
+        lab.drag_to(at, 7800.);
+        if live {
+            lab.engine.set_scroll_interactive(true);
+            lab.scroll(at, 7800.);
+        }
+        let node = lab.find(&format!("picture-{row}"));
+        let size = exact_image_api::ImageSize {
+            session: lab.snapshot.header.session,
+            revision: lab.snapshot.header.revision,
+            node,
+            generation: lab.snapshot.item(node).unwrap().node.generation,
+            source: "https://door.example/first.png".into(),
+            width: 60.,
+            height: 100.,
+        };
+        assert_eq!(lab.engine.image_sizes(&[size]), Verdict::Accepted);
+        lab.take();
+        let placed = lab.row().map(|r| (r.kind, r.total));
+        assert_eq!(placed, placement, "row {row} at {at}, live {live}");
+        if placement.is_none() {
+            lab.scroll(at, 7860.);
+            assert!(lab.row().is_none(), "the report moved the list");
+        }
+    }
+}
+
+#[test]
+fn a_large_prepend_keeps_the_live_and_deferred_windows_without_filling_the_gap() {
+    let mut lab = Lab::long("");
     lab.engine.set_scroll_interactive(true);
-    lab.scroll(7300., 7800.);
-    lab.press("prepend");
-    assert_eq!(lab.row().map(|r| r.total), Some(80.));
-    lab.scroll(450., 7880.);
+    lab.scroll(400., 7800.);
+    lab.press("page");
+    let row = lab.row().unwrap();
+    assert_eq!(row.total, 3040.);
+    assert!(lab.mounted("item-10"), "the edit left a blank viewport");
+    assert!(lab.mounted("item-16"), "no buffer for the next drag step");
+    lab.scroll(480., 10840.);
+    assert!(lab.mounted("item-12"), "a short drag exposed a spacer");
+    assert!(lab.mounted("item-88"), "the pending destination vanished");
+    assert!(!lab.mounted("item-50"), "mounted the intervening page");
     lab.engine.set_scroll_interactive(false);
-    lab.scroll(450., 7880.);
-    assert_eq!(lab.row(), None, "a departed anchor stayed published");
+    lab.scroll(480., 10840.);
+    assert_eq!(lab.row(), Some(row));
+    lab.answer(row, 3040., 3520.);
+    lab.scroll(3520., 10840.);
+    assert_eq!(lab.row(), None);
+    assert!(lab.mounted("item-88"));
+    assert!(!lab.mounted("item-12"));
+
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(3520., 10840.);
+    lab.press("page");
+    let removal = lab.row().unwrap();
+    assert_eq!(removal.total, -3040.);
+    assert!(lab.mounted("item-88"));
+    assert!(lab.mounted("item-86"), "no buffer for a reverse step");
+    lab.scroll(3440., 7800.);
+    assert!(lab.mounted("item-86"));
+    assert!(lab.mounted("item-10"));
+    assert!(!lab.mounted("item-50"));
+    lab.engine.set_scroll_interactive(false);
+    lab.scroll(3440., 7800.);
+    lab.answer(removal, -3040., 400.);
+    lab.scroll(400., 7800.);
+    assert_eq!(lab.row(), None);
+    assert!(lab.mounted("item-10"));
+    assert!(!lab.mounted("item-86"));
+}
+
+#[test]
+fn a_reversal_counts_from_the_edit_even_when_publication_is_late() {
+    let mut lab = Lab::long("");
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(1800., 7800.);
+    lab.run_press("page");
+    lab.scroll(1950., 7800.);
+    let row = lab.row().unwrap();
+    assert_eq!(row.total, 3040.);
+    lab.scroll(1700., 10840.);
+    lab.engine.set_scroll_interactive(false);
+    lab.scroll(1700., 10840.);
+    assert_eq!(lab.row(), Some(row));
+    lab.answer(row, 3040., 4740.);
+    assert_eq!(lab.row(), None);
+    assert!(lab.mounted("item-118"));
+}
+
+#[test]
+fn a_displacement_survives_more_than_a_viewport_of_travel() {
+    let narrow = source("", 200).replace("height=200 ", "height=100 ");
+    for step in [90., 100., 110., -90., -100., -110.] {
+        let mut lab = Lab::from_source(&narrow, Some(0.));
+        lab.notice(1, 300.);
+        lab.engine.set_scroll_interactive(true);
+        lab.scroll(300., 7900.);
+        lab.press("prepend");
+        let row = lab.row().unwrap();
+        lab.scroll(300. + step, 7980.);
+        lab.engine.set_scroll_interactive(false);
+        lab.notice(1, 300. + step);
+        assert_eq!(lab.row(), Some(row), "step {step}");
+    }
 }
 
 /// One physical pixel of the end restores the pin at the host's scale: half a
@@ -368,9 +751,75 @@ fn a_rest_notice_before_the_settled_report_still_breaks_the_pin() {
     lab.drag_to(7800., 7800.);
     lab.notice(1, 7800.);
     lab.notice(1, 7800.);
+    lab.engine.set_scroll_interactive(true);
     lab.scroll(7780., 7800.);
+    lab.engine.set_scroll_interactive(false);
     lab.press("add");
     assert_eq!(lab.row(), None, "an append after the drag placed the end");
+}
+
+#[test]
+fn the_visible_majority_outvotes_a_single_reordered_row() {
+    for (keys, shift) in [
+        ("i == 10 ? 110 : i == 110 ? 10 : i", 0.),
+        ("i == 10 ? 110 : i > 10 && i <= 110 ? i - 1 : i", 40.),
+        ("i >= 10 && i < 15 ? 24 - i : i", 160.),
+        ("i >= 10 && i < 15 ? 200 + i : i", 0.),
+    ] {
+        let app = source("", 200)
+            .replace("before = before + 2", "before = 1")
+            .replace(
+                "range(before + count) key=i - before",
+                &format!("range(count) key=(before == 0 ? i : ({keys}))"),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(400., 7800.);
+        lab.press("prepend");
+        assert_eq!(lab.row().map_or(0., |row| row.total), shift, "{keys}");
+    }
+}
+
+#[test]
+fn a_prepend_remeasuring_position_dependent_rows_uses_the_visible_majority() {
+    let app = source("", 200)
+        .replace("i == 180 && count > 200", "i >= 12")
+        .replace("height=200", "height=240");
+    let mut lab = Lab::from_source(&app, Some(0.5));
+    lab.drag_to(400., 7800.);
+    lab.press("prepend");
+    assert_eq!(lab.row().map(|row| row.total), Some(120.));
+}
+
+#[test]
+fn a_drop_with_a_resize_holds_the_offset_through_measurement() {
+    let mut lab = Lab::from_source(
+        r#"component App:
+  state items = ["a","b","c","d","e","f","g","h","i","j"]
+  state port = 200
+  action drop(item: string, before: option<string>):
+    items = ["a","b","d","e","f","c","g","h","i","j"]
+    port = 190
+  view:
+    list id="list" testId="list" listStyle="none" width="100%" virtualized=true reorderdrop=drop estimated-item-height=40 height=port:
+      for row in items key=row:
+        box reorderFor="list" width=40 height=40
+"#,
+        Some(0.5),
+    );
+    lab.drag_to(80., 200.);
+    assert_eq!(
+        lab.engine.post(Event::Native {
+            target: lab.target(),
+            kind: exact_scene::NativeEvent::ReorderDrop,
+            request: 0,
+            value: r#"["c","g","list","list"]"#.into(),
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(lab.engine.run(), Verdict::Accepted);
+    lab.take().unwrap();
+    assert_eq!(lab.snapshot.item(lab.list).unwrap().node.height, 190.);
+    assert_eq!(lab.row(), None);
 }
 
 /// A reader who drags from an end the host applied without an echo leaves it.
@@ -464,4 +913,307 @@ fn an_unechoed_answer_moves_the_readers_baseline() {
         Some(0),
         "a finger held at the end did not follow at rest"
     );
+}
+
+// A nearest reveal of a visible element leaves UIKit's offset unchanged.
+#[cfg(target_os = "ios")]
+#[test]
+fn an_element_reveal_during_a_drag_supersedes_only_its_lists_end() {
+    use exact_core_engine::{HostCommand, RevealPosition};
+
+    for (separate, outside, report_range) in [
+        (true, true, false),
+        (false, false, false),
+        (true, false, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
+        let target = if outside { "outside" } else { "target16" };
+        let append = if separate {
+            ""
+        } else {
+            "count = count + 1\n    "
+        };
+        let app = source("scrollFollowEnd=true", 20)
+            .replace("row testId=", "row id=`target${i}` testId=")
+            .replace(
+                "button testId=\"add\"",
+                "button id=\"outside\" testId=\"add\"",
+            )
+            .replace(
+                r#"scrollIntoView("feed", 0, block="start")"#,
+                &format!(
+                    r#"{append}scrollIntoView("{target}", block="nearest", behavior="instant")"#
+                ),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(600., 600.);
+        lab.notice(1, 600.);
+        if separate {
+            lab.press("add");
+        }
+        lab.press("jump");
+        let commands = lab.commands();
+        let target = lab.find(if outside { "add" } else { "item-16" });
+        assert!(
+            matches!(commands.as_slice(), [HostCommand::Reveal(id, RevealPosition::Align { block: 3, .. })] if *id == target)
+        );
+        if report_range {
+            lab.scroll(600., 640.);
+        }
+        lab.notice(1, 600.);
+        assert_eq!(
+            lab.row().map(|r| r.kind),
+            outside.then_some(0),
+            "separate={separate}, outside={outside}, report_range={report_range}"
+        );
+        if !outside {
+            lab.press("add");
+            assert_eq!(lab.row(), None);
+            lab.press("prepend");
+            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+        }
+    }
+}
+
+// UIKit reads the current snapshot again at rest, before taking another frame.
+#[cfg(target_os = "ios")]
+#[test]
+fn an_element_reveal_retires_a_deferred_prepend_before_rest() {
+    for separate in [false, true] {
+        let prepend = if separate {
+            ""
+        } else {
+            "before = before + 2\n    "
+        };
+        let app = source("", 20)
+            .replace("row testId=", "row id=`target${i}` testId=")
+            .replace(
+                r#"scrollIntoView("feed", 0, block="start")"#,
+                &format!(
+                    r#"{prepend}scrollIntoView("target12", block="nearest", behavior="instant")"#
+                ),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(400., 600.);
+        lab.notice(1, 400.);
+        if separate {
+            lab.press("prepend");
+            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+        }
+        lab.press("jump");
+        assert_eq!(
+            lab.row(),
+            None,
+            "published an obsolete shift, separate={separate}"
+        );
+        // A new drag can interrupt deceleration before the first rest notice.
+        lab.notice(2, 400.);
+        lab.notice(1, 480.);
+        lab.notice(2, 400.);
+        assert_eq!(lab.row(), None);
+        lab.press("prepend");
+        assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+    }
+}
+
+// A later prepend has already advanced core's reading row. UIKit still
+// reports its old offset when the finger lifts, before applying the shift.
+#[cfg(target_os = "ios")]
+#[test]
+fn rest_after_a_reveal_keeps_a_new_unapplied_prepend_in_the_window() {
+    let app = source("", 200)
+        .replace("row testId=", "row id=`target${i}` testId=")
+        .replace("before = before + 2", "before = before + 60")
+        .replace(
+            r#"scrollIntoView("feed", 0, block="start")"#,
+            r#"scrollIntoView("target102", block="nearest", behavior="instant")"#,
+        );
+    let mut lab = Lab::from_source(&app, Some(0.5));
+    lab.drag_to(4000., 7800.);
+    lab.notice(1, 4000.);
+    lab.press("jump");
+    assert_eq!(lab.commands().len(), 1);
+    lab.press("prepend");
+    let shift = lab.row().expect("the later prepend keeps its correction");
+    assert_eq!((shift.kind, shift.total), (1, 2400.));
+    lab.notice(1, 4000.);
+    assert_eq!(lab.row(), Some(shift));
+    assert!(lab.mounted("item-162"), "lost the shifted reading row");
+    assert!(!lab.mounted("item-102"), "prepared the old offset");
+    lab.answer(shift, 2400., 6400.);
+    assert_eq!(lab.row(), None);
+}
+
+/// An empty chat that follows its end reports no position. Its first page that
+/// overflows the port still opens at the end.
+#[test]
+fn an_empty_following_list_opens_its_first_overflow_at_the_end() {
+    let mut lab = Lab::boot_with("scrollFollowEnd=true", 0, Some(0.));
+    lab.press("add");
+    let row = lab.row().expect("the first page publishes the end");
+    assert_eq!(row.kind, 0);
+    lab.answer(row, 0., 0.);
+    for _ in 0..5 {
+        lab.press("add");
+    }
+    let row = lab.row().expect("the first overflow publishes the end");
+    assert_eq!(row.kind, 0);
+    lab.answer(row, 0., 40.);
+    assert_eq!(lab.row(), None);
+    // A list that does not follow keeps its first page where it opened.
+    let mut ordinary = Lab::boot_with("", 0, Some(0.));
+    for _ in 0..6 {
+        ordinary.press("add");
+    }
+    assert_eq!(ordinary.row(), None);
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn writing_the_current_end_does_not_release_following() {
+    let app = source("scrollFollowEnd=true scrollTop=requested", 40)
+        .replace("state before", "state requested = 1401\n  state before")
+        .replace(
+            "scrollIntoView(\"feed\", 0, block=\"start\")",
+            "requested = requested == 1400 ? 1401 : 1400",
+        );
+    // AppKit can round the end by one physical pixel.
+    for offset in [1400., 1399.5] {
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(offset, 1400.);
+        // AppKit clamps both writes to the same offset, so neither sends a report.
+        for _ in 0..2 {
+            lab.press("jump");
+            assert_eq!(lab.row(), None);
+        }
+        lab.press("add");
+        assert_eq!(lab.row().map(|row| row.kind), Some(0));
+        assert!(lab.mounted("item-40"));
+    }
+}
+
+#[cfg(all(target_os = "macos", not(exact_android_canvas)))]
+mod shown;
+
+#[cfg(exact_host_appkit)]
+mod reveals;
+
+mod covered;
+
+const SNAP: &str = r#"component App:
+  state count = 200
+  action add:
+    count = count + 1
+  view:
+    column width=320 height=400:
+      button "Add" press=add testId="add"
+      list virtualized=true estimated-item-height=100 listStyle="none" testId="list" width=320 height=200 scroll-snap-type="y mandatory":
+        for i in range(count) key=i:
+          row height=100 scroll-snap-align="start":
+            text `Row ${i}`
+"#;
+
+fn runs(lab: &Lab) -> &str {
+    &lab.snapshot
+        .row::<exact_scene::SnapPort>(lab.list)
+        .unwrap()
+        .1
+}
+
+#[test]
+fn virtual_snap() {
+    let src = SNAP;
+    let eager_src = src.replace("virtualized=true estimated-item-height=100", "");
+    let eager = Lab::from_source(&eager_src, Some(0.));
+    let eager_rows = eager.snapshot.rows::<exact_scene::SnapArea>();
+    assert_eq!(eager_rows.len(), 200);
+    assert!(runs(&eager).is_empty());
+    let mut lab = Lab::from_source(src, Some(0.));
+    let mounted = lab.snapshot.rows::<exact_scene::SnapArea>();
+    assert!(mounted.len() < eager_rows.len());
+    assert!(!mounted.values().any(|(area, _)| area.y == 17200.));
+    assert!(eager_rows.values().any(|(area, _)| area.y == 17200.));
+    assert_eq!(runs(&lab), "1 0 0 0 200 100");
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(17200., 19800.);
+    lab.press("add");
+    assert_eq!(runs(&lab), "1 0 0 0 201 100");
+    let mixed = src.replace(
+        "row height=100",
+        "row height=(i == 1 || i == 172 ? 120 : 100)",
+    );
+    let mut lab = Lab::from_source(&mixed, Some(0.));
+    assert_eq!(runs(&lab), "1 0 0 0 1 100 1 120 198 100");
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(17200., 19820.);
+    assert_eq!(runs(&lab), "1 0 0 0 1 100 1 120 170 100 1 120 27 100");
+}
+
+#[test]
+fn virtual_snap_border() {
+    let source = SNAP.replace(
+        "height=200",
+        r#"height=200 border-top-width=10 border-top-style="solid" border-top-color="red""#,
+    );
+    let lab = Lab::from_source(&source, Some(0.));
+    let first = lab
+        .snapshot
+        .rows::<exact_scene::SnapArea>()
+        .values()
+        .map(|(row, _)| row.y)
+        .reduce(f32::min)
+        .unwrap();
+    assert_eq!(first, 10.);
+    assert_eq!(runs(&lab), "1 0 10 0 200 100");
+}
+
+#[test]
+fn virtual_snap_inner_area() {
+    let source = SNAP.replace(
+        "text `Row",
+        "column scroll-snap-align=\"end\":\n              text `Row",
+    );
+    let lab = Lab::from_source(&source, Some(0.));
+    assert!(lab
+        .snapshot
+        .rows::<exact_scene::SnapArea>()
+        .values()
+        .any(|(row, _)| row.y_align == 2));
+    assert!(runs(&lab).is_empty());
+}
+
+#[test]
+fn virtual_snap_style() {
+    let source = SNAP
+        .replace("count = count + 1", "change = !change")
+        .replace("state count", "state change = false\n  state count")
+        .replace(
+            r#"scroll-snap-align="start""#,
+            r#"scroll-snap-align=(change && i == 1 ? "end" : "start")"#,
+        );
+    let mut lab = Lab::from_source(&source, Some(0.));
+    assert_eq!(runs(&lab), "1 0 0 0 200 100");
+    lab.press("add");
+    assert!(runs(&lab).is_empty());
+    lab.press("add");
+    assert_eq!(runs(&lab), "1 0 0 0 200 100");
+}
+
+#[test]
+fn virtual_snap_in_flight() {
+    let source = SNAP.replace("row height=100", "row height=(i == 100 ? 120 : 100)");
+    let mut lab = Lab::from_source(&source, Some(0.));
+    assert_eq!(runs(&lab), "1 0 0 0 200 100");
+    lab.notice(1, 0.);
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(9900., 19800.);
+    assert!(lab.row().is_none(), "the visible rows did not move");
+    assert_eq!(runs(&lab), "1 0 0 0 100 100 1 120 99 100");
+    lab.scroll(17220., 19820.);
+    assert!(lab
+        .snapshot
+        .rows::<exact_scene::SnapArea>()
+        .values()
+        .any(|(row, _)| row.y == 17220.));
 }

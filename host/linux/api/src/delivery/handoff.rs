@@ -23,7 +23,6 @@ impl Handoff {
             || !p.sequences.is_empty()
             || !p.mutations.is_empty()
             || !p.fetches.is_empty()
-            || !p.component_use_actions.is_empty()
             || exact_core_link::reader::selected(p)
             || p.sources.iter().any(|s| !allowed(p.str(s.name)))
             || p.resources.iter().any(|r| !allowed(p.str(r.source)))
@@ -36,12 +35,10 @@ impl Handoff {
             return Err("Use a local release with ordinary controls, exactDelivery and optional viewport reads for live GTK delivery.".into());
         }
         if exact_core_plan::any_command(p, |name, n| {
-            !matches!(
-                (name, n),
-                ("deliveryCheck" | "deliveryActivate", 0) | ("setScheme", 1)
-            )
+            !crate::recolours(name, n)
+                && !matches!((name, n), ("deliveryCheck" | "deliveryActivate", 0))
         }) {
-            return Err("Use only deliveryCheck(), deliveryActivate() and setScheme(mode) in a live GTK release.".into());
+            return Err("Use only deliveryCheck(), deliveryActivate(), setScheme(scheme) and setMode(axis, value) in a live GTK release.".into());
         }
         let names = root_slots(p).map(|(name, _)| name).collect::<Vec<_>>();
         if self.slots.len() != names.len()
@@ -96,7 +93,7 @@ pub fn live_product(
     plan: &Plan,
     release: Release<'_>,
     slots: &[(&str, &str)],
-) -> Result<App, String> {
+) -> Result<App, Refusals> {
     let handoff = Handoff {
         installed: read(root, plan, Some(release))?,
         slots: slots

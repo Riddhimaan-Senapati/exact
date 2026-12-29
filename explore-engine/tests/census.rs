@@ -9,23 +9,43 @@ const PRESS_GAP: &str = "no-synchronous-press-receiver";
 
 // Event and Question enter through post and sync. Reply enters through deliver.
 // ShownInput wraps Event, so its payload is covered by the same inventory.
+// Schedules post Press and Text to shown controls. The model's input is an action. It
+// carries no pointer, key, focus or picker, so no schedule produces the other events.
 const INPUTS: &[(&str, &[&str])] = &[
     (
         "Event",
         &[
             "Back",
             "Clock",
+            "ContextMenu",
             "DismissModal",
+            "Enter",
+            "Field",
+            "Key",
+            "KeyboardHeight",
+            "MousePress",
             "Native",
             "Observed",
+            "Pan",
+            "Paste",
+            "Pick",
             "Press",
+            "Reveal",
             "Scroll",
             "Shown",
             "Submit",
             "Text",
+            "Touch",
+            "Traverse",
+            "View",
         ],
     ),
-    ("Question", &["Find", "SetToken", "Site", "Sources", "Text"]),
+    (
+        "Question",
+        &[
+            "Disabled", "Find", "SetToken", "Site", "Sources", "Text", "Wakelock",
+        ],
+    ),
     ("SessionActivity", &["Running", "Suspended"]),
     // No engine issues durable work, so no capability the explorer holds admits
     // Reply::Durable: both engines refuse it on the work they issue, which the
@@ -217,6 +237,10 @@ const MAPPING: &[(&str, Coverage)] = &[
         "Engine::resize_recorded",
         Awaited("session journal replay tests drive this entry"),
     ),
+    (
+        "Engine::take_measure_error",
+        Awaited("the Apple session tests read the reason for a refused measurement"),
+    ),
     ("Engine::acknowledge", Step(AcknowledgeRevision)),
     (
         "Engine::refuse",
@@ -231,6 +255,7 @@ const MAPPING: &[(&str, Coverage)] = &[
     ("Engine::turns", Step(ReadTurns)),
     ("Engine::next_turn_index", Awaited("record tests")),
     ("Engine::forget_turns", Awaited("record tests")),
+    ("Engine::next_limit", Awaited("development log tests")),
     (
         "Engine::retire_step",
         Awaited("session retirement step driven at engine teardown"),
@@ -246,6 +271,10 @@ const MAPPING: &[(&str, Coverage)] = &[
     ("ShownInputs::shown_identity", Step(CaptureShown)),
     ("ShownInputs::post_shown", Step(ShownAdmission)),
     ("Deadlines::live_clock", Step(InstallLiveClock)),
+    (
+        "Deadlines::present_frames",
+        Awaited("display pacing is exercised by the completion tests"),
+    ),
     ("Deadlines::deadline", Step(ReadDeadline)),
     ("Deadlines::armed_deadline", Step(CaptureArm)),
     ("Deadlines::post_deadline", Step(PostWake)),
@@ -275,6 +304,14 @@ const MAPPING: &[(&str, Coverage)] = &[
     (
         "InsetViewport::resize_with_insets",
         Awaited("no fixture reports safe area insets"),
+    ),
+    (
+        "InsetViewport::resize_with_window_insets",
+        Awaited("the fixture viewport has no window insets"),
+    ),
+    (
+        "EnvViewport::resize_with_sample",
+        Awaited("the fixtures use a fixed viewport without environment updates"),
     ),
     ("Draws::take_draws", Awaited("no drawing request carrier")),
     (
@@ -488,7 +525,7 @@ fn a_synchronous_press_receiver_requires_revisiting_the_gap() {
     let [barrier] = barriers.as_mut_slice() else {
         panic!("{PRESS_GAP}: expected one adapter barrier");
     };
-    barrier.block = syn::parse_quote!({ Ok(self.present()) });
+    barrier.block = syn::parse_quote!({ Ok(self.present(true)) });
     let changes = press_boundary_changes(&inventory(None), &host);
     println!("Missing query barrier seed requires review: {changes:?}");
     assert_eq!(
@@ -548,7 +585,7 @@ fn a_durable_input_recorded_as_a_gap_is_refused() {
     let contract = "[[contract]]\nname = \"durable-checkpoint-import\"";
     assert_eq!(catalog.matches(contract).count(), 1);
     let gap = contract.replace("contract", "gap");
-    let seeded = catalog.replace(contract, &gap).parse().unwrap();
+    let seeded = toml::from_str(&catalog.replace(contract, &gap)).unwrap();
     let refused = durable_records(&seeded).unwrap_err();
     assert_eq!(refused, "1 [[gap]] rows name no test");
     println!("gap seed refused: {refused}");

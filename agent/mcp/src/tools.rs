@@ -7,10 +7,14 @@ use exact_operation::{
     CommitReceipt, DelegationDenial, EffectClass, Evaluation, ProbeEntry, Value as OpValue,
     Verdict,
 };
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::query::describe_query;
-use crate::{McpSession, OperationHost, OwnedValue, RegisteredOperation, MAX_PROBE_CANDIDATES};
+use crate::{
+    json_encoded_len, push_json_item_len, McpSession, OperationHost, OwnedValue,
+    RegisteredOperation, MAX_PROBE_CANDIDATES,
+};
 
 pub(crate) const DEFAULT_PAGE_BYTES: usize = 8_192;
 pub(crate) const MIN_PAGE_BYTES: usize = 256;
@@ -38,18 +42,17 @@ impl OwnedArg {
             Self::Bool(b) => OwnedValue::Bool(*b),
         }
     }
-
-    pub(crate) fn as_route_segment(&self) -> String {
-        match self {
-            Self::Text(s) => s.clone(),
-            Self::Int(n) => n.to_string(),
-            Self::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-        }
-    }
 }
 
 impl<H: OperationHost> McpSession<H> {
     pub(crate) fn handle_tool_call(&mut self, params: &Value) -> Result<Value, (i32, String)> {
+        let call = params.get("arguments").unwrap_or(&Value::Null);
+        self.subject = match params.get("name").and_then(Value::as_str) {
+            Some("invoke" | "dry_run") => self.subject_of(call, "operation"),
+            Some("query") => self.subject_of(call, "query"),
+            // `probe` names an object for each of its candidates.
+            _ => None,
+        };
         let tool_label = params
             .as_object()
             .and_then(|o| o.get("name"))
@@ -162,8 +165,14 @@ impl<H: OperationHost> McpSession<H> {
                         )),
                     };
                 }
-                let items: Vec<Value> = self.manifest.routes.iter().map(|r| r.to_json()).collect();
-                Ok(paginate_items("routes", &items, offset, max_bytes))
+                Ok(paginate_items(
+                    "routes",
+                    self.manifest.routes.len(),
+                    self.manifest.routes.iter(),
+                    |r| r.to_json(),
+                    offset,
+                    max_bytes,
+                ))
             }
             "shapes" => {
                 if let Some(target) = name {
@@ -177,8 +186,14 @@ impl<H: OperationHost> McpSession<H> {
                         )),
                     };
                 }
-                let items: Vec<Value> = self.manifest.shapes.iter().map(|s| s.to_json()).collect();
-                Ok(paginate_items("shapes", &items, offset, max_bytes))
+                Ok(paginate_items(
+                    "shapes",
+                    self.manifest.shapes.len(),
+                    self.manifest.shapes.iter(),
+                    |s| s.to_json(),
+                    offset,
+                    max_bytes,
+                ))
             }
             "operations" => {
                 if let Some(target) = name {
@@ -193,8 +208,14 @@ impl<H: OperationHost> McpSession<H> {
                         )),
                     };
                 }
-                let items: Vec<Value> = self.operations.values().map(describe_operation).collect();
-                Ok(paginate_items("operations", &items, offset, max_bytes))
+                Ok(paginate_items(
+                    "operations",
+                    self.operations.len(),
+                    self.operations.values(),
+                    describe_operation,
+                    offset,
+                    max_bytes,
+                ))
             }
             "operation" => {
                 let Some(target) = name else {
@@ -224,8 +245,14 @@ impl<H: OperationHost> McpSession<H> {
                         )),
                     };
                 }
-                let items: Vec<Value> = self.queries.values().map(describe_query).collect();
-                Ok(paginate_items("queries", &items, offset, max_bytes))
+                Ok(paginate_items(
+                    "queries",
+                    self.queries.len(),
+                    self.queries.values(),
+                    describe_query,
+                    offset,
+                    max_bytes,
+                ))
             }
             _ => Err((-32602, format!("unknown describe scope `{scope}`"))),
         }
@@ -282,7 +309,7 @@ impl<H: OperationHost> McpSession<H> {
         }
 
         let mut results = Vec::with_capacity(parsed.len());
-        let mut denied_audits: Vec<(String, String)> = Vec::new();
+        let mut denied_audits: Vec<(String, String, Option<String>)> = Vec::new();
         {
             let policy = self.policy.as_policy();
             let nonce = Some(self.commit_epoch);
@@ -293,19 +320,24 @@ impl<H: OperationHost> McpSession<H> {
                     ParsedCandidate::Immediate(_) => None,
                 })
                 .collect();
-            let arg_vecs: Vec<Vec<OpValue<'_>>> = parsed
-                .iter()
-                .map(|item| match item {
-                    ParsedCandidate::Ready { owned, .. } => {
-                        owned.iter().map(OwnedArg::as_op).collect()
-                    }
-                    ParsedCandidate::Immediate(_) => Vec::new(),
-                })
-                .collect();
+            let mut arg_buf: Vec<OpValue<'_>> = Vec::new();
+            let mut arg_ranges: Vec<(usize, usize)> = Vec::with_capacity(parsed.len());
+            for item in &parsed {
+                let start = arg_buf.len();
+                if let ParsedCandidate::Ready { owned, .. } = item {
+                    arg_buf.extend(owned.iter().map(OwnedArg::as_op));
+                }
+                arg_ranges.push((start, arg_buf.len()));
+            }
             let snapshot = self.host.snapshot();
             let mut eval = Evaluation::new();
 
-            for ((item, form_opt), op_values) in parsed.iter().zip(&forms).zip(&arg_vecs) {
+            for (((item, form_opt), (start, end)), entry) in parsed
+                .iter()
+                .zip(&forms)
+                .zip(arg_ranges)
+                .zip(candidates_json)
+            {
                 let (ParsedCandidate::Ready { op_name, op, owned }, Some(form)) = (item, form_opt)
                 else {
                     if let ParsedCandidate::Immediate(val) = item {
@@ -316,7 +348,7 @@ impl<H: OperationHost> McpSession<H> {
                 let candidate = [Candidate {
                     id: 0,
                     form,
-                    arguments: op_values,
+                    arguments: &arg_buf[start..end],
                 }];
                 let mut probe_out = [ProbeEntry {
                     id: 0,
@@ -364,7 +396,8 @@ impl<H: OperationHost> McpSession<H> {
                     }
                     Affordance::Denied(denial) => {
                         let (code, detail) = denial_json(denial, Some(op), self.commit_epoch);
-                        denied_audits.push(((*op_name).to_string(), code.to_string()));
+                        let subject = self.subject_of(entry, "operation");
+                        denied_audits.push(((*op_name).to_string(), code.to_string(), subject));
                         results.push(json!({
                             "operation": *op_name,
                             "status": "denied",
@@ -402,7 +435,8 @@ impl<H: OperationHost> McpSession<H> {
             }
         }
 
-        for (op_name, code) in denied_audits {
+        for (op_name, code, subject) in denied_audits {
+            self.subject = subject;
             self.record_audit(&op_name, "probe", &code, false, None, 0, 0, 0, None);
         }
 
@@ -589,25 +623,43 @@ pub(crate) fn type_str(ty: Type) -> &'static str {
     }
 }
 
-fn paginate_items(scope: &str, items: &[Value], offset: usize, max_bytes: usize) -> (Value, bool) {
-    let total = items.len();
+fn paginate_items<T>(
+    scope: &str,
+    total: usize,
+    items: impl Iterator<Item = T>,
+    mut to_json: impl FnMut(T) -> Value,
+    offset: usize,
+    max_bytes: usize,
+) -> (Value, bool) {
+    #[derive(Serialize)]
+    struct PageMeta<'a> {
+        scope: &'a str,
+        total: usize,
+        offset: usize,
+        returned: usize,
+        next_offset: Option<usize>,
+        truncated: bool,
+        items: &'static [u8],
+    }
     let start = offset.min(total);
     let mut page: Vec<Value> = Vec::new();
-    for item in &items[start..] {
-        page.push(item.clone());
-        let next_offset = (start + page.len() < total).then_some(start + page.len());
-        let candidate = json!({
-            "scope": scope,
-            "total": total,
-            "offset": start,
-            "returned": page.len(),
-            "next_offset": next_offset,
-            "truncated": next_offset.is_some(),
-            "items": page,
+    let mut items_bytes = 0usize;
+    for item in items.skip(start) {
+        let val = to_json(item);
+        let next_bytes = push_json_item_len(items_bytes, page.is_empty(), json_encoded_len(&val));
+        let returned = page.len() + 1;
+        let next_offset = (start + returned < total).then_some(start + returned);
+        let meta_len = json_encoded_len(&PageMeta {
+            scope,
+            total,
+            offset: start,
+            returned,
+            next_offset,
+            truncated: next_offset.is_some(),
+            items: &[],
         });
-        let encoded_len = serde_json::to_string(&candidate).map_or(usize::MAX, |s| s.len());
-        if encoded_len > max_bytes {
-            if page.len() == 1 {
+        if meta_len.saturating_add(next_bytes) > max_bytes {
+            if page.is_empty() {
                 return (
                     json!({
                         "ok": false,
@@ -619,9 +671,10 @@ fn paginate_items(scope: &str, items: &[Value], offset: usize, max_bytes: usize)
                     true,
                 );
             }
-            page.pop();
             break;
         }
+        items_bytes = next_bytes;
+        page.push(val);
     }
     let returned = page.len();
     let next_offset = (start + returned < total).then_some(start + returned);
@@ -687,15 +740,23 @@ pub(crate) fn materialize_handoff_url(
         }
         if let Some(param_name) = seg.strip_prefix(':') {
             let pos = op.param_names.iter().position(|p| p == param_name)?;
-            let raw = args.get(pos)?.as_route_segment();
-            if raw.is_empty()
-                || raw == "."
-                || raw == ".."
-                || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
-            {
-                return None;
+            match args.get(pos)? {
+                OwnedArg::Text(raw) => {
+                    if raw.is_empty()
+                        || raw == "."
+                        || raw == ".."
+                        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+                    {
+                        return None;
+                    }
+                    percent_encode_segment(raw, &mut out);
+                }
+                OwnedArg::Int(n) => {
+                    use std::fmt::Write as _;
+                    let _ = write!(out, "{n}");
+                }
+                OwnedArg::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             }
-            percent_encode_segment(&raw, &mut out);
         } else {
             out.push_str(seg);
         }

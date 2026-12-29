@@ -26,7 +26,7 @@ struct Framework<'a> {
     version: Option<String>,
     arch: &'a str,
     fat: bool,
-    id: String,
+    install_names: Vec<String>,
     dependencies: Vec<String>,
 }
 
@@ -38,28 +38,19 @@ fn check_tree(root: &Path, dir: &Path, version: Option<&str>) -> Result<(), Stri
             .unwrap()
             .to_str()
             .ok_or("non-UTF-8 framework file")?;
-        if dir == root.join("Versions") && member != "Current" && Some(member) != version {
-            return Err(format!(
-                "unexpected extra framework version {}",
-                path.display()
-            ));
-        }
+        reject_if!(dir == root.join("Versions") && member != "Current" && Some(member) != version =>
+            "unexpected extra framework version {}",
+            path.display());
         if path.is_symlink() {
-            if version.is_none() {
-                return Err(format!("unsupported framework alias {}", path.display()));
-            }
+            reject_if!(version.is_none() => "unsupported framework alias {}", path.display());
             mac_framework_alias(&path)?;
             continue;
         }
-        if matches!(
+        reject_if!(matches!(
             path.extension().and_then(|ext| ext.to_str()),
             Some("framework" | "dylib" | "appex" | "xpc" | "app")
-        ) {
-            return Err(format!(
-                "nested component {} must be a separate SDK input",
-                path.display()
-            ));
-        }
+        ) =>
+            format!("nested component {} must be a separate SDK input", path.display()));
         if path.is_dir() {
             check_tree(root, &path, version)?;
         } else if !path.is_file() {
@@ -88,14 +79,12 @@ impl<'a> Framework<'a> {
             .unwrap()
             .to_str()
             .ok_or("non-UTF-8 framework name")?;
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(format!("unsupported framework name {name:?}"));
-        }
+        reject_if!(name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            "unsupported framework name {name:?}");
         let versions = path.join("Versions");
         let current = if versions.exists() {
-            if platform != "MACOS" || versions.is_symlink() {
-                return Err(format!("expected a flat framework for {platform}"));
-            }
+            reject_if!(platform != "MACOS" || versions.is_symlink() =>
+                "expected a flat framework for {platform}");
             let key = mac_framework_alias(&versions.join("Current"))?;
             for member in [name, "Resources"] {
                 mac_framework_alias(&path.join(member))?;
@@ -110,14 +99,11 @@ impl<'a> Framework<'a> {
         fs::File::open(&binary)
             .and_then(|mut f| f.read_exact(&mut prefix))
             .map_err(|e| format!("{}: {e}", binary.display()))?;
-        if &prefix == b"!<arch>\n" {
-            return Ok(None);
-        }
+        return_if!(&prefix == b"!<arch>\n" => Ok(None));
         let input = binary.to_str().ok_or("non-UTF-8 framework path")?;
         let arches = tool(&["lipo", "-archs", input])?;
-        if !arches.split_whitespace().any(|a| a == arch) {
-            return Err(format!("no {arch} slice for {triple}, found {arches}"));
-        }
+        reject_if!(!arches.split_whitespace().any(|a| a == arch) =>
+            "no {arch} slice for {triple}, found {arches}");
         let fat = arches.split_whitespace().count() > 1;
         if fat
             && run("/usr/bin/file", &strings(&["-b", input]))
@@ -126,13 +112,15 @@ impl<'a> Framework<'a> {
         {
             return Ok(None);
         }
-        let id = match &current {
-            Some(v) => format!("@rpath/{name}.framework/Versions/{v}/{name}"),
-            None => format!("@rpath/{name}.framework/{name}"),
-        };
-        if tool(&["otool", "-arch", arch, "-D", input])?.lines().nth(1) != Some(id.as_str()) {
-            return Err(format!("expected a dynamic library with install name {id}"));
+        // The checked aliases above and stage() supply both paths to the same image.
+        let mut install_names = vec![format!("@rpath/{name}.framework/{name}")];
+        if let Some(v) = &current {
+            install_names.push(format!("@rpath/{name}.framework/Versions/{v}/{name}"));
         }
+        let install_name = tool(&["otool", "-arch", arch, "-D", input])?;
+        let id = install_name.lines().nth(1).unwrap_or_default();
+        reject_if!(!install_names.iter().any(|name| name == id) =>
+            "expected a dynamic library with install name {}", install_names.join(" or "));
         let commands = tool(&["vtool", "-arch", arch, "-show-build", input])?;
         let field = |key| {
             commands.lines().find_map(|row| {
@@ -140,19 +128,13 @@ impl<'a> Framework<'a> {
                 (parts.next() == Some(key)).then(|| parts.next()).flatten()
             })
         };
-        if field("platform") != Some(platform) {
-            return Err(format!(
-                "expected {platform} for {triple}, found {:?}",
-                field("platform")
-            ));
-        }
+        reject_if!(field("platform") != Some(platform) =>
+            "expected {platform} for {triple}, found {:?}",
+            field("platform"));
         let minos = field("minos").ok_or("missing minimum OS in framework")?;
         let deployment = version(minimum)?;
-        if version(minos)? > deployment {
-            return Err(format!(
-                "framework minimum OS {minos} exceeds the app's {minimum}"
-            ));
-        }
+        reject_if!(version(minos)? > deployment =>
+            "framework minimum OS {minos} exceeds the app's {minimum}");
         let system_concurrency =
             matches!(platform, "IOSSIMULATOR" | "IOS") && deployment >= [15, 0, 0];
         let dependencies = tool(&["otool", "-arch", arch, "-L", input])?
@@ -182,33 +164,28 @@ impl<'a> Framework<'a> {
         )
         .map_err(|e| format!("{e:?}"))?;
         let info: serde_json::Value = serde_json::from_str(&info).map_err(|e| e.to_string())?;
-        if info["CFBundleExecutable"] != name
+        reject_if!(info["CFBundleExecutable"] != name
             || info["CFBundlePackageType"] != "FMWK"
             || info["CFBundleIdentifier"]
                 .as_str()
-                .is_none_or(str::is_empty)
-        {
-            return Err(format!("expected CFBundleExecutable {name}, CFBundlePackageType FMWK and a bundle identifier"));
-        }
+                .is_none_or(str::is_empty) =>
+            format!("expected CFBundleExecutable {name}, CFBundlePackageType FMWK and a bundle identifier"));
         Ok(Some(Self {
             path,
             name,
             version: current,
             arch,
             fat,
-            id,
+            install_names,
             dependencies,
         }))
     }
 
     fn stage(&self, root: &Path) -> Result<(), String> {
         let copy = root.join(self.path.file_name().unwrap());
-        if copy.is_symlink() || copy.exists() {
-            return Err(format!(
-                "framework destination already exists: {}",
-                copy.display()
-            ));
-        }
+        reject_if!(copy.is_symlink() || copy.exists() =>
+            "framework destination already exists: {}",
+            copy.display());
         super::super::resident::copy_dir(self.path, &copy, false)?;
         let base = if let Some(v) = &self.version {
             #[cfg(unix)]
@@ -264,26 +241,20 @@ pub(super) fn embed(
         }
     }
     if !dynamic.is_empty() {
-        let (base, rpath) = if triple.contains("-apple-macos") {
-            (
-                resources.parent().ok_or("expected Contents/Resources")?,
-                "@executable_path/../Frameworks",
-            )
+        let mac = triple.contains("-apple-macos");
+        let rpath = runtime_path(mac);
+        let base = if mac {
+            resources.parent().ok_or("expected Contents/Resources")?
         } else {
-            (resources, "@executable_path/Frameworks")
+            resources
         };
         let root = base.join("Frameworks");
-        if root.is_symlink() {
-            return Err("framework destination may not be a symlink".into());
-        }
+        reject_if!(root.is_symlink() => "framework destination may not be a symlink");
         for framework in &dynamic {
             for required in &framework.dependencies {
-                if !dynamic.iter().any(|dep| dep.id == *required) {
-                    return Err(format!(
-                        "{} requires {required}. Supply the selected platform framework next to it.",
-                        framework.path.display()
-                    ));
-                }
+                reject_if!(!dynamic.iter().any(|dep| dep.install_names.contains(required)) =>
+                    "{} requires {required}. Supply the selected platform framework next to it.",
+                    framework.path.display());
             }
             framework.stage(&root)?;
         }
@@ -292,13 +263,101 @@ pub(super) fn embed(
     Ok(archives)
 }
 
+/// Only the linked image tells us which back-deployed Swift libraries survived
+/// stripping. Reserve one LC_RPATH (48 bytes aligned) because incremental
+/// Swift can skip a second link when only the linker flags change.
+pub(in crate::build) fn link_with_runtime(
+    args: &mut Vec<String>,
+    executable: &Path,
+    link: impl FnOnce(&[String]) -> crate::Result<String>,
+) -> crate::Result<()> {
+    // The compiler can run in the app directory and the scanner in the checkout.
+    let executable = std::path::absolute(executable)?;
+    let path = executable.to_str().ok_or("non-UTF-8 Swift executable")?;
+    let output = args
+        .windows(2)
+        .rposition(|pair| pair[0] == "-o")
+        .ok_or("missing Swift output")?;
+    args[output + 1] = path.into();
+    if !cfg!(target_os = "macos") {
+        return link(args).map(drop);
+    }
+    let [flag, sdk, ..] = args.as_slice() else {
+        return Err("missing Swift SDK".into());
+    };
+    reject_if!(flag != "--sdk" => "expected --sdk before swiftc");
+    let sdk = sdk.clone();
+    let mac = sdk == "macosx";
+    let rpath = runtime_path(mac);
+    let needs_path = !args
+        .windows(4)
+        .any(|a| a == ["-Xlinker", "-rpath", "-Xlinker", rpath]);
+    if needs_path {
+        args.extend(strings(&["-Xlinker", "-headerpad", "-Xlinker", "30"]));
+    }
+    link(args)?;
+    let device = sdk == "iphoneos";
+    let libraries = crate::run(
+        "xcrun",
+        &strings(&[
+            "swift-stdlib-tool",
+            "--print",
+            "--platform",
+            &sdk,
+            "--scan-executable",
+            path,
+        ]),
+    )?;
+    if libraries.is_empty() {
+        return Ok(());
+    }
+    let bin = executable.parent().ok_or("missing executable directory")?;
+    let base = if mac {
+        bin.parent().ok_or("missing Contents directory")?
+    } else {
+        bin
+    };
+    let root = base.join("Frameworks");
+    reject_if!(root.is_symlink() => "framework destination may not be a symlink");
+    fs::create_dir_all(&root)?;
+    for source in libraries.lines() {
+        let name = Path::new(source)
+            .file_name()
+            .ok_or("missing Swift library name")?;
+        let dest = root.join(name);
+        reject_if!(dest.is_symlink() || dest.exists() => "Swift library destination already exists: {}", dest.display());
+        let dest = dest.to_str().ok_or("non-UTF-8 Swift library path")?;
+        crate::run(
+            "/usr/bin/ditto",
+            &strings(&["--arch", "arm64", source, dest]),
+        )?;
+        if device {
+            // The device signer verifies every image is unsigned before it starts.
+            crate::run("/usr/bin/codesign", &strings(&["--remove-signature", dest]))?;
+        }
+    }
+    if needs_path {
+        crate::run(
+            "xcrun",
+            &strings(&["install_name_tool", "-add_rpath", rpath, path]),
+        )?;
+    }
+    Ok(())
+}
+
+fn runtime_path(mac: bool) -> &'static str {
+    if mac {
+        "@executable_path/../Frameworks"
+    } else {
+        "@executable_path/Frameworks"
+    }
+}
+
 /// The app's entitlements apply only to its executable. Each nested image
 /// gets the same signing identity before the outer signature seals it.
 pub fn sign_frameworks(base: &Path, identity: &str, hardened: bool) -> Result<(), String> {
-    for path in super::sdk::entries(&base.join("Frameworks"))? {
-        if !path.extension().is_some_and(|e| e == "framework") {
-            return Err(format!("unexpected embedded code {}", path.display()));
-        }
+    for relative in exact_apple_stamp::stamp::nested_code(base).map_err(|e| e.message)? {
+        let path = base.join(relative);
         let mut args = strings(&["--force", "--sign", identity]);
         if hardened {
             args.extend(strings(&["--options", "runtime", "--timestamp"]));

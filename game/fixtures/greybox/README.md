@@ -123,6 +123,41 @@ directory. Compare hashes across views for each input. Within a view,
 pixels. These include light spill and bloom, so the rectangle can be larger
 than the crystal.
 
+## Prove a held script
+
+`game/scripts/architectures` runs an encoded drive of actions, and a held run
+plays a script of keys, motion and buttons. The
+[held drive example](examples/held_drive.rs) records what the held host makes
+of a script, so one script serves a screenshot, a save and the proof. Keys
+may overlap and keep their order within a tick. Motion on one tick adds up.
+
+```sh
+game/scripts/architectures --histories exact-game-greybox held_drive
+```
+
+The last two lines name the targets and histories that ran and agreed.
+To use the example in your game, save a copy of your current
+`examples/drive.rs` if you still need its scenario. Replace it with
+[held_drive.rs](examples/held_drive.rs) and copy
+[trip.input](examples/held_drive/trip.input) to `examples/held_drive/trip.input`.
+Remove the test module at the end of `drive.rs`. Use your game's crate,
+game type, `IDENTITY` and `SEED`. Have `window()` return the `Options` your
+`src/main.rs` passes to `run`. Edit the script and `PINS`, then run `./game prove`.
+
+- Start a new world with no store. The drive starts from arguments, a seed and
+  an identity, and the example refuses a host whose hashes differ from the
+  drive's at a pin.
+- Use only device events and `size` lines. `held`, `args` and `draw` lines are
+  refused. For mouse motion or the wheel, put `0 lock granted` first. A
+  script with either before any `lock` line is refused.
+- Put every line before the last pin. A pin reads the world as it reaches that
+  tick, before the script's lines there. To compare one with a held run, give
+  that run only the lines before the pin and pass the pin as `--ticks`, as in
+  `--held --ticks 20 --input before-20.input --hash`.
+
+A control that no binding names records nothing, as in a held run. The example
+refuses a script whose controls are all unbound.
+
 ## Glass Hall
 
 Walk the boardwalks, ride the slide and swim in the centre pool. Build from
@@ -373,3 +408,29 @@ the share of pixels with any RGB channel at 255. `rms_delta` is the root
 mean square change in luma since the mark. It includes intentional motion,
 lighting changes and any HUD inside the rectangle. Check contrast alongside
 the change so blurring the entire picture cannot win a comparison.
+
+## Drive Grey Box from a platform loop
+
+From the repository root, run the example on a desktop with Rust installed.
+
+```sh
+cargo run --locked --manifest-path game/Cargo.toml -p exact-game-greybox --example platform_loop
+```
+
+[The example](examples/platform_loop.rs) supplies a clock, a recording device
+and two successive surface IDs. It prints the record a HUD would read,
+`{"beacons":{"beacons":1}}` after the player lights the beacon. The recorder
+validates the commands without opening a window. Windows still needs a
+presentation adapter and a Contract HUD.
+
+Run platform callbacks and handle Pause and Resume in the outer loop.
+A command queued for the next game tick cannot resume a stopped clock.
+The example uses `Interrupt` and `Restore` for the pause menu. If the OS
+also interrupts the game, send those events only when the first reason to
+pause appears or the last one clears.
+
+Keep the same world while replacing a surface. Send `Hide` to stop time and
+release held controls, retire the old target, attach the new one, update
+the view and send `Show`. Reserve `Detach` for closing the mount. The
+recorder replies immediately. On a real device, wait for outstanding work
+on the old target to finish before releasing it.

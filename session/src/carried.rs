@@ -1,9 +1,11 @@
 //! The session's carrier (LLP 1172.005 E20) starts on the first call and restarts on the
 //! first call after the session hears its end. Replies go back through the delivery door.
+use crate::test_driver::CompileMode;
+use crate::test_faults::Faults;
 use exact_engine_api::{Call, CallFailure, CallFailureKind, CapabilityInfo, Reply, Ticket};
 use exact_engine_carrier::{Answered, Asked, Carrier, Heard};
 use exact_session_host::HostWake;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
@@ -20,7 +22,7 @@ pub type Starts = Box<dyn Fn() -> Command + Send>;
 /// [`exact_engine_carrier::built`].
 pub fn built() -> Carrying {
     Arc::new(|app| {
-        let exe = exact_engine_carrier::built(app)?;
+        let exe = exact_engine_carrier::built(app, &contract::root::checkout())?;
         Ok(Box::new(move || Command::new(&exe)))
     })
 }
@@ -30,26 +32,19 @@ pub fn built() -> Carrying {
 pub struct AppCarriers {
     pub(crate) process: Carrying,
     pub(crate) build: Option<crate::cli::AppBuilder>,
-    pub(crate) select_startup: fn(&Path) -> Result<AppStartup, String>,
     pub(crate) origin: Option<crate::origin::ProcessLink>,
     pub(crate) prepare_collection: Option<crate::origin::PrepareLink>,
     pub(crate) module: Option<ModuleFactory>,
-    collection: Option<crate::origin::ModuleLink>,
 }
-
-pub(crate) type AppStartup =
-    fn(crate::Begun, crate::Ready, Option<crate::Verifier>, AppCarriers, crate::startup::AppPlan);
 
 impl From<Carrying> for AppCarriers {
     fn from(process: Carrying) -> Self {
         Self {
             process,
             build: None,
-            select_startup: |_| Ok(crate::startup::start_process_app),
             origin: Some(crate::origin::start),
             prepare_collection: Some(crate::origin::PreparedCollection::compile_in),
             module: None,
-            collection: None,
         }
     }
 }
@@ -79,17 +74,14 @@ impl AppCarriers {
         F: FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<M, String> + Send + 'static,
         M: FnMut(Asked) + Send + 'static,
     {
-        let module = Box::new(move |app: &Path, plan, hear| {
-            module(app, plan, hear).map(|ask| Box::new(ask) as ModuleAsk)
-        });
         Self {
             process,
             build: None,
-            select_startup,
             origin: None,
             prepare_collection: None,
-            module: Some(module),
-            collection: None,
+            module: Some(Box::new(move |app, plan| {
+                module_carrier(|hear| module(app, plan.encode(), hear))
+            })),
         }
     }
 
@@ -97,13 +89,11 @@ impl AppCarriers {
     pub fn with_collection_module(mut self) -> Self {
         self.origin = Some(crate::origin::start);
         self.prepare_collection = Some(crate::origin::PreparedCollection::compile_in);
-        self.collection = Some(crate::origin::start_module);
         self
     }
 }
 
-pub(crate) type ModuleFactory =
-    Box<dyn FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<ModuleAsk, String> + Send>;
+type ModuleFactory = Box<dyn FnOnce(&Path, &exact_plan::Plan) -> Result<Hostless, String> + Send>;
 type ModuleAsk = Box<dyn FnMut(Asked) + Send>;
 
 /// Development observation of successful starts by a session's carrier launcher.
@@ -130,19 +120,42 @@ impl CarrierStarts {
 }
 
 pub(crate) type Delivery<C> = (C, Reply);
-type ModuleNotice = Arc<dyn Fn(Heard) + Send + Sync>;
+
+/// The resource or mutation a call answers. Requests the call makes carry its capability.
+#[derive(Clone)]
+pub struct Issued {
+    pub capability: CapabilityInfo,
+    pub target: String,
+}
+pub(crate) type ModuleNotice = Arc<dyn Fn(Heard) + Send + Sync>;
 
 enum Running {
     Process(Carrier),
     Module(ModuleAsk),
+    /// Answers on the session's thread.
+    Inline(ModuleWorker, ModuleNotice),
+    /// The functions of `app.ts`, whose requests the session answers.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Script(crate::scripts::Scripts),
 }
 
+/// Whether a reply will come.
 #[inline(never)]
-fn post(running: &mut Running, asked: Asked) {
+fn post(running: &mut Running, issued: Issued, asked: Asked) -> bool {
     match running {
         Running::Process(process) => drop(process.ask(&asked)),
         Running::Module(ask) => ask(asked),
+        Running::Inline(worker, hear) => {
+            let Asked { key, source, args } = asked;
+            let Some(reply) = worker(issued, source, args) else {
+                return false;
+            };
+            hear(Heard::Answered(Answered { key, reply }));
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Running::Script(scripts) => scripts.ask(issued, asked),
     }
+    true
 }
 
 pub(crate) struct Carried<C> {
@@ -152,6 +165,8 @@ pub(crate) struct Carried<C> {
     starts_seen: CarrierStarts,
     generation: u64,
     sent: BTreeMap<u64, (C, String)>,
+    /// The call just asked, if its HTTP reply is withheld. It never gets an answer.
+    withheld: Option<C>,
     write_failure: Option<String>,
     inbox: Arc<Inbox>,
     #[cfg(test)]
@@ -162,6 +177,21 @@ pub(crate) fn failed(source: &str, why: &str) -> Reply {
     let kind = CallFailureKind::Unavailable;
     let message = format!("{source}: {why}");
     Reply::Called(Err(CallFailure::new(kind, message)))
+}
+
+/// Why a session does not answer an operation of a package.
+pub(crate) fn no_host(package: &str, operation: &str) -> String {
+    // The compiler puts `local/` before an Exact package whose calls the session carries.
+    let named = package.strip_prefix("local/");
+    let package = named
+        .filter(|name| name.starts_with('@'))
+        .unwrap_or(package);
+    format!("this session has no host whose `{package}` can answer `{operation}`; answer it in `exact test`, or run the app on a host")
+}
+
+/// The answer to a call of a session actor that a reset has ended.
+pub(crate) fn retired(source: &str) -> Reply {
+    failed(source, "[js:retired]")
 }
 
 impl<C> Carried<C> {
@@ -175,6 +205,7 @@ impl<C> Carried<C> {
             starts_seen,
             generation: 0,
             sent: BTreeMap::new(),
+            withheld: None,
             write_failure: None,
             inbox: Arc::default(),
             #[cfg(test)]
@@ -186,6 +217,7 @@ impl<C> Carried<C> {
         &mut self,
         key: u64,
         capability: C,
+        issued: Issued,
         source: String,
         args: Vec<u8>,
     ) -> Vec<Delivery<C>> {
@@ -202,8 +234,22 @@ impl<C> Carried<C> {
         #[cfg(test)]
         self.work.change_and_send();
         let asked = Asked { key, source, args };
-        post(self.running.as_mut().expect("started"), asked);
+        if !post(self.running.as_mut().expect("started"), issued, asked) {
+            self.withheld = self.cancel(key);
+        }
         vec![]
+    }
+
+    fn is_module(&self) -> bool {
+        matches!(self.running, Some(Running::Module(_)))
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn scripts(&mut self) -> Option<&mut crate::scripts::Scripts> {
+        match &mut self.running {
+            Some(Running::Script(scripts)) => Some(scripts),
+            _ => None,
+        }
     }
 
     fn heard(&mut self, heard: Heard) -> Vec<Delivery<C>> {
@@ -226,6 +272,12 @@ impl<C> Carried<C> {
                 self.ended(why)
             }
         }
+    }
+
+    /// Forget a call and any queued answer to it.
+    pub fn cancel(&mut self, key: u64) -> Option<C> {
+        self.inbox.cancel(key);
+        self.remove(key).map(|(capability, _)| capability)
     }
 
     fn remove(&mut self, key: u64) -> Option<(C, String)> {
@@ -278,12 +330,13 @@ impl<C> Carried<C> {
         wake.tell = tell;
     }
 
-    pub fn begin_pump(&self, notified: bool) {
+    pub fn begin_pump(&self, notified: bool) -> bool {
         let mut wake = self.inbox.lock();
         wake.armed = false;
         if notified {
             wake.posted = false;
         }
+        std::mem::take(&mut wake.released)
     }
 
     pub fn arm(&self, ready: bool) {
@@ -298,10 +351,13 @@ impl<C> Carried<C> {
     }
 
     pub fn receive(&mut self, within: Duration) -> Vec<Delivery<C>> {
-        let started = Instant::now();
-        while let Some(notice) = self.inbox.next(within.saturating_sub(started.elapsed())) {
+        let started = (!within.is_zero()).then(Instant::now);
+        while let Some(notice) = self
+            .inbox
+            .next(started.map_or(Duration::ZERO, |t| within.saturating_sub(t.elapsed())))
+        {
             let replies = self.heard(notice);
-            if !replies.is_empty() || started.elapsed() >= within {
+            if !replies.is_empty() || started.is_none_or(|t| t.elapsed() >= within) {
                 return replies;
             }
         }
@@ -320,26 +376,36 @@ struct Wake {
     tell: Option<HostWake>,
     generation: u64,
     serial: u64,
-    slots: BTreeMap<Ticket, Option<u64>>,
+    slots: HashMap<Ticket, Option<u64>>,
+    // A cancellation can remove any queued reply while holding the wake lock.
     notices: BTreeMap<u64, Heard>,
     ended: bool,
     armed: bool,
     posted: bool,
+    /// The app has released a call that the owner has not been asked to take.
+    released: bool,
     #[cfg(test)]
     admit_unmatched: bool,
 }
 
 impl Wake {
+    fn compact(&mut self) {
+        if self.slots.is_empty() && self.slots.capacity() > 256 {
+            self.slots.shrink_to(64);
+        }
+    }
+
     fn reset(&mut self, generation: u64) {
         self.generation = generation;
         self.serial = 0;
         self.ended = false;
         self.slots.clear();
         self.notices.clear();
+        self.compact();
     }
 
     fn post(&mut self, ready: bool) -> Option<HostWake> {
-        if self.armed && !self.posted && (ready || !self.notices.is_empty()) {
+        if self.armed && !self.posted && (ready || self.released || !self.notices.is_empty()) {
             let tell = self.tell.clone()?;
             self.posted = true;
             return Some(tell);
@@ -388,6 +454,17 @@ impl Inbox {
         }
     }
 
+    fn release(&self) {
+        let tell = {
+            let mut wake = self.lock();
+            wake.released = true;
+            wake.post(false)
+        };
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+
     fn next(&self, within: Duration) -> Option<Heard> {
         let mut wake = self.lock();
         if !within.is_zero() && wake.notices.is_empty() {
@@ -401,6 +478,7 @@ impl Inbox {
         if let Heard::Answered(answer) = &heard {
             wake.slots.remove(&answer.key);
         }
+        wake.compact();
         Some(heard)
     }
 
@@ -409,6 +487,7 @@ impl Inbox {
         if let Some(Some(serial)) = wake.slots.remove(&key) {
             wake.notices.remove(&serial);
         }
+        wake.compact();
     }
 }
 
@@ -448,8 +527,16 @@ impl CarrierChannel {
     }
 
     /// A record waits on the mailbox itself. An owner notice also consumes its posted signal.
-    pub fn begin_pump(&mut self, notified: bool) {
-        self.carried.begin_pump(notified);
+    /// Whether [`Self::release_notice`] was called since the last pump.
+    pub fn begin_pump(&mut self, notified: bool) -> bool {
+        self.carried.begin_pump(notified)
+    }
+
+    /// Call this when the app releases a call outside a record. The owner is woken to take
+    /// it once no pump runs.
+    pub fn release_notice(&self) -> HostWake {
+        let inbox = self.carried.inbox.clone();
+        Arc::new(move || inbox.release())
     }
 
     /// Rearm after leaving the pump. The lock covers the race with a notice sent just
@@ -462,7 +549,11 @@ impl CarrierChannel {
     pub fn ask(&mut self, call: Call<CapabilityInfo>) -> Vec<(CapabilityInfo, Reply)> {
         self.carried.ask(
             call.capability.ticket,
-            call.capability,
+            call.capability.clone(),
+            Issued {
+                capability: call.capability,
+                target: call.target,
+            },
             call.source,
             call.args,
         )
@@ -470,8 +561,7 @@ impl CarrierChannel {
 
     /// Forget a cancelled ticket and discard any queued answer for it.
     pub fn cancel(&mut self, ticket: Ticket) {
-        self.carried.inbox.cancel(ticket);
-        self.carried.remove(ticket);
+        self.carried.cancel(ticket);
     }
 
     /// Whether a call is waiting for the carrier to answer it.
@@ -515,79 +605,32 @@ impl CarrierChannel {
 pub(super) const COLLECTION_LINK: &str =
     "An origin collection requires the collection host. Open it with the collection host entry point.";
 
-fn select_startup(app: &Path) -> Result<AppStartup, String> {
-    let exists = |name| {
-        app.join(name)
-            .try_exists()
-            .map_err(|why| format!("{name}: {why}"))
-    };
-    if !exists("app.ts")? {
-        return Ok(crate::startup::start_process_app);
-    }
-    if exists("data/Cargo.toml")? {
-        return Err(
-            "Both app.ts and data/Cargo.toml exist. Keep one app source implementation.".into(),
-        );
-    }
-    Ok(start_module)
-}
-
-fn start_module(
-    mut begun: crate::Begun,
-    ready: crate::Ready,
-    verifier: Option<crate::Verifier>,
-    mut carriers: AppCarriers,
-    plan: crate::startup::AppPlan,
-) {
-    use crate::startup::AppPlan;
-    use exact_core_engine::{Compiled, CoreEngine};
-
-    begun.verifier = verifier;
-    let app = begun.app.clone().expect("app session");
-    let start = || -> Result<(), String> {
-        let module = carriers
-            .module
-            .take()
-            .ok_or("Register an app.ts module carrier.")?;
-        match plan {
-            AppPlan::Ordinary(plan, map) => {
-                let compiled = Compiled::mapped(plan, &map, app.clone())?;
-                drop(map);
-                begun.prepare_dir()?;
-                let session = crate::identity(&app);
-                let engine = CoreEngine::compiled(&compiled, session)?;
-                if exact_core_plan::has_app_sources(compiled.plan()) {
-                    let carried = module_carrier(&app, compiled.plan().encode(), module)?;
-                    arm_session(&carried, begun.tell.clone());
-                    let _ = ready.send(Ok(()));
-                    begun.run(
-                        engine,
-                        Box::new(move || crate::calling(&app)),
-                        Some(carried),
-                    );
-                } else {
-                    let _ = ready.send(Ok(()));
-                    begun.run(engine, Box::new(move || crate::core_engine(&app)), None);
-                }
-            }
-            AppPlan::Collection(prepared) => {
-                carriers.collection.ok_or(COLLECTION_LINK)?(begun, &ready, &app, prepared, module)?;
-            }
+impl AppCarriers {
+    pub(super) fn select(&mut self, app: &Path) -> Result<(), String> {
+        if self.module.is_none() {
+            return Ok(());
+        }
+        let exists = |name| {
+            app.join(name)
+                .try_exists()
+                .map_err(|why| format!("{name}: {why}"))
+        };
+        if !exists("app.ts")? {
+            self.module = None;
+        } else if exists("data/Cargo.toml")? {
+            return Err(
+                "Both app.ts and data/Cargo.toml exist. Keep one app source implementation.".into(),
+            );
         }
         Ok(())
-    };
-    if let Err(why) = start() {
-        let _ = ready.send(Err(why));
     }
 }
 
-pub(crate) fn module_carrier(
-    app: &Path,
-    plan: Vec<u8>,
-    module: ModuleFactory,
+fn module_carrier<M: FnMut(Asked) + Send + 'static>(
+    start: impl FnOnce(ModuleNotice) -> Result<M, String>,
 ) -> Result<Hostless, String> {
     let (mut carried, hear) = module_inbox();
-    carried.running = Some(Running::Module(module(app, plan, hear)?));
+    carried.running = Some(Running::Module(Box::new(start(hear)?)));
     Ok(carried)
 }
 
@@ -614,11 +657,15 @@ pub(super) enum Module {
     Fixed(Arc<crate::cli::RustAnswers>),
 }
 
+/// The code of a refusal by a computer without the TypeScript tools.
+const TOOLS_MISSING: &str = "[contract-ts-tools-missing]";
+
 fn compile_module(
     app: &Path,
     plan: &exact_plan::Plan,
     map: &contract::SourceMap,
     build: Option<crate::cli::AppBuilder>,
+    keeps_secrets: bool,
 ) -> Result<Module, String> {
     use exact_js_ibex_compile::{compile_app_entry, AppEntry};
 
@@ -630,73 +677,351 @@ fn compile_module(
     if !app.join("app.ts").is_file() || app.join("data/Cargo.toml").is_file() {
         return Ok(Module::Process);
     }
-    let source =
-        std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
-    let bytes = match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
-        AppEntry::Standalone(bytes) => bytes,
-        AppEntry::NeedsBundle(import) => {
-            let build = build.ok_or_else(|| format!("compile app.ts importing {import:?}: run exact test with the TypeScript build tools"))?;
-            let declarations = map
-                .publication_declarations(plan, true, false)?
-                .ok_or("missing TypeScript declarations for app.ts")?;
-            let expected =
-                exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
-            (build.typescript)(app, &declarations.text, &expected)
-                .map_err(|e| format!("compile app.ts importing {import:?}: {e}"))?
+    let settings = map.app_settings()?;
+    let actor = actor(map);
+    let mut alone = None;
+    let reason = if !actor.is_empty() {
+        " with dataActor".into()
+    } else if settings.is_empty() {
+        let source =
+            std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
+        match compile_app_entry(&source) {
+            Ok(AppEntry::Standalone(bytes)) => return Ok(Module::TypeScript(bytes)),
+            Ok(AppEntry::NeedsBundle(import)) => format!(" importing {import:?}"),
+            Err(error) => {
+                alone = Some(format!("compile app.ts: {error}"));
+                String::new()
+            }
         }
+    } else {
+        " with public settings".into()
     };
-    Ok(Module::TypeScript(bytes))
+    // This entry is refused already, for its first reason. The tools can find the others.
+    if build.is_none() {
+        if let Some(why) = alone {
+            return Err(why);
+        }
+    }
+    let build = build.ok_or_else(|| {
+        format!("compile app.ts{reason}: run exact test with the TypeScript build tools")
+    })?;
+    let declarations = map
+        .publication_declarations(plan, true, false)?
+        .ok_or("missing TypeScript declarations for app.ts")?;
+    let sources =
+        exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
+    let secrets = keeps_secrets
+        .then(|| -> Result<_, String> {
+            Ok(crate::cli::ReservedSecrets {
+                auth: contract::Manifest::read(app)?.auth()?.map(|a| a.secret),
+                headers: exact_core_plan::secret_header_names(plan),
+            })
+        })
+        .transpose()?;
+    let bytes = (build.typescript)(crate::cli::TypeScriptInput {
+        app,
+        declarations: &declarations.text,
+        sources: &sources,
+        settings,
+        api_bases: map.api_bases(),
+        secrets,
+        actor: &actor,
+    })
+    .map_err(|e| format!("compile app.ts{reason}: {e}"));
+    match (bytes, alone) {
+        (Err(why), Some(first)) if why.contains(TOOLS_MISSING) => Err(first),
+        (Ok(_), Some(first)) => Err(first),
+        (bytes, _) => bytes.map(Module::TypeScript),
+    }
 }
 
-pub type ModuleWorker = Box<dyn Fn(String, Vec<u8>) -> Reply + Send>;
+/// The sources that `dataActor` names.
+fn actor(map: &contract::SourceMap) -> Vec<String> {
+    map.admitted_manifest()
+        .map_or_else(Vec::new, |(manifest, _)| manifest.data_actor())
+}
+
+/// Answers a call, or gives nothing where the reply to its HTTP request is withheld.
+pub type ModuleWorker = Box<dyn Fn(Issued, String, Vec<u8>) -> Option<Reply> + Send>;
+
+const BROWSER_RUN: &str =
+    "The tests of this app need the browser run, `exact test web`, which takes the same files.";
 
 impl crate::startup::SuiteBuild {
+    /// Why an app that no engine could start cannot run in a test: `engine`, and what
+    /// `app.ts` would be refused for next.
+    pub(super) fn refusals(
+        &self,
+        engine: String,
+        app: &Path,
+        plan: &exact_plan::Plan,
+        map: &contract::SourceMap,
+        mode: CompileMode,
+    ) -> String {
+        if !mode.is_authored() || exact_core_plan::app_sources(plan).is_empty() {
+            return engine;
+        }
+        match self.module(app, plan, map, true, mode) {
+            Ok(_) => engine,
+            // The engine's refusal already ends with the browser run.
+            Err(why) => format!("{}\n{engine}", why.trim_end_matches(BROWSER_RUN).trim_end()),
+        }
+    }
+
     /// Share the build or its diagnostic across cases, with fresh script globals per engine.
+    fn module(
+        &self,
+        app: &Path,
+        plan: &exact_plan::Plan,
+        map: &contract::SourceMap,
+        keeps_secrets: bool,
+        mode: CompileMode,
+    ) -> Result<Module, String> {
+        let compile = || {
+            compile_module(app, plan, map, self.bundle, keeps_secrets).map_err(|why| {
+                let on_web = matches!(
+                    mode,
+                    CompileMode::Authored | CompileMode::AuthoredFor("web")
+                );
+                match self.bundle {
+                    Some(build) if on_web && (build.web)(app) => format!("{why}\n{BROWSER_RUN}"),
+                    _ => why,
+                }
+            })
+        };
+        match &self.cache {
+            Some(cell) => cell.get_or_init(compile).clone(),
+            None => compile(),
+        }
+    }
+
     pub(super) fn worker(
         &self,
         app: &Path,
         plan: &exact_plan::Plan,
         map: &contract::SourceMap,
+        native: Option<crate::test_driver::NativeAnswers>,
     ) -> Result<Option<ModuleWorker>, String> {
-        let compile = || compile_module(app, plan, map, self.bundle);
-        let module = match &self.cache {
-            Some(cell) => cell.get_or_init(compile).clone()?,
-            None => compile()?,
-        };
-        Ok(match module {
-            Module::Process => None,
-            Module::Fixed(answers) => Some(Box::new(move |source, args| {
-                let key = (source, args);
-                match answers.get(&key) {
-                    Some(bytes) => Reply::Called(Ok(bytes.clone())),
-                    None => failed(&key.0, "Missing Rust answer for these arguments"),
-                }
-            })),
-            Module::TypeScript(bytes) => {
-                let worker = exact_js_ibex::IbexCarrierWorker::start(
-                    plan.encode(),
-                    bytes,
-                    exact_js_api::EngineConfig::default(),
-                    "exact-test-ibex",
-                )?;
-                Some(Box::new(move |source, args| worker.call(source, args)))
+        let mode = CompileMode::Verification;
+        let module = self.module(app, plan, map, keeps_secrets(None, mode), mode)?;
+        match (module, native) {
+            (module, None) => answers(module, plan, None, mode),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            (Module::TypeScript(bytes), Some(provider)) => Ok(Some(
+                script(plan, bytes, None, Some(provider))?.withholding(),
+            )),
+            _ => Err(
+                "a provider answers package calls from app.ts, and this app's calls run elsewhere"
+                    .into(),
+            ),
+        }
+    }
+
+    /// Answer calls on the session's thread, which also answers their requests to a server.
+    pub(super) fn carrier(
+        &self,
+        app: &Path,
+        plan: &exact_plan::Plan,
+        map: &contract::SourceMap,
+        faults: Option<&Faults>,
+        mode: CompileMode,
+        tell: Tell,
+    ) -> Result<Option<Hostless>, String> {
+        let module = self.module(app, plan, map, keeps_secrets(faults, mode), mode)?;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Module::TypeScript(bytes) = module {
+            let script = script(plan, bytes, faults, self.native.as_ref().map(|open| open()))?;
+            if !mode.is_verification() {
+                let actor = actor(map);
+                let run = |hear| Running::Script(crate::scripts::Scripts::new(script, actor, hear));
+                return Ok(Some(inline_carrier(run, tell)));
             }
-        })
+            let worker = script.withholding();
+            return Ok(Some(inline_carrier(
+                |hear| Running::Inline(worker, hear),
+                tell,
+            )));
+        }
+        let worker = answers(module, plan, faults, mode)?;
+        Ok(worker.map(|worker| inline_carrier(|hear| Running::Inline(worker, hear), tell)))
     }
 }
 
-pub(super) fn inline_carrier(
-    worker: ModuleWorker,
-    tell: std::sync::mpsc::Sender<crate::Msg>,
-) -> Hostless {
+/// What answers the calls of an app whose module is built, or `None` for a data process.
+fn answers(
+    module: Module,
+    plan: &exact_plan::Plan,
+    faults: Option<&Faults>,
+    mode: CompileMode,
+) -> Result<Option<ModuleWorker>, String> {
+    Ok(match module {
+        Module::Process => None,
+        Module::Fixed(answers) => Some(Box::new(move |_, source, args| {
+            let key = (source, args);
+            Some(match answers.get(&key) {
+                Some(bytes) => Reply::Called(Ok(bytes.clone())),
+                None => failed(&key.0, "Missing Rust answer for these arguments"),
+            })
+        })),
+        Module::TypeScript(bytes) => Some(script_worker(plan, bytes, faults, mode)?),
+    })
+}
+
+/// Whether an authored test or the verifier's walk runs the script, and so answers its HTTP
+/// requests and keeps its secrets.
+fn keeps_secrets(faults: Option<&Faults>, mode: CompileMode) -> bool {
+    faults.is_some() || mode.is_verification()
+}
+
+/// The verifier withholds each HTTP reply to a script, as it does for a Contract source.
+fn script_worker(
+    plan: &exact_plan::Plan,
+    bytes: Vec<u8>,
+    _faults: Option<&Faults>,
+    _mode: CompileMode,
+) -> Result<ModuleWorker, String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if _mode.is_verification() {
+        return Ok(script(plan, bytes, _faults, None)?.withholding());
+    }
+    let config = exact_js_api::EngineConfig::default();
+    let worker =
+        exact_js_ibex::IbexCarrierWorker::start(plan.encode(), bytes, config, "exact-test-ibex")?;
+    Ok(Box::new(move |_, source, args| {
+        Some(worker.call(source, args))
+    }))
+}
+
+/// Authored tests supply reply tables. A verifier can run a provider instead.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn script(
+    plan: &exact_plan::Plan,
+    bytes: Vec<u8>,
+    faults: Option<&Faults>,
+    native: Option<crate::test_driver::NativeAnswers>,
+) -> Result<crate::scripts::Script, String> {
+    let mut names = HashMap::new();
+    for m in crate::test_faults::imported_modules(plan) {
+        let key = (
+            plan.str(m.package).to_owned(),
+            plan.str(m.declared).to_owned(),
+        );
+        names.insert(key, plan.str(plan.source(m.source).name).to_owned());
+    }
+    let table = faults.cloned();
+    let local = (!names.is_empty()).then(|| {
+        Box::new(move |request: exact_js_ibex::LocalRequest| {
+            let key = (request.package, request.operation);
+            let name = names.get(&key).ok_or_else(|| {
+                CallFailure::new(CallFailureKind::UnknownSource, "undeclared local operation")
+            })?;
+            if let Some(table) = &table {
+                if let Some(reply) = table.lock().local_reply(name, native.is_some()) {
+                    return reply;
+                }
+            }
+            if let Some(provider) = &native {
+                let (package, operation) = key;
+                return provider(exact_js_ibex::LocalRequest {
+                    package,
+                    operation,
+                    ..request
+                });
+            }
+            let why = no_host(&key.0, &key.1);
+            Err(CallFailure::new(CallFailureKind::Unavailable, why))
+        }) as _
+    });
+    let secrets = crate::test_faults::KeptSecrets(faults.cloned());
+    let zone = faults.and_then(|table| table.lock().time_zone.clone());
+    crate::scripts::Script::start(plan.encode(), bytes, local, secrets, zone)
+}
+
+fn inline_carrier(running: impl FnOnce(ModuleNotice) -> Running, tell: Tell) -> Hostless {
     let (mut carried, hear) = module_inbox();
-    let ask = move |Asked { key, source, args }| {
-        let reply = worker(source, args);
-        hear(Heard::Answered(Answered { key, reply }));
-    };
-    carried.running = Some(Running::Module(Box::new(ask)));
+    carried.running = Some(running(hear));
     arm_session(&carried, tell);
     carried
+}
+
+type Tell = std::sync::mpsc::Sender<crate::Msg>;
+
+/// Hand the calls the engine released to the carrier, and deliver what fails at once, until
+/// nothing more is released.
+pub(crate) fn ask<E: crate::Carries + crate::Resolved + crate::Provenance>(
+    state: &mut crate::state::State<E>,
+    carried: &mut Option<Hostless>,
+    key: &mut u64,
+    faults: Option<&Faults>,
+) {
+    use crate::test_faults::Release;
+    loop {
+        let mut moved = faults.is_some_and(|f| state.serve_fetches(f));
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            moved |= crate::scripts::run(state, carried, faults);
+        }
+        if let Some(faults) = faults {
+            state.subscribe_asked(faults);
+            state.record_met(faults);
+        }
+        let asked = state.take_asked();
+        if asked.is_empty() && !moved {
+            return;
+        }
+        let replies: Vec<_> = asked
+            .into_iter()
+            .flat_map(|asked| {
+                let capability = (asked.epoch, asked.ticket);
+                if let Some(reply) = asked.saved {
+                    return vec![(capability, reply)];
+                }
+                if let Some(faults) = faults {
+                    if !state.test_live(asked.ticket) {
+                        return vec![];
+                    }
+                    let mut table = faults.lock();
+                    if table.deliver(Release::Call(&asked.source), asked.ticket, |reply, fixture| {
+                        state.test_delivery(asked.ticket, reply, fixture)
+                    }) {
+                        return vec![];
+                    }
+                    if table.hold_browser && asked.source == "openBrowser" && state.hold_browser(asked.ticket) {
+                        return vec![];
+                    }
+                    table.carrier_asks += usize::from(carried.is_some());
+                }
+                // A host's own module answers packages too.
+                if !carried.as_ref().is_some_and(Carried::is_module) {
+                    if let Some(why) = state.lacks_host(&asked.source) {
+                        // The verifier's walk leaves the call waiting, so its replay does too.
+                        if faults.is_none() && state.mode.is_verification() {
+                            state.withhold(asked.ticket);
+                            return vec![];
+                        }
+                        return vec![(capability, failed(&asked.source, &why))];
+                    }
+                }
+                let Some(carrier) = carried.as_mut() else {
+                    let why = "no app carrier is configured; start the session with the app's data carrier";
+                    return vec![(capability, failed(&asked.source, why))];
+                };
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if (carrier.scripts()).is_some_and(|scripts| scripts.shares(&asked.source)) {
+                    state.ask_actor(asked.ticket, &asked.source);
+                }
+                *key += 1;
+                let ready = carrier.ask(*key, capability, asked.issued, asked.source, asked.args);
+                if let Some((_, ticket)) = carrier.withheld.take() {
+                    state.withhold(ticket);
+                }
+                ready
+            })
+            .collect();
+        for ((epoch, ticket), reply) in replies {
+            state.called(epoch, ticket, reply);
+        }
+    }
 }
 
 pub(crate) type Hostless = Carried<(u64, Ticket)>;

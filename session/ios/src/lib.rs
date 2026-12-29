@@ -19,8 +19,10 @@ mod carrier;
 #[cfg(test)]
 mod control_session_tests;
 mod design;
+mod drag;
 mod edit;
 mod pool;
+mod releases;
 mod replay;
 #[cfg(test)]
 use exact_apple_tool::simulator::Simulator;
@@ -30,6 +32,10 @@ pub struct Ios {
     product: Publication,
     active: Option<Publication>,
     open_reused: Option<bool>,
+    live: bool,
+    /// An ordinary open has set this process's clock, even when no route matched.
+    held_clock: bool,
+    releases: Option<releases::Releases>,
     reinstalled: bool,
     retiring: Option<(String, i32)>,
     journal: Vec<replay::Entry>,
@@ -40,7 +46,8 @@ pub struct Ios {
     kept_publications: Vec<KeptPublication>,
     restored_capabilities: BTreeMap<Ticket, (CapabilityInfo, CapabilityInfo)>,
     compiler_inputs: edit::CompilerInputs,
-    source: Option<String>,
+    /// The text of each captured Contract file that an edit changed.
+    sources: edit::Texts,
     design: Option<String>,
     pid: i32,
     stream: Option<BufReader<UnixStream>>,
@@ -159,7 +166,40 @@ impl IsolatedSimulator {
     }
 }
 
+impl exact_session::cli::IosTestHost for Ios {
+    fn reset_case(&mut self) -> Result<(), String> {
+        self.relaunch()?;
+        self.live = false;
+        Ok(())
+    }
+}
+
 impl Ios {
+    pub fn launch_test(
+        app: &Path,
+        dir: &Path,
+    ) -> Result<Box<dyn exact_session::cli::IosTestHost>, exact_session::cli::web_test::Unpublished>
+    {
+        use exact_apple_tool::Failure;
+        use exact_session::cli::web_test::Unpublished;
+        let id = exact_session::id(dir).map_err(|e| e.to_string())?;
+        let host = Self::launch_with_device::<Failure>(
+            &id,
+            app,
+            dir,
+            exact_session::CarrierStarts::default(),
+            || socket_path(&id),
+            |holder, identifier, stage| pool::Device::lease(holder, identifier, false, stage),
+        )
+        .map_err(|e| match e {
+            Failure::Findings(found)
+            | Failure::Admission(found)
+            | Failure::DevelopmentHost(found) => Unpublished::Refused(found),
+            other => Unpublished::Failed(other.to_string()),
+        })?;
+        Ok(Box::new(host))
+    }
+
     pub fn launch_at(app: &Path, dir: &Path) -> Result<ResidentIos, String> {
         let parent = dir
             .parent()
@@ -201,7 +241,7 @@ impl Ios {
             },
         )
     }
-    fn launch_with_device(
+    fn launch_with_device<E: From<String> + From<exact_apple_tool::Failure>>(
         session: &str,
         app: &Path,
         root: &Path,
@@ -212,9 +252,9 @@ impl Ios {
             &str,
             &mut dyn FnMut(&str) -> Result<(), String>,
         ) -> Result<pool::Device, String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, E> {
         exact_session_host::stage::advance(root, "bundle assembly")?;
-        let worker = checked(Resident::preflight(session, app))?;
+        let worker = Resident::preflight(session, app)?;
         let compiler_inputs = edit::CompilerInputs::read(app)?;
         let carrier = worker.map(|program| {
             let starts = Box::new(move || std::process::Command::new(&program));
@@ -228,9 +268,9 @@ impl Ios {
             fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut draft_key)),
         )?;
         let draft_key = draft_key.iter().map(|byte| format!("{byte:02x}")).collect();
-        let product = checked(Resident::launch_with(session, &out, app, |name| {
+        let product = Resident::launch_with(session, &out, app, false, |name| {
             exact_session_host::stage::advance(root, name).map_err(Into::into)
-        }))?;
+        })?;
         compiler_inputs.check(&out.join("source"))?;
         let setup = (|| {
             exact_session_host::stage::advance(root, "simulator lease")?;
@@ -261,6 +301,9 @@ impl Ios {
             product,
             active: None,
             open_reused: None,
+            live: false,
+            held_clock: false,
+            releases: None,
             reinstalled: false,
             retiring: None,
             journal: vec![],
@@ -271,7 +314,7 @@ impl Ios {
             kept_publications: vec![],
             restored_capabilities: BTreeMap::new(),
             compiler_inputs,
-            source: None,
+            sources: vec![],
             design: None,
             pid: 0,
             stream: None,
@@ -319,6 +362,7 @@ impl Ios {
     }
     fn start_with(&mut self, seed: &str) -> Result<(), String> {
         self.seed = seed.into();
+        self.held_clock = false;
         #[cfg(test)]
         self.count_edit_work("starts", 1);
         let product = self.active.as_ref().unwrap_or(&self.product);
@@ -518,6 +562,7 @@ impl Ios {
                 .ok_or("device closed")?
                 .stop(self.pid)?;
         }
+        self.releases = None;
         if let Some(carrier) = self.carrier.as_mut() {
             carrier.retire();
         }
@@ -558,6 +603,7 @@ impl Ios {
     }
     fn close(&mut self) -> Result<Answered, String> {
         self.stream = None;
+        self.releases = None;
         if let Some(carrier) = self.carrier.as_mut() {
             carrier.retire();
         }
@@ -586,18 +632,19 @@ impl Ios {
     }
 
     fn why_build(&self) -> Result<Answered, Box<Diagnostic>> {
-        let refusal = |message: &str| {
-            Box::new(
-                Diagnostic::new(ids::SESSION_WHY_UNANSWERED, message).fix(Fix::command(
-                    "Read how to reopen the host",
-                    Applicability::None,
-                    ["exact", "help", "reopen"],
-                )),
-            )
-        };
         if self.stream.is_none() {
-            return Err(refusal(
-                "The iOS publication is unavailable; reopen the host",
+            let (how, verb) = if self.live {
+                ("close the host, then open it again", "close")
+            } else {
+                ("reopen the host", "reopen")
+            };
+            let message = format!("The iOS publication is unavailable; {how}");
+            return Err(Box::new(
+                Diagnostic::new(ids::SESSION_WHY_UNANSWERED, message).fix(Fix::command(
+                    format!("Read how to {verb} the host"),
+                    Applicability::None,
+                    ["exact", "help", verb],
+                )),
             ));
         }
         let mut record = self.publication().build().clone();
@@ -640,6 +687,21 @@ impl Host for Ios {
             Err(refused("iOS host is closed; launch a new host"))
         } else {
             match record {
+                Record::Clock { .. }
+                | Record::Relaunch
+                | Record::SetStyle { .. }
+                | Record::SetToken { .. }
+                    if self.live =>
+                {
+                    Err(refused(
+                        "Close the live iOS host and reopen without --live.",
+                    ))
+                }
+                _ if record.needs_live_host() && !self.live => Err(Box::new(Diagnostic::new(
+                    ids::SESSION_REFUSED,
+                    "Use `exact open ios / --live` before recording or dragging.",
+                ))),
+                Record::FinishDrag => Err(refused("Only the iOS driver can finish a drag.")),
                 Record::Build => self.why_build(),
                 Record::Relaunch => self.relaunch().map_err(refused),
                 Record::ReplayDrafts => {

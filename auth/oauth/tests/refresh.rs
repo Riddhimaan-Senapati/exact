@@ -123,6 +123,7 @@ type Controller<'a> = AuthSessionController<'a, Store, LoopbackHttpTransport>;
 
 fn config(idp: &TestIdp) -> AuthConfig {
     AuthConfig {
+        grant: Default::default(),
         issuer: idp.issuer().to_owned(),
         authorization_endpoint: format!("{}/oauth/authorize", idp.issuer()),
         token_endpoint: format!("{}/oauth/token", idp.issuer()),
@@ -130,6 +131,7 @@ fn config(idp: &TestIdp) -> AuthConfig {
         scopes: vec!["offline_access".into()],
         callback_uri: "notes://login/callback".into(),
         access_secret: ACCESS.into(),
+        token_request: None,
     }
 }
 
@@ -436,6 +438,11 @@ fn only_invalid_grant_signs_out_and_any_other_refusal_keeps_the_token() {
         (400, b"\"invalid_grant\""),
         (400, DUPLICATE.as_bytes()),
         (400, br#"{"error":"invalid_grant","error":"invalid_grant"}"#),
+        (
+            400,
+            br#"{"error":"invalid_grant","error_description":"\ud800"}"#,
+        ),
+        (401, br#"{"error":"invalid_grant","detail":1e500}"#),
     ] {
         assert_eq!(
             TokenResponse::refusal(status, body),

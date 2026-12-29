@@ -15,7 +15,7 @@ pub const SESSION: u64 = 1;
 pub const SILENT: Duration = Duration::from_secs(2);
 
 /// The fields of the sign-in record, in order. The build writes the record from the manifest's
-/// validated `auth` block: one field per line, the scopes separated by spaces, then one granted
+/// validated `auth` block: one field per line, the scopes separated by spaces, an optional UserInfo URL and second client, then one granted
 /// secret per line.
 pub const RECORD: [&str; 7] = [
     "issuer",
@@ -30,38 +30,87 @@ pub const RECORD: [&str; 7] = [
 /// The sign-in configuration and the app's granted secrets a record holds, refused with the
 /// field it lacks.
 pub fn read_record(record: &str) -> Result<(AuthConfig, Vec<String>), String> {
+    read_provider(record).map(|(auth, grants, _, _)| (auth, grants))
+}
+
+type Provider = (
+    AuthConfig,
+    Vec<String>,
+    Option<url::Url>,
+    Option<(String, String)>,
+);
+
+fn read_provider(record: &str) -> Result<Provider, String> {
     if record.contains('\r') || record.contains('\0') {
         return Err("the sign-in record contains forbidden control bytes; rebuild the app from its manifest".into());
     }
-    let mut lines = record.split('\n');
-    let mut field = |name: &str| {
-        lines
-            .next()
-            .filter(|line| !line.is_empty() || name == "scopes")
-            .filter(|line| !line.chars().any(char::is_control))
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                format!("the sign-in record has no `{name}`; rebuild the app from its manifest")
-            })
-    };
-    let [issuer, authorization_endpoint, token_endpoint, client_id, callback_uri, access_secret, scopes] =
-        RECORD.map(&mut field);
-    let config = AuthConfig {
-        issuer: issuer?,
-        authorization_endpoint: authorization_endpoint?,
-        token_endpoint: token_endpoint?,
-        client_id: client_id?,
-        callback_uri: callback_uri?,
-        access_secret: access_secret?,
-        scopes: scopes?
-            .split(' ')
-            .filter(|s| !s.is_empty())
-            .map(Into::into)
-            .collect(),
+    let mut lines = record.split('\n').peekable();
+    let config = if let Some(line) = lines.next_if(|line| line.starts_with("password ")) {
+        let config: AuthConfig = serde_json::from_str(&line["password ".len()..])
+            .map_err(|_| "Invalid password configuration. Rebuild from app.json.")?;
+        if config.grant != exact_auth_oauth::Grant::Password {
+            return Err("Rebuild with auth.kind password.".into());
+        }
+        config
+    } else {
+        let mut field = |name: &str| {
+            lines
+                .next()
+                .filter(|line| !line.is_empty() || name == "scopes")
+                .filter(|line| !line.chars().any(char::is_control))
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    format!("the sign-in record has no `{name}`; rebuild the app from its manifest")
+                })
+        };
+        let [issuer, authorization_endpoint, token_endpoint, client_id, callback_uri, access_secret, scopes] =
+            RECORD.map(&mut field);
+        AuthConfig {
+            grant: Default::default(),
+            issuer: issuer?,
+            authorization_endpoint: authorization_endpoint?,
+            token_endpoint: token_endpoint?,
+            client_id: client_id?,
+            callback_uri: callback_uri?,
+            access_secret: access_secret?,
+            token_request: None,
+            scopes: scopes?
+                .split(' ')
+                .filter(|s| !s.is_empty())
+                .map(Into::into)
+                .collect(),
+        }
     };
     config.validate().map_err(|error| error.to_string())?;
+
+    let mut user_info = None;
+    if let Some(value) = lines.next_if(|line| line.starts_with("userinfo ")) {
+        if config.grant == exact_auth_oauth::Grant::Password {
+            return Err("Remove userInfoEndpoint from password sign-in.".into());
+        }
+        user_info = Some(
+            exact_auth_oauth::parse_endpoint(&value["userinfo ".len()..])
+                .ok_or("rebuild the app with a valid auth.userInfoEndpoint")?,
+        );
+    }
+    let second = if let Some(line) = lines.next_if(|s| s.starts_with("client ")) {
+        let (url, client) = line["client ".len()..]
+            .split_once(' ')
+            .ok_or("missing second client ID")?;
+        if user_info.is_none()
+            || !url.starts_with("https://")
+            || exact_auth_oauth::parse_endpoint(url).is_none()
+            || client.trim().is_empty()
+            || client.chars().any(char::is_control)
+        {
+            return Err("invalid second client or missing UserInfo".into());
+        }
+        Some((client.to_owned(), url.to_owned()))
+    } else {
+        None
+    };
     let mut grants = Vec::new();
-    for line in lines {
+    for line in lines.chain(std::iter::once(config.access_secret.as_str())) {
         if line.is_empty() {
             return Err("the sign-in record contains an empty grant line; rebuild the app from its manifest".into());
         }
@@ -74,10 +123,7 @@ pub fn read_record(record: &str) -> Result<(AuthConfig, Vec<String>), String> {
             grants.push(line.to_owned());
         }
     }
-    if !grants.contains(&config.access_secret) {
-        grants.push(config.access_secret.clone());
-    }
-    Ok((config, grants))
+    Ok((config, grants, user_info, second))
 }
 
 /// The record [`read_record`] reads, for `config` and `grants`.
@@ -92,7 +138,12 @@ pub fn write_record(config: &AuthConfig, grants: &[String]) -> String {
         &config.access_secret,
         &scopes,
     ];
-    let mut record = fields.map(String::as_str).join("\n");
+    let mut record = match config.grant {
+        exact_auth_oauth::Grant::Code => fields.map(String::as_str).join("\n"),
+        exact_auth_oauth::Grant::Password => {
+            format!("password {}", serde_json::to_string(config).unwrap())
+        }
+    };
     for grant in grants {
         record.push('\n');
         record.push_str(grant);
@@ -103,6 +154,7 @@ pub fn write_record(config: &AuthConfig, grants: &[String]) -> String {
 /// Everything the door opens with, kept until the origin begins.
 pub struct Launch<D: StoreDirectory = NativeDirectory> {
     pub config: DoorConfig,
+    pub(crate) user_info: Option<url::Url>,
     pub product: Product,
     pub directories: Directories<D>,
 }
@@ -136,7 +188,7 @@ impl Launch<NativeDirectory> {
         viewport: Viewport,
         measure: Measure,
     ) -> Result<Self, String> {
-        let (auth, grants) = read_record(record)?;
+        let (auth, grants, user_info, second_client) = read_provider(record)?;
         let read = CollectionPlan::decode_extended;
         let opened = CollectionPlan::decode_with_account(&envelope, Admission::Open, read)
             .map_err(|error| error.to_string())?;
@@ -150,8 +202,20 @@ impl Launch<NativeDirectory> {
             draw: Rc::new(draw),
             #[cfg(not(target_os = "android"))]
             row_pairs,
+            #[cfg(all(target_os = "ios", not(exact_no_system_spacing)))]
+            display_scale: exact_apple_session::display::scale(),
+            #[cfg(all(target_vendor = "apple", exact_bundle_version))]
+            delivery: exact_apple_session::bundle_delivery(),
+            #[cfg(all(target_vendor = "apple", any(exact_wall_clock, exact_page)))]
+            prepare: |engine| {
+                #[cfg(exact_wall_clock)]
+                engine.set_wall_clock(exact_apple_session::wall_clock);
+                #[cfg(all(target_os = "ios", exact_page))]
+                engine.set_initial_page(scene);
+            },
         };
         let config = DoorConfig {
+            second_client,
             auth,
             envelope,
             read,
@@ -163,10 +227,22 @@ impl Launch<NativeDirectory> {
         let directories = Arc::new(|partition| NativeDirectory::new(partition, Default::default()));
         Ok(Self {
             config,
+            user_info,
             product,
             directories,
         })
     }
+}
+
+#[cfg(all(target_os = "ios", exact_page))]
+fn scene(id: u64) -> (bool, bool) {
+    unsafe extern "C" {
+        fn exact_account_scene_state(id: u64, focused: *mut bool, hidden: *mut bool);
+    }
+    let (mut focused, mut hidden) = (false, true);
+    // SAFETY: the door opens on main. Swift borrows the two outputs for this call.
+    unsafe { exact_account_scene_state(id, &mut focused, &mut hidden) };
+    (focused, hidden)
 }
 
 /// A fresh row key from the system's secure source.
@@ -177,58 +253,5 @@ fn draw() -> [u8; 16] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn config() -> AuthConfig {
-        AuthConfig {
-            issuer: "https://id.example".into(),
-            authorization_endpoint: "https://id.example/authorize".into(),
-            token_endpoint: "https://id.example/token".into(),
-            client_id: "notebook-ios".into(),
-            scopes: vec!["openid".into(), "profile".into()],
-            callback_uri: "com.exact.notebook:/oauth".into(),
-            access_secret: "auth.access_token".into(),
-        }
-    }
-
-    #[test]
-    fn a_record_reads_back_its_configuration_and_grants() {
-        let record = write_record(&config(), &["notes.key".into()]);
-        let (read, grants) = read_record(&record).unwrap();
-        assert_eq!(format!("{read:?}"), format!("{:?}", config()));
-        assert_eq!(grants, ["notes.key", "auth.access_token"]);
-    }
-
-    #[test]
-    fn a_record_missing_a_field_or_with_a_bad_endpoint_is_refused() {
-        let record = write_record(&config(), &[]);
-        let short: Vec<_> = record.lines().take(4).collect();
-        let refused = read_record(&short.join("\n")).unwrap_err();
-        assert!(refused.contains("`callback`"), "{refused}");
-        let bad = record.replace("https://id.example/token", "ftp://id.example/token");
-        assert!(read_record(&bad).is_err());
-    }
-
-    #[test]
-    fn record_refuses_newline_and_control_character_injection() {
-        let mut injected = config();
-        injected.client_id =
-            "legit\ncom.hijack.example:/cb\nevil.secret\nopenid\nevil.grant".into();
-        assert!(injected.validate().is_err());
-
-        // Even if crafted directly into the record text, extra/injected lines fail validation.
-        let crafted = write_record(&injected, &[]);
-        assert!(read_record(&crafted).is_err());
-
-        // CR and NUL bytes in records must also be refused fail-closed.
-        let with_cr = write_record(&config(), &[]).replace('\n', "\r\n");
-        assert!(read_record(&with_cr).is_err());
-        let with_nul = format!("{}\0", write_record(&config(), &[]));
-        assert!(read_record(&with_nul).is_err());
-
-        // Malformed grant lines must be refused fail-closed.
-        let bad_grant = write_record(&config(), &["../invalid grant".into()]);
-        assert!(read_record(&bad_grant).is_err());
-    }
-}
+#[path = "launch_tests.rs"]
+mod tests;

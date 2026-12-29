@@ -1,49 +1,70 @@
-//! AppKit measures and displays the same resolved Markdown runs (LLP 1186.005 D1).
+//! Native hosts and the inline solver lay out the reader’s Markdown runs (LLP 1186.005 D1).
 use exact_core::layout_seam::{font_size, run_decorations, LayoutKind, OwnedTextRun};
 use exact_core::style_ir::ComputedStyle;
 
-pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
+pub(crate) fn runs(
+    #[cfg(not(exact_inline_atoms))] text: &str,
+    #[cfg(exact_inline_atoms)] pieces: Vec<exact_markdown::Piece>,
+    style: &ComputedStyle,
+) -> Vec<OwnedTextRun> {
+    #[cfg(not(exact_inline_atoms))]
+    let mut runs = styled(super::markdown_pieces(text, style.text_transform()), style);
+    #[cfg(exact_inline_atoms)]
+    let mut runs = styled(pieces, style);
+    // Clearing the runs restores the source. A lone opening fence displays nothing.
+    if runs.is_empty() {
+        let font = font_size(LayoutKind::Text, style);
+        runs.push(OwnedTextRun {
+            size: font.points().max(1.0),
+            weight: font.weight,
+            leading: font.leading(),
+            ..Default::default()
+        });
+    }
+    runs
+}
+
+fn styled(pieces: Vec<exact_markdown::Piece>, style: &ComputedStyle) -> Vec<OwnedTextRun> {
     let font = font_size(LayoutKind::Text, style);
     let typography = style.typography();
     let authored = exact_schema::WhiteSpace::from_wire(typography.whitespace).unwrap_or_default();
     let whitespace = crate::viewport::text_white_space(false, true, authored) as u8;
     let decorations = run_decorations(style);
-    exact_markdown::pieces(text)
+    pieces
         .into_iter()
         .map(|piece| {
             let mut face = font.face;
-            if piece.mono {
-                face.family = 6;
-            }
-            if piece.italic {
-                face.slant = 1;
-            }
+            let (size, weight);
+            (size, weight, face.family, face.slant) = super::piece_face(
+                &piece,
+                (font.points(), font.weight, face.family, face.slant),
+            );
             OwnedTextRun {
                 text: piece.text,
-                // Match the minimum point size in resolveMacFont.
-                size: (font.points() * piece.scale).max(1.0),
-                weight: if piece.weight == 0 {
-                    font.weight
-                } else {
-                    piece.weight
-                },
+                size,
+                weight,
                 face,
                 leading: font.leading(),
                 whitespace,
                 letter_spacing: f32::from_bits(typography.spacing),
+                overflow_wrap: typography.overflow_wrap,
                 decorations: decorations | if piece.strike { 2 } else { 0 },
                 color_rgba: 0,
+                language: typography.language,
+                ..Default::default()
             }
         })
         .collect()
 }
 
+#[cfg(exact_markdown_labels)]
 pub(crate) fn publish(
-    source: &str,
+    pieces: Vec<exact_markdown::Piece>,
     core: &exact_core::CoreSession,
     id: exact_core::SlotId,
     node: u32,
     sides: &mut exact_scene::Sides,
+    #[cfg(exact_inline_atoms)] mut pills: super::atoms::Pills<'_>,
 ) -> Result<String, &'static str> {
     use exact_scene::MarkdownRun as Span;
     let style = core
@@ -52,8 +73,10 @@ pub(crate) fn publish(
     let hyphens = crate::viewport::paragraph_hyphens(style.typography().hyphens);
     let mut text = String::new();
     let mut wire = Vec::new();
-    for run in runs(source, &style) {
+    for run in styled(pieces, &style) {
         let shown = hyphens.shown(run.text.into());
+        #[cfg(exact_inline_atoms)]
+        pills.run(run.size, &shown);
         if shown.is_empty() {
             continue;
         }
@@ -75,11 +98,11 @@ pub(crate) fn publish(
         text.push_str(&shown);
     }
     if !wire.is_empty() {
-        crate::publication::insert(
-            sides,
-            exact_scene::MarkdownRuns::new(node),
-            exact_scene::exgl::encode_base64(&wire),
-        );
+        #[cfg(exact_inline_atoms)]
+        let wire = pills.finish(exact_scene::exgl::encode_base64(&wire));
+        #[cfg(not(exact_inline_atoms))]
+        let wire = exact_scene::exgl::encode_base64(&wire);
+        crate::publication::insert(sides, exact_scene::MarkdownRuns::new(node), wire);
     }
     Ok(text)
 }

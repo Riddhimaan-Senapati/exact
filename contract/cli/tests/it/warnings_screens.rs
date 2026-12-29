@@ -103,7 +103,7 @@ fn routes_tabs_loading_empty_disclosure_and_overlays_are_not_named() {
         ("unmoved", format!("if showingDetail\n  for m in chosen key=m.id\n{}else\n{}", detail.replace("press=back", "press=share(m)"), LIST.replace("press=open(m)", "press=share(m)"))),
         // Inside a row, a dialog or a popover: theirs.
         ("row", format!("for n in meals key=n.id\n  {}", swap.replace('\n', "\n  "))),
-        ("dialog", format!("dialog id=\"d\" closedby=\"any\"\n  {}", swap.replace('\n', "\n  "))),
+        ("dialog", format!("dialog id=\"d\" aria-label=\"Meal\" closedby=\"any\"\n  {}", swap.replace('\n', "\n  "))),
         ("popover", format!("column id=\"p\" popover=\"auto\"\n  {}", swap.replace('\n', "\n  "))),
     ] {
         let src = finder(&choice);
@@ -183,7 +183,7 @@ fn sibling_swaps_keep_the_screen_exemptions_and_outermost_warning() {
     let pair = format!("if showingDetail\n{LIST}if !showingDetail\n{LIST}");
     for choice in [
         format!(
-            "dialog id=\"d\" closedby=\"any\"\n  {}",
+            "dialog id=\"d\" aria-label=\"Meal\" closedby=\"any\"\n  {}",
             pair.replace('\n', "\n  ")
         ),
         format!("column role=\"tabpanel\"\n  {}", pair.replace('\n', "\n  ")),
@@ -392,4 +392,21 @@ component App:
             text "Again"
 "#;
     assert_eq!(warned(src), []);
+}
+
+#[test]
+fn split_layout_does_not_hide_a_screen_swap() {
+    let src = siblings("wide || showingDetail", "wide || !showingDetail")
+        .replace(
+            "viewport.name == \"wide\"",
+            "!splitCollapsed(nav, \"home\")",
+        )
+        .replace(
+            "component App",
+            "routes nav:\n  home \"/\" split width=300:\n    item \"/item\"\ncomponent App",
+        );
+    assert_eq!(
+        warned(&src),
+        [(SCREEN.to_string(), line_of(&src, "if wide"))]
+    );
 }

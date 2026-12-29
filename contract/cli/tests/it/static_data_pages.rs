@@ -2,10 +2,12 @@
 //! and LLP 1235 (pure compile-time `pages=<expr>`).
 
 use super::diagnostics::App as TempApp;
-use crate::exact_runner::Runner;
 use crate::exact_runner::Kernel;
+use crate::exact_runner::Runner;
 use exact_plan::Opcode;
 use std::fs;
+
+mod shared_urls;
 
 #[test]
 fn seeded_static_data_validation_errors_report_exact_json_pointers() {
@@ -293,9 +295,15 @@ component App:
     let runner = Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
     let k = runner.kernel();
     let count_node = k.node_by_key(k.find_by_test_id("count")[0]).unwrap();
-    assert_eq!(count_node.props.str(exact_kernel_style::PropId::Text), Some("2"));
+    assert_eq!(
+        count_node.props.str(exact_kernel_style::PropId::Text),
+        Some("2")
+    );
     let first_node = k.node_by_key(k.find_by_test_id("first")[0]).unwrap();
-    assert_eq!(first_node.props.str(exact_kernel_style::PropId::Text), Some("p1"));
+    assert_eq!(
+        first_node.props.str(exact_kernel_style::PropId::Text),
+        Some("p1")
+    );
 }
 
 #[test]
@@ -415,6 +423,40 @@ component App:
     assert_eq!(parsed.data_decls().len(), 1);
     assert_eq!(parsed.data_decls()[0].name, "items");
     assert_eq!(parsed.data_decls()[0].path, "./items.json");
+}
+
+#[test]
+fn seeded_pure_pages_validation_shares_one_budget_across_routes() {
+    let source = r#"routes nav:
+  home "/" render=build
+  item "/item/:id" render=build pages=range(32768).map(n => `p${n}`)
+component App:
+  view:
+    text(top(nav).url)"#;
+    let plan = contract::compile(source).expect("one route can use the whole page budget");
+    let pages = plan.route_static_pages(&plan.routes[1]).unwrap();
+    assert_eq!(pages.len(), 32_768);
+    assert_eq!(pages.last().unwrap(), "p32767");
+
+    let over = source.replace(
+        "component App:",
+        r#"  extra "/extra/:id" render=build pages=["one"]
+  bad "/bad/:id" render=build pages=["bad/slug"]
+component App:"#,
+    );
+    let errors =
+        contract::compile_path_source_all(std::path::Path::new("app.contract"), &over, false)
+            .err()
+            .expect("over budget and an invalid segment");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let err = &errors[0];
+    assert_eq!(err.id, "route-pages-limit", "{err}");
+    assert_eq!(err.span.line, 4);
+    for detail in ["extra", "32769", "32768"] {
+        assert!(err.message.contains(detail), "{err}");
+    }
+    assert_eq!(errors[1].id, "route-pages-invalid-segment");
+    assert_eq!(errors[1].span.line, 5);
 }
 
 #[test]
@@ -951,9 +993,9 @@ component App:
 
 /// Check must refuse the same ambiguous URL table as the engine.
 #[test]
-fn check_refuses_overlapping_siblings() {
+fn check_refuses_siblings_that_overlap_out_of_order() {
     let app = TempApp::new("routes");
-    let src = "routes nav:\n  home \"/\"\n  edit \"/journal/edit\"\n  item \"/journal/:id\"\ncomponent App:\n  view:\n    text \"Home\"";
+    let src = "routes nav:\n  home \"/\"\n  today \"/:book/today\"\n  item \"/journal/:id\"\ncomponent App:\n  view:\n    text \"Home\"";
     let path = app.write("app.contract", src);
     let report = contract::check_path(&path);
     assert!(!report.ok);
@@ -994,8 +1036,8 @@ fn web_publication_checks_crossed_captures_with_and_without_a_client_shell() {
     let app = TempApp::new("crossed-captures");
     let source = r#"routes nav:
   tab home "/":
-    first "/fixed/:id"
-    second "/:id/fixed"
+    first "/:id/fixed"
+    second "/fixed/:id"
   tab other "/other"
 component App:
   action follow(url: string):
@@ -1023,4 +1065,68 @@ component App:
         assert!(contract::check_path(&path).ok);
         publish().unwrap();
     }
+}
+
+#[test]
+fn tabbed_routes_check_reserved_destinations_before_lowering() {
+    let app = TempApp::new("tabbed-reserved");
+    let source = r#"routes nav:
+  tab home "/"
+  tab shop "/shop":
+    bookmarks "/shop/bookmarks"
+    category "/shop/:category"
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      link href=path("category", "figures"):
+        text top(nav).url
+"#;
+    let path = app.write("app.contract", source);
+    let publish = || contract::compile_path_mapped_with_omissions(&path, false).map(drop);
+    let manifest = serde_json::json!({
+        "app": {"id": "dev.exact.shop", "name": "Shop"},
+        "web_routes": {"client_shell": true}
+    });
+    app.write("app.json", &manifest.to_string());
+    assert!(contract::check_path(&path).ok);
+    publish().unwrap();
+    app.write(
+        "app.contract",
+        &source.replace("\"figures\"", "\"bookmarks\""),
+    );
+    let report = contract::check_path(&path);
+    assert_eq!(report.diagnostics[0].error.id, "route-unknown");
+    assert_eq!(publish().unwrap_err()[0].id, "route-unknown");
+}
+
+#[test]
+fn field_defaults_match_inline_and_file_backed_records() {
+    let app = TempApp::new("field-defaults");
+    let entry = app.write(
+        "app.contract",
+        r#"enum Status = "open" | "closed"
+type Row = { pinned: bool? = true, count: number = -1.5, label: string = "ok", note: string? = none, tags: string[] = [], status: Status = "open" }
+type Group = { rows: Row[] }
+data group: Group from "./group.json"
+data inline: Row[] = [Row(), Row(pinned=none, count=0, label="", note=some("n"), tags=["a"], status="closed")]
+data filled: Row[] = [Row()]
+data whole: Row[] = [Row(pinned=some(true), count=-1.5, label="ok", note=none, tags=[], status="open")]
+assert group.rows === inline
+assert filled === whole
+component App:
+  view:
+    text "ready"
+"#,
+    );
+    app.write(
+        "group.json",
+        r#"{"rows":[{},{"pinned":null,"count":0,"label":"","note":"n","tags":["a"],"status":"closed"}]}"#,
+    );
+    contract::compile_path(&entry).unwrap();
+    app.write("group.json", r#"{"rows":[{"count":null}]}"#);
+    let error = contract::compile_path(&entry).unwrap_err();
+    assert_eq!(error.id, "data-type-mismatch");
+    assert!(error.message.contains("/rows/0/count"), "{error}");
 }

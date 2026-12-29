@@ -1,62 +1,159 @@
 use super::{finding, finding_sites, run, Files};
 
 #[test]
-fn android_refuses_element_reveals_and_file_inputs_but_keeps_list_seeks() {
-    let source = br#"component App
-  action next
-    scrollIntoView("end")
-    scrollIntoView("feed", 19)
-  view
-    column
-      button "Next" press=next
-      input type="file" aria-label="Attach"
-      text "End" id="end"
-      list id="feed" virtualized=true estimated-item-height=36 height=180
-        for i in range(20) key=i
-          text `Item ${i}`
+fn android_accepts_both_reveals_and_a_file_input_that_a_button_opens() {
+    let plain = include_str!("../../../engine/core-engine/tests/fixtures/nested-reveal.contract");
+    let mixed = include_str!("../../../semantics/corpus/actions/scroll-into-view.contract");
+    let file = r#"component App:
+  action choose:
+    showPicker("docs")
+  view:
+    column:
+      button "Attach" press=choose
+      input id="docs" type="file" accept=".epub" multiple aria-label="Attach" display="none"
 "#;
+    let grants = br#"{"app":{"id":"example.scroll","name":"Scroll"},"grants":["clipboard.write"]}"#;
     for command in [
         "exact check android",
         "exact build android --profile app-drop --plan",
     ] {
-        let (out, _) = run(command, &[("app.contract", source)]);
-        assert_eq!(
-            finding_sites(&out, "command.scrollIntoView"),
-            [("app.contract", 3)]
-        );
-        assert_eq!(finding_sites(&out, "input.file"), [("app.contract", 8)]);
+        for app in [plain, mixed, file] {
+            let (out, _) = run(
+                command,
+                &[("app.contract", app.as_bytes()), ("app.json", grants)],
+            );
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        }
     }
 }
 
 #[test]
-fn android_check_locates_rotation_outside_the_canvas_presenter() {
+fn file_pickers_admit_an_error_action_on_a_file_input() {
     let source = br#"component App:
+  state problem = ""
+  action loaded(files: Picked[]):
+    problem = ""
+  action failedImport(message: string):
+    problem = message
   view:
     column:
-      text "Turn" rotate="45deg"
-      text "Reverse" rotate="0 0 -1 30deg"
-      text "Tilt" rotate="x 30deg"
-      input aria-label="Name" rotate="45deg"
+      input type="file" change=loaded error=failedImport aria-label="Import"
+      text problem
 "#;
-    let (out, _) = run("exact check android", &[("app.contract", source)]);
-    for key in ["style.rotate", "style.rotate_axis"] {
-        assert!(finding(&out, key).is_none(), "{:?}", out.findings);
+    let manifest = br#"{"app":{"id":"example.import","name":"Import"}}"#;
+    let check = |host: &str| {
+        let files: Files = &[("app.contract", source), ("app.json", manifest)];
+        run(&format!("exact check {host}"), files).0
+    };
+    for host in ["android", "ios", "linux", "macos"] {
+        let out = check(host);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
-    for key in ["value.style.rotate", "value.style.rotate_axis"] {
-        assert_eq!(
-            finding_sites(&out, key),
-            [("app.contract", 6), ("app.contract", 7)]
+    let out = check("windows");
+    assert!(
+        out.findings
+            .iter()
+            .any(|f| f.message == "Windows does not operate `file` controls yet."),
+        "{:?}",
+        out.findings
+    );
+}
+
+#[test]
+fn a_host_without_folders_or_a_computed_accept_names_what_works() {
+    let check = |host: &str, attribute: &str| {
+        let source = format!(
+            r#"component App:
+  state kinds = ".zip"
+  state count = 0
+  action loaded(files: Picked[]):
+    count = files.length
+  view:
+    column:
+      input type="file" {attribute} change=loaded aria-label="Import"
+      text `${{count}}`
+"#
         );
-        let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
-        assert!(
-            hint.contains("z axis") && hint.contains("no children"),
-            "{hint}"
-        );
+        let files: Files = &[("app.contract", source.as_bytes())];
+        run(&format!("exact check {host}"), files).0
+    };
+    for host in ["android", "ios", "macos"] {
+        let out = check(host, "webkitdirectory=false");
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
+    for (attribute, message) in [
+        ("webkitdirectory=true", "cannot choose a folder"),
+        ("accept=kinds", "cannot read a computed `accept`"),
+    ] {
+        let out = check("linux", attribute);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        for host in ["ios", "macos", "android", "windows"] {
+            let out = check(host, attribute);
+            // Windows has no file input to fall back to.
+            let message = format!("{message} in a file input. On Android, iOS and macOS, ");
+            assert!(
+                out.findings.iter().any(|f| f.message.contains(&message)),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
     }
 }
 
 #[test]
-fn android_motion_requires_a_leaf_after_mounting() {
+fn only_finder_drop_targets_admit_import_errors() {
+    let check = |host: &str, attributes: &str| {
+        let source = format!(
+            r#"component App:
+  state result = ""
+  action receive:
+    result = "Done"
+  action failed(message: string):
+    result = message
+  view:
+    column drop=receive {attributes}:
+      link href="/notes" draggable=true dataTransfer=DataTransfer(text="Tea", type="x-exact/card", data="42"):
+        text "Tea"
+      text result
+"#
+        );
+        run(
+            &format!("exact check {host}"),
+            &[("app.contract", source.as_bytes())],
+        )
+        .0
+    };
+    for host in ["ios", "macos", "android", "linux"] {
+        let out = check(host, r#"dropAccept="image/*, .csv""#);
+        if matches!(host, "ios" | "macos") {
+            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        } else {
+            assert_ne!(out.exit_code, 0, "{host}");
+            assert!(
+                out.findings
+                    .iter()
+                    .any(|f| f.message.contains("dropAccept")),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
+    }
+    let files = r#"dropAccept="x-exact/file" error=failed"#;
+    let out = check("macos", files);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    for host in ["ios", "android", "linux", "macos"] {
+        let local = r#"dropAccept="x-exact/card" error=failed"#;
+        let out = check(host, if host == "macos" { local } else { files });
+        let refusal = finding(&out, "handlers.drop-error").expect(host);
+        assert!(refusal.message.contains("Remove `error`"), "{refusal:?}");
+    }
+    let out = check("macos", "");
+    let refusal = finding(&out, "handlers.drop-target").unwrap();
+    assert!(refusal.message.contains("text/csv,.csv"), "{refusal:?}");
+}
+
+#[test]
+fn android_rotation_refuses_a_field_inside_after_mounting() {
     let source = br#"component App:
   state shown = true
   view:
@@ -85,17 +182,14 @@ component Editor:
     input aria-label="Component field"
 "#;
     let (out, _) = run("exact check android", &[("app.contract", source)]);
-    for key in [
-        "value.style.rotate",
-        "value.style.rotate_axis",
-        "value.style.layout_transition",
-    ] {
+    for key in ["value.style.rotate", "value.style.rotate_axis"] {
         assert_eq!(
             finding_sites(&out, key),
             [6, 9, 12, 22].map(|line| ("app.contract", line)),
             "{key}"
         );
     }
+    assert!(finding(&out, "value.style.layout_transition").is_none());
 }
 
 #[test]
@@ -151,13 +245,13 @@ fn hostless_tests_run_actions_on_an_ios_card() {
 }
 
 #[test]
-fn hostless_test_refuses_an_unsupported_native_style() {
+fn a_test_runs_beside_a_style_that_the_host_refuses() {
     let files: Files = &[
         (
             "app.contract",
             br#"component App:
   view:
-    box filter="brightness(2)" width=40 height=40:
+    box column-count=2 width=40 height=40:
       text "Ready" testId="status"
 "#,
         ),
@@ -168,18 +262,14 @@ fn hostless_test_refuses_an_unsupported_native_style() {
 "#,
         ),
     ];
-    for line in [
-        "exact check ios app.contract",
-        "exact test app.test.contract",
-    ] {
-        let (out, _) = run(line, files);
-        assert!(out.exit_code != 0, "{line}: {out:?}");
-        assert!(
-            out.findings.iter().any(|f| f.message.contains("filter")
-                || f.actual.as_deref().is_some_and(|a| a.contains("filter"))),
-            "{line}: {out:?}"
-        );
-    }
+    let (out, _) = run("exact check ios app.contract", files);
+    assert!(out.exit_code != 0, "{out:?}");
+    let named = |f: &exact_diag::Diagnostic| {
+        f.message.contains("column") || f.actual.as_deref().is_some_and(|a| a.contains("column"))
+    };
+    assert!(out.findings.iter().any(named), "{out:?}");
+    let (out, _) = run("exact test app.test.contract", files);
+    assert_eq!(out.text, "1 tests, 0 failed", "{out:?}");
 }
 
 #[test]
@@ -228,76 +318,79 @@ test "copy the card":
 }
 
 #[test]
+fn a_hint_of_whole_characters_passes_its_driven_test() {
+    let hint = include_bytes!("../../../apps/web-fixture/expr/graphemes.contract");
+    let app = br#"{"app":{"id":"org.example.hint","name":"Hint"}}"#;
+    let files: Files = &[("app.contract", hint), ("app.json", app)];
+    let (out, _) = run("exact test app.contract", files);
+    assert_eq!(out.exit_code, 0, "{out:?}");
+}
+
+#[test]
 fn check_pairs_unsupported_bindings_with_their_own_repairs() {
+    let button = br#"component App:
+  view:
+    button "Save" id="save" -exact-control-size="small"
+"#;
     let source = r#"component App:
+  state size = "small"
+  action edit(value: string):
+    size = value
   view:
     column wakelock="screen" orientationlock="current":
       textarea aria-label="Message" field-sizing="content" resize="vertical"
-      button "Save" -exact-control-size="small"
+      input aria-label="Size" value=size input=edit
+      button "Save" -exact-control-size=size
       list virtualized=true height=100 scroll-start="end":
         for i in range(80) key=i:
           text i
 "#;
     for host in ["ios", "macos", "android"] {
-        let (report, _) = run(
-            &format!("exact check {host}"),
-            &[("app.contract", source.as_bytes())],
-        );
-        let field = if matches!(host, "ios" | "macos") {
-            (
-                "value.style.field_sizing",
-                "field-sizing",
-                "`input` handler",
-                true,
-            )
-        } else {
-            ("style.field_sizing", "field-sizing", "rows", true)
+        let command = format!("exact check {host}");
+        let (ok, _) = run(&command, &[("app.contract", button)]);
+        assert_eq!(ok.exit_code, 0, "{host}: {:?}", ok.findings);
+        assert!(ok.findings.is_empty(), "{host}: {:?}", ok.findings);
+        let (report, _) = run(&command, &[("app.contract", source.as_bytes())]);
+        assert_eq!(report.exit_code, 1, "{host}: {:?}", report.findings);
+        let admitted = |key: &str| {
+            for name in [key, &format!("value.{key}")] {
+                assert!(finding(&report, name).is_none(), "{host} {name} {report:?}");
+            }
         };
-        for (key, spelling, hint, refused) in [
-            (
-                "style.control_size",
-                "-exact-control-size",
-                "default size",
-                host != "ios",
-            ),
-            (
-                "list.window-policy",
-                "scroll-start",
-                "scroll-start=\"start\"",
-                host != "ios",
-            ),
-            ("prop.wakelock", "wakelock", "awake", false),
-            (
-                "prop.orientationlock",
-                "orientationlock",
-                "orientation",
-                host != "ios",
-            ),
-            field,
-        ]
-        .into_iter()
-        .chain((host == "macos").then_some((
-            "value.style.resize",
-            "resize",
-            "textarea",
-            true,
-        ))) {
-            let finding = report.findings.iter().find(|d| {
-                d.actual.as_deref().is_some_and(|actual| {
-                    actual == key || actual.strip_prefix("value.") == Some(key)
-                })
-            });
-            assert_eq!(finding.is_some(), refused, "{host} {key} {report:?}");
-            let Some(diagnostic) = finding else { continue };
-            assert_eq!(diagnostic.actual.as_deref(), Some(key));
+        let refused = |key: &str, spelling: &str, hint: &str| {
+            let diagnostic =
+                finding(&report, key).unwrap_or_else(|| panic!("{host} {key} {report:?}"));
             let range = diagnostic.range.as_ref().unwrap();
+            assert_eq!(range.file, "app.contract");
             assert_eq!(&source[range.start..range.end], spelling, "{host} {key}");
-            let repair = diagnostic.expected.as_deref().unwrap_or_default();
+            let repair = diagnostic.expected.as_deref().unwrap();
             assert!(
                 repair.contains(hint) && diagnostic.message.contains(repair),
                 "{host} {key} {diagnostic:?}"
             );
+        };
+        admitted("list.window-policy");
+        admitted("prop.wakelock");
+        if host != "macos" {
+            admitted("prop.orientationlock");
+        } else {
+            refused("prop.orientationlock", "orientationlock", "orientation");
+            refused("value.style.resize", "resize", "textarea");
         }
+        refused(
+            "value.style.field_sizing",
+            "field-sizing",
+            "`-exact-text-axis=\"vertical\"`. Give it `value` and an `input` handler",
+        );
+        assert!(
+            finding(&report, "style.control_size").is_none(),
+            "{host} {report:?}"
+        );
+        refused(
+            "value.style.control_size",
+            "-exact-control-size",
+            "mini, small, regular or large",
+        );
     }
 }
 
@@ -387,7 +480,10 @@ fn ios_vector_refusals_locate_each_dynamic_operand() {
         operands.push(attr);
     }
     operands.sort_unstable();
-    assert_eq!(operands, ["cx", "stroke-miterlimit"], "{report:?}");
+    assert_eq!(operands, ["stroke-miterlimit"], "{report:?}");
+    let fixed = source.replace("stroke-miterlimit=w", "stroke-miterlimit=4");
+    let (accepted, _) = run("exact check ios", &[("app.contract", fixed.as_bytes())]);
+    assert_eq!(accepted.exit_code, 0, "{accepted:?}");
 }
 
 #[test]
@@ -401,11 +497,7 @@ fn conditional_root_drawing_names_a_parent_that_admits_the_same_shapes() {
 "#;
     let check = |src: &str| run("exact check ios", &[("app.contract", src.as_bytes())]).0;
     let refused = check(source);
-    let issue = refused
-        .findings
-        .iter()
-        .find(|f| f.actual.as_deref() == Some("regions.container"))
-        .unwrap();
+    let issue = finding(&refused, "regions.container").unwrap();
     let span = issue.range.as_ref().unwrap();
     assert_eq!(&source[span.start..span.end], "svg");
     assert!(issue.message.contains("column"), "{issue:?}");
@@ -414,17 +506,26 @@ fn conditional_root_drawing_names_a_parent_that_admits_the_same_shapes() {
     let fixed = format!("{view}    column:\n      svg{inside}\n");
     let accepted = check(&fixed);
     assert_eq!(accepted.exit_code, 0, "{accepted:?}");
-    // An unrelated region failure must not blame the already-parented drawing.
-    let sibling = format!("{fixed}      svg width=20 height=20:\n        g:\n          if on:\n            circle cx=5 cy=5 r=4\n");
-    let nested = check(&sibling);
-    assert_ne!(nested.exit_code, 0);
-    assert!(
-        nested
-            .findings
-            .iter()
-            .all(|f| !f.message.contains("Wrap the root")),
-        "{nested:?}"
-    );
+    // A second drawing with a condition, inside a group, keeps the first one admitted.
+    let group = "      svg width=20 height=20:\n        g:\n          if on:\n            circle cx=5 cy=5 r=4\n";
+    let nested = check(&format!("{fixed}{group}"));
+    assert_eq!(nested.exit_code, 0, "{nested:?}");
+}
+
+#[test]
+fn preview_offers_a_web_link_for_a_companion_query() {
+    let source = br#"component App:
+  action check:
+    canOpenURL("reader:1", "link")
+  view:
+    button "Check" id="link" press=check
+"#;
+    let (check, _) = run("exact check --strict", &[("app.contract", source)]);
+    let key = "command.canOpenURL";
+    assert_eq!(finding_sites(&check, key), [("app.contract", 3)]);
+    assert!(finding(&check, key)
+        .and_then(|d| d.expected.as_deref())
+        .is_some_and(|hint| hint.contains("web link")));
 }
 
 #[test]
@@ -521,467 +622,48 @@ component App:
     );
 }
 
-#[test]
-fn seeded_linux_service_planning_reads_declarations_without_running_rust() {
-    let source = br#"use read from "local/meter"
-component App:
-  mutation reading as shape string
-  action start:
-    send reading = read(value="sample")
-  view:
-    button "Read" press=start
-"#;
-    let mut files: Vec<(&str, &[u8])> = vec![
-        ("app.contract", source),
-        (
-            "app.json",
-            br#"{"app":{"id":"org.exact.meter","name":"Meter"},"packages":["local/meter"]}"#,
-        ),
-        (
-            "modules/meter/module.contract",
-            b"module:\n  async read(value: string) -> string\n",
-        ),
-        (
-            "modules/meter/linux/lib.rs",
-            br#"compile_error!("only a build compiles Rust");"#,
-        ),
-    ];
-    for command in ["exact check linux", "exact build linux --plan"] {
-        if command.contains("build") && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            continue;
-        }
-        let (out, dir) = run(command, &files);
-        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
-        assert!(!dir.0.join("target").exists());
-        if command.contains("build") {
-            assert_eq!(out.result["build_mode"], "local-cargo");
-        }
-    }
-    let mixed = std::str::from_utf8(source).unwrap().replace(
-        "component App:",
-        r#"source upload() -> string:
-  url "https://meter.example/sample"
-  method "POST"
+#[path = "linux_planning.rs"]
+mod linux_planning;
 
-component App:
-  mutation receipt as shape string
-  action uploadReading:
-    send receipt = upload()"#,
+#[test]
+fn a_test_reads_that_a_forgotten_setting_is_not_kept() {
+    let contract = br#"component App:
+  state units = "C" persist
+  state forget = 0
+  action choose:
+    units = "F"
+  action reset:
+    if units != "C":
+      forget units
+  action forgetAll:
+    reset()
+    forget = forget + 1
+  view:
+    column:
+      text `${units} ${forget}` testId="shown"
+      button "F" press=choose testId="choose"
+      button "Reset" press=forgetAll testId="reset"
+"#;
+    let suite = r#"test "forgets":
+  stored units "K"
+  expect text "shown" == "K 0"
+  tap "reset"
+  expect text "shown" == "C 1"
+  reload
+  expect text "shown" == "C 0"
+  tap "choose"
+  reload
+  expect text "shown" == "F 0"
+"#;
+    let (out, _) = run(
+        "exact test",
+        &[
+            ("app.contract", contract),
+            ("app.test.contract", suite.as_bytes()),
+        ],
     );
-    let refused = mixed.replace("https://", "http://");
-    files[0].1 = mixed.as_bytes();
-    let (out, _) = run("exact check linux", &files);
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
-    files[0].1 = refused.as_bytes();
-    let (out, _) = run("exact check linux", &files);
-    assert_ne!(out.exit_code, 0);
-    assert!(out.findings[0].message.contains("HTTPS"));
-    files[0].1 = source;
-    files[2].1 = b"module:\n  present read(value: string) -> string\n";
-    let (present, dir) = run("exact check linux", &files);
-    assert_eq!(present.exit_code, 0, "{:?}", present.findings);
-    assert!(!dir.0.join("target").exists());
-    files[2].1 =
-        b"module:\n  async read(value: string) -> string\n  stream events: string lossless(4)\n";
-    let (stream, _) = run("exact check linux", &files);
-    assert_ne!(stream.exit_code, 0);
-    assert!(
-        stream.findings[0].message.contains("Linux has no streams"),
-        "{:?}",
-        stream.findings
-    );
-}
-
-#[test]
-fn seeded_linux_widget_planning_checks_the_declared_surface() {
-    let schema =
-        "module:\n  view meter-view:\n    prop prompt: string\n    event entered(value: string)\n";
-    let once = format!("{schema}    command clear() once\n");
-    let replay = once.replace("once", "replay-safe");
-    for (schema, expected) in [(schema, true), (&once, true), (&replay, false)] {
-        let files: Files = &[
-            (
-                "app.contract",
-                br#"use meter-view from "local/meter"
-component App:
-  state status = ""
-  action accept(value: string):
-    status = value
-  view:
-    column:
-      meter-view prompt="Search" entered=accept width=200 height=44
-      text status
-"#,
-            ),
-            (
-                "app.json",
-                br#"{"app":{"id":"org.exact.meter","name":"Meter"},"packages":["local/meter"]}"#,
-            ),
-            ("modules/meter/module.contract", schema.as_bytes()),
-            (
-                "modules/meter/linux/lib.rs",
-                br#"compile_error!("check must not run Rust");"#,
-            ),
-        ];
-        let (out, dir) = run("exact check linux", files);
-        assert_eq!(out.exit_code == 0, expected, "{:?}", out.findings);
-        assert!(!dir.0.join("target").exists());
-        if !expected {
-            assert!(
-                out.findings[0].message.contains("command"),
-                "{:?}",
-                out.findings
-            );
-        }
-    }
-}
-
-#[test]
-fn seeded_linux_calls_need_a_matching_typescript_export() {
-    let source = include_bytes!("../../../apps/web-fixture/data/app.contract").as_slice();
-    let manifest = include_bytes!("../../../apps/web-fixture/data/app.json").as_slice();
-    let implementation = include_bytes!("../../../apps/web-fixture/data/app.ts").as_slice();
-    let entry = br#"import type { TypeScriptSources } from "./app.contract";
-import { countLetters as count } from "./count";
-export const countLetters: TypeScriptSources["countLetters"] = count;"#;
-    for sample in ["notes/fixtures/local", "notes/release"] {
-        let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../apps")
-            .join(sample);
-        let contract = std::fs::read(project.join("app.contract")).unwrap();
-        let config = std::fs::read(project.join("app.json")).unwrap();
-        let files: Files = &[
-            ("app.contract", &contract),
-            ("app.json", &config),
-            ("app.ts", implementation),
-        ];
-        let (answer, _) = run("exact check linux", files);
-        assert!(
-            answer.findings.iter().any(|d| d.message.contains("app.ts")),
-            "{answer:?}"
-        );
-    }
-    let tools = exact_js_ts_build::Tools::resolve().is_ok();
-    for (module, valid) in [
-        (implementation, true),
-        (
-            b"export const countLetters = (text: string): number => text;",
-            false,
-        ),
-        (b"export const anotherFunction = () => 1;", false),
-    ] {
-        let files: Files = &[
-            ("app.contract", source),
-            ("app.json", manifest),
-            ("app.ts", entry),
-            ("count.ts", module),
-        ];
-        let (result, project) = run("exact check linux", files);
-        assert_eq!(result.exit_code == 0, valid && tools, "{result:?}");
-        assert!(!project.0.join("target/exact-linux").exists());
-        if !tools {
-            assert!(
-                result
-                    .findings
-                    .iter()
-                    .any(|d| d.message.contains("EXACT_TS_TOOLS_DIR")),
-                "{result:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn seeded_linux_account_requires_matching_authority_before_output() {
-    let source = include_str!("../../../apps/notes/release/app.contract");
-    let manifest = include_str!("../../../apps/notes/release/app.json");
-    let cases = [
-        (manifest.to_string(), true),
-        (manifest.replace(":/oauth", ":/other"), false),
-        (manifest.replace("auth.access_token", "wrong.key"), false),
-        (manifest.replace("127.0.0.1:8787", "127.0.0.1:8788"), false),
-        (manifest.replace("\"auth\":", "\"ignored\":"), false),
-    ];
-    for (json, valid) in cases {
-        let files: Files = &[
-            ("app.contract", source.as_bytes()),
-            ("app.json", json.as_bytes()),
-        ];
-        for verb in [
-            "check linux",
-            "build linux --plan --release",
-            "dev linux --once",
-        ] {
-            if !verb.starts_with("check")
-                && (!cfg!(all(target_os = "linux", target_arch = "x86_64"))
-                    || valid && verb.starts_with("dev"))
-            {
-                continue;
-            }
-            let (answer, dir) = run(&format!("exact {verb}"), files);
-            assert_eq!(
-                answer.verdict == exact_op::Verdict::Pass,
-                valid,
-                "{verb} {:?}",
-                answer.findings
-            );
-            if valid && verb.starts_with("build") {
-                assert_eq!(answer.result["host"]["runner"], "exact-linux-account");
-                assert!(answer.result["host"]["debian_depends"]
-                    .as_str()
-                    .unwrap()
-                    .contains("libsecret-1-0"));
-            }
-            assert!(!dir.0.join("target/exact-linux").exists());
-        }
-    }
-}
-
-#[test]
-fn seeded_linux_admission_precedes_output() {
-    let files: Files = &[(
-        "app.contract",
-        b"component App:\n  view:\n    text \"Ready\"\n",
-    )];
-    let (checked, _) = run("exact check linux", files);
-    assert_eq!(
-        checked.verdict,
-        exact_op::Verdict::Pass,
-        "{:?}",
-        checked.findings
-    );
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        let (preview, dir) = run("exact build linux --plan", files);
-        assert_eq!(
-            preview.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            preview.findings
-        );
-        assert_eq!(preview.result["target"], "linux");
-        assert!(!dir.0.join("target/exact-linux").exists());
-    }
-    let remote: Files = &[(
-        "app.contract",
-        b"component App:\n  view:\n    image \"https://image.example/logo.png\"\n",
-    )];
-    assert_eq!(
-        run("exact check linux", remote).0.verdict,
-        exact_op::Verdict::Pass
-    );
-    let unsupported: Files = &[(
-        "app.contract",
-        b"component App:\n  view:\n    image \"http://image.example/logo.png\"\n",
-    )];
-    for verb in ["check linux", "build linux --plan", "dev linux --once"] {
-        let (answer, dir) = run(&format!("exact {verb}"), unsupported);
-        assert_ne!(answer.verdict, exact_op::Verdict::Pass);
-        if verb.starts_with("build") {
-            assert!(answer
-                .findings
-                .iter()
-                .all(|d| d.id != "build.stamp-refused"));
-        }
-        assert!(!dir.0.join("target/exact-linux").exists());
-        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            assert!(
-                answer.findings.iter().any(|d| d.message.contains("Image")),
-                "{verb}: {:?}",
-                answer.findings
-            );
-        }
-    }
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn seeded_linux_theme_icons_require_the_svg_loader() {
-    for (element, themed) in [
-        ("text \"Ready\"", false),
-        ("image \"https://image.example/logo.png\"", false),
-        ("image \"symbol:sf/star.fill\"", true),
-    ] {
-        let source = format!("component App:\n  view:\n    {element}\n");
-        let files: Files = &[("app.contract", source.as_bytes())];
-        let (preview, _) = run("exact build linux --plan", files);
-        assert_eq!(
-            preview.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            preview.findings
-        );
-        let deps = preview.result["host"]["debian_depends"].as_str().unwrap();
-        assert_eq!(deps.contains("librsvg2-common"), themed, "{element}");
-    }
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn seeded_linux_only_links_capture_for_a_selected_camera_provider() {
-    let app = br#"use { enable, lens-finder } from "local/lens"
-component App:
-  mutation access as shape bool
-  action ask:
-    send access = enable()
-  view:
-    column:
-      button("Enable", press=ask)
-      lens-finder(active=true, width=144, height=144)
-"#;
-    for camera in [false, true] {
-        let grant = if camera {
-            "  requires media.camera\n"
-        } else {
-            ""
-        };
-        let module = format!("module:\n{grant}  present enable() -> bool\n  view lens-finder:\n    prop active: boolean\n");
-        let files: Files = &[
-            ("app.contract", app),
-            ("app.json",br#"{"app":{"id":"test.lens","name":"Lens"},"packages":["local/lens"],"grants":["media.camera"]}"#),
-            ("modules/lens/module.contract",module.as_bytes()),
-            ("modules/lens/linux/lib.rs", b""),
-        ];
-        let (preview, dir) = run("exact build linux --plan", files);
-        assert_eq!(
-            preview.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            preview.findings
-        );
-        let deps = preview.result["host"]["debian_depends"].as_str().unwrap();
-        for package in [
-            "xdg-desktop-portal",
-            "gstreamer1.0-pipewire",
-            "gstreamer1.0-plugins-bad",
-        ] {
-            assert_eq!(deps.contains(package), camera, "{deps}");
-        }
-        assert!(!dir.0.join("target/exact-linux").exists());
-    }
-}
-
-#[test]
-fn seeded_linux_regions_report_the_private_provider_and_artifact_limit() {
-    let files: Files = &[
-        (
-            "app.json",
-            include_bytes!("../../../apps/sdui-demo/app.json"),
-        ),
-        (
-            "app.contract",
-            include_bytes!("../../../apps/sdui-demo/app.contract"),
-        ),
-    ];
-    for command in ["exact check linux", "exact build linux --plan"] {
-        if command.contains("build") && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            continue;
-        }
-        let (out, dir) = run(command, files);
-        assert_eq!(out.verdict, exact_op::Verdict::Pass, "{:?}", out.findings);
-        let regions = &out.result["regions"];
-        assert_eq!(regions["transport"], "private-sample");
-        assert_eq!(regions["artifacts"], "native-preview");
-        assert_eq!(regions["connected"], false);
-        assert_eq!(regions["arbitrary_widgets"], false);
-        assert!(!dir.0.join("target/exact-linux").exists());
-    }
-}
-
-#[test]
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn seeded_linux_document_builds_require_a_linked_store() {
-    let manifest = serde_json::json!({
-        "app": {"id": "com.exact.fieldbook", "name": "Fieldbook"},
-        "host": {"linux": {"store": {
-            "adapter": "fieldbook", "version": 1,
-            "sources": ["listNotes", "saveNote", "removeNote", "libraryVersion", "checkpointDraft", "discardDraft"]
-        }}}
-    }).to_string();
-    let files: Files = &[
-        (
-            "app.contract",
-            include_bytes!("../../../apps/fieldbook/app.contract"),
-        ),
-        ("app.json", manifest.as_bytes()),
-        ("app.ts", include_bytes!("../../../apps/fieldbook/app.ts")),
-        (
-            "writing.ts",
-            include_bytes!("../../../apps/fieldbook/writing.ts"),
-        ),
-        (
-            "store.rs",
-            br#"compile_error!("must never be compiled by the CLI");"#,
-        ),
-    ];
-    for command in [
-        "exact check linux",
-        "exact build linux --plan",
-        "exact dev linux --once",
-    ] {
-        let (answer, dir) = run(command, files);
-        assert_ne!(answer.exit_code, 0);
-        assert!(
-            answer
-                .findings
-                .iter()
-                .any(|d| d.message.contains("store.rs") && d.message.contains("toolchain")),
-            "{command} {:?}",
-            answer.findings
-        );
-        assert!(!dir.0.join("target/exact-linux").exists());
-    }
-}
-
-#[test]
-fn seeded_linux_rust_answers_require_the_current_inputs() {
-    let contract = include_str!("../../../apps/web-fixture/data/app.contract");
-    let manifest = include_bytes!("../../../apps/web-fixture/data/app.rust.json");
-    let entry = include_bytes!("../../../apps/web-fixture/data/rust/src/lib.rs");
-    let cargo = include_bytes!("../../../apps/web-fixture/data/rust/Cargo.toml");
-    let mut files: Vec<(&str, &[u8])> = vec![
-        ("app.contract", contract.as_bytes()),
-        ("app.json", manifest),
-        ("rust/Cargo.toml", cargo),
-        ("rust/src/lib.rs", entry),
-    ];
-    let refuse = |files: Files| {
-        for verb in ["check linux", "build linux --plan", "dev linux --once"] {
-            if !cfg!(all(target_os = "linux", target_arch = "x86_64")) && !verb.starts_with("check")
-            {
-                continue;
-            }
-            let (answer, dir) = run(&format!("exact {verb}"), files);
-            assert_ne!(answer.exit_code, 0);
-            assert!(
-                answer
-                    .findings
-                    .iter()
-                    .any(|f| f.message.contains("snapshot")),
-                "{verb} {:?}",
-                answer.findings
-            );
-            assert!(!dir.0.join("target/exact-linux").exists());
-        }
-    };
-    refuse(&files);
-    let raw = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../apps/web-fixture/data/rust/answers.json"),
-    )
-    .unwrap();
-    files.push(("rust/answers.json", &raw));
-    let (answer, dir) = run("exact check linux", &files);
-    assert_eq!(answer.exit_code, 0, "{:?}", answer.findings);
-    assert!(!dir.0.join("target").exists());
-    files.push(("app.ts", b""));
-    refuse(&files);
-    files.pop();
-    let changed = contract.replace("aaaaaabc", "new");
-    files[0].1 = changed.as_bytes();
-    refuse(&files);
-    files[0].1 = contract.as_bytes();
-    files[3].1 = br#"compile_error!("must not compile");"#;
-    refuse(&files);
+    assert_eq!(out.result["tests"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -1046,6 +728,228 @@ exact-data-seam={path="../../sdk/data/seam"}"#;
             b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries);",
         ),
     ]
+}
+
+const LIVE_APP: &[u8] = br#"{"app":{"id":"org.example.live","name":"Live"},"rust":{"module":{"package":"sample-logic"}}}"#;
+const LIVE_QUERY: &[u8] = br#"component App:
+  state page = 1
+  resource count = articles(page) as shape number
+  view:
+    text count.toString()
+"#;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn live_rust_queries_need_a_standalone_ios_preview() {
+    use exact_apple_tool::build::resident::{InteractiveHost, Resident};
+    let app = super::Scratch::new(&live_files(LIVE_QUERY, LIVE_APP));
+    let preview = || Resident::preflight_interactive("dev", &app.0).unwrap().host;
+    assert!(
+        matches!(preview(), InteractiveHost::Standalone(reason) if reason.contains("rust.module.package"))
+    );
+    std::fs::write(
+        app.0.join("app.ts"),
+        "export function articles(page: number) { return page }",
+    )
+    .unwrap();
+    assert!(matches!(preview(), InteractiveHost::Resident));
+}
+
+#[test]
+fn live_rust_queries_refuse_a_data_actor_with_or_without_a_source_map() {
+    let manifest = br#"{"app":{"id":"org.example.live","name":"Live"},"rust":{"module":{"package":"sample-logic"}},"dataActor":{"scope":"session-reset","sources":["articles"]}}"#;
+    let files = live_files(LIVE_QUERY, manifest);
+    let (android, _) = run("exact check android", &files);
+    assert!(
+        android
+            .findings
+            .iter()
+            .any(|d| d.message.contains("dataActor") && d.message.contains("articles")),
+        "{:?}",
+        android.findings
+    );
+    let (out, app) = run("exact check macos", &files);
+    assert!(
+        out.findings.iter().any(|d| d.message.contains("dataActor")),
+        "{:?}",
+        out.findings
+    );
+    let plan = contract::compile(std::str::from_utf8(LIVE_QUERY).unwrap()).unwrap();
+    let config = exact_macos::MacosAppConfig::load(&app.0).unwrap();
+    let error = exact_macos::calls::compile(&plan, &app.0, &config, false, false).unwrap_err();
+    assert!(error.contains("dataActor"), "{error}");
+}
+
+#[test]
+fn live_rust_queries_allow_sends_only_to_other_providers() {
+    let source = r#"api desk:
+  url "https://example.com"
+  source save(page: number) -> number:
+    post "/save"
+    body json
+component App:
+  state page = 1
+  resource count = articles(page) as shape number
+  mutation saved as shape number
+  action save:
+    send saved = desk.save(page)
+  view:
+    button count.toString() press=save
+"#;
+    let builtin = br#"component App:
+  state draft = ""
+  resource count = articles(1) as shape number
+  mutation result as shape RangeResult
+  action insert(range: TextRange):
+    send result = commitTextRange(range=range, replacement=some("x"))
+  view:
+    column:
+      text count.toString()
+      textarea id="note" aria-label="Note" placeholder="Note" bind=draft selectionchange=insert
+"#;
+    for command in [
+        "exact check ios",
+        "exact check macos",
+        "exact check android",
+    ] {
+        let bad = source.replace("desk.save(page)", "articles(page)");
+        let (out, _) = run(command, &live_files(bad.as_bytes(), LIVE_APP));
+        assert!(
+            out.findings
+                .iter()
+                .any(|d| d.message.contains("can only answer resource queries")),
+            "{command}: {:?}",
+            out.findings
+        );
+        let (out, _) = run(command, &live_files(source.as_bytes(), LIVE_APP));
+        assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
+    }
+    for command in ["exact check ios", "exact check macos"] {
+        let (out, _) = run(command, &live_files(builtin, LIVE_APP));
+        assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
+    }
+}
+
+#[test]
+fn live_rust_queries_require_a_linked_provider() {
+    let mut files = live_files(LIVE_QUERY, LIVE_APP);
+    for host in ["ios", "macos", "android"] {
+        let (pack, _) = run(&format!("exact check {host} --host-pack pack"), &files);
+        assert_ne!(pack.exit_code, 0);
+        if host == "android" {
+            assert_eq!(pack.findings.len(), 1, "{:?}", pack.findings);
+        }
+        assert!(
+            pack.findings
+                .iter()
+                .any(|d| d.message.contains("rust.module.package")
+                    && d.message.contains("standalone")),
+            "{:?}",
+            pack.findings
+        );
+    }
+
+    let mut drawing = files.clone();
+    let logic = drawing.last_mut().unwrap();
+    assert_eq!(logic.0, "logic/src/lib.rs");
+    logic.1 = b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries);exact_logic_abi::export_draw!(sample_data::Queries);";
+    for (command, files) in [
+        ("exact check android", &files),
+        ("exact check android", &drawing),
+        ("exact check macos", &files),
+        ("exact check ios", &files),
+        ("exact check ios", &drawing),
+        ("exact build ios --sdk simulator --plan", &files),
+    ] {
+        let (answer, dir) = run(command, files);
+        assert_eq!(answer.exit_code, 0, "{command}: {:?}", answer.findings);
+        assert!(!dir.0.join("target").exists());
+        if command.contains("build") {
+            assert_eq!(answer.result["build_mode"], "local-xcode");
+        }
+    }
+    let (mac, _) = run("exact check macos", &drawing);
+    assert_ne!(mac.exit_code, 0);
+    let refused = |d: &exact_diag::Diagnostic| d.message.contains("cannot show its canvas");
+    assert!(mac.findings.iter().any(refused), "{:?}", mac.findings);
+    let (store, _) = run(
+        "exact build ios --release --profile app-store --plan",
+        &files,
+    );
+    assert!(store.findings.iter().any(|d| {
+        d.message.contains("rust.module.package need a") && d.message.contains("`--release`")
+    }));
+    let without = |folder: &str| -> Vec<_> {
+        let kept = files.iter().filter(|(name, _)| !name.starts_with(folder));
+        kept.copied().collect()
+    };
+    let (missing, _) = run("exact check android", &without("logic/"));
+    assert!(
+        missing.findings.iter().any(|d| [
+            "rust.module.package",
+            "sample-logic",
+            "articles",
+            "app.ts"
+        ]
+        .iter()
+        .all(|part| d.message.contains(part))),
+        "{:?}",
+        missing.findings
+    );
+    let (mac, _) = run("exact check macos", &without("logic/"));
+    assert_ne!(mac.exit_code, 0);
+    assert!(
+        mac.findings.iter().all(|d| d.message.contains("/logic")),
+        "{:?}",
+        mac.findings
+    );
+    let app = super::Scratch::new(&files);
+    std::fs::create_dir(app.0.join("app.ibc")).unwrap();
+    let ios = exact_cli::run(&["check".into(), "ios".into()], &app.0);
+    assert!(
+        ios.findings
+            .iter()
+            .any(|d| d.message.contains("app.ibc directory")),
+        "{:?}",
+        ios.findings
+    );
+    let mut fixed = files.clone();
+    fixed.push(("rust/Cargo.toml", b""));
+    let (android, _) = run("exact check android", &fixed);
+    assert!(
+        finding(&android, "rust.module.package").is_none(),
+        "{:?}",
+        android.findings
+    );
+    // An app without queries still builds on the host pack that the command names.
+    let mut still = files.clone();
+    still[0].1 = b"component App:\n  view:\n    text \"hello\"\n";
+    let (plain, _) = run("exact check android --host-pack pack", &still);
+    assert_eq!(plain.exit_code, 0, "{:?}", plain.findings);
+    let (host, _) = run("exact build ios --host-pack missing --plan", &still);
+    assert!(
+        host.findings.iter().any(|d| d.message.contains("missing")),
+        "{:?}",
+        host.findings
+    );
+    files.last_mut().unwrap().1 = b"exact_logic_abi::export!(other::Queries,other::Queries);";
+    for command in [
+        "exact check ios",
+        "exact check macos",
+        "exact check android",
+    ] {
+        let (answer, _) = run(command, &files);
+        assert_ne!(answer.exit_code, 0, "{command}");
+        assert!(
+            answer
+                .findings
+                .iter()
+                .any(|d| d.message.contains("logic/src/lib.rs")
+                    && d.message.contains("sample-logic")),
+            "{:?}",
+            answer.findings
+        );
+    }
 }
 
 #[test]
@@ -1134,6 +1038,17 @@ component App:
             run(&format!("{plan} --build-number 1"), &files).0.exit_code,
             0
         );
+        let plan = "exact build linux --plan";
+        let mut own = files.clone();
+        own.push(("data/Cargo.lock", b"version = 4\n"));
+        let (answer, _) = run(plan, &own);
+        assert!(answer.result["host"].get("app_lock").is_none());
+        // The folder of this test is in Exact's own workspace.
+        let manifest = [files[3].1, b"\n[workspace]\n"].concat();
+        own[3].1 = &manifest;
+        let (answer, _) = run(plan, &own);
+        let sha256 = "083791b01c1a67ae66aca99070c9ee48082d04307473d494376e6de7cf9a654a";
+        assert_eq!(answer.result["host"]["app_lock"], sha256);
     }
     files.push(("rust/answers.json", b"[]"));
     assert_ne!(run("exact check linux", &files).0.exit_code, 0);
@@ -1388,6 +1303,13 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
             assert!(!host["debian_depends"].as_str().unwrap().contains("webkit"));
             assert_eq!(out.result["signed"], false);
         }
+        let menu = source.replace("this session.\"", "this session.\" contextmenu=follow");
+        let mut asks = files.clone();
+        asks[0].1 = menu.as_bytes();
+        let (refused, _) = run(command, &asks);
+        assert_ne!(refused.exit_code, 0);
+        let findings = format!("{:?}", refused.findings);
+        assert!(findings.contains("has no context menus"), "{findings}");
         let sky = source.replace(
             "canvas surface=deck(train) width=120 height=80",
             "canvas surface=deck(train) width=120 height=80\n      canvas surface=sky(delay, train) width=120 height=80:\n        scroll width=120 height=80:\n          text \"Weather\"",
@@ -1489,5 +1411,20 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
             let (out, _) = run(command, &web);
             assert_eq!(out.exit_code, 0, "{:?}", out.findings);
         }
+    }
+}
+
+#[test]
+fn fmt_reports_character_columns_in_both_places() {
+    for label in ["éé", "🪴"] {
+        let source = format!("component App:\n  view:\n    text \"{label}\" @\n");
+        let (out, _) = run("exact fmt", &[("app.contract", source.as_bytes())]);
+        let range = out.findings[0].range.as_ref().unwrap();
+        assert_eq!(&source[range.start..range.end], "@");
+        assert_eq!(range.column, 13 + label.chars().count());
+        assert!(
+            out.text.starts_with(&format!("3:{} ", range.column)),
+            "{out:?}"
+        );
     }
 }

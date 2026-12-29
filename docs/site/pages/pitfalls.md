@@ -1,0 +1,509 @@
+# Pitfalls
+
+Each entry starts with what you see, then gives the cause and the fix. Most of these apps pass `exact check`, so look here when an app builds but does something you didn't expect. For an error or a warning with an ID, run `exact explain <id>` or look it up in the [compiler diagnostics](../../@main/contract/reference/DIAGNOSTICS.md).
+
+- [Layout](#layout): titles, photos, overlays and safe areas
+- [Lists and scrolling](#lists-and-scrolling): row state, scrolling to a row and lists on the web
+- [Native presentation and navigation (iOS)](#native-presentation-and-navigation-ios): the navigation bar, Back and sheets
+- [Actions](#actions): timers, failed actions and child state
+- [Input](#input): dialogs, Enter, text fields and keys
+- [Drag handles](#drag-handles): photos that don't move or spring back
+- [Access hatches](#access-hatches): UIKit code behind an element
+- [Websites](#websites): what the static web build refuses
+- [Driving and testing](#driving-and-testing): what a test can't see
+
+For a Rust game, see [Game pitfalls](game-pitfalls.md). To bring an app from another platform, see [Port a mobile app](porting.md).
+
+## Layout
+
+### A long title pushes its neighbour off the row
+
+A flex item is at least as wide as its content. With `flex=1` on a `column`, a title inside it that can't wrap keeps its full width and moves the time past the edge. Add `min-width=0` to the `column`.
+
+```contract
+component App:
+  view:
+    row width="100%" gap=8:
+      column flex=1 min-width=0:
+        text "A long title that ends in an ellipsis" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      text "12:00"
+```
+
+### A photo squeezes out the column beside it
+
+An `image` with no size takes the size of its file, so a photo 900 pixels wide makes its column at least that wide. Give the image a size, set `min-width=0` on its column and let `object-fit` crop it.
+
+```contract
+component App:
+  view:
+    row width="100%" height=160 gap=8:
+      column flex=1 min-width=0:
+        image "https://example.com/photo.jpg" alt="The lake at dawn" width="100%" height="100%" object-fit="cover"
+      column flex=1:
+        text "The lake at dawn"
+```
+
+The same happens downwards. In a `column` with a fixed height, a child with `flex=1` stays at least as tall as the photo in it, even if the photo has `height="100%"`. Set `min-height=0` on that child to keep the caption in view.
+
+```contract
+component App:
+  view:
+    column width=300 height=300:
+      column flex=1 min-height=0:
+        image "https://example.com/portrait.jpg" alt="The lake at dawn" width="100%" height="100%" object-fit="cover"
+      text "The lake at dawn"
+```
+
+`exact test` doesn't decode images, so `expect layout` can pass while the photo covers the row on a phone.
+
+### Icons in a row have different heights
+
+A `symbol:` image with no size is about as tall as its text. In a native app a few tall symbols, such as `symbol:share`, stick out by a few points and push the label below them down. Give every symbol in the row the same `width` and `height`.
+
+### A background hides the text in front of it
+
+An element with `position="absolute"` is drawn above siblings that have no `position`, even siblings that come later in the file. Set `position="relative"` on the text.
+
+```contract
+component App:
+  view:
+    box position="relative" height=80:
+      box position="absolute" inset=0 background-color="-exact-system-orange"
+      text "Sale ends today" position="relative"
+```
+
+### An overlay covers the whole screen
+
+`position="absolute"` with `inset=0` fills the nearest ancestor that has a `position`. When no ancestor has one, that is the whole screen. Set `position="relative"` on the card or row that the overlay belongs to.
+
+### An element with `flex=0` is as narrow as its longest word
+
+`flex=0` starts from a size of zero, as in CSS, so `width=120` has no effect and a button that reads “Copy result” puts each word on its own line. With `flex="none"` the element keeps its `width`, or the width of its text when it has none.
+
+### A full-width box is wider than its parent
+
+Padding is added to a `width` of `100%`. A box with `padding=20` is 340 wide in a parent of 300. So is a text field, and a button with its own background or border, but a native button includes its padding. Add `box-sizing="border-box"`. The compiler warns with `lower-width-padding`.
+
+### A scroll area doesn't scroll
+
+A `scroll` directly inside a bounded `column` scrolls on its own. When a flex wrapper `column` sits between the bounded container and the `scroll` (such as a screen component's root `column` with `flex=1`), that wrapper is at least as tall as its content and stops the `scroll` from scrolling. Add `min-height=0` to the wrapper `column`. The compiler warns about this layout with `lower-scroll-grows`.
+
+### A safe-area inset is zero inside a route
+
+On iOS and Android, the default `viewport-fit="auto"` lays out routes inside the safe area and leaves `env(safe-area-inset-top)` at 0. Omit extra padding on an ordinary route. To draw behind the bars and read the [window insets](styles.md#safe-areas-and-layout-regions) with `env()`, set `viewport-fit="cover"` on the root element. `env()` measures the window, so it leaves out the navigation bar that a route's `header` makes. To start a route's content below that bar, write `padding-top="var(--exact-safe-area-inset-top)"` on the route.
+
+On native hosts, `var(--exact-safe-area-inset-top)` measures the remaining overlap at this box. It reads zero if the route has already cleared the bar, the box is below the safe edge or a `scroll` above it has taken the inset. To supply your own top padding, set `-exact-safe-area-ignore="container top"` on the route. The web ignores this setting and inherits the inset from the document unless a box overrides it. In a test, `prefer safe-area "47 0 34 0"` sets the top inset to 47 and the bottom to 34.
+
+For a feed that scrolls under a floating bar and the status bar, put `-exact-safe-area-ignore="container top"` on the [document scroller](navigation.md#going-back) itself. This lets the feed add the window inset once with `env(safe-area-inset-top)`, even inside a horizontal carousel.
+
+```contract
+component App:
+  view:
+    main viewport-fit="cover" width="100%" height="100%":
+      header position="relative" z-index=2 background-color="transparent"
+        padding-top="var(--exact-safe-area-inset-top)"
+        margin-bottom="calc(-64px - var(--exact-safe-area-inset-top))"
+        view margin="8px 12px" height=48 border-radius=24 background-color="#FF000080"
+      scroll document width="100%" height="100dvh" position="relative"
+        -exact-safe-area-ignore="container top"
+        column width="100%" min-height="100dvh"
+          padding-top="calc(env(safe-area-inset-top) + 64px)"
+          view height=280 background-color="#00CC88"
+          view height=1400 background-color="#1166FF"
+```
+
+The bar and its two 8px margins take 64px. The negative margin lets the scroller start at the top of the window. The first row starts below the bar and scrolls under it. Keep the header transparent and paint only the bar. In mobile Safari a full-width background touching the top edge can also colour the status bar.
+
+## Lists and scrolling
+
+### A row's state moves to another row
+
+A `for` keeps each row's state by its `key`. If the key is the row's position, removing the first row gives its state to the row that takes its place. Use a value that stays with the record, such as its ID. The compiler warns with `lower-key-position`.
+
+```contract
+component App:
+  state items: string[8] = ["Milk", "Eggs", "Bread"]
+  action removeFirst:
+    items = items.slice(1)
+  view:
+    column:
+      button "Remove the first" press=removeFirst
+      for item in items key=item:
+        Item(name=item)
+
+component Item(name: string):
+  state likes = 0
+  action like:
+    likes = likes + 1
+  view:
+    button `${name}: ${likes}` press=like
+```
+
+### "Back to top" works only once
+
+`scrollTop=y` moves the scroller when `y` changes. After the person scrolls by hand, `y` is still 0, so setting it to 0 again does nothing. Call `scrollIntoView` in the action, which moves the scroller every time.
+
+### Scrolling to a row does nothing
+
+A virtualized list draws only the rows near the screen, so `scrollIntoView("row-80")` finds no element when row 80 isn't drawn. Pass the list's `id` and the row's key.
+
+```contract
+component App:
+  state rows: number[200] = range(200)
+  action jump:
+    scrollIntoView("rows", 80)
+  action top:
+    scrollIntoView("rows", 0)
+  view:
+    column:
+      button "Go to row 80" press=jump
+      button "Back to top" press=top
+      list id="rows" virtualized=true height=300:
+        for r in rows key=r:
+          row height=48:
+            text `Row ${r}`
+```
+
+### A list row's `delete` passes on iOS and fails on the web
+
+The web, Linux and Windows refuse `delete` on a row or a [card](interactions.md#let-people-swipe-a-card-to-delete-it). For an app that ships to those hosts, give each one a Delete button. [Long and grouped lists](interactions.md#long-and-grouped-lists) shows what each host draws.
+
+### Rows in a closed dialog still use memory
+
+A closed `dialog` keeps its content, so a `for` inside it makes every row before anyone opens it. Put the rows under an `if` on a state that the opening action sets, and clear the state in the dialog's `close` action.
+
+## Native presentation and navigation (iOS)
+
+### The navigation bar has no title
+
+Place the `header` first inside the element with the route's `navigationKey`. A document `head` can precede it. With a banner above the `header`, the bar shows the Back button alone and the title is drawn in the page. The app compiles without a warning. Put the banner after the `header`.
+
+```contract
+routes nav:
+  home "/":
+    note "/note"
+  notfound render=build
+
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            header:
+              text "Notes" role="heading" aria-level=1
+            link "Open the note" href=path("note")
+        if e.name == "note":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            header:
+              text "Shopping" role="heading" aria-level=2
+            text "You are offline" role="status"
+            text "Milk, eggs"
+```
+
+If the `header` is inside another `column`, the bar loses its title in the same way. The compiler reports that case with `lower-header-nested`.
+
+To turn both mistakes into errors, write `header requires="navigation-bar":`. If something comes before the `header` in its route or is around it, `exact check` then refuses the app with `lower-route-bar`, and the message says what is in the way. See [what a header becomes](navigation.md#what-a-header-becomes).
+
+### Two screens are drawn on top of each other
+
+The root names the screen on top with ``navigationKey=`${top(nav).id}` ``, and each screen needs its own entry's ID to match it. A fixed key such as `navigationKey="note"` never matches. iOS then draws the new screen over the bar and the content of the one below. Use `` `${e.id}` `` for each screen in `stack(nav)`. The compiler warns with `lower-navigation-key`.
+
+### Buttons push the title out of the bar
+
+With four buttons in the `header`, an iPhone draws all four and leaves out the title. Keep the main action in the bar and move the others to a [menu](interactions.md#dialogs-menus-and-sheets).
+
+### Back ignores the Cancel button
+
+`navigationBack` takes the `id` of a control, not the name of an action or a `testId`. The control must also be enabled and in the active route or outside every route. Otherwise Back falls back to the root's `navigate` handler, or to the router's Back, and skips your action. Give the button the ID, as in `button id="close" press=cancel`, and write `navigationBack="close"` on the root. The compiler warns when no element has that ID (`lower-navigation-back-id`).
+
+### A box with `role="dialog"` doesn't open as a sheet
+
+`role="dialog"` or `role="alertdialog"` on a `box` or `column` is only a label: the element is drawn in place with no iOS sheet, no Escape to close it, and no focus kept inside it. For a form or editor, use a route with `modal`. For a confirmation of text and buttons, use `dialog role="alertdialog"` opened with `showModal`. The compiler warns with `lower-dialog-role`.
+
+### `replace` leaves the first screen open
+
+The first screen in a stack stays its root route, so `replace` with another route changes nothing there. The compiler warns with `lower-replace-root`. [Give the first route a guard](#reset-still-shows-back) that opens the other route.
+
+### `reset` still shows Back
+
+In an app without `tab` lines, the first route in the table is the bottom of every stack. `reset(nav, "/done")` opens `done` on top of it, so `depth(nav)` is 2 and iOS shows a Back button, in an empty bar if the screen has no header. For a sign-in or onboarding screen with no way back, give the first route a guard that refuses it for now:
+
+```contract
+routes nav:
+  home "/" Home:
+    when welcomed else redirect welcome
+  welcome "/welcome" Welcome
+  notfound render=build
+
+component App:
+  state welcomed = false persist
+  provide:
+    finish
+  action finish:
+    welcomed = true
+    nav = reset(nav, "/")
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%":
+      outlet
+
+component Home:
+  view:
+    h1 "Home"
+
+component Welcome:
+  inject:
+    finish: action()
+  view:
+    column gap=8 padding=16:
+      h1 "Welcome"
+      button "Start" press=finish testId="start"
+```
+
+While `welcomed` is false, `welcome` has no Back button and `home` draws nothing. [A sign-in](sign-in.md#show-screens-only-to-signed-in-people) works the same way.
+
+## Actions
+
+### The app shows the wrong component
+
+Exact opens the first component in the file. If you put a helper above `App`, the app opens with just the helper on screen, and tests fail to find controls in `App`. Move the root component above the helper. The compiler warns with `lower-unshown-app` when nothing shows `App`, or a component of another name that uses the first one.
+
+### A counter of elapsed time stands still
+
+`performanceNow()` in a `derive` or a view is read again only when something else changes. Passing time changes nothing by itself. Store the time in state from a timer.
+
+```contract
+component App:
+  state seconds = 0
+  task beat mount:
+    every(1000, tick)
+  action tick:
+    seconds = seconds + 1
+  view:
+    text `${seconds} s`
+```
+
+`every(1000, tick)` first runs after one second, not when the screen opens. Set the starting value in the state's declaration. See [Timers](contract.md#timers) for tasks that stop and start.
+
+### A press changes nothing
+
+When an action fails partway, Exact undoes every write it made and keeps the state from before the press. Two causes compile without an error. One is a number that isn't finite, such as the result of `0 / 0`. The other is more than 65,536 list steps in one action, or in a derive that its writes change. Check a divisor before you divide, and give a list a maximum length, as in `state items: Item[256] = []`. [Evaluation limits](contract.md#evaluation-limits) explains the count.
+
+### A list updates on the web and not on a phone or a Mac
+
+With many rows, a page that works on the web can keep its old rows on iOS, macOS, Android, Linux or Windows, or show the message meant for a failed request. One evaluation there may take at most 65,536 list steps, and a refused update also makes `failed(x)` true for the resource whose reply caused it. `exact check` names the place in a `lower-termination-bound` warning, and a development page on the web prints `IterationLimit` in the browser console. When a reply passes the limit, `exact test` warns once for each value, with its line. The iOS development host and Android log it with `IterationLimit` in the message: press `l` in `exact dev ios`, or run `adb logcat -s Exact:W`. `exact dev macos` prints it in the terminal. A released app says nothing to the person or to you. [Evaluation limits](contract.md#evaluation-limits) shows how to write it with fewer steps.
+
+### A child component starts again when it comes back
+
+A child's state belongs to its place in the view. When an `if` hides the child and shows it again, the engine starts its state from the declared values. A child that declares a [`task`](contract.md#timers) keeps its state, and the static web build can keep it for any child. If a value must survive that, keep it in the screen that holds the child and pass it down. Keep a form's text in [the form's own screen](forms.md) and not in the root, where the next person finds it. If a value must start again, set it in the action that shows the child.
+
+## Input
+
+### Save works but the dialog stays open
+
+The Save button below stores the name and clears the draft. Clearing the draft also disables the button, and a disabled button's `command="close"` doesn't run. Close the dialog from the action.
+
+```contract
+component App:
+  state draft = ""
+  state saved = ""
+  action edit(v: string):
+    draft = v
+  action save:
+    if draft != "":
+      saved = draft
+      draft = ""
+      close("rename")
+  view:
+    column:
+      button "Rename" command="show-modal" commandfor="rename"
+      if saved != "":
+        text `Saved as ${saved}`
+      dialog id="rename" aria-label="Rename":
+        input value=draft input=edit submit=save aria-label="Name"
+        button "Save" press=save disabled=(draft == "")
+        button "Cancel" commandfor="rename" command="close"
+```
+
+### Enter in a dialog doesn't save
+
+Enter in a text field runs the field's `submit` action. It doesn't press the Save button beside it. Give the field the same action as the button, as `submit=save` does above, and check the value in the action because Enter runs it even when the button is disabled.
+
+### A value updates only after leaving the field
+
+`change` on a text field runs when the person commits the text, such as by leaving the field. Use `input` for a value that must follow each key, such as a search. `exact test` hides this mistake because its `type` step runs `change` at once.
+
+### A key or a hold does nothing on a phone
+
+A software keyboard sends no `keydown` from a field on Android, and only a hardware keyboard sends one on iOS. iOS does not accept `pointerdown`. Give every action a button and treat keys as shortcuts. For a hold, use `longpress`, or [`pointerdown` on Android](interactions.md#track-one-hold). [Interactions across hosts](interactions.md#gestures-and-pointer-events) lists the events that each host sends.
+
+## Drag handles
+
+### The photo doesn't move
+
+A handle is only as large as its content. If its child has a `height` of `100%`, the handle's own height is 0 and no touch can land on it. Give the element that has `transformDragFor` a `width` and a `height`.
+
+```contract
+component Photo:
+  state x = 0
+  state y = 0
+  state zoom = 1
+  state clipWidth = 0
+  action measure(cw: number, ch: number, pw: number, ph: number):
+    clipWidth = cw
+  action place(nx: number, ny: number, scale: number, vx: number, vy: number, vscale: number):
+    x = nx
+    y = ny
+    zoom = scale
+  view:
+    column width="100%" height=240 overflow="hidden" padding=0 border-width=0:
+      column id="photo" width="100%" height="100%" box-sizing="border-box" padding=0 border-width=0:
+        translate=`${x}px ${y}px`
+        scale=zoom
+        column transformDragFor="photo" transformgeometry=measure transformrelease=place touch-action="none" width="100%" height="100%" aria-label="Move the photo":
+          box width="100%" height="100%" background-color="AccentColor"
+```
+
+### The photo springs back when released
+
+During the drag, the host moves the photo itself. On release, it returns to the values in state. Save `x`, `y` and the scale in the `transformrelease` action, as `place` does above. If you leave one out, that value goes back.
+
+### Dragging one photo moves them all
+
+Rows that share one `x` and `y` move together after a release. Keep each photo's position in its own state, and mount `transformDragFor` only for the active photo (for example, in a detail view or on one selected row). When several targets mount `transformDragFor` handles at once, the compiler warns with `lower-transform-drag-owners` because only the first valid target owns the drag and other targets' handles can stay inactive.
+
+### A second finger on another handle does nothing
+
+A photo follows one handle at a time. While a finger holds one of its handles, the others do nothing until that finger lifts.
+
+### A drag passes the Android check and fails the iOS check
+
+Give the target a unique literal `id` that matches `transformDragFor`. If no ancestor matches, two ancestors share the ID or the ID is built from a value such as ``id=`photo-${name}` ``, `exact check ios` and `exact check web` refuse the handle while `exact check android` and `exact check macos` pass. The web also checks for duplicate IDs outside the chain of ancestors.
+
+Try the gesture on each host. macOS accepts the handle but doesn't deliver the drag, and Linux refuses this example. See [Drag handles](motion.md#drag-handles).
+
+## Access hatches
+
+A hatch gives your Swift code the UIKit view behind a Contract element. You mark the element with `hatch="glow"`, list the word under [`hatches` in `app.json`](../../@main/contract/reference/APP-JSON.md) and handle it in `modules/apple/`.
+
+```contract
+component App:
+  view:
+    main padding=24:
+      box hatch="glow" data-tint="orange" padding=16:
+        text "Glow"
+```
+
+```json app.json
+{
+  "app": { "id": "org.example.glow", "name": "Glow" },
+  "hatches": { "glow": ["ios"] },
+  "data": ["tint"]
+}
+```
+
+```swift
+import UIKit
+
+let exactModule: ExactModule.Type = Glow.self
+
+final class Glow: ExactModule, ExactHatchProvider {
+  func updateHatch(_ name: String, view: UIView, data: [String: String]) {
+    guard name == "glow" else { return }
+    let color: UIColor = data["tint"] == "orange" ? .orange : .systemBlue
+    view.backgroundColor = color
+    view.layer.shadowColor = color.cgColor
+    view.layer.shadowOpacity = 0.8
+    view.layer.shadowRadius = 12
+  }
+
+  func endHatch(_ name: String, view: UIView) {
+    guard name == "glow" else { return }
+    view.backgroundColor = nil
+    view.layer.shadowOpacity = 0
+  }
+}
+```
+
+### The hatch does nothing
+
+If no Swift file is in `modules/apple/`, or if `updateHatch` skips `name`, the app draws the plain element and reports no error. If a Swift file is present and `exactModule` doesn't conform to `ExactHatchProvider`, iOS refuses the hatch at run time. A `hatch` word used in Contract without an entry under `hatches` in `app.json` fails the build with `bake-undeclared-hatch`. Every hatch word goes to your one `exactModule` class, so check `name` before changing the view.
+
+### The web refuses a hatch that works on iOS
+
+`"hatches": ["glow"]` claims an adapter on every host, and the web and Linux refuse the app because they have none. List only the hosts that handle the word, as in `{ "glow": ["ios"] }`. The other hosts then draw the element as written.
+
+### `exact dev ios` refuses the Swift file
+
+The `exact dev ios` of an installed toolchain reports `dev.refused` because the prebuilt development host can't load Swift files from `modules/apple/`. Install the CLI from an Exact checkout on a Mac with Xcode, and `exact dev ios` [links the whole app](platforms/ios.md#link-the-whole-app-from-a-checkout) with your hatch. In the app folder, `exact build ios --sdk simulator` (or `exact build ios --sdk device --unsigned` to sign separately) also [links the whole app](platforms/ios.md#build-the-app) when you leave out `--host-pack` and `--profile app-drop`.
+
+No build accepts a hatch with Swift in `modules/apple/` in an app that uses a collection, draws a canvas or declares `surfaces` or `worlds`.
+
+### A change to the view stays after the hatch ends
+
+`updateHatch` runs again each time the element's data changes, and `endHatch` runs when the element loses the hatch or leaves the screen. Exact doesn't undo your changes to the view. Write `updateHatch` so that running it twice has the same result as once, and reverse each change in `endHatch`.
+
+## Websites
+
+### Buttons made by a loop are refused
+
+`web.repeated-active-site` names a button or a changing text in a `for` loop on a site that lists its pages in `web.url_states`. The script of such a page can't distinguish the rows. Write each button out, and move a text that is the same in each row out of the loop. Other sites accept both.
+
+### Markdown shows its `##` and `**`
+
+On a page with `web_live_markdown`, one link in a changing `text` with `markup="markdown"` leaves the whole text as it was written, while native apps format it. To format such a text, add `markdown-links` to the `data` list of `app.json` and write `data-markdown-links="true"` on the `text`. The console of a development page names this cause.
+
+If only the end of a long text shows its source, the text is over the limit of 64 KiB of UTF-8, where a curly quote or a dash takes three bytes. See [Preview a selected Markdown document](../../@main/web/DATA.md#preview-a-selected-markdown-document).
+
+### A route has no page
+
+Add `render=build` to each route with a fixed path so the web build writes its HTML file. If you declare a `notfound` route, it also needs `render=build`. If you omit the route, Exact writes a default 404 page.
+
+```contract
+routes nav:
+  home "/" Home render=build
+  about "/about" About render=build
+  notfound render=build
+
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+
+component Home:
+  view:
+    link "About" href=path("about")
+
+component About:
+  view:
+    text "About us"
+```
+
+## Driving and testing
+
+### A layout test passes and the screen looks wrong
+
+`exact test` has no host. It measures text in a monospace font and gives an image no size, so text wraps at different places and a photo takes no space. Use `expect layout` for sizes that your styles set, and look at the screen on each host for the rest.
+
+### `exact check` passes and a control is missing
+
+`exact check` without a host checks the language and the hosts that `app.json` names under `host`. If the check passes, it lists any hosts that it left out. One of those can still refuse a control, as Android and Windows do with `input type="color"`.
+
+Name each host you ship, as in `"host": {"web": {}, "linux": {}}`, or check one with `exact check linux`. Then compare your controls with [Which control each host draws](controls.md#which-control-each-host-draws).
+
+### A browser test reports `unknown`
+
+`exact test web` accepts only some steps:
+
+- **At launch:** `at`, `size`, `epoch`, `time-zone`, `locale`, `stored NAME JSON`, `before data`, and `prefer` with `prefers-color-scheme`, `prefers-reduced-motion` or `pointer`.
+- **After launch:** `tap` in every form but `mediasession` and `midi`, `scroll`, `type`, `pick`, `burst`, `back`, `answer events` for a stream in `event_streams`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `remember layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and screenshot comparisons.
+
+It checks the whole case before opening a browser. If any step is unsupported, such as `rotate` or an `emit` in a `burst`, the case is `unknown` and no steps run. A `stored` line also makes the case `unknown` in an app with web sign-in. `answer events` or `expect sent` for a stream of a local module or a standard package also makes the case `unknown`, because the browser runs the module itself and counts only mutation sends. Run that test with plain `exact test`. See [Run a file in a browser](testing.md#run-a-file-in-a-browser).
+
+### A resource stays pending in a test
+
+`exact test` sends no HTTP requests. Put `answer fetch` before the request it should match. For a resource that loads at launch, put the rule above the first test. If you use `before data` to check the loading screen, follow that check with `clock data` to deliver the reply. A rule added after the request affects only future requests. See [Answer requests](testing.md#answer-requests).

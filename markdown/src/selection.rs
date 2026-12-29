@@ -15,34 +15,44 @@ pub struct Selection {
     pub mixed: bool,
     /// The common link target, or empty when there is none or it is mixed.
     pub link: String,
-    /// Space-separated command names unavailable in a fenced code block.
+    /// Space-separated names of commands that the selection refuses, because it
+    /// touches a fenced code block or has several ranges.
     pub unavailable: String,
 }
 
-fn block_formats(kind: &BlockKind, quote: u8) -> Vec<String> {
-    let mut out = match kind {
-        BlockKind::Heading(n) => vec![format!("heading{n}")],
-        BlockKind::Bullet => vec!["bullet".into()],
-        BlockKind::Ordered => vec!["ordered".into()],
-        BlockKind::Task(_) => vec!["task".into()],
-        BlockKind::Code | BlockKind::Fence => vec!["codeblock".into()],
-        _ => vec![],
-    };
-    if quote > 0 {
-        out.push("quote".into());
+pub(crate) const UNAVAILABLE_IN_CODE: &str =
+    "bold italic code strike link heading bullet ordered task quote footnote figure toggleTask";
+
+fn block_kind_name(kind: &BlockKind) -> Option<&'static str> {
+    const H: [&str; 6] = [
+        "heading1", "heading2", "heading3", "heading4", "heading5", "heading6",
+    ];
+    match kind {
+        BlockKind::Heading(n @ 1..=6) => Some(H[*n as usize - 1]),
+        BlockKind::Bullet => Some("bullet"),
+        BlockKind::Ordered => Some("ordered"),
+        BlockKind::Task(_) => Some("task"),
+        BlockKind::Code | BlockKind::Fence => Some("codeblock"),
+        _ => None,
     }
-    out
 }
+
+/// Commands that need a single selection.
+const ONE_RANGE: &str = "link heading bullet ordered task quote codeblock footnote figure indent \
+    outdent toggleTask";
 
 type Sample<'a> = (u8, &'a str, &'a Block);
 
-pub(crate) fn samples<'a>(source: &str, sel: &B, a: &'a Analysis) -> Vec<Sample<'a>> {
+/// `blank` samples a block even where the selection holds none of its text.
+/// Code always counts, because it refuses inline formats.
+pub(crate) fn samples<'a>(source: &str, sel: &B, a: &'a Analysis, blank: bool) -> Vec<Sample<'a>> {
     let mut samples = Vec::new();
     let mut spans = a.spans.iter().peekable();
     let mut hidden = a.hidden.iter().peekable();
-    for b in &a.blocks {
-        if b.range.start > sel.end || b.range.end < sel.start {
-            continue;
+    let first_block = a.blocks.partition_point(|b| b.range.end < sel.start);
+    for b in &a.blocks[first_block..] {
+        if b.range.start > sel.end {
+            break;
         }
         if sel.is_empty() {
             let mut flags = 0;
@@ -86,7 +96,8 @@ pub(crate) fn samples<'a>(source: &str, sel: &B, a: &'a Analysis) -> Vec<Sample<
                 }
             }
         }
-        if samples.len() == count && b.range.start < sel.end && sel.start < b.range.end {
+        let counted = blank || matches!(b.kind, BlockKind::Code | BlockKind::Fence);
+        if counted && samples.len() == count && b.range.start < sel.end && sel.start < b.range.end {
             samples.push((0, "", b));
         }
     }
@@ -96,21 +107,47 @@ pub(crate) fn samples<'a>(source: &str, sel: &B, a: &'a Analysis) -> Vec<Sample<
 /// Read common formatting and link facts at a source-relative UTF-16 selection.
 /// Mixed selections report only common formats, and a mixed link has no target.
 pub fn selection(source: &str, selection: Range) -> Selection {
-    let sel = Offsets::new(source).range8(selection);
-    let a = crate::style::analyze_selection(source, &sel);
-    let samples = samples(source, &sel, &a);
-    let Some(&(mut flags, mut link, first)) = samples.first() else {
+    selection_ranges(source, &[selection])
+}
+
+/// The same facts for several selections. Ranges without text do not count,
+/// and only inline formats stay available.
+pub fn selection_ranges(source: &str, selections: &[Range]) -> Selection {
+    let offsets = Offsets::new(source);
+    let sels: Vec<B> = selections.iter().map(|s| offsets.range8(*s)).collect();
+    let (Some(start), Some(end)) = (
+        sels.iter().map(|s| s.start).min(),
+        sels.iter().map(|s| s.end).max(),
+    ) else {
         return Selection::default();
     };
-    let mut blocks = block_formats(&first.kind, first.quote);
+    let one = sels.len() == 1;
+    let a = crate::style::analyze_selection(source, &(start..end));
+    let samples: Vec<_> = sels
+        .iter()
+        .filter(|sel| one || !source[(*sel).clone()].trim().is_empty())
+        .flat_map(|sel| samples(source, sel, &a, one))
+        .collect();
+    let Some(&(mut flags, mut link, first)) = samples.first() else {
+        return Selection {
+            unavailable: if one { "" } else { ONE_RANGE }.into(),
+            ..Default::default()
+        };
+    };
+    let mut block_name = block_kind_name(&first.kind);
+    let mut quoted = first.quote > 0;
     let mut mixed = false;
     let mut fenced = false;
     let relevant = BOLD | ITALIC | CODE | STRIKE | LINK;
     for (style, target, block) in samples {
         if block.kind != first.kind || block.quote != first.quote {
-            let names = block_formats(&block.kind, block.quote);
-            mixed |= blocks != names;
-            blocks.retain(|b| names.contains(b));
+            let name = block_kind_name(&block.kind);
+            let q = block.quote > 0;
+            mixed |= block_name != name || quoted != q;
+            if block_name != name {
+                block_name = None;
+            }
+            quoted &= q;
         }
         fenced |= matches!(block.kind, BlockKind::Code | BlockKind::Fence);
         mixed |= (flags ^ style) & relevant != 0 || target != link;
@@ -119,26 +156,33 @@ pub fn selection(source: &str, selection: Range) -> Selection {
             link = "";
         }
     }
-    let mut formats: Vec<String> = [
-        (BOLD, "bold"),
-        (ITALIC, "italic"),
-        (CODE, "code"),
-        (STRIKE, "strike"),
-        (LINK, "link"),
-    ]
-    .into_iter()
-    .filter(|(bit, _)| flags & bit != 0)
-    .map(|(_, name)| name.into())
-    .collect();
-    formats.extend(blocks);
+    let mut formats = String::new();
+    for (on, tok) in [
+        (flags & BOLD != 0, "bold"),
+        (flags & ITALIC != 0, "italic"),
+        (flags & CODE != 0, "code"),
+        (flags & STRIKE != 0, "strike"),
+        (flags & LINK != 0, "link"),
+        (block_name.is_some(), block_name.unwrap_or("")),
+        (quoted, "quote"),
+    ] {
+        if on {
+            if !formats.is_empty() {
+                formats.push(' ');
+            }
+            formats.push_str(tok);
+        }
+    }
+    let unavailable = match (one, fenced) {
+        (true, false) => String::new(),
+        (true, true) => UNAVAILABLE_IN_CODE.into(),
+        (false, false) => ONE_RANGE.into(),
+        (false, true) => format!("bold italic code strike {ONE_RANGE}"),
+    };
     Selection {
-        formats: formats.join(" "),
+        formats,
         mixed,
         link: link.into(),
-        unavailable: if fenced {
-            "bold italic code strike link heading bullet ordered task quote footnote figure toggleTask".into()
-        } else {
-            String::new()
-        },
+        unavailable,
     }
 }

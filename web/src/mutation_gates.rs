@@ -1,5 +1,6 @@
 //! Which turns need a guard: reachable arithmetic, and resource gates that can feed themselves.
 use super::*;
+use crate::events::Template;
 
 // Only reachable arithmetic can make a finite input non-finite.
 pub(crate) fn guarded(plan: &Plan, root: Option<exact_plan::Code>) -> bool {
@@ -18,37 +19,87 @@ fn arithmetic(plan: &Plan) -> bool {
         for h in plan.view_handlers() {
             roots.extend(crate::active::handler_codes(plan, &h));
         }
-        for a in plan.mutations.iter().filter_map(|m| m.then) {
-            roots.push(plan.action(a).body);
-        }
-        for t in plan.timers.iter() {
-            roots.extend([t.gate, t.key, plan.action(t.action).body]);
-        }
-        for r in &plan.resources {
-            roots.extend(crate::active::resource_inputs(plan, r));
-        }
         roots
     };
-    for d in plan.derives.iter().filter(|d| d.owner.is_none()) {
-        codes.push(d.body);
-    }
-    crate::derive::summarize(plan, codes).arithmetic
+    crate::active::extend_async_inputs(plan, &mut codes);
+    let derives = plan.derives.iter().filter(|d| d.owner.is_none());
+    codes.extend(derives.map(|d| d.body));
+    plan.any_instruction(codes, crate::derive::arithmetic)
 }
 
 pub(crate) fn can_cycle_gates(plan: &Plan) -> bool {
-    let codes: Vec<_> = plan
-        .resources
-        .iter()
-        .flat_map(|r| crate::active::resource_inputs(plan, r))
-        .collect();
-    !codes.is_empty()
-        && crate::active::walk(plan, codes).iter().any(|i| {
-            i.op.operands()
-                .contains(&exact_plan::Operand::Idx("resources"))
-        })
+    let codes = plan.all_resource_inputs().collect();
+    plan.any_instruction(codes, |i| crate::active::uses_resource(i.op))
 }
 
-pub(crate) fn guard_gates(plan: &Plan, runtime: String, keyed: bool) -> Checked<String> {
+fn dependent_gates(plan: &Plan) -> bool {
+    !crate::resource::sources::keyed(plan) && can_cycle_gates(plan)
+}
+
+fn page_inputs(plan: &Plan) -> bool {
+    !plan.resource_pages.is_empty() || plan.facts.app_module.has_owned_sources()
+}
+
+pub(crate) fn repeat_page_gates(plan: &Plan) -> bool {
+    page_inputs(plan) && dependent_gates(plan)
+}
+
+fn gate_order(plan: &Plan) -> Result<Option<Vec<usize>>, &'static str> {
+    let order = crate::derive::reply_order(plan, true)?;
+    Ok((!order.iter().copied().eq(0..order.len())).then_some(order))
+}
+
+// Read pending dependencies first. Keep the slots in declaration order for dispatch.
+fn order_rows(source: &mut String, row: &str, order: &[usize]) -> Checked<()> {
+    source.patch(
+        &format!("for(const [index,{row}]of resources.entries()){{"),
+        &format!("for(const index of {order:?}){{const {row}=resources[index];"),
+    )
+}
+
+// Return whether the routed loop must repeat until its gates settle.
+pub(crate) fn order_route_gates(plan: &Plan, source: &mut String) -> Checked<bool> {
+    if !dependent_gates(plan) {
+        return Ok(false);
+    }
+    if page_inputs(plan) {
+        return Ok(true);
+    }
+    // Acyclic scalar gates settle in one pass, including alongside a viewport or mutation.
+    match gate_order(plan) {
+        Ok(Some(order)) => order_rows(source, "row", &order)?,
+        Ok(None) => {}
+        Err("derives.cycle") => return Ok(true),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(false)
+}
+
+// A transient gate closure would discard a committed prefix even if a later
+// pass reopened it. Settle the inputs first, keeping the request slots fixed.
+pub(super) fn order_page_gates(
+    plan: &Plan,
+    head: Option<&mut String>,
+    mut runtime: String,
+) -> Checked<String> {
+    let Some(order) = gate_order(plan)? else {
+        return Ok(runtime);
+    };
+    if crate::resource::sources::keyed(plan) {
+        runtime.patch(
+            "resources.forEach((f,family)=>{",
+            &format!("{order:?}.forEach(family=>{{const f=resources[family];"),
+        )?;
+    } else {
+        if let Some(head) = head {
+            order_rows(head, "row", &order)?;
+        }
+        order_rows(&mut runtime, "r", &order)?;
+    }
+    Ok(runtime)
+}
+
+pub(crate) fn guard_gates(plan: &Plan, mut runtime: String, keyed: bool) -> Checked<String> {
     if !can_cycle_gates(plan) {
         return Ok(runtime);
     }
@@ -65,31 +116,27 @@ pub(crate) fn guard_gates(plan: &Plan, runtime: String, keyed: bool) -> Checked<
             "resources.length",
         )
     };
-    let mut runtime = crate::active::events::replace_once(&runtime, head_from, head_to)?;
+    runtime.patch(head_from, head_to)?;
     if keyed && !plan.resource_pages.is_empty() {
-        runtime = crate::active::events::replace_once(
-            &runtime,
-            "r.entries||r.platform",
-            "r.entries||r.platform||r.pageLimit||r.inputs",
-        )?;
+        runtime.after("r.entries||r.platform", "||r.pageLimit||r.inputs")?;
     }
-    crate::active::events::replace_once(
-        &runtime,
+    runtime.before(
         "}while(changed);",
-        &format!(
-            "if(changed&&++passes>{limit})throw Error('resource gate cycle');}}while(changed);"
-        ),
-    )
+        &format!("if(changed&&++passes>{limit})throw Error('resource gate cycle');"),
+    )?;
+    Ok(runtime)
 }
 
-/// A resource row's `gate` property, called as its method. A component-owned
-/// resource's second gate entry says whether its instance is mounted (LLP
-/// 1191 S4b): while it is false the row shows `stand_in` again, as the
-/// runner's does, so an instance mounted again shows none of the old one's
-/// answer. Closing the gate already lets the request go. A row with one
-/// entry, or none, keeps its arrow and its bytes.
+/// A resource row's `gate` property, called as its method. While a second gate
+/// entry is false the row shows `stand_in` again, as the runner's does: the gate
+/// itself for an app's own source (LLP 1161.002 D2), else whether the owning
+/// component is mounted (LLP 1191 S4b). Closing the gate already lets the request
+/// go. A row with one entry, or none, keeps its arrow and its bytes.
 pub(crate) fn resource_gate(gates: &[String], stand_in: &str) -> String {
     match gates {
+        [gate, shown] if gate == shown => {
+            format!("function(){{return({gate})||(this.value={stand_in},false)}}")
+        }
         [gate, mounted] => {
             format!("function(){{if(!({mounted}))this.value={stand_in};return {gate}}}")
         }
@@ -98,15 +145,20 @@ pub(crate) fn resource_gate(gates: &[String], stand_in: &str) -> String {
 }
 
 /// [`resource_gate`] for a family row of the keyed runtime, called as the
-/// family's method with an entry's item. A mounted entry's family is never a
-/// list (a lifted resource is refused one), so its one member is the row
-/// that holds the answer, and the member shows `initial()` again while the
-/// instance is unmounted. A row with one entry, or none, keeps its arrow.
-pub(crate) fn keyed_gate(gates: &[String]) -> String {
+/// family's method with an entry's item, and with the entry's row in a family over a
+/// `list`. Any other family has one member, the row that holds the answer. The row shows
+/// `initial()` again while the second entry is false. A row with one entry, or none,
+/// keeps its arrow.
+pub(crate) fn keyed_gate(gates: &[String], list: bool) -> String {
+    let (row, value) = if list {
+        (",$r", "$r.value")
+    } else {
+        ("", "for(const i of this.members)resources[i].value")
+    };
     match gates {
-        [gate, mounted] => format!(
-            "function(p0){{if(!({mounted}))for(const i of this.members)resources[i].value=this.initial();return {gate}}}"
-        ),
+        [gate, mounted] => {
+            format!("function(p0{row}){{if(!({mounted})){value}=this.initial();return {gate}}}")
+        }
         _ => format!("p0=>{}", gates.first().map_or("true", String::as_str)),
     }
 }
@@ -126,7 +178,7 @@ pub(crate) fn unread_router(plan: &Plan, router: exact_plan::SlotsId) -> bool {
             .filter(|derive| derive.owner.is_none())
             .map(|derive| derive.body),
     );
-    !crate::active::walk(plan, codes).iter().any(|i| {
+    !plan.any_instruction(codes, |i| {
         matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot) && i.args[0] == u64::from(router.0)
     })
 }
@@ -157,27 +209,52 @@ component App:
   view:
     input value=top(nav).url blur=load aria-label="Query"
 "#;
-        let gates = |source: &str| {
-            let compiled = contract::compile(source).unwrap();
-            let mut plan = crate::plan::Plan::new(&compiled);
-            let runtime =
-                crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
+        let route_gates = |plan: &crate::plan::Plan| {
+            let runtime = crate::routes::session(plan, Default::default()).unwrap();
             let start = runtime.find("function routeGates(){").unwrap();
             let tail = &runtime[start..];
             let end = tail.find("navigation.addEventListener(").unwrap();
+            tail[..end].to_owned()
+        };
+        let (dependent, mut routed, app, [direct, covered]) = {
+            let compiled = contract::compile(source).unwrap();
+            let mut plan = crate::plan::Plan::new(&compiled);
+            let plain = route_gates(&plan);
             plan.facts.app_module.asset_path = "app.mjs".into();
-            let commits = [false, true].map(|covered| {
-                plan.facts.covered_regions.set(covered);
-                crate::routes::commit_call(&plan, true)
+            plan.facts
+                .route_blur
+                .set(crate::active::departing_field(&plan));
+            let commits = [false, true].map(|journal| {
+                plan.facts.cache_journal.set(journal);
+                let turn = crate::mutation::route_turn(
+                    &plan, crate::mutation::full_transaction(), [false; 2], false,
+                ).unwrap();
+                let (_, tail) = turn.split_once("commitView();").unwrap();
+                let (accept, _) = tail.split_once("/*mode.accept*/").unwrap();
+                let field = crate::bindings::field_runtime(&plan, false);
+                let enter = if journal { "cacheUndo=outer;" } else { "" };
+                format!(r#"{field}
+const routeBlur={{field:{{}}}},outer=[],job=$appPending[0];
+let verdict;
+{enter}
+routeFieldEvent({{target:routeBlur.field}},()=>{{
+  const saved={{jobs:$appPending}};
+  routeGates();
+  {accept}
+}});
+if(verdict!=='Accepted'||({journal}&&cacheUndo!==outer))throw Error('lost field turn');
+if(!job||$appPending.length!==1||$appPending[0]!==job||job[1]!==moduleRow.seq)throw Error('lost module request');"#)
             });
             (
-                tail[..end].to_owned(),
+                plain,
+                route_gates(&plan),
                 crate::app_data::esm::runtime(&plan),
                 commits,
             )
         };
-        let (dependent, app, [direct, covered]) = gates(source);
-        let (independent, ..) = gates(&source.replace("    when current(other)\n", ""));
+        let independent =
+            contract::compile(&source.replace("    when current(other)\n", "")).unwrap();
+        let independent = route_gates(&crate::plan::Plan::new(&independent));
         assert!(!independent.contains("resource gate cycle"));
         let helpers = crate::resource::sources::page_helpers(false);
         let check = r#"
@@ -221,8 +298,7 @@ if(error!=='resource gate cycle')throw Error('unbounded gates');
         )
         .unwrap();
         let runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
-        let mut routed = crate::app_data::esm::wire_route_gates(dependent.clone(), true);
-        let runtime = crate::resource::sources::order_gates(&plan, &mut routed, runtime).unwrap();
+        let runtime = super::order_page_gates(&plan, Some(&mut routed), runtime).unwrap();
         let begin = runtime.find("function gates(){").unwrap();
         let end = runtime[begin..].find("function commitView(").unwrap();
         let plain_gates = format!("{app}{}", &runtime[begin..begin + end]);
@@ -248,14 +324,9 @@ forced.add(1);routeGates();
 if(!head||feed.active!==head||!moduleRow.pending)throw Error('transient module gate');
 "#;
         // Blur re-evaluates the same gates before the first request can start.
-        let blur = |call: &str| {
-            format!("{app_check}
-let cacheUndo=[], nested=false;
-function routeCommit(){{nested=true;routeGates()}}
-{call}
-if(!nested||!cacheUndo||$appPending.length!==1||$appPending[0][1]!==moduleRow.seq)throw Error('lost module request');")
-        };
-        let stale = blur("routeCommit();");
+        let blur = |call: &str| format!("{app_check}{call}");
+        let stale = blur(&direct.replace("$appPending=saved.jobs.concat($appPending);", ""));
+        assert_ne!(stale, blur(&direct));
         let plain_check = app_check.replace("routeGates()", "gates()");
         let mut script = String::new();
         for (code, body, expected) in [
@@ -271,12 +342,7 @@ if(!nested||!cacheUndo||$appPending.length!==1||$appPending[0][1]!==moduleRow.se
                 crate::derive::equality()
             ));
         }
-        let output = crate::tests::bun::run(&script);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::tests::run_js(&script);
     }
 
     #[test]
@@ -293,11 +359,15 @@ if(!nested||!cacheUndo||$appPending.length!==1||$appPending[0][1]!==moduleRow.se
     #[test]
     fn only_a_keyed_row_with_a_mount_entry_puts_its_members_back() {
         use super::keyed_gate;
-        assert_eq!(keyed_gate(&[]), "p0=>true");
-        assert_eq!(keyed_gate(&["s0".into()]), "p0=>s0");
+        assert_eq!(keyed_gate(&[], true), "p0=>true");
+        assert_eq!(keyed_gate(&["s0".into()], true), "p0=>s0");
         assert_eq!(
-            keyed_gate(&["s0&&s1".into(), "s0".into()]),
+            keyed_gate(&["s0&&s1".into(), "s0".into()], false),
             "function(p0){if(!(s0))for(const i of this.members)resources[i].value=this.initial();return s0&&s1}"
+        );
+        assert_eq!(
+            keyed_gate(&["p0[0]".into(), "p0[0]".into()], true),
+            "function(p0,$r){if(!(p0[0]))$r.value=this.initial();return p0[0]}"
         );
     }
 }

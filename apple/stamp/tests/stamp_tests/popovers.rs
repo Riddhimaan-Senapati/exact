@@ -1,12 +1,32 @@
 use super::*;
 
-#[test]
-fn seeded_popover_needs_a_supported_invoker_before_stamping() {
+fn inspect_app(sdk: SdkTarget) -> impl Fn(&str) -> exact_apple_stamp::classify::PlanClassification {
     let app = TempDir::new().unwrap();
     write_hello_app(
         app.path(),
         serde_json::json!({"app":{"id":"com.example.menu","name":"Menu"}}),
     );
+    let manifest = HostPackManifest::default_for(sdk);
+    move |source| {
+        fs::write(app.path().join("app.contract"), source).unwrap();
+        classify(&ClassifyRequest {
+            app_dir: app.path(),
+            overrides: Default::default(),
+            sdk,
+            host_target: Target::LinuxX64,
+            host_env: HostEnvironment::default(),
+            development_host: Some(DevelopmentHost {
+                manifest: &manifest,
+                part_pin: None,
+            }),
+            keeps_secrets: false,
+        })
+        .unwrap()
+    }
+}
+
+#[test]
+fn seeded_popover_needs_a_supported_invoker_before_stamping() {
     let menu = r#"routes nav:
   home "/"
 component App:
@@ -21,35 +41,36 @@ component App:
             h2 "Page"
             row role="group":
               button "Add" popovertarget="picker"
-          column id="picker" popover="auto" role="menu":
+          column id="picker" popover="auto" role="menu" position-area="right span-bottom":
             button "Photo" press=pick popovertarget="picker" popovertargetaction="hide"
 "#;
+    let panel = r#"component App:
+  view:
+    main:
+      button "Open" popovertarget="details"
+      column id="details" popover="auto" role="group" position-area="bottom span-right":
+        text "Details"
+"#;
     for sdk in [SdkTarget::Simulator, SdkTarget::Device] {
-        let manifest = HostPackManifest::default_for(sdk);
-        let inspect = |source: &str| {
-            fs::write(app.path().join("app.contract"), source).unwrap();
-            classify(&ClassifyRequest {
-                app_dir: app.path(),
-                overrides: Default::default(),
-                sdk,
-                host_target: Target::LinuxX64,
-                host_env: HostEnvironment::default(),
-                development_host: Some(DevelopmentHost {
-                    manifest: &manifest,
-                    part_pin: None,
-                }),
-            })
-            .unwrap()
-        };
-        let valid = inspect(menu);
-        assert!(valid.stampable, "{sdk:?} {:?}", valid.native_reasons);
+        let inspect = inspect_app(sdk);
         let body = menu.replace("header:", "column:");
+        for source in [menu, panel, &body] {
+            let valid = inspect(source);
+            assert!(valid.stampable, "{sdk:?} {:?}", valid.native_reasons);
+        }
         for invalid in [
+            r#"component App:
+  state value = 0
+  action add:
+    value = value + 1
+  view:
+    button "Add" contextPreview=true press=add
+"#
+            .to_owned(),
             body.replace(
                 "button \"Add\" popovertarget",
                 "button \"Add\" press=pick contextmenu=pick contextPopover",
             ),
-            body,
             menu.replace("action=\"hide\"", "action=\"show\""),
         ] {
             let result = inspect(&invalid);
@@ -67,4 +88,158 @@ component App:
             );
         }
     }
+}
+
+#[test]
+fn a_page_button_with_its_own_face_opens_a_menu() {
+    let page = r#"component App:
+  state picked = false
+  action pick:
+    picked = true
+  view:
+    main:
+      row:
+        button "Add" FACE popovertarget="picker"
+        column id="picker" popover="auto" role="menu":
+          button "Photo" press=pick popovertarget="picker" popovertargetaction="hide"
+"#;
+    let inspect = inspect_app(SdkTarget::Simulator);
+    for face in [
+        "appearance=\"none\"",
+        "background-color=\"#eee\" border-radius=12",
+        "backgroundMaterial=\"glass\"",
+    ] {
+        let source = page.replace("FACE", face);
+        let another = source.replace(
+            "        column id=",
+            "        button \"More\" popovertarget=\"picker\"\n        column id=",
+        );
+        for source in [&source, &another] {
+            let valid = inspect(source);
+            assert!(valid.stampable, "{source} {:?}", valid.native_reasons);
+        }
+        let invalid = source.replace("button \"Add\"", "button \"Add\" press=pick");
+        assert!(!inspect(&invalid).stampable, "{invalid}");
+    }
+}
+
+#[test]
+fn a_native_bar_refuses_a_menu_button_with_its_own_face() {
+    let page = r#"routes nav:
+  home "/"
+component App:
+  state picked = false
+  action pick:
+    picked = true
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`BAR:
+          text "Lake"
+          OUTER:
+            INNER:
+              h1 "Trips"
+              button "Add" appearance="none" popovertarget="picker"
+              column id="picker" popover="auto" role="menu":
+                button "Photo" press=pick popovertarget="picker" popovertargetaction="hide"
+"#;
+    let inspect = inspect_app(SdkTarget::Simulator);
+    let hidden = " navigationBar=\"none\"";
+    let toolbar = "row role=\"toolbar\" toolbarPlacement=\"bottom\"";
+    for (bar, outer, inner, stampable) in [
+        ("", "header", "row", false),
+        (hidden, "header", "row", true),
+        ("", "header appearance=\"none\"", "row", true),
+        ("", "column", "header", true),
+        ("", toolbar, "row", false),
+    ] {
+        let page = page
+            .replace("BAR", bar)
+            .replace("OUTER", outer)
+            .replace("INNER", inner);
+        let found = inspect(&page);
+        assert_eq!(
+            found.stampable, stampable,
+            "{page} {:?}",
+            found.native_reasons
+        );
+    }
+}
+
+#[test]
+fn an_action_shows_and_hides_a_unique_popover_from_its_source() {
+    let tooltip = r#"component App:
+  action showA:
+    showPopover("tip", source="a")
+  action showB:
+    showPopover("tip", source="b")
+  action hide:
+    hidePopover("tip")
+  view:
+    main:
+      button "A" id="a" press=showA
+      button "B" id="b" press=showB
+      button "Hide" press=hide
+      column id="tip" popover="manual":
+        text "Tooltip"
+"#;
+    let inspect = inspect_app(SdkTarget::Simulator);
+    for source in [
+        tooltip.to_owned(),
+        tooltip.replace(", source=\"a\"", ""),
+        tooltip.replace(
+            "press=hide",
+            "popovertarget=\"tip\" popovertargetaction=\"hide\"",
+        ),
+        tooltip.replace(
+            "popover=\"manual\"",
+            "popover=\"manual\" position-area=\"bottom\"",
+        ),
+    ] {
+        let valid = inspect(&source);
+        assert!(valid.stampable, "{source}: {:?}", valid.native_reasons);
+    }
+    let repeated = tooltip.replace(
+        "      column id=\"tip\" popover=\"manual\":\n        text \"Tooltip\"\n",
+        "      for n in [1, 2] key=n:\n        column id=\"tip\" popover=\"manual\":\n          text \"Tooltip\"\n",
+    );
+    for invalid in [
+        repeated,
+        tooltip.replace(
+            "button \"A\"",
+            "for n in [1, 2] key=n:\n        button \"A\"",
+        ),
+        tooltip.replace("id=\"b\"", "id=\"a\""),
+        tooltip.replace("source=\"a\"", "source=\"tip\""),
+        tooltip.replace("popover=\"manual\"", "popover=\"manual\" role=\"menu\""),
+        tooltip
+            .replace("showPopover(\"tip\", source=\"a\")", "hidePopover(\"tip\")")
+            .replace("showPopover(\"tip\", source=\"b\")", "hidePopover(\"tip\")"),
+    ] {
+        assert_ne!(invalid, tooltip);
+        let result = inspect(&invalid);
+        assert!(!result.stampable, "{invalid}");
+        assert!(
+            result
+                .native_reasons
+                .iter()
+                .any(|r| r.kind == "uikit_popover_unsupported"),
+            "{invalid}: {:?}",
+            result.native_reasons
+        );
+    }
+}
+
+#[test]
+fn dynamic_ids_without_popover_commands_do_not_require_a_native_build() {
+    let inspect = inspect_app(SdkTarget::Simulator);
+    let result = inspect(
+        r#"component App:
+  view:
+    main:
+      for n in [1, 2] key=n:
+        button "Row" id=`row-${n}`
+"#,
+    );
+    assert!(result.stampable, "{:?}", result.native_reasons);
 }

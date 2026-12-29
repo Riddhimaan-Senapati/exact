@@ -1,5 +1,6 @@
 //! Ibex's clock callback returns an integer and cannot throw. Refuse at the
 //! callable entries before touching it, including during template capture.
+use crate::host::TurnCounters;
 use ibex_value::Value;
 use ibex_vm::builtins::BuiltinId;
 use ibex_vm::cap_table::CapCallback;
@@ -7,7 +8,7 @@ use ibex_vm::host::HostClock;
 use ibex_vm::subsystems::DateHooks;
 use ibex_vm::subsystems_init::DATE_HOOKS;
 use ibex_vm::Vm;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 fn denied(vm: &mut Vm) -> Value {
@@ -32,13 +33,17 @@ static NO_CLOCK: DateHooks = DateHooks {
 
 /// The VM helper reports elapsed milliseconds on a system clock and epoch
 /// milliseconds on a fixed clock. Preserve that distinction under a marked clock.
-pub(crate) fn now(allowed: bool, fixed: Option<i64>, reads: Arc<AtomicU64>) -> CapCallback {
+pub(crate) fn now(
+    allowed: bool,
+    fixed: impl Fn() -> Option<i64> + 'static,
+    counters: Arc<TurnCounters>,
+) -> CapCallback {
     if !allowed {
         return Box::new(|vm, _, _| Err(denied(vm)));
     }
     Box::new(move |vm, _, _| {
-        reads.fetch_add(1, Ordering::Relaxed);
-        let ms = fixed.map_or_else(
+        counters.clock_reads.fetch_add(1, Ordering::Relaxed);
+        let ms = fixed().map_or_else(
             || vm.start_instant.elapsed().as_secs_f64() * 1000.0,
             |ms| ms as f64,
         );
@@ -46,18 +51,44 @@ pub(crate) fn now(allowed: bool, fixed: Option<i64>, reads: Arc<AtomicU64>) -> C
     })
 }
 
-pub(crate) fn bind(vm: &mut Vm, allowed: bool, fixed: Option<i64>, reads: Arc<AtomicU64>) {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Clock {
+    System,
+    Fixed(i64),
+    #[cfg(feature = "test-zone")]
+    Test(Arc<tz::TimeZoneRef<'static>>),
+}
+
+impl Clock {
+    pub(crate) fn fixed(&self) -> Option<i64> {
+        match self {
+            Self::Fixed(ms) => Some(*ms),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn bind(vm: &mut Vm, allowed: bool, clock: &Clock, counters: Arc<TurnCounters>) {
+    let fixed = clock.fixed();
     // A reset restores the template's functions but keeps the shell's subsystem hooks.
     vm.subsystems.date = Some(if allowed { &DATE_HOOKS } else { &NO_CLOCK });
-    #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "linux"))]
+    #[cfg(any(
+        feature = "test-zone",
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "linux"
+    ))]
     {
-        vm.host_env_mut().time_zone = (allowed && fixed.is_none())
-            .then(|| ibex_vm::host::HostTimeZone::new(Arc::new(device::Zone(reads.clone()))));
+        vm.host_env_mut().time_zone = if allowed {
+            zone::bind(clock, counters.clone())
+        } else {
+            None
+        };
     }
     vm.host_env_mut().clock = if allowed {
         let source = fixed.map_or(HostClock::System, HostClock::Fixed);
         HostClock::Callback(Arc::new(move || {
-            reads.fetch_add(1, Ordering::Relaxed);
+            counters.clock_reads.fetch_add(1, Ordering::Relaxed);
             source.now_ms()
         }))
     } else {
@@ -65,44 +96,94 @@ pub(crate) fn bind(vm: &mut Vm, allowed: bool, fixed: Option<i64>, reads: Arc<At
     };
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "android", target_os = "linux"))]
-mod device {
+#[cfg(any(
+    feature = "test-zone",
+    target_vendor = "apple",
+    target_os = "android",
+    target_os = "linux"
+))]
+mod zone {
     use super::*;
     use ibex_vm::host::TimeZone;
 
     /// A local field of an explicit date can depend on device settings even when
     /// the module never calls Date.now(). Mark that read before template capture.
     #[derive(Debug)]
-    pub(super) struct Zone(pub Arc<AtomicU64>);
+    struct Zone<T> {
+        counters: Arc<TurnCounters>,
+        rules: T,
+    }
 
-    fn offset(utc_ms: i64) -> i32 {
-        let seconds = match libc::time_t::try_from(utc_ms.div_euclid(1000)) {
-            Ok(seconds) => seconds,
-            Err(_) => return 0,
+    pub(super) fn bind(
+        clock: &Clock,
+        counters: Arc<TurnCounters>,
+    ) -> Option<ibex_vm::host::HostTimeZone> {
+        let zone: Arc<dyn TimeZone> = match clock {
+            #[cfg(feature = "test-zone")]
+            Clock::Test(rules) => Arc::new(Zone {
+                counters,
+                rules: rules.clone(),
+            }),
+            #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "linux"))]
+            Clock::System => Arc::new(Zone {
+                counters,
+                rules: Device,
+            }),
+            _ => return None,
         };
-        let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
-        // SAFETY: localtime_r initializes the record on success. Only copy the
-        // numeric offset, since a zone change can invalidate the name pointer.
-        unsafe {
-            if libc::localtime_r(&seconds, local.as_mut_ptr()).is_null() {
-                return 0;
-            }
-            local.assume_init().tm_gmtoff as i32
+        Some(ibex_vm::host::HostTimeZone::new(zone))
+    }
+
+    trait Rules: std::fmt::Debug + Send + Sync {
+        fn offset(&self, utc_ms: i64) -> i32;
+    }
+
+    #[cfg(feature = "test-zone")]
+    impl Rules for Arc<tz::TimeZoneRef<'static>> {
+        fn offset(&self, utc_ms: i64) -> i32 {
+            self.find_local_time_type(utc_ms.div_euclid(1000))
+                .map_or(0, |local| local.ut_offset())
         }
     }
 
-    impl TimeZone for Zone {
+    #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "linux"))]
+    #[derive(Debug)]
+    struct Device;
+
+    #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "linux"))]
+    impl Rules for Device {
+        fn offset(&self, utc_ms: i64) -> i32 {
+            let seconds = match libc::time_t::try_from(utc_ms.div_euclid(1000)) {
+                Ok(seconds) => seconds,
+                Err(_) => return 0,
+            };
+            let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+            // SAFETY: localtime_r initializes the record on success. Only copy the
+            // numeric offset, since a zone change can invalidate the name pointer.
+            unsafe {
+                if libc::localtime_r(&seconds, local.as_mut_ptr()).is_null() {
+                    return 0;
+                }
+                local.assume_init().tm_gmtoff as i32
+            }
+        }
+    }
+
+    impl<T: Rules> TimeZone for Zone<T> {
         fn offset_seconds(&self, utc_ms: i64) -> i32 {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            offset(utc_ms)
+            self.counters.clock_reads.fetch_add(1, Ordering::Relaxed);
+            self.rules.offset(utc_ms)
         }
 
         fn local_offset_seconds(&self, wall_ms: i64) -> i32 {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.counters.clock_reads.fetch_add(1, Ordering::Relaxed);
             // ECMA-262 UTC(t) uses the earlier offset in a repeated or skipped
             // hour. Start before the transition and check which instants map back.
-            let before = offset(wall_ms.saturating_sub(86_400_000));
-            let at = |seconds: i32| offset(wall_ms.saturating_sub(i64::from(seconds) * 1000));
+            let before = self.rules.offset(wall_ms.saturating_sub(86_400_000));
+            let at = |seconds: i32| {
+                self.rules
+                    .offset(wall_ms.saturating_sub(i64::from(seconds) * 1000))
+            };
             let after = at(before);
             if after != before && at(after) == after {
                 after
@@ -112,7 +193,7 @@ mod device {
         }
 
         fn display_name(&self, utc_ms: i64) -> String {
-            let minutes = offset(utc_ms) / 60;
+            let minutes = self.offset_seconds(utc_ms) / 60;
             let sign = if minutes < 0 { '-' } else { '+' };
             let abs = minutes.abs();
             format!("GMT{sign}{:02}:{:02}", abs / 60, abs % 60)

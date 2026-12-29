@@ -25,8 +25,7 @@ fn credential_classification_bounds_eighteen_choices() {
         .find(|(_, node)| address_payloads::control(node))
         .unwrap();
     let start = std::time::Instant::now();
-    let failures = &mut vec![None; raw.regions.len()];
-    let is_credential = credential(&raw, &OnceCell::new(), failures, site, &node);
+    let is_credential = field_matches::<false>(&raw, &OnceCell::new(), site, &node);
     let elapsed = start.elapsed();
     eprintln!(
         "Eighteen credential choices: {:.3} ms",
@@ -43,7 +42,7 @@ type Reply = {
   value: string,
 }
 source write(value: string) -> Reply:
-  url "https://routes.example/write"
+  url "https://routes.example/write/{value}"
   method "POST"
   body json
 component App:
@@ -61,45 +60,95 @@ component App:
     if value.length > 0 && value != "":
       viaBranch = "filled"
     ordinary = "ordinary"
+  action argument:
+    openURL(viaArgument)
+  action inspect:
+    openURL(viaBranch)
   action request:
     send reply = write(draft)
   action finish:
     viaReply = match reply { case some(answer) => answer.value, case none => "" }
+  action response:
+    openURL(viaReply)
   action pasted:
     viaPaste = true
+  action clipboard:
+    openURL(`${viaPaste}`)
   view:
     column:
       input type="password" input=edit paste=pasted aria-label="Password"
       button press=record(draft):
         text "Record"
+      button press=inspect:
+        text "Inspect"
       button press=request:
         text "Request"
 "#;
-    let read = |source| {
-        let compiled = contract::compile(source).unwrap();
-        let plan = Plan::new(&compiled);
-        plan.slots
-            .iter()
-            .zip(excluded(&plan).unwrap())
-            .filter(|(_, private)| *private)
-            .map(|(slot, _)| plan.str(slot.name).to_owned())
-            .collect::<Vec<_>>()
+    let read = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let mut actions: Vec<_> = addresses(&plan)
+            .unwrap()
+            .into_iter()
+            .map(|(_, sink)| match sink {
+                Sink::Command { action, .. } | Sink::Mutation { action, .. } => {
+                    plan.str(plan.actions[action].name).to_owned()
+                }
+                _ => panic!("unexpected address sink"),
+            })
+            .collect();
+        actions.sort();
+        actions
     };
-    let expected = [
-        "draft",
-        "viaArgument",
-        "viaBranch",
-        "viaReply",
-        "viaPaste",
-        "reply",
-    ];
-    assert_eq!(read(source), expected);
-    let seed = source.replace("send reply = write(draft)", "send reply = write(ordinary)");
-    assert_ne!(seed, source);
+    // The branch condition, the paste event and the response carry no field value.
+    assert_eq!(read(source), ["argument", "request"]);
+    // A `share` for a mutation has an address as the statement has.
+    for share in [
+        "share(url=viaArgument)",
+        "send told = share(url=viaArgument)",
+    ] {
+        let shared = source
+            .replace(
+                "  mutation reply",
+                "  mutation told as shape string\n  mutation reply",
+            )
+            .replace("openURL(viaArgument)", share);
+        assert_eq!(read(&shared), ["argument", "request"], "{share}");
+    }
+    let ordinary = source.replace("send reply = write(draft)", "send reply = write(ordinary)");
+    assert_eq!(read(&ordinary), ["argument"]);
+    let carried = source
+        .replace("viaBranch = \"filled\"", "viaBranch = value")
+        .replace("openURL(viaReply)", "openURL(viaReply + draft)")
+        .replace("openURL(`${viaPaste}`)", "openURL(draft)");
     assert_eq!(
-        read(&seed),
-        ["draft", "viaArgument", "viaBranch", "viaPaste"]
+        read(&carried),
+        ["argument", "clipboard", "inspect", "request", "response"]
     );
+}
+
+#[test]
+fn seeded_password_reaches_an_address_through_beforeinput() {
+    let source = |sent: &str| {
+        format!(
+            r#"component App:
+  state shown = ""
+  action before(e: InputEvent):
+    shown = {sent}
+  action next:
+    openURL(shown)
+  view:
+    column:
+      input type="password" beforeinput=before aria-label="Password"
+      button "Next" press=next
+"#
+        )
+    };
+    let leaks = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        addresses(&plan).unwrap().len()
+    };
+    assert_eq!(leaks(&source("e.value")), 1);
+    assert_eq!(leaks(&source("\"typed\"")), 0);
 }
 
 #[test]
@@ -156,4 +205,168 @@ component App
     let known = source.replace("type=\"text\"", "type=\"password\"");
     let compiled = contract::compile(&known).unwrap();
     assert_eq!(addresses(&Plan::new(&compiled)).unwrap().len(), 1);
+}
+
+#[test]
+fn action_props_carry_field_values_to_the_bound_parameter() {
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  action visit(prefix: string, value: string):
+    openURL(prefix + value)
+  view:
+    column:
+      input type="password" input=edit aria-label="Password"
+      Link(value=draft, follow=visit("https://a.example/"))
+      Link(value=draft, follow=visit("https://b.example/"))
+component Link(value: string, follow: action(string)):
+  action submit:
+    follow(value)
+  view:
+    button "Visit" press=submit
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(addresses(&plan).unwrap().len(), 1);
+}
+
+#[test]
+fn a_returned_field_value_reaches_the_receiver() {
+    let source = r#"
+routes nav:
+  edit "/" Editor:
+    pick "/pick" Picker
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Editor:
+  state key = ""
+  action choose(value: string):
+    key = value
+  action show:
+    nav = push(nav, path("pick"), result=choose)
+  action visit:
+    openURL("https://a.example/" + key)
+  view:
+    button "Pick" press=show
+    button "Visit" press=visit
+component Picker:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  action select:
+    nav = back(nav, result=draft)
+  view:
+    input type="password" input=edit aria-label="Password"
+    button "Use" press=select
+"#;
+    let leaks = |source: &str| {
+        addresses(&contract::compile(source).unwrap())
+            .unwrap()
+            .len()
+    };
+    assert_eq!(leaks(source), 1);
+    assert_eq!(leaks(&source.replace("result=draft", "result=\"a\"")), 0);
+}
+
+#[test]
+fn a_returned_field_value_stays_with_the_receivers_of_its_picker() {
+    let source = r#"
+routes nav:
+  edit "/" Editor:
+    pick "/pick/:kind" Picker
+    secret "/secret" Secret
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Editor:
+  state page = ""
+  state key = ""
+  state kind = "a"
+  action choose(value: string):
+    page = value
+  action unlock(value: string):
+    key = value
+  action show:
+    nav = push(nav, path("pick", kind), result=choose)
+  action ask:
+    nav = push(nav, path("secret"), result=unlock)
+  action visit:
+    openURL("https://a.example/" + page)
+  view:
+    button "Pick" press=show
+    button "Ask" press=ask
+    button "Visit" press=visit
+component Picker(kind: string):
+  action select:
+    nav = back(nav, result="a")
+  view:
+    button "Use" press=select
+component Secret:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  action select:
+    nav = back(nav, result=draft)
+  view:
+    input type="password" input=edit aria-label="Password"
+    button "Use" press=select
+"#;
+    let leaks = |edits: &[(&str, &str)]| {
+        let source = edits.iter().fold(source.to_owned(), |source, (from, to)| {
+            assert!(source.contains(from), "{from}");
+            source.replace(from, to)
+        });
+        [
+            contract::ComponentTier::Defs,
+            contract::ComponentTier::Frames,
+        ]
+        .map(|tier| {
+            let plan = contract::compile_at_tier(&source, tier).unwrap();
+            addresses(&plan).unwrap().len()
+        })
+    };
+    assert_eq!(leaks(&[]), [0, 0]);
+    let chosen = r#"path("pick", (kind == "" ? "a" : kind))"#;
+    assert_eq!(leaks(&[(r#"path("pick", kind)"#, chosen)]), [0, 0]);
+    for (from, to) in [
+        (
+            r#"path("secret"), result=unlock"#,
+            r#"path("secret"), result=choose"#,
+        ),
+        (r#"" + page)"#, r#"" + key)"#),
+    ] {
+        assert_eq!(leaks(&[(from, to)]), [1, 1], "{to}");
+    }
+    // The password goes to every receiver when nothing shows which page returns it (the end of an
+    // animation, or no caller), and when an address outside `pages=` can open its page.
+    let button = "aria-label=\"Password\"\n    button \"Use\" press=select\n";
+    let field = "aria-label=\"Password\"\n";
+    let back = "    nav = back(nav, result=draft)\n";
+    let ending = format!("{back}  action leave:\n    motion(\"card\", then=select)\n");
+    let card = "aria-label=\"Password\"\n    box id=\"card\" opacity=(draft == \"\" ? 0 : 1) transition=\"opacity 200ms\"\n    button \"Use\" press=select\n    button \"Leave\" press=leave\n";
+    let pages = (
+        "\"/pick/:kind\" Picker",
+        "\"/pick/:kind\" render=build pages=[\"b\"] Picker",
+    );
+    let secret = "\"/secret\" Secret\n";
+    let redirect = format!("{secret}  redirect \"/pick/a\" -> secret\n");
+    let notfound = format!("{secret}  notfound Secret\n");
+    assert_eq!(leaks(&[pages]), [0, 0]);
+    let unsure = [
+        leaks(&[(back, &ending), (button, card)]),
+        leaks(&[(button, field)]),
+        leaks(&[pages, (secret, &redirect)]),
+        leaks(&[pages, (secret, &notfound)]),
+    ];
+    assert_eq!(unsure, [[1, 1]; 4]);
+    // Without a page of its own, the password can return from either picker.
+    let stack = "      for e in stack(nav) key=e.id:\n        if e.name == \"edit\":\n          Editor()\n        else:\n          Secret()\n";
+    assert_eq!(leaks(&[("      outlet\n", stack)]), [1, 1]);
 }

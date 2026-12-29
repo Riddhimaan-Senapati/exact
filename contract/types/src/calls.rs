@@ -7,8 +7,101 @@ use super::{
     shadows, strings, ComponentTypes, Ref, Scope, Shapes, Stdlib, Ty, TypeError, Types,
 };
 use contract_syntax::inline::calls::{shown, MARK};
-use contract_syntax::{one_spelling_edit, Action, Component, Expanded, Expr, Span, Stmt, UnOp};
+use contract_syntax::{
+    one_spelling_edit, Action, Component, Expanded, Expr, Node, Span, Stmt, UnOp,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// An internal call cannot be captured by an authored function or action.
+pub const BUILTIN_FLAT: &str = "builtin flat";
+/// `map`, as [`BUILTIN_FLAT`] is `flat`.
+pub const BUILTIN_MAP: &str = "builtin map";
+
+/// A value for an optional field: an option stays as it is, and any other value is wrapped.
+pub const BUILTIN_SOME: &str = "builtin some";
+
+/// Resolve a call after authored names have been checked.
+pub fn resolve_stdlib(name: &str) -> Option<Stdlib> {
+    match name {
+        BUILTIN_FLAT => Some(Stdlib::Flat),
+        BUILTIN_MAP => Some(Stdlib::Map),
+        _ => Stdlib::from_name(name),
+    }
+}
+
+/// The two questions about a declared split.
+const SPLIT_READS: [&str; 2] = ["splitCollapsed", "paneHidden"];
+
+/// Check the literal name of a declared split.
+pub(super) fn split_name(name: &Expr, call: &str, shapes: &Shapes) -> Result<(), TypeError> {
+    if matches!(name, Expr::Str(route, _) if shapes.route_splits.contains_key(route)) {
+        return Ok(());
+    }
+    let declared: Vec<_> = shapes
+        .route_splits
+        .keys()
+        .map(|route| format!("`{route}`"))
+        .collect();
+    let declared = if declared.is_empty() {
+        "Declare one with `split` on a route's line.".into()
+    } else {
+        format!("The app declares {}.", declared.join(", "))
+    };
+    err(
+        "type-argument",
+        format!("{call} takes the literal name of a declared split. {declared}"),
+        name.span(),
+    )
+}
+
+/// Root slots and guards run before the split resource settles. A file
+/// function can call other functions but cannot read the root's derives.
+pub(super) fn split_read<'e>(
+    file: &'e contract_syntax::File,
+    shapes: &Shapes,
+    expr: &'e Expr,
+) -> Option<(&'static str, Span)> {
+    let read = |name: &str| {
+        let own = |read: &&&str| **read == name && !shapes.fns.contains_key(name);
+        SPLIT_READS.iter().find(own).copied()
+    };
+    if shapes.route_splits.is_empty() {
+        return None;
+    }
+    let derives = &file.components[0].derives;
+    let mut work = vec![(expr, true)];
+    let mut functions = BTreeSet::new();
+    let mut bindings = BTreeSet::new();
+    while let Some((expr, in_root)) = work.pop() {
+        for node in expr.walk() {
+            let Expr::Call(name, _, span) = node else {
+                continue;
+            };
+            if let Some(name) = read(name) {
+                return Some((name, *span));
+            }
+            if shapes.fns.contains_key(name) && functions.insert(name) {
+                work.extend(
+                    file.fns
+                        .iter()
+                        .find(|f| f.name == *name)
+                        .map(|f| (&f.body, false)),
+                );
+            }
+        }
+        if in_root && !derives.is_empty() {
+            contract_syntax::first_free(expr, &|_, _| false, &mut |name| {
+                if let Some(d) = derives.iter().find(|d| d.name == name) {
+                    if bindings.insert(&d.name) {
+                        work.push((&d.expr, true));
+                    }
+                }
+                false
+            });
+        }
+    }
+    None
+}
 
 // Keep call-specific temporaries out of the recursive frame for other expressions.
 #[inline(never)]
@@ -19,27 +112,74 @@ pub(super) fn infer_call(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Result<Ty, TypeError> {
-    if name == contract_syntax::COMPOSITE_KEY {
-        // Written by the parser, never authored: its two fields, made one text.
+    if matches!(
+        name,
+        contract_syntax::COMPOSITE_KEY | contract_syntax::LOCAL_ID_KEY
+    ) {
+        // Compiler-generated key expressions always produce text.
         for arg in args {
             crate::infer(arg, scope, shapes)?;
         }
         return Ok(Ty::String);
     }
+    if let (BUILTIN_SOME, [value]) = (name, args) {
+        return Ok(match infer(value, scope, shapes)? {
+            option @ Ty::Option(_) => option,
+            held => Ty::Option(Box::new(held)),
+        });
+    }
+    if let (contract_syntax::ARRAY_FROM_LENGTH, [text]) = (name, args) {
+        return lists::scalar_count(text, span, scope, shapes);
+    }
     if name == "formatId" && !shapes.fns.contains_key(name) {
         return ids::infer_format_id(args, span, scope, shapes);
     }
+    if name == "splitCollapsed" && !shapes.fns.contains_key(name) {
+        if let [router, Expr::Str(route, _)] = args {
+            if infer(router, scope, shapes)? == Ty::Record("Router".into())
+                && shapes.route_splits.contains_key(route)
+            {
+                return Ok(Ty::Bool);
+            }
+        }
+        return err(
+            "type-argument",
+            r#"splitCollapsed takes a router and the literal name of a declared split, as in splitCollapsed(nav, "home")"#,
+            span,
+        );
+    }
+    if name == "paneHidden" && !shapes.fns.contains_key(name) {
+        let [router, route] = args else {
+            return err(
+                "type-argument",
+                r#"paneHidden takes a router and the literal name of a declared split, as in paneHidden(nav, "home")"#,
+                span,
+            );
+        };
+        if infer(router, scope, shapes)? != Ty::Record("Router".into()) {
+            return err(
+                "type-argument",
+                "paneHidden takes a router first",
+                router.span(),
+            );
+        }
+        split_name(route, name, shapes)?;
+        return Ok(Ty::Bool);
+    }
     if name == "path" && !shapes.fns.contains_key(name) {
-        routes::expand_path(args, span, scope, shapes)?;
+        routes::check_path(args, span, scope, shapes)?;
         return Ok(Ty::String);
     }
-    if !shapes.fns.contains_key(name) && strings::is_text_call(name, scope) {
+    if strings::is_text_call(name, span, scope, shapes) {
         return strings::check_call(args, span, scope, shapes);
     }
     if let Some(t) = failure::check(name, args, span, scope, shapes) {
         return t;
     }
-    if records::is_record_call(name, shapes) {
+    if let Some((target, params)) = action_binding(name, args, span, scope, shapes) {
+        return component::action_call(name, target, params, args, span, scope, shapes);
+    }
+    if records::builds_record(name, args, span, scope, shapes) {
         return records::infer_record(name, args, span, scope, shapes);
     }
     if let Some((params, ret)) = shapes.fns.get(name) {
@@ -68,19 +208,20 @@ pub(super) fn infer_call(
         }
         return Ok(ret.clone());
     }
-    // @ref LLP 1038 D3 — adding roster names must not capture existing
-    // scoped action/prop references, e.g. a reader's `open(path)` handler.
-    if let Some((target @ (Ref::Action(_) | Ref::Prop(_)), Ty::Action(params))) = scope
-        .lookup(name)
-        .filter(|_| !routes::value_call(name, args, scope, shapes))
-    {
-        component::action_call(name, target, params.as_deref(), args, span, scope, shapes)
-    } else if let Some(f) = Stdlib::from_name(name).filter(|f| lists::is_list_op(*f)) {
+    if name == "localId" {
+        return err(
+            "type-argument",
+            r#"Declare a private target with `derive fieldID = localId("field")`, then use `id=fieldID` and `focus(fieldID)` in that component."#,
+            span,
+        );
+    }
+    let op = resolve_stdlib(name);
+    if let Some(f) = op.filter(|f| lists::is_list_op(*f)) {
         lists::infer_call(f, args, span, scope, shapes)
-    } else if let Some(f) = Stdlib::from_name(name) {
+    } else if let Some(f) = op {
         routes::not_the_router(f, args, scope, shapes, span)?;
         routes::require_table(f, shapes, span)?;
-        geometry::check_call(f, args, scope, span)?;
+        geometry::check_call(f, args, scope, shapes, span)?;
         // Trailing optional parameters (`slice`'s `end`) may be
         // omitted from a call the roster resolved; lowering fills
         // their defaults (LLP 1088 D2).
@@ -92,13 +233,14 @@ pub(super) fn infer_call(
                     args.len(),
                     f.params().iter().enumerate().map(|(i, spec)| {
                         let optional = if i >= f.min_arity() { "?" } else { "" };
-                        format!("{}{optional}", checks::roster_spelling(f, spec))
+                        format!("{}{optional}", checks::roster_spelling(f, i, spec))
                     }),
                 ),
                 span,
             );
         }
-        let mut given = Vec::with_capacity(args.len());
+        let need_first = matches!(f, Stdlib::First | Stdlib::At);
+        let mut first_ty: Option<Ty> = None;
         for (i, (arg, spec)) in args.iter().zip(f.params()).enumerate() {
             // String literals that end in a digit range (`formatNumber`'s
             // code or fraction digits) dispatch on the style when known so
@@ -106,52 +248,65 @@ pub(super) fn infer_call(
             // than listing ISO 4217 currency codes.
             let range = spec.rsplit(" | ").next().and_then(|r| r.split_once("..="));
             if let (true, Some(range)) = (spec.starts_with('"'), range) {
-                let decimal_style = f == Stdlib::FormatNumber
+                let fraction_style = f == Stdlib::FormatNumber
                     && i == 2
-                    && matches!(args.get(1), Some(Expr::Str(s, _)) if s == "decimal");
+                    && matches!(args.get(1), Some(Expr::Str(s, _)) if s == "decimal" || s == "percent");
                 let no_third_arg_style = f == Stdlib::FormatNumber
                     && i == 2
-                    && matches!(args.get(1), Some(Expr::Str(s, _)) if s == "compact" || s == "percent");
-                if decimal_style {
+                    && matches!(args.get(1), Some(Expr::Str(s, _)) if s == "compact" || s == "file");
+                if fraction_style {
                     if let Expr::Str(..) = arg {
                         literals::currency_code(args, span)?;
                     }
                     literals::digits_argument(name, i, range, arg)?;
-                    given.push(Ty::Number);
                     continue;
                 }
                 if no_third_arg_style {
                     literals::currency_code(args, span)?;
-                    given.push(Ty::String);
                     continue;
                 }
                 if matches!(arg, Expr::Number(..)) {
                     literals::digits_argument(name, i, range, arg)?;
-                    given.push(Ty::Number);
                     continue;
                 }
             }
             if spec.starts_with('"') {
-                let spec = spec
-                    .split(" | ")
-                    .filter(|c| c.starts_with('"'))
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                literals::literal_argument(name, i, &spec, arg)?;
-                given.push(Ty::String);
+                if spec.contains("..=") {
+                    let filtered = spec
+                        .split(" | ")
+                        .filter(|c| c.starts_with('"'))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    literals::literal_argument(name, i, &filtered, arg)?;
+                } else {
+                    literals::literal_argument(name, i, spec, arg)?;
+                }
                 continue;
             }
             if let Some(range) = spec.split_once("..=") {
                 literals::digits_argument(name, i, range, arg)?;
-                given.push(Ty::Number);
                 continue;
             }
             let t = infer(arg, scope, shapes)?;
-            given.push(t.clone());
-            if !checks::roster_accepts(f, spec, &t) {
+            let offset = checks::offset_param(f) == Some(i);
+            if offset && checks::names_a_language(arg) {
+                return err(
+                    "type-format-style",
+                    format!(
+                        "{} is the offset in minutes (0 for a day key) or a time zone such as `\"America/New_York\"`. The app supplies the language. Choose {} for argument {}.",
+                        contract_syntax::idioms::argument(name, i),
+                        f.params()[i + 1],
+                        i + 2
+                    ),
+                    arg.span(),
+                );
+            }
+            if !checks::roster_accepts(f, spec, &t) && !(offset && t.is_string()) {
                 // @ref LLP 1116.016 D5 — the web's `String.prototype.at`.
                 let text = if f == Stdlib::At && i == 0 && t.is_string() {
                     ": for text, `s.slice(i, i + 1)`, `\"\"` past the end"
+                } else if offset {
+                    ": pass minutes east of UTC, or a `string` that names a time zone"
                 } else {
                     ""
                 };
@@ -161,25 +316,27 @@ pub(super) fn infer_call(
                     format!(
                         "{} expects `{}`, given `{t}`{text}",
                         contract_syntax::idioms::argument(name, i),
-                        checks::roster_spelling(f, spec)
+                        checks::roster_spelling(f, i, spec)
                     ),
                     arg.span(),
                 );
+            }
+            if need_first && i == 0 {
+                first_ty = Some(t);
             }
         }
         routes::location(f, args, scope, shapes)?;
         if f == Stdlib::FormatNumber {
             literals::currency_code(args, span)?;
         }
-        Ok(match (f, given.first()) {
+        if f == Stdlib::FirstGraphemes {
+            literals::whole_count(name, 1, &args[1])?;
+        }
+        Ok(match (f, first_ty) {
             // `first(list<T>)` is `option<T>` (LLP 1054.000 C4).
-            (Stdlib::First, Some(Ty::List(item) | Ty::BoundedList(item, _))) => {
-                Ty::Option(item.clone())
-            }
+            (Stdlib::First, Some(Ty::List(item) | Ty::BoundedList(item, _))) => Ty::Option(item),
             // `at(list<T>, number)` is `option<T>` (LLP 1006 §3).
-            (Stdlib::At, Some(Ty::List(item) | Ty::BoundedList(item, _))) => {
-                Ty::Option(item.clone())
-            }
+            (Stdlib::At, Some(Ty::List(item) | Ty::BoundedList(item, _))) => Ty::Option(item),
             _ => Ty::from_roster(f.returns()),
         })
     } else {
@@ -230,21 +387,35 @@ impl Scope {
     }
 }
 
-/// The action `e` calls for its value, if it is a call of an action, an
-/// action prop or an injected action: what `infer` would type as an action
-/// reference (`fn`s and the router's verbs first).
+/// A new roster entry must leave scoped actions callable (LLP 1038 D3).
+/// Resolve the same binding when checking arguments and inferring a call.
+fn action_binding<'a>(
+    name: &str,
+    args: &[Expr],
+    span: Span,
+    scope: &'a Scope,
+    shapes: &Shapes,
+) -> Option<(Ref, Option<&'a [Ty]>)> {
+    let (target @ (Ref::Action(_) | Ref::Prop(_)), Ty::Action(params)) =
+        scope.call_binding(name, span, shapes)?
+    else {
+        return None;
+    };
+    if shapes.fns.contains_key(name)
+        || records::builds_record(name, args, span, scope, shapes)
+        || routes::value_call(name, args, scope, shapes)
+    {
+        return None;
+    }
+    Some((target, params.as_deref()))
+}
+
 fn action_head<'e>(e: &'e Expr, scope: &Scope, shapes: &Shapes) -> Option<(&'e str, Span)> {
     let Expr::Call(name, args, span) = e else {
         return None;
     };
-    if shapes.fns.contains_key(name) || routes::value_call(name, args, scope, shapes) {
-        return None;
-    }
-    matches!(
-        scope.lookup(name),
-        Some((Ref::Action(_) | Ref::Prop(_), Ty::Action(_)))
-    )
-    .then_some((name.as_str(), *span))
+    action_binding(name, args, *span, scope, shapes)?;
+    Some((name, *span))
 }
 
 /// The first call of an action inside `e`, at any depth.
@@ -267,7 +438,20 @@ pub(super) fn called_for_value(stmt: &Stmt, scope: &Scope, shapes: &Shapes) -> O
         {
             Vec::new()
         }
-        Stmt::Send { args, .. } | Stmt::Command { args, .. } => args.iter().collect(),
+        Stmt::Send { args, .. } | Stmt::Command { args, .. } => {
+            let mut values = Vec::new();
+            for arg in args.iter().chain(stmt.send_key()) {
+                match arg {
+                    // A reveal runs the named action later. Its arguments are values now.
+                    Expr::NamedArg(n, callee, _) if n == "then" => match &**callee {
+                        Expr::Call(_, held, _) => values.extend(held),
+                        other => values.push(other),
+                    },
+                    _ => values.push(arg),
+                }
+            }
+            values
+        }
         Stmt::Call { .. } | Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {
             Vec::new()
         }
@@ -348,12 +532,15 @@ pub(super) fn argument_type(
     } else {
         String::new()
     };
+    let hint = match scope.probing {
+        true => String::new(),
+        false => super::enums::rejection(pt, arg),
+    };
     err(
         "type-argument",
         format!(
-            "`{}` expects `{pt}`, given `{t}`{}{note}",
-            shown(callee),
-            super::enums::rejection(pt, arg)
+            "`{}` expects `{pt}`, given `{t}`{hint}{note}",
+            shown(callee)
         ),
         arg.span(),
     )
@@ -541,9 +728,18 @@ pub(super) struct Handlers<'a> {
     pub(super) actions: HashMap<&'a str, usize>,
     instances: &'a [u32],
     siblings: BTreeMap<u32, Vec<(usize, usize, &'a Expr)>>,
+    /// A `select` was passed whose value, or whose place in the view, had no type yet.
+    pub(super) late_select: std::cell::Cell<bool>,
 }
 
 impl<'a> Handlers<'a> {
+    /// Note a body that cannot be refined until its subject has a type.
+    pub(super) fn skip(&self, body: &[Node]) {
+        if Node::walk(body).any(|n| matches!(n, Node::Element { tag, .. } if tag == "select")) {
+            self.late_select.set(true);
+        }
+    }
+
     pub(super) fn new(c: &'a Component, expanded: Option<&'a Expanded>) -> Self {
         let mut actions = HashMap::with_capacity(c.actions.len());
         let mut siblings = BTreeMap::<_, Vec<_>>::new();
@@ -565,6 +761,7 @@ impl<'a> Handlers<'a> {
             actions,
             instances: inputs.map_or(&[], |e| &e.action_instances),
             siblings,
+            late_select: Default::default(),
         }
     }
 
@@ -852,6 +1049,13 @@ pub(super) fn unknown_function(
             span,
         );
     }
+    if name == "color" {
+        return TypeError::new(
+            "type-unknown-function",
+            "`color(…)` is an argument of a surface, as in `canvas surface=board(dot=color(\"board.dot\"))`. A style takes the colour's name alone".into(),
+            span,
+        );
+    }
     let mut message = format!(
         "`{name}` is not in the stdlib roster and is not an action; data comes from a `resource`"
     );
@@ -869,6 +1073,7 @@ pub(super) fn unknown_function(
             | "exactTransport"
             | "exactMIDI"
             | "exactActivities"
+            | exact_plan::FRAMES
     ) {
         let call = if matches!(name, "exactSurface" | "exactCanvasPerformance") {
             format!("{name}(\"world\")")
@@ -892,7 +1097,7 @@ pub(super) fn unknown_function(
 }
 
 fn similar_function<'a>(name: &str, scope: &'a Scope, shapes: &'a Shapes) -> Option<&'a str> {
-    if !name.is_ascii() || !(3..=64).contains(&name.len()) {
+    if scope.probing || !name.is_ascii() || !(3..=64).contains(&name.len()) {
         return None;
     }
     let global = |candidate: &str| {

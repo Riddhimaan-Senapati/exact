@@ -38,15 +38,19 @@ mod handoff;
 pub mod ring;
 mod system;
 
-pub use device::{Format, Make, Output, Recorder, Tape, Told};
+pub use device::{Format, Make, NewPlay, Output, Recorder, Tape, Told};
+#[cfg(feature = "music")]
+pub use exact_game_audio_player::MusicStream;
+#[cfg(feature = "music")]
+type Track = Arc<std::sync::Mutex<MusicStream>>;
 pub use exact_game_audio_player::{Count, Player};
 pub use exact_game_sound::Sound;
 pub use handoff::{Callback, Counts, Event};
 pub use system::{Cpal, Lost, Platform, System, BLOCK};
 
-use exact_game_audio::{Audio, BusId};
+use exact_game_audio::{tick_length, Audio, BusId};
 use exact_game_audio_player::output::OutputVolume;
-use exact_game_core::Sim;
+use exact_game_core::{Sim, Tick};
 use exact_game_native::{Consume, Consumer, Run, Wake};
 use exact_game_session::{Reader, Unread};
 use handoff::{commands, Handed, Link};
@@ -108,6 +112,8 @@ pub enum Seed {
     Silent,
     /// The callback swaps left and right.
     Swapped,
+    /// A recording from a save counts the repeated tick as new play.
+    Unmarked,
 }
 
 pub(crate) fn none() -> String {
@@ -136,8 +142,9 @@ struct Queue {
 
 /// The world's side of a sounding game in a window.
 pub struct Heard {
+    #[cfg(feature = "music")]
+    music: Option<Track>,
     sound: Sound,
-    sounds: Vec<u8>,
     output: Box<dyn Output>,
     /// What a held run plays out as it goes; its player keeps the held clock.
     recording: Option<Recorder>,
@@ -161,8 +168,9 @@ impl Heard {
     /// clock.
     pub fn new(audio: &Audio, reader: Reader, output: Box<dyn Output>) -> Heard {
         Heard {
+            #[cfg(feature = "music")]
+            music: None,
             sound: Sound::new(audio, reader),
-            sounds: audio.encode(),
             output,
             recording: None,
             generation: 0,
@@ -177,8 +185,21 @@ impl Heard {
         }
     }
 
+    /// Attach a looping track before the first turn. Reopening the output
+    /// keeps the cursor and changes only the rate at which frames are read.
+    #[cfg(feature = "music")]
+    pub fn with_music(mut self, track: MusicStream) -> Self {
+        self.music = Some(Arc::new(std::sync::Mutex::new(track)));
+        self
+    }
+
     /// As [`Heard::new`], on `recording` and the held clock, which renders only the
     /// ticks that arrived.
+    ///
+    /// To record a part, set [`Tape::keep`] and pass clones of the world's reader
+    /// and the recorder. Use `world.read` with that reader to call [`Consume::take`]
+    /// before the first tick and after each tick. [`Tape::new_play`] marks the
+    /// frames to skip when joining this part to the previous one.
     pub fn held(audio: &Audio, reader: Reader, recording: Recorder) -> Heard {
         let output = Box::new(recording.clone());
         let recording = Some(recording);
@@ -199,13 +220,15 @@ impl Heard {
 
     /// Asks the output to open, as the next generation, with a callback whose
     /// player is at its rate and whose storage is reserved.
-    fn open(&mut self) {
+    fn open(&mut self, paused: bool) {
         let seed = self.seed;
         let (handed, batches) = ring::ring(SLOTS, seed);
         let (spent, back) = ring::ring(SLOTS + 1, seed);
         let link = Arc::new(Link::default());
-        let (sounds, hz, held) = (self.sounds.clone(), self.hz, self.recording.is_some());
+        let (bank, hz, held) = (self.sound.bank(), self.hz, self.recording.is_some());
         let (counts, suspended) = (self.counts.clone(), self.suspended.clone());
+        #[cfg(feature = "music")]
+        let music = self.music.clone();
         let volume = self.volume.clone();
         let callback = link.clone();
         self.generation += 1;
@@ -214,16 +237,17 @@ impl Heard {
             Box::new(move |format: Format| {
                 counts.opened(format);
                 let mut player = Player::new(format.rate, hz, DELAY, held);
-                player.input = sounds;
-                if player.open() != 0 {
-                    return Err(player.sentence());
-                }
+                // The device can call back before the first batch arrives.
+                player.paused = u32::from(paused);
+                player.open_bank(&bank);
                 if seed != Some(Seed::Grows) || !cfg!(debug_assertions) {
                     player.reserve(ROOM as usize, BLOCK);
                 }
                 let channels = usize::from(format.channels.max(1));
                 let taken = 0;
                 Ok(Callback {
+                    #[cfg(feature = "music")]
+                    music,
                     player,
                     batches,
                     spent,
@@ -304,7 +328,11 @@ impl Heard {
     /// begins a history.
     fn hand(&mut self, end: u64, paused: bool) {
         let gap = self.is(Seed::Gap);
-        let Some(queue @ Queue { rate: Some(_), .. }) = &mut self.queue else {
+        let unmarked = self.is(Seed::Unmarked);
+        let Some(queue) = &mut self.queue else {
+            return;
+        };
+        let Some(rate) = queue.rate else {
             return;
         };
         while queue.back.recv().is_some() {}
@@ -319,12 +347,22 @@ impl Heard {
             false => false,
         };
         if sent {
+            // The first batch always carries the history command. A paused
+            // world repeats its last tick only when it resumes.
+            if let (0, Some(recording)) = (queue.commands, &self.recording) {
+                let last = end.checked_sub(1).filter(|_| !unmarked);
+                let frames = last.map_or(0, |t| tick_length(Tick(t), rate, self.hz) as u64);
+                recording.tape().pending = Some(NewPlay {
+                    tick: Tick(end),
+                    frames,
+                });
+            }
             queue.commands += n;
             self.counts.handed(n);
             return self.play_out();
         }
         self.counts.count(Event::Full);
-        if let (false, Some(rate)) = (gap, queue.rate) {
+        if !gap {
             self.sound.open(rate);
         }
     }
@@ -345,7 +383,7 @@ impl Consume for Heard {
         let mut note = self.told();
         let suspended = self.suspended.load(Relaxed);
         if self.queue.is_none() && self.retry == 0 && !suspended {
-            self.open();
+            self.open(sim.is_paused());
         }
         self.retry = self.retry.saturating_sub(1);
         // Read now, though the output may not yet have opened, so its first batch

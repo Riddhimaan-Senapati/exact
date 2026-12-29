@@ -50,7 +50,9 @@ pub fn show_files(files: &[FixtureFile]) -> String {
     for f in files {
         let text = String::from_utf8_lossy(f.bytes);
         if f.path == "command" {
-            out.push_str(&format!("  $ {}\n", text.trim_end()));
+            for line in text.lines() {
+                out.push_str(&format!("  $ {line}\n"));
+            }
         } else {
             out.push_str(&format!("  --- {}\n", f.path));
             for line in text.lines() {
@@ -107,9 +109,9 @@ pub fn reference() -> String {
     let mut out = String::from(
         "# Diagnostic reference\n\n\
          Generated from `diag/tables/diagnostics.toml` and `diag/fixtures/`; do not edit. \
-         `exact explain <id>` prints the same entry. Contract compiler IDs, such as \
-         `type-unknown-name`, are in the [compiler diagnostic reference](../contract/reference/DIAGNOSTICS.md), \
-         and the static web build's `web.*` IDs in the [web build reference](../web/README.md#refusals).\n\n\
+         `exact explain <id>` prints the same entry, and answers Contract compiler IDs too. \
+         Those IDs, such as `type-unknown-name`, are in the [compiler diagnostic reference](../contract/reference/DIAGNOSTICS.md), \
+         and the static web build's `web.*` IDs in the [web build reference](../web/REFERENCE.md#refusals).\n\n\
          Choose a section by ID prefix.\n\n",
     );
     for (title, prefixes) in SECTIONS {

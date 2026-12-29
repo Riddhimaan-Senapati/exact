@@ -252,7 +252,9 @@ fn render(args: FxArgs, ticks: u64) -> Option<Vec<[u8; 4]>> {
     );
     let raw = device::draw(&mut gpu, &[init, frame]).pop().unwrap();
     Some(
-        raw.chunks_exact(4)
+        raw.as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[0], p[1], p[2], p[3]])
             .collect(),
     )
@@ -368,6 +370,16 @@ fn dither_discard_false_omits_discard_from_opaque_lit_shade_and_renders() {
     let with_dither = inspect_wgsl(true);
     let without_dither = inspect_wgsl(false);
 
+    for name in ["fx_eval_surface", "fx_grid_factor"] {
+        let signature = format!("fn {name}(");
+        let (_, body) = with_dither.split_once(&signature).expect("effect function");
+        let (args, _) = body.split_once(')').expect("effect parameters");
+        assert!(
+            !args.contains("array"),
+            "{name} takes a storage array by value"
+        );
+    }
+
     fn shade_body(src: &str) -> &str {
         let start = src.find("fn lit_shade(").expect("fn lit_shade");
         let rest = &src[start..];
@@ -468,7 +480,9 @@ fn dither_discard_false_omits_discard_from_opaque_lit_shade_and_renders() {
     );
     let raw = device::draw(&mut gpu, &[init, frame]).pop().unwrap();
     assert!(
-        raw.chunks_exact(4)
+        raw.as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] > 20 || px[1] > 20 || px[2] > 20),
         "expected visible lit pixels with dither_discard(false)"
     );
@@ -485,6 +499,7 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
     #[derive(Clone, Copy, Default, PartialEq, Data)]
     struct PArgs {
         cloud_coverage: f32,
+        override_strength: Option<f32>,
     }
     exact_game_core::components! { resources: [PArgs], }
     struct PScene;
@@ -506,19 +521,18 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
         fn tick(_: &mut World, _: &Input, _: &PArgs) {}
         fn present(read: &Read, out: &mut Present, _: &Settings) {
             out.global(|out| {
-                let cov = out.resource::<PArgs>(read).cloud_coverage;
+                let args = *out.resource::<PArgs>(read);
                 let mut lighting = exact_game_3d::Lighting::day().shadows(false);
-                lighting.atmosphere.clouds[0] = cov;
+                lighting.atmosphere.clouds[0] = args.cloud_coverage;
                 lighting.present_with_atmosphere(out);
+                let mut solid = Solid::new(exact_game_3d::ShapeId(0), exact_game_3d::MaterialId(0));
+                solid.over.pattern_strength = args.override_strength;
                 out.instance("block")
                     .look(Place(Pose {
                         translation: Vec3::new(0.0, 0.0, 0.0),
                         ..Pose::IDENTITY
                     }))
-                    .look(Solid::new(
-                        exact_game_3d::ShapeId(0),
-                        exact_game_3d::MaterialId(0),
-                    ));
+                    .look(solid);
             });
         }
         fn view(_: &Read, view: &mut ViewTick) {
@@ -539,11 +553,21 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
         }
     }
 
+    use exact_game_3d::SurfacePattern::{
+        self, Brick, Cobble, Grass, Planks, Shingles, Stone, Stucco, TimberY, Water,
+    };
     let render_case =
-        |pat: exact_game_3d::SurfacePattern, pat_strength: f32, cloud_coverage: f32| -> Vec<u8> {
+        |patterns: &[SurfacePattern], pat_strength, cloud_coverage, override_strength| {
             let mut gpu = device::device().expect("GPU adapter");
-            let mut sim =
-                Sim::new::<PScene>(PArgs { cloud_coverage }, 1, Identity::default()).unwrap();
+            let mut sim = Sim::new::<PScene>(
+                PArgs {
+                    cloud_coverage,
+                    override_strength,
+                },
+                1,
+                Identity::default(),
+            )
+            .unwrap();
             let mut view = View::new(
                 ViewId(0),
                 Size {
@@ -558,11 +582,13 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
             solids.effects();
             solids.dither_discard(false);
             solids.shape(Shape::beveled_cuboid(Vec3::new(1.6, 0.8, 1.6), 0.12));
-            solids.material(Material::new([0.70, 0.64, 0.56]).roughness(0.75).pattern(
-                pat,
-                1.0,
-                pat_strength,
-            ));
+            for &pat in patterns {
+                solids.material(Material::new([0.70, 0.64, 0.56]).roughness(0.75).pattern(
+                    pat,
+                    1.0,
+                    pat_strength,
+                ));
+            }
             renderer.add(solids);
             renderer.add(Post::builtins().lit());
             renderer.advance(&mut sim, &mut [&mut view], 2, &Settings::default());
@@ -597,19 +623,42 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
         };
 
     let diff_count = |a: &[u8], b: &[u8]| -> usize {
-        a.chunks_exact(4)
-            .zip(b.chunks_exact(4))
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
             .filter(|(p, q)| {
                 p[0].abs_diff(q[0]) > 4 || p[1].abs_diff(q[1]) > 4 || p[2].abs_diff(q[2]) > 4
             })
             .count()
     };
 
-    let flat_clear = render_case(exact_game_3d::SurfacePattern::None, 0.0, 0.0);
-    let stone_clear = render_case(exact_game_3d::SurfacePattern::Stone, 0.9, 0.0);
-    let water_clouds = render_case(exact_game_3d::SurfacePattern::Water, 0.9, 0.6);
-    let seeded_zero_strength = render_case(exact_game_3d::SurfacePattern::Stone, 0.0, 0.0);
+    let flat_clear = render_case(&[SurfacePattern::None], 0.0, 0.0, None);
+    let stone_clear = render_case(&[Stone], 0.9, 0.0, None);
+    let [pixels_clear, tiles_clear] = [SurfacePattern::Pixels, SurfacePattern::Tiles]
+        .map(|squares| render_case(&[squares], 0.9, 0.0, None));
+    let all_patterns = render_case(
+        &[
+            Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass, Water, TimberY,
+        ],
+        0.9,
+        0.0,
+        None,
+    );
+    let water_clouds = render_case(&[Water], 0.9, 0.6, None);
+    let seeded_zero_strength = render_case(&[Stone], 0.0, 0.0, None);
 
+    let overridden = render_case(&[Stone], 0.0, 0.0, Some(0.9));
+    assert_eq!(
+        diff_count(&stone_clear, &overridden),
+        0,
+        "a solid can enable a zero-strength pattern"
+    );
+    assert_eq!(
+        diff_count(&stone_clear, &all_patterns),
+        0,
+        "registering unused patterns must preserve the stone image"
+    );
     assert_eq!(
         diff_count(&flat_clear, &seeded_zero_strength),
         0,
@@ -619,8 +668,113 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
         diff_count(&flat_clear, &stone_clear) > 200,
         "SurfacePattern::Stone must visibly modulate surface pixels"
     );
+    for (squares, name) in [(&pixels_clear, "Pixels"), (&tiles_clear, "Tiles")] {
+        assert!(
+            diff_count(&flat_clear, squares) > 200,
+            "SurfacePattern::{name} must visibly modulate surface pixels"
+        );
+    }
+    assert!(diff_count(&pixels_clear, &tiles_clear) > 200);
     assert!(
         diff_count(&flat_clear, &water_clouds) > 400,
         "SurfacePattern::Water and sky clouds must visibly modulate rendered pixels"
     );
+}
+
+#[test]
+fn shader_keeps_only_registered_pattern_families() {
+    use exact_game_3d::SurfacePattern::{self, *};
+    let assemble = |patterns: &[SurfacePattern], effects: fn(&mut Solids)| {
+        let mut solids = Solids::new();
+        effects(&mut solids);
+        solids.shape(Shape::cuboid(Vec3::splat(1.0)));
+        solids.material(Material::new([1.0; 3]));
+        for &pattern in patterns {
+            solids.material(Material::new([1.0; 3]).pattern(pattern, 1.0, 0.0));
+        }
+        let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
+        renderer.record_selections().unwrap();
+        renderer.add(solids);
+        let text = renderer.shaders().pop().unwrap().text;
+        let key = renderer.selections().pop().unwrap().unwrap();
+        (text, key)
+    };
+    let shader = |patterns: &[SurfacePattern]| assemble(patterns, Solids::<()>::effects);
+    assert_eq!(
+        shader(&[]),
+        assemble(&[], Solids::<()>::effects_without_patterns)
+    );
+    let configured = |s: &mut Solids| {
+        s.translucency();
+        s.dither_discard(false);
+    };
+    let restored = |s: &mut Solids| {
+        s.translucency();
+        s.effects_without_patterns();
+        s.dither_discard(false);
+        s.effects();
+    };
+    assert_eq!(assemble(&[Water], restored), assemble(&[Water], configured));
+    let mut seen = Vec::new();
+    for mask in 0..8 {
+        let mut materials = Vec::new();
+        for (bit, pattern) in [(1, Water), (2, Stone), (4, TimberY)] {
+            if mask & bit != 0 {
+                materials.push(pattern);
+            }
+        }
+        let (text, key) = shader(&materials);
+        for (bit, body) in [
+            (7, "let pat_strength ="),
+            (1, "water_tint"),
+            (2, "fn fx_pattern_2d("),
+            (4, "fn fx_timber("),
+        ] {
+            assert_eq!(text.contains(body), mask & bit != 0, "{materials:?} {body}");
+        }
+        assert!(!seen.contains(&key), "stale shader for {materials:?}");
+        materials.reverse();
+        assert_eq!(shader(&materials), (text, key.clone()));
+        seen.push(key);
+    }
+    let planes = [Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass];
+    for plane in planes {
+        let (text, key) = shader(&[Water, plane]);
+        for other in planes {
+            let branch = format!("if (pat == {}u)", other as u32);
+            assert_eq!(
+                text.contains(&branch),
+                plane == other,
+                "{plane:?} selects {other:?}"
+            );
+        }
+        assert_eq!(text.contains("let jitter ="), plane == Cobble);
+        if plane != Stone {
+            assert!(!seen.contains(&key), "baked selection reused for {plane:?}");
+            seen.push(key);
+        }
+    }
+    let mixed = shader(&[Grass, Water, Brick]);
+    assert_eq!(mixed, shader(&[Brick, Water, Grass, Brick]));
+    assert!(!seen.contains(&mixed.1));
+    assert!(mixed.0.contains("let blade =") && mixed.0.contains("uv.x * 1.45"));
+    assert!(!mixed.0.contains("let pebble ="));
+    assert_eq!(shader(&[TimberZ]), shader(&[TimberX, TimberY]));
+    let blocks = shader(&[Pixels]).0;
+    assert!(blocks.contains("let clump =") && !blocks.contains("fn fx_timber("));
+    let both = shader(&[Pixels, TimberX]).0;
+    assert!(both.contains("pat >= 9u && pat < 12u"));
+    assert!(!shader(&[TimberX]).0.contains("let clump ="));
+}
+
+#[test]
+#[should_panic(expected = "a patterned material needs Solids::effects()")]
+fn seeded_pattern_in_an_unpatterned_renderer_is_refused() {
+    let mut solids = Solids::new();
+    solids.effects_without_patterns();
+    solids.dither_discard(false);
+    solids.translucency();
+    solids.shape(Shape::cuboid(Vec3::splat(1.0)));
+    solids.material(Material::new([1.0; 3]).pattern(exact_game_3d::SurfacePattern::Water, 1., 1.));
+    Renderer::new(Capabilities::default(), 1, 1).add(solids);
 }

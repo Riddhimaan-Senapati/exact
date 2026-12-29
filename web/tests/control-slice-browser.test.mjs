@@ -2,8 +2,7 @@ import {beforeAll,afterAll,test,expect} from 'bun:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady,selectByTyping} from './support/browser.mjs';
+import {turnBrowser,fixtureReady,selectByTyping} from './support/browser.mjs';
 let browser,server,temp,html,site,assetGate,activationCode,optionRequests=0;
 const seedFailures=[];
 function once(s,a,b){const count=s.split(a).length-1;if(count!==1){seedFailures.push({anchor:a,count});throw Error('seed needs one anchor: '+a)}return s.replace(a,b)}
@@ -12,7 +11,7 @@ beforeAll(async()=>{
  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','control_slice'],{env:{...process.env,EXACT_NATIVE_CONTROLS:temp},stdout:'inherit',stderr:'inherit'});
  expect(await child.exited).toBe(0);
  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:async request=>{const path=new URL(request.url).pathname;if(path==='/options')return Response.json([{id:'a'+(++optionRequests),value:'a'},{id:'b'+optionRequests,value:'b'}]);if(path==='/typing-choices')return Response.json([{name:'Choice'}]);if(path==='/leave')return new Response('<!doctype html><title>Away</title>',{headers:{'content-type':'text/html'}});if(path==='/activation.js'){if(assetGate)await assetGate;return new Response(activationCode,{headers:{'content-type':'text/javascript'}})}if(path.endsWith('.js'))return new Response(Bun.file(resolve(site,'.'+path)),{headers:{'content-type':'text/javascript'}});return new Response(html,{headers:{'content-type':'text/html'}})}});
- browser=await cdpBrowser({needs:['bfcache']});
+ browser=await turnBrowser({needs:['bfcache']});
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true});expect(seedFailures).toEqual([])});
 async function page(name,mode,check,mutate=s=>s,ready=`document.readyState==='complete'`,base=temp){
@@ -58,41 +57,52 @@ async function typing(e, send, {paste = false} = {}) {
  await e(`{
    const n = ${field};
    globalThis.offeredEdits = [];
+   globalThis.pastes = [];
+   n.addEventListener('paste', e => pastes.push([e.isTrusted, e.clipboardData.files.length, e.defaultPrevented]));
    n.addEventListener('beforeinput', event => offeredEdits.push([event.inputType, event.isTrusted]));
    n.focus();
    n.setSelectionRange(n.value.length, n.value.length);
  }`);
- const initial = 'Initial';
- expect(await read()).toEqual([initial,initial]);
- const actual = [];
- const values = [];
+ async function expectDraft(value) {
+   expect(await read(), 'typed field and published value').toEqual([value,value]);
+ }
+ let draft = 'Initial';
+ await expectDraft(draft);
  for (const letter of 'abc') {
    const upper = letter.toUpperCase();
    const params = {key:letter, code:'Key'+upper, windowsVirtualKeyCode:upper.charCodeAt(0)};
    await send('Input.dispatchKeyEvent', {type:'keyDown', ...params, text:letter});
    await send('Input.dispatchKeyEvent', {type:'keyUp', ...params});
-   actual.push(await read());
-   values.push((values.at(-1) ?? initial) + letter);
+   draft += letter;
+   await expectDraft(draft);
  }
  const edits = ['insertText', 'insertText', 'insertText'];
  if (paste) {
    await key(send, 'Backspace', 'Backspace', 8);
-   actual.push(await read());
-   const origin = server.url.origin;
-   await browser.cdp.send('Browser.grantPermissions', {origin, permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
-   await e("navigator.clipboard.writeText(' pasted')");
-   // Execute the platform paste command so it reads the clipboard and emits insertFromPaste.
+   await expectDraft('Initialab');
+   edits.push('deleteContentBackward');
+   await browser.cdp.send('Browser.grantPermissions', {origin:server.url.origin, browserContextId:browser.browserContextId, permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+   await e(`${field}.setSelectionRange(7,9)`);
+   const png = "new Promise(done => document.createElement('canvas').toBlob(done))";
    const params = {key:'v', code:'KeyV', windowsVirtualKeyCode:86, modifiers:process.platform==='darwin'?4:2};
-   await send('Input.dispatchKeyEvent', {type:'rawKeyDown', ...params, commands:['Paste']});
-   await send('Input.dispatchKeyEvent', {type:'keyUp', ...params});
-   await fixtureReady({evaluate:e}, 'clipboard paste',
-     "offeredEdits.some(([type]) => type === 'insertFromPaste')");
-   actual.push(await read());
-   values.push(initial+'ab', initial+'ab pasted');
-   edits.push('deleteContentBackward', 'insertFromPaste');
+   async function pasteItem(contents, count) {
+     await e(`navigator.clipboard.write([new ClipboardItem(${contents})])`);
+     await send('Input.dispatchKeyEvent', {type:'rawKeyDown', ...params, commands:['Paste']});
+     await send('Input.dispatchKeyEvent', {type:'keyUp', ...params});
+     await fixtureReady({evaluate:e}, 'clipboard paste', `pastes.length >= ${count}`);
+   }
+   await pasteItem(`{'image/png':${png}}`, 1);
+   expect(await e('pastes'), 'file-only paste is cancelled').toEqual([[true,1,true]]);
+   await expectDraft('Initialab');
+   expect(await e(`[${field}.selectionStart,${field}.selectionEnd]`)).toEqual([7,9]);
+   await pasteItem(`{'image/png':${png},'text/plain':'xy'}`, 2);
+   await expectDraft('Initialxy');
+   await pasteItem("{'text/plain':' pasted'}", 3);
+   await expectDraft('Initialxy pasted');
+   expect(await e('pastes.slice(1)')).toEqual([[true,1,false],[true,0,false]]);
+   edits.push('insertFromPaste', 'insertFromPaste');
  }
  expect(await e('offeredEdits')).toEqual(edits.map(type => [type,true]));
- expect(actual, 'typed field and published value').toEqual(values.map(value => [value,value]));
 }
 for (const mode of ['release', 'development']) {
  for (const count of ['single', 'shared']) {
@@ -113,13 +123,28 @@ for (const mode of ['release', 'development']) {
 // editor; two fields on one slot are outside admission and publish the ordinary editor.
 const cancellations = {
  single: ['n.oninput=e=>{if(n.composing&&!e.isComposing)return finish(e);', anchor => 'n.onbeforeinput=()=>false;' + anchor],
- shared: ['n.onbeforeinput=()=>{n._ending=false;};', () => 'n.onbeforeinput=()=>n._ending=false;'],
+ shared: ['n.onbeforeinput??=()=>{n._ending=false;};', () => 'n.onbeforeinput??=()=>n._ending=false;'],
 };
 for (const count of ['single', 'shared']) {
+ test(`release typing-${count} detects a missing paste guard`, async () => {
+   const unguarded = html => once(html, "data?.files.length&&!data.getData('text/plain')", 'false');
+   await expect(page(`typing-${count}-alone`, 'release', (e, send) => typing(e, send, {paste:true}), unguarded))
+     .rejects.toThrow('file-only paste is cancelled');
+ });
  test(`release typing-${count} refuses the cancellation seed`, async () => {
    const [anchor, seeded] = cancellations[count];
    const cancel = html => once(html, anchor, seeded(anchor));
-   await expect(page(`typing-${count}-alone`, 'release', typing, cancel))
+   async function afterComposition(e, send) {
+     await e(`{
+       const field = document.querySelector('[data-testid=typed]');
+       field.focus();
+       field.dispatchEvent(new CompositionEvent('compositionstart'));
+       field.dispatchEvent(new CompositionEvent('compositionend'));
+     }`);
+     await typing(e, send);
+   }
+   await page(`typing-${count}-alone`, 'release', afterComposition);
+   await expect(page(`typing-${count}-alone`, 'release', afterComposition, cancel))
      .rejects.toThrow('typed field and published value');
  });
 }
@@ -176,9 +201,10 @@ for(const mode of ['release','development'])for(const kind of ['checkbox','switc
 for(const mode of ['release','development'])for(const kind of ['checkbox','switch','range','select'])test(`${mode} missing click metadata fails ${kind} press delivery`,async()=>{await expect(page('click-'+kind,mode,async(e,send)=>{const selector=kind==='select'?'select':'input';await pointer(e,send,selector,.8);if(kind==='select')await key(send,'Escape','Escape',27);expect(await e(`document.querySelector('[data-testid=count]').textContent`)).toBe('1');await e(`document.querySelector('${selector}').dispatchEvent(new Event('input',{bubbles:true}))`);expect(await e(`document.querySelector('[data-testid=count]').textContent`)).toBe('1')},s=>once(s,',event:["click","Listener"]',''))).rejects.toThrow()});
 // Counts belong to the acceptance document; emitted release artifacts contain none.
 function workProbe(s,seed=''){
+ if(seed==='double')s=once(s,'n.selectedIndex=i;n._shown=null;','n.selectedIndex=i;n.selectedIndex=i;n._shown=null;');
  s=once(s,'<script>(()=>{',"<script>(()=>{const controlWork=globalThis.controlWork={snapshots:0,reads:0,writes:0,turns:0,rows:0,options:0,scans:0,reading:false};for(const [type,name]of [[HTMLSelectElement,'selectedIndex'],[HTMLSelectElement,'value'],[HTMLInputElement,'checked'],[HTMLInputElement,'value']]){const d=Object.getOwnPropertyDescriptor(type.prototype,name);Object.defineProperty(type.prototype,name,{...d,get(){if(controlWork.reading)controlWork.reads++;return d.get.call(this)},set(value){controlWork.writes++;return d.set.call(this,value)}})}");
  s=once(s,'function turn(body){','function turn(body){controlWork.turns++;');
- s=once(s,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){controlWork.rows++;');
+ s=once(s,'for(const row of rows){let node','for(const row of rows){controlWork.rows++;let node');
  if(s.includes('function controlRead(n){')){
   const extra=seed==='read'?"n.type==='checkbox'?n.checked:n.value;":"";
   s=once(s,'function controlRead(n){', 'function controlRead(n){controlWork.snapshots++;controlWork.reading=true;try{'+extra+'return observed(n)}finally{controlWork.reading=false}}function observed(n){');
@@ -188,7 +214,14 @@ function workProbe(s,seed=''){
  return s;
 }
 function workFailures(r,readers,observations,changes=readers){return r.snapshots!==observations||r.reads!==observations||r.turns!==readers||r.writes>changes||r.rows>8*readers||r.options!==0||r.scans!==0}
-async function counted(name,mode,gesture,seed=''){return page(name,mode,async(e,send)=>{await e(`(()=>{for(const k of ['snapshots','reads','writes','turns','rows','options','scans'])controlWork[k]=0;globalThis.workStarted=performance.now()})()`);await gesture(e,send);return e(`({...controlWork,controls:document.querySelectorAll('[data-testid=retained]').length,choiceCount:(document.querySelector('select')?.options.length||1)-1,ms:performance.now()-workStarted})`)},s=>workProbe(s,seed))}
+async function counted(name,mode,gesture,seed=''){return page(name,mode,async(e,send)=>{
+ // A large release page mounts on focus. Count the subsequent input and change.
+ if(name.startsWith('work-select-'))expect(await e(`(()=>{
+  const n=document.querySelector('select'),before=n.selectedIndex;
+  n.focus();
+  return n.selectedIndex===before&&!!n.oninput;
+ })()`)).toBe(true);
+ await e(`(()=>{for(const k of ['snapshots','reads','writes','turns','rows','options','scans'])controlWork[k]=0;globalThis.workStarted=performance.now()})()`);await gesture(e,send);return e(`({...controlWork,controls:document.querySelectorAll('[data-testid=retained]').length,choiceCount:(document.querySelector('select')?.options.length||1)-1,ms:performance.now()-workStarted})`)},s=>workProbe(s,seed))}
 const checkKey=async(e,send)=>{await e(`document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('input').checked`)).toBe(false)};
 const chooseNumber=async(e,send,options)=>{await selectByTyping(e,send,'t',String(options-1));expect(await e(`document.querySelector('select').value`)).toBe('1')};
 async function rangePoint(e,f){return e(`(()=>{const b=document.querySelector('input').getBoundingClientRect();return {x:b.x+8+(b.width-16)*${f},y:b.y+b.height/2}})()`)}
@@ -204,7 +237,7 @@ for(const mode of ['release','development']){
 }
 for(const mode of ['release','development']){
  test(`${mode} a dismissed select paints a later timer write`,()=>page('cancel-select',mode,async(e,send)=>{await pointer(e,send,'select');await key(send,'ArrowDown','ArrowDown',40);await key(send,'Escape','Escape',27);await fixtureReady({evaluate:e},'select timer after Escape',`document.querySelector('[data-testid=accepted]').textContent==='c'`);expect(await e(`document.querySelector('select').value`)).toBe('c')}));
- test(`${mode} a pointer-cancelled range paints a later timer write`,()=>page('cancel-range',mode,async(e,send)=>{await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});await e(`globalThis.pointerCancels=0;document.querySelector('input').addEventListener('pointercancel',()=>pointerCancels++)`);await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await rangePoint(e,.2)]});await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[await rangePoint(e,.8)]});await send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});expect(await e('pointerCancels')).toBe(1);await fixtureReady({evaluate:e},'range timer after cancel',`document.querySelector('[data-testid=accepted]').textContent==='4'`);expect(await e(`document.querySelector('input').value`)).toBe('4')}));
+ test(`${mode} a pointer-cancelled range paints a later timer write`,()=>page('cancel-range',mode,async(e,send)=>{await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});await e(`globalThis.pointerCancels=0;document.querySelector('input').addEventListener('pointercancel',()=>pointerCancels++)`);await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await rangePoint(e,.2)]});await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[await rangePoint(e,.8)]});await send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});await fixtureReady({evaluate:e},'range cancel','pointerCancels>0');expect(await e('pointerCancels')).toBe(1);await fixtureReady({evaluate:e},'range timer after cancel',`document.querySelector('[data-testid=accepted]').textContent==='4'`);expect(await e(`document.querySelector('input').value`)).toBe('4')}));
  test(`${mode} a refused input still costs one observed turn and one repair`,async()=>{const r=await counted('refused-input',mode,async(e,send)=>{await pointer(e,send,'input',.8);expect(await e(`document.querySelector('input').value`)).toBe('2')});expect(workFailures(r,1,1),JSON.stringify(r)).toBe(false);console.info('REFUSED_WORK_'+mode+'='+JSON.stringify(r))});
 }
 for(const mode of ['release','development']){
@@ -231,7 +264,13 @@ for(const mode of ['release','development']){
  test(`${mode} an input repairing a normalized range writes once`,async()=>{for(const controls of [8,64]){const r=await counted('work-normalized-'+controls,mode,async(e,send)=>{await pointer(e,send,'input',.8);expect(await e(`document.querySelector('input').value`)).toBe('3')});expect(workFailures(r,1,1),JSON.stringify(r)).toBe(false)}});
  test(`${mode} an input leaving no matching option keeps the private blank`,async()=>{for(const controls of [8,64]){const r=await counted('work-select-missing-'+controls,mode,async(e,send)=>{await selectByTyping(e,send,'t','511');expect(await selected(e)).toMatchObject({index:0,label:'',blank:true})});expect(workFailures(r,1,1),JSON.stringify(r)).toBe(false)}});
 }
-for(const mode of ['release','development'])test(`${mode} a second select repair write fails its changed-control bound`,async()=>{const r=await counted('work-select-64-512',mode,(e,send)=>chooseNumber(e,send,512));expect(workFailures(r,2,1,1),JSON.stringify(r)).toBe(false);await page('work-select-64-512',mode,async(e,send)=>{await e(`for(const k of ['snapshots','reads','writes','turns','rows','options','scans'])controlWork[k]=0`);await chooseNumber(e,send,512);const r=await e(`({...controlWork})`);expect(r.writes).toBe(2);expect(workFailures(r,2,1,1),JSON.stringify(r)).toBe(true)},s=>workProbe(once(s,'n.selectedIndex=i;n._shown=null;','n.selectedIndex=i;n.selectedIndex=i;n._shown=null;')))});
+for(const mode of ['release','development'])test(`${mode} a second select repair write fails its changed-control bound`,async()=>{
+ for(const seed of ['','double']){
+  const r=await counted('work-select-64-512',mode,(e,send)=>chooseNumber(e,send,512),seed);
+  expect(r.writes).toBe(seed?2:1);
+  expect(workFailures(r,2,1,1),JSON.stringify(r)).toBe(!!seed);
+ }
+});
 const restoredModelOnly=async(e,send)=>{await pointer(e,send,'input');await selectByTyping(e,send,'g','c');expect(await e(`({checked:document.querySelector('input').checked,choice:document.querySelector('select').value,model:document.querySelector('[data-testid=accepted]').textContent})`)).toEqual({checked:true,choice:'b',model:'true:b'});await send('Accessibility.disable');const history=await send('Page.getNavigationHistory'),entry=history.entries[history.currentIndex];await send('Page.navigate',{url:new URL('/leave',server.url).href});await fixtureReady({evaluate:e},'away from draft controls',`document.title==='Away'`);await send('Page.navigateToHistoryEntry',{entryId:entry.id});await fixtureReady({evaluate:e},'restored model controls',`!!document.querySelector('select')&&document.readyState==='complete'`);expect(await e('pageShows')).toContain(true);expect(await e(`({checked:document.querySelector('input').checked,choice:document.querySelector('select').value,model:document.querySelector('[data-testid=accepted]').textContent})`),'restored model controls').toEqual({checked:true,choice:'b',model:'true:b'})};
 for(const mode of ['release','development'])test(`${mode} Back restores model-only controls without adopting their edits`,()=>page('restore-model',mode,restoredModelOnly));
 for(const mode of ['release','development'])test(`${mode} a constant sibling select keeps its native choice`,()=>page('constant-sibling',mode,async(e,send)=>{expect(await e(`document.querySelector('[data-testid=fixed]').value`)).toBe('b');await selectByTyping(e,send,'b','b');expect(await e(`document.querySelector('select').value`),'controlled select repair').toBe('a');expect(await e(`document.querySelector('[data-testid=fixed]').value`)).toBe('b')}));

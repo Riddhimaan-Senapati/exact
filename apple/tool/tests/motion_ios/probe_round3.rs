@@ -37,7 +37,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: Some(0.0),
                         translate: None,
-                        scale: Some(0.8),
+                        scale: Some([0.8; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -46,7 +46,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: Some(0.4),
                         translate: None,
-                        scale: Some(1.2),
+                        scale: Some([1.2; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -363,7 +363,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: None,
                         translate: None,
-                        scale: Some(0.8),
+                        scale: Some([0.8; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -372,7 +372,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: None,
                         translate: None,
-                        scale: Some(1.0),
+                        scale: Some([1.0; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -444,7 +444,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: None,
                         translate: None,
-                        scale: Some(1.0),
+                        scale: Some([1.0; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -453,7 +453,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: None,
                         translate: None,
-                        scale: Some(1.5),
+                        scale: Some([1.5; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -481,7 +481,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: Some(0.0),
                         translate: None,
-                        scale: Some(0.8),
+                        scale: Some([0.8; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -490,7 +490,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: Some(0.4),
                         translate: None,
-                        scale: Some(1.2),
+                        scale: Some([1.2; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -531,7 +531,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: Some(0.0),
                         translate: None,
-                        scale: Some(0.8),
+                        scale: Some([0.8; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -540,7 +540,7 @@ pub(crate) fn swift_checks() -> String {
                         easing: None,
                         opacity: Some(0.4),
                         translate: None,
-                        scale: Some(1.2),
+                        scale: Some([1.2; 2]),
                         rotate: None,
                         background: None,
                     },
@@ -1092,13 +1092,26 @@ pub(crate) fn swift_checks() -> String {
   snap.nodes[r4OvPId] = ExactSceneNode(node: r4OvPId, generation: 1, width: 100, height: 40)
   snap.keyframeAnims[r4OvPId] = ExactSceneKeyframeAnim(node: r4OvPId, flags: 1)
   snap.keyframeWires[r4OvPId] = Array(r4OverridePausedWire.utf8)
+  beginMotionResults(session)
   session.syncMotionApply([r4OvPId])
+  var scaleAnswers = 0
+  results.follow(r4OvPId) {{ _, _ in
+    scaleAnswers += 1
+    return true
+  }}
   CATransaction.flush()
   RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
   check(r4OvPView.layer.animation(forKey: "exact.keyframe.0.opacity") == nil, "R4 P2#3 (paused): overridden earlier opacity track must be pruned")
   check(r4OvPView.layer.animation(forKey: "exact.keyframe.0.transform.scale") != nil, "R4 P2#3 (paused): non-overridden earlier scale track keeps running")
   let r4OvPPres = r4OvPView.layer.presentation()?.opacity ?? r4OvPView.layer.opacity
   check(abs(r4OvPPres - 0.5) < 0.02, "R4 P2#3 (paused): presentation opacity must match later paused pose 0.5, got \(r4OvPPres)")
+
+  let scaleDeadline = Date().addingTimeInterval(4)
+  while scaleAnswers == 0 && Date() < scaleDeadline {{
+    RunLoop.main.run(mode: .default, before: scaleDeadline)
+  }}
+  check(scaleAnswers == 1 && r4OvPView.layer.animation(forKey: "exact.keyframe.0.transform.scale") == nil,
+    "the pruned opacity answered while scale was running or never answered, count=\(scaleAnswers)")
 
   let r4OverrideZdWire = {r4_override_zd_wire:?}
   let r4OvZId: UInt32 = 66

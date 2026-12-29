@@ -17,6 +17,7 @@ pub(crate) fn make<G: Game>(
     baked: &Path,
     add: fn(&mut Renderer, &Shelf),
     seed: Option<Seed>,
+    format: exact_gpu_device::Format,
 ) -> Result<(), String> {
     let read = |name: &str| {
         let path = baked.join(name);
@@ -31,7 +32,7 @@ pub(crate) fn make<G: Game>(
     let (identity, at, producers) = start.parts();
     let (args, producers) = (content.into_bytes(), producers.clone());
     let origin = || Ok(Origin::supplied::<G>(identity, args, at, |_| {}).drawn_by(producers));
-    session.make(origin)?;
+    crate::start::make(session, format, origin)?;
     let itself = cfg!(debug_assertions) && seed == Some(Seed::DecodesItself);
     let arrive = [exact_game_2d::arrive, decodes_itself][usize::from(itself)];
     session.shelve(read("catalogue")?, add, arrive)?;
@@ -66,7 +67,7 @@ fn named(baked: &Path, refused: String) -> String {
 fn decodes_itself(renderer: &mut Renderer, arrival: &mut Arrival) -> Result<bool, Missed> {
     arrival.step(&mut |target, rect, rows| {
         let mut rows = rows.to_vec();
-        for p in rows.chunks_exact_mut(4) {
+        for p in rows.as_chunks_mut::<4>().0 {
             (0..3).for_each(|c| p[c] = (u16::from(p[c]) * u16::from(p[3]) / 255) as u8);
         }
         exact_game_2d::write_rows(renderer, target, rect, &rows);

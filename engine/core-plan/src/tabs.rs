@@ -19,22 +19,46 @@
 //! Every entry here is inline, generic or a constant, and reaches the kept rows through their
 //! entries ([`rows::FNS`]) and the region's forest through its public entries, so a product
 //! without the link holds none of its code and compiles the rest as without it.
+use crate::sites::{node_bindings, BindingKey};
 use crate::state::rows::{self, Failure, Patch, Program, Rows};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::PropId;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{borrow::ToOwned, boxed::Box, string::String, vec, vec::Vec};
 use core::any::Any;
 use core::cell::RefCell;
-use exact_core::keyed::instances::{Context, Instances, LocalWrites};
-use exact_core::keyed::tree::Node;
+use exact_core::keyed::instances::{Instances, LocalWrites};
+use exact_core::keyed::schedule::Site;
+use exact_core::keyed::tree::{Node, Subscriptions};
 use exact_core::scene_delta::{Field, StringProperty};
+use exact_core::SmallSort;
 use exact_core::{SlotId, Turn};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_core_regions::template::gated::{self, Gate, Stand};
-use exact_core_regions::template::{Forest, Hook, Keyed, Rendered, Sole, SoleSite};
+use exact_core_regions::template::{address, Forest, Hook, Occurrence, Rendered, Sole, SoleSite};
 use exact_plan::{BindingKind, NodesId, Opcode, Plan, StrId, Value};
+
+/// Only a literal opt-in can supply a stable scope for system customization.
+pub fn customizable_tabs(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|n| {
+        node_bindings(plan, &n).any(|b| {
+            b.is_prop(PropId::ToolbarPlacement)
+                && b.direct_text(plan) == Some("sidebar-adaptable customizable")
+        })
+    })
+}
+
+/// A compact destination names a sibling by its authored id.
+pub fn compact_parent(placement: &str) -> Option<&str> {
+    let id = placement.strip_prefix("compact-in(")?.strip_suffix(')')?;
+    (!id.is_empty() && !id.contains(['(', ')']) && !id.contains(char::is_whitespace)).then_some(id)
+}
+
+pub fn compact_tabs(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| {
+        b.is_prop(PropId::ToolbarPlacement)
+            && b.direct_text(plan).and_then(compact_parent).is_some()
+    })
+}
 
 /// The region link with the tab panels: the plan's program wrapped with its panels, its
 /// render and its kept rows. A plan with no panel keeps its program, and renders and keeps
@@ -43,7 +67,7 @@ pub const TAB_REGIONS: crate::RegionLinks = crate::RegionLinks {
     lower: lower::<{ crate::links::REGION_ROWS }, true>,
     render,
     kept: Some(crate::KeptLinks {
-        fns: FNS,
+        fns: &FNS,
         rows: |program| match program.downcast_ref::<Tabbed>() {
             Some(tabbed) if tabbed.root => None,
             _ => forest(program).ok()?.rows_region(),
@@ -53,16 +77,15 @@ pub const TAB_REGIONS: crate::RegionLinks = crate::RegionLinks {
         },
         occurrence,
     }),
+    beside: Some(crate::links::ROOT_LISTS),
     ..crate::REGIONS
 };
 
 /// [`TAB_REGIONS`] with the same selection as [`crate::regions_with`].
 pub const fn tab_regions_with<const ROWS: u32>() -> crate::RegionLinks {
-    let regions = crate::REGIONS.with_rows::<ROWS>();
     crate::RegionLinks {
-        shape: regions.shape,
         lower: lower::<ROWS, true>,
-        ..TAB_REGIONS
+        ..TAB_REGIONS.with_rows::<ROWS>()
     }
 }
 
@@ -76,15 +99,20 @@ pub const fn tab_regions_without_windows<const ROWS: u32>() -> crate::RegionLink
 
 /// The kept rows' entries: those of [`rows::FNS`] for a program with no panel.
 const FNS: rows::Fns = rows::Fns {
+    around: false,
     whole,
     placed: |kept, turn, parent| match kept.downcast_mut::<TabRows>() {
         Some(t) => (rows::FNS.placed)(t.rows.as_mut(), turn, parent),
         None => (rows::FNS.placed)(kept, turn, parent),
     },
     turn,
-    install: |kept, patch, live| match kept.downcast_mut::<TabRows>() {
-        Some(t) => t.install(patch, live),
-        None => (rows::FNS.install)(kept, patch, live),
+    install: |kept, patch, live, reads| match kept.downcast_mut::<TabRows>() {
+        Some(t) => t.install(patch, live, reads),
+        None => (rows::FNS.install)(kept, patch, live, reads),
+    },
+    staged: |patch| match patch.downcast_ref::<TabPatch>() {
+        Some(t) => (rows::FNS.staged)(t.rows.as_ref()),
+        None => (rows::FNS.staged)(patch),
     },
     reads_any: |kept, changed| match kept.downcast_ref::<TabRows>() {
         Some(t) => {
@@ -93,7 +121,6 @@ const FNS: rows::Fns = rows::Fns {
         }
         None => (rows::FNS.reads_any)(kept, changed),
     },
-    reads_index: rows::FNS.reads_index,
     #[cfg(test)]
     rendered: |patch| match patch.downcast_ref::<TabPatch>() {
         Some(t) => (rows::FNS.rendered)(t.rows.as_ref()),
@@ -105,7 +132,7 @@ const FNS: rows::Fns = rows::Fns {
             (rows::FNS.describe)(t.rows.as_ref(), out);
             let waiting: Vec<&String> = t.facts.values().flat_map(|f| &f.waiting).collect();
             let passes = t.passes;
-            out.push_str(&format!(
+            out.push_str(&alloc::format!(
                 "panels waiting {waiting:?} whole in {passes} passes\n"
             ));
         }
@@ -115,6 +142,10 @@ const FNS: rows::Fns = rows::Fns {
 
 /// The site of the regions' parent when it is itself a panel: its contents are the region.
 const ROOT: &str = "";
+
+/// A frame outside the numbered site paths. Partial renders keep it. When a panel
+/// starts waiting, the complete pass replaces the frames and drops this one.
+const ALL_MADE: &str = "all-panels-made";
 
 /// The forest a region's program renders, with the panels or without.
 #[inline]
@@ -131,26 +162,9 @@ pub(crate) fn forest(program: &dyn Any) -> Result<&Forest, Trap> {
 /// binds the back action too.
 #[inline]
 pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
-    let bound = |n: NodesId, prop: PropId| {
-        (p.node(n).bindings.iter())
-            .map(|id| p.binding(id))
-            .filter(move |b| b.kind == BindingKind::Prop && b.id == prop as u16)
-    };
-    let enclosing = |n: NodesId| {
-        let node = p.node(n);
-        if node.parent.is_some() {
-            return node.parent;
-        }
-        let mut arm = node.arm;
-        while let Some(a) = arm {
-            let region = p.region(p.arm(a).region);
-            if region.parent.is_some() {
-                return region.parent;
-            }
-            arm = region.arm;
-        }
-        None
-    };
+    let bound =
+        |n: NodesId, prop: PropId| node_bindings(p, &p.node(n)).filter(move |b| b.is_prop(prop));
+    let enclosing = |n| crate::sites::enclosing(p, n);
     let panel = |n: NodesId| {
         let role = bound(n, PropId::AccessibilityRole).last();
         let role = role.and_then(|b| {
@@ -196,9 +210,8 @@ pub fn tab_panels(p: &Plan) -> usize {
 pub(crate) fn unwrapped_panels(p: &Plan) -> usize {
     let unwrapped = |n: u32| {
         let at = Some(NodesId(n));
-        let listed = (p.node(NodesId(n)).bindings.iter())
-            .map(|id| p.binding(id))
-            .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::Virtualized as u16)
+        let listed = node_bindings(p, &p.node(NodesId(n)))
+            .filter(|b| b.is_prop(PropId::Virtualized))
             .any(|b| crate::literal_value(p, &b) != Some(Value::Bool(false)));
         let nodes = p.nodes.iter().filter(|c| c.parent == at).count();
         let mut regions = p.regions.iter().filter(|r| r.parent == at);
@@ -251,6 +264,9 @@ struct Tabbed {
     panels: Vec<u32>,
     windows: Vec<u32>,
     window_link: Option<WindowLink>,
+    /// The sites with a node under them that the selection reads. While a panel waits, they
+    /// render in every pass; the others stand as in a region with no panel.
+    read: BTreeSet<Site>,
     /// The nodes outside every region, in node order.
     mounted: Vec<Mounted>,
     /// The node the regions render into, and the place of the first among its children.
@@ -315,111 +331,11 @@ impl<'a> Blocks<'a> {
     }
 }
 
-/// The address of the occurrence `identity` of the region at `path`.
-#[inline]
-fn address(path: &str, identity: &str) -> String {
-    format!("{path}:{}:{identity}", identity.len())
-}
-
-/// Passes each keyed region an occurrence's render keeps to the rows' own hook, and records
-/// its site.
-struct Holes<'a, 'h> {
-    keep: &'a mut (dyn Sole + 'h),
-    tabbed: &'a Tabbed,
-    sites: Vec<String>,
-    waiting: Vec<String>,
-}
-
-impl Sole for Holes<'_, '_> {
-    fn keeps(&self, p: &Plan, region: u32, needs_parent: bool) -> bool {
-        self.keep.keeps(p, region, needs_parent)
-    }
-
-    fn tracks_owned(&self) -> bool {
-        self.keep.tracks_owned()
-    }
-
-    fn entered_fill(&self) {
-        self.keep.entered_fill();
-    }
-
-    fn keeps_window(&self, region: u32) -> bool {
-        self.keep.keeps_window(region)
-    }
-    fn begin(&mut self) {
-        self.keep.begin();
-    }
-    fn charge_outer(&mut self, p: &Plan, bytes: usize) -> Result<(), Trap> {
-        self.keep.charge_outer(p, bytes)
-    }
-    fn release_outer(&mut self, bytes: usize) {
-        self.keep.release_outer(bytes);
-    }
-    fn panel_facts(&mut self, facts: Box<dyn Any>) {
-        self.keep.panel_facts(facts);
-    }
-    fn collects_panel_facts(&self) -> bool {
-        self.keep.collects_panel_facts()
-    }
-    fn window_facts(&self, node: &str) -> Option<Vec<&dyn Any>> {
-        self.keep.window_facts(node)
-    }
-    fn selects_panels(&self) -> bool {
-        self.keep.selects_panels()
-    }
-    fn placed(&mut self, key: &str, id: SlotId) -> bool {
-        self.keep.placed(key, id)
-    }
-    fn replaced(&mut self, ids: &[SlotId]) {
-        self.keep.replaced(ids);
-    }
-    fn retiring(&mut self, ids: &[SlotId]) {
-        self.keep.retiring(ids);
-    }
-    fn before_kept(
-        &mut self,
-        p: &Plan,
-        id: SlotId,
-        scope: &mut dyn Scope,
-        turn: &Turn<'_>,
-    ) -> Result<(), Trap> {
-        self.keep.before_kept(p, id, scope, turn)
-    }
-
-    #[inline]
-    fn render(
-        &mut self,
-        forest: &Forest,
-        site: SoleSite,
-        p: &Plan,
-        scope: &mut dyn Scope,
-        writes: &LocalWrites<Value>,
-        live: &mut Instances<Value>,
-    ) -> Result<(Vec<Node<Value>>, usize), Trap> {
-        if !self.keep.keeps_window(site.region) {
-            self.sites.push(site.path.clone());
-            return self.keep.render(forest, site, p, scope, writes, live);
-        }
-        let start = self.tabbed.seen.borrow().as_ref().map(Vec::len);
-        let rendered = self.keep.render(forest, site, p, scope, writes, live)?;
-        if let Some(start) = start {
-            let mut seen = self.tabbed.seen.borrow_mut();
-            self.waiting.extend(
-                seen.as_mut()
-                    .unwrap()
-                    .drain(start..)
-                    .flat_map(|(_, _, facts)| facts.waiting),
-            );
-        }
-        Ok(rendered)
-    }
-}
-
 #[inline]
 fn lower<const ROWS: u32, const WINDOWS: bool>(
     p: &Plan,
     body: crate::BodyLink,
-    styles: Option<&'static crate::StyleUnit>,
+    styles: Option<crate::regions::RegionStyles<'static>>,
     columns: Option<&'static crate::ColumnLink>,
     template: Option<crate::regions::RegionTemplate>,
 ) -> Result<Box<dyn Any>, String> {
@@ -439,7 +355,7 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
             continue;
         }
         let mut reads = Vec::new();
-        for b in n.bindings.iter().map(|id| p.binding(id)) {
+        for b in node_bindings(p, &n) {
             let read = READ.iter().position(|prop| *prop as u16 == b.id);
             if let (BindingKind::Prop, Some(read)) = (b.kind, read) {
                 reads.push((read, body(&p.code_at(b.expr))?));
@@ -463,24 +379,38 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
     }
     for i in 0..mounted.len() {
         let mut kids = core::mem::take(&mut mounted[i].kids);
-        kids.sort_unstable_by_key(|&c| mounted[c].order);
+        kids.small_sort_by_key(|&c| mounted[c].order);
         mounted[i].kids = kids;
     }
+    let windows: Vec<u32> = if WINDOWS {
+        (0..p.nodes.len() as u32)
+            .filter(|&n| crate::lists::enabled(p, NodesId(n)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let window_link = (WINDOWS
+        && !windows.is_empty()
+        && (root
+            || windows.binary_search(&span.parent.0).is_ok()
+            || forest(program.as_ref())
+                .map_err(|_| "regions.container")?
+                .any_binding_under(p, &windows, |id| informs_tabs(p, id))))
+    .then_some(WindowLink(window_selection));
+    let window_rows = window_link.is_some();
+    let read = forest(program.as_ref())
+        .map_err(|_| "regions.container")?
+        .sites_over(p, |n| {
+            panels.binary_search(&n).is_ok()
+                || window_rows && windows.binary_search(&n).is_ok()
+                || (p.node(NodesId(n)).bindings.iter()).any(|id| informs_tabs(p, id))
+        });
     Ok(Box::new(Tabbed {
+        read,
         forest: program,
         panels,
-        windows: if WINDOWS {
-            (0..p.nodes.len() as u32)
-                .filter(|&n| crate::lists::enabled(p, NodesId(n)))
-                .collect()
-        } else {
-            Vec::new()
-        },
-        window_link: if WINDOWS {
-            Some(WindowLink(window_selection))
-        } else {
-            None
-        },
+        windows,
+        window_link,
         mounted,
         parent: span.parent,
         first: span.first,
@@ -489,14 +419,65 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
     }))
 }
 
+// An id affects selection only on a panel. A dynamic role can become a panel on any turn.
+fn informs_tabs(p: &Plan, id: exact_plan::BindingsId) -> bool {
+    let b = p.binding(id);
+    if b.kind != BindingKind::Prop {
+        return false;
+    }
+    match READ.iter().position(|r| *r as u16 == b.id) {
+        Some(ROLE) => crate::direct(&p.code_at(b.expr), Opcode::Str)
+            .is_none_or(|s| matches!(p.str(StrId(s)), "tab" | "tablist" | "tabpanel")),
+        Some(ID) | None => false,
+        Some(_) => true,
+    }
+}
+
 /// Holds an unmade panel's children back; a panel made or asked for at its site is made.
 struct Waiting<'a> {
-    panels: &'a [u32],
+    tabbed: &'a Tabbed,
     /// The sites of the panels left waiting, in document order.
     sites: Vec<String>,
+    /// Render each site that the selection reads, whether or not it could stand.
+    selects: bool,
+    /// A kept occurrence holds the sites of nested rows and collects window panels last.
+    nested: Option<(&'a mut Vec<String>, &'a mut Vec<String>)>,
 }
 
 impl Gate for Waiting<'_> {
+    #[inline]
+    fn may_stand(&self, site: Site) -> bool {
+        !self.selects || !self.tabbed.read.contains(&site)
+    }
+
+    #[inline]
+    fn nested<T>(
+        &mut self,
+        keep: &mut dyn Sole,
+        site: SoleSite,
+        render: impl FnOnce(&mut dyn Sole, SoleSite) -> Result<T, Trap>,
+    ) -> Result<T, Trap> {
+        let Some((holes, waiting)) = &mut self.nested else {
+            return render(keep, site);
+        };
+        if !keep.keeps_window(site.region) {
+            holes.push(site.path.clone());
+            return render(keep, site);
+        }
+        let start = self.tabbed.seen.borrow().as_ref().map(Vec::len);
+        let rendered = render(keep, site)?;
+        if let Some(start) = start {
+            let mut seen = self.tabbed.seen.borrow_mut();
+            waiting.extend(
+                seen.as_mut()
+                    .unwrap()
+                    .drain(start..)
+                    .flat_map(|(_, _, facts)| facts.waiting),
+            );
+        }
+        Ok(rendered)
+    }
+
     #[inline]
     fn holds(
         &mut self,
@@ -506,7 +487,7 @@ impl Gate for Waiting<'_> {
         writes: &LocalWrites<Value>,
         live: &mut Instances<Value>,
     ) -> Stand {
-        if self.panels.binary_search(&id).is_err() {
+        if self.tabbed.panels.binary_search(&id).is_err() {
             return Stand::Free;
         }
         if previous.made(path) || writes.contains_key(path) {
@@ -544,16 +525,19 @@ fn render(
     };
     let forest = forest(program)?;
     let (mut asked, mut seen) = (BTreeSet::new(), BTreeSet::new());
+    let mut selects = !previous.made(ALL_MADE);
     loop {
         if let Some(hook) = hook.as_deref_mut() {
             hook.begin();
         }
         let now = asking(writes, &asked);
         let mut gate = Waiting {
-            panels: &tabbed.panels,
+            tabbed,
             sites: Vec::new(),
+            selects,
+            nested: None,
         };
-        let (rows, live) = if tabbed.root && !(previous.made(ROOT) || now.contains_key(ROOT)) {
+        let (rows, mut live) = if tabbed.root && !(previous.made(ROOT) || now.contains_key(ROOT)) {
             gate.sites.push(ROOT.to_owned());
             (Vec::new(), Instances::default())
         } else {
@@ -564,14 +548,7 @@ fn render(
                             .filter(|keep| keep.keeps_window(region))
                             .map(|keep| (region, keep))
                     }) {
-                        let site = SoleSite {
-                            region,
-                            path: "/0".into(),
-                            node: ROOT.into(),
-                            frames: Vec::new(),
-                            context: Context::default(),
-                            call: None,
-                        };
+                        let site = SoleSite::root(region);
                         let mut live = Instances::default();
                         let (rows, _) = keep.render(forest, site, p, scope, &now, &mut live)?;
                         return Ok((rows, live));
@@ -590,14 +567,19 @@ fn render(
             (rows, live)
         };
         let keep = hook.as_deref().is_some_and(Sole::collects_panel_facts);
-        if gate.sites.is_empty() && !keep {
+        if !keep && gate.sites.is_empty() {
+            if scope
+                .siblings()
+                .is_some_and(|(parts, _)| !parts.is_empty() && (selects || !parts.is_partial()))
+            {
+                live.make(ALL_MADE.to_owned());
+            }
             return Ok((rows, live));
         }
-        // Panel selection reads across sites. A newly waiting panel
-        // needs a complete pass, including any previously skipped rows.
-        if scope
-            .siblings()
-            .is_some_and(|(parts, _)| parts.require_complete())
+        // The selection reads across sites. When no panel waited before, a site that it
+        // reads can stand without its rows, and the next pass renders each.
+        if !core::mem::replace(&mut selects, true)
+            && scope.siblings().is_some_and(|(parts, _)| parts.renew_all())
         {
             continue;
         }
@@ -621,54 +603,41 @@ fn render(
             }
             return Ok((rows, live));
         }
+        if let Some((parts, _)) = scope.siblings() {
+            parts.renew_all();
+        }
     }
 }
 
 /// One occurrence through the gate, its facts recorded for the selection.
 #[inline]
-#[allow(clippy::too_many_arguments)]
 fn occurrence(
     program: &dyn Any,
-    p: &Plan,
-    region: u32,
-    path: &str,
-    context: &Context<Value>,
+    input: &Occurrence<'_>,
     scope: &mut dyn Scope,
-    previous: &Instances<Value>,
-    writes: &LocalWrites<Value>,
     live: &mut Instances<Value>,
-    keyed: &Keyed,
-    index: usize,
     hook: &mut Hook<'_>,
 ) -> Result<Rendered, Trap> {
-    let Some(tabbed) = program.downcast_ref::<Tabbed>() else {
-        return forest(program)?.occurrence(
-            region, path, context, p, scope, previous, writes, live, keyed, index, hook,
-        );
-    };
-    let mut gate = Waiting {
-        panels: &tabbed.panels,
-        sites: Vec::new(),
-    };
-    let (at, ours, item) = ((region, path), (previous, writes), (keyed, index));
     let forest = forest(program)?;
-    let mut holes = hook.as_deref_mut().map(|keep| Holes {
-        keep,
+    let Some(tabbed) = program.downcast_ref::<Tabbed>() else {
+        return forest.occurrence(input, scope, live, hook);
+    };
+    let mut holes = Vec::new();
+    let mut waiting = Vec::new();
+    let mut gate = Waiting {
         tabbed,
         sites: Vec::new(),
-        waiting: Vec::new(),
-    });
-    let mut keep: Hook<'_> = holes.as_mut().map(|h| h as &mut dyn Sole);
-    let r = gated::occurrence(
-        forest, at, context, p, scope, ours, live, item, &mut gate, &mut keep,
-    )?;
-    let (holes, waiting) = holes.map(|h| (h.sites, h.waiting)).unwrap_or_default();
+        selects: false,
+        nested: Some((&mut holes, &mut waiting)),
+    };
+    let r = gated::occurrence(forest, input, scope, live, &mut gate, hook)?;
     let row = hook.as_deref().is_some_and(Sole::collects_panel_facts);
     if row || tabbed.seen.borrow().is_some() {
-        gate.sites.extend(waiting);
-        let facts = facts_of(&r.nodes, tabbed, gate.sites, &holes);
+        let mut sites = gate.sites;
+        sites.extend(waiting);
+        let facts = facts_of(&r.nodes, tabbed, sites, &holes);
         let mut seen = tabbed.seen.borrow_mut();
-        let entry = |facts| (path.to_owned(), keyed.identity.clone(), facts);
+        let entry = |facts| (input.at.1.to_owned(), input.keyed.identity.clone(), facts);
         match (seen.as_mut(), hook.as_deref_mut().filter(|_| row)) {
             (Some(seen), Some(hook)) => {
                 seen.push(entry(facts.clone()));
@@ -800,9 +769,14 @@ impl TabRows {
     }
 
     #[inline]
-    fn install(&mut self, patch: Box<dyn Any>, live: &mut Instances<Value>) {
+    fn install(
+        &mut self,
+        patch: Box<dyn Any>,
+        live: &mut Instances<Value>,
+        reads: &mut Subscriptions<Value>,
+    ) {
         let patch = *patch.downcast::<TabPatch>().expect("a tab panels' patch");
-        (rows::FNS.install)(self.rows.as_mut(), patch.rows, live);
+        (rows::FNS.install)(self.rows.as_mut(), patch.rows, live, reads);
         if let Some(facts) = patch.replacement_facts {
             self.facts = facts;
         } else {
@@ -866,7 +840,7 @@ fn whole(
         seen.extend(blocks.waiting().cloned());
         let mut cells = BTreeSet::new();
         let before = asked.len();
-        let selects = hook.as_deref().is_none_or(Sole::selects_panels);
+        let selects = hook.as_deref().is_none_or(|h| h.selects_panels());
         if selects && blocks.waiting().next().is_some() {
             let (tree, read) = tabbed.tree(p, scope, &blocks, &BTreeSet::new())?;
             cells = read;
@@ -956,7 +930,7 @@ fn turn(
             fresh.extend(addressed(seen));
         }
     }
-    rows.prepare_install(&mut patch, previous);
+    rows.prepare_install(&mut patch, previous, true);
     let kept: BTreeSet<_> = order.iter().collect();
     fresh.retain(|address, _| kept.contains(address));
     let retired_facts: Vec<_> = tab
@@ -1020,24 +994,19 @@ fn facts_of(
         let kept = hole.is_some();
         // A contextual host can keep a declared virtual list as eager keyed rows.
         let window = !kept && tabbed.windows.binary_search(&n.declaration).is_ok();
-        let below = match read || kept || window {
-            true => {
-                out.push(Fact {
-                    up,
-                    direct,
-                    strings: entry.strings,
-                    selected: entry.selected,
-                    site: panel.then(|| n.row.key.clone()),
-                    contents: if window {
-                        Some(n.row.key.clone())
-                    } else {
-                        hole
-                    },
-                    window,
-                });
-                (Some(out.len() as u32 - 1), true)
-            }
-            false => (up, false),
+        let below = if read || kept || window {
+            out.push(Fact {
+                up,
+                direct,
+                strings: entry.strings,
+                selected: entry.selected,
+                site: panel.then(|| n.row.key.clone()),
+                contents: window.then(|| n.row.key.clone()).or(hole),
+                window,
+            });
+            (Some(out.len() as u32 - 1), true)
+        } else {
+            (up, false)
         };
         if !kept {
             stack.extend(n.children.iter().rev().map(|c| (c, below.0, below.1)));
@@ -1102,26 +1071,14 @@ impl Tabbed {
         let waiting: BTreeSet<&str> = (blocks.waiting().map(String::as_str))
             .chain(reset.iter().map(String::as_str))
             .collect();
-        let earlier = scope.reads().map(core::mem::take);
-        let mut tree = Tree(Vec::new());
-        let mut result = Ok(());
-        for m in (0..self.mounted.len()).filter(|&i| self.mounted[i].parent.is_none()) {
-            let at = (m, None);
+        rows::reading(scope, |scope| {
+            let mut tree = Tree(Vec::new());
             let reads = (blocks, &rendered, &waiting, reset);
-            result = self.add_mounted(p, at, reads, scope, &mut tree);
-            if result.is_err() {
-                break;
+            for m in (0..self.mounted.len()).filter(|&i| self.mounted[i].parent.is_none()) {
+                self.add_mounted(p, (m, None), reads, scope, &mut tree)?;
             }
-        }
-        let read = match (scope.reads(), earlier) {
-            (Some(now), Some(earlier)) => {
-                let read = core::mem::replace(now, earlier);
-                now.extend(read.iter().copied());
-                read
-            }
-            _ => Default::default(),
-        };
-        result.map(|_| (tree, read))
+            Ok(tree)
+        })
     }
 
     #[inline]

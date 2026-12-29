@@ -4,9 +4,34 @@
 //! whole or of the attempts added together leaves green. The readings are made here, so
 //! the test runs on any host; the command that takes them from the counter is
 //! `tests/laws.rs`.
-use exact_core_cost::drive::{rows_op_with, Op, Options, APPLICATION, BLOCKED};
+use exact_core_cost::drive::{body, rows_op_with, Op, Options, APPLICATION, BLOCKED};
 use exact_core_cost::judge::*;
 use exact_core_cost::{decode, product};
+
+#[test]
+fn row_fixtures_preserve_keys_and_field_order() {
+    assert_eq!(body(1, Op::Equal), br#"[{"title":"Note 1","id":1}]"#);
+    assert_eq!(body(1, Op::One(0)), br#"[{"id":1,"title":"Note 1x"}]"#);
+    let moved = br#"[{"id":2,"title":"Note 2"},{"id":1,"title":"Note 1"}]"#;
+    assert_eq!(body(2, Op::Move), moved);
+    assert_eq!(body(1, Op::Insert(0)), moved);
+    assert_eq!(body(2, Op::Remove(0)), br#"[{"id":2,"title":"Note 2"}]"#);
+}
+
+#[test]
+fn row_fixtures_refuse_operations_outside_the_list() {
+    for (n, op) in [
+        (2, Op::One(2)),
+        (2, Op::Remove(2)),
+        (2, Op::Insert(3)),
+        (0, Op::Move),
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| body(n, op)).is_err(),
+            "{op:?} with {n} rows"
+        );
+    }
+}
 
 /// A turn as its driver records it, bracket by bracket in the order they ran, with the
 /// nodes each publication attempt changes: the seeds alter one bracket of it, before any
@@ -223,11 +248,11 @@ fn a_law_broken_only_within_one_bracket_is_refused() {
     ] {
         let read = || {
             press_head(move |turn, n| {
-                // Half an instruction a row beside nine million in another bracket: under
-                // the whole's bound at every size.
+                // One instruction a row beside nine million in another bracket: under the
+                // whole's bound at every size.
                 let steady = if bracket == "turn" { "take" } else { "turn" };
                 *turn.bracket(steady, 0) += 9_000_000.;
-                *turn.bracket(bracket, 0) += 0.5 * n as f64;
+                *turn.bracket(bracket, 0) += n as f64;
             })
         };
         let failures = judged_rows(read());
@@ -446,7 +471,7 @@ fn calibrated_envelope_refuses_extra_linear_row_work_hidden_under_legacy_allowan
             bytes: body_bytes(n),
         })
         .collect();
-    assert!(judge_calibrated("reply-one-middle", &clean, &envelopes).is_empty());
+    assert!(judge_calibrated("reply-one-middle", EDIT_INPUT, &clean, &envelopes).is_empty());
 
     // Inject 600 insns/row of extra linear work: total at N=10,000 is ~33.3M, still well
     // below the legacy 123 * 320,000 = 39.36M allowance, so legacy brackets pass it!
@@ -464,7 +489,7 @@ fn calibrated_envelope_refuses_extra_linear_row_work_hidden_under_legacy_allowan
         legacy.is_empty(),
         "extra_linear_row_work must hide under legacy 123 insns/B allowance: {legacy:?}"
     );
-    let calibrated = judge_calibrated("reply-one-middle", &seeded, &envelopes);
+    let calibrated = judge_calibrated("reply-one-middle", EDIT_INPUT, &seeded, &envelopes);
     assert!(
         !calibrated.is_empty(),
         "calibrated envelope must refuse extra_linear_row_work"

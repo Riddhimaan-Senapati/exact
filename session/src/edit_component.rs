@@ -122,14 +122,7 @@ impl Compiled<'_> {
         let rows = if property == "testId" {
             &[][..]
         } else {
-            let Some(contract_lower::tags::AttrTarget::Styles(rows)) =
-                contract_lower::style_names::lookup(property)
-            else {
-                return Err(Refusal::Type(format!(
-                    "`{property}` is no style property an element authors; set one such as `gap`"
-                )));
-            };
-            rows
+            style_rows(property)?
         };
         // A removal is refused for why the binding is not an argument's before it is refused
         // for being one.
@@ -476,7 +469,7 @@ mod tests {
             source += "component Badge\n  props\n    id: string\n    alpha: number\n  view\n    text id testId=id opacity=alpha\n";
             std::fs::write(&path, &source).unwrap();
             let path = path.canonicalize().unwrap();
-            let graph = Sources::read(app.path()).unwrap();
+            let graph = Sources::read(app.path(), None).unwrap();
             let (plan, map) = contract::compile_path_mapped(&path).unwrap();
             let compiled = Compiled {
                 plan: &plan,

@@ -33,7 +33,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 pub(super) enum CheckpointEdit {
     Rebuilt {
-        source: Option<String>,
+        sources: edit::Texts,
         design: Option<String>,
         input: Option<BuildInput>,
     },
@@ -72,7 +72,7 @@ impl Outcome {
         Some(match (record, answer) {
             (Record::Open(_), Answered::Opened(Ok(url))) => Self::Open(url.clone()),
             (
-                Record::Press(_) | Record::Type { .. } | Record::Back,
+                Record::Press(_) | Record::Action { .. } | Record::Type { .. } | Record::Back,
                 Answered::Input { verdict, through },
             ) => Self::Input(*verdict, through.clone()),
             (Record::Scroll { .. }, Answered::Scrolled { position, through }) => {
@@ -143,6 +143,41 @@ impl Ios {
         &mut self,
         mut record: Record,
     ) -> Result<(Answered, JournalDisposition), Box<Diagnostic>> {
+        if self.live || matches!(record, Record::OpenLive(_)) {
+            if self.held_clock || !self.journal.is_empty() {
+                return Err(refused(
+                    "Close the replayable host before opening on live time.",
+                ));
+            }
+            if let Record::Open(url) = record {
+                record = Record::OpenLive(url);
+            }
+            let opening = matches!(record, Record::OpenLive(_));
+            if let (false, Some(carrier)) = (self.live, &self.carrier) {
+                let notice = carrier.release_notice();
+                let watch = releases::Releases::watch(&self.socket, notice);
+                self.releases = Some(watch.map_err(refused)?);
+            }
+            let mut answer = match record {
+                Record::Drag { duration_ms, .. } => self.drag(&record, duration_ms),
+                _ => self.exchange(&record),
+            };
+            if matches!(answer, Ok(Answered::Opened(Ok(_)))) {
+                self.live = true;
+                self.open_reused = Some(self.open_reused.is_some());
+            } else if !self.live {
+                // Clock setup precedes routing. Only a fresh listener can safely retry.
+                self.end_live();
+            } else if let (true, Err(error)) = (opening && self.stream.is_some(), &mut answer) {
+                // The engine navigated before UIKit refused the frame, and a live run keeps
+                // no journal to return by.
+                error.message.push_str(
+                    ". The session left the live app. Close the host, then open it again.",
+                );
+                self.end_live();
+            }
+            return Ok((answer?, JournalDisposition::Omit));
+        }
         if matches!(record, Record::Open(_)) {
             let answer = self.open_event(&record)?;
             if matches!(answer, Answered::Opened(Ok(_))) {
@@ -208,21 +243,34 @@ impl Ios {
         Ok((answer, disposition))
     }
 
+    fn end_live(&mut self) {
+        self.stream = None;
+        self.releases = None;
+        if let Some(carrier) = &mut self.carrier {
+            carrier.retire();
+        }
+    }
+
     fn open_event(&mut self, record: &Record) -> Result<Answered, Box<Diagnostic>> {
-        let previous = if self.journal.is_empty() {
-            None
-        } else {
-            Some(self.reached()?)
-        };
+        self.held_clock = true;
+        let started = !self.journal.is_empty();
+        let previous = started.then(|| self.reached()).transpose()?;
         let at = self.at;
-        let answer = self.exchange(record);
-        if let Err(error) = &answer {
+        let mut answer = self.exchange(record);
+        if let Err(error) = &mut answer {
             #[cfg(test)]
             if self.seed == "leaves-refused-open" {
                 return answer;
             }
             if error.id == ids::SESSION_REFUSED.name && self.stream.is_some() {
-                if let Err(recovery) = self.restore_open(previous) {
+                // A refused frame can follow a committed navigation. Opening the old URL
+                // runs the handler again, and the journal has no secure text to replay.
+                if self.journal.contains(&Entry::SecureType) {
+                    self.stream = None;
+                    error.message.push_str(
+                        ". Automatic recovery failed after secure input. To continue, reopen a checkpoint before the first secure edit.",
+                    );
+                } else if let Err(recovery) = self.restore_open(previous) {
                     self.stream = None;
                     self.at = at;
                     return Err(refused(format!(
@@ -260,29 +308,22 @@ impl Ios {
         let pending = restored?;
         let reached = self.reached()?;
         compare(&previous, &reached)?;
-        if previous
-            .1
-            .iter()
-            .zip(&reached.1)
-            .any(|(old, current)| old.capability.ticket != current.capability.ticket)
-        {
-            return Err(refused(
-                "replay released outstanding requests in a different order",
-            ));
+        let mut capabilities = BTreeMap::new();
+        for (old, current) in previous.1.into_iter().zip(reached.1) {
+            let ticket = old.capability.ticket;
+            if current.capability.ticket != ticket {
+                return Err(refused(
+                    "replay released outstanding requests in a different order",
+                ));
+            }
+            let logical = self
+                .restored_capabilities
+                .get(&ticket)
+                .filter(|(_, actual)| actual == &old.capability)
+                .map_or(old.capability, |(logical, _)| logical.clone());
+            capabilities.insert(ticket, (logical, current.capability));
         }
-        self.restored_capabilities = previous
-            .1
-            .into_iter()
-            .zip(reached.1)
-            .map(|(old, current)| {
-                let logical = self
-                    .restored_capabilities
-                    .get(&old.capability.ticket)
-                    .filter(|(_, actual)| actual == &old.capability)
-                    .map_or(old.capability, |(logical, _)| logical.clone());
-                (current.capability.ticket, (logical, current.capability))
-            })
-            .collect();
+        self.restored_capabilities = capabilities;
         self.adopt_calls(pending);
         Ok(())
     }
@@ -483,6 +524,9 @@ impl HostedCalls for Ios {
     }
 
     fn reopen(&mut self, point: ReplayPoint, check: ReplayCheck<'_>) -> Result<Reopened, String> {
+        if self.live {
+            return Err("The live iOS host has no replay checkpoints.".into());
+        }
         if point.events > self.journal.len() || point.edits > self.edits.len() {
             return Err("the iOS journal no longer holds this checkpoint".into());
         }
@@ -531,38 +575,26 @@ impl Ios {
         journal: &[Entry],
         edits: &[CheckpointEdit],
     ) -> Result<Reopened, Box<Diagnostic>> {
-        let private_source = self.private_source();
-        let app = private_source.parent().expect("private app directory");
-        self.compiler_inputs.check(app).map_err(refused)?;
-        if self.product.manifest().declared && !app.join("app.json").is_file() {
-            return Err(refused(
-                "captured app.json is missing; restore it or close and reopen the iOS host",
-            ));
-        }
-        let (mut source, mut design, mut input) = (None, None, None);
+        let private_source = self.captured_source().map_err(refused)?;
+        let (mut sources, mut design, mut input) = (&edit::Texts::new(), None, None);
         let mut kept = edits;
         if let Some(index) = edits
             .iter()
             .rposition(|edit| matches!(edit, CheckpointEdit::Rebuilt { .. }))
         {
             let CheckpointEdit::Rebuilt {
-                source: text,
+                sources: texts,
                 design: tokens,
                 input: change,
             } = &edits[index]
             else {
                 unreachable!("found a rebuilt publication")
             };
-            (source, design, input) = (text.as_ref(), tokens.as_ref(), change.clone());
+            (sources, design, input) = (texts, tokens.as_ref(), change.clone());
             kept = &edits[index + 1..];
         }
         let product = self
-            .replacement(
-                &private_source,
-                source.map(String::as_str),
-                design.map(String::as_str),
-                input,
-            )
+            .replacement(&private_source, sources, design.map(String::as_str), input)
             .map_err(refused)?;
         let mut opens = 0;
         let reopened = self.with_candidate(product, |candidate, _| {
@@ -605,7 +637,7 @@ impl Ios {
         if let Some(CheckpointEdit::Kept { design: text, .. }) = kept.last() {
             design = Some(text);
         }
-        self.source = source.cloned();
+        self.sources = sources.clone();
         self.design = design.cloned();
         self.open_reused = (opens != 0).then_some(opens > 1);
         self.reinstalled = true;

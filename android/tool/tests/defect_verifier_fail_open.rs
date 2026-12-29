@@ -272,11 +272,19 @@ impl hybrid_verify::HybridTools for FailOpenSignatureTools<'_> {
         Ok((badge, tree))
     }
 
+    fn compiled_xml(&self, file: &str) -> Result<String> {
+        Err(format!("this APK has no {file}"))
+    }
+
+    fn resource_table(&self) -> Result<String> {
+        Err("the probe has no language resources".into())
+    }
+
     fn needed(&self, entry_name: &str, library: &[u8]) -> Result<String> {
         let path = self.extract(entry_name, library)?;
         sdk::run(
             self.sdk
-                .command(&self.sdk.nm.with_file_name("llvm-readelf"))
+                .command(&self.sdk.readelf)
                 .arg("--dynamic")
                 .arg(&path),
             &format!("read {entry_name} dynamic section"),
@@ -309,9 +317,16 @@ impl hybrid_verify::HybridTools for FailOpenSignatureTools<'_> {
         build::linked_symbols(self.sdk, path)
     }
 
-    fn verify_shader_bundle(&self, world: &str, _entry_name: &str, _bytes: &[u8]) -> Result<()> {
+    fn verify_shader_bundle(
+        &self,
+        world: &world_table::WorldPackage,
+        _entry_name: &str,
+        _bytes: &[u8],
+        _assets: Option<(&str, &[u8])>,
+    ) -> Result<()> {
         Err(format!(
-            "unexpected shader bundle verification for non-world probe ({world})"
+            "unexpected shader bundle verification for non-world probe ({})",
+            world.spec.stem
         ))
     }
 }
@@ -727,6 +742,7 @@ fn run_probe() -> std::result::Result<(), &'static str> {
     });
     let api = emulator.api;
     let abi = &emulator.abi;
+    eprintln!();
     eprintln!(
         "seed refused: android-verifier-fail-open :: verifier accepted a modified APK rejected by PackageManager on Android API {api} ({abi}): {refusal}"
     );

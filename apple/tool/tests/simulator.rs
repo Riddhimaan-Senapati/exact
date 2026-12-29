@@ -1,10 +1,16 @@
 //! Device qualification stays outside the host gate. One command runs every named case.
+#[path = "simulator/audio.rs"]
+mod audio;
 #[path = "simulator/core.rs"]
 mod core_hello;
 #[path = "simulator/geometry.rs"]
 mod geometry;
 #[path = "hourly/mod.rs"]
 mod hourly;
+#[path = "support/own_simulator.rs"]
+mod own_simulator;
+#[path = "simulator/share.rs"]
+mod share;
 #[path = "simulator/url.rs"]
 mod url;
 use exact_apple_tool::{
@@ -22,6 +28,61 @@ use std::{fs, io::BufReader, path::Path, time::Instant};
 
 /// A named check's result: its failure is the message the finding carries.
 pub type Check<T = ()> = std::result::Result<T, String>;
+
+#[test]
+fn own_simulator_leaves_a_booted_device_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (xcrun, log) = (dir.path().join("xcrun"), dir.path().join("log"));
+    let runtime = |version: &str, id: &str, models: &[&str]| {
+        let models: Vec<_> = models
+            .iter()
+            .map(|name| json!({"name": name, "identifier": name}))
+            .collect();
+        json!({"version": version, "identifier": format!("com.apple.SimRuntime.{id}"),
+            "name": id, "isAvailable": true, "supportedDeviceTypes": models})
+    };
+    let runtimes = json!({"runtimes": [
+        runtime("27.2", "iOS-27-2-iPhone19-4", &["iPhone Duo"]),
+        runtime("27.2", "iOS-27-2", &["iPad", "iPhone 18"]),
+        runtime("27.10", "watchOS-27-10", &["Watch"]),
+        runtime("26.5", "iOS-26-5", &["iPhone 17 Pro", "iPhone 18"]),
+    ]});
+    let devices = json!({"devices": {"com.apple.SimRuntime.iOS-27-2": [
+        {"udid": "OTHER", "name": "iPhone Duo", "state": "Booted", "isAvailable": true},
+    ]}});
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n*'list runtimes'*) echo '{runtimes}';;\n*'list devices'*) echo '{devices}';;\n*create*) echo OWN;;\nesac\n",
+        log.display()
+    );
+    fs::write(&xcrun, script).unwrap();
+    fs::set_permissions(&xcrun, fs::Permissions::from_mode(0o755)).unwrap();
+    for (model, chosen) in [
+        (
+            "iPhone Duo",
+            "iPhone Duo com.apple.SimRuntime.iOS-27-2-iPhone19-4",
+        ),
+        ("iPhone 18", "iPhone 18 com.apple.SimRuntime.iOS-27-2"),
+        (
+            "iPhone 17 Pro",
+            "iPhone 17 Pro com.apple.SimRuntime.iOS-26-5",
+        ),
+        ("iPhone 1", "iPhone 18 com.apple.SimRuntime.iOS-27-2"),
+    ] {
+        fs::write(&log, "").unwrap();
+        let lease = own_simulator::create(&xcrun, model).unwrap();
+        assert_eq!(lease.udid, "OWN");
+        drop(lease);
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(!calls.contains("OTHER"), "{calls}");
+        let create = format!("simctl create exact3-own-{} {chosen}\n", std::process::id());
+        assert!(calls.contains(&create), "{calls}");
+        assert!(
+            calls.ends_with("simctl shutdown OWN\nsimctl delete OWN\n"),
+            "{calls}"
+        );
+    }
+}
 
 // App launch can still be animating after its display callbacks. Static-frame checks wait
 // for two identical external captures; the content check then accepts or refuses that image.
@@ -77,20 +138,34 @@ fn named(name: &str, result: Check, cases: &mut Vec<Value>) {
     cases.push(json!({"name": name, "pass": error.is_none(), "error": error}));
 }
 
-fn label_matches_scene(tree: &Value) -> Check {
-    let node = &tree["sessions"][0]["nodes"][0];
+fn label_frame(node: &Value, scale: &Value) -> Check {
     check(
         node["class"] == "UILabel" && node["text"] == "Hello world",
         "tree has no hello label",
     )?;
+    let scale = scale
+        .as_f64()
+        .filter(|s| *s > 0.)
+        .ok_or("invalid screen scale")?;
+    let mut expected = rect(&node["sceneFrame"])?;
+    // The backing must contain the last line on a whole number of display pixels.
+    expected[3] = (expected[3] * scale).ceil() / scale;
+    let actual = rect(&node["frame"])?;
     check(
-        node["sceneFrame"] == node["frame"],
-        "label frame differs from the scene",
-    )?;
-    check(
-        tree["sessions"][0]["revision"] == 1,
-        "first revision is not 1",
-    )?;
+        actual == expected,
+        &format!("label frame {actual:?}, expected {expected:?} at {scale}x"),
+    )
+}
+
+fn first_label(tree: &Value) -> Check {
+    let session = &tree["sessions"][0];
+    check(session["revision"] == 1, "first revision is not 1")?;
+    label_frame(&session["nodes"][0], &tree["scale"])
+}
+
+fn label_matches_scene(tree: &Value) -> Check {
+    first_label(tree)?;
+    let node = &tree["sessions"][0]["nodes"][0];
     let source = fs::read_to_string(root().join("apps/hello/app.contract")).unwrap();
     let start = source.find("text \"Hello world\"").unwrap();
     check(
@@ -102,7 +177,7 @@ fn label_matches_scene(tree: &Value) -> Check {
 
 #[test]
 fn missing_or_shifted_development_ranges_are_refused() {
-    let mut tree = json!({"sessions": [{"revision": 1, "nodes": [{"class": "UILabel", "text": "Hello world", "sceneFrame": [0,0,1,1], "frame": [0,0,1,1], "why": {"refusal":"AppRefused"}}]}]});
+    let mut tree = json!({"scale": 3, "sessions": [{"revision": 1, "nodes": [{"class": "UILabel", "text": "Hello world", "sceneFrame": [0,0,1,1], "frame": [0,0,1,1], "why": {"refusal":"AppRefused"}}]}]});
     assert!(label_matches_scene(&tree).is_err());
     let source = fs::read_to_string(root().join("apps/hello/app.contract")).unwrap();
     let start = source.find("text \"Hello world\"").unwrap();
@@ -116,8 +191,28 @@ fn missing_or_shifted_development_ranges_are_refused() {
     assert!(label_matches_scene(&tree).is_err());
 }
 
+#[test]
+fn only_the_label_height_rounds_up_to_the_display_grid() {
+    let mut label =
+        json!({"class":"UILabel", "text":"Hello world", "sceneFrame":[0,0,40,20.328125]});
+    for scale in [2, 3] {
+        let height = if scale == 2 { 20.5 } else { 61. / 3. };
+        label["frame"] = json!([0, 0, 40, height]);
+        label_frame(&label, &json!(scale)).unwrap();
+        for wrong in [20.328125, 20., 21.] {
+            label["frame"][3] = json!(wrong);
+            assert!(label_frame(&label, &json!(scale)).is_err());
+        }
+        label["frame"] = json!([0, 0, 41, height]);
+        assert!(label_frame(&label, &json!(scale)).is_err());
+    }
+}
+
 fn rect(value: &Value) -> Check<[f64; 4]> {
-    let a = value.as_array().ok_or("missing frame")?;
+    let a = value
+        .as_array()
+        .filter(|a| a.len() == 4)
+        .ok_or("expected four frame coordinates")?;
     let mut r = [0.; 4];
     for (i, item) in r.iter_mut().enumerate() {
         *item = a

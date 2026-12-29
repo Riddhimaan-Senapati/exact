@@ -38,12 +38,20 @@ pub mod exgl {
     include!(concat!(env!("OUT_DIR"), "/exgl.rs"));
 }
 
-#[cfg(any(exact_native, feature = "native_headers", test))]
+#[cfg(any(not(exact_core_no_std), exact_native, feature = "native_headers", test))]
 pub mod shadow {
     include!(concat!(env!("OUT_DIR"), "/shadow.rs"));
 }
 
-#[cfg(any(not(exact_core_no_std), exact_native, feature = "native_headers", test))]
+// The second line is the condition of the `HoverFeedback` table, whose flags are here.
+#[cfg(any(
+    not(exact_core_no_std),
+    exact_native,
+    feature = "native_headers",
+    test,
+    exact_hover_look,
+    not(any(target_os = "android", target_os = "ios", exact_no_scene_colours)),
+))]
 pub mod motion {
     include!(concat!(env!("OUT_DIR"), "/motion.rs"));
 }
@@ -68,11 +76,25 @@ pub const SHADOW_KOTLIN: &str = include_str!(concat!(env!("OUT_DIR"), "/ShadowWi
 mod apply_work;
 #[cfg(all(not(exact_core_no_std), any(not(target_os = "ios"), exact_native)))]
 mod entry_index;
+#[cfg(not(exact_core_no_std))]
+pub mod fixed;
+#[cfg(not(exact_core_no_std))]
+mod placement;
+#[cfg(not(exact_core_no_std))]
+pub mod points;
+#[cfg(not(exact_core_no_std))]
+pub mod stacking;
+#[cfg(not(exact_core_no_std))]
+pub use placement::Placement;
+#[cfg(exact_native)]
+mod positions;
 mod producer;
 mod read;
 pub mod reorder_payload;
 #[cfg(any(test, exact_chunked_rows))]
 mod rows;
+#[cfg(not(exact_core_no_std))]
+pub mod scroll_rows;
 pub use reorder_payload::{
     parse_reorder_drop_payload, ReorderDropPayload, REORDER_DROP_MAX_PAYLOAD_BYTES,
 };
@@ -80,13 +102,59 @@ pub mod row_pairs;
 #[cfg(test)]
 #[path = "row_pairs_tests.rs"]
 mod row_pairs_tests;
+#[cfg(not(exact_core_no_std))]
+pub mod selection_payload;
 mod sides;
 mod snapshot;
 pub mod text;
+#[cfg(exact_native)]
+pub mod wheel_payload;
 pub use exact_schema::DialogAction;
+
+/// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogCommand {
+    /// The dialog's node, with the same identity as a scene invocation target.
+    pub target: u32,
+    /// The invocation action on this target.
+    pub action: DialogAction,
+    /// Popovers retain the mounts resolved for this command through acknowledgement.
+    pub popover: Option<PopoverTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PopoverTarget {
+    pub generation: u32,
+    /// Explicit source node and mount generation. An absent source uses the window.
+    pub source: Option<(u32, u32)>,
+    /// Binary64 bits of x, y, width and height from the source's top left.
+    #[cfg(any(not(exact_core_product), exact_popover_rect))]
+    pub source_rect: Option<[u64; 4]>,
+}
+
+#[cfg(exact_native)]
+impl DialogCommand {
+    /// Borrow the four coordinates for the duration of the native callback.
+    pub fn source_rect(&self) -> *const f64 {
+        #[cfg(any(not(exact_core_product), exact_popover_rect))]
+        if let Some(rect) = self.popover.as_ref().and_then(|p| p.source_rect.as_ref()) {
+            return rect.as_ptr().cast();
+        }
+        core::ptr::null()
+    }
+
+    /// Scene invocation code, target generation, source node and source generation.
+    pub fn native_arguments(self) -> (u32, u32, u32, u32) {
+        let (source, mount) = self.popover.and_then(|p| p.source).unwrap_or_default();
+        let generation = self.popover.map_or(0, |p| p.generation);
+        (dialog_command(self.action), generation, source, mount)
+    }
+}
 pub use producer::Producer;
 pub use snapshot::{pixel_grid::PixelGrid, Snapshot};
 
+#[cfg(any(test, exact_later_rows))]
+mod later;
 #[path = "walk_stub.rs"]
 pub(crate) mod walk;
 pub use walk::Facts;
@@ -115,32 +183,34 @@ scene_headers!(NATIVE_C_HEADER, NATIVE_SWIFT, "-native");
 scene_headers!(NATIVE_IMAGES_C_HEADER, NATIVE_IMAGES_SWIFT, "-images-native");
 
 #[cfg(feature = "native_headers")]
+pub enum OptionalHeaders {
+    Collections(bool, bool, bool, bool, bool, bool),
+    Native(bool, bool, bool, bool, bool, bool, bool),
+    Standalone(bool, bool, bool, bool, bool, bool),
+}
+
+#[cfg(feature = "native_headers")]
+impl OptionalHeaders {
+    pub fn headers(self) -> (&'static str, &'static str) {
+        use OptionalHeaders::*;
+        let selection = self;
+        include!(concat!(env!("OUT_DIR"), "/optional_headers.rs"))
+    }
+}
+
+#[cfg(feature = "native_headers")]
+pub fn optional_headers(
+    (audio, hatches, admission, vectors, images, tier2): (bool, bool, bool, bool, bool, bool),
+) -> (&'static str, &'static str) {
+    OptionalHeaders::Native(audio, hatches, false, admission, vectors, images, tier2).headers()
+}
+
+#[cfg(feature = "native_headers")]
 pub const ADMISSION_HEADERS: [(&str, &str); 2] =
     [scene_header_pair!("-admission"), scene_header_pair!("-images-admission")];
 
 #[cfg(feature = "native_headers")]
-pub const VECTORS_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-vectors"),
-    scene_header_pair!("-vectors-typography"),
-    scene_header_pair!("-vectors-native"),
-    scene_header_pair!("-vectors-admission"),
-];
-
-#[cfg(feature = "native_headers")]
-pub const TIER2_VECTORS_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-vectors-tier2"),
-    scene_header_pair!("-vectors-typography-tier2"),
-    scene_header_pair!("-vectors-native-tier2"),
-    scene_header_pair!("-vectors-admission-tier2"),
-];
-
-#[cfg(feature = "native_headers")]
-pub const TIER2_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-tier2"),
-    scene_header_pair!("-typography-tier2"),
-    scene_header_pair!("-native-tier2"),
-    scene_header_pair!("-admission-tier2"),
-];
+scene_catalogues!("");
 
 #[cfg(exact_native)]
 mod presented_stack;

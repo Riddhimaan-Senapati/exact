@@ -1,4 +1,107 @@
-use super::{local_request_rows, route_turn, transaction_template, DELIVERY_MARKERS};
+use super::*;
+
+fn transaction_template(source: &str, local: bool) -> Checked<String> {
+    reference_transaction(source, local, true)
+}
+
+pub(crate) fn plan_transaction(plan: &Plan) -> String {
+    reference_transaction(
+        include_str!("mutation.js"),
+        false,
+        !crate::resource::sources::read_only(plan),
+    )
+    .unwrap()
+}
+
+pub(crate) fn full_transaction() -> String {
+    transaction_template(include_str!("mutation.js"), false).unwrap()
+}
+
+#[test]
+fn a_refused_turn_puts_back_every_note_of_the_guards() {
+    let plan = contract::compile(
+        r#"type Session = { signedIn: bool }
+source load() -> Session:
+  url "https://session.example/now"
+source end() -> Session:
+  method "POST"
+  url "https://session.example/out"
+routes nav:
+  tab home "/" render=client
+  tab account "/account" render=client:
+    when session.signedIn else redirect login
+  login "/login" render=client
+component App:
+  resource session = load() as shape Session else empty()
+  mutation ended as shape Session
+  action out:
+    send ended = end()
+    nav = reset(nav, "/login")
+  view:
+    button "Sign out" press=out
+"#,
+    )
+    .unwrap();
+    let hooks = std::collections::BTreeMap::from(
+        guarded_turn(&crate::plan::Plan::new(&plan), false, "").unwrap(),
+    );
+    for (hook, notes) in [("guard", 4), ("hold", 3)] {
+        let restored = &hooks[format!("/*{hook}.restore*/").as_str()];
+        let saved = hooks[format!("/*{hook}.save*/").as_str()].split_terminator(',');
+        let saved: Vec<_> = saved.map(|note| note.split_once(':').unwrap()).collect();
+        assert_eq!(saved.len(), notes);
+        for (name, note) in saved {
+            assert!(
+                restored.contains(&format!("{note}=saved.{name};")),
+                "{note}"
+            );
+        }
+    }
+}
+
+#[test]
+fn seeded_omitted_style_hooks_refuse_absent_and_duplicate_anchors() {
+    let runtime = include_str!("host-dev.js");
+    for anchor in [STYLE_LOOKUP, STYLE_READ] {
+        for replacement in [String::new(), anchor.repeat(2)] {
+            let seeded = runtime.replace(anchor, &replacement);
+            assert_ne!(runtime, seeded);
+            let refusal = omitted_style_runtime(&seeded).unwrap_err();
+            assert!(refusal.contains(&format!("{anchor:?}")), "{refusal}");
+        }
+    }
+}
+
+#[test]
+fn seeded_member_target_hooks_refuse_absent_and_duplicate_anchors() {
+    let runtime = include_str!("host-dev.js");
+    for changed in [
+        runtime.replace(MEMBER_TARGET, ""),
+        runtime.replace(MEMBER_TARGET, &MEMBER_TARGET.repeat(2)),
+    ] {
+        assert!(
+            crate::active::events::replace_once(&changed, MEMBER_TARGET, "member-family")
+                .unwrap_err()
+                .contains(MEMBER_TARGET)
+        );
+    }
+}
+
+#[test]
+fn large_inspector_tables_preserve_inline_text_and_source_locations() {
+    let site = serde_json::json!({"file":"it's\\quoted</script>\u{2028}漢.contract","line": 19});
+    let sites = vec![site; 4096];
+    let raw = crate::sanitize::escape_inline_script(&serde_json::to_string(&sites).unwrap());
+    assert_eq!(inspector_sites("[]".into()), "[]");
+    let script = inspector_sites(raw);
+    assert!(script.starts_with("JSON.parse("));
+    assert!(!script.contains("</script>"));
+    let output = crate::tests::run_js(&format!("console.log(JSON.stringify({script}))"));
+    assert_eq!(
+        serde_json::from_slice::<Vec<serde_json::Value>>(&output).unwrap(),
+        sites
+    );
+}
 
 #[test]
 fn seeded_mount_admission_requires_one_template_point() {
@@ -23,7 +126,7 @@ fn seeded_checkpoint_requires_each_save_and_restore_once() {
     let kept = crate::routes::InstanceSlots::select(&plan, true, true).unwrap();
     let slots = crate::routes::InstanceSlots::default();
     for writes in [false, true] {
-        let template = super::host::request_template(include_str!("mutation.js"), writes, true);
+        let template = whole_template(include_str!("mutation.js"), writes);
         let wire = |source: &str| super::checkpoint(source, false, true, Some(&slots));
         let installed = wire(&template).unwrap();
         assert!(installed.contains(",instances:structuredClone(routeLocals)};"));
@@ -33,7 +136,7 @@ fn seeded_checkpoint_requires_each_save_and_restore_once() {
         assert!(retained.contains("routeLocals=saved.instances;keptFinish(saved.kept,true);}"));
         let local = super::checkpoint(&template, true, false, Some(&kept)).unwrap();
         let local = crate::routes::select_template(&local, "delivery", false);
-        assert!(local.contains("slots:read(),/*split-push.save*/kept:keptBegin(),instances:structuredClone(routeLocals)};"));
+        assert!(local.contains("slots:read(),/*guard.save*//*hold.save*//*split-push.save*/kept:keptBegin(),instances:structuredClone(routeLocals)};"));
         let plain = super::checkpoint(&template, false, false, None).unwrap();
         assert!(!plain.contains("routeLocals"));
         for name in [
@@ -76,18 +179,17 @@ fn a_deferred_publication_with_a_fetch_row_keeps_delivery_helpers() {
     assert!(checked.0.mutations.is_empty());
     // The source row is enough to require delivery selection, even with no consumer.
     checked.0.resources = Default::default();
-    let incorrectly_local = local_request_rows(&crate::plan::Plan::new(&checked.0)).unwrap_err();
+    let mut plan = crate::plan::Plan::new(&checked.0);
+    let incorrectly_local = local_request_rows(&plan).unwrap_err();
     assert!(
         incorrectly_local.contains("omits request delivery for unused"),
         "{incorrectly_local}"
     );
+    plan.facts.development = true;
+    plan.facts.covered_regions.set(true);
+    check_fetch_only_turn(&plan);
     let site = crate::prepare_checked(
-        &crate::Build {
-            app: app_path.clone(),
-            out: app_path.join("site"),
-            development: false,
-            fragment: None,
-        },
+        &crate::tests::options(&app_path, &app_path.join("site")),
         &mut crate::census::Census::default(),
         Some(&checked),
     )
@@ -100,20 +202,44 @@ fn a_deferred_publication_with_a_fetch_row_keeps_delivery_helpers() {
         .unwrap()
         .trim_start_matches('/');
     let script = std::str::from_utf8(&site.files[path]).unwrap();
-    for helper in ["routeGates", "deliver", "release", "schedule"] {
+    for helper in ["routeGates", "deliver", "release", "land"] {
         assert!(
             script.contains(&format!("function {helper}(")),
             "continuation omits {helper}"
         );
     }
+    assert!(!script.contains("schedule("));
+}
+
+fn check_fetch_only_turn(plan: &crate::plan::Plan) {
+    let session = crate::routes::session(plan, Default::default()).unwrap();
+    let gates = &session[session.find("function routeGates(){").unwrap()..];
+    let gates = &gates[..gates.find("navigation.addEventListener(").unwrap()];
+    let turn = route_turn(plan, plan_transaction(plan), [false; 2], false).unwrap();
+    let runtime =
+        crate::resource::sources::wire(plan, turn, &Default::default(), false, true).unwrap();
+    let runtime = &runtime[..runtime.find("addEventListener('pagehide'").unwrap()];
+    let check = r#"
+let nav,commits=0;
+const resources=[],read=()=>[],restore=()=>{},view=()=>{},patch=()=>{},r={};
+function routeCommit(){commits++}
+if(turn(()=>{})!=='Accepted')throw turn.error;
+if(commits!==1)throw Error('the first turn did not commit once');
+"#;
+    crate::tests::run_js(&format!("{runtime}{gates}{check}"));
 }
 
 #[test]
 fn seeded_resource_delivery_keeps_replies_without_a_mutation_queue() {
-    let emit = |writes| super::host::request_template(include_str!("mutation.js"), writes, true);
+    let emit = |writes| whole_template(include_str!("mutation.js"), writes);
     let resources = emit(false);
     let mutations = emit(true);
-    let direct = super::host::request_template(include_str!("mutation.js"), true, false);
+    let direct = request_template(include_str!("mutation.js"), |choice| {
+        matches!(
+            choice,
+            "trace" | "forced" | "resources" | "queues" | "mixed" | "reads" | "writes"
+        )
+    });
     assert!(direct.contains("function send("));
     assert!(direct.contains("function land(){return verdict='Accepted';}"));
     assert!(!direct.contains("turn(m.then)"));
@@ -127,8 +253,13 @@ fn seeded_resource_delivery_keeps_replies_without_a_mutation_queue() {
         }
     }
     for queued in [
+        "function schedule(",
+        "wake=null",
+        "sample=",
         "function send(",
         "function basis(",
+        "function sync(",
+        "sync();gates();",
         "function scan(",
         "sequence=saved.sequence",
         "mutations:mutations.map",
@@ -143,10 +274,46 @@ fn seeded_resource_delivery_keeps_replies_without_a_mutation_queue() {
 }
 
 #[test]
+fn the_transaction_selects_owners_failure_handlers_and_newest_sends() {
+    let emit = |chosen: &[&str]| {
+        let source = request_template(include_str!("mutation.js"), |choice| {
+            choice == "writes" || chosen.contains(&choice)
+        });
+        crate::routes::select_template(&source, "delivery", true)
+    };
+    let newest = emit(&[]);
+    let queued = emit(&["queues", "scheduled"]);
+    let handled = emit(&["queues", "scheduled", "handlers"]);
+    let prepared = emit(&["queues", "scheduled", "handlers", "preparation"]);
+    let owned = emit(&["queues", "scheduled", "owners"]);
+    for (text, expected) in [
+        (
+            "mutation.active=[head];",
+            [true, false, false, false, false],
+        ),
+        ("m.waiting", [false, true, true, true, true]),
+        ("recordReply(", [false, false, true, true, false]),
+        ("stopLanding()", [false, false, true, true, false]),
+        ("function prepareSend(", [false, false, false, true, false]),
+        ("startSend(m,head)", [false, false, false, true, false]),
+        ("observed(m,e)", [false, false, false, false, true]),
+        ("mutationPending(m)", [false, false, false, false, true]),
+        ("resources", [false, true, true, true, true]),
+    ] {
+        let found = [&newest, &queued, &handled, &prepared, &owned].map(|s| s.contains(text));
+        assert_eq!(found, expected, "{text}");
+    }
+    // Every choice of the template is resolved.
+    for runtime in [newest, queued, handled, prepared, owned] {
+        assert!(!runtime.contains("{*/"), "{runtime}");
+    }
+}
+
+#[test]
 fn seeded_local_control_selection_requires_the_declared_delivery_alternatives() {
-    let source = include_str!("mutation.js");
-    let local = transaction_template(source, true).unwrap();
-    let full = transaction_template(source, false).unwrap();
+    let source = whole_template(include_str!("mutation.js"), true);
+    let local = transaction_template(&source, true).unwrap();
+    let full = transaction_template(&source, false).unwrap();
     for hook in [
         "function deliver(",
         "resources:resources.map",
@@ -213,24 +380,41 @@ fn seeded_host_reply_requires_one_template_point() {
 fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
     let plan = contract::compile("component App\n  view\n    text \"Gate\"\n").unwrap();
     let runtime = transaction_template(include_str!("mutation.js"), false).unwrap();
-    let plan = crate::plan::Plan::new(&plan);
-    for visit in [false, true] {
-        assert!(route_turn(&plan, runtime.clone(), visit, false).is_ok());
+    let mut plan = crate::plan::Plan::new(&plan);
+    plan.facts.route_options.slide = true;
+    for blur in [false, true] {
+        plan.facts.route_blur.set(blur);
+        assert!(route_turn(&plan, runtime.clone(), [false; 2], false).is_ok());
         for anchor in [
-            "sync();gates();",
+            "const saved=snapshot();",
+            "gates();",
             "commitView();",
             "function commitView(){patch(r,prepared);}",
             "return {slots:read(),",
             "restore(saved.slots);",
         ] {
             for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(
-                    route_turn(&plan, runtime.replace(anchor, &replacement), visit, false)
-                        .unwrap_err()
-                        .contains(anchor)
-                );
+                assert!(route_turn(
+                    &plan,
+                    runtime.replace(anchor, &replacement),
+                    [false; 2],
+                    false
+                )
+                .unwrap_err()
+                .contains(anchor));
             }
         }
+    }
+}
+
+#[test]
+fn persisted_slots_need_one_commit_point() {
+    let runtime = include_str!("mutation.js");
+    let marker = "/*persist.commit*/";
+    for replacement in [String::new(), marker.repeat(2)] {
+        let changed = runtime.replace(marker, &replacement);
+        let refusal = crate::web_persist::wire_commit(true, &changed).unwrap_err();
+        assert!(refusal.contains(marker), "{refusal}");
     }
 }
 
@@ -241,7 +425,7 @@ fn seeded_window_turn_requires_the_draft_and_acceptance_points() {
     )
     .unwrap();
     let plan = crate::plan::Plan::new(&compiled);
-    let runtime = super::full_transaction();
+    let runtime = full_transaction();
     let wire = |template| crate::window_mode::turn(&plan, template, false);
     let installed = wire(runtime.clone()).unwrap();
     assert!(installed.contains("commitView();/*cache.accept*/publishMode(mode);"));
@@ -258,6 +442,78 @@ fn seeded_window_turn_requires_the_draft_and_acceptance_points() {
             let seed = runtime.replacen(anchor, &replacement, 1);
             let reason = wire(seed).unwrap_err();
             assert!(reason.contains(anchor), "{reason}");
+        }
+    }
+}
+
+mod admission {
+    use crate::regressions_tests::{fixture, refused};
+
+    #[test]
+    fn mutation_assignments_only_conflict_with_sends_to_the_same_slot() {
+        let source = r#"source save(id: string) -> string:
+  url "https://requests.example/save/{id}"
+  method "POST"
+component App:
+  state id = "draft"
+  mutation first as shape string
+  mutation second as shape string
+  action submit:
+    first = none
+    send second = save(id)
+  view:
+    button "Submit" press=submit
+"#;
+        let conflict = source.replace("first = none", "second = none");
+        for development in [false, true] {
+            let (_app, mut request) = fixture(source);
+            request.development = development;
+            let result = crate::build(&request);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+
+            let (_app, mut request) = fixture(&conflict);
+            request.development = development;
+            refused(
+                &request,
+                "cannot send and assign the same mutation (`second`)",
+            );
+        }
+    }
+
+    #[test]
+    fn a_mutation_can_be_sent_in_one_branch_and_assigned_in_another() {
+        let source = r#"source save(id: string) -> string:
+  url "https://requests.example/save/{id}"
+  method "POST"
+component App:
+  state more = true
+  mutation saved as shape string
+  action next:
+    if more:
+      send saved = save("a")
+    else:
+      clear()
+  action clear:
+    saved = none
+  view:
+    button "Next" press=next
+"#;
+        for development in [false, true] {
+            let (_app, mut request) = fixture(source);
+            request.development = development;
+            let result = crate::build(&request);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            for (from, to) in [
+                ("      clear()\n", "      clear()\n    clear()\n"),
+                ("    if more:", "    clear()\n    if more:"),
+            ] {
+                let (_app, mut request) = fixture(&source.replace(from, to));
+                request.development = development;
+                refused(
+                    &request,
+                    "cannot send and assign the same mutation (`saved`) in one run",
+                );
+            }
         }
     }
 }

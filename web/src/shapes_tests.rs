@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::form;
 
 const LABELS: &str = include_str!("../../apps/web-fixture/turn-startup/slots/app.contract");
 const VISITS: &str = include_str!("../../apps/web-fixture/turn-startup/8/app.contract");
@@ -33,9 +34,33 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
+    let source = r#"component App:
+  state label = ""
+  action pick(row: number, event: MouseEvent):
+    label = `Press v or k to change rows. Selected ${row} with ${event.detail} clicks.`
+  view:
+    main:
+      text label
+      for i in range(3) key=i:
+        column:
+          button "Pick" press=pick(i)
+          button "Next" press=pick(i + 1)
+"#;
+    let page = document(&app(source), false);
+    assert_eq!(page.matches("Press v or k").count(), 1);
+    assert_eq!(page.matches("(e,p0);})(").count(), 2);
+
+    let single = source.split_once("          button \"Next\"").unwrap().0;
+    let page = document(&app(single), false);
+    assert!(page.contains("((p0)=>{const p1="));
+}
+
+#[test]
 fn seeded_shared_table_follows_the_guard_and_precedes_activation() {
     let marker = r#"</script><script><script type=\"application/json\">"#;
     let source = format!("type Window = {{\n  width: number,\n}}\n{LABELS}")
+        .replacen("    column:", r##"    column background-color=(title == "First" ? "#f0b429" : "#102a43"):"##, 1)
         .replace("  state title", "  resource viewport = exactViewport() as shape Window\n  state title")
         .replace("      text `${summary}`", &format!("      text `${{summary}}`\n      text `${{viewport.width}}`\n      text \"{marker}\""))
         .replace("choose(\"North\")", &format!("choose(\"{marker}\")"));
@@ -52,7 +77,10 @@ fn seeded_shared_table_follows_the_guard_and_precedes_activation() {
             return Err("shared table must follow the guard");
         }
         let (data, after) = rest.split_once("</script>").ok_or("missing table end")?;
-        if !after.starts_with("<script>") || !after.contains("JSON.parse(shapeData.textContent)") {
+        let (activation, _) = after.split_once("</script>").ok_or("missing activation")?;
+        if !activation.starts_with("<script>")
+            || !activation.contains("JSON.parse(shapeData.textContent)")
+        {
             return Err("shared table must precede activation");
         }
         let groups: Value = serde_json::from_str(data).map_err(|_| "invalid table JSON")?;
@@ -99,22 +127,14 @@ fn shared_environment_layout_keeps_keyed_lists_on_ordinary_rows() {
 
 #[test]
 fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
-    let compiled = contract::compile(LABELS).unwrap();
-    let plan = Plan::new(&compiled);
-    plan.facts.binding_graph.set(true);
-    plan.facts
-        .shapes
-        .get_or_init(|| Shapes::select(&plan, &Census::default()));
     for scoped in [false, true] {
-        let bindings = kept(
-            &plan,
-            crate::bindings::runtime(scoped).unwrap(),
-            scoped,
-            false,
-        )
-        .unwrap();
-        let scopes = arguments(&plan, include_str!("binding-scopes.js").into(), SCOPE).unwrap();
-        let leaf = arguments(&plan, include_str!("leaf-updates.js").into(), LEAF).unwrap();
+        let scoped_form = if scoped { "scoped" } else { "" };
+        let bindings = form(
+            crate::bindings::RUNTIME,
+            &["shaped", scoped_form, "region", "region-cache", "derives"],
+        );
+        let scopes = form(include_str!("binding-scopes.js"), &["shaped", "locals"]);
+        let leaf = form(include_str!("leaf-updates.js"), &["shaped"]);
         let program = r#"
 const site=['site'],key='fixed',version=()=>[slot];
 let calls=0,slot=1;
@@ -150,10 +170,7 @@ for(const retained of [8,64]){
                 "{}let comparisons=0;const measuredEqual=(a,b)=>{{comparisons++;return cacheEqual(a,b)}};{scopes}let routeSeen=scopeNew();{bindings}{leaf}{program}",
                 crate::bindings::EQUALITY
             );
-            std::process::Command::new("bun")
-                .args(["-e", &script])
-                .output()
-                .unwrap()
+            crate::tests::bun::run(&script)
         };
         let bindings = crate::active::events::replace_once(
             &bindings,
@@ -300,33 +317,38 @@ fn seeded_visit_derive_ownership_controls_shape_admission() {
     assert_eq!(admitted(&compiled), 6);
 }
 
+/// The shared function draws a button and its text. A component beside the button would keep what
+/// it first showed.
 #[test]
-fn seeded_shared_cache_requires_once_per_selected_signature() {
-    for (runtime, rows) in [
-        (include_str!("binding-scopes.js"), SCOPE),
-        (include_str!("leaf-updates.js"), LEAF),
-        (include_str!("host-dev.js"), HOST),
+fn a_column_that_uses_a_component_draws_itself() {
+    assert_eq!(selected(LABELS).sites.len(), 6);
+    let badge = "component Badge(label: string):\n  view:\n    text label\n";
+    let button = "        button press=choose(";
+    let source = LABELS.replace(button, &format!("        Badge(label=title)\n{button}"));
+    // Another use keeps the component. The compiler inlines one.
+    let source = format!("{source}      Badge(label=\"other\")\n{badge}");
+    assert_eq!(selected(&source).sites.len(), 0, "{source}");
+}
+
+#[test]
+fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
+    let source = r#"component App:
+  state x = 0
+  action place(e: MouseEvent):
+    x = e.offsetX
+  action pick(e: MouseEvent):
+    x = e.clientX
+  view:
+    column:
+      button "Pick" press=pick
+      text x.toString()
+"#;
+    for (body, reads) in [
+        ("x = e.clientX", false),
+        ("x = e.offsetY", true),
+        ("place(e)", true),
     ] {
-        assert!(hooks(runtime.into(), rows).is_ok());
-        for (from, _) in rows {
-            for seed in [String::new(), from.repeat(2)] {
-                assert!(hooks(runtime.replace(from, &seed), rows).is_err());
-            }
-        }
-    }
-    let compiled = contract::compile(LABELS).unwrap();
-    let plan = Plan::new(&compiled);
-    plan.facts.binding_graph.set(true);
-    plan.facts
-        .shapes
-        .get_or_init(|| Shapes::select(&plan, &Census::default()));
-    for (scoped, compute) in [(false, COMPUTE), (true, COMPUTE_SCOPED)] {
-        let runtime = crate::bindings::runtime(scoped).unwrap();
-        assert!(kept(&plan, runtime.clone(), scoped, false).is_ok());
-        for (from, _) in [KEPT, SAME_INPUTS, compute, (REGION, "")] {
-            for seed in [String::new(), from.repeat(2)] {
-                assert!(kept(&plan, runtime.replacen(from, &seed, 1), scoped, false).is_err());
-            }
-        }
+        let html = document(&app(&source.replace("x = e.clientX", body)), false);
+        assert_eq!(html.contains("exactoffset"), reads, "{body}");
     }
 }

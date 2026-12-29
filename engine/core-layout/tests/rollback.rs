@@ -152,6 +152,7 @@ impl World {
         };
         world.layout().expect("the base tree lays out");
         assert!(world.job.commit_txn(&mut Budget::new(u32::MAX)));
+        world.job.settle();
         world
     }
 
@@ -198,14 +199,14 @@ impl World {
         for key in &result.retired {
             self.scene.remove(key);
         }
-        for (_, _, receipt) in &result.receipts {
+        for (_, _, receipt) in result.receipts.iter() {
             for op in &receipt.ops {
                 if let ReceiptOp::Remove { key } = op {
                     self.scene.remove(key);
                 }
             }
         }
-        for (root, whole, receipt) in &result.receipts {
+        for (root, whole, receipt) in result.receipts.iter() {
             for op in &receipt.ops {
                 match op {
                     ReceiptOp::Insert { key, record } => {
@@ -570,7 +571,7 @@ fn run(turn: Turn, order: [Step; 4], seeded: Seeded, found: &mut Found) {
     }
 }
 
-const SEQUENCES: u64 = 48;
+const SEQUENCES: u64 = 64;
 const TURNS: usize = 32;
 
 /// The same law through the core over the generated forest (`generated`): each turn is
@@ -583,16 +584,27 @@ fn every_prefix_of_a_generated_turn_rolls_back_whole() {
     let mut coverage = generated::Coverage::default();
     let mut total = [0; 6];
     let mut failures = Vec::new();
-    for sequence in 1..=SEQUENCES {
+    let draws = [generated::Draw::Boxes, generated::Draw::Pages];
+    let sequences = (1..=SEQUENCES).map(|s| (s, draws[s as usize % 2]));
+    let moves = (1..=SEQUENCES / 8).map(|s| (s, generated::Draw::Moves));
+    let sequences: Vec<_> = sequences.chain(moves).collect();
+    for &(sequence, draw) in &sequences {
         let bits = sequence.wrapping_mul(0xd1b5_4a32_d192_ed03);
-        match generated::sequence(bits, generated::Seed::None, TURNS, true, &mut coverage) {
+        match generated::sequence(
+            bits,
+            generated::Seed::None,
+            TURNS,
+            true,
+            draw,
+            &mut coverage,
+        ) {
             Ok(counts) => (0..6).for_each(|i| total[i] += counts[i]),
             Err(failure) => failures.push(failure),
         }
     }
     println!(
-        "LAW rollback, generated forest: {SEQUENCES} sequences of {TURNS} turns; {} prefixes rolled back and compared whole; {} turns kept, {} refused by a solver and alike fresh; {} sequences fail",
-        total[5], total[1], total[4], failures.len()
+        "LAW rollback, generated forest: {} sequences of {TURNS} turns; {} prefixes rolled back and compared whole; {} turns kept, {} refused by a solver and alike fresh; {} sequences fail",
+        sequences.len(), total[5], total[1], total[4], failures.len()
     );
     println!("COVERAGE {}", coverage.summary());
     for failure in &failures {
@@ -603,8 +615,9 @@ fn every_prefix_of_a_generated_turn_rolls_back_whole() {
     assert!(missing.is_empty(), "never generated: {missing:?}");
     assert!(
         failures.is_empty(),
-        "{} of {SEQUENCES} sequences fail",
-        failures.len()
+        "{} of {} sequences fail",
+        failures.len(),
+        sequences.len()
     );
     let seeded = (1..=SEQUENCES).find_map(|s| {
         generated::sequence(
@@ -612,6 +625,7 @@ fn every_prefix_of_a_generated_turn_rolls_back_whole() {
             generated::Seed::LeftEdit,
             TURNS,
             true,
+            generated::Draw::Boxes,
             &mut Default::default(),
         )
         .err()

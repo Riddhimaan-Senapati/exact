@@ -148,7 +148,8 @@ impl Ctx<'_> {
     fn always(&mut self, inv: &Expr, name: &str) -> Res<()> {
         let reads = contract_analyze::expr_read_slots(self.comp, inv);
         if let Some(p) = self.comp.persist.iter().find(|p| reads.contains(&p.name)) {
-            return Err(format!("persisted `{}` needs restoration proof", p.name));
+            let name = contract_syntax::scope::shown_state(&p.name);
+            return Err(format!("persisted `{name}` needs restoration proof"));
         }
         if let Some(mu) = self.comp.mutations.iter().find(|x| reads.contains(&x.name)) {
             return Err(format!("mutation `{}` receives external replies", mu.name));
@@ -250,7 +251,7 @@ pub fn requires_discharged(comp: &Component, action: &Action) -> bool {
     let bound = Node::walk(&comp.view).any(|x| matches!(x, Node::Element { attrs, .. } if attrs.iter().any(|a| expr_calls(&a.value, n))))
         || comp.tasks.iter().any(|t| &t.timer.1 == n)
         || comp.tools.iter().any(|t| &t.action.0 == n)
-        || comp.mutations.iter().any(|m| m.then.as_ref().is_some_and(|(x, _)| x == n));
+        || comp.mutations.iter().flat_map(|m| m.continuations()).any(|(x, _)| x == n);
     if bound {
         return false;
     }

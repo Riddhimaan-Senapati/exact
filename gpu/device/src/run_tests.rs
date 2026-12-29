@@ -43,6 +43,10 @@ pub(super) const GROUPS: u32 = 3;
 /// A table of a colour attachment and a sampled texture, a buffer of every usage, a uniform
 /// layout with groups 0 and 2 and a texture layout with group 1, and the pipelines above.
 pub(super) fn scene() -> ResourceTable {
+    scene_with_vertex_slots(1)
+}
+
+fn scene_with_vertex_slots(slots: usize) -> ResourceTable {
     let texture = |usage| TextureDesc {
         size: Size {
             width: 4,
@@ -142,11 +146,14 @@ pub(super) fn scene() -> ResourceTable {
             CreateRenderPipeline(
                 at(3),
                 PipelineDesc {
-                    vertices: vec![VertexLayout {
-                        stride: 4,
-                        step: VertexStep::Vertex,
-                        attributes: vec![],
-                    }],
+                    vertices: vec![
+                        VertexLayout {
+                            stride: 4,
+                            step: VertexStep::Vertex,
+                            attributes: vec![],
+                        };
+                        slots
+                    ],
                     ..pipeline
                 },
             ),
@@ -389,4 +396,177 @@ fn a_command_that_changes_no_answer_leaves_the_next_draw_accepted() {
         bytes: vec![],
     };
     validate(&frame, &table).unwrap();
+}
+
+#[test]
+fn draws_require_every_slot_on_both_sides_of_the_vertex_mask() {
+    for slots in [63, 64, 65] {
+        let table = scene_with_vertex_slots(slots);
+        let mut commands = vec![pass(false), SetPipeline(at(3)), SetBindGroup(0, at(0))];
+        commands.extend((0..slots as u32).map(|slot| SetVertexBuffer(slot, at(0), 0, 4)));
+        commands.extend([draw(), EndRenderPass]);
+        let mut frame = Frame {
+            commands,
+            bytes: vec![],
+        };
+        validate(&frame, &table).unwrap();
+        frame.commands.remove(frame.commands.len() - 3);
+        let err = validate(&frame, &table).unwrap_err();
+        assert_eq!(err.command_index as usize, frame.commands.len() - 2);
+        assert!(err.reason.contains("missing vertex buffer"));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dynamic_offsets_follow_binding_numbers_and_invalidate_draws() {
+    let table = scene();
+    let Live::Pipeline(pipeline) = &table.live[&(Kind::RenderPipeline as u32, 0)] else {
+        unreachable!()
+    };
+    let entry = |binding, kind| BindingLayout {
+        binding,
+        kind,
+        visibility: Stages::Fragment,
+    };
+    let layout = |bindings| {
+        CreateDynamicBindGroupLayout(
+            at(7),
+            vec![
+                entry(81, BindingKind::StorageRead),
+                entry(2, BindingKind::Uniform),
+            ],
+            bindings,
+        )
+    };
+    let group = |base| {
+        CreateBindGroup(
+            at(7),
+            at(7),
+            vec![
+                Binding {
+                    binding: 81,
+                    resource: BindingResource::Buffer(at(7), base, 16),
+                },
+                Binding {
+                    binding: 2,
+                    resource: BindingResource::Buffer(at(7), 0, 16),
+                },
+            ],
+        )
+    };
+    let render = |deltas| SetBindGroupOffsets(0, at(7), deltas);
+    let compute = |deltas| SetComputeBindGroupOffsets(0, at(7), deltas);
+    let mut frame = Frame {
+        bytes: b"vsfscs".to_vec(),
+        commands: vec![
+            CreateBuffer(
+                at(7),
+                BufferDesc {
+                    size: 528,
+                    usage: BufferUsage::UNIFORM | BufferUsage::STORAGE,
+                },
+            ),
+            layout(vec![2, 81]),
+            group(256),
+            CreatePipelineLayout(at(7), vec![at(7)]),
+            CreateRenderPipeline(
+                at(7),
+                PipelineDesc {
+                    layout: at(7),
+                    ..pipeline.as_ref().clone()
+                },
+            ),
+            CreateComputePipeline(
+                at(7),
+                ComputePipelineDesc {
+                    layout: at(7),
+                    shader: at(0),
+                    entry: ByteRange {
+                        offset: 4,
+                        length: 2,
+                    },
+                },
+            ),
+            pass(false),
+            SetPipeline(at(7)),
+            render(vec![512, 256]),
+            draw(),
+            render(vec![256, 0]),
+            draw(),
+            SetBindGroup(0, at(7)),
+            draw(),
+            EndRenderPass,
+            BeginComputePass(ComputePassDesc {
+                pass: 1,
+                reads: vec![],
+                writes: vec![],
+            }),
+            SetComputePipeline(at(7)),
+            compute(vec![512, 256]),
+            DispatchWorkgroups(1, 1, 1),
+            SetComputeBindGroup(0, at(7)),
+            DispatchWorkgroups(1, 1, 1),
+            EndComputePass,
+        ],
+    };
+    assert_eq!(decode(&encode(&frame)).unwrap(), frame);
+    let changes = validate(&frame, &table).unwrap();
+    #[cfg(debug_assertions)]
+    {
+        assert_eq!(changes.entries_kept(), 0);
+        frame.commands[10] = render(vec![512, 256]);
+        assert!(validate(&frame, &table).unwrap().entries_kept() > 3);
+        frame.commands[10] = render(vec![256, 0]);
+    }
+    assert_eq!(
+        changes,
+        validate_native_whole(&frame, &table, |_, _| Ok(())).unwrap()
+    );
+    let mut reject = |index: usize, command, reason: &str| {
+        let old = std::mem::replace(&mut frame.commands[index], command);
+        let refusal = validate(&frame, &table).unwrap_err();
+        assert_eq!(refusal.command_index, index as u32);
+        assert!(refusal.reason.contains(reason), "{refusal:?}");
+        frame.commands[index] = old;
+    };
+    for bindings in [vec![], vec![81, 2], vec![2, 2], vec![3]] {
+        reject(1, layout(bindings), "dynamic binding");
+    }
+    reject(
+        1,
+        CreateDynamicBindGroupLayout(at(7), vec![entry(2, BindingKind::Sampler)], vec![2]),
+        "dynamic binding type",
+    );
+    reject(2, group(4), "alignment");
+    for (deltas, reason) in [
+        (vec![], "count"),
+        (vec![0], "count"),
+        (vec![0, 0, 0], "count"),
+        (vec![4, 0], "alignment"),
+        (vec![256, 512], "bounds"),
+    ] {
+        reject(10, render(deltas.clone()), reason);
+        reject(17, compute(deltas), reason);
+    }
+    reject(10, SetBindGroupOffsets(0, at(0), vec![0]), "count");
+
+    // Both effective offsets fit. The last byte of each binding does not.
+    let CreateBuffer(_, desc) = &mut frame.commands[0] else {
+        unreachable!()
+    };
+    desc.size -= 1;
+    let refusal = validate(&frame, &table).unwrap_err();
+    assert_eq!(refusal.command_index, 8);
+    assert!(refusal.reason.contains("bounds"));
+    assert!(validate_inner(&frame, &table, false, true).is_ok());
+
+    let CreateBuffer(_, desc) = &mut frame.commands[0] else {
+        unreachable!()
+    };
+    desc.size = u64::MAX;
+    frame.commands[2] = group(u64::MAX - 255);
+    let refusal = validate(&frame, &table).unwrap_err();
+    assert_eq!(refusal.command_index, 8);
+    assert!(refusal.reason.contains("overflow"));
 }

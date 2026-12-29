@@ -218,7 +218,7 @@ component App:
 }
 
 #[test]
-fn live_web_refuses_exact_delivery_at_its_declaration() {
+fn live_web_refuses_an_installed_sequence_at_its_declaration() {
     check_resource_after_viewport("exactDelivery", |findings| {
         assert_eq!(findings.len(), 1, "{findings:?}");
         let finding = &findings[0];
@@ -235,13 +235,12 @@ fn live_web_refuses_exact_delivery_at_its_declaration() {
 #[test]
 fn a_missing_provider_names_its_own_resource_after_viewport() {
     check_resource_after_viewport("exactActivities", |findings| {
-        let finding = findings
-            .iter()
-            .find(|f| f.message.contains("needs a resource answer or refresh"))
-            .unwrap_or_else(|| panic!("{findings:?}"));
-        assert!(
-            finding.message.contains("Declaration installed"),
-            "{finding:?}"
+        let [finding] = findings else {
+            panic!("{findings:?}");
+        };
+        assert_eq!(
+            finding.message,
+            "`installed` reads `exactActivities`, which the web does not provide"
         );
         assert_eq!(finding.range.as_ref().unwrap().line, 5);
     });
@@ -471,12 +470,16 @@ fn delivery_vectors(dir: &Path) -> (std::path::PathBuf, Arc<AtomicBool>, thread:
     (vectors_path, stop, server)
 }
 
+/// The limit only stops a suite that hangs. Its longest test signs and checks more than a hundred
+/// root chains, which takes several seconds on a busy machine.
+const DELIVERY_SUITE: [&str; 4] = ["test", "--timeout", "60000", "web/tests/delivery.test.mjs"];
+
 #[test]
 fn opt_in_web_delivery_integrates_into_prepare_and_passes_webcrypto_rollback_suite() {
     let tmp = tempfile::tempdir().unwrap();
     let (vectors, stop, server) = delivery_vectors(tmp.path());
     let result = Command::new("bun")
-        .args(["test", "web/tests/delivery.test.mjs"])
+        .args(DELIVERY_SUITE)
         .current_dir(root_dir())
         .env("EXACT_WEB_DELIVERY_VECTORS", &vectors)
         .output();
@@ -570,6 +573,48 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
             ("    keepReleases.add(pin.manifest_sha256);\n", ""),
         ],
         "blob collection",
+    ),
+    (
+        "repeated root treated as a successor",
+        &[
+            ("const held = chain.indexOf(rootText);", "const held = -1;"),
+        ],
+        "a static origin repeats its root chain",
+    ),
+    (
+        "held root sought at the first entry only",
+        &[
+            ("let skip = held + 1;", "let skip = held === 0 ? 1 : 0;"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
+        "held root matched by version",
+        &[
+            ("const held = chain.indexOf(rootText);", "const held = (await Promise.all(chain.map((text) => parseRoot(text).then((r) => r.version, () => 0)))).indexOf(root.version);"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
+        "earlier roots skipped whatever their versions",
+        &[
+            ("const expected = earlier?.version === root.version - held + i;", "const expected = earlier !== null;"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
+        "earlier roots skipped whatever their owner",
+        &[
+            ("if (!expected || earlier.domain !== root.domain || earlier.channel !== root.channel) skip = 0;", "if (!expected) skip = 0;"),
+        ],
+        "one published root chain serves every install",
+    ),
+    (
+        "unparsed earlier entries skipped",
+        &[
+            ("const earlier = await parseRoot(chain[i]).catch(() => null);", "const earlier = await parseRoot(chain[i]).catch(() => ({ ...root, version: root.version - held + i }));"),
+        ],
+        "one published root chain serves every install",
     ),
     (
         "upgrade resets timestamp floor",
@@ -716,7 +761,7 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
 
 fn run_suite(module: &Path, filter: Option<&str>) -> (bool, String) {
     let mut cmd = Command::new("bun");
-    cmd.args(["test", "web/tests/delivery.test.mjs"]);
+    cmd.args(DELIVERY_SUITE);
     if let Some(filter) = filter {
         cmd.args(["-t", filter]);
     }
@@ -1052,4 +1097,49 @@ fn seeded_browser_delivery_mutations_are_refused() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn publication_supplies_version_and_build_beside_a_live_viewport() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"type Window = { width: number }
+type Delivery = { buildNumber: string, version: string, production: bool }
+component App:
+  resource viewport = exactViewport() as shape Window
+  resource installed = exactDelivery() as shape Delivery
+  view:
+    column:
+      text `${installed.version} (${installed.buildNumber})`
+      text (installed.production ? "Released" : "Testing")
+      text `Width ${viewport.width}`
+"#,
+    )
+    .unwrap();
+    for (development, version, build_number) in [(true, "3.1.7", "7329"), (false, "3.2.0", "7330")]
+    {
+        let manifest = serde_json::json!({"name":"Test","app":{"id":"exact.test","name":"Test","version":version,"buildNumber":build_number}});
+        fs::write(app.join("app.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let options = Build {
+            app: app.clone(),
+            out: temp.path().join(build_number),
+            development,
+            fragment: None,
+        };
+        let result = build(&options);
+        assert!(options.out.exists(), "{:?}", result.findings);
+        let html = fs::read_to_string(options.out.join("index.html")).unwrap();
+        assert!(
+            html.contains(&format!("{version} ({build_number})")),
+            "{html}"
+        );
+        assert!(html.contains(if development {
+            ">Testing<"
+        } else {
+            ">Released<"
+        }));
+    }
 }

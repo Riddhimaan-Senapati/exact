@@ -2,14 +2,13 @@
 use crate::api::{Claim, Evidence, Fact, Walked};
 use crate::world::{Released, World};
 use crate::{facts, replay, walk, Options, Seed};
-use exact_engine_api::{Engine, Event, FailureKind, Reply, Verdict, Work};
+use exact_engine_api::{Event, FailureKind, Reply, Turn, Verdict, Work};
 use exact_plan::{Plan, TypeKind, TypesId};
 use exact_session::api::{Answer, Op};
 use exact_session::test_driver::TestApp;
-use exact_session::{Carries, Provenance, Resolved};
+use exact_session::{Carries, Provenance};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 #[cfg(test)]
 use std::path::Path;
 
@@ -48,6 +47,20 @@ impl From<String> for Fault {
     }
 }
 
+impl Fault {
+    pub fn record(self, name: &str, gap: &mut Option<String>, violation: &mut Option<String>) {
+        let (first, why) = match self {
+            Self::Gap(why) => (gap, why),
+            Self::Landed(why) => (violation, why),
+        };
+        first.get_or_insert_with(|| format!("{name}: {why}"));
+    }
+}
+
+pub(crate) fn has_effects(t: &Turn) -> bool {
+    !t.writes.is_empty() || !t.released.is_empty() || !t.cancelled.is_empty()
+}
+
 pub(crate) fn retired_verdict(verdict: Verdict) -> bool {
     matches!(
         verdict,
@@ -69,7 +82,7 @@ impl Checks {
         ctx: &walk::Context<'_>,
         options: &Options,
     ) where
-        E: Engine + Carries + Resolved + Provenance + walk::Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
         self.app.check(seen, &work.calls, make, world, ctx, options);
@@ -94,7 +107,7 @@ impl Checks {
             }
             let name =
                 format!("single result for ticket {ticket} after {}", facts::joined(&seen.path));
-            let mut run = || -> Result<(), Fault> {
+            let run = || -> Result<(), Fault> {
                 let mut engine = make()?;
                 #[cfg(test)]
                 {
@@ -108,71 +121,34 @@ impl Checks {
                     }
                     world.settle(&mut engine, &mut released)?;
                 }
-                let older = work.earlier.get(&ticket).copied();
-                self.arrive(
-                    &mut engine,
-                    world,
-                    &mut released,
-                    ticket,
-                    (None, packet(ctx.plan, newer, false)),
-                    ctx,
-                )?;
-                let redirect = if options.seed == Some(Seed::ResultRedirectsDuplicate) {
-                    released.pending.keys().next().copied()
-                } else {
-                    None
+                let mut deliver = |duplicate| {
+                    let reply = packet(ctx.plan, newer, false);
+                    let redirect =
+                        if duplicate && options.seed == Some(Seed::ResultRedirectsDuplicate) {
+                            released.pending.keys().next().copied()
+                        } else {
+                            None
+                        };
+                    self.duplicates += u64::from(duplicate);
+                    self.arrive(&mut engine, world, &mut released, ticket, (redirect, reply), ctx)
                 };
-                self.duplicates += 1;
-                self.arrive(
-                    &mut engine,
-                    world,
-                    &mut released,
-                    ticket,
-                    (redirect, packet(ctx.plan, newer, false)),
-                    ctx,
-                )?;
+                deliver(false)?;
+                deliver(true)?;
                 #[cfg(test)]
                 if options.seed == Some(Seed::ResultExtraArrival) {
-                    self.arrive(
-                        &mut engine,
-                        world,
-                        &mut released,
-                        ticket,
-                        (None, packet(ctx.plan, newer, false)),
-                        ctx,
-                    )?;
+                    deliver(false)?;
                 }
-                if let Some(older) = older {
+                if let Some(&older) = work.earlier.get(&ticket) {
                     if let Some(request) = work.get(older) {
+                        let reply = packet(ctx.plan, request, true);
                         self.pairs += 1;
-                        self.arrive(
-                            &mut engine,
-                            world,
-                            &mut released,
-                            older,
-                            (None, packet(ctx.plan, request, true)),
-                            ctx,
-                        )?;
+                        self.arrive(&mut engine, world, &mut released, older, (None, reply), ctx)?;
                     }
                 }
                 Ok(())
             };
-            let result = if let Some(why) = ctx.journal.panicked(&name) {
-                Err(Fault::Gap(format!("the engine panicked ({why})")))
-            } else {
-                ctx.journal.fork(&name);
-                let result = catch_unwind(AssertUnwindSafe(&mut run));
-                ctx.journal.done();
-                result.unwrap_or_else(|_| Err(Fault::Gap("the engine panicked".into())))
-            };
-            match result {
-                Err(Fault::Gap(why)) if self.gaps.is_none() => {
-                    self.gaps = Some(format!("{name}: {why}"))
-                }
-                Err(Fault::Landed(why)) if self.violation.is_none() => {
-                    self.violation = Some(format!("{name}: {why}"))
-                }
-                _ => {}
+            if let Err(fault) = ctx.probe(&name, run) {
+                fault.record(&name, &mut self.gaps, &mut self.violation);
             }
         }
     }
@@ -187,7 +163,7 @@ impl Checks {
         ctx: &walk::Context<'_>,
     ) -> Result<(), Fault>
     where
-        E: Engine + Carries + Provenance + Resolved + walk::Inspect,
+        E: Carries + Provenance,
     {
         let live = work.pending.contains_key(&ticket);
         let retired = work.retired.contains_key(&ticket);
@@ -213,10 +189,7 @@ impl Checks {
         if let Some(before) = before {
             self.retired += 1;
             let after = walk::observe(engine, work.key(), ctx)?;
-            let effects = engine
-                .turns(before_turns)
-                .into_iter()
-                .any(|t| !t.writes.is_empty() || !t.released.is_empty() || !t.cancelled.is_empty());
+            let effects = engine.turns(before_turns).iter().any(has_effects);
             if verdict.delivered() || effects || after.key != before.key {
                 let kind = if redirect.is_some() { "duplicate" } else { "retired" };
                 return Err(Fault::Landed(format!(
@@ -248,9 +221,16 @@ impl Checks {
             .varied
             .push("late, duplicate, and newer-first delivery through the one-shot door".into());
         let mut detail = format!("{} late schedules, {} duplicate deliveries, {} newer-first pairs and {} retired-capability deliveries", self.late, self.duplicates, self.pairs, self.retired);
-        if calls {
+        if calls || self.app.ran() {
+            let reply = if ctx.native.is_some() {
+                "app.ts with a fresh native model"
+            } else if calls {
+                "the kept carrier reply"
+            } else {
+                "a refusal, because the walk runs no native code"
+            };
             walked.varied.push("app-call replies late, twice, and newer-first through the one-shot door; one retired capability across an engine restore".into());
-            walked.fixed.push("app calls use the kept carrier reply; pair each release with its preceding same-target call or a preceding call in its release batch; withhold other calls from the selected batch onward; the restore pair shares a session identity and uses two different root arguments".into());
+            walked.fixed.push(format!("app calls use {reply}; pair each release with its preceding same-target call or a preceding call in its release batch; withhold other calls from the selected batch onward; the restore pair shares a session identity and uses two different root arguments"));
             detail += &format!("; {}", self.app.coverage());
         }
         if let Some(why) = &self.violation {
@@ -363,7 +343,7 @@ fn sample(plan: &Plan, ty: TypesId, earlier: bool, remaining: &mut usize) -> Opt
 
 impl Restart {
     fn replay(&self, app: TestApp<'_>, ctx: &walk::Context<'_>) -> Result<Option<String>, String> {
-        let mode = exact_session::test_driver::CompileMode::Verification;
+        let mode = app.verification();
         replay::with_session(app, (None, mode), |client| {
             let call = |op| client.call(op).map_err(|r| r.message);
             call(Op::Outstanding)?;

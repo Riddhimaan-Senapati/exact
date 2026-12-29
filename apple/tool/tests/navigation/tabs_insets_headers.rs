@@ -1,3 +1,4 @@
+use exact_apple_tool::build::{self, Options};
 use exact_apple_tool::simulator::{simctl, Simulator};
 use exact_apple_tool::{root, run_swift, sdk_tool, strings, Result};
 use std::fs;
@@ -36,18 +37,28 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
     let r = root();
     let chrome_path = r.join("apple/swift/Chrome.swift");
     let chrome_src = fs::read_to_string(&chrome_path).map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let runtime = tmp.path().join("ExactAppModules.swift");
+    fs::write(
+        &runtime,
+        concat!(
+            include_str!("../../../../modules/apple-runtime/ExactAppModules.swift"),
+            "\nextension ExactModuleContext { func tick() { fireFrames(timestamp: 1) } }\n"
+        ),
+    )?;
     let files = [
-        r.join("modules/apple-runtime/ExactAppModules.swift"),
+        runtime,
         r.join("apple/native-views/NativeProviders.swift"),
         r.join("apple/native-views/NativeMount.swift"),
         r.join("apple/native-views/NativeViewHost.swift"),
         chrome_path.clone(),
         r.join("apple/tool/tests/navigation/NativeRootScrollProbe.swift"),
+        r.join("apple/tool/tests/navigation/BarStandIns.swift"),
+        r.join("apple/title/NoBackTitle.swift"),
     ];
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bin = tmp.path().join("native_root_scroll");
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    compile_sim_swift(&sdk, &refs, &[], &bin)?;
+    compile_sim_swift(&sdk, &refs, &["NAV_CHROME"], &bin)?;
 
     let seed_files_vec: Vec<(&str, PathBuf, &str)> = {
         let mut out = Vec::new();
@@ -62,7 +73,7 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
         seed_files[4] = seed_path;
         let seed_refs: Vec<&Path> = seed_files.iter().map(PathBuf::as_path).collect();
         let mutant = tmp.path().join("native_root_scroll_seed");
-        compile_sim_swift(&sdk, &seed_refs, &[], &mutant)?;
+        compile_sim_swift(&sdk, &seed_refs, &["NAV_CHROME"], &mutant)?;
         out.push((
             "drop-native-root-scroll",
             mutant,
@@ -90,9 +101,15 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
             ),
             (
                 "follow-new-end",
-                "|| (fitted &&",
-                "|| (false && fitted &&",
+                "let pinned = fitted &&",
+                "let pinned = false && fitted &&",
                 "nomination pinned a previously fitting document",
+            ),
+            (
+                "miss-collapse",
+                "abs(pastEnd - collapse)",
+                "abs(pastEnd + collapse)",
+                "during title collapse",
             ),
             (
                 "interrupt-gesture",
@@ -109,38 +126,88 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
             fs::write(&seed_files[4], chrome_src.replace(anchor, replacement))
                 .map_err(|e| e.to_string())?;
             let mutant = tmp.path().join(name);
-            compile_sim_swift(&sdk, &seed_refs, &[], &mutant)?;
+            compile_sim_swift(&sdk, &seed_refs, &["NAV_CHROME"], &mutant)?;
             out.push((name, mutant, expected));
         }
 
         let host_path = r.join("apple/native-views/NativeViewHost.swift");
         let host_src = fs::read_to_string(&host_path).map_err(|e| e.to_string())?;
-        let old = "view is SceneNativeViewContainer || view is UIScrollView";
-        assert_eq!(
-            host_src.matches(old).count(),
-            1,
-            "missing affectsNativeRootScroll anchor"
-        );
-        let host_seed_path = tmp.path().join("NativeViewHostSeed.swift");
-        fs::write(
-            &host_seed_path,
-            host_src.replacen(old, "view is SceneNativeViewContainer", 1),
-        )
-        .map_err(|e| e.to_string())?;
-        let mut host_seed_files = files.clone();
-        host_seed_files[3] = host_seed_path;
-        let host_seed_refs: Vec<&Path> = host_seed_files.iter().map(PathBuf::as_path).collect();
-        let host_mutant = tmp.path().join("native_root_scroll_ordinary_seed");
-        compile_sim_swift(&sdk, &host_seed_refs, &[], &host_mutant)?;
-        out.push((
-            "ignore-ordinary-scroll-delta",
-            host_mutant,
-            "reparenting ordinary scroll beside native list must explicitly clear primary top scroll",
-        ));
+        let mut host_files = files.clone();
+        host_files[3] = tmp.path().join("NativeViewHostSeed.swift");
+        let refs: Vec<&Path> = host_files.iter().map(PathBuf::as_path).collect();
+        for (name, anchor, replacement, expected) in [
+            (
+                "skip-native-menu",
+                "prepareNativeNavigationItems(host, scene, route)",
+                "",
+                "native menu missed the push",
+            ),
+            (
+                "ignore-ordinary-scroll-delta",
+                "view is SceneNativeViewContainer || (view is UIScrollView && !(view is UITextView))",
+                "view is SceneNativeViewContainer",
+                "reparenting ordinary scroll beside native list must explicitly clear primary top scroll",
+            ),
+            (
+                "ignore-widget-scroller",
+                "instance?.contentScrollView",
+                "instance?.view as? UIScrollView",
+                "missed the widget’s nominated scroller",
+            ),
+            (
+                "select-before-content",
+                "!PendingPage.scrolls(candidate)",
+                "false",
+                "selected a fitting document",
+            ),
+            (
+                "ignore-viewport-height",
+                "change.oldValue?.height != scroll.bounds.height",
+                "false",
+                "missed a shorter viewport",
+            ),
+            (
+                "ignore-late-content",
+                "view.observe(\\.contentSize) { [weak self] _, _ in self?.changed() },",
+                "",
+                "missed late content after reparenting",
+            ),
+            (
+                "ignore-content-inset",
+                "view.observe(\\.contentInset) { [weak self] _, _ in self?.changed() },",
+                "",
+                "missed the content inset change",
+            ),
+            (
+                "ignore-safe-area",
+                "change.oldValue != change.newValue",
+                "false",
+                "missed the safe area change",
+            ),
+            (
+                "allow-empty-viewport",
+                "&& height > 0 &&",
+                "&&",
+                "selected a page with no visible height",
+            ),
+            (
+                "accept-foreign-scroller",
+                "scroll.isDescendant(of: self)",
+                "true",
+                "accepted a list outside the widget",
+            ),
+        ] {
+            assert_eq!(host_src.matches(anchor).count(), 1, "missing {name} anchor");
+            fs::write(&host_files[3], host_src.replace(anchor, replacement))
+                .map_err(|e| e.to_string())?;
+            let mutant = tmp.path().join(name);
+            compile_sim_swift(&sdk, &refs, &["NAV_CHROME"], &mutant)?;
+            out.push((name, mutant, expected));
+        }
         out
     };
 
-    let mut sim = Simulator::fresh_named("native-root-scroll")?;
+    let mut sim = Simulator::named("native-root-scroll")?;
     let spawn = |p: &Path| simctl(&["spawn", &sim.id, p.to_str().unwrap()]);
     let stdout = spawn(&bin)?;
     assert!(
@@ -169,30 +236,309 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
     let r = root();
     let nav_path = r.join("apple/swift/Navigation.swift");
     let nav_src = fs::read_to_string(&nav_path).map_err(|e| e.to_string())?;
+    let chrome_src =
+        fs::read_to_string(r.join("apple/swift/Chrome.swift")).map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let helpers = super::applier_helpers::extract_applier_animation_helpers(include_str!(
+        "../../../swift/Applier.swift"
+    ));
+    let animation = tmp.path().join("Animation.swift");
+    fs::write(&animation, helpers).map_err(|e| e.to_string())?;
     let files = [
         nav_path.clone(),
         r.join("apple/swift/Chrome.swift"),
         r.join("apple/swift/ModalPresent.swift"),
         r.join("apple/tool/tests/navigation/PrePushAndInsetProbe.swift"),
+        r.join("apple/tool/tests/navigation/BackTransition.swift"),
+        r.join("apple/panes/SplitHost.swift"),
+        animation,
+        r.join("apple/swift/BackStack.swift"),
+        r.join("apple/swift/HistoryPop.swift"),
+        r.join("apple/tool/tests/navigation/BarStandIns.swift"),
+        r.join("apple/title/NoBackTitle.swift"),
     ];
-    let defines = ["NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS", "VIEWPORT"];
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let defines = [
+        "NAV_CHROME",
+        "BACK_GUARDS",
+        "NATIVE_HINTS",
+        "VIEWPORT",
+        "RESIDENT",
+        "DEVELOPMENT",
+    ];
     let bin = tmp.path().join("pre_push_probe");
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     compile_sim_swift(&sdk, &refs, &defines, &bin)?;
 
     let seeds = [
         (
+            "late-module-menu",
+            "notifyNavigationObservers(destination, preparing: entry.node)",
+            "",
+            "the first push must keep Back ahead of the module menu",
+        ),
+        (
+            "no-first-bar",
+            "if starts { prepareFirstBar(self) }",
+            "",
+            "the first placement asked for no bar",
+        ),
+        (
+            "every-first-bar",
+            "let starts = navigation.isEmpty",
+            "let starts = true",
+            "a later placement asked for the first bar again",
+        ),
+        (
+            "late-pushed-title",
+            "if row?.title_mode == 1, !bar.prefersLargeTitles { bar.prefersLargeTitles = true }",
+            "",
+            "pushed title was configured after the transition began",
+        ),
+        (
+            "late-restored-title",
+            "projectChromeTitle(page, top.node, in: snapshot, on: nav.navigationBar)",
+            "let _ = page",
+            "restored title was configured after installation",
+        ),
+        (
+            "replace-sheet-root",
+            "nav.pushViewController(root, animated: false)",
+            "nav.setViewControllers([root], animated: false)",
+            "a fresh sheet replaced its first controller",
+        ),
+        (
+            "force-sheet-layout",
+            "if layout { nav.view.layoutIfNeeded() }",
+            "nav.view.layoutIfNeeded()",
+            "sheet laid out at the provisional window size",
+        ),
+        (
+            "skip-sheet-layout",
+            "if layout { nav.view.layoutIfNeeded() }",
+            "if column { nav.view.layoutIfNeeded() }",
+            "attached sheet skipped bar layout",
+        ),
+        (
+            "borrow-window-inset",
+            "return modals.reportedBounds[entry.modal_group] == nil",
+            "return false",
+            "sheet borrowed the window overlap",
+        ),
+        (
+            "ignore-sheet-bounds",
+            "return modals.reportedBounds[entry.modal_group] == nil",
+            "return true",
+            "ignored reported sheet bounds",
+        ),
+        (
+            "fixed-split-bar",
+            "publishesLayout(view),",
+            "true,",
+            "fixed split push changed detail placement",
+        ),
+        (
+            "resized-split-bar",
+            "publishesLayout(view),",
+            "false,",
+            "resized detail kept the empty stack's bar",
+        ),
+        (
+            "clipped-detail",
+            "whole.intersection(window.union(content))",
+            "whole.union(window.intersection(content))",
+            "detail clipping reduced the window width",
+        ),
+        (
             "drop-pre-push-items",
-            "applyChromeBarItems(destination, routeNode: entry.node, chrome: bar, in: snapshot)",
-            "let _ = bar",
+            "applyChromeBarItems(destination, routeNode: entry.node, chrome: row, in: snapshot)",
+            "let _ = row",
             "pushAnimated must install destination bar items before pushViewController",
         ),
         (
             "drop-pre-push-back-binding",
-            "bindChromeBackItem(destination, routeNode: entry.node, chrome: bar)",
-            "let _ = bar",
+            "bindChromeBackItem(destination, routeNode: entry.node, chrome: row)",
+            "let _ = row",
             "pushAnimated must install disabled Back item before pushViewController",
+        ),
+        (
+            "keep-leading-readout",
+            "bar.installLeadingItems(remaining(left) ?? [])",
+            "_ = left",
+            "stale leading item survived readout removal",
+        ),
+        (
+            "clear-same-back-guard",
+            "if previous !== bound { previous?.guardAction = nil }",
+            "previous?.guardAction = nil",
+            "removing the leading readout erased the Back guard",
+        ),
+        (
+            "replace-stock-back",
+            "item.leftItemsSupplementBackButton = !item.hidesBackButton && item.leftBarButtonItem != nil",
+            "",
+            "a module menu displaced native Back",
+        ),
+        (
+            "menu-before-back",
+            "moveBackFirst(back, in: &items)",
+            "false",
+            "a leading menu bypassed disabled Back",
+        ),
+        (
+            "stale-pop-guard",
+            "      refreshPopGuard(controller)\n",
+            "",
+            "removing disabled Back kept UIKit's swipe blocked",
+        ),
+        (
+            "ignore-back-on-title-refresh",
+            "notifyNavigationObservers(controller)",
+            "projectNativeNavigationItem(self, controller)",
+            "a title refresh bypassed guarded Back",
+        ),
+        (
+            "forget-native-back",
+            "|| transitionAwaitsBack(",
+            "|| false && transitionAwaitsBack(",
+            "a revision undid the native Back transition",
+        ),
+        (
+            "skip-unanimated-back",
+            "let stack = installing ? nil : popStack(nav)",
+            "let stack = installing || !animated ? nil : popStack(nav)",
+            "unanimated Back missed the destination bar",
+        ),
+        (
+            "skip-animated-back",
+            "preparePopChrome(nav, page, stack: stack, animated: animated)",
+            "",
+            "native Back missed the destination bar",
+        ),
+        (
+            "ignore-system-animation",
+            "preparePopChrome(nav, page, stack: stack, animated: animated)",
+            "preparePopChrome(nav, page, stack: stack, animated: false)",
+            "native Back did not follow the UIKit transition",
+        ),
+        (
+            "late-back",
+            "guard animated, let change, !isInteractiveTransition(change)",
+            "guard !animated, let change, !isInteractiveTransition(change)",
+            "Back waited for the slide to end",
+        ),
+        (
+            "early-swipe",
+            "guard animated, let change, !isInteractiveTransition(change)",
+            "guard animated, let change",
+            "swipe posted Back before completion",
+        ),
+        (
+            "omit-history",
+            "historyPops[id] = stack.flatMap { HistoryPop(self, $0, page, change, animated) }",
+            "historyPops[id] = nil",
+            "history delivered the wrong traversal for selected",
+        ),
+        (
+            "repeat-back",
+            "guard !posted, ",
+            "guard ",
+            "Back delivery count differs at completion",
+        ),
+        (
+            "ignore-completed-owner",
+            "owner === nav.topViewController",
+            "!cancelled || owner === nav.topViewController",
+            "a completed presentation changed a replaced bar",
+        ),
+        (
+            "ignore-pending-modal",
+            "modalEntryGroups().first { $0.group == key }?.entries",
+            "nil",
+            "a shared coordinator lost the owner's pending update",
+        ),
+        (
+            "replay-replaced-sibling",
+            "if modal { scheduleModalBoundsSyncHook(self) }",
+            "if !modal { self.applyNavigationChrome(changed: true, coverage: []) }",
+            "a sibling replayed onto a replaced bar",
+        ),
+        (
+            "cancel-missing-row",
+            "self.barHidden(page, depth: nav.viewControllers.count)",
+            "self.barHidden(page, depth: 1)",
+            "cancelled Back ignored the current depth without chrome",
+        ),
+        (
+            "drop-second-swipe",
+            "let hidden = barHidden(entries[index], depth: index + 1)",
+            "let hidden = barHidden(entries[index], depth: index + 1)\n    guard nav.isNavigationBarHidden != hidden else { return }",
+            "a second cancelled Back lost its bar",
+        ),
+        (
+            "overwrite-new-transition",
+            "deferPendingNavigationBarHidden(\n                  self, outlet: outlet, column: 0, hidden: restoreHidden)",
+            "false",
+            "a cancelled Back overwrote a new transition",
+        ),
+        (
+            "write-replaced-modal",
+            "owner === nav.topViewController",
+            "modal || owner === nav.topViewController",
+            "a cancelled presentation changed a replaced modal stack",
+        ),
+        (
+            "forget-cancel-visit",
+            "guard let page, page.visit == origin.visit else { return }",
+            "guard let page = page.map({ _ in origin }) else { return }",
+            "cancelled Back revived an obsolete bar",
+        ),
+        (
+            "inherit-modal-owner",
+            "owner === nav.topViewController",
+            "from === nav.topViewController",
+            "a cancelled presentation lost the pending bar",
+        ),
+        (
+            "replace-cancel-owner",
+            "owner === nav.topViewController",
+            "true",
+            "the bar was wrong at Back completion",
+        ),
+        (
+            "restore-hidden-edge",
+            "if !hidden { restoreBarEdge(nav) }",
+            "restoreBarEdge(nav)",
+            "cancelled Back requested a hidden scroll edge",
+        ),
+        (
+            "early-cancelled-bar",
+            "DispatchQueue.main.async { [weak self, weak nav, weak from] in",
+            "do {",
+            "cancelled Back wrote the bar before UIKit finished restoring it",
+        ),
+        (
+            "forget-cancelled-bar",
+            "self.setBarHidden(nav, restoreHidden)",
+            "_ = nav",
+            "tab switch lost cancelled Back recovery",
+        ),
+        (
+            "defer-cancel-layout",
+            "nav.view.layoutIfNeeded()\n              if !restoreHidden",
+            "if !restoreHidden",
+            "cancelled Back left the destination safe area in place",
+        ),
+        (
+            "obsolete-cancel-bar",
+            "self.barHidden(page, depth: nav.viewControllers.count)",
+            "!hidden",
+            "cancelled Back revived an obsolete bar",
+        ),
+        (
+            "forget-cancel-edge",
+            "if !restoreHidden { restoreBarEdge(nav) }",
+            "",
+            "cancelled Back missed the restored scroll edge",
         ),
         (
             "leak-diverged-nav",
@@ -207,16 +553,46 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "inactive tab root must not gain routeBackAction",
         ),
         (
+            "scan-outlet-entries",
+            "entryByNode[outlet] == nil ? placement(outlet) : nil",
+            "snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)",
+            "outlet layout copied the route table",
+        ),
+        (
+            "remeasure-route-outlet",
+            "host.navigation.keys where host.entryByNode[outlet] == nil",
+            "host.navigation.keys",
+            "resize measured a route as its own outlet",
+        ),
+        (
+            "fixed-outlet",
+            "frame == CGRect(origin: .zero, size: previous)",
+            "false",
+            "fixed outlet kept the new window size",
+        ),
+        (
+            "mixed-display",
+            "if usesOwnerViewport(self), parent",
+            "if parent",
+            "a content viewport grew to the window",
+        ),
+        (
             "mixed-window",
-            "frame.size == rotatingFrom,",
+            "frame.size == placedViewport,",
             "false,",
-            "rotation combined two different window sizes",
+            "a resize combined two window sizes",
+        ),
+        (
+            "held-revision-clip",
+            "frame.size == placedViewport,",
+            "frame.size == viewport,",
+            "a held revision combined two window sizes",
         ),
         (
             "stretch-outlet",
-            "frame.size == rotatingFrom,",
+            "frame.size == placedViewport,",
             "true,",
-            "rotation expanded a partial outlet",
+            "a resize expanded a partial outlet",
         ),
         (
             "skip-containers-only",
@@ -225,13 +601,21 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "containersOnly layout must skip non-container outlet relayout",
         ),
     ];
+    let split_src = fs::read_to_string(&files[5]).map_err(|e| e.to_string())?;
     let mut mutants = Vec::new();
     for (name, old, new, failure) in seeds {
-        assert_eq!(nav_src.matches(old).count(), 1, "seed {name}: {old}");
-        let seed_path = tmp.path().join(format!("Navigation-{name}.swift"));
-        fs::write(&seed_path, nav_src.replacen(old, new, 1)).map_err(|e| e.to_string())?;
+        let (index, source) = if chrome_src.contains(old) {
+            (1, &chrome_src)
+        } else if split_src.contains(old) {
+            (5, &split_src)
+        } else {
+            (0, &nav_src)
+        };
+        assert_eq!(source.matches(old).count(), 1, "seed {name}: {old}");
+        let seed_path = tmp.path().join(format!("Seed-{name}.swift"));
+        fs::write(&seed_path, source.replacen(old, new, 1)).map_err(|e| e.to_string())?;
         let mut seed_files = files.clone();
-        seed_files[0] = seed_path;
+        seed_files[index] = seed_path;
         let seed_refs: Vec<&Path> = seed_files.iter().map(PathBuf::as_path).collect();
         let mutant = tmp.path().join(format!("pre_push_{name}"));
         compile_sim_swift(&sdk, &seed_refs, &defines, &mutant)?;
@@ -255,4 +639,68 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         );
     }
     sim.delete()
+}
+
+#[test]
+#[ignore = "builds five simulator apps"]
+fn a_page_header_or_a_bottom_toolbar_links_the_bar() -> Result<()> {
+    let links = |name: &str, notfound: &str, header: &str, body: &str| -> Result<bool> {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("app.contract");
+        let app = format!(
+            r#"routes nav:
+  home "/"
+{notfound}component App:
+  state shown = false
+  action close:
+    nav = back(nav)
+  action seen(e: IntersectionObserverEntry):
+    shown = e.isIntersecting
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}`:
+{header}          text "Body"{body}
+"#
+        );
+        fs::write(&source, app).unwrap();
+        let manifest = format!(
+            r#"{{"name":"{name}","app":{{"id":"com.exact.{name}","name":"{name}"}},"host":{{"ios":{{}}}}}}"#
+        );
+        fs::write(dir.path().join("app.json"), manifest).unwrap();
+        let options = Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        };
+        let product = build::build_path(options, name, &source, false)?;
+        let code = fs::read(&product.executable).unwrap();
+        Ok(code.windows(14).any(|part| part == b"ChromeBarCache"))
+    };
+    let header = "          header:\n            h2 \"Settings\"\n            button \"Close\" press=close\n";
+    // An app of its own not-found page can use the small engine. The added page has a link.
+    let own = "  notfound\n";
+    let toolbar = r#"
+          row role="toolbar" toolbarPlacement="bottom" aria-label="Actions":
+            button "Close" press=close"#;
+    let apps = [
+        ("header-native", "", header, "", true),
+        ("header-observed", own, header, " intersect=seen", true),
+        ("header-none", "", "", "", false),
+        ("header-small", own, header, "", true),
+        ("toolbar-small", own, "", toolbar, true),
+    ];
+    std::thread::scope(|scope| {
+        let builds = apps.map(|(name, notfound, header, body, linked)| {
+            (
+                name,
+                linked,
+                scope.spawn(move || links(name, notfound, header, body)),
+            )
+        });
+        for (name, linked, build) in builds {
+            assert_eq!(build.join().unwrap()?, linked, "{name}");
+        }
+        Ok(())
+    })
 }

@@ -52,7 +52,7 @@ pub fn from_plan_viewport(
     session: u64,
     viewport: EngineViewport,
 ) -> Result<CoreEngine, String> {
-    build_engine(plan, session, viewport, None)
+    build_engine(plan, session, viewport, None, false)
 }
 
 fn build_engine(
@@ -60,6 +60,7 @@ fn build_engine(
     session: u64,
     viewport: EngineViewport,
     native: Option<&'static NativeTables>,
+    inspect_styles: bool,
 ) -> Result<CoreEngine, String> {
     if plan.surface == "terminal" {
         return CoreEngine::open_terminal(
@@ -72,10 +73,14 @@ fn build_engine(
     }
     let column = exact_kernel_style::style::metrics::column();
     let mut links = exact_core_link::dynamic(column);
-    if native.is_none() && !plan.keyframes.is_empty() {
+    if native.is_none() && inspect_styles {
         links.styles = Some(test_kernel::snapshot_styles(column));
     }
-    links.native = native.or(links.native);
+    links.native = native.or(if inspect_styles {
+        Some(&NativeTables::STYLE_SNAPSHOT)
+    } else {
+        links.native
+    });
     links.property_mask = (links.property_mask & !exact_core_plan::TABS)
         | exact_core_plan::tabs(&plan)
         | exact_core_plan::IMAGES
@@ -485,7 +490,7 @@ impl<D: DataSource> Runner<D> {
         // accepts it, so a refused candidate leaves the live session intact.
         let roles = roles::Installed::new(roles::Roles::new(bridge::role_overrides(&plan)));
         let _scope = roles::bind(roles.roles());
-        let mut engine = build_engine(plan, 1, vp, native)?;
+        let mut engine = build_engine(plan, 1, vp, native, true)?;
         if viewport.preferences.bits() != 0 {
             Self::apply_preferences(&mut engine, viewport.preferences)?;
         }
@@ -922,7 +927,10 @@ impl<D: DataSource> Runner<D> {
     fn control_payload(&self, view: ViewId, v: ControlValue) -> Result<Value, String> {
         if let Some(n) = self.kernel.node(view) {
             match exact_kernel_style::control::control_kind(n.node_type, n.props) {
-                Some(exact_kernel_style::ControlKind::Range) => {
+                Some(
+                    exact_kernel_style::ControlKind::Range
+                    | exact_kernel_style::ControlKind::Stepper,
+                ) => {
                     let range = exact_kernel_style::Range::of(n.props);
                     let num = match &v {
                         ControlValue::Number(x) => *x,

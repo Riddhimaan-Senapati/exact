@@ -4,9 +4,13 @@
 //!   VM heap without building intermediate Rust `exact_plan::Value` trees.
 //! - Reads JS replies directly into canonical `exact_plan::Value` bytes using ordinary
 //!   ECMAScript `[[Get]]` (`ibex_vm::object::get_prop_result`), honoring getters, `Proxy` traps,
-//!   prototype chains, and `LLP 1198.001` D2 declared-order reads without enumerating `ownKeys`
-//!   in release builds.
+//!   and `LLP 1198.001` D2 declared-order reads. Only a field with a default tests ownership
+//!   before reading, so an inherited member cannot hide an omission.
 
+#[cfg(exact_field_defaults)]
+mod fields;
+mod mismatch;
+pub(crate) mod rows;
 mod strings;
 
 use exact_js_api::RuntimeFault;
@@ -20,6 +24,8 @@ use ibex_vm::object::{
     get_prop_result, prototype_of, put_own_prop_unchecked,
 };
 use ibex_vm::Vm;
+use mismatch::{expected, Mismatch};
+use std::ops::Range;
 
 const MAX_DEPTH: usize = 64;
 const RESERVE: usize = 1024;
@@ -30,7 +36,7 @@ const MAX_PROTO_CHAIN_HOPS: usize = 1024;
 #[derive(Debug)]
 pub(crate) enum ReplyDecodeErr {
     /// Declared shape / non-finite number mismatch (can be routed to `refuse_shape`).
-    Shape(String),
+    Shape(Mismatch),
     /// Runtime fault (OOM, timeout, or JS exception thrown by a getter / Proxy trap).
     Fault(RuntimeFault),
 }
@@ -39,12 +45,12 @@ pub(crate) enum ReplyDecodeErr {
 // Inbound: exact_plan::Value (or canonical bytes) -> ibex3 VM heap
 // ============================================================================
 
-/// Convert `&[exact_plan::Value]` directly into rooted `ibex_value::Value`s on `vm`.
+/// Leave the arguments rooted through export lookup. The caller pops the returned range.
 pub(crate) fn encode_plan_args_to_vm(
     vm: &mut Vm,
     args: &[PlanValue],
     shapes: Option<&[Shape]>,
-) -> Result<Vec<JsValue>, RuntimeFault> {
+) -> Result<Range<usize>, RuntimeFault> {
     if let Some(s) = shapes {
         if s.len() != args.len() {
             return Err(RuntimeFault::BadArguments {
@@ -65,9 +71,7 @@ pub(crate) fn encode_plan_args_to_vm(
             }
         }
     }
-    let out: Vec<JsValue> = (0..args.len()).map(|i| vm.root_at(saved + i)).collect();
-    vm.pop_roots(saved);
-    Ok(out)
+    Ok(saved..saved + args.len())
 }
 
 fn plan_value_to_js(
@@ -81,6 +85,7 @@ fn plan_value_to_js(
             detail: "argument nests deeper than 64".into(),
         });
     }
+    let shape = shape.map(Shape::without_default);
     match (val, shape) {
         (PlanValue::Number(n), None | Some(Shape::Number)) => {
             if !n.is_finite() {
@@ -254,13 +259,12 @@ enum ArgBytesErr {
     TypeMismatch,
 }
 
-/// Decode canonical `exact_plan::Value` bytes (expecting a top-level `Value::List`, tag `6`)
-/// directly onto `ibex3`'s VM heap — zero intermediate `exact_plan::Value` allocations!
+/// Decode the plan list into VM roots, as in [`encode_plan_args_to_vm`].
 pub(crate) fn decode_plan_bytes_args_to_vm(
     vm: &mut Vm,
     bytes: &[u8],
     shapes: Option<&[Shape]>,
-) -> Result<Vec<JsValue>, RuntimeFault> {
+) -> Result<Range<usize>, RuntimeFault> {
     let mut r = PlanBytesReader(bytes);
     let count = r.read_list_len()?;
     if let Some(s) = shapes {
@@ -287,9 +291,7 @@ pub(crate) fn decode_plan_bytes_args_to_vm(
         vm.pop_roots(saved);
         return Err(fault);
     }
-    let out: Vec<JsValue> = (0..count).map(|i| vm.root_at(saved + i)).collect();
-    vm.pop_roots(saved);
-    Ok(out)
+    Ok(saved..saved + count)
 }
 
 struct PlanBytesReader<'a>(&'a [u8]);
@@ -460,6 +462,7 @@ impl<'a> PlanBytesReader<'a> {
         depth: usize,
     ) -> Result<JsValue, RuntimeFault> {
         let tag = self.read_value_tag(depth)?;
+        let shape = shape.map(Shape::without_default);
         match (tag, shape) {
             (0, None | Some(Shape::Number)) => Ok(JsValue::from_f64(self.read_number()?)),
             (1, None | Some(Shape::Bool)) => Ok(JsValue::from_bool(self.read_u8()? != 0)),
@@ -622,16 +625,19 @@ fn encode_reply(
 }
 
 fn min_elem_bytes(shape: Option<&Shape>) -> usize {
-    match shape {
+    match shape.map(Shape::without_default) {
         Some(Shape::Number) => 9,
         Some(Shape::Bool) => 2,
         Some(Shape::String | Shape::List(_) | Shape::Record(_)) => 5,
         Some(Shape::Unit | Shape::Option(_)) | None => 1,
+        #[cfg(exact_field_defaults)]
+        Some(Shape::Default(..)) => unreachable!("without_default unwraps Shape::Default"),
     }
 }
 
-struct ReplyWriter {
+struct ReplyWriter<'a> {
     out: Vec<u8>,
+    rows: Option<&'a mut dyn rows::RowReuse>,
     limit_bytes: usize,
     /// Fuel charges metered so far.
     steps: usize,
@@ -642,10 +648,11 @@ struct ReplyWriter {
     vm_charges: usize,
 }
 
-impl ReplyWriter {
+impl ReplyWriter<'_> {
     fn new(limit_bytes: usize) -> Self {
         Self {
             out: Vec::with_capacity(64.min(limit_bytes)),
+            rows: None,
             limit_bytes,
             steps: 0,
             pending_fuel: 0,
@@ -810,18 +817,16 @@ fn write_js_value(
     #[cfg(debug_assertions)] diagnostic: &mut Option<&mut String>,
 ) -> Result<(), ReplyDecodeErr> {
     if depth > MAX_DEPTH {
-        return Err(ReplyDecodeErr::Shape("reply nests deeper than 64".into()));
+        return Err(Mismatch::new("reply nests deeper than 64").into());
     }
     out.charge(vm, 1)?;
 
-    match shape {
+    match shape.map(Shape::without_default) {
         Some(Shape::Unit) => {
             if val.is_undefined() || val.is_null() {
                 out.push(3)
             } else {
-                Err(ReplyDecodeErr::Shape(
-                    "expected unit (null/undefined)".into(),
-                ))
+                Err(expected(vm, "null or undefined", val))
             }
         }
         Some(Shape::Bool) => {
@@ -830,28 +835,26 @@ fn write_js_value(
                 out.push(1)?;
                 out.push(u8::from(val.as_bool().unwrap()))
             } else {
-                Err(ReplyDecodeErr::Shape("expected boolean".into()))
+                Err(expected(vm, "a bool", val))
             }
         }
         Some(Shape::Number) => {
             if let Some(n) = val.as_f64() {
                 if !n.is_finite() {
-                    return Err(ReplyDecodeErr::Shape(
-                        "non-finite number returned from JS".into(),
-                    ));
+                    return Err(expected(vm, "a number", val));
                 }
                 out.check_additional(9)?;
                 out.push(0)?;
                 out.extend(&n.to_le_bytes())
             } else {
-                Err(ReplyDecodeErr::Shape("expected number".into()))
+                Err(expected(vm, "a number", val))
             }
         }
         Some(Shape::String) => {
             if val.is_string() {
                 write_reply_string(vm, val, out)
             } else {
-                Err(ReplyDecodeErr::Shape("expected string".into()))
+                Err(expected(vm, "a string", val))
             }
         }
         Some(Shape::Option(inner)) => {
@@ -872,7 +875,7 @@ fn write_js_value(
         }
         Some(Shape::List(inner)) => {
             if !is_js_array(vm, val) {
-                return Err(ReplyDecodeErr::Shape("expected array".into()));
+                return Err(expected(vm, "an array", val));
             }
             let len = array_len(vm, val.as_ptr().unwrap());
             out.check_collection_budget(len, min_elem_bytes(Some(inner)))?;
@@ -898,17 +901,17 @@ fn write_js_value(
                         return Err(e);
                     }
                 };
-                if let Err(e) = write_js_value(
+                if let Err(e) = rows::write_element(
                     vm,
                     elem,
-                    Some(inner),
+                    inner,
                     depth + 1,
                     out,
                     #[cfg(debug_assertions)]
                     diagnostic,
                 ) {
                     vm.pop_roots(r_arr);
-                    return Err(e);
+                    return Err(e.in_item(i));
                 }
             }
             vm.pop_roots(r_arr);
@@ -916,7 +919,7 @@ fn write_js_value(
         }
         Some(Shape::Record(fields)) => {
             if !val.is_object() || is_js_array(vm, val) || !is_js_object_like(vm, val) {
-                return Err(ReplyDecodeErr::Shape("expected record object".into()));
+                return Err(expected(vm, "an object", val));
             }
             out.check_collection_budget(fields.len(), 1)?;
             let r_obj = vm.push_root(val);
@@ -935,14 +938,26 @@ fn write_js_value(
                     }
                 }
                 let atom = vm.roots.atoms.intern(name);
-                let live_obj = vm.root_at(r_obj);
-                let prop = match get_prop_checked(vm, live_obj, atom) {
+                #[cfg(exact_field_defaults)]
+                let read = fields::read(vm, r_obj, atom, field_shape);
+                #[cfg(not(exact_field_defaults))]
+                let read = get_prop_checked(vm, vm.root_at(r_obj), atom);
+                let prop = match read {
                     Ok(v) => v,
                     Err(e) => {
                         vm.pop_roots(r_obj);
                         return Err(e);
                     }
                 };
+                if prop.is_undefined() {
+                    if let Some(default_bytes) = field_shape.default_bytes() {
+                        if let Err(e) = out.extend(default_bytes) {
+                            vm.pop_roots(r_obj);
+                            return Err(e);
+                        }
+                        continue;
+                    }
+                }
                 if let Err(e) = write_js_value(
                     vm,
                     prop,
@@ -953,7 +968,7 @@ fn write_js_value(
                     diagnostic,
                 ) {
                     vm.pop_roots(r_obj);
-                    return Err(e);
+                    return Err(e.in_field(name));
                 }
             }
 
@@ -998,9 +1013,7 @@ fn write_js_value(
                 out.push(u8::from(val.as_bool().unwrap()))
             } else if let Some(n) = val.as_f64() {
                 if !n.is_finite() {
-                    return Err(ReplyDecodeErr::Shape(
-                        "non-finite number returned from JS".into(),
-                    ));
+                    return Err(expected(vm, "a number", val));
                 }
                 out.check_additional(9)?;
                 out.push(0)?;
@@ -1042,17 +1055,17 @@ fn write_js_value(
                         diagnostic,
                     ) {
                         vm.pop_roots(r_arr);
-                        return Err(e);
+                        return Err(e.in_item(i));
                     }
                 }
                 vm.pop_roots(r_arr);
                 Ok(())
             } else {
-                Err(ReplyDecodeErr::Shape(
-                    "untyped JS object requires a declared CallSignature".into(),
-                ))
+                Err(Mismatch::new("untyped JS object requires a declared CallSignature").into())
             }
         }
+        #[cfg(exact_field_defaults)]
+        Some(Shape::Default(..)) => unreachable!("without_default unwraps Shape::Default"),
     }
 }
 

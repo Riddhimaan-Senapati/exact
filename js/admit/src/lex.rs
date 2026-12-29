@@ -3,11 +3,12 @@
 //! and control-header `if (...) /re/` disambiguation), optional chaining `?.`,
 //! and explicit template interpolation delimiters.
 use crate::{Disposition, Finding};
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TokKind {
-    Ident(String),
-    Str(String),
+pub(crate) enum TokKind<'a> {
+    Ident(Cow<'a, str>),
+    Str(Cow<'a, str>),
     Num,
     Regex,
     LParen,
@@ -20,6 +21,7 @@ pub(crate) enum TokKind {
     RBracket,
     Dot,
     OptDot,
+    Spread,
     /// Postfix `++` / `--` (ends an expression; following `/` is division).
     PostfixUpdate,
     /// Prefix `++` / `--` (precedes an expression; following `/` starts a regex).
@@ -36,20 +38,28 @@ pub(crate) enum TokKind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Tok {
-    pub(crate) kind: TokKind,
+pub(crate) struct Tok<'a> {
+    pub(crate) kind: TokKind<'a>,
     pub(crate) line: usize,
     pub(crate) start: usize,
     pub(crate) end: usize,
 }
 
-pub(crate) fn is_member_op(kind: &TokKind) -> bool {
+pub(crate) fn is_member_op(kind: &TokKind<'_>) -> bool {
     matches!(kind, TokKind::Dot | TokKind::OptDot)
 }
 
-pub(crate) fn import_meta_at(tokens: &[Tok], i: usize) -> bool {
-    use TokKind::{Dot, Ident, Other};
-    if i > 0 && (is_member_op(&tokens[i - 1].kind) || tokens[i - 1].kind == Other('#')) {
+/// Whether the token at `i` follows `.`, `?.` or `#`. A word there is a name, never a keyword.
+pub(crate) fn follows_name_op(tokens: &[Tok<'_>], i: usize) -> bool {
+    i.checked_sub(1).is_some_and(|before| {
+        let kind = &tokens[before].kind;
+        is_member_op(kind) || *kind == TokKind::Other('#')
+    })
+}
+
+pub(crate) fn import_meta_at(tokens: &[Tok<'_>], i: usize) -> bool {
+    use TokKind::{Dot, Ident};
+    if follows_name_op(tokens, i) {
         return false;
     }
     matches!(&tokens[i..], [first, dot, last, ..]
@@ -77,49 +87,42 @@ fn line_terminator_len(bytes: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-fn decode_unicode_escape(bytes: &[u8], i: &mut usize) -> Option<char> {
-    if *i + 2 > bytes.len() || bytes[*i] != b'\\' || bytes[*i + 1] != b'u' {
+/// Reads `\uXXXX` or `\u{X…}` at `bytes[*i..]`, where leading zeros are unlimited
+/// (ECMA-262 §12.9.4), and moves `*i` past it.
+fn unicode_escape(bytes: &[u8], i: &mut usize) -> Option<u32> {
+    let rest = bytes.get(*i..)?.strip_prefix(b"\\u")?;
+    let (digits, len) = match rest.strip_prefix(b"{") {
+        Some(rest) => {
+            let digits = &rest[..rest.iter().position(|&b| b == b'}')?];
+            (digits, digits.len() + 4)
+        }
+        None => (rest.get(..4)?, 6),
+    };
+    if digits.is_empty() {
         return None;
     }
-    let mut at = *i + 2;
-    let code = if at < bytes.len() && bytes[at] == b'{' {
-        at += 1;
-        let start = at;
-        while at < bytes.len() && bytes[at] != b'}' {
-            at += 1;
-        }
-        if at >= bytes.len() || at == start || at - start > 6 {
-            return None;
-        }
-        let hex = std::str::from_utf8(&bytes[start..at]).ok()?;
-        at += 1;
-        u32::from_str_radix(hex, 16).ok()?
-    } else {
-        if at + 4 > bytes.len() {
-            return None;
-        }
-        let hex = std::str::from_utf8(&bytes[at..at + 4]).ok()?;
-        at += 4;
-        u32::from_str_radix(hex, 16).ok()?
-    };
-    if (0xD800..=0xDBFF).contains(&code)
-        && at + 6 <= bytes.len()
-        && bytes[at] == b'\\'
-        && bytes[at + 1] == b'u'
-        && bytes[at + 2] != b'{'
-    {
-        let low_hex = std::str::from_utf8(&bytes[at + 2..at + 6]).ok()?;
-        let low = u32::from_str_radix(low_hex, 16).ok()?;
-        if (0xDC00..=0xDFFF).contains(&low) {
-            let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
-            let ch = char::from_u32(combined)?;
-            *i = at + 6;
-            return Some(ch);
+    let code = digits.iter().try_fold(0, |code: u32, &digit| {
+        let code = code * 16 + char::from(digit).to_digit(16)?;
+        (code <= 0x10FFFF).then_some(code)
+    })?;
+    *i += len;
+    Some(code)
+}
+
+/// Two escapes in a string can spell one character. In a name each escape is a whole
+/// character (ECMA-262 §12.7).
+fn decode_string_unicode_escape(bytes: &[u8], i: &mut usize) -> Option<char> {
+    let code = unicode_escape(bytes, i)?;
+    if (0xD800..=0xDBFF).contains(&code) {
+        let mut next = *i;
+        if let Some(low @ 0xDC00..=0xDFFF) = unicode_escape(bytes, &mut next) {
+            *i = next;
+            return char::from_u32(0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00)));
         }
     }
-    let ch = char::from_u32(code)?;
-    *i = at;
-    Some(ch)
+    // A string may hold a surrogate alone (ECMA-262 §6.1.4), which is no `char`. The
+    // character standing in for it is part of no identifier and of no refused name.
+    Some(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
 }
 
 fn decode_string_escape(
@@ -170,17 +173,16 @@ fn decode_string_escape(
         }
         b'1'..=b'9' => Err("octal escape sequence is build-refused"),
         b'x' => {
-            if *i + 4 > bytes.len() {
+            let digit = |at| char::from(*bytes.get(at)?).to_digit(16);
+            let (Some(high), Some(low)) = (digit(*i + 2), digit(*i + 3)) else {
                 return Err("malformed hex string escape");
-            }
-            let hex = std::str::from_utf8(&bytes[*i + 2..*i + 4])
-                .map_err(|_| "malformed hex string escape")?;
-            let val = u8::from_str_radix(hex, 16).map_err(|_| "malformed hex string escape")?;
+            };
             *i += 4;
-            Ok(Some(val as char))
+            Ok(char::from_u32(high * 16 + low))
         }
         b'u' => {
-            let ch = decode_unicode_escape(bytes, i).ok_or("malformed unicode string escape")?;
+            let ch =
+                decode_string_unicode_escape(bytes, i).ok_or("malformed unicode string escape")?;
             Ok(Some(ch))
         }
         _ => {
@@ -239,7 +241,7 @@ fn scan_digits_strict(
 /// Strict ECMAScript reserved keywords that can precede an expression and can
 /// NEVER be bare variable identifiers (contextual keywords `of`/`await`/`yield`
 /// are handled separately and refused if immediately followed by `/`).
-fn is_expr_prefix_keyword(id: &str) -> bool {
+pub(crate) fn is_expr_prefix_keyword(id: &str) -> bool {
     matches!(
         id,
         "return"
@@ -260,22 +262,36 @@ fn is_ambiguous_slash_keyword(id: &str) -> bool {
     matches!(id, "of" | "await" | "yield")
 }
 
-fn prev_was_member_dot(tokens: &[Tok]) -> bool {
-    tokens
-        .len()
-        .checked_sub(2)
-        .is_some_and(|idx| matches!(tokens[idx].kind, TokKind::Dot | TokKind::OptDot))
+/// Whether the last token is a property or private name (`a.b`, `a?.b`, `#b`).
+fn last_is_name(tokens: &[Tok<'_>]) -> bool {
+    !tokens.is_empty() && follows_name_op(tokens, tokens.len() - 1)
+}
+
+/// Whether `(` after `tokens` opens the header of a control statement.
+fn opens_control_header(tokens: &[Tok<'_>]) -> bool {
+    let (keyword, head) = match tokens {
+        [head @ .., keyword, Tok {
+            kind: TokKind::Ident(word),
+            ..
+        }] if word == "await" && matches!(&keyword.kind, TokKind::Ident(id) if id == "for") => {
+            (keyword, head)
+        }
+        [head @ .., keyword] => (keyword, head),
+        [] => return false,
+    };
+    matches!(&keyword.kind, TokKind::Ident(id) if matches!(id.as_ref(), "if" | "while" | "for" | "with"))
+        && !follows_name_op(tokens, head.len())
 }
 
 /// Whether `++`/`--` after `tokens` is a postfix update (same line, expression-ending operand).
-fn update_is_postfix(tokens: &[Tok], cur_line: usize) -> bool {
+fn update_is_postfix(tokens: &[Tok<'_>], cur_line: usize) -> bool {
     let Some(tok) = tokens.last() else {
         return false;
     };
     if tok.line != cur_line {
         return false;
     }
-    let after_dot = prev_was_member_dot(tokens);
+    let after_dot = last_is_name(tokens);
     match &tok.kind {
         TokKind::Ident(id) => after_dot || !is_expr_prefix_keyword(id),
         TokKind::RParen | TokKind::RBracket | TokKind::PostfixUpdate => true,
@@ -284,11 +300,11 @@ fn update_is_postfix(tokens: &[Tok], cur_line: usize) -> bool {
 }
 
 /// Whether `/` starts a regex literal (vs division operator) given the preceding tokens.
-fn regex_allowed_after(tokens: &[Tok]) -> bool {
+fn regex_allowed_after(tokens: &[Tok<'_>]) -> bool {
     let Some(last) = tokens.last() else {
         return true;
     };
-    let after_dot = prev_was_member_dot(tokens);
+    let after_dot = last_is_name(tokens);
     match &last.kind {
         TokKind::Ident(id) => !after_dot && is_expr_prefix_keyword(id),
         TokKind::RParen
@@ -305,6 +321,7 @@ fn regex_allowed_after(tokens: &[Tok]) -> bool {
         | TokKind::LBrace
         | TokKind::Dot
         | TokKind::OptDot
+        | TokKind::Spread
         | TokKind::PrefixUpdate
         | TokKind::TemplateStart
         | TokKind::TemplateExprStart
@@ -313,30 +330,43 @@ fn regex_allowed_after(tokens: &[Tok]) -> bool {
     }
 }
 
-pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
+pub(crate) fn tokenize<'a>(src: &'a str) -> Result<Vec<Tok<'a>>, Finding> {
     let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut line = 1usize;
-    let mut out: Vec<Tok> = Vec::new();
+    // A large source can be one literal or comment.
+    let mut out: Vec<Tok<'a>> = Vec::with_capacity((bytes.len() / 6).min(16_384));
     let mut template_brace_depths: Vec<usize> = Vec::new();
     let mut paren_is_control_header: Vec<bool> = Vec::new();
 
     let scan_template_chunk = |i: &mut usize,
                                line: &mut usize,
                                start_line: usize,
-                               out: &mut Vec<Tok>|
+                               out: &mut Vec<Tok<'a>>|
      -> Result<bool, Finding> {
         let start_pos = *i;
-        let mut val = String::new();
+        let mut owned: Option<String> = None;
         while *i < bytes.len() {
-            if let Some(lt) = line_terminator_len(bytes, *i) {
+            let c = bytes[*i];
+            if c == b'\n' {
                 *line += 1;
-                val.push('\n');
-                *i += lt;
+                if let Some(val) = owned.as_mut() {
+                    val.push('\n');
+                }
+                *i += 1;
                 continue;
             }
-            let c = bytes[*i];
+            if c == b'\r' || c == 0xE2 {
+                if let Some(lt) = line_terminator_len(bytes, *i) {
+                    let val = owned.get_or_insert_with(|| src[start_pos..*i].to_owned());
+                    *line += 1;
+                    val.push('\n');
+                    *i += lt;
+                    continue;
+                }
+            }
             if c == b'\\' {
+                let val = owned.get_or_insert_with(|| src[start_pos..*i].to_owned());
                 match decode_string_escape(src, bytes, i, line) {
                     Ok(Some(ch)) => val.push(ch),
                     Ok(None) => {}
@@ -356,8 +386,12 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
                 continue;
             }
             if c == b'$' && *i + 1 < bytes.len() && bytes[*i + 1] == b'{' {
+                let chunk = match owned {
+                    Some(v) => Cow::Owned(v),
+                    None => Cow::Borrowed(&src[start_pos..*i]),
+                };
                 out.push(Tok {
-                    kind: TokKind::Str(val),
+                    kind: TokKind::Str(chunk),
                     line: start_line,
                     start: start_pos,
                     end: *i,
@@ -372,8 +406,12 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
                 return Ok(true);
             }
             if c == b'`' {
+                let chunk = match owned {
+                    Some(v) => Cow::Owned(v),
+                    None => Cow::Borrowed(&src[start_pos..*i]),
+                };
                 out.push(Tok {
-                    kind: TokKind::Str(val),
+                    kind: TokKind::Str(chunk),
                     line: start_line,
                     start: start_pos,
                     end: *i,
@@ -387,9 +425,18 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
                 *i += 1;
                 return Ok(false);
             }
-            let ch = src[*i..].chars().next().unwrap();
-            val.push(ch);
-            *i += ch.len_utf8();
+            if c < 0x80 {
+                if let Some(val) = owned.as_mut() {
+                    val.push(c as char);
+                }
+                *i += 1;
+            } else {
+                let ch = src[*i..].chars().next().unwrap();
+                if let Some(val) = owned.as_mut() {
+                    val.push(ch);
+                }
+                *i += ch.len_utf8();
+            }
         }
         Err(Finding {
             symbol: "`".into(),
@@ -404,22 +451,40 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
     };
 
     while i < bytes.len() {
-        if let Some(lt) = line_terminator_len(bytes, i) {
-            line += 1;
-            i += lt;
-            continue;
-        }
         let b = bytes[i];
-        if b.is_ascii_whitespace() {
+        if b == b' ' || b == b'\t' || b == 0x0B || b == 0x0C {
             i += 1;
             continue;
+        }
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if b == b'\r' || b == 0xE2 {
+            if let Some(lt) = line_terminator_len(bytes, i) {
+                line += 1;
+                i += lt;
+                continue;
+            }
         }
         // Line comment: terminates at ANY JS LineTerminator (\n, \r, U+2028, U+2029).
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             i += 2;
-            while i < bytes.len() && line_terminator_len(bytes, i).is_none() {
-                let ch = src[i..].chars().next().unwrap();
-                i += ch.len_utf8();
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\n' || c == b'\r' {
+                    break;
+                }
+                if c < 0x80 {
+                    i += 1;
+                } else {
+                    if line_terminator_len(bytes, i).is_some() {
+                        break;
+                    }
+                    let ch = src[i..].chars().next().unwrap();
+                    i += ch.len_utf8();
+                }
             }
             continue;
         }
@@ -429,18 +494,30 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
             i += 2;
             let mut closed = false;
             while i + 1 < bytes.len() {
-                if let Some(lt) = line_terminator_len(bytes, i) {
-                    line += 1;
-                    i += lt;
-                    continue;
-                }
-                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                let c = bytes[i];
+                if c == b'*' && bytes[i + 1] == b'/' {
                     i += 2;
                     closed = true;
                     break;
                 }
-                let ch = src[i..].chars().next().unwrap();
-                i += ch.len_utf8();
+                if c == b'\n' {
+                    line += 1;
+                    i += 1;
+                    continue;
+                }
+                if c == b'\r' || c == 0xE2 {
+                    if let Some(lt) = line_terminator_len(bytes, i) {
+                        line += 1;
+                        i += lt;
+                        continue;
+                    }
+                }
+                if c < 0x80 {
+                    i += 1;
+                } else {
+                    let ch = src[i..].chars().next().unwrap();
+                    i += ch.len_utf8();
+                }
             }
             if !closed {
                 return Err(Finding {
@@ -462,7 +539,7 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
         // can desynchronize tokenization.
         if b == b'/'
             && (matches!(out.last().map(|t| &t.kind), Some(TokKind::RBrace))
-                || (!prev_was_member_dot(&out)
+                || (!last_is_name(&out)
                     && matches!(out.last().map(|t| &t.kind), Some(TokKind::Ident(id)) if is_ambiguous_slash_keyword(id))))
         {
             return Err(Finding {
@@ -558,14 +635,28 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
             let start = i;
             let start_line = line;
             i += 1;
-            let mut val = String::new();
+            let content_start = i;
+            let mut owned: Option<String> = None;
             let mut closed = false;
             while i < bytes.len() {
-                if line_terminator_len(bytes, i).is_some() {
+                let c = bytes[i];
+                if c == quote {
+                    let text = match owned {
+                        Some(v) => Cow::Owned(v),
+                        None => Cow::Borrowed(&src[content_start..i]),
+                    };
+                    i += 1;
+                    out.push(Tok {
+                        kind: TokKind::Str(text),
+                        line: start_line,
+                        start,
+                        end: i,
+                    });
+                    closed = true;
                     break;
                 }
-                let c = bytes[i];
                 if c == b'\\' {
+                    let val = owned.get_or_insert_with(|| src[content_start..i].to_owned());
                     match decode_string_escape(src, bytes, &mut i, &mut line) {
                         Ok(Some(ch)) => val.push(ch),
                         Ok(None) => {}
@@ -584,14 +675,25 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
                     }
                     continue;
                 }
-                if c == quote {
-                    i += 1;
-                    closed = true;
+                if c == b'\n' || c == b'\r' {
                     break;
                 }
-                let ch = src[i..].chars().next().unwrap();
-                val.push(ch);
-                i += ch.len_utf8();
+                if c < 0x80 {
+                    if let Some(val) = owned.as_mut() {
+                        val.push(c as char);
+                    }
+                    i += 1;
+                } else {
+                    // U+2028 and U+2029 may stand in a string literal since ES2019.
+                    if line_terminator_len(bytes, i).is_some() {
+                        line += 1;
+                    }
+                    let ch = src[i..].chars().next().unwrap();
+                    if let Some(val) = owned.as_mut() {
+                        val.push(ch);
+                    }
+                    i += ch.len_utf8();
+                }
             }
             if !closed {
                 return Err(Finding {
@@ -605,12 +707,6 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
                     reason: "unterminated string literal (unknown syntax build-refused)",
                 });
             }
-            out.push(Tok {
-                kind: TokKind::Str(val),
-                line: start_line,
-                start,
-                end: i,
-            });
             continue;
         }
         let leading_dot_num = b == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
@@ -730,7 +826,31 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
             });
             continue;
         }
-        let next_ch = src[i..].chars().next().unwrap();
+        // Fast path: pure ASCII identifier without unicode escapes borrows `&src[start..i]`.
+        if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            {
+                i += 1;
+            }
+            if i >= bytes.len() || (bytes[i] < 0x80 && bytes[i] != b'\\') {
+                out.push(Tok {
+                    kind: TokKind::Ident(Cow::Borrowed(&src[start..i])),
+                    line,
+                    start,
+                    end: i,
+                });
+                continue;
+            }
+            i = start;
+        }
+        let next_ch = if b < 0x80 {
+            b as char
+        } else {
+            src[i..].chars().next().unwrap()
+        };
         if is_ident_start_char(next_ch)
             || (b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'u')
         {
@@ -743,7 +863,7 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
                     i += ch.len_utf8();
                 } else if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'u' {
                     let esc_start = i;
-                    let Some(esc) = decode_unicode_escape(bytes, &mut i) else {
+                    let Some(esc) = unicode_escape(bytes, &mut i).and_then(char::from_u32) else {
                         return Err(Finding {
                             symbol: "\\u".into(),
                             line,
@@ -779,7 +899,7 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
                 }
             }
             out.push(Tok {
-                kind: TokKind::Ident(name),
+                kind: TokKind::Ident(Cow::Owned(name)),
                 line,
                 start,
                 end: i,
@@ -805,12 +925,7 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
             continue;
         }
         if b == b'(' {
-            let is_ctrl = !prev_was_member_dot(&out)
-                && matches!(
-                    out.last().map(|t| &t.kind),
-                    Some(TokKind::Ident(id)) if matches!(id.as_str(), "if" | "while" | "for" | "with")
-                );
-            paren_is_control_header.push(is_ctrl);
+            paren_is_control_header.push(opens_control_header(&out));
             out.push(Tok {
                 kind: TokKind::LParen,
                 line,
@@ -889,33 +1004,36 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, Finding> {
             i += 2;
             continue;
         }
+        if b < 0x80 {
+            let kind = match b {
+                b'[' => TokKind::LBracket,
+                b']' => TokKind::RBracket,
+                b'.' if bytes[i..].starts_with(b"...") => TokKind::Spread,
+                b'.' => TokKind::Dot,
+                other => TokKind::Other(other as char),
+            };
+            let end = i + if kind == TokKind::Spread { 3 } else { 1 };
+            out.push(Tok {
+                kind,
+                line,
+                start: i,
+                end,
+            });
+            i = end;
+            continue;
+        }
         let ch = src[i..].chars().next().unwrap();
         let len = ch.len_utf8();
-        if !ch.is_ascii() {
-            return Err(Finding {
-                symbol: ch.to_string(),
-                line,
-                byte_start: i,
-                byte_end: i + len,
-                in_function: false,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "unsupported non-ASCII token outside string/comment is build-refused",
-            });
-        }
-        let kind = match ch {
-            '[' => TokKind::LBracket,
-            ']' => TokKind::RBracket,
-            '.' => TokKind::Dot,
-            other => TokKind::Other(other),
-        };
-        out.push(Tok {
-            kind,
+        return Err(Finding {
+            symbol: ch.to_string(),
             line,
-            start: i,
-            end: i + len,
+            byte_start: i,
+            byte_end: i + len,
+            in_function: false,
+            shorthand_key: false,
+            disposition: Disposition::Refused,
+            reason: "unsupported non-ASCII token outside string/comment is build-refused",
         });
-        i += len;
     }
     if !template_brace_depths.is_empty() {
         return Err(Finding {

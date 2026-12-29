@@ -1,12 +1,17 @@
 //! Self-framing `FieldHints` wire packing, captured-shown field submit/text helpers,
 //! and lossless UTF-16 JNI decoding (`LLP 1246.000`).
 
+#[cfg(all(exact_native, exact_markdown_field))]
+pub mod markdown;
+
 #[cfg(exact_native)]
 use crate::delta::rgba_to_argb;
+#[cfg(exact_select_control)]
+use exact_core_engine::forms::{Choice, Choices};
 use exact_scene::Snapshot;
 
 /// Bit shift / mask layout for the packed `FieldHints` trait word emitted inside
-/// `MASK_META_STR` (`scene/tables/scene.json`, `LLP 1246.000` D2).
+/// `MASK_META_STR` (`scene/tables/scene.json`, `LLP 1246.000` D2, `LLP 1245.001` D3).
 ///
 /// - bits `0..=2`  (3 bits): `capitalization` (`0..=3`)
 /// - bits `3..=5`  (3 bits): `keyboard` (`0..=7`)
@@ -16,6 +21,12 @@ use exact_scene::Snapshot;
 /// - bit  `16`     (1 bit):  `spelling_off` (`0..=1`)
 /// - bit  `17`     (1 bit):  `secure` (`0..=1`)
 /// - bit  `18`     (1 bit):  `placeholder_coloured` (`0..=1`)
+/// - bit  `19`     (1 bit):  `content_sizing` (`0..=1`)
+/// - bit  `20`     (1 bit):  resolved caret colour follows the placeholder
+/// - bit  `21`     (1 bit):  effective dark scheme for the native editor
+/// - bit  `22`     (1 bit):  compositionend reader
+/// - bit  `23`     (1 bit):  compositionstart reader
+/// - bit  `24`     (1 bit):  the text is Markdown source
 pub const CAP_MASK: u32 = 0x7;
 pub const KEYBOARD_SHIFT: u32 = 3;
 pub const KEYBOARD_MASK: u32 = 0x7;
@@ -27,6 +38,10 @@ pub const CORRECTION_OFF_BIT: u32 = 1 << 15;
 pub const SPELLING_OFF_BIT: u32 = 1 << 16;
 pub const SECURE_BIT: u32 = 1 << 17;
 pub const PLACEHOLDER_COLOURED_BIT: u32 = 1 << 18;
+pub const CONTENT_SIZING_BIT: u32 = 1 << 19;
+pub const CARET_COLOURED_BIT: u32 = 1 << 20;
+pub const DARK_FIELD_BIT: u32 = 1 << 21;
+pub const MARKDOWN_BIT: u32 = 1 << 24;
 
 /// Unpacked editor traits carried over `delta_buf` (`MASK_META_STR`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,6 +54,7 @@ pub struct DecodedFieldHints {
     pub spelling_off: bool,
     pub secure: bool,
     pub placeholder_coloured: bool,
+    pub content_sizing: bool,
     pub placeholder_color: u32,
 }
 
@@ -54,23 +70,17 @@ pub const fn pack_traits(
     spelling_off: bool,
     secure: bool,
     placeholder_coloured: bool,
+    content_sizing: bool,
 ) -> u32 {
     (capitalization & CAP_MASK)
         | ((keyboard & KEYBOARD_MASK) << KEYBOARD_SHIFT)
         | ((returnkey & RETURNKEY_MASK) << RETURNKEY_SHIFT)
         | ((content & CONTENT_MASK) << CONTENT_SHIFT)
-        | if correction_off {
-            CORRECTION_OFF_BIT
-        } else {
-            0
-        }
-        | if spelling_off { SPELLING_OFF_BIT } else { 0 }
-        | if secure { SECURE_BIT } else { 0 }
-        | if placeholder_coloured {
-            PLACEHOLDER_COLOURED_BIT
-        } else {
-            0
-        }
+        | (correction_off as u32 * CORRECTION_OFF_BIT)
+        | (spelling_off as u32 * SPELLING_OFF_BIT)
+        | (secure as u32 * SECURE_BIT)
+        | (placeholder_coloured as u32 * PLACEHOLDER_COLOURED_BIT)
+        | (content_sizing as u32 * CONTENT_SIZING_BIT)
 }
 
 /// Unpack a `packed_traits` word and resolved ARGB placeholder colour.
@@ -85,61 +95,366 @@ pub const fn unpack_traits(packed: u32, placeholder_color: u32) -> DecodedFieldH
         spelling_off: packed & SPELLING_OFF_BIT != 0,
         secure: packed & SECURE_BIT != 0,
         placeholder_coloured: packed & PLACEHOLDER_COLOURED_BIT != 0,
+        content_sizing: packed & CONTENT_SIZING_BIT != 0,
         placeholder_color,
     }
 }
 
 pub(crate) fn field_surface(kind: u32) -> bool {
-    kind == exact_scene::Kind::Field as u32
-        || cfg!(all(exact_native, exact_date_input)) && kind == exact_scene::Kind::Date as u32
+    kind == exact_scene::Kind::Field as u32 || picker(kind)
+}
+
+/// A button that opens an Android picker and names what a person chose.
+pub(crate) fn picker(kind: u32) -> bool {
+    use exact_scene::Kind;
+    cfg!(all(exact_native, exact_date_input))
+        && matches!(
+            Kind::of(kind),
+            Some(Kind::Date | Kind::Time | Kind::DateTimeLocal)
+        )
+        || cfg!(all(exact_native, exact_select_control)) && kind == Kind::Select as u32
+        || cfg!(all(exact_native, exact_file_input)) && kind == Kind::File as u32
+}
+
+/// A checkbox or switch, which the canvas draws and a press changes.
+pub(crate) fn toggle(kind: u32) -> bool {
+    use exact_scene::Kind;
+    cfg!(all(exact_native, exact_android_toggles))
+        && (kind == Kind::Checkbox as u32 || kind == Kind::Switch as u32)
+}
+
+/// A slider, which the canvas draws and a finger moves.
+pub(crate) fn slider(kind: u32) -> bool {
+    cfg!(all(exact_native, exact_android_slider)) && kind == exact_scene::Kind::Range as u32
+}
+
+/// The state of a checkbox or switch. A press asks for the other one.
+#[cfg(exact_native)]
+pub(crate) fn checked(scene: &Snapshot, id: u32) -> Option<bool> {
+    if cfg!(not(exact_android_toggles)) {
+        return None;
+    }
+    toggle(scene.item(id)?.node.kind).then(|| {
+        let authored = scene.row::<exact_scene::Authored>(id);
+        authored.is_some_and(|(row, _)| row.state & exact_scene::state::CHECKED != 0)
+    })
+}
+
+/// The select whose record a change to `id` renews. Its record carries its options.
+#[cfg(exact_select_control)]
+pub(crate) fn changed_select(scene: &Snapshot, id: u32, bit: u8) -> Option<u32> {
+    use crate::delta::{MASK_CHILDREN, MASK_META_STR, MASK_TEXT_STR};
+    let select = |id: u32| {
+        let kind = scene.item(id)?.node.kind;
+        (kind == exact_scene::Kind::Select as u32).then_some(id)
+    };
+    match select(id) {
+        Some(_) if bit & (MASK_CHILDREN | MASK_META_STR | MASK_TEXT_STR) == 0 => None,
+        Some(id) => Some(id),
+        None => {
+            let holder = scene.parent(id)?;
+            // An option can stand in a group of the select.
+            #[cfg(any(not(exact_core_product), exact_option_groups))]
+            if let Some(id) = scene.parent(holder).and_then(select) {
+                return Some(id);
+            }
+            select(holder)
+        }
+    }
+}
+
+/// A select's options and the one it names, which is none while no option has the bound value
+/// (<https://html.spec.whatwg.org/multipage/form-elements.html#dom-select-value>).
+#[cfg(exact_select_control)]
+pub(crate) fn choices(scene: &Snapshot, id: u32) -> Option<Choices> {
+    let mut choices = Choices::read(scene, id)?;
+    if let Some((_, value)) = scene.row::<exact_scene::Text>(id) {
+        let bound = |&i: &usize| choices.options[i].value == *value;
+        choices.selected = choices.selected.filter(bound);
+    }
+    Some(choices)
+}
+
+/// The title of a select's chosen option, empty when it has none.
+#[cfg(exact_select_control)]
+pub(crate) fn chosen_title(scene: &Snapshot, id: u32) -> Option<String> {
+    let mut choices = choices(scene, id)?;
+    let title = |i| {
+        let option = choices.options.swap_remove(i);
+        #[cfg(any(not(exact_core_product), exact_option_lines))]
+        if let (title, Some(_)) = option.lines() {
+            return title.to_owned();
+        }
+        option.title
+    };
+    Some(choices.selected.map(title).unwrap_or_default())
+}
+
+/// Names an option's place in the scene to its menu.
+#[cfg(exact_select_control)]
+fn option_row(option: &Choice) -> i64 {
+    (u64::from(option.generation) << 32 | u64::from(option.node)) as i64
+}
+
+#[cfg(exact_select_control)]
+fn encode_option(buf: &mut Vec<u8>, option: &Choice) {
+    buf.extend_from_slice(&option_row(option).to_le_bytes());
+    crate::delta::push_str(buf, &option.title);
+    crate::delta::push_str(buf, &option.value);
+    buf.push(u8::from(option.enabled));
+}
+
+/// A heading travels as a disabled option in row -1, and the end of a group as one in row -2.
+/// The chosen index counts them, because it names a row of the menu.
+#[cfg(all(
+    exact_native,
+    exact_select_control,
+    any(not(exact_core_product), exact_option_groups)
+))]
+fn encode_groups(buf: &mut Vec<u8>, choices: &Choices) {
+    use exact_core_engine::forms::MenuRow;
+    let chosen = choices
+        .rows()
+        .position(|row| matches!(row, MenuRow::Option(i, _) if Some(i) == choices.selected));
+    buf.extend_from_slice(&chosen.map_or(-1, |i| i as i32).to_le_bytes());
+    buf.extend_from_slice(&(choices.rows().count() as u32).to_le_bytes());
+    for row in choices.rows() {
+        let (row, label) = match row {
+            MenuRow::Option(_, option) => {
+                encode_option(buf, option);
+                continue;
+            }
+            MenuRow::Heading(label) => (-1i64, label),
+            MenuRow::GroupEnd => (-2, ""),
+        };
+        buf.extend_from_slice(&row.to_le_bytes());
+        crate::delta::push_str(buf, label);
+        crate::delta::push_str(buf, "");
+        buf.push(0);
+    }
+}
+
+/// The option that a menu showed as `row NUL title NUL value`, if it is still offered. The options
+/// can change while the menu is open. An option that has both texts is the one shown, and so is
+/// the option in that row if one text changed.
+#[cfg(exact_select_control)]
+pub(crate) fn shown_option<'a>(choices: &'a Choices, shown: &str) -> Option<&'a Choice> {
+    let mut parts = shown.splitn(3, '\0');
+    let row: i64 = parts.next()?.parse().ok()?;
+    let (title, value) = (parts.next()?, parts.next()?);
+    let mut offered = choices.options.iter().filter(|c| c.enabled);
+    offered
+        .clone()
+        .find(|c| c.title == title && c.value == value)
+        .or_else(|| {
+            offered.find(|c| option_row(c) == row && (c.title == title || c.value == value))
+        })
 }
 
 #[cfg(all(exact_native, exact_date_input))]
-pub(crate) fn is_date(snapshot: &Snapshot, id: u32) -> bool {
-    snapshot.item(id).map(|i| i.node.kind) == Some(exact_scene::Kind::Date as u32)
+pub(crate) fn date_or_time(snapshot: &Snapshot, id: u32) -> Option<exact_scene::Kind> {
+    use exact_scene::Kind;
+    Kind::of(snapshot.item(id)?.node.kind)
+        .filter(|kind| matches!(kind, Kind::Date | Kind::Time | Kind::DateTimeLocal))
+}
+
+/// A picker whose button shows words that the host makes from the whole record.
+#[cfg(all(exact_native, any(exact_date_input, exact_file_input)))]
+pub(crate) fn named_by_host(snapshot: &Snapshot, id: u32) -> bool {
+    let select = exact_scene::Kind::Select as u32;
+    (snapshot.item(id)).is_some_and(|item| item.node.kind != select && picker(item.node.kind))
 }
 
 #[cfg(exact_native)]
-pub(crate) fn is_textarea(snapshot: &Snapshot, id: u32) -> bool {
-    snapshot
-        .item(id)
-        .is_some_and(|item| item.node.flags & exact_scene::flag::FIELDMULTILINE != 0)
+pub(crate) fn uses_insets(snapshot: &Snapshot, id: u32) -> bool {
+    snapshot.item(id).is_some_and(|item| {
+        item.node.kind == exact_scene::Kind::Text as u32
+            || item.node.flags & exact_scene::flag::FIELDMULTILINE != 0
+            || cfg!(any(exact_single_line_inputs, not(exact_core_product)))
+                && item.node.kind == exact_scene::Kind::Field as u32
+    })
+}
+
+#[cfg(all(exact_native, exact_scene_admission, exact_caret_color))]
+fn caret_scope(snapshot: &Snapshot, node: u32) -> Option<&exact_scene::ColourScope> {
+    use exact_scene::{ColourScope, ScopeCaret};
+    std::iter::successors(Some(node), |&id| snapshot.parent(id))
+        .take(crate::MAX_SCENE_DEPTH)
+        .filter_map(|id| snapshot.row::<ColourScope>(id))
+        .map(|(scope, _)| scope)
+        .find(|scope| scope.caret != ScopeCaret::Inherit as u32)
+}
+
+#[cfg(all(
+    exact_native,
+    exact_scene_admission,
+    exact_caret_color,
+    exact_dynamic_colours
+))]
+pub(crate) fn caret_role(snapshot: &Snapshot, node: u32) -> Option<exact_scene::ColourRole> {
+    let scope = caret_scope(snapshot, node)?;
+    (scope.caret == exact_scene::ScopeCaret::Role as u32)
+        .then(|| exact_scene::ColourRole::of(scope.caret_light))?
+}
+
+#[cfg(all(exact_native, exact_scene_admission, exact_caret_color))]
+fn caret_color(
+    snapshot: &Snapshot,
+    node: u32,
+    dark: bool,
+    #[cfg(exact_dynamic_colours)] host_dark: bool,
+    #[cfg(exact_dynamic_colours)] palette: Option<&crate::dynamic_colours::DynamicPalette>,
+) -> Option<u32> {
+    use exact_scene::ScopeCaret;
+    let scope = caret_scope(snapshot, node)?;
+    #[cfg(exact_dynamic_colours)]
+    if scope.caret == ScopeCaret::Role as u32 {
+        return crate::dynamic_colours::resolve_ink(
+            snapshot,
+            node,
+            exact_scene::ColourRole::of(scope.caret_light)?,
+            dark,
+            host_dark,
+            palette,
+        );
+    }
+    (scope.caret == ScopeCaret::Rgba as u32).then(|| {
+        rgba_to_argb(if dark {
+            scope.caret_dark
+        } else {
+            scope.caret_light
+        })
+    })
 }
 
 /// Encode the optional self-framing `FieldHints` tail inside `MASK_META_STR`:
-/// - tag 2 carries the minimum and maximum in epoch days. An absent bound uses i32::MIN.
-/// - `0u8` when no `FieldHints` row exists (or under `not(exact_native)` / seeded drop).
+/// - Tag 0 carries no hints. Tag 2 carries minimum and maximum epoch days (i32::MIN if absent).
+/// - Tag 8 carries a select's chosen index, or -1, then a row, a title, a value and an enabled byte
+///   for each option.
+/// - Tag 12 carries whether a time has a date, its minimum and maximum (i64::MIN if absent) in
+///   minutes since midnight or 1970-01-01T00:00, and its step in minutes, with 0 for no step.
+/// - Tag 15 carries the `FormControl` flags of a file input, whose text is its `accept`.
+/// - Tag 10 carries a slider's value, minimum, maximum and step, with 0 for no step, then a
+///   byte with a bit for each styled part and, for a set bit, its word in the order of
+///   `SliderParts`: a colour as ARGB or a size.
 /// - `1u8` + `packed_traits: u32` + `placeholder_color_argb: u32` when present.
-/// - Tag 3 adds the textarea's nonzero `FieldInsets` row after the two words.
-/// When `h.coloured == 0`, `placeholder_color_argb` carries `dynamic_placeholder_argb` (when
-/// provided) or the node's effective-scheme fallback hint colour so `ExactFieldHost` honours
-/// local `color-scheme` scopes even when the host OS theme differs.
+/// - Bit 20 adds a caret ARGB word before margins and insets.
+/// - Tag 3 adds the field's nonzero `FieldInsets` row after the colour words.
+/// - Tag 4 carries just the insets for a text label.
+/// - Tags 5 and 6 add top and bottom scroll margins after the words of tags 1 and 3.
+/// Uncoloured hints use the dynamic placeholder or the node's local colour scheme.
 pub fn encode_field_hints(
     buf: &mut Vec<u8>,
     snapshot: &Snapshot,
     node: u32,
     dark: bool,
     seed_drop: bool,
-    dynamic_placeholder_argb: Option<u32>,
+    #[cfg(all(exact_native, exact_android_slider))]
+    parts: impl FnOnce() -> exact_core_plan::slider_parts::SliderParts,
+    #[cfg(exact_dynamic_colours)] _host_dark: bool,
+    #[cfg(exact_dynamic_colours)] palette: Option<&crate::dynamic_colours::DynamicPalette>,
 ) {
     #[cfg(exact_native)]
     {
+        #[cfg(exact_select_control)]
+        if let Some(choices) = choices(snapshot, node) {
+            buf.push(8);
+            #[cfg(any(not(exact_core_product), exact_option_groups))]
+            if !choices.groups.is_empty() {
+                encode_groups(buf, &choices);
+                return;
+            }
+            let chosen = choices.selected.map_or(-1, |i| i as i32);
+            buf.extend_from_slice(&chosen.to_le_bytes());
+            buf.extend_from_slice(&(choices.options.len() as u32).to_le_bytes());
+            for option in &choices.options {
+                encode_option(buf, option);
+            }
+            return;
+        }
+        #[cfg(exact_file_input)]
+        if (snapshot.item(node)).is_some_and(|i| i.node.kind == exact_scene::Kind::File as u32) {
+            let row = snapshot.row::<exact_scene::FormControl>(node);
+            buf.push(15);
+            buf.extend_from_slice(&row.map_or(0, |(row, _)| row.flags).to_le_bytes());
+            return;
+        }
+        #[cfg(exact_android_slider)]
+        if let Some((row, _)) = snapshot
+            .row::<exact_scene::FormControl>(node)
+            .filter(|_| snapshot.item(node).is_some_and(|i| slider(i.node.kind)))
+        {
+            buf.push(10);
+            for value in [row.value, row.min, row.max, row.step] {
+                buf.extend_from_slice(&value.to_le_bytes());
+            }
+            let parts = parts();
+            let colour = |rgba: Option<u32>| rgba.map(crate::delta::rgba_to_argb);
+            let words = [
+                colour(parts.track),
+                colour(parts.fill),
+                colour(parts.thumb),
+                parts.track_height.map(f32::to_bits),
+                parts.thumb_width.map(f32::to_bits),
+            ];
+            let set = |(i, word): (usize, &Option<u32>)| u8::from(word.is_some()) << i;
+            buf.push(words.iter().enumerate().map(set).sum());
+            for word in words.into_iter().flatten() {
+                buf.extend_from_slice(&word.to_le_bytes());
+            }
+            return;
+        }
         #[cfg(exact_date_input)]
-        if is_date(snapshot, node) {
-            buf.push(2);
-            let (flags, min, max) = snapshot
-                .row::<exact_scene::FormControl>(node)
-                .map_or((0, 0., 0.), |(row, _)| (row.flags, row.min, row.max));
-            for (bit, bound) in [(8, min), (16, max)] {
-                let day = match flags & bit {
-                    0 => i32::MIN,
-                    _ => bound as i32,
-                };
-                buf.extend_from_slice(&day.to_le_bytes());
+        if let Some(kind) = date_or_time(snapshot, node) {
+            let row = snapshot.row::<exact_scene::FormControl>(node);
+            let [min, max, step] = row.map_or([None; 3], |(row, _)| {
+                <exact_core_engine::CoreEngine>::picker_bounds(kind, row)
+            });
+            if kind == exact_scene::Kind::Date {
+                buf.push(2);
+                for bound in [min, max] {
+                    let day = bound.map_or(i32::MIN, |day| day as i32);
+                    buf.extend_from_slice(&day.to_le_bytes());
+                }
+            } else {
+                buf.push(12);
+                buf.push(u8::from(kind == exact_scene::Kind::DateTimeLocal));
+                for bound in [min, max] {
+                    buf.extend_from_slice(&bound.unwrap_or(i64::MIN).to_le_bytes());
+                }
+                buf.extend_from_slice(&(step.unwrap_or(0) as i32).to_le_bytes());
             }
             return;
         }
         if !seed_drop {
+            if snapshot
+                .item(node)
+                .is_some_and(|i| i.node.kind == exact_scene::Kind::Button as u32)
+            {
+                if let Some((face, _)) = snapshot.row::<exact_scene::ButtonFace>(node) {
+                    let packed = (face.image_placement & 7)
+                        | ((face.flags & 0x7F) << 3)
+                        | ((face.text_align & 7) << 10)
+                        | ((face.line_break & 3) << 13)
+                        | ((face.control_size & 7) << 15)
+                        | ((face.style & 0xF) << 18);
+                    buf.push(7);
+                    buf.extend_from_slice(&packed.to_le_bytes());
+                    for value in [
+                        face.image_padding,
+                        face.inset_top,
+                        face.inset_right,
+                        face.inset_bottom,
+                        face.inset_left,
+                    ] {
+                        buf.extend_from_slice(&value.to_le_bytes());
+                    }
+                    return;
+                }
+            }
+            let edges = snapshot
+                .row::<exact_scene::FieldInsets>(node)
+                .filter(|_| uses_insets(snapshot, node));
             if let Some((h, _)) = snapshot.row::<exact_scene::FieldHints>(node) {
                 let coloured = h.coloured != 0;
                 let packed = pack_traits(
@@ -151,34 +466,74 @@ pub fn encode_field_hints(
                     h.spelling_off != 0,
                     h.secure != 0,
                     coloured,
+                    cfg!(exact_field_sizing) && h.content_sizing != 0,
                 );
+                #[cfg(all(exact_scene_admission, exact_caret_color))]
+                let caret = caret_color(
+                    snapshot,
+                    node,
+                    dark,
+                    #[cfg(exact_dynamic_colours)]
+                    _host_dark,
+                    #[cfg(exact_dynamic_colours)]
+                    palette,
+                );
+                #[cfg(not(all(exact_scene_admission, exact_caret_color)))]
+                let caret: Option<u32> = None;
+                #[cfg(exact_composition)]
+                let packed = packed | ((h.editor_events & 2) << 21) | ((h.editor_events & 8) << 20);
+                let packed = packed | (u32::from(caret.is_some()) * CARET_COLOURED_BIT);
+                #[cfg(exact_markdown_field)]
+                let packed = packed | (u32::from(h.markdown != 0) * MARKDOWN_BIT);
+                #[cfg(any(exact_field_scheme, not(target_os = "android")))]
+                let packed = packed | (u32::from(dark) * DARK_FIELD_BIT);
                 let argb = if coloured {
                     rgba_to_argb(if dark { h.dark } else { h.light })
                 } else {
-                    dynamic_placeholder_argb.unwrap_or(if dark { 0xFF94_A3B8 } else { 0xFF64_748B })
+                    let fallback = if dark { 0xFF94_A3B8 } else { 0xFF64_748B };
+                    #[cfg(exact_dynamic_colours)]
+                    let fallback = palette.map_or(fallback, |p| {
+                        p.role(crate::dynamic_colours::MaterialRole::OnSurfaceVariant, dark)
+                    });
+                    fallback
                 };
-                let edges = snapshot
-                    .row::<exact_scene::FieldInsets>(node)
-                    .filter(|_| is_textarea(snapshot, node));
-                buf.push(if edges.is_some() { 3 } else { 1 });
+                let margins = h.scroll_margin_top != 0. || h.scroll_margin_bottom != 0.;
+                let tag = match (margins, edges.is_some()) {
+                    (false, false) => 1,
+                    (false, true) => 3,
+                    (true, false) => 5,
+                    (true, true) => 6,
+                };
+                encode_field_tag(buf, h, tag);
                 buf.extend_from_slice(&packed.to_le_bytes());
                 buf.extend_from_slice(&argb.to_le_bytes());
-                if let Some((r, _)) = edges {
-                    for edge in [r.top, r.right, r.bottom, r.left] {
-                        buf.extend_from_slice(&edge.to_le_bytes());
-                    }
+                if let Some(color) = caret {
+                    buf.extend_from_slice(&color.to_le_bytes());
                 }
-                return;
+                if margins {
+                    buf.extend_from_slice(&h.scroll_margin_top.to_le_bytes());
+                    buf.extend_from_slice(&h.scroll_margin_bottom.to_le_bytes());
+                }
+            } else {
+                buf.push(if edges.is_some() { 4 } else { 0 });
             }
+            if let Some((r, _)) = edges {
+                for edge in [r.top, r.right, r.bottom, r.left] {
+                    buf.extend_from_slice(&edge.to_le_bytes());
+                }
+            }
+            return;
         }
     }
     #[cfg(not(exact_native))]
-    let _ = (snapshot, node, dark, seed_drop, dynamic_placeholder_argb);
+    let _ = (snapshot, node, dark, seed_drop);
+    #[cfg(all(not(exact_native), exact_dynamic_colours))]
+    let _ = palette;
     buf.push(0);
 }
 
 /// A UTF-8 byte count bounds the UTF-16 unit count, including surrogate pairs.
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, target_os = "android", exact_android_open_url))]
 pub(crate) fn java_units<'a>(s: &str, buf: &'a mut [u16]) -> std::borrow::Cow<'a, [u16]> {
     if s.len() > buf.len() {
         return s.encode_utf16().collect::<Vec<_>>().into();
@@ -191,6 +546,18 @@ pub(crate) fn java_units<'a>(s: &str, buf: &'a mut [u16]) -> std::borrow::Cow<'a
     (&buf[..n]).into()
 }
 
+/// Bit 3 prefixes the trait words with the UTF-16 limit, including an explicit zero.
+#[cfg(exact_native)]
+fn encode_field_tag(buf: &mut Vec<u8>, _hints: &exact_scene::FieldHints, tag: u8) {
+    #[cfg(any(not(exact_core_product), exact_field_length))]
+    if let Some(limit) = _hints.max_length_plus_one.checked_sub(1) {
+        buf.push(tag | 8);
+        buf.extend_from_slice(&limit.to_le_bytes());
+        return;
+    }
+    buf.push(tag);
+}
+
 /// Lossless UTF-16 slice decoder used by the JNI bridge (`GetStringLength`/`GetStringRegion`)
 /// and hostless tests. Preserves embedded `U+0000` and astral emoji surrogate pairs; refuses
 /// unpaired surrogates fail-closed (`None`).
@@ -198,9 +565,14 @@ pub fn decode_utf16_strict(units: &[u16]) -> Option<String> {
     String::from_utf16(units).ok()
 }
 
-/// Reference E9 focused-field reconciliation state machine mirrored verbatim in `ExactFieldHost.kt`.
-/// Kept in Rust so hostless gate tests verify delayed-echo, held-text superseding, and
-/// composition-end transitions directly (`LLP 1246.000` D4).
+/// The atoms of a plain field's text. An editor can hold half a surrogate pair, which is read as
+/// another character of one unit, so that the atoms keep their offsets.
+#[cfg(all(exact_native, exact_inline_atoms))]
+pub fn atoms(source: &[u16], kinds: &str, faces: &str) -> String {
+    exact_markdown::wire::atoms(&String::from_utf16_lossy(source), kinds, faces, true)
+}
+
+/// Hostless model of a field with both a value and an input action (LLP 1246.000 D4).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FieldReconcileState {
     pub live_text: String,
@@ -230,12 +602,8 @@ impl FieldReconcileState {
             self.pending_engine_text = None;
             return false;
         }
-        if self.pending_text_posts == 0 && !self.composing && !self.engine_edit_queued {
-            self.apply_engine(engine_text);
-            return true;
-        }
         self.pending_engine_text = Some(engine_text.to_owned());
-        false
+        self.maybe_release_held()
     }
 
     pub fn on_post_complete(&mut self, engine_edit_queued: bool) -> bool {
@@ -253,21 +621,15 @@ impl FieldReconcileState {
         if self.pending_text_posts > 0 || self.composing || self.engine_edit_queued {
             return false;
         }
-        let Some(held) = self.pending_engine_text.take() else {
-            return false;
+        let value = match self.pending_engine_text.take() {
+            Some(held) => held,
+            None if self.last_dispatched_text == self.last_applied_engine_text => return false,
+            None => self.last_applied_engine_text.clone(),
         };
-        if held == self.last_applied_engine_text {
-            return false;
-        }
-        self.apply_engine(&held);
+        self.live_text.clone_from(&value);
+        self.last_dispatched_text.clone_from(&value);
+        self.last_applied_engine_text = value;
         true
-    }
-
-    fn apply_engine(&mut self, value: &str) {
-        self.live_text = value.to_owned();
-        self.last_dispatched_text = value.to_owned();
-        self.last_applied_engine_text = value.to_owned();
-        self.pending_engine_text = None;
     }
 }
 
@@ -277,7 +639,7 @@ mod field_unit_tests {
 
     #[test]
     fn packed_traits_round_trip_and_preserve_transparent_colour() {
-        let packed = pack_traits(3, 7, 5, 38, true, true, true, true);
+        let packed = pack_traits(3, 7, 5, 38, true, true, true, true, true);
         let decoded = unpack_traits(packed, 0x0000_0000);
         assert_eq!(
             decoded,
@@ -290,9 +652,14 @@ mod field_unit_tests {
                 spelling_off: true,
                 secure: true,
                 placeholder_coloured: true,
+                content_sizing: true,
                 placeholder_color: 0,
             }
         );
+        let fixed = pack_traits(0, 0, 0, 0, false, false, false, false, false);
+        let growing = pack_traits(0, 0, 0, 0, false, false, false, false, true);
+        assert_eq!((fixed, growing), (0, 1 << 19));
+        assert!(!unpack_traits(fixed, 0).content_sizing);
     }
 
     #[test]
@@ -382,8 +749,29 @@ mod field_unit_tests {
         assert_eq!(exact_scene::field_content("url").unwrap(), 38);
         assert_eq!(exact_scene::flag::FIELDSUBMIT, 1 << 16);
         assert_eq!(exact_scene::flag::FIELDPOLICY, 1 << 5);
+        assert_eq!(exact_scene::flag::FIELDLITERAL, 1 << 6);
+        assert_eq!(exact_scene::flag::FIELDCOMPUTED, 1 << 7);
         assert_eq!(exact_scene::flag::FIELDREADONLY, 1 << 9);
         assert_eq!(exact_scene::flag::FIELDINPUT, 1 << 10);
         assert_eq!(exact_scene::flag::FIELDCHANGE, 1 << 11);
+    }
+}
+
+#[cfg(exact_native)]
+impl crate::Session {
+    pub(crate) fn placeholder(&self, id: u32) -> &str {
+        // A button uses the field's slot. Keep the delimiter to distinguish its value
+        // from a date picker's placeholder without copying the text.
+        #[cfg(exact_access_options)]
+        if let Some((_, row)) = self.snapshot.row::<exact_scene::AdvisoryTitle>(id) {
+            if let Some((at, _)) = row.match_indices('\u{1}').nth(2) {
+                if at + 1 < row.len() {
+                    return &row[at..];
+                }
+            }
+        }
+        self.snapshot
+            .row::<exact_scene::FieldHints>(id)
+            .map_or("", |(_, hint)| hint)
     }
 }

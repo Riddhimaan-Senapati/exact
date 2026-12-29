@@ -10,6 +10,8 @@
 use crate::ast::{
     EnumMatchArm, Expr, MatchPattern, OutcomeSubject, Stmt, StmtMatchArm, TemplatePart,
 };
+use crate::class::eval_const_bool;
+use crate::normalize_vnext::sizing;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +47,14 @@ impl SubstitutionValue for Expr {
     }
 }
 
+/// A named operation addresses the whole lifted resource. For a row use
+/// remember the first such reference, including through a slot fill.
+#[derive(Clone, Default)]
+pub(super) struct Resources {
+    pub names: BTreeMap<String, String>,
+    pub row_operation: Option<std::rc::Rc<OnceCell<String>>>,
+}
+
 /// Replacements by name, applied under the binders in force.
 pub(super) struct Subst<'m, T> {
     map: &'m BTreeMap<String, T>,
@@ -60,9 +70,7 @@ pub(super) struct Subst<'m, T> {
     /// Value props, injects, states, device facts and derives replace value
     /// reads only, even when a derive's body looks like a curried action.
     pub(super) value_only: &'m BTreeSet<String>,
-    /// The declared record constructors: shapes that are not `fn`s. A call
-    /// spelling one constructs that record ahead of any scoped name (LLP
-    /// 1035.005.000 D3), so its head is never replaced — its arguments are.
+    /// Declared constructors keep their head when called with named fields.
     records: &'m BTreeSet<String>,
     /// What a called action's body is substituted with past its parameters'
     /// `let`s (LLP 1089 D2): nothing, when this substitution is of the
@@ -73,7 +81,7 @@ pub(super) struct Subst<'m, T> {
     /// `pending(r)`, `failed(r)`, `failure(r)` and `refresh r` name the lifted
     /// resource identifier even though value reads of `r` expand to the
     /// visit-lookup expression.
-    resources: Option<&'m BTreeMap<String, String>>,
+    pub(super) resources: Option<&'m Resources>,
 }
 
 impl<'m, T: SubstitutionValue> Subst<'m, T> {
@@ -91,8 +99,8 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
         }
     }
 
-    pub(super) fn with_resources(mut self, resources: &'m BTreeMap<String, String>) -> Self {
-        if !resources.is_empty() {
+    pub(super) fn with_resources(mut self, resources: &'m Resources) -> Self {
+        if !resources.names.is_empty() {
             self.resources = Some(resources);
         }
         self
@@ -102,7 +110,12 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
         if self.binders.iter().any(|(b, _)| b == name) {
             return None;
         }
-        self.resources?.get(name).map(String::as_str)
+        let resources = self.resources?;
+        let root = resources.names.get(name)?;
+        if let Some(first) = &resources.row_operation {
+            first.get_or_init(|| name.to_owned());
+        }
+        Some(root)
     }
 
     /// The same substitution, and `map` into the bodies of the calls it
@@ -120,6 +133,13 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
         Subst {
             calls: false,
             ..Self::new(map, records)
+        }
+    }
+
+    /// File-level defaults cannot capture a component's local binders.
+    pub(super) fn shadow(&mut self, name: &str) {
+        if self.map.contains_key(name) {
+            self.binders.push((name.to_owned(), None));
         }
     }
 
@@ -274,19 +294,34 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
             None => e.clone(),
         },
         Expr::Call(n, args, span) => {
-            if crate::scope::STATUS_CALLS.contains(&n.as_str()) {
-                if let [Expr::Ident(target, target_span)] = args.as_slice() {
+            if s.resources.is_some() && crate::scope::STATUS_CALLS.contains(&n.as_str()) {
+                if let [Expr::Ident(target, target_span), rest @ ..] = args.as_slice() {
                     if let Some(lifted) = s.resource_name(target) {
-                        return Expr::Call(
-                            n.clone(),
-                            vec![Expr::Ident(lifted.to_owned(), *target_span)],
-                            *span,
-                        );
+                        let mut values = vec![Expr::Ident(lifted.to_owned(), *target_span)];
+                        values.extend(rest.iter().map(|arg| subst_expr(arg, s)));
+                        return Expr::Call(n.clone(), values, *span);
                     }
                 }
             }
-            let args: Vec<Expr> = args.iter().map(|a| subst_expr(a, s)).collect();
-            if !s.calls || s.value_only.contains(n) || s.records.contains(n) || s.binds_call(n) {
+            let mut args: Vec<Expr> = if args.is_empty() {
+                Vec::new()
+            } else {
+                args.iter().map(|a| subst_expr(a, s)).collect()
+            };
+            if n == "path" {
+                let binding = super::routes::relative_path(&args).and_then(|key| s.get(key));
+                if let Some(Replacement::Expr(Expr::Call(_, prefix, _))) = binding {
+                    args.splice(..1, prefix.iter().cloned());
+                }
+            }
+            // Named fields belong to a constructor even when an action prop shares its name.
+            if !s.calls
+                || matches!(args.first(), Some(Expr::NamedArg(..)))
+                || s.value_only.contains(n)
+                || s.binds_call(n)
+                || (s.records.contains(n)
+                    && crate::scope::record_call(&args, false, || s.map.contains_key(n)))
+            {
                 return Expr::Call(n.clone(), args, *span);
             }
             match s.get(n) {
@@ -322,12 +357,20 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
             Box::new(subst_expr(b, s)),
             *span,
         ),
-        Expr::Ternary(a, b, c, span) => Expr::Ternary(
-            Box::new(subst_expr(a, s)),
-            Box::new(subst_expr(b, s)),
-            Box::new(subst_expr(c, s)),
-            *span,
-        ),
+        Expr::Ternary(a, b, c, span) => {
+            let cond = subst_expr(a, s);
+            // A use that chooses a size with a literal leaves only that size.
+            let settled = sizing::is_choice(e).then(|| eval_const_bool(&cond));
+            if let Some(yes) = settled.flatten() {
+                return subst_expr(if yes { b } else { c }, s);
+            }
+            Expr::Ternary(
+                Box::new(cond),
+                Box::new(subst_expr(b, s)),
+                Box::new(subst_expr(c, s)),
+                *span,
+            )
+        }
         Expr::Match {
             subject,
             var,
@@ -533,6 +576,35 @@ fn subst_pattern<T: SubstitutionValue>(
     }
 }
 
+/// A command's argument with `s` applied. `then=` keeps the action it names, a sibling by its
+/// lifted name: a value of the same name does not hide it.
+pub(super) fn subst_command_arg<T: SubstitutionValue>(
+    arg: &Expr,
+    s: &mut Subst<'_, T>,
+    names: &BTreeMap<String, String>,
+) -> Expr {
+    match arg {
+        Expr::NamedArg(n, callee, at) if n == "then" => {
+            Expr::NamedArg(n.clone(), Box::new(subst_callee(callee, s, names)), *at)
+        }
+        _ => subst_expr(arg, s),
+    }
+}
+
+fn subst_callee<T: SubstitutionValue>(
+    e: &Expr,
+    s: &mut Subst<'_, T>,
+    names: &BTreeMap<String, String>,
+) -> Expr {
+    let (name, held, at) = match e {
+        Expr::Ident(name, at) => (name, [].as_slice(), at),
+        Expr::Call(name, held, at) => (name, held.as_slice(), at),
+        _ => return subst_expr(e, s),
+    };
+    let held = held.iter().map(|a| subst_expr(a, s)).collect();
+    Expr::Call(names.get(name).unwrap_or(name).clone(), held, *at)
+}
+
 /// A child action's body, its names substituted: assignment targets renamed
 /// with `names`, expressions through `s` (props, injects, renamed states
 /// and actions, derives as expressions). A `let` binds for the rest of its
@@ -566,15 +638,20 @@ pub(super) fn subst_stmts(
             },
             Stmt::Command { name, args, span } => Stmt::Command {
                 name: name.clone(),
-                args: args.iter().map(|a| subst_expr(a, s)).collect(),
+                args: args
+                    .iter()
+                    .map(|a| subst_command_arg(a, s, names))
+                    .collect(),
                 span: *span,
             },
             Stmt::Send {
                 target,
                 source,
                 args,
+                key,
                 span,
             } => Stmt::Send {
+                key: key.as_ref().map(|arg| subst_expr(arg, s)),
                 // A component-owned mutation sends to its use's own row.
                 target: names.get(target).cloned().unwrap_or_else(|| target.clone()),
                 source: source.clone(),
@@ -745,7 +822,7 @@ pub(super) fn stmt_occurs(st: &Stmt, name: &str) -> bool {
         Stmt::Assign { target, expr, .. } => target == name || occurs(expr, name),
         Stmt::Let { name: n, expr, .. } => n == name || occurs(expr, name),
         Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
-            args.iter().any(|a| occurs(a, name))
+            args.iter().chain(st.send_key()).any(|a| occurs(a, name))
         }
         Stmt::Call { args, body, .. } => {
             args.iter().any(|a| occurs(a, name)) || body.iter().any(|s| stmt_occurs(s, name))

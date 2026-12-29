@@ -7,6 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/own_simulator.rs"]
+mod own_simulator;
+use own_simulator::acquire_simulator;
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -19,7 +23,7 @@ fn repo_root() -> PathBuf {
 fn extract_swift_function(source: &str, signature: &str) -> String {
     let start = source
         .find(signature)
-        .unwrap_or_else(|| panic!("apple/swift/Applier.swift must define {signature}"));
+        .unwrap_or_else(|| panic!("missing Swift function {signature}"));
     let tail = &source[start..];
     let mut depth = 0i32;
     let mut seen_open = false;
@@ -43,14 +47,21 @@ fn extract_swift_function(source: &str, signature: &str) -> String {
 
 fn extract_measure_single_line_coretext(applier_swift: &str) -> String {
     format!(
-        "{}\n\n{}\n\n{}",
+        "{}\n\n{}\n\n{}\n\n{}",
+        extract_swift_function(applier_swift, "func bodyTextStyle"),
         extract_swift_function(applier_swift, "func clampBaseline("),
         extract_swift_function(applier_swift, "func measureSingleLineCoreText("),
         extract_swift_function(applier_swift, "func measureText("),
     )
 }
 
-fn build_harness_source(measure_fn: &str) -> String {
+fn build_harness_source(measure_fn: &str, styled: bool) -> String {
+    let style = if styled {
+        let source = fs::read_to_string(repo_root().join("apple/swift/TextStyle.swift")).unwrap();
+        extract_swift_function(&source, "func bodyTextStyle")
+    } else {
+        String::new()
+    };
     format!(
         r#"import CoreText
 import Foundation
@@ -62,10 +73,13 @@ struct ExactSceneMetrics: Equatable {{
   let baseline: Float
 }}
 
+final class SessionView: UIView {{}}
+{style}
 {measure_fn}
 
 func refUILabel(_ text: String, _ font: UIFont, _ width: Float) -> ExactSceneMetrics {{
   let label = UILabel()
+  if {styled} {{ label.lineBreakStrategy = [] }}
   label.font = font
   label.numberOfLines = 0
   label.text = text
@@ -80,6 +94,7 @@ let categories: [UIContentSizeCategory] = [
 ]
 
 let texts: [String] = [
+  "account signed-out",
   "", " ", "   ", "A", "Hello, world!", " hello ", "hello ", " hello",
   "Row #123 — Paged virtualized item title",
   "0123756789 $1,234.56 (99.9%)",
@@ -90,8 +105,8 @@ let texts: [String] = [
   "Multi-word line that wraps at narrow widths like 100pt or 150pt cleanly.",
 ]
 
-let sizes: [Float] = [11, 13, 15, 17, 20, 24, 34]
-let widths: [Float] = [0, 1, 50, 100, 200, 390, 1000, .infinity]
+let sizes: [Float] = [53, 11, 13, 15, 17, 20, 24, 34]
+let widths: [Float] = [402, 0, 1, 50, 100, 200, 390, 1000, .infinity]
 
 var totalMatched = 0
 var totalMismatched = 0
@@ -138,7 +153,8 @@ if totalMatched < 2000 {{
 }}
 // Exercise both the label fallback and the single-line path through the actual callback.
 for size in sizes {{
-  let font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
+  let font = {styled} ? UIFont.systemFont(ofSize: CGFloat(size))
+    : UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
   for text in texts where !text.isEmpty {{
     let utf8 = Array(text.utf8)
     for width in widths {{
@@ -226,98 +242,22 @@ fn compile_simulator_binary(dir: &Path, source: &str) -> PathBuf {
     bin_path
 }
 
-struct SimulatorLease {
-    udid: String,
-    booted_by_us: bool,
-}
-
-impl Drop for SimulatorLease {
-    fn drop(&mut self) {
-        if self.booted_by_us {
-            let _ = Command::new("xcrun")
-                .args(["simctl", "shutdown", &self.udid])
-                .output();
-        }
-    }
-}
-
-fn acquire_simulator() -> Option<SimulatorLease> {
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let devices = json.get("devices")?.as_object()?;
-    let mut fallback_iphone: Option<String> = None;
-    for (runtime, list) in devices {
-        if !runtime.contains("iOS") {
-            continue;
-        }
-        let Some(arr) = list.as_array() else {
-            continue;
-        };
-        for dev in arr {
-            let is_avail = dev
-                .get("isAvailable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if !is_avail {
-                continue;
-            }
-            let Some(udid) = dev.get("udid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let state = dev.get("state").and_then(|v| v.as_str()).unwrap_or("");
-            let name = dev.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if state == "Booted" && name.contains("iPhone") {
-                return Some(SimulatorLease {
-                    udid: udid.to_owned(),
-                    booted_by_us: false,
-                });
-            }
-            if fallback_iphone.is_none() && name.contains("iPhone") {
-                fallback_iphone = Some(udid.to_owned());
-            }
-        }
-    }
-    let udid = fallback_iphone?;
-    let boot = Command::new("xcrun")
-        .args(["simctl", "boot", &udid])
-        .output()
-        .ok()?;
-    if !boot.status.success() {
-        // Ignore "already booted" race; verify with bootstatus.
-        let stderr = String::from_utf8_lossy(&boot.stderr);
-        if !stderr.contains("Unable to boot device in current state: Booted") {
-            return None;
-        }
-    }
-    let ready = Command::new("xcrun")
-        .args(["simctl", "bootstatus", &udid, "-b"])
-        .output()
-        .ok()?;
-    if !ready.status.success() {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "shutdown", &udid])
-            .output();
-        return None;
-    }
-    Some(SimulatorLease {
-        udid,
-        booted_by_us: true,
-    })
+#[test]
+fn coretext_single_line_fast_path_matches_uilabel_across_adversarial_matrix() {
+    check_measurement(false);
 }
 
 #[test]
-fn coretext_single_line_fast_path_matches_uilabel_across_adversarial_matrix() {
+fn account_measurement_matches_the_styled_body_label() {
+    check_measurement(true);
+}
+
+fn check_measurement(styled: bool) {
     let applier = fs::read_to_string(repo_root().join("apple/swift/Applier.swift"))
         .expect("read Applier.swift");
     let measure_fn = extract_measure_single_line_coretext(&applier);
     let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = compile_simulator_binary(tmp.path(), &build_harness_source(&measure_fn));
+    let bin = compile_simulator_binary(tmp.path(), &build_harness_source(&measure_fn, styled));
 
     let Some(sim) = acquire_simulator() else {
         eprintln!(
@@ -356,7 +296,7 @@ fn seeded_empty_text_unclamped_baseline_is_refused() {
         "seed must disable baseline clamping in clampBaseline"
     );
     let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = compile_simulator_binary(tmp.path(), &build_harness_source(&seeded));
+    let bin = compile_simulator_binary(tmp.path(), &build_harness_source(&seeded, false));
 
     let Some(sim) = acquire_simulator() else {
         return;
@@ -391,7 +331,7 @@ fn seeded_coretext_parity_mismatch_is_refused() {
         "seed must mutate measureSingleLineCoreText height"
     );
     let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = compile_simulator_binary(tmp.path(), &build_harness_source(&seeded));
+    let bin = compile_simulator_binary(tmp.path(), &build_harness_source(&seeded, false));
 
     let Some(sim) = acquire_simulator() else {
         return;

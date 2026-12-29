@@ -144,6 +144,8 @@ pub(crate) struct Analysis {
     pub footnotes: Vec<(String, Vec<B>, Option<B>)>,
     /// The inline atoms, sorted (LLP 1045.000 D1).
     pub atoms: Vec<atoms::Found>,
+    /// (character reference, what it reads as), sorted; one can lie in an atom.
+    pub references: Vec<(B, char)>,
 }
 
 fn touches(reveal: &Option<B>, construct: &B) -> bool {
@@ -157,38 +159,71 @@ fn touches(reveal: &Option<B>, construct: &B) -> bool {
     })
 }
 
+#[derive(Default)]
+struct FlattenScratch {
+    events: Vec<(usize, i8, usize)>,
+    /// Open marks with a target. A label nests at most `MAX_LABEL_DEPTH` deep,
+    /// so they stay few however deep emphasis nests.
+    links: Vec<usize>,
+}
+
 /// Marks into sorted spans that never overlap: flags joined, the innermost
 /// link's target kept, and nothing over a hidden marker. One sweep over the
 /// range boundaries, so a paragraph of many marks stays linear.
-fn flatten(marks: &[Mark], hidden: &[B], spans: &mut Vec<(B, u8, String)>) {
+fn flatten(
+    source: &str,
+    marks: &[Mark],
+    hidden: &[B],
+    scratch: &mut FlattenScratch,
+    spans: &mut Vec<(B, u8, String)>,
+) {
+    if marks.is_empty() {
+        return;
+    }
+    if marks.len() == 1 && hidden.is_empty() {
+        let m = &marks[0];
+        if !m.range.is_empty() {
+            let href = m.href.as_ref().map_or("", |h| h.as_str(source));
+            match spans.last_mut() {
+                Some(last)
+                    if last.0.end == m.range.start && last.1 == m.flags && last.2 == href =>
+                {
+                    last.0.end = m.range.end;
+                }
+                _ => spans.push((m.range.clone(), m.flags, href.to_string())),
+            }
+        }
+        return;
+    }
     // (position, +1 opens / -1 closes, mark index; hidden marks use usize::MAX)
-    let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity((marks.len() + hidden.len()) * 2);
+    scratch.events.clear();
+    scratch.events.reserve((marks.len() + hidden.len()) * 2);
     for (n, m) in marks.iter().enumerate() {
         if !m.range.is_empty() {
-            events.push((m.range.start, 1, n));
-            events.push((m.range.end, -1, n));
+            scratch.events.push((m.range.start, 1, n));
+            scratch.events.push((m.range.end, -1, n));
         }
     }
     for h in hidden {
-        events.push((h.start, 1, usize::MAX));
-        events.push((h.end, -1, usize::MAX));
+        scratch.events.push((h.start, 1, usize::MAX));
+        scratch.events.push((h.end, -1, usize::MAX));
     }
-    events.sort_unstable();
-    let mut open: Vec<usize> = Vec::new();
+    scratch.events.sort_unstable();
+    scratch.links.clear();
+    // How many open marks carry each flag bit, and the bits any of them carries.
+    let mut counts = [0usize; u8::BITS as usize];
+    let mut flags = 0u8;
     let mut covered = 0usize;
     let mut at = 0usize;
-    for (pos, delta, mark) in events {
-        if pos > at && !open.is_empty() && covered == 0 {
-            let mut flags = 0u8;
-            let mut best: Option<&Mark> = None;
-            for &m in &open {
-                let m = &marks[m];
-                flags |= m.flags;
-                if m.href.is_some() && best.is_none_or(|b| m.range.len() < b.range.len()) {
-                    best = Some(m);
-                }
-            }
-            let href = best.and_then(|m| m.href.as_deref()).unwrap_or("");
+    for &(pos, delta, mark) in &scratch.events {
+        if pos > at && flags != 0 && covered == 0 {
+            let href = scratch
+                .links
+                .iter()
+                .map(|&m| &marks[m])
+                .min_by_key(|m| m.range.len())
+                .and_then(|m| m.href.as_ref())
+                .map_or("", |h| h.as_str(source));
             match spans.last_mut() {
                 Some(last) if last.0.end == at && last.1 == flags && last.2 == href => {
                     last.0.end = pos
@@ -199,41 +234,128 @@ fn flatten(marks: &[Mark], hidden: &[B], spans: &mut Vec<(B, u8, String)>) {
         at = pos.max(at);
         if mark == usize::MAX {
             covered = (covered as isize + delta as isize) as usize;
-        } else if delta > 0 {
-            open.push(mark);
-        } else if let Some(i) = open.iter().position(|&m| m == mark) {
-            open.swap_remove(i);
+            continue;
+        }
+        let m = &marks[mark];
+        let mut bits = m.flags;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            counts[bit] = counts[bit].wrapping_add_signed(delta as isize);
+            flags = flags & !(1 << bit) | u8::from(counts[bit] > 0) << bit;
+        }
+        if m.href.is_some() {
+            if delta > 0 {
+                scratch.links.push(mark);
+            } else {
+                scratch.links.retain(|&open| open != mark);
+            }
         }
     }
 }
 
-fn scan_content(source: &str, block: &Block, out: &mut inline::Out) {
+fn scan_content(
+    source: &str,
+    block: &Block,
+    scratch: &mut inline::Scratch,
+    out: &mut inline::Out,
+    need_constructs: bool,
+    need_construct_href: bool,
+) {
     if block.kind == BlockKind::Table {
         // Delimiters in one cell cannot pair with delimiters in another.
         for cell in crate::segment::table_rows(source, block).flatten() {
             let range = source
                 .substr_range(cell)
                 .expect("table cells borrow their source");
-            inline::scan(source, &[range.into()], out);
+            inline::scan_with(
+                source,
+                &[range.into()],
+                scratch,
+                out,
+                need_constructs,
+                need_construct_href,
+                true,
+            );
         }
     } else {
-        inline::scan(source, &block.content, out);
+        inline::scan_with(
+            source,
+            &block.content,
+            scratch,
+            out,
+            need_constructs,
+            need_construct_href,
+            block.cell,
+        );
     }
 }
 
-/// Keep every block for list renumbering. Inline syntax cannot cross a
-/// block boundary, so edits and toolbar queries need only the selected blocks.
+/// Inline syntax cannot cross a block boundary. Only style the selected blocks.
 pub(crate) fn analyze_selection(source: &str, sel: &B) -> Analysis {
-    analyze(source, sel, None, &Atoms::default())
+    analyze(
+        source,
+        sel,
+        None,
+        &Atoms::default(),
+        block::scan_with_selection(source, Some(sel)),
+        true,
+        true,
+    )
 }
 
 pub(crate) fn analyze_with(source: &str, reveal: Option<B>, atoms: &Atoms) -> Analysis {
-    analyze(source, &(0..source.len()), reveal, atoms)
+    analyze(
+        source,
+        &(0..source.len()),
+        reveal,
+        atoms,
+        block::scan(source),
+        true,
+        !atoms.is_empty(),
+    )
 }
 
-fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysis {
+/// One table cell apart from its table. It holds inline content alone, so a
+/// leading `#`, `-` or `>` is text (GFM §4.10).
+fn cell_block(source: &str) -> Vec<Block> {
+    let range = 0..source.len();
+    let mut block = Block::new(BlockKind::Body, range.clone());
+    block.content.push(range);
+    block.cell = true;
+    vec![block]
+}
+
+/// `cell` says that `source` is the text of one table cell.
+pub(crate) fn analyze_for_pieces(source: &str, atoms: &Atoms, cell: bool) -> Analysis {
+    let has_atoms = !atoms.is_empty();
+    let blocks = if cell {
+        cell_block(source)
+    } else {
+        block::scan(source)
+    };
+    analyze(
+        source,
+        &(0..source.len()),
+        None,
+        atoms,
+        blocks,
+        has_atoms,
+        has_atoms,
+    )
+}
+
+fn analyze(
+    source: &str,
+    scope: &B,
+    reveal: Option<B>,
+    atoms: &Atoms,
+    blocks: Vec<Block>,
+    need_constructs: bool,
+    need_construct_href: bool,
+) -> Analysis {
     let mut analysis = Analysis {
-        blocks: block::scan(source),
+        blocks,
         ..Analysis::default()
     };
     let blocks = &mut analysis.blocks;
@@ -250,12 +372,19 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
         ordinals: &mut BTreeMap<String, usize>,
         label: &str,
     ) -> usize {
-        *ordinals.entry(label.to_string()).or_insert_with(|| {
-            footnotes.push((label.to_string(), Vec::new(), None));
-            footnotes.len() - 1
-        })
+        if let Some(&at) = ordinals.get(label) {
+            return at;
+        }
+        let at = footnotes.len();
+        footnotes.push((label.to_string(), Vec::new(), None));
+        ordinals.insert(label.to_string(), at);
+        at
     }
-    for block in blocks.iter() {
+    let mut inline_scratch = inline::Scratch::default();
+    let mut flatten_scratch = FlattenScratch::default();
+    // Reuse inline scans from blocks that contain `[^` so they are never scanned twice.
+    let mut scanned_footnote_blocks: Vec<(usize, inline::Out)> = Vec::new();
+    for (bi, block) in blocks.iter().enumerate() {
         if matches!(
             block.kind,
             BlockKind::Fence | BlockKind::Code | BlockKind::Rule
@@ -272,10 +401,24 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
             continue;
         }
         let mut out = inline::Out::default();
-        scan_content(source, block, &mut out);
-        for (range, label) in out.footnotes {
-            let at = index(&mut footnotes, &mut ordinals, &label);
-            footnotes[at].1.push(range);
+        scan_content(
+            source,
+            block,
+            &mut inline_scratch,
+            &mut out,
+            need_constructs,
+            need_construct_href,
+        );
+        for (range, label) in &out.footnotes {
+            let at = index(&mut footnotes, &mut ordinals, label);
+            footnotes[at].1.push(range.clone());
+        }
+        // A figure can use a single link span instead of its inline marks.
+        if !matches!(
+            block.kind,
+            BlockKind::Embed | BlockKind::Image | BlockKind::Video
+        ) {
+            scanned_footnote_blocks.push((bi, out));
         }
     }
     for block in blocks.iter() {
@@ -292,8 +435,13 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
             .map_or_else(|| "?".to_string(), |at| (at + 1).to_string())
     };
 
-    for block in blocks {
-        let mut out = inline::Out::default();
+    let mut reusable_out = inline::Out::default();
+    let mut cached_it = scanned_footnote_blocks.into_iter().peekable();
+    for (bi, block) in blocks.iter_mut().enumerate() {
+        let mut cached_out = cached_it.next_if(|(idx, _)| *idx == bi).map(|(_, out)| out);
+        reusable_out.clear();
+        let is_cached = cached_out.is_some();
+        let out = cached_out.as_mut().unwrap_or(&mut reusable_out);
         let revealed = touches(&reveal, &block.group);
         let first_hidden = analysis.hidden.len();
         for (range, kind) in &block.markers {
@@ -318,26 +466,46 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
                 }
             }
         }
-        match block.kind {
-            BlockKind::Fence | BlockKind::Code | BlockKind::Rule => {}
-            // A figure is one link or image span over its caption, or over
-            // the bare URL; the syntax around a caption hides as usual.
-            BlockKind::Embed | BlockKind::Image | BlockKind::Video => {
-                let range = block.content[0].clone();
-                let text = &source[range.clone()];
-                match crate::segment::figure(text) {
-                    Some(("", target, false)) => out.marks.push(Mark {
-                        range,
-                        flags: LINK,
-                        href: Some(target.to_string()),
-                    }),
-                    _ => scan_content(source, block, &mut out),
+        if !is_cached {
+            match block.kind {
+                BlockKind::Fence | BlockKind::Code | BlockKind::Rule => {}
+                // A figure is one link or image span over its caption, or over
+                // the bare URL; the syntax around a caption hides as usual.
+                BlockKind::Embed | BlockKind::Image | BlockKind::Video => {
+                    let range = block.content[0].clone();
+                    let text = &source[range.clone()];
+                    match crate::segment::figure(text) {
+                        Some(("", target, false)) if !text.trim_start().starts_with('<') => {
+                            out.marks.push(Mark {
+                                range,
+                                flags: LINK,
+                                href: Some(inline::Href::Owned(target.to_string())),
+                            })
+                        }
+                        _ => scan_content(
+                            source,
+                            block,
+                            &mut inline_scratch,
+                            out,
+                            need_constructs,
+                            need_construct_href,
+                        ),
+                    }
                 }
+                _ => scan_content(
+                    source,
+                    block,
+                    &mut inline_scratch,
+                    out,
+                    need_constructs,
+                    need_construct_href,
+                ),
             }
-            _ => scan_content(source, block, &mut out),
         }
         if !atoms.is_empty() {
-            let found = atoms::recognize(source, &block.content, &out, atoms);
+            // Nested markup emits markers out of order. A link atom searches them in source order.
+            out.hidden.sort_unstable_by_key(|(m, _)| m.start);
+            let found = atoms::recognize(source, &block.content, out, atoms);
             if !found.is_empty() {
                 // A lone image or link that is an atom is a pill in a line of
                 // text, not a figure.
@@ -349,6 +517,7 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
                 }
                 let inside = |r: &B| in_atom(&found, r);
                 out.hidden.retain(|(m, _)| !inside(m));
+                out.references.retain(|(r, _)| !inside(r));
                 out.footnotes.retain(|(r, _)| !inside(r));
                 out.marks
                     .retain(|m| m.flags & MARKER == 0 || !inside(&m.range));
@@ -369,6 +538,7 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
                 analysis.hidden.push(marker);
             }
         }
+        analysis.references.append(&mut out.references);
         for (range, label) in out.footnotes.drain(..) {
             if revealed {
                 out.marks.push(Mark {
@@ -383,22 +553,31 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
             }
         }
         flatten(
+            source,
             &out.marks,
             &analysis.hidden[first_hidden..],
+            &mut flatten_scratch,
             &mut analysis.spans,
         );
-        analysis.constructs.append(&mut out.constructs);
-    }
-
-    analysis.hidden.sort_by_key(|r| (r.start, r.end));
-    let mut merged: Vec<B> = Vec::new();
-    for range in analysis.hidden.drain(..) {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
+        if need_constructs {
+            analysis.constructs.append(&mut out.constructs);
         }
     }
-    analysis.hidden = merged;
+
+    analysis.hidden.sort_unstable_by_key(|r| (r.start, r.end));
+    if !analysis.hidden.is_empty() {
+        let mut write = 0usize;
+        for read in 1..analysis.hidden.len() {
+            let next = analysis.hidden[read].clone();
+            if next.start <= analysis.hidden[write].end {
+                analysis.hidden[write].end = analysis.hidden[write].end.max(next.end);
+            } else {
+                write += 1;
+                analysis.hidden[write] = next;
+            }
+        }
+        analysis.hidden.truncate(write + 1);
+    }
     analysis.replaced.sort_by_key(|r| r.0.start);
     analysis.footnotes = footnotes;
     analysis
@@ -411,6 +590,24 @@ pub fn style(source: &str, reveal: Option<Range>) -> Styled {
     style_with(source, reveal, &Atoms::default())
 }
 
+/// [`style`] for an editor that draws nothing in place of a block's marker:
+/// the ones it would hide stay visible as [`MARKER`](crate::MARKER) spans.
+/// Markers inside a line still hide away from `reveal`.
+pub fn style_with_block_markers(source: &str, reveal: Option<Range>) -> Styled {
+    let offsets = Offsets::new(source);
+    let mut blocks = block::scan(source);
+    for (_, kind) in blocks.iter_mut().flat_map(|b| &mut b.markers) {
+        if *kind == MarkerKind::Hide {
+            *kind = MarkerKind::Ordered;
+        }
+    }
+    let atoms = Atoms::default();
+    let reveal = reveal.map(|r| offsets.range8(r));
+    let scope = 0..source.len();
+    let analysis = analyze(source, &scope, reveal, &atoms, blocks, true, true);
+    styled(source, &offsets, analysis, &atoms)
+}
+
 // Disjoint atoms end in source order. Only the first to reach r.end can contain r.
 fn in_atom(found: &[atoms::Found], r: &B) -> bool {
     let i = found.partition_point(|a| a.range.end < r.end);
@@ -421,22 +618,75 @@ fn in_atom(found: &[atoms::Found], r: &B) -> bool {
 pub fn style_with(source: &str, reveal: Option<Range>, atoms: &Atoms) -> Styled {
     let offsets = Offsets::new(source);
     let analysis = analyze_with(source, reveal.map(|r| offsets.range8(r)), atoms);
+    styled(source, &offsets, analysis, atoms)
+}
+
+/// How to draw a cell of [`Segment::Table`](crate::Segment::Table) apart from
+/// its table: one paragraph, whatever the cell begins with.
+pub fn style_cell(cell: &str, atoms: &Atoms) -> Styled {
+    let scope = 0..cell.len();
+    let analysis = analyze(cell, &scope, None, atoms, cell_block(cell), true, true);
+    styled(cell, &Offsets::new(cell), analysis, atoms)
+}
+
+/// Style the visible source of a single table row without its line ending.
+/// The caller has already established its context with [crate::source_lines].
+pub fn style_table_row(source: &str) -> Styled {
+    let range = 0..source.len();
+    let mut row = Block::new(BlockKind::Table, range.clone());
+    row.content.push(range.clone());
+    let atoms = Atoms::default();
+    let analysis = analyze(
+        source,
+        &range,
+        Some(range.clone()),
+        &atoms,
+        vec![row],
+        true,
+        false,
+    );
+    styled(source, &Offsets::new(source), analysis, &atoms)
+}
+
+fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) -> Styled {
+    let Analysis {
+        blocks,
+        spans,
+        hidden,
+        replaced,
+        constructs,
+        footnotes,
+        atoms: found_atoms,
+        // An editor shows a reference as written.
+        references: _,
+    } = analysis;
     // A link's label is scanned before the link, so an image in it comes first.
-    let mut links: Vec<LinkSyntax> = analysis
-        .constructs
-        .iter()
-        .filter(|c| c.kind & (LINK | IMAGE) != 0 && source[c.inner.end..].starts_with("]("))
-        .filter(|c| !in_atom(&analysis.atoms, &c.outer))
-        .map(|c| LinkSyntax {
-            open: offsets.range16(&(c.outer.start..c.inner.start)),
-            close: offsets.range16(&(c.inner.end..c.outer.end)),
-        })
-        .collect();
-    links.sort_by_key(|l| l.open.start);
+    let mut links = Vec::new();
+    let mut delimiters = Vec::new();
+    let has_atoms = !found_atoms.is_empty();
+    for c in &constructs {
+        if c.kind & (LINK | IMAGE) != 0
+            && source[c.inner.end..].starts_with("](")
+            && (!has_atoms || !in_atom(&found_atoms, &c.outer))
+        {
+            links.push(LinkSyntax {
+                open: offsets.range16(&(c.outer.start..c.inner.start)),
+                close: offsets.range16(&(c.inner.end..c.outer.end)),
+            });
+        }
+        if c.kind & (crate::BOLD | crate::ITALIC | crate::CODE | crate::STRIKE) != 0
+            && (!has_atoms || !in_atom(&found_atoms, &c.outer))
+        {
+            delimiters.push((
+                offsets.range16(&(c.outer.start..c.inner.start)),
+                offsets.range16(&(c.inner.end..c.outer.end)),
+            ));
+        }
+    }
+    links.sort_unstable_by_key(|l| l.open.start);
     Styled {
-        paragraphs: analysis
-            .blocks
-            .iter()
+        paragraphs: blocks
+            .into_iter()
             .map(|b| Paragraph {
                 range: offsets.range16(&b.range),
                 content: offsets.to16(b.content.first().map_or(b.range.end, |r| r.start)),
@@ -448,7 +698,7 @@ pub fn style_with(source: &str, reveal: Option<Range>, atoms: &Atoms) -> Styled 
                     BlockKind::Task(checked) => ParagraphKind::Task(checked),
                     BlockKind::Rule => ParagraphKind::Rule,
                     BlockKind::Fence => ParagraphKind::Fence,
-                    BlockKind::Code => ParagraphKind::Code(b.lang.clone()),
+                    BlockKind::Code => ParagraphKind::Code(b.lang),
                     BlockKind::FootnoteDef => ParagraphKind::Footnote,
                     BlockKind::Table => ParagraphKind::Table,
                     BlockKind::Embed => ParagraphKind::Embed,
@@ -459,74 +709,59 @@ pub fn style_with(source: &str, reveal: Option<Range>, atoms: &Atoms) -> Styled 
                 quote: b.quote,
             })
             .collect(),
-        spans: analysis
-            .spans
-            .iter()
+        spans: spans
+            .into_iter()
             .map(|(r, style, href)| Span {
-                range: offsets.range16(r),
-                style: *style,
-                href: href.clone(),
+                range: offsets.range16(&r),
+                style,
+                href,
             })
             .collect(),
-        hidden: analysis.hidden.iter().map(|r| offsets.range16(r)).collect(),
-        replaced: analysis
-            .replaced
-            .iter()
+        hidden: hidden.iter().map(|r| offsets.range16(r)).collect(),
+        replaced: replaced
+            .into_iter()
             .map(|(r, with)| Replaced {
-                range: offsets.range16(r),
-                with: with.clone(),
+                range: offsets.range16(&r),
+                with,
             })
             .collect(),
-        footnotes: analysis
-            .footnotes
-            .iter()
+        footnotes: footnotes
+            .into_iter()
             .enumerate()
             .map(|(n, (label, references, definition))| Footnote {
-                label: label.clone(),
+                label,
                 ordinal: n as u32 + 1,
                 references: references.iter().map(|r| offsets.range16(r)).collect(),
                 definition: definition.as_ref().map(|r| offsets.range16(r)),
             })
             .collect(),
         links,
-        delimiters: analysis
-            .constructs
-            .iter()
-            .filter(|c| c.kind & (crate::BOLD | crate::ITALIC | crate::CODE | crate::STRIKE) != 0)
-            .filter(|c| !in_atom(&analysis.atoms, &c.outer))
-            .map(|c| {
-                (
-                    offsets.range16(&(c.outer.start..c.inner.start)),
-                    offsets.range16(&(c.inner.end..c.outer.end)),
-                )
-            })
-            .collect(),
-        atoms: analysis
-            .atoms
-            .iter()
-            .map(|a| {
-                let text = &source[a.range.clone()];
-                Atom {
-                    range: offsets.range16(&a.range),
-                    kind: a.kind,
-                    source: text.to_string(),
-                    href: a.href.clone(),
-                    label: atoms
-                        .face(text)
-                        .map(|f| f.label.as_str())
-                        .filter(|l| !l.is_empty())
-                        .unwrap_or(&a.default)
-                        .to_string(),
-                }
-            })
+        delimiters,
+        atoms: found_atoms
+            .into_iter()
+            .map(|a| atoms.named(source, &offsets, a))
             .collect(),
     }
 }
 
 #[test]
 fn editing_only_styles_selected_blocks() {
-    let a = analyze_selection("**one**\n\n**two**\n\n**three**", &(12..12));
-    assert_eq!(a.blocks.len(), 3);
+    let source = "🌊\r\n\r\n1. **one**\n2. **two**\n\nafter";
+    let at = source.find("one").unwrap();
+    let a = analyze_selection(source, &(at..at));
+    assert_eq!(a.blocks.len(), 2);
+    assert_eq!(&source[a.blocks[1].range.clone()], "2. **two**");
     assert_eq!(a.constructs.len(), 1);
-    assert_eq!(a.constructs[0].inner, 11..14);
+    assert_eq!(a.constructs[0].inner, at..at + 3);
+}
+
+#[test]
+fn an_empty_line_in_a_fence_keeps_the_selection_in_code() {
+    for opener in ["~~~", "```", "   ```rust"] {
+        let source = format!("{opener}\n\n**two**\n\n");
+        let at = source.find("two").unwrap();
+        let a = analyze_selection(&source, &(at..at));
+        assert!(a.constructs.is_empty());
+        assert_eq!(a.blocks[1].kind, BlockKind::Code);
+    }
 }

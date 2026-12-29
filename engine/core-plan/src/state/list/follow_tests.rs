@@ -50,7 +50,7 @@ fn policy_precedes_the_append_and_leaves_a_reader_away_from_the_end_alone() {
     assert_eq!(s.window_position(id), Some((80., 80.)));
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(s.window_position(id), Some((80., 100.)));
-    assert_eq!(s.list_placement(id).unwrap().end_slack, 0.);
+    assert_eq!(s.list_rows(id).unwrap().end_slack, 0.);
     settle(&mut s, id, 100.);
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(s.window_position(id), Some((120., 120.)));
@@ -87,7 +87,7 @@ fn seeded_non_boolean_follow_reader_is_refused() {
 const CONDITION: &str = "(pane == 1 && !finding && !folded)";
 
 fn following(s: &Session, id: SlotId) -> bool {
-    s.list_placement(id).unwrap().end_slack > 0.
+    s.list_rows(id).unwrap().end_slack > 0.
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn literals_have_no_reader_or_policy_subscription() {
     for enabled in [true, false] {
         let (mut s, id) = chat(&CHAT.replace(CONDITION, &enabled.to_string()));
         let list = s.list(id).unwrap();
-        assert!(list.options.follow_reader.is_none());
+        assert!(list.options.policy.is_none());
         assert_eq!(list.subject.len(), 1);
         s.action(ActionsId(1), &[]).unwrap();
         assert_eq!(following(&s, id), enabled);
@@ -125,7 +125,7 @@ fn pane_and_fold_changes_update_only_the_live_policy_reads() {
         s.list(id)
             .unwrap()
             .options
-            .follow_reader
+            .policy
             .as_ref()
             .unwrap()
             .reads
@@ -173,15 +173,11 @@ fn check_panes(p: &Plan) {
     let mut s = crate::boot(p, 1, Constraints::new(120 * 64, 200 * 64)).unwrap();
     let a = s.target("pane-1").unwrap();
     let b = s.target("pane-2").unwrap();
-    let reader = |id| {
-        s.list(id)
-            .unwrap()
-            .options
-            .follow_reader
-            .as_deref()
-            .unwrap()
-    };
-    assert!(Rc::ptr_eq(&reader(a).body, &reader(b).body));
+    let reader = |id| s.list(id).unwrap().options.policy.as_deref().unwrap();
+    assert!(Rc::ptr_eq(
+        reader(a).follow.as_ref().unwrap(),
+        reader(b).follow.as_ref().unwrap()
+    ));
     for id in [a, b] {
         settle(&mut s, id, 60.);
     }
@@ -215,7 +211,7 @@ fn host_admission_keeps_unrelated_window_refusals() {
         }
     }
     for (option, reason) in [
-        ("keep-mounted=[2]", "list.window-policy"),
+        ("scroll-restoration=\"manual\"", "list.window-policy"),
         ("padding-left=3", "list.window-insets"),
     ] {
         let p = plan(&CHAT.replace("virtualized=true", &format!("virtualized=true {option}")));
@@ -276,24 +272,25 @@ fn follow_and_padding_change_in_the_same_turn() {
 fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_end() {
     use exact_scroll_placement::{Ack, Payload};
     let (mut s, id) = chat(CHAT);
-    let place = |s: &mut Session| {
+    let place = |s: &mut Session, changed: bool| {
         settle(s, id, s.window_position(id).unwrap().0);
-        s.place_list(id, PLACEMENT_PIXEL);
+        assert_eq!(s.publish_list(id, PLACEMENT_PIXEL, false), changed);
+        assert!(!s.placements_moved(false));
         s.list_request(id).unwrap()
     };
-    s.place_list(id, PLACEMENT_PIXEL);
+    assert!(!s.publish_list(id, PLACEMENT_PIXEL, false));
     s.report_list(id, 60., 60., true, PLACEMENT_PIXEL);
     s.report_list(id, 60., 60., false, PLACEMENT_PIXEL);
     s.action(ActionsId(0), &[]).unwrap();
-    let first = place(&mut s);
+    let first = place(&mut s, true);
     assert_eq!(first.payload, Payload::End);
     s.action(ActionsId(1), &[]).unwrap();
-    assert_eq!(place(&mut s), first);
-    assert_eq!(s.list_end_pending(id), None);
+    assert_eq!(place(&mut s, false), first);
+    assert!(s.list_preparation(id).is_none());
     assert_eq!(s.window_position(id), Some((80., 100.)));
     settle(&mut s, id, 100.);
     s.action(ActionsId(1), &[]).unwrap();
-    let second = place(&mut s);
+    let second = place(&mut s, true);
     assert_eq!(second.payload, Payload::End);
     assert!(second.sequence > first.sequence);
     let answer = |sequence, offset| Ack {
@@ -304,11 +301,36 @@ fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_
         offset,
         cancelled: false,
     };
-    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
+    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)).0);
     assert_eq!(s.list_request(id), Some(second));
-    assert!(s.acknowledge_list(id, answer(second.sequence, 120.)));
-    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
+    assert!(!s.placements_moved(false));
+    assert!(s.acknowledge_list(id, answer(second.sequence, 120.)).0);
+    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)).0);
     assert_eq!(s.list_request(id), None);
+    assert!(s.placements_moved(false));
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert!(!s.placements_moved(false));
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas, target_family = "wasm")))]
+#[test]
+fn a_visible_reveal_withdraws_the_end_on_the_next_projection() {
+    let source = CHAT.replace("view height=20", "view height=20 testId=`row-${i}`");
+    let (mut s, id) = chat(&source);
+    assert!(!s.publish_list(id, PLACEMENT_PIXEL, false));
+    s.report_list(id, 60., 60., true, PLACEMENT_PIXEL);
+    s.report_list(id, 60., 60., false, PLACEMENT_PIXEL);
+    s.action(ActionsId(0), &[]).unwrap();
+    settle(&mut s, id, 80.);
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert!(s.list_request(id).is_some());
+
+    let target = s.target("row-6").unwrap();
+    s.reveal_list_ancestors(target);
+    assert!(s.placements_moved(false));
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert_eq!(s.list_request(id), None);
+    assert!(!s.placements_moved(false));
 }
 
 fn with_paged_code(mut p: Plan) -> Plan {
@@ -351,4 +373,199 @@ fn a_follow_reader_uses_the_selected_body() {
     let id = s.target("chat").unwrap();
     settle(&mut s, id, 60.);
     assert!(following(&s, id));
+}
+
+#[test]
+fn admission_names_a_selection_that_the_engine_does_not_link() {
+    let app = plan(
+        r#"component App:
+  state selected: number[] = []
+  view:
+    list virtualized=true bind=selected height=120:
+      for i in [0, 1, 2] key=i:
+        text `Row ${i}`
+"#,
+    );
+    let linked = cfg!(exact_list_selection);
+    for (host, follows) in [
+        (Host::UIKit, linked),
+        (Host::AndroidCanvas, false),
+        (Host::Gtk, false),
+    ] {
+        let gaps = crate::tests::DYNAMIC
+            .admit_on(host, &app, |_, _| {})
+            .unwrap()
+            .missing;
+        assert_eq!(gaps.contains_key("list.bind"), !follows, "{gaps:?}");
+    }
+}
+
+#[cfg(exact_list_selection)]
+#[path = "selection_tests.rs"]
+mod selection_tests;
+
+fn pinned(source: &str, session: u64) -> (Session, SlotId) {
+    let mut links = crate::tests::DYNAMIC.in_column(crate::StyleColumn::Ios);
+    links.native = Some(&crate::native_tables::NativeTables::UIKIT_TEST);
+    let mut s = crate::boot_selected(
+        &plan(source),
+        session,
+        Constraints::new(120 * 64, 100 * 64),
+        "/",
+        0.,
+        links,
+    )
+    .unwrap();
+    let id = s.target("chat").unwrap();
+    settle(&mut s, id, 60.);
+    (s, id)
+}
+
+const PINNED: &str = r#"component App:
+  state editing = -1
+  state rows: number[] = range(200)
+  action begin:
+    editing = 150
+  action prepend:
+    rows = [999].concat(rows)
+  action finish:
+    editing = -1
+  action remove:
+    rows = rows.filter(n => n != 150)
+  view:
+    list virtualized=true height=100 width=120 estimated-item-height=20 keep-mounted=[some(editing), some(editing), some(500), rows.at(501)] testId="chat":
+      for i in rows key=i:
+        view height=20 testId=`row-${i}`
+"#;
+
+#[test]
+fn sparse_pins_track_identity_across_insertions() {
+    let (mut s, id) = pinned(PINNED, 1);
+    let count = |s: &Session| s.list(id).unwrap().mounted_row_indices().count();
+    let ordinary = count(&s);
+    assert!(ordinary < 30 && s.target("row-150").is_none());
+    s.action(ActionsId(0), &[]).unwrap();
+    let row = s.target("row-150").unwrap();
+    assert_eq!(count(&s), ordinary + 1);
+    let (mut other, _) = pinned(PINNED, 2);
+    assert!(other.target("row-150").is_none());
+    other.action(ActionsId(0), &[]).unwrap();
+    let second = other.target("row-150").unwrap();
+    s.action(ActionsId(1), &[]).unwrap();
+    assert_eq!(s.target("row-150"), Some(row));
+    assert!(count(&s) < 30);
+    settle(&mut s, id, 3000.);
+    assert_eq!(s.target("row-150"), Some(row));
+    settle(&mut s, id, 0.);
+    assert_eq!(s.target("row-150"), Some(row));
+    s.action(ActionsId(2), &[]).unwrap();
+    assert!(s.target("row-150").is_none());
+    assert_eq!(other.target("row-150"), Some(second));
+    other.action(ActionsId(3), &[]).unwrap();
+    assert!(other.target("row-150").is_none());
+    assert!(other.target("row-151").is_none());
+}
+
+#[test]
+fn sparse_pins_limit_is_atomic() {
+    let source = PINNED.replace(
+        "[some(editing), some(editing), some(500), rows.at(501)]",
+        "range(editing + 65)",
+    );
+    let (mut s, id) = pinned(&source, 1);
+    let mounted = |s: &Session| {
+        s.list(id)
+            .unwrap()
+            .mounted_row_indices()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(mounted(&s), (0..64).collect::<Vec<_>>());
+    let error = s.action(ActionsId(0), &[]).unwrap_err();
+    assert!(format!("{error:?}").contains("64 keys"), "{error:?}");
+    assert_eq!(mounted(&s), (0..64).collect::<Vec<_>>());
+}
+
+#[test]
+fn sparse_pins_admission_names_the_unsupported_policy() {
+    let app = plan(PINNED);
+    for host in [
+        Host::AppKit,
+        Host::UIKit,
+        Host::Gtk,
+        Host::AndroidCanvas,
+        Host::Portable,
+    ] {
+        let gaps = crate::tests::DYNAMIC
+            .admit_on(host, &app, |_, _| {})
+            .unwrap()
+            .missing;
+        if matches!(host, Host::AppKit | Host::UIKit) {
+            assert!(gaps.is_empty(), "{gaps:?}");
+        } else {
+            assert_eq!(gaps.get("list.keep-mounted"), Some(&1), "{gaps:?}");
+        }
+    }
+}
+
+#[test]
+fn sparse_pins_scroll_reports() {
+    let scroll = |key: Option<usize>| {
+        let source = match key {
+            Some(key) => PINNED.replace("editing = -1", &format!("editing = {key}")),
+            None => PINNED.replace(
+                " keep-mounted=[some(editing), some(editing), some(500), rows.at(501)]",
+                "",
+            ),
+        };
+        let (mut s, id) = pinned(&source, 1);
+        let mut reports = Vec::new();
+        for step in 1..=200 {
+            let at = 60. + f64::from(step) * 5.;
+            if !s
+                .window_quiet_interval(id)
+                .is_some_and(|(lo, hi)| lo <= at && at <= hi)
+            {
+                settle(&mut s, id, at);
+                let list = s.list(id).unwrap();
+                reports.push((step, list.contiguous_rows(), list.lead_mult));
+            }
+        }
+        if let Some(key) = key {
+            assert!(s.target(&format!("row-{key}")).is_some());
+        }
+        reports
+    };
+    let normal = scroll(None);
+    assert!((1..100).contains(&normal.len()));
+    for key in [150, 0] {
+        let pinned = scroll(Some(key));
+        assert_eq!(pinned.len(), normal.len());
+        assert_eq!(pinned, normal);
+    }
+}
+
+#[test]
+fn sparse_pins_skip_measured_zero() {
+    let (mut s, id) = pinned(
+        &PINNED.replace("view height=20", "view height=(i == 150 ? 0 : 20)"),
+        1,
+    );
+    s.action(ActionsId(0), &[]).unwrap();
+    settle(&mut s, id, 60.);
+    assert_eq!(s.list(id).unwrap().index.borrow().height(150), Some(0.));
+    assert!(s.target("row-150").is_none());
+}
+
+#[test]
+fn sparse_pins_count_distinct_keys() {
+    let mut entries = vec!["some(150)"; 65];
+    entries.push("rows.at(500)");
+    let (s, _) = pinned(
+        &PINNED.replace(
+            "some(editing), some(editing), some(500), rows.at(501)",
+            &entries.join(", "),
+        ),
+        1,
+    );
+    assert!(s.target("row-150").is_some());
 }

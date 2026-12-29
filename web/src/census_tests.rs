@@ -1,6 +1,131 @@
 use super::*;
 use crate::census::Census;
+use crate::tests::options;
 use std::path::{Path, PathBuf};
+
+#[cfg(debug_assertions)]
+#[derive(Default)]
+pub(crate) struct RouterWork {
+    pub(crate) metadata: std::sync::atomic::AtomicUsize,
+    pub(crate) table_checks: std::sync::atomic::AtomicUsize,
+    pub(crate) launch_visits: std::sync::atomic::AtomicUsize,
+    pub(crate) indexes: std::sync::atomic::AtomicUsize,
+    pub(crate) guard_scans: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(debug_assertions)]
+impl RouterWork {
+    pub(crate) fn counts(&self) -> (usize, usize, usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            self.metadata.load(Relaxed),
+            self.table_checks.load(Relaxed),
+            self.launch_visits.load(Relaxed),
+        )
+    }
+}
+
+pub(crate) fn record_visit(counter: &std::cell::Cell<usize>) {
+    counter.set(counter.get() + 1);
+}
+
+#[derive(Default)]
+pub(crate) struct PublicationWork {
+    pub(crate) asset_indexes: std::cell::Cell<usize>,
+    pub(crate) location_checks: std::cell::Cell<usize>,
+    pub(crate) rebuild_location_table: bool,
+    pub(crate) location_validation_visits: std::cell::Cell<usize>,
+    pub(crate) location_lookup_visits: std::cell::Cell<usize>,
+    pub(crate) scan_name_guards: bool,
+    pub(crate) scan_route_siblings: bool,
+    pub(crate) share_by_shells: bool,
+    pub(crate) restrict_kept_documents: bool,
+    pub(crate) count_publication_handlers: bool,
+    pub(crate) route_candidates: std::cell::Cell<usize>,
+    pub(crate) native_route_invariants: std::cell::Cell<usize>,
+    pub(crate) native_route_actions: std::cell::Cell<usize>,
+    pub(crate) native_route_timer_checks: std::cell::Cell<usize>,
+    pub(crate) inline_timer_tables: bool,
+    pub(crate) name_guard_evaluations: std::cell::Cell<usize>,
+    pub(crate) name_guard_selections: std::cell::Cell<usize>,
+    pub(crate) rebuild_router: bool,
+    pub(crate) rebuild_evaluation_router: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) routing: Option<std::sync::Arc<RouterWork>>,
+    pub(crate) copied_route_rows: std::cell::Cell<usize>,
+    pub(crate) rebuild_view_index: bool,
+    pub(crate) dialog_row_scans: std::cell::Cell<usize>,
+    pub(crate) dialog_argument_plans: std::cell::Cell<usize>,
+    pub(crate) action_body_visits: std::cell::Cell<usize>,
+    pub(crate) initializer_visits: std::cell::Cell<usize>,
+    pub(crate) owner_paths: std::cell::Cell<usize>,
+    pub(crate) selection_tables: std::cell::Cell<usize>,
+    pub(crate) route_hash_rows: std::cell::Cell<usize>,
+    pub(crate) codec_builds: std::cell::Cell<usize>,
+    pub(crate) scope_key_builds: std::cell::Cell<usize>,
+    pub(crate) handler_node_visits: std::cell::Cell<usize>,
+    pub(crate) route_handler_visits: std::cell::Cell<usize>,
+    pub(crate) route_binding_visits: std::cell::Cell<usize>,
+    pub(crate) url_subject_visits: std::cell::Cell<usize>,
+    pub(crate) viewport_analyses: std::cell::Cell<usize>,
+    pub(crate) input_verdicts: std::cell::Cell<usize>,
+    /// Steps from an arm to the one around it.
+    pub(crate) arm_visits: std::cell::Cell<usize>,
+    pub(crate) reach_walks: std::cell::Cell<usize>,
+    pub(crate) argument_tables: std::cell::Cell<usize>,
+    pub(crate) arm_emissions: std::cell::Cell<usize>,
+    pub(crate) row_label_scans: std::cell::Cell<usize>,
+    pub(crate) timer_guard_reads: std::cell::RefCell<std::collections::BTreeMap<String, usize>>,
+    pub(crate) activation_bytes: std::cell::Cell<usize>,
+    pub(crate) url_bytes: std::cell::Cell<usize>,
+    pub(crate) url_writes: std::cell::Cell<usize>,
+    pub(crate) max_single_write_bytes: std::cell::Cell<usize>,
+    /// Seed: the data split excludes apps with resources or mutations again.
+    pub(crate) exclude_data_regions: bool,
+    /// Seed: a data split import map omits a module's integrity.
+    pub(crate) omit_data_integrity: bool,
+    /// Seed: a data split route module evaluates text.
+    pub(crate) evaluate_in_data_module: bool,
+    /// Seed: each data split route module carries the shared library again.
+    pub(crate) duplicate_data_runtime: bool,
+    /// Seed: the data split leaves every route's view in the shared library.
+    pub(crate) keep_data_views: bool,
+    /// Seed: the data split counts documents, not authored routes, as what it shares.
+    pub(crate) count_data_documents: bool,
+    /// Seed: disable ActivationCache to verify byte-identical cached vs uncached parity.
+    pub(crate) disable_activation_cache: bool,
+    pub(crate) available_threads: Option<usize>,
+    pub(crate) projection_threads:
+        std::cell::RefCell<std::collections::HashSet<std::thread::ThreadId>>,
+    /// Seed: the data split admits a read whose request reads only local state.
+    pub(crate) admit_local_reads: bool,
+    /// Seed: a view's comparison of any value with a route's name selects that route.
+    pub(crate) any_route_test: bool,
+    /// Seed: the data split moves only the first arm a route selects.
+    pub(crate) one_data_arm: bool,
+    /// Seed: the `notfound` route the compiler wrote counts as an authored route.
+    pub(crate) count_written_notfound: bool,
+    /// Seed: a stack view's route test reads its entry only from the `each` it stands in.
+    pub(crate) item_frame_zero: bool,
+}
+
+impl PublicationWork {
+    pub(crate) fn record_timer_guard(&self, entry: &str) {
+        *self
+            .timer_guard_reads
+            .borrow_mut()
+            .entry(entry.into())
+            .or_default() += 1;
+    }
+
+    pub(crate) fn record_url_write(&self, source: &str) {
+        let bytes = source.len();
+        self.url_bytes.set(self.url_bytes.get() + bytes);
+        self.url_writes.set(self.url_writes.get() + 1);
+        self.max_single_write_bytes
+            .set(self.max_single_write_bytes.get().max(bytes));
+    }
+}
 
 fn files(path: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(path).unwrap() {
@@ -10,26 +135,6 @@ fn files(path: &Path, out: &mut Vec<PathBuf>) {
         } else if path.extension().is_some_and(|s| s == "contract") {
             out.push(path);
         }
-    }
-}
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let path = entry.unwrap().path();
-        let dest = to.join(path.file_name().unwrap());
-        if path.is_dir() {
-            copy(&path, &dest);
-        } else {
-            std::fs::copy(path, dest).unwrap();
-        }
-    }
-}
-fn options(app: &Path, out: &Path) -> Build {
-    Build {
-        app: app.into(),
-        out: out.into(),
-        development: false,
-        fragment: None,
     }
 }
 
@@ -52,7 +157,7 @@ fn every_admitted_plan_accounts_for_every_item() {
     for path in &paths {
         let temp = tempfile::tempdir().unwrap();
         let app = temp.path().join("app");
-        copy(path.parent().unwrap(), &app);
+        crate::tests::copy_fixture(path.parent().unwrap(), &app);
         std::fs::copy(path, app.join("app.contract")).unwrap();
         if !app.join("app.json").exists() {
             std::fs::write(
@@ -205,6 +310,220 @@ fn seeded_record_two_emit_one_fails_the_handler_census() {
         "{refusal}"
     );
     println!("seed refused: {refusal}");
+}
+
+#[test]
+fn a_handler_that_no_page_shows_is_neither_planned_nor_missed() {
+    // A component body gives `Card` a button, and `Card` draws no content on the web.
+    let card = r#"type Page = { platform: string }
+component App:
+  view:
+    column:
+      Section(title="a")
+      Section(title="b")
+component Section:
+  props:
+    title: string
+  state open = false
+  action toggle:
+    open = !open
+  view:
+    column:
+      text title
+      Card(title="first"):
+        Card(title="second"):
+          button "Never" press=toggle
+component Card:
+  props:
+    title: string
+  slot
+  state count = 0
+  resource page = exactPage() as shape Page
+  action add:
+    count = count + 1
+  view:
+    column:
+      text title
+      button "Add" press=add
+      if page.platform == "ios":
+        children
+"#;
+    let arm = |arm: &str| {
+        format!(
+            r#"component App:
+  state count = 0
+  state pick: string? = none
+  action add:
+    count = count + 1
+  view:
+    column:
+      text `${{count}}`
+{arm}"#
+        )
+    };
+    let sources = [
+        card.to_owned(),
+        arm("      if false:\n        button \"Never\" press=add\n"),
+        arm("      match pick:\n        some(p):\n          button p press=add\n        none:\n          text \"None\"\n"),
+        arm("      match some(\"a\"):\n        some(p):\n          text p\n        none:\n          button \"Never\" press=add\n"),
+    ];
+    for source in &sources {
+        for development in [false, true] {
+            let (_temp, mut request) = crate::regressions_tests::fixture(source);
+            request.development = development;
+            let result = build(&request);
+            assert_eq!(result.exit_code, 0, "{source}\n{:?}", result.findings);
+        }
+    }
+}
+
+/// Each page of this app has a document of its own, which starts from the first values.
+#[test]
+fn a_page_shows_a_state_that_only_another_page_writes() {
+    let app = |view: &str| {
+        format!(
+            r#"routes nav:
+  home "/" render=build
+  other "/other" render=build
+component App:
+  state count = 3
+  action add:
+    count = count + 1
+  view:
+    column:
+{view}"#
+        )
+    };
+    let home = "      if top(nav).name == \"home\":\n        text `Count ${count}`\n";
+    let sources = [
+        app(&format!(
+            "{home}      if top(nav).name == \"other\":\n        button \"Add\" press=add\n"
+        )),
+        // No route reaches the last branch, which has the only writer.
+        app(&format!(
+            "{home}      elif top(nav).name == \"other\":\n        text \"Other\"\n      else:\n        button \"Never\" press=add\n"
+        )),
+    ];
+    for source in &sources {
+        for development in [false, true] {
+            let (_temp, mut request) = crate::regressions_tests::fixture(source);
+            request.development = development;
+            let result = build(&request);
+            assert_eq!(result.exit_code, 0, "{source}\n{:?}", result.findings);
+            let home = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+            assert!(home.contains("Count 3"), "{home}");
+        }
+    }
+}
+
+/// A page without a script holds the first value, and a script without turns only what its page
+/// writes. A script with turns has to hold every binding that the app can change.
+#[test]
+fn a_page_whose_script_runs_turns_must_hold_each_binding() {
+    let app = |own: &str| {
+        format!(
+            r#"routes nav:
+  home "/" render=build
+  other "/other" render=build
+component App:
+  state count = 3
+  state open = false
+  action add:
+    count = count + 1
+  action flip:
+    open = !open
+  view:
+    column:
+      if top(nav).name == "home":
+        text `Count ${{count}}`
+{own}      if top(nav).name == "other":
+        button "Add" press=add
+"#
+        )
+    };
+    let flips = "        button (open ? \"Close\" : \"Open\") press=flip\n";
+    let turns = "        if open:\n          text \"Shown\"\n        button \"Flip\" press=flip\n";
+    for (own, development, refused) in [
+        ("", false, false),
+        (flips, false, false),
+        (turns, false, true),
+        ("", true, true),
+    ] {
+        let (_temp, mut request) = crate::regressions_tests::fixture(&app(own));
+        request.development = development;
+        let (raw, map) = contract::compile_path_mapped(&request.app.join("app.contract")).unwrap();
+        let plan = crate::plan::Plan::new(&raw);
+        let count = (plan.nodes.iter())
+            .flat_map(|node| node.bindings.iter())
+            .find(|id| crate::active::depends(&plan, plan.binding(*id).expr))
+            .unwrap();
+        let key = format!("binding {}", count.0);
+        let documents = [("/", "index.html"), ("/other", "other/index.html")]
+            .map(|(url, file)| (url.to_owned(), file.to_owned()));
+        let mut census = Census::default();
+        prepare_recorded(&request, &mut census).unwrap();
+        census.emitted.remove(&key);
+        let lost = census.finish(&plan, true, &documents, &map, &request.app);
+        assert_eq!(lost.is_err(), refused, "{own} {development} {lost:?}");
+        if !refused {
+            let mut census = Census::default();
+            census.omit = Some(key);
+            assert!(prepare_recorded(&request, &mut census).is_err());
+        }
+    }
+}
+
+#[test]
+fn seeded_missing_handlers_are_named_by_place_and_event() {
+    let rows: String = (0..13)
+        .map(|i| format!("      button \"Row {i}\" press=add\n"))
+        .collect();
+    let source = format!(
+        r#"component App:
+  state count = 0
+  action add:
+    count = count + 1
+  action typed(value: string):
+    count = count + 1
+  view:
+    column:
+      input value="" input=typed aria-label="Name"
+{rows}      if count == 0:
+        button "Last" press=add
+"#
+    );
+    let (_temp, request) = crate::regressions_tests::fixture(&source);
+    let entry = request.app.join("app.contract");
+    let (compiled, map) = contract::compile_path_mapped(&entry).unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.places = Some((&map, &request.app));
+    let refusal = |plan: &crate::plan::Plan, recorded: &[u32]| {
+        let mut census = Census::default();
+        for id in recorded {
+            census.record(format!("handler {id}"), "script");
+        }
+        census.handler_count(plan, recorded.len()).unwrap_err()
+    };
+    let all: Vec<u32> = (0..15).collect();
+    assert_eq!(
+        refusal(&plan, &all[1..]),
+        "Handler census: 14 emitted, 14 recorded, 15 planned. \
+         Planned and not emitted: app/app.contract:9 `input` on `input`"
+    );
+    let many = refusal(&plan, &all[..3]);
+    assert!(
+        many.contains("app/app.contract:12 `press` on `button`, "),
+        "{many}"
+    );
+    assert!(many.ends_with(" and 2 more"), "{many}");
+    // This route takes the other arm of the condition around the last button.
+    plan.facts.route_arms = Some([(0, 1)].into()).into();
+    assert_eq!(
+        refusal(&plan, &all),
+        "Handler census: 15 emitted, 15 recorded, 14 planned. \
+         Emitted and not planned: app/app.contract:24 `press` on `button`"
+    );
+    println!("seed refused: {many}");
 }
 
 #[test]

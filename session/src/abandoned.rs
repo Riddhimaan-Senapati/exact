@@ -2,9 +2,8 @@
 //!
 //! Keeps at most `RAM_CAP` (1,024) explanatory provenance records in RAM, spilling
 //! evicted records into a two-segment on-disk FIFO ring capped strictly at
-//! `DISK_CAP_BYTES` (16 MiB) inside an exclusively created `0700` directory accessed
-//! solely through a retained directory descriptor with `O_NOFOLLOW | O_CLOEXEC` and
-//! `0600` files.
+//! `DISK_CAP_BYTES` (16 MiB). The session holds each segment by its anonymous
+//! file handle, so no path is reopened or shared with another session.
 //!
 //! Fixed-size Bloom filters bound retained retirement metadata to constant memory
 //! (132 KiB total regardless of holder churn or restore count), preventing both
@@ -12,19 +11,10 @@
 //! `StaleGeneration` refusal unconditional with zero disk I/O on the hot path.
 use crate::api::{self, ProvenanceExpired};
 use exact_engine_api::{CapabilityInfo, Kind, Recovery, Ticket};
-use rustix::{
-    fs::{fstat, openat, unlinkat, AtFlags, FileType, Mode, OFlags},
-    io::Errno,
-};
 use std::{
-    collections::{hash_map::RandomState, BTreeMap, HashMap, VecDeque},
-    fs::{self, DirBuilder, File},
-    hash::{BuildHasher, Hasher},
-    io::{Read, Write},
-    os::unix::fs::DirBuilderExt,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    collections::{BTreeMap, HashMap, VecDeque},
+    fs::File,
+    io::{Read, Seek, SeekFrom, Write},
 };
 
 pub(crate) const RAM_CAP: usize = 1_024;
@@ -37,8 +27,6 @@ const EXPIRED_BLOOM_WORDS: usize = 2_048;
 /// 2 KiB fixed bitset (16,384 bits) per active/older spill segment tracking exact `(ticket, gen)`
 /// pairs written to that segment so corrupt newer segments conservatively block stale older reads.
 const SEGMENT_BLOOM_WORDS: usize = 256;
-
-static SPILL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub(crate) struct Abandoned {
@@ -67,7 +55,8 @@ enum SpillScan {
 }
 
 #[derive(Default)]
-struct SegmentStats {
+struct Segment {
+    file: Option<File>,
     bytes: u64,
     count: u64,
     pairs: FixedBloom<SEGMENT_BLOOM_WORDS>,
@@ -76,19 +65,31 @@ struct SegmentStats {
 #[derive(Default)]
 struct RamBucket {
     newest: u64,
-    by_generation: BTreeMap<u64, Abandoned>,
+    first: Option<(u64, Abandoned)>,
+    rest: BTreeMap<u64, Abandoned>,
 }
 
-struct FixedBloom<const WORDS: usize> {
-    bits: Box<[u64; WORDS]>,
-}
-
-impl<const WORDS: usize> Default for FixedBloom<WORDS> {
-    fn default() -> Self {
-        Self {
-            bits: Box::new([0u64; WORDS]),
+impl RamBucket {
+    fn get(&self, generation: u64) -> Option<&Abandoned> {
+        match &self.first {
+            Some((g, e)) if *g == generation => Some(e),
+            _ => self.rest.get(&generation),
         }
     }
+
+    fn insert(&mut self, generation: u64, entry: Abandoned) -> bool {
+        self.newest = generation;
+        if self.first.as_ref().is_none_or(|(g, _)| *g == generation) {
+            self.first.replace((generation, entry)).is_some()
+        } else {
+            self.rest.insert(generation, entry).is_some()
+        }
+    }
+}
+
+#[derive(Default)]
+struct FixedBloom<const WORDS: usize> {
+    bits: Option<Box<[u64; WORDS]>>,
 }
 
 impl<const WORDS: usize> FixedBloom<WORDS> {
@@ -113,25 +114,26 @@ impl<const WORDS: usize> FixedBloom<WORDS> {
         (h1, h2 | 1)
     }
 
-    fn insert(&mut self, key: &[u8]) {
-        let total_bits = (WORDS * 64) as u64;
+    fn probes(key: &[u8]) -> [u64; 6] {
+        let total = (WORDS * 64) as u64;
         let (h1, h2) = Self::hashes(key);
-        for i in 0..6u64 {
-            let bit = h1.wrapping_add(i.wrapping_mul(h2)) % total_bits;
-            self.bits[(bit / 64) as usize] |= 1u64 << (bit % 64);
+        std::array::from_fn(|i| h1.wrapping_add((i as u64).wrapping_mul(h2)) % total)
+    }
+
+    fn insert(&mut self, key: &[u8]) {
+        let bits = self.bits.get_or_insert_with(|| Box::new([0u64; WORDS]));
+        for bit in Self::probes(key) {
+            bits[(bit / 64) as usize] |= 1u64 << (bit % 64);
         }
     }
 
     fn contains(&self, key: &[u8]) -> bool {
-        let total_bits = (WORDS * 64) as u64;
-        let (h1, h2) = Self::hashes(key);
-        for i in 0..6u64 {
-            let bit = h1.wrapping_add(i.wrapping_mul(h2)) % total_bits;
-            if (self.bits[(bit / 64) as usize] & (1u64 << (bit % 64))) == 0 {
-                return false;
-            }
-        }
-        true
+        let Some(bits) = self.bits.as_deref() else {
+            return false;
+        };
+        Self::probes(key)
+            .into_iter()
+            .all(|bit| (bits[(bit / 64) as usize] & (1u64 << (bit % 64))) != 0)
     }
 }
 
@@ -161,18 +163,26 @@ fn expired_pair_key(ticket: Ticket, generation: u64) -> [u8; 16] {
     buf
 }
 
-struct SpillHandle {
-    path: PathBuf,
-    dir_fd: File,
+#[derive(Default)]
+struct TicketBlooms {
+    pairs: FixedBloom<EXPIRED_BLOOM_WORDS>,
+    tickets: FixedBloom<EXPIRED_BLOOM_WORDS>,
+    count: u64,
 }
 
-impl Drop for SpillHandle {
-    fn drop(&mut self) {
-        // Only remove files and the directory we exclusively created.
-        for name in ["abandoned-0.jsonl", "abandoned-1.jsonl"] {
-            let _ = unlinkat(&self.dir_fd, name, AtFlags::empty());
-        }
-        let _ = fs::remove_dir(&self.path);
+impl TicketBlooms {
+    fn insert(&mut self, ticket: Ticket, generation: u64) {
+        self.count = self.count.saturating_add(1);
+        self.pairs.insert(&expired_pair_key(ticket, generation));
+        self.tickets.insert(&ticket.to_le_bytes());
+    }
+
+    fn contains(&self, ticket: Ticket, generation: Option<u64>) -> bool {
+        self.count > 0
+            && match generation {
+                Some(gen) => self.pairs.contains(&expired_pair_key(ticket, gen)),
+                None => self.tickets.contains(&ticket.to_le_bytes()),
+            }
     }
 }
 
@@ -184,22 +194,17 @@ pub(crate) struct AbandonedStore {
     /// Fixed 64 KiB Bloom filter of exact evicted `(session, owner, kind, ticket, generation)`
     /// tuples so `StaleGeneration` enforcement stays O(1) in time and memory with zero disk I/O.
     evicted_holders: FixedBloom<HOLDER_BLOOM_WORDS>,
-    evicted_holder_count: u64,
     /// Fixed 16 KiB Bloom filters for `(ticket, generation)` and `ticket` rotated past 16 MiB.
-    expired_pairs: FixedBloom<EXPIRED_BLOOM_WORDS>,
-    expired_tickets: FixedBloom<EXPIRED_BLOOM_WORDS>,
-    expired_count: u64,
+    expired: TicketBlooms,
     /// Fixed 16 KiB Bloom filters for `(ticket, generation)` and `ticket` lost to spill I/O errors
     /// (reported as `SpillUnreadable`, never mislabeled as 16 MiB capacity expiry).
-    lost_pairs: FixedBloom<EXPIRED_BLOOM_WORDS>,
-    lost_tickets: FixedBloom<EXPIRED_BLOOM_WORDS>,
-    lost_count: u64,
+    lost: TicketBlooms,
     spill_seq: u64,
     last_lost_seq: u64,
-    spill: Option<SpillHandle>,
     spill_disabled: bool,
     active_segment: usize,
-    segments: [SegmentStats; 2],
+    segments: [Segment; 2],
+    spill_buf: Vec<u8>,
 }
 
 impl Default for AbandonedStore {
@@ -216,29 +221,26 @@ impl AbandonedStore {
             ram_ring: VecDeque::new(),
             ram_by_ticket: HashMap::new(),
             evicted_holders: FixedBloom::default(),
-            evicted_holder_count: 0,
-            expired_pairs: FixedBloom::default(),
-            expired_tickets: FixedBloom::default(),
-            expired_count: 0,
-            lost_pairs: FixedBloom::default(),
-            lost_tickets: FixedBloom::default(),
-            lost_count: 0,
+            expired: TicketBlooms::default(),
+            lost: TicketBlooms::default(),
             spill_seq: 0,
             last_lost_seq: 0,
-            spill: None,
             spill_disabled: false,
             active_segment: 0,
-            segments: [SegmentStats::default(), SegmentStats::default()],
+            segments: [Segment::default(), Segment::default()],
+            spill_buf: Vec::new(),
         }
     }
 
     pub(crate) fn insert(&mut self, entry: Abandoned) {
         let ticket = entry.capability.ticket;
         let generation = entry.capability.generation;
-        let bucket = self.ram_by_ticket.entry(ticket).or_default();
         // Generation stamps are non-monotonic hashes, so insertion order defines newest.
-        bucket.newest = generation;
-        let replaced = bucket.by_generation.insert(generation, entry).is_some();
+        let replaced = self
+            .ram_by_ticket
+            .entry(ticket)
+            .or_default()
+            .insert(generation, entry);
         if replaced {
             if let Some(pos) = self
                 .ram_ring
@@ -257,11 +259,9 @@ impl AbandonedStore {
     /// Hot-path O(1) check used by tests: never touches disk.
     #[cfg(test)]
     pub(crate) fn is_abandoned_holder(&self, claimed: &CapabilityInfo) -> bool {
-        if let Some(bucket) = self.ram_by_ticket.get(&claimed.ticket) {
-            if let Some(entry) = bucket.by_generation.get(&claimed.generation) {
-                if same_holder(claimed, &entry.capability) {
-                    return true;
-                }
+        if let Some(entry) = self.get_ram(claimed.ticket, claimed.generation) {
+            if same_holder(claimed, &entry.capability) {
+                return true;
             }
         }
         self.is_evicted_holder(claimed)
@@ -276,61 +276,52 @@ impl AbandonedStore {
     pub(crate) fn get_ram(&self, ticket: Ticket, generation: u64) -> Option<&Abandoned> {
         self.ram_by_ticket
             .get(&ticket)
-            .and_then(|bucket| bucket.by_generation.get(&generation))
+            .and_then(|bucket| bucket.get(generation))
     }
 
     /// Checks the fixed-size evicted holder filter in O(1) time with zero disk I/O.
     pub(crate) fn is_evicted_holder(&self, claimed: &CapabilityInfo) -> bool {
-        self.evicted_holder_count > 0 && self.evicted_holders.contains(&holder_key(claimed))
+        self.evicted_holders.contains(&holder_key(claimed))
     }
 
     /// Cold-path `why <ticket>[@<gen>]` lookup: RAM ring → disk spill ring → `ProvenanceExpired`.
     pub(crate) fn lookup_why(&self, ticket: Ticket, generation: Option<u64>) -> AbandonedLookup {
         if let Some(bucket) = self.ram_by_ticket.get(&ticket) {
-            let hit = match generation {
-                Some(gen) => bucket.by_generation.get(&gen),
-                None => bucket
-                    .by_generation
-                    .get(&bucket.newest)
-                    .or_else(|| bucket.by_generation.values().next_back()),
-            };
-            if let Some(entry) = hit {
+            if let Some(entry) = bucket.get(generation.unwrap_or(bucket.newest)) {
                 return AbandonedLookup::Found(Box::new(entry.why.clone()));
             }
         }
+        let expired = |uncertain| {
+            AbandonedLookup::Expired(ProvenanceExpired {
+                ticket,
+                generation,
+                cap_bytes: self.disk_cap_bytes,
+                uncertain,
+            })
+        };
         match self.scan_spill(ticket, generation) {
             SpillScan::Found(found, seq) => {
                 // Only reject a clean spill match if a lost attempt for this ticket/pair
                 // occurred at or after this record's spill sequence.
-                if self.is_lost(ticket, generation) && seq <= self.last_lost_seq {
+                if self.lost.contains(ticket, generation) && seq <= self.last_lost_seq {
                     return AbandonedLookup::SpillUnreadable;
                 }
                 return AbandonedLookup::Found(Box::new(found));
             }
             SpillScan::OversizedExpired(seq) => {
-                if self.is_lost(ticket, generation) && seq <= self.last_lost_seq {
+                if self.lost.contains(ticket, generation) && seq <= self.last_lost_seq {
                     return AbandonedLookup::SpillUnreadable;
                 }
-                return AbandonedLookup::Expired(ProvenanceExpired {
-                    ticket,
-                    generation,
-                    cap_bytes: self.disk_cap_bytes,
-                    uncertain: false,
-                });
+                return expired(false);
             }
             SpillScan::Error => return AbandonedLookup::SpillUnreadable,
             SpillScan::Absent => {}
         }
-        if self.is_lost(ticket, generation) {
+        if self.lost.contains(ticket, generation) {
             return AbandonedLookup::SpillUnreadable;
         }
-        if self.is_expired(ticket, generation) {
-            return AbandonedLookup::Expired(ProvenanceExpired {
-                ticket,
-                generation,
-                cap_bytes: self.disk_cap_bytes,
-                uncertain: true,
-            });
+        if self.expired.contains(ticket, generation) {
+            return expired(true);
         }
         AbandonedLookup::NotFound
     }
@@ -360,300 +351,142 @@ impl AbandonedStore {
 
     #[cfg(test)]
     pub(crate) fn expired_count(&self) -> u64 {
-        self.expired_count
-    }
-
-    fn is_lost(&self, ticket: Ticket, generation: Option<u64>) -> bool {
-        if self.lost_count == 0 {
-            return false;
-        }
-        match generation {
-            Some(gen) => self.lost_pairs.contains(&expired_pair_key(ticket, gen)),
-            None => self.lost_tickets.contains(&ticket.to_le_bytes()),
-        }
-    }
-
-    fn record_lost_entry(&mut self, ticket: Ticket, generation: u64, seq: u64) {
-        self.lost_count = self.lost_count.saturating_add(1);
-        self.last_lost_seq = self.last_lost_seq.max(seq);
-        self.lost_pairs
-            .insert(&expired_pair_key(ticket, generation));
-        self.lost_tickets.insert(&ticket.to_le_bytes());
-    }
-
-    fn is_expired(&self, ticket: Ticket, generation: Option<u64>) -> bool {
-        if self.expired_count == 0 {
-            return false;
-        }
-        match generation {
-            Some(gen) => self.expired_pairs.contains(&expired_pair_key(ticket, gen)),
-            None => self.expired_tickets.contains(&ticket.to_le_bytes()),
-        }
-    }
-
-    fn record_expired_entry(&mut self, ticket: Ticket, generation: u64) {
-        self.expired_count = self.expired_count.saturating_add(1);
-        self.expired_pairs
-            .insert(&expired_pair_key(ticket, generation));
-        self.expired_tickets.insert(&ticket.to_le_bytes());
+        self.expired.count
     }
 
     fn evict_oldest_from_ram(&mut self) {
         let Some((ticket, generation)) = self.ram_ring.pop_front() else {
             return;
         };
-        let Some(entry) = self
-            .ram_by_ticket
-            .get_mut(&ticket)
-            .and_then(|bucket| bucket.by_generation.remove(&generation))
+        let std::collections::hash_map::Entry::Occupied(mut occupied) =
+            self.ram_by_ticket.entry(ticket)
         else {
             return;
         };
-        let remove_bucket = if let Some(bucket) = self.ram_by_ticket.get_mut(&ticket) {
-            if bucket.by_generation.is_empty() {
-                true
-            } else {
-                if bucket.newest == generation {
-                    if let Some(&(_, latest)) =
-                        self.ram_ring.iter().rev().find(|&&(t, _)| t == ticket)
-                    {
-                        bucket.newest = latest;
-                    }
-                }
-                false
-            }
+        let bucket = occupied.get_mut();
+        let entry = if bucket.first.as_ref().is_some_and(|(g, _)| *g == generation) {
+            std::mem::replace(&mut bucket.first, bucket.rest.pop_first()).map(|(_, e)| e)
         } else {
-            false
+            bucket.rest.remove(&generation)
         };
-        if remove_bucket {
-            self.ram_by_ticket.remove(&ticket);
+        let Some(entry) = entry else {
+            return;
+        };
+        if bucket.first.is_none() && bucket.rest.is_empty() {
+            occupied.remove();
+        } else {
+            // The FIFO can only evict the newest generation when it is the last one.
+            debug_assert_ne!(bucket.newest, generation);
         }
         self.evicted_holders.insert(&holder_key(&entry.capability));
-        self.evicted_holder_count = self.evicted_holder_count.saturating_add(1);
         self.spill_to_disk(&entry);
     }
 
-    fn ensure_spill(&mut self) -> bool {
-        if self.spill.is_some() {
-            return !self.spill_disabled;
-        }
-        if self.spill_disabled {
-            return false;
-        }
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        for attempt in 0..32u32 {
-            let seq = SPILL_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let mut h1 = RandomState::new().build_hasher();
-            let mut h2 = RandomState::new().build_hasher();
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            h1.write_u128(nanos);
-            h1.write_u64(seq);
-            h2.write_u32(pid);
-            h2.write_u32(attempt);
-            let name = format!("exact-abandoned-{:016x}{:016x}", h1.finish(), h2.finish());
-            let path = base.join(name);
-            let mut builder = DirBuilder::new();
-            builder.mode(0o700);
-            match builder.create(&path) {
-                Ok(()) => {
-                    let flags =
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-                    match openat(rustix::fs::CWD, &path, flags, Mode::empty()) {
-                        Ok(fd) => {
-                            self.spill = Some(SpillHandle {
-                                path,
-                                dir_fd: File::from(fd),
-                            });
-                            return true;
-                        }
-                        Err(_) => {
-                            let _ = fs::remove_dir(&path);
-                            self.spill_disabled = true;
-                            return false;
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(_) => {
-                    self.spill_disabled = true;
-                    return false;
-                }
-            }
-        }
-        self.spill_disabled = true;
-        false
-    }
-
-    fn segment_name(index: usize) -> &'static str {
-        if index == 0 {
-            "abandoned-0.jsonl"
-        } else {
-            "abandoned-1.jsonl"
-        }
-    }
-
-    fn read_segment_records(&self, index: usize) -> Result<Vec<SpillRecord>, ()> {
+    fn visit_segment_records(
+        &self,
+        index: usize,
+        mut visit: impl FnMut(SpillRecord),
+    ) -> Result<(), ()> {
         let seg = &self.segments[index];
-        let expected = seg.count;
-        let expected_bytes = seg.bytes;
-        if expected == 0 {
-            return Ok(Vec::new());
+        if seg.count == 0 {
+            return Ok(());
         }
-        let max_bytes = (self.disk_cap_bytes / 2).max(1);
-        if expected_bytes > max_bytes {
+        if seg.bytes > (self.disk_cap_bytes / 2).max(1) {
             return Err(());
         }
-        let Some(spill) = &self.spill else {
-            return Err(());
-        };
-        let name = Self::segment_name(index);
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let Ok(fd) = openat(&spill.dir_fd, name, flags, Mode::empty()) else {
-            return Err(());
-        };
-        let Ok(st) = fstat(&fd) else {
-            return Err(());
-        };
-        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        let mut file = seg.file.as_ref().ok_or(())?;
+        if file.metadata().map_err(|_| ())?.len() != seg.bytes {
             return Err(());
         }
-        if st.st_size < 0 || (st.st_size as u64) != expected_bytes {
-            return Err(());
-        }
-        let file = File::from(fd);
-        let mut buf = Vec::with_capacity(expected_bytes as usize);
-        let Ok(read) = file
-            .take(expected_bytes.saturating_add(1))
+        file.rewind().map_err(|_| ())?;
+        let mut buf = Vec::with_capacity((seg.bytes as usize).saturating_add(1));
+        let read = file
+            .take(seg.bytes.saturating_add(1))
             .read_to_end(&mut buf)
-        else {
-            return Err(());
-        };
-        if (read as u64) != expected_bytes {
+            .map_err(|_| ())?;
+        if (read as u64) != seg.bytes {
             return Err(());
         }
-        let Ok(text) = std::str::from_utf8(&buf) else {
-            return Err(());
-        };
-        let mut records = Vec::new();
+        let text = std::str::from_utf8(&buf).map_err(|_| ())?;
+        let mut seen = 0u64;
         for line in text.lines() {
-            if (records.len() as u64) >= expected {
+            if seen >= seg.count {
                 return Err(());
             }
-            let Ok(rec) = serde_json::from_str::<SpillRecord>(line) else {
-                return Err(());
-            };
-            records.push(rec);
+            visit(serde_json::from_str::<SpillRecord>(line).map_err(|_| ())?);
+            seen += 1;
         }
-        if (records.len() as u64) != expected {
-            return Err(());
-        }
-        Ok(records)
+        (seen == seg.count).then_some(()).ok_or(())
     }
 
     fn expire_segment_records(&mut self, index: usize) -> Result<(), ()> {
-        let records = self.read_segment_records(index)?;
-        for (cap, _, _) in records {
-            self.record_expired_entry(cap.ticket, cap.generation);
+        let mut pairs = Vec::with_capacity(self.segments[index].count as usize);
+        self.visit_segment_records(index, |(cap, _, _)| {
+            pairs.push((cap.ticket, cap.generation));
+        })?;
+        for (ticket, generation) in pairs {
+            self.expired.insert(ticket, generation);
         }
         Ok(())
     }
 
-    fn spill_to_disk(&mut self, entry: &Abandoned) {
-        let ticket = entry.capability.ticket;
-        let generation = entry.capability.generation;
-        self.spill_seq = self.spill_seq.saturating_add(1);
-        let seq = self.spill_seq;
-        let half_cap = (self.disk_cap_bytes / 2).max(1);
-        let Ok(mut line) = serde_json::to_vec(&(&entry.capability, Some(&entry.why), seq)) else {
-            self.record_lost_entry(ticket, generation, seq);
-            return;
-        };
-        line.push(b'\n');
-        if (line.len() as u64) > half_cap {
-            // Preserve chronological newest-record ordering by writing a compact
-            // Oversized tombstone (`(cap, None, seq)`) into the spill ring when it fits.
-            let Ok(mut tomb) =
-                serde_json::to_vec(&(&entry.capability, Option::<&api::Requested>::None, seq))
-            else {
-                self.record_lost_entry(ticket, generation, seq);
-                return;
-            };
-            tomb.push(b'\n');
-            if (tomb.len() as u64) > half_cap {
-                self.record_lost_entry(ticket, generation, seq);
-                return;
-            }
-            line = tomb;
-        }
-        let line_len = line.len() as u64;
-        if !self.ensure_spill() {
-            self.record_lost_entry(ticket, generation, seq);
-            return;
-        }
+    fn append_spill(&mut self, half_cap: u64, ticket: Ticket, generation: u64) -> Result<(), ()> {
+        let line_len = self.spill_buf.len() as u64;
         if self.segments[self.active_segment].bytes + line_len > half_cap {
             let next = 1 - self.active_segment;
-            if self.expire_segment_records(next).is_err() {
-                self.spill_disabled = true;
-                self.record_lost_entry(ticket, generation, seq);
-                return;
-            }
-            let next_name = Self::segment_name(next);
-            let removed = {
-                let spill = self.spill.as_ref().expect("spill initialized");
-                match unlinkat(&spill.dir_fd, next_name, AtFlags::empty()) {
-                    Ok(()) | Err(Errno::NOENT) => true,
-                    Err(_) => false,
-                }
-            };
-            if !removed {
-                self.spill_disabled = true;
-                self.record_lost_entry(ticket, generation, seq);
-                return;
-            }
-            self.segments[next] = SegmentStats::default();
+            self.expire_segment_records(next)?;
+            self.segments[next] = Segment::default();
             self.active_segment = next;
         }
-        let active_name = Self::segment_name(self.active_segment);
-        let prev_bytes = self.segments[self.active_segment].bytes;
-        let spill = self.spill.as_ref().expect("spill initialized");
-        let flags = OFlags::WRONLY
-            | OFlags::CREATE
-            | OFlags::APPEND
-            | OFlags::NOFOLLOW
-            | OFlags::CLOEXEC
-            | OFlags::NONBLOCK;
-        let Ok(fd) = openat(
-            &spill.dir_fd,
-            active_name,
-            flags,
-            Mode::from_bits_truncate(0o600),
-        ) else {
-            self.spill_disabled = true;
-            self.record_lost_entry(ticket, generation, seq);
-            return;
-        };
-        let is_regular = fstat(&fd)
-            .map(|st| FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
-            .unwrap_or(false);
-        if !is_regular {
-            self.spill_disabled = true;
-            self.record_lost_entry(ticket, generation, seq);
-            return;
-        }
-        let mut file = File::from(fd);
-        if file.write_all(&line).is_err() {
-            let _ = file.set_len(prev_bytes);
-            self.spill_disabled = true;
-            self.record_lost_entry(ticket, generation, seq);
-            return;
-        }
         let seg = &mut self.segments[self.active_segment];
+        let prev_bytes = seg.bytes;
+        let slot = &mut seg.file;
+        let file = match slot {
+            Some(file) => file,
+            None => slot.insert(tempfile::tempfile().map_err(|_| ())?),
+        };
+        if file.seek(SeekFrom::End(0)).map_err(|_| ())? != prev_bytes {
+            return Err(());
+        }
+        if file.write_all(&self.spill_buf).is_err() {
+            let _ = file.set_len(prev_bytes);
+            return Err(());
+        }
         seg.bytes += line_len;
         seg.count += 1;
         seg.pairs.insert(&expired_pair_key(ticket, generation));
+        Ok(())
+    }
+
+    fn encode_spill_line(&mut self, entry: &Abandoned, half_cap: u64) -> Result<(), ()> {
+        // An oversized entry still needs a tombstone to supersede older generations.
+        for why in [Some(&entry.why), None] {
+            self.spill_buf.clear();
+            let record = (&entry.capability, why, self.spill_seq);
+            serde_json::to_writer(&mut self.spill_buf, &record).map_err(|_| ())?;
+            self.spill_buf.push(b'\n');
+            if self.spill_buf.len() as u64 <= half_cap {
+                return Ok(());
+            }
+        }
+        Err(())
+    }
+
+    fn spill_to_disk(&mut self, entry: &Abandoned) {
+        let (ticket, generation) = (entry.capability.ticket, entry.capability.generation);
+        self.spill_seq = self.spill_seq.saturating_add(1);
+        let half_cap = self.disk_cap_bytes / 2;
+        let encoded = !self.spill_disabled && self.encode_spill_line(entry, half_cap).is_ok();
+        if encoded {
+            self.spill_disabled = self.append_spill(half_cap, ticket, generation).is_err();
+        }
+        if !encoded || self.spill_disabled {
+            self.last_lost_seq = self.spill_seq;
+            self.lost.insert(ticket, generation);
+        }
+        if self.spill_buf.capacity() > 64 * 1024 {
+            self.spill_buf = Vec::new();
+        }
     }
 
     fn scan_spill(&self, ticket: Ticket, generation: Option<u64>) -> SpillScan {
@@ -661,45 +494,36 @@ impl AbandonedStore {
             Full(api::Requested, u64),
             Oversized(u64),
         }
-        if self.spill.is_none() {
-            return SpillScan::Absent;
-        }
         let older = 1 - self.active_segment;
         let newer = self.active_segment;
         let mut best: Option<BestMatch> = None;
         let mut best_segment: Option<usize> = None;
-        let mut older_error = false;
-        let mut newer_error = false;
+        let mut failed = [false; 2];
         for index in [older, newer] {
             if self.segments[index].count == 0 {
                 continue;
             }
-            let Ok(records) = self.read_segment_records(index) else {
-                if index == newer {
-                    newer_error = true;
-                } else {
-                    older_error = true;
-                }
-                continue;
-            };
-            for (cap, why, seq) in records {
-                if cap.ticket != ticket {
-                    continue;
-                }
-                if generation.is_none_or(|want| cap.generation == want) {
-                    best = Some(match why {
-                        Some(why) => BestMatch::Full(why, seq),
-                        None => BestMatch::Oversized(seq),
-                    });
-                    best_segment = Some(index);
-                }
+            let mut seg_best = None;
+            if self
+                .visit_segment_records(index, |(cap, why, seq)| {
+                    if cap.ticket == ticket && generation.is_none_or(|want| cap.generation == want)
+                    {
+                        seg_best = Some(match why {
+                            Some(why) => BestMatch::Full(why, seq),
+                            None => BestMatch::Oversized(seq),
+                        });
+                    }
+                })
+                .is_err()
+            {
+                failed[index] = true;
+            } else if seg_best.is_some() {
+                best = seg_best;
+                best_segment = Some(index);
             }
         }
-        // Accept a match only when its segment decoded completely without error and,
-        // if matched in the older segment while the newer segment errored, retained
-        // metadata proves the newer segment cannot contain a superseding record.
-        let matched_segment_errored = (best_segment == Some(newer) && newer_error)
-            || (best_segment == Some(older) && older_error);
+        let (older_error, newer_error) = (failed[older], failed[newer]);
+        // An unreadable newer segment can hide a replacement for the older match.
         let newer_may_supersede = best_segment == Some(older)
             && newer_error
             && match generation {
@@ -708,7 +532,7 @@ impl AbandonedStore {
                     .pairs
                     .contains(&expired_pair_key(ticket, gen)),
             };
-        if best.is_some() && (matched_segment_errored || newer_may_supersede) {
+        if newer_may_supersede {
             return SpillScan::Error;
         }
         match best {
@@ -763,6 +587,19 @@ mod tests {
                 }),
             },
         }
+    }
+
+    #[test]
+    fn replacing_a_surviving_generation_after_eviction_keeps_the_new_record() {
+        let mut store = AbandonedStore::new(2, DISK_CAP_BYTES);
+        store.insert(make_entry(7, 1, "first"));
+        store.insert(make_entry(7, 2, "old"));
+        store.insert(make_entry(8, 1, "other"));
+        let fresh = make_entry(7, 2, "fresh");
+        store.insert(fresh.clone());
+        let expected = AbandonedLookup::Found(Box::new(fresh.why));
+        assert_eq!(store.lookup_why(7, Some(2)), expected);
+        assert_eq!(store.lookup_why(7, None), expected);
     }
 
     #[test]
@@ -866,10 +703,7 @@ mod tests {
         store.insert(make_entry(8, 3, "c"));
         assert_eq!(store.active_segment, 1);
         assert!(store.segments[0].count >= 1 && store.segments[1].count >= 1);
-        // Remove the newer segment out from under the spill directory to simulate read loss.
-        let spill = store.spill.as_ref().unwrap();
-        let newer_name = AbandonedStore::segment_name(store.active_segment);
-        unlinkat(&spill.dir_fd, newer_name, AtFlags::empty()).unwrap();
+        store.segments[store.active_segment].file = None;
         // Exact lookup for older generation still succeeds from intact older segment.
         assert!(matches!(
             store.lookup_why(7, Some(1)),
@@ -882,6 +716,16 @@ mod tests {
             store.lookup_why(7, Some(2)),
             AbandonedLookup::SpillUnreadable
         );
+    }
+
+    #[test]
+    fn a_failed_spill_releases_its_large_buffer() {
+        let mut store = AbandonedStore::new(1, 2);
+        store.insert(make_entry(7, 1, &"x".repeat(128 * 1024)));
+        store.insert(make_entry(8, 1, "next"));
+        assert_eq!(store.lookup_why(7, None), AbandonedLookup::SpillUnreadable);
+        let retained = store.spill_buf.capacity();
+        assert!(retained <= 64 * 1024, "retained {retained} bytes");
     }
 
     #[test]
@@ -943,10 +787,7 @@ mod tests {
             assert_eq!(store.segments[0].count, 2);
             assert_eq!(store.segments[1].count, 1);
 
-            // Corrupt/remove the newer segment holding the superseding (7, 1) entry.
-            let spill = store.spill.as_ref().unwrap();
-            let newer_name = AbandonedStore::segment_name(store.active_segment);
-            unlinkat(&spill.dir_fd, newer_name, AtFlags::empty()).unwrap();
+            store.segments[store.active_segment].file = None;
 
             // Qualified lookup for (7, 1) must NOT silently return the stale record from segment 0.
             assert_eq!(
@@ -968,9 +809,7 @@ mod tests {
         store.insert(make_entry(11, 1, "first"));
         store.insert(make_entry(12, 1, "second"));
         assert_eq!(store.segments[0].count, 1);
-        let spill = store.spill.as_ref().unwrap();
-        let path = spill.path.join(AbandonedStore::segment_name(0));
-        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let f = store.segments[0].file.as_mut().unwrap();
         f.write_all(b"extra-tampered-bytes\n").unwrap();
         assert_eq!(
             store.lookup_why(11, Some(1)),

@@ -10,7 +10,7 @@ trait Encode {
 macro_rules! integers {
     ($($ty:ty),*) => {$(
         impl Encode for $ty {
-            fn encode(&self,out:&mut Vec<u8>){out.extend(self.to_le_bytes())}
+            fn encode(&self,out:&mut Vec<u8>){out.extend_from_slice(&self.to_le_bytes())}
         }
     )*};
 }
@@ -33,17 +33,29 @@ macro_rules! ids {
     )*};
 }
 ids!(
-    SpaceId,
     FragmentId,
-    ExclusionSpaceId,
     LinesId,
-    BreakTokenId,
-    EstimateRevision,
     Epoch,
     EnvRevision,
     Definite,
     BreakRules
 );
+macro_rules! got {
+    ($($ty:ty),*) => {$(
+        impl Encode for $ty {
+            fn encode(&self,out:&mut Vec<u8>){self.get().encode(out)}
+        }
+    )*};
+}
+got!(ExclusionSpaceId, BreakTokenId, EstimateRevision);
+impl Encode for SpaceId {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.name()
+            .expect("a canonical space is a name")
+            .0
+            .encode(out)
+    }
+}
 impl<T: Encode> Encode for Option<T> {
     fn encode(&self, out: &mut Vec<u8>) {
         self.is_some().encode(out);
@@ -52,7 +64,7 @@ impl<T: Encode> Encode for Option<T> {
         }
     }
 }
-impl<T: Encode> Encode for alloc::boxed::Box<T> {
+impl<T: Encode> Encode for alloc::rc::Rc<T> {
     fn encode(&self, out: &mut Vec<u8>) {
         (**self).encode(out)
     }
@@ -69,6 +81,11 @@ impl<T: Encode> Encode for [T] {
         for v in self {
             v.encode(out)
         }
+    }
+}
+impl<T: Encode, const N: usize> Encode for [T; N] {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.as_slice().encode(out)
     }
 }
 impl<T: Encode> Encode for Vec<T> {
@@ -120,10 +137,11 @@ record!(OutOfFlow {
 record!(StaticPositionRect { size, align });
 record!(PositioningContainer {
     padding_box,
-    writing
+    writing,
+    scrolls
 });
 record!(ExclusionRect { rect, side });
-record!(ExclusionSpace { rects });
+record!(ExclusionSpace { rects, bands_from });
 record!(PlacedChild { offset, fragment });
 record!(ConstraintSpace {
     available,
@@ -136,6 +154,10 @@ record!(ConstraintSpace {
     ignore_own_bounds,
     layout_root,
     new_formatting_context,
+    late_block,
+    leading_margin_only,
+    margin_origin,
+    adjoining_floats,
     margin_strut,
     bfc_offset,
     clearance_floor,
@@ -202,6 +224,7 @@ impl Encode for Available {
 }
 impl Encode for ChildList {
     fn encode(&self, out: &mut Vec<u8>) {
+        out.reserve(8 + self.len() * 12);
         (self.len() as u64).encode(out);
         for v in self.iter() {
             v.encode(out)
@@ -276,7 +299,14 @@ impl Encode for alloc::rc::Rc<Vec<LineRecord>> {
 }
 impl CanonicalTree {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let kids: usize = self.fragments.iter().map(|f| f.children.len()).sum();
+        let cap = 64
+            + self.fragments.len() * 121
+            + kids * 12
+            + self.spaces.len() * 56
+            + self.exclusions.len() * 24
+            + self.lines.len() * 64;
+        let mut out = Vec::with_capacity(cap);
         self.encode(&mut out);
         out
     }
@@ -348,7 +378,21 @@ record!(LayoutReceipt {
 impl LayoutReceipt {
     /// Encode both roots and every operation in delivery order.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
+        // Allow for both baselines and the lines id. Only scrollports need two more rects.
+        let geometry_bound = |g: &Geometry| 72 + 32 * usize::from(g.scroll.is_some());
+        // The header includes an optional base root. Each tag and scene key take 13 bytes.
+        let header = 13 + 4 * usize::from(self.base_root.is_some());
+        let capacity = self.ops.iter().fold(header, |size, op| {
+            size + 13
+                + match op {
+                    ReceiptOp::Remove { .. } => 0,
+                    ReceiptOp::Reorder { .. } => 8,
+                    ReceiptOp::Replace { parent, .. } => 9 + 12 * usize::from(parent.is_some()),
+                    ReceiptOp::Update { geometry, .. } => geometry_bound(geometry),
+                    ReceiptOp::Insert { record, .. } => 29 + geometry_bound(&record.geometry),
+                }
+        });
+        let mut bytes = Vec::with_capacity(capacity);
         self.encode(&mut bytes);
         bytes
     }

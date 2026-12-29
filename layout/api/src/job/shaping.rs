@@ -113,17 +113,26 @@ impl<T: LayoutTree> LayoutJob<T> {
         self.state.arena.with_lines(id, read)
     }
 
+    fn reset_frame_shaping(&self, frame: &mut ActiveFrame, cap: usize) {
+        if frame.shaping.len() <= 8 {
+            frame.shaping.clear();
+        } else {
+            self.state
+                .arena
+                .retire_values(core::mem::take(&mut frame.shaping));
+        }
+        frame.shaping.reserve(cap);
+    }
+
     /// Resolve a `FrameStep::Shape` synchronously through the session-local shaper.
     /// Returns `false` when no shaper is linked so callers emit `UnlinkedSolver("shaping")`.
     pub(crate) fn shape_sync(&mut self, w: &mut Work, inputs: Vec<(NodeKey, ShapeInput)>) -> bool {
-        let Some(shaper) = self.state.shaper.as_mut() else {
+        if self.state.shaper.is_none() {
             return false;
-        };
+        }
         let frame = w.stack.last_mut().unwrap();
-        self.state
-            .arena
-            .retire_values(core::mem::take(&mut frame.shaping));
-        frame.shaping.reserve(inputs.len());
+        self.reset_frame_shaping(frame, inputs.len());
+        let shaper = self.state.shaper.as_mut().unwrap();
         let serial = self.state.serial;
         for (_, input) in inputs {
             let req = input.request();
@@ -136,7 +145,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                     .ok_or(ShapeFailure::InvalidReply)
             };
             if result.is_err() {
-                frame.provisional = Some(EstimateRevision(serial));
+                frame.provisional = Some(EstimateRevision::new(serial));
             }
             frame.shaping.push(result);
         }
@@ -145,12 +154,9 @@ impl<T: LayoutTree> LayoutJob<T> {
 
     pub(super) fn start_post(&mut self, w: &mut Work, inputs: Vec<(NodeKey, ShapeInput)>) {
         let frame = w.stack.last_mut().unwrap();
-        self.state
-            .arena
-            .retire_values(core::mem::take(&mut frame.shaping));
+        self.reset_frame_shaping(frame, inputs.len());
         w.requested = inputs.len();
         w.received = 0;
-        frame.shaping.reserve(inputs.len());
         w.posting = Some(Box::new(Posting {
             batch: ShapeBatch {
                 requests: Vec::with_capacity(inputs.len()),
@@ -186,7 +192,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             if comparing.is_none() {
                 if !input.request().is_valid() {
                     shaping.push(Err(ShapeFailure::InvalidReply));
-                    frame.provisional = Some(EstimateRevision(self.state.serial));
+                    frame.provisional = Some(EstimateRevision::new(self.state.serial));
                     w.received += 1;
                     continue;
                 }
@@ -268,7 +274,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             .is_empty()
             .then(|| w.posting.take().unwrap().finish(self.state.serial, tables))
     }
-    /// Public for tests and the corpus: no product lays out outside a turn.
+    /// For the build-time bake, tests and the corpus: a running product lays out in turns.
     pub fn deliver_shaping(
         &mut self,
         ticket: ShapeTicket,
@@ -411,7 +417,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                 .last_mut()
                 .unwrap();
             if result.is_err() {
-                frame.provisional = Some(EstimateRevision(self.state.serial));
+                frame.provisional = Some(EstimateRevision::new(self.state.serial));
             }
             frame.shaping[index] = result;
         }
@@ -426,3 +432,44 @@ impl<T: LayoutTree> LayoutJob<T> {
         Poll::NeedsShaping(batch)
     }
 }
+
+impl JobState {
+    pub(crate) fn trim_post_burst(&mut self) -> bool {
+        let live = self.caches.len();
+        self.caches_peak = self.caches_peak.max(live);
+        if self.caches_peak >= 128
+            && (live.saturating_mul(2) < self.caches_peak
+                || self.caches_peak.saturating_sub(live) >= 256)
+        {
+            self.caches_peak = live;
+            if let Some(work) = &mut self.spare_work {
+                work.stack.shrink_to(16);
+                work.cold_obs.release();
+                work.frame_pool = Default::default();
+                work.intrinsic_memos.retire(&self.arena);
+            }
+            self.txn.scratch_answers = Default::default();
+            self.txn.scratch_heap = Default::default();
+            core::mem::take(&mut self.leaf_memos).retire(&self.arena);
+            self.memos_from = Epoch(u64::MAX);
+            self.trim_idle_shaping();
+            return true;
+        }
+        false
+    }
+
+    // Prepared paragraphs are evicted with their nodes. The shaping cache
+    // shares results across nodes and can also hold outstanding tickets.
+    pub(super) fn trim_idle_shaping(&mut self) {
+        if self.shaping.as_ref().is_some_and(|s| {
+            let tables = s.tables();
+            tables.pending.is_empty() && tables.checking.is_empty()
+        }) {
+            self.shaping.take().unwrap().close(&self.arena);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "shaping_tests.rs"]
+mod tests;

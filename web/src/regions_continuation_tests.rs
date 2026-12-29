@@ -9,6 +9,12 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
         ("const f=`before${deliver}after`;", Some("deliver")),
         ("routeGates();", Some("routeGates")),
         ("release();", Some("release")),
+        ("const run=release=>release();", None),
+        ("const run=release=>release();release();", Some("release")),
+        ("const {id=deliver}=row;", Some("deliver")),
+        ("const {deliver: receive}=row;receive();", None),
+        ("requestFor();", Some("requestFor")),
+        ("carry();", Some("carry")),
         ("schedule();", Some("schedule")),
         ("send();", Some("send")),
         ("/* deliver(); */ // routeGates();\n", None),
@@ -29,6 +35,8 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
         let document = Document {
             cold: Default::default(),
             rebind_controls: false,
+            stamp_keys: false,
+            window_baked: false,
             shape_bytes: 0,
             activation: 0..script.len(),
             view: start + "const view=".len()..start + definition.len(),
@@ -45,12 +53,10 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
             &script,
             &document,
             definition,
-            "",
             Handoff {
                 literal_build: false,
                 redirects: false,
                 timers: false,
-                covering: false,
                 keep_covering: false,
                 ..Default::default()
             },
@@ -100,7 +106,7 @@ fn seeded_region_loader_refuses_missing_and_duplicate_hooks() {
             )
             .unwrap()
             .contains(author_text));
-            for marker in ["/*region.kernel*/", "/*region.data*/"]
+            for marker in ["/*region.kernel*/", "/*region.data*/", "/*region.native*/"]
                 .into_iter()
                 .chain(source_row.map(|_| "/*region.source*/"))
                 .chain(
@@ -173,7 +179,7 @@ component App:
         .position(|region| direct_name_guard(&plan, region.subject) == Some("detail"))
         .unwrap() as u32;
     let mut selected = plan.selection();
-    selected.facts.route_arms = Some(BTreeMap::from([(SPARSE_NAME_GUARDS, 0)]));
+    selected.facts.route_arms = Some(BTreeMap::from([(SPARSE_NAME_GUARDS, 0)])).into();
     assert_eq!(selected.route_arm(guard), Some(1));
     let count = compiled
         .slots

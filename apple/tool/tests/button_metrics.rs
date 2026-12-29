@@ -1,8 +1,9 @@
 #![cfg(target_os = "macos")]
 
-use exact_apple_tool::simulator::{simctl, Simulator};
+use exact_apple_tool::simulator::{simctl_output, Simulator};
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 #[test]
 #[ignore = "requires an iOS 26 simulator and an Apple build slot"]
@@ -30,6 +31,39 @@ fn button_metrics_match_independent_controls_before_mount() {
         metrics.replace(create, &format!("Probe.didCapture()\n    {create}")),
     )
     .unwrap();
+    let date = std::fs::read_to_string(apple.join("swift/DatePicker.swift")).unwrap();
+    let configuration = tmp.path().join("DateConfiguration.swift");
+    std::fs::write(
+        &configuration,
+        date.split_once("/// Keep an empty field").unwrap().0,
+    )
+    .unwrap();
+    // The pickers of the main thread share the formatters of `PickerValue`.
+    let value = std::fs::read_to_string(apple.join("scene/PickerValue.swift")).unwrap();
+    let start = "    self.kind = kind\n";
+    assert_eq!(value.matches(start).count(), 1);
+    let picker = tmp.path().join("PickerValue.swift");
+    std::fs::write(
+        &picker,
+        value.replace(
+            start,
+            &format!("    precondition(Thread.isMainThread)\n{start}"),
+        ),
+    )
+    .unwrap();
+    let mut sources = Vec::new();
+    let mut registry = String::new();
+    exact_apple_tool::build::button_metrics::emit_snapshots(
+        &[1, 4, 7].into(),
+        &mut sources,
+        &mut registry,
+    );
+    for (name, limit) in [("reader", 0), ("extraSmall", 1), ("large", 4), ("xxxl", 7)] {
+        let size = exact_core::layout_seam::measured_button_size(3, limit);
+        registry += &format!("let {name}Key: UInt32 = {size}\n");
+    }
+    let links = tmp.path().join("Links.swift");
+    std::fs::write(&links, registry).unwrap();
     let compiled = Command::new("xcrun")
         .args([
             "--sdk",
@@ -43,8 +77,15 @@ fn button_metrics_match_independent_controls_before_mount() {
             "-target",
             &format!("{arch}-apple-ios26.0-simulator"),
         ])
+        .arg(links)
+        .arg(configuration)
+        .arg(picker)
+        .arg(apple.join("glass/DateMetrics.swift"))
+        .arg(apple.join("tool/tests/buttons/Dates.swift"))
+        .args(sources)
         .arg(apple.join("glass/ButtonConfiguration.swift"))
         .arg(apple.join("glass/ButtonEnvironment.swift"))
+        .arg(apple.join("text-size/TextSizeCategory.swift"))
         .arg(apple.join("tool/tests/buttons/Startup.swift"))
         .arg(instrumented)
         .arg(apple.join("tool/tests/buttons/Probe.swift"))
@@ -65,9 +106,25 @@ fn button_metrics_match_independent_controls_before_mount() {
             owned.id.clone()
         }
     };
-    let result = simctl(&["spawn", &id, binary.to_str().unwrap()]).unwrap();
-    println!("{result}");
-    assert!(result.contains("BUTTON_METRICS_PASSED 7938"), "{result}");
+    // A category that a view does not specify is the system's, which differs here from the default.
+    let resize = |size| {
+        let ui = ["ui", &id, "content_size", size];
+        simctl_output(&ui, Duration::from_secs(30)).unwrap();
+    };
+    resize("accessibility-extra-large");
+    // The 18,468 comparisons need about 20 s of processor time in a simulator that has just started.
+    let command = ["spawn", &id, binary.to_str().unwrap()];
+    let result = simctl_output(&command, Duration::from_secs(180)).unwrap();
+    resize("large");
+    let text = String::from_utf8_lossy(&result.stdout);
+    println!("{text}");
+    assert!(
+        result.status.success()
+            && text.contains("DATE_METRICS_PASSED 156")
+            && text.contains("BUTTON_METRICS_PASSED 18468"),
+        "{text}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 #[test]

@@ -248,9 +248,10 @@ export function readManifest(dir, name, { path, bytes } = captureManifest(dir), 
   const selected = authSchema
     ? { ...manifestSchema, properties: { ...manifestSchema.properties, auth: authSchema } }
     : manifestSchema;
-  const problems = validate(exact, selected, '', manifestSchema).filter(p => !/^host\.(ios|macos|android|linux|windows)[.:]/.test(p));
+  const problems = validate(exact, selected, '', manifestSchema).filter(p =>
+    /^host\.(ios|android)\.id:/.test(p) || !/^host\.(ios|macos|android|linux|windows)[.:]/.test(p));
   if (authSchema) {
-    for (const key of ['issuer', 'authorizationEndpoint', 'tokenEndpoint']) {
+    for (const key of ['issuer', 'authorizationEndpoint', 'tokenEndpoint', 'userInfoEndpoint', 'resource']) {
       const endpoint = parsed.auth[key];
       if (typeof endpoint === 'string' && !URL.canParse(endpoint)) {
         problems.push(`auth.${key}: use an absolute HTTPS URL or a loopback HTTP URL`);
@@ -342,13 +343,16 @@ export function validate(value, node, at, root) {
     if (!matches.length || (exactlyOne && matches.length !== 1)) problems.push(`${where}: use a value allowed by the manifest schema`);
     return problems;
   }
-  if (node.not && !validate(value, node.not, at, root).length) problems.push(`${where}: use a value allowed by the manifest schema`);
+  if (node.if && node.then && !validate(value, node.if, at, root).length) {
+    problems.push(...validate(value, node.then, at, root));
+  }
+  if (node.not && !validate(value, node.not, at, root).length) problems.push(`${where}: ${node['x-hint'] ?? 'use a value allowed by the manifest schema'}`);
   if (Object.hasOwn(node, 'const') && node.const !== value) problems.push(`${where}: expected ${JSON.stringify(node.const)}`);
   const types = node.type ? [].concat(node.type) : null;
   // A BigInt is an integer parseExactJson kept exact.
   const actual = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value === 'bigint' ? 'number' : typeof value;
   if (types && !types.includes(actual) && !(types.includes('integer') && (Number.isInteger(value) || typeof value === 'bigint'))) { problems.push(`${where}: expected ${types.join(' or ')}, got ${actual}`); return problems; }
-  if (node.enum && !node.enum.includes(value)) problems.push(`${where}: ${show(value)} is not one of ${node.enum.map(show).join(', ')}`);
+  if (node.enum && !node.enum.includes(value)) problems.push(`${where}: ${show(value)} is not one of ${node.enum.map(show).join(', ')}${node['x-hint'] ? `: ${node['x-hint']}` : ''}`);
   if (typeof value === 'string') {
     if (node.minLength != null && Array.from(value).length < node.minLength) problems.push(`${where}: shorter than ${node.minLength}`);
     if (node.pattern && !new RegExp(node.pattern).test(value)) problems.push(`${where}: ${JSON.stringify(value)} does not match ${node.pattern}${node['x-hint'] ? `: ${node['x-hint']}` : ''}`);

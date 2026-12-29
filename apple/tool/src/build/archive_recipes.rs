@@ -1,12 +1,16 @@
-#[cfg(any(unix, test))]
-fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String> {
-    rust_archive_in(target, &format!("target/skelios/{catalogue}"), package)
-}
+// Both flavors use Cargo's release profile. Only development hosts select this fact.
+const IOS_DEVELOPMENT: &str = "exact_ios_development";
+/// Layout without the distances of SwiftUI's stacks, for a plan that asks for none.
+const NO_SYSTEM_SPACING: &str = "exact_no_system_spacing";
 
 fn rust_archive_in(target: &str, directory: &str, package: &str) -> Vec<String> {
+    let mut args = strings(&["rustc", "--locked"]);
+    args.extend(staticlib_args(target, directory, package));
+    args
+}
+
+fn staticlib_args(target: &str, directory: &str, package: &str) -> Vec<String> {
     strings(&[
-        "rustc",
-        "--locked",
         "-p",
         package,
         "--release",
@@ -22,116 +26,136 @@ fn rust_archive_in(target: &str, directory: &str, package: &str) -> Vec<String> 
     ])
 }
 
+fn cfgs<const N: usize>(flags: [(bool, &str); N]) -> impl Iterator<Item = &str> {
+    selected(flags).flat_map(|flag| ["--cfg", flag])
+}
+
 fn catalogue_flags(flags: &mut Vec<&str>, catalogue: &str, images: bool) {
-    let base_catalogue = catalogue.strip_suffix("-images").unwrap_or(catalogue);
-    let is_vectors = base_catalogue.starts_with("rust-vectors");
-    if is_vectors {
-        flags.extend(["--cfg", "exact_vectors"]);
+    let base = catalogue.strip_suffix("-images").unwrap_or(catalogue);
+    let vectors = base.starts_with("rust-vectors");
+    let admission = matches!(base, "rust-admission" | "rust-vectors-admission");
+    let native = admission || matches!(base, "rust-native" | "rust-vectors-native");
+    let typography =
+        native || images || matches!(base, "rust-typography" | "rust-vectors-typography");
+    flags.extend(cfgs([
+        (vectors, "exact_vectors"),
+        (typography, "exact_typography"),
+        (native, "exact_native"),
+        (admission, "exact_scene_admission"),
+        (images, "exact_canvas_images"),
+        (images && vectors, "exact_vector_images"),
+    ]));
+}
+
+fn shipping(target: &str, development: bool) -> bool {
+    !development && (target == "aarch64-apple-ios" || target.ends_with("-apple-darwin"))
+}
+
+// Both flavors use Cargo's release profile. Only shipping archives trade
+// extra code generation time for a smaller executable (LLP 1258.002 D3).
+fn release_size_flags(target: &str, development: bool) -> &'static [&'static str] {
+    const FLAGS: &[&str] = &["-Cpasses=mergefunc", "-Cllvm-args=-mergefunc-use-aliases"];
+    if shipping(target, development) {
+        FLAGS
+    } else {
+        &[]
     }
-    match base_catalogue {
-        "rust-admission" | "rust-vectors-admission" => flags.extend([
-            "--cfg",
-            "exact_typography",
-            "--cfg",
-            "exact_native",
-            "--cfg",
-            "exact_scene_admission",
-        ]),
-        "rust-native" | "rust-vectors-native" => {
-            flags.extend(["--cfg", "exact_typography", "--cfg", "exact_native"])
-        }
-        "rust-typography" | "rust-vectors-typography" => {
-            flags.extend(["--cfg", "exact_typography"])
-        }
-        _ if images => flags.extend(["--cfg", "exact_typography"]),
-        _ => {}
+}
+
+/// A shipping archive compiles the standard library without its backtraces. The app aborts on a
+/// panic, and a crash report takes its names from the debug symbols (LLP 1190 C8).
+fn push_own_std(args: &mut Vec<String>, target: &str, development: bool) {
+    if shipping(target, development) {
+        args.extend(strings(&catalogue::OWN_STD));
     }
-    if images {
-        flags.extend(["--cfg", "exact_canvas_images"]);
-        if is_vectors {
-            flags.extend(["--cfg", "exact_vector_images"]);
-        }
+}
+
+/// A development host for the Simulator or this Mac leaves out whole-program optimization, which
+/// takes much of its first build. Each crate keeps its `opt-level`, so the app stays quick to try.
+fn push_quick(args: &mut Vec<String>, quick: bool) {
+    for value in ["lto=\"off\"", "codegen-units=16"].iter().filter(|_| quick) {
+        args.extend(["--config".into(), format!("profile.release.{value}")]);
     }
 }
 
 fn push_rustflags(args: &mut Vec<String>, flags: &[&str]) {
     if !flags.is_empty() {
-        args.push("--config".into());
-        args.push(format!("build.rustflags=['{}']", flags.join("','")));
+        args.extend([
+            "--config".into(),
+            format!("build.rustflags=['{}']", flags.join("','")),
+        ]);
     }
 }
 
-#[cfg(test)]
-#[test]
-fn both_sdk_catalogues_declare_fifty_archives() {
-    assert_eq!(archive_recipes(true).len(), 50, "simulator");
-    assert_eq!(archive_recipes(false).len(), 50, "device");
+fn session_readers(
+    [field_defaults, functions, live_reads, system_spacing, rereads, timeouts, scalars, date_styles,
+     route_results, shared_answers, send_keys]: [bool; 11],
+) -> Vec<&'static str> {
+    cfgs([
+        (true, "exact_literal_timers"),
+        (!field_defaults, "exact_no_field_defaults"),
+        (!functions, "exact_no_functions"),
+        (!live_reads, "exact_no_live_reads"),
+        (!system_spacing, NO_SYSTEM_SPACING),
+        (!rereads, "exact_no_rereads"),
+        (!timeouts, "exact_no_timeouts"),
+        (!scalars, "exact_no_count_scalars"),
+        (!date_styles, "exact_no_date_styles"),
+        (!route_results, "exact_no_route_results"),
+        (!shared_answers, "exact_no_shared_answers"),
+        (!send_keys, "exact_no_send_keys"),
+    ])
+    .collect()
 }
 
 #[cfg(any(unix, test))]
 fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
-    let mut recipes = vectors::archive_recipes(simulator);
+    let mut recipes = Vec::new();
     let target = catalogue::target(simulator);
-    let mut args = rust_archive_args(target, "rust", "exact-apple-session");
-    let mut typography_args = args.clone();
-    let directory = typography_args
-        .iter_mut()
-        .find(|arg| arg.as_str() == "target/skelios/rust")
-        .unwrap();
-    *directory = "target/skelios/rust-typography".into();
-    typography_args.extend(strings(&[
-        "--config",
-        "build.rustflags=['--cfg','exact_typography']",
-    ]));
-    let mut native_args = typography_args.clone();
-    *native_args
-        .iter_mut()
-        .find(|a| a.as_str() == "target/skelios/rust-typography")
-        .unwrap() = "target/skelios/rust-native".into();
-    *native_args.last_mut().unwrap() =
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']".into();
-    let mut admission_args = native_args.clone();
-    *admission_args
-        .iter_mut()
-        .find(|a| a.as_str() == "target/skelios/rust-native")
-        .unwrap() = "target/skelios/rust-admission".into();
-    *admission_args.last_mut().unwrap() =
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
-    for mut args in [native_args, admission_args] {
-        for package in [
-            "transport",
-            "session",
-            "images",
-            "inputs",
-            "image-reports",
-            "shown",
-            "images-shown",
-        ] {
-            args[3] = format!("exact-apple-{package}");
-            recipes.push(args.clone());
+    let mut add = |catalogue: &str, packages: &[&str]| {
+        let mut flags = Vec::new();
+        catalogue_flags(&mut flags, catalogue, false);
+        if catalogue.ends_with("-images") {
+            flags.extend(["--cfg", "exact_vector_images"]);
         }
+        let directory = format!("target/skelios/{catalogue}");
+        for &package in packages {
+            let mut args = rust_archive_in(target, &directory, &format!("exact-apple-{package}"));
+            if catalogue == "rust" && package == "session" {
+                let fixed: Vec<_> = cfgs([
+                    (true, "exact_core_product"),
+                    (true, "exact_core_no_std"),
+                    (true, "exact_text_root"),
+                ])
+                .collect();
+                push_rustflags(&mut args, &fixed);
+            } else {
+                push_rustflags(&mut args, &flags);
+            }
+            push_rustflags(&mut args, &session_readers([false; 11]));
+            push_rustflags(&mut args, release_size_flags(target, false));
+            push_own_std(&mut args, target, false);
+            recipes.push(args);
+        }
+    };
+    let vectors = ["vectors", "image-reports", "images-shown"];
+    for suffix in ["", "-typography", "-native", "-admission"] {
+        let catalogue = format!("rust-vectors{suffix}");
+        add(&catalogue, &vectors);
+        add(&format!("{catalogue}-images"), &vectors);
     }
-    for package in [
-        "session",
-        "images",
-        "image-reports",
-        "shown",
-        "images-shown",
-    ] {
-        typography_args[3] = format!("exact-apple-{package}");
-        recipes.push(typography_args.clone());
-    }
-    for package in [
-        "images",
-        "inputs",
+    let native = [
         "transport",
+        "inputs",
         "session",
+        "images",
         "image-reports",
         "shown",
         "images-shown",
-    ] {
-        args[3] = format!("exact-apple-{package}");
-        recipes.push(args.clone());
-    }
+    ];
+    add("rust-native", &native);
+    add("rust-admission", &native);
+    add("rust-typography", &native[2..]);
+    add("rust", &native);
     recipes
 }

@@ -13,25 +13,32 @@ pub mod handles;
 pub mod lease;
 mod reply;
 pub mod streams;
+mod validation;
 pub mod views;
 
 #[cfg(test)]
 mod tests;
 
 pub use bytes::ByteArgs;
+pub use reply::{DoorCallOutcome, Woken};
+pub use validation::validate_json_value;
+use validation::{validate_json_value_with_index, validate_operation_args};
 
 use exact_engine_api::{DurableCompletion, Recovery};
 use exact_grants::{Origin, PathPrefix};
+use exact_module_schema::local::{PROCESS_RUN, PROGRAM};
 use exact_module_schema::support::{DeclaredSupportStatus, HostSupportTable};
 use exact_module_schema::{
-    effective_resources, ActivationKind, ExecutionAffinity, GrantSpec, ModuleSchema, OperationDecl,
-    RecoveryKind, ResponsePredicate, Target, TypeRef, ViewReplayPolicy,
+    ActivationKind, ExecutionAffinity, GrantSpec, ModuleSchema, RecoveryKind, ResponsePredicate,
+    Target, ViewReplayPolicy,
 };
 use handles::{HandleId, HandleTable};
 use lease::{Admission, HostCoordinatorRegistry, LeaseId, LeaseManager};
+use reply::{CompactIdSet, SchemaIndex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use views::{
     DiscardedViewCommand, PublishedSnapshots, ViewCommandGate, ViewCommandIntent, ViewIncarnation,
 };
@@ -137,6 +144,10 @@ pub enum DoorError {
     },
     GrantDenied {
         capability: String,
+    },
+    ProgramDenied {
+        capability: String,
+        program: String,
     },
     PathScopeDenied {
         capability: String,
@@ -292,6 +303,8 @@ pub struct SessionGrants {
     pub capabilities: BTreeSet<String>,
     pub path_prefixes: BTreeMap<String, Vec<PathPrefix>>,
     pub url_origins: BTreeMap<String, Vec<Origin>>,
+    /// What a call that requires `process.run` may start.
+    pub programs: BTreeSet<String>,
 }
 
 impl SessionGrants {
@@ -320,11 +333,26 @@ impl SessionGrants {
     ) -> Result<(), DoorError> {
         match spec {
             GrantSpec::Capability { name } => {
-                if self.capabilities.contains(name) {
+                if !self.capabilities.contains(name) {
+                    return Err(DoorError::GrantDenied {
+                        capability: name.clone(),
+                    });
+                }
+                if name != PROCESS_RUN {
+                    return Ok(());
+                }
+                let program = args.get(PROGRAM).and_then(Json::as_str).ok_or_else(|| {
+                    DoorError::InvalidArgument {
+                        field: PROGRAM.into(),
+                        reason: "expected program name for granted scope check".into(),
+                    }
+                })?;
+                if self.programs.contains(program) {
                     Ok(())
                 } else {
-                    Err(DoorError::GrantDenied {
+                    Err(DoorError::ProgramDenied {
                         capability: name.clone(),
+                        program: program.into(),
                     })
                 }
             }
@@ -408,6 +436,7 @@ pub struct ModuleDoor {
     next_busy_token: u64,
     next_durable_op_id: u64,
     schemas: BTreeMap<String, ModuleSchema>,
+    schema_indices: BTreeMap<String, SchemaIndex>,
     support_table: HostSupportTable,
     bindings: BTreeMap<String, PackageSessionBinding>,
     grants: SessionGrants,
@@ -416,12 +445,12 @@ pub struct ModuleDoor {
     pub snapshots: PublishedSnapshots,
     pub handles: HandleTable,
     pending_calls: BTreeMap<u64, PendingCall>,
-    resolved_calls: BTreeSet<u64>,
+    resolved_calls: CompactIdSet,
     active_busy: BTreeMap<u64, String>,
     deferred_boot_roots: Vec<(String, String)>,
-    started_roots: BTreeSet<(String, String)>,
+    started_roots: BTreeMap<String, BTreeSet<String>>,
     durable_results: BTreeMap<String, DurableCompletion>,
-    response_predicates: BTreeMap<(String, String), Vec<ResponsePredicate>>,
+    response_predicates: BTreeMap<String, BTreeMap<String, Vec<ResponsePredicate>>>,
     trace: Vec<DoorTraceEvent>,
     /// Optional seeded defect switch for tests (`#[cfg(test)]` only).
     #[cfg(test)]
@@ -444,10 +473,14 @@ impl ModuleDoor {
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-        let schema_map = schemas
-            .into_iter()
-            .map(|s| (s.package_id.clone(), s))
-            .collect();
+        let mut schema_map = BTreeMap::new();
+        let mut schema_indices = BTreeMap::new();
+        for s in schemas {
+            let idx = SchemaIndex::build(&s);
+            let pkg = s.package_id.clone();
+            schema_indices.insert(pkg.clone(), idx);
+            schema_map.insert(pkg, s);
+        }
         Ok(Self {
             session_id,
             generation,
@@ -458,6 +491,7 @@ impl ModuleDoor {
             next_busy_token: 0,
             next_durable_op_id: 0,
             schemas: schema_map,
+            schema_indices,
             support_table,
             bindings: BTreeMap::new(),
             grants,
@@ -466,10 +500,10 @@ impl ModuleDoor {
             snapshots: PublishedSnapshots::default(),
             handles: HandleTable::default(),
             pending_calls: BTreeMap::new(),
-            resolved_calls: BTreeSet::new(),
+            resolved_calls: CompactIdSet::default(),
             active_busy: BTreeMap::new(),
             deferred_boot_roots: Vec::new(),
-            started_roots: BTreeSet::new(),
+            started_roots: BTreeMap::new(),
             durable_results: BTreeMap::new(),
             response_predicates: BTreeMap::new(),
             trace: Vec::new(),
@@ -501,7 +535,7 @@ impl ModuleDoor {
             for slice in &linked_slices {
                 if let Some(row) =
                     self.support_table
-                        .lookup(package_id, provider, slice, self.target)
+                        .lookup_sorted(package_id, provider, slice, self.target)
                 {
                     if matches!(row.status, DeclaredSupportStatus::DeclaredRefusal { .. }) {
                         return Err(DoorError::ProviderFallbackRefused {
@@ -557,21 +591,23 @@ impl ModuleDoor {
                 permission: PermissionState::Denied,
             };
         };
-        let declared_support = match self.support_table.evaluate_declared_support(
+        let declared_support = match self.support_table.lookup_sorted(
             package_id,
             &pkg_bind.provider,
             slice,
             self.target,
-            options,
         ) {
-            Ok(()) => self
-                .support_table
-                .lookup(package_id, &pkg_bind.provider, slice, self.target)
-                .map(|r| r.status.clone())
-                .unwrap_or(DeclaredSupportStatus::DeclaredRefusal {
-                    reason: "missing support row".into(),
-                }),
-            Err(reason) => DeclaredSupportStatus::DeclaredRefusal { reason },
+            Some(row) => match HostSupportTable::evaluate_row(row, options) {
+                Ok(()) => row.status.clone(),
+                Err(reason) => DeclaredSupportStatus::DeclaredRefusal { reason },
+            },
+            None => DeclaredSupportStatus::DeclaredRefusal {
+                reason: format!(
+                    "{package_id} ({}/{slice}) is undeclared for target {}",
+                    pkg_bind.provider,
+                    self.target.as_str()
+                ),
+            },
         };
         #[cfg(test)]
         let declared_support =
@@ -588,9 +624,13 @@ impl ModuleDoor {
             .get(package_id)
             .and_then(|s| s.slice(slice))
             .is_some_and(|sl| {
-                sl.grants
-                    .iter()
-                    .all(|g| self.grants.check_spec(g, &BTreeMap::new()).is_ok())
+                sl.grants.iter().all(|g| match g {
+                    // No call names its program yet.
+                    GrantSpec::Capability { name } if name == PROCESS_RUN => {
+                        self.grants.capabilities.contains(name) && !self.grants.programs.is_empty()
+                    }
+                    _ => self.grants.check_spec(g, &BTreeMap::new()).is_ok(),
+                })
             });
         AvailabilityState {
             declared_support,
@@ -623,7 +663,10 @@ impl ModuleDoor {
                     root_id: root_id.clone(),
                 });
             } else {
-                self.started_roots.insert((pkg.clone(), root_id.clone()));
+                self.started_roots
+                    .entry(pkg.clone())
+                    .or_default()
+                    .insert(root_id.clone());
                 self.trace.push(DoorTraceEvent::ActivationStarted {
                     package_id: pkg.clone(),
                     root_id: root_id.clone(),
@@ -637,7 +680,10 @@ impl ModuleDoor {
         self.active_prewarm = false;
         let to_start = std::mem::take(&mut self.deferred_boot_roots);
         for (pkg, root_id) in &to_start {
-            self.started_roots.insert((pkg.clone(), root_id.clone()));
+            self.started_roots
+                .entry(pkg.clone())
+                .or_default()
+                .insert(root_id.clone());
             self.trace.push(DoorTraceEvent::ActivationStarted {
                 package_id: pkg.clone(),
                 root_id: root_id.clone(),
@@ -648,7 +694,8 @@ impl ModuleDoor {
 
     pub fn is_activation_started(&self, package_id: &str, root_id: &str) -> bool {
         self.started_roots
-            .contains(&(package_id.into(), root_id.into()))
+            .get(package_id)
+            .is_some_and(|roots| roots.contains(root_id))
     }
 
     /// Admits an operation call through the single common door before any provider executes (E2, E3, E7, E11, E12).
@@ -748,16 +795,16 @@ impl ModuleDoor {
             .ok_or_else(|| DoorError::Unlinked {
                 package_id: package_id.into(),
                 slice: "*".into(),
-            })?
-            .clone();
-        let op = schema
-            .operations
-            .iter()
-            .find(|o| o.name == operation_name)
+            })?;
+        let index = &self.schema_indices[package_id];
+        let pre = index
+            .ops
+            .get(operation_name)
             .ok_or_else(|| DoorError::InvalidArgument {
                 field: "operation".into(),
                 reason: format!("unknown operation {operation_name:?} in {package_id}"),
             })?;
+        let op = &schema.operations[pre.op_idx];
 
         if from_owner_sync && op.affinity == ExecutionAffinity::Main {
             return Err(DoorError::SyncMainCallRefused {
@@ -771,18 +818,38 @@ impl ModuleDoor {
             .ok_or_else(|| DoorError::Unlinked {
                 package_id: package_id.into(),
                 slice: op.slice.clone(),
-            })?
-            .clone();
+            })?;
 
         // 1. Declared support (immutable upper bound across double, fixture, real).
-        let avail = self.availability(package_id, &op.slice, &BTreeMap::new());
-        if let DeclaredSupportStatus::DeclaredRefusal { reason } = avail.declared_support {
-            return Err(DoorError::DeclaredRefusal {
-                package_id: package_id.into(),
-                reason,
-            });
+        #[cfg(test)]
+        let skip_support =
+            self.seed_allow_double_widen_support && pkg_bind.binding == Binding::Double;
+        #[cfg(not(test))]
+        let skip_support = false;
+        if !skip_support {
+            let empty_options = BTreeMap::new();
+            let support_res = match self.support_table.lookup_sorted(
+                package_id,
+                &pkg_bind.provider,
+                &op.slice,
+                self.target,
+            ) {
+                Some(row) => HostSupportTable::evaluate_row(row, &empty_options),
+                None => Err(format!(
+                    "{package_id} ({}/{}) is undeclared for target {}",
+                    pkg_bind.provider,
+                    op.slice,
+                    self.target.as_str()
+                )),
+            };
+            if let Err(reason) = support_res {
+                return Err(DoorError::DeclaredRefusal {
+                    package_id: package_id.into(),
+                    reason,
+                });
+            }
         }
-        if !avail.linked {
+        if !pkg_bind.linked_slices.contains(&op.slice) {
             return Err(DoorError::Unlinked {
                 package_id: package_id.into(),
                 slice: op.slice.clone(),
@@ -790,7 +857,7 @@ impl ModuleDoor {
         }
 
         // 2. Closure-scoped slice grants + operation parameter-scoped grants (E11).
-        if let Some(slice_decl) = schema.slice(&op.slice) {
+        if let Some(slice_decl) = pre.slice_idx.map(|i| &schema.slices[i]) {
             for g in &slice_decl.grants {
                 self.grants.check_spec(g, args)?;
             }
@@ -812,24 +879,19 @@ impl ModuleDoor {
         }
 
         // 4. Typed argument validation (range, finiteness, enum membership, max_bytes, E3).
-        validate_operation_args(&schema, op, args, bytes)?;
+        validate_operation_args(schema, Some(index), op, args, bytes)?;
 
         // 5. Globally ordered resource + OS-coordinator reservations & 4-way reentrancy (E2).
-        let resources = effective_resources(&schema, op);
-        let allowed_reentrant_ops: BTreeSet<String> = op
-            .callbacks
-            .iter()
-            .flat_map(|cb| cb.allowed_reentrant_ops.iter().cloned())
-            .collect();
-        let admission = self.leases.admit(
+        let durable = op.durable;
+        let admission = self.leases.admit_shared(
             coordinators,
             self.session_id,
             request_id,
             operation_name,
-            &resources,
+            Arc::clone(&pre.resources),
             op.contention,
             op.retain_lease_across_callbacks,
-            allowed_reentrant_ops,
+            Arc::clone(&pre.allowed_reentrant_ops),
             parent_lease,
         )?;
 
@@ -848,11 +910,11 @@ impl ModuleDoor {
             parent_lease,
             presentation_id,
         };
-        let durable_op_id = op.durable.map(|_| {
+        let durable_op_id = durable.map(|_| {
             self.next_durable_op_id += 1;
             self.next_durable_op_id
         });
-        if let (Some(op_id), Some(recovery)) = (durable_op_id, op.durable) {
+        if let (Some(op_id), Some(recovery)) = (durable_op_id, durable) {
             let rec = match recovery {
                 RecoveryKind::Idempotent => Recovery::Idempotent,
                 RecoveryKind::Unknown => Recovery::Unknown,
@@ -916,8 +978,9 @@ impl ModuleDoor {
         lease: LeaseId,
         mutated: bool,
     ) -> Vec<(u64, LeaseId)> {
-        let mut woken = Vec::new();
-        for (_, req_id, new_lease) in self.leases.release(coordinators, lease, mutated) {
+        let released = self.leases.release(coordinators, lease, mutated);
+        let mut woken = Vec::with_capacity(released.len());
+        for (_, req_id, new_lease) in released {
             if let Some(pending) = self.pending_calls.get_mut(&req_id) {
                 pending.lease = Some(new_lease);
             }
@@ -930,9 +993,14 @@ impl ModuleDoor {
     pub fn issue_callback_authority(&self, request_id: u64) -> Option<CallbackAuthority> {
         let call = self.pending_calls.get(&request_id)?;
         let retained_lease = call.lease.filter(|&l| {
-            self.schemas
+            self.schema_indices
                 .get(&call.package_id)
-                .and_then(|s| s.operations.iter().find(|o| o.name == call.operation))
+                .and_then(|idx| idx.ops.get(&call.operation))
+                .and_then(|pre| {
+                    self.schemas
+                        .get(&call.package_id)
+                        .map(|s| &s.operations[pre.op_idx])
+                })
                 .is_some_and(|o| o.retain_lease_across_callbacks)
                 && self.leases.is_active(l)
         });
@@ -1160,205 +1228,6 @@ impl ModuleDoor {
     }
 }
 
-fn validate_operation_args(
-    schema: &ModuleSchema,
-    op: &OperationDecl,
-    args: &BTreeMap<String, Json>,
-    bytes: &ByteArgs,
-) -> Result<(), DoorError> {
-    bytes::validate_byte_args(op, args, bytes)?;
-    for field in op
-        .args
-        .iter()
-        .filter(|f| !bytes.iter().any(|(n, _)| *n == f.name))
-    {
-        let Some(val) = args.get(&field.name) else {
-            if field.optional {
-                continue;
-            }
-            return Err(DoorError::InvalidArgument {
-                field: field.name.clone(),
-                reason: "missing required argument".into(),
-            });
-        };
-        if val.is_null() && field.optional {
-            continue;
-        }
-        validate_json_value(schema, &field.name, &field.ty, val)?;
-    }
-    Ok(())
-}
-
-fn validate_json_value(
-    schema: &ModuleSchema,
-    field: &str,
-    ty: &TypeRef,
-    val: &Json,
-) -> Result<(), DoorError> {
-    match ty {
-        TypeRef::Unit => Ok(()),
-        TypeRef::Bool => val
-            .as_bool()
-            .map(|_| ())
-            .ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
-                reason: "expected bool".into(),
-            }),
-        TypeRef::Int { min, max } => {
-            let n = val.as_i64().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
-                reason: "expected integer".into(),
-            })?;
-            if let Some(lo) = min {
-                if n < *lo {
-                    return Err(DoorError::InvalidArgument {
-                        field: field.into(),
-                        reason: format!("{n} is below minimum {lo}"),
-                    });
-                }
-            }
-            if let Some(hi) = max {
-                if n > *hi {
-                    return Err(DoorError::InvalidArgument {
-                        field: field.into(),
-                        reason: format!("{n} is above maximum {hi}"),
-                    });
-                }
-            }
-            Ok(())
-        }
-        TypeRef::Float { min, max } => {
-            let n = val.as_f64().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
-                reason: "expected finite number".into(),
-            })?;
-            if !n.is_finite() {
-                return Err(DoorError::InvalidArgument {
-                    field: field.into(),
-                    reason: "must be finite".into(),
-                });
-            }
-            if let Some(lo) = min {
-                if n < *lo {
-                    return Err(DoorError::InvalidArgument {
-                        field: field.into(),
-                        reason: format!("{n} is below minimum {lo}"),
-                    });
-                }
-            }
-            if let Some(hi) = max {
-                if n > *hi {
-                    return Err(DoorError::InvalidArgument {
-                        field: field.into(),
-                        reason: format!("{n} is above maximum {hi}"),
-                    });
-                }
-            }
-            Ok(())
-        }
-        TypeRef::String { max_bytes } => {
-            let s = val.as_str().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
-                reason: "expected string".into(),
-            })?;
-            if let Some(limit) = max_bytes {
-                if s.len() > *limit as usize {
-                    return Err(DoorError::InvalidArgument {
-                        field: field.into(),
-                        reason: format!("string length {} exceeds max_bytes {limit}", s.len()),
-                    });
-                }
-            }
-            Ok(())
-        }
-        TypeRef::Option { inner } => {
-            if val.is_null() {
-                Ok(())
-            } else {
-                validate_json_value(schema, field, inner, val)
-            }
-        }
-        TypeRef::List { item, max_len } => {
-            let arr = val.as_array().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
-                reason: "expected list".into(),
-            })?;
-            if let Some(limit) = max_len {
-                if arr.len() > *limit as usize {
-                    return Err(DoorError::InvalidArgument {
-                        field: field.into(),
-                        reason: format!("list length {} exceeds max_len {limit}", arr.len()),
-                    });
-                }
-            }
-            for elem in arr {
-                validate_json_value(schema, field, item, elem)?;
-            }
-            Ok(())
-        }
-        TypeRef::Named { name } => {
-            if let Some(e) = schema.enums.iter().find(|e| e.name == *name) {
-                let s = val.as_str().ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into(),
-                    reason: format!("expected enum {name} string"),
-                })?;
-                if !e.members.iter().any(|m| m == s) {
-                    return Err(DoorError::InvalidArgument {
-                        field: field.into(),
-                        reason: format!("{s:?} is not a member of enum {name}"),
-                    });
-                }
-                return Ok(());
-            }
-            if let Some(shape) = schema.shapes.iter().find(|s| s.name == *name) {
-                let obj = val.as_object().ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into(),
-                    reason: format!("expected object for shape {name}"),
-                })?;
-                for f in &shape.fields {
-                    match obj.get(&f.name) {
-                        Some(v) if !(v.is_null() && f.optional) => {
-                            validate_json_value(schema, &format!("{field}.{}", f.name), &f.ty, v)?;
-                        }
-                        None if !f.optional => {
-                            return Err(DoorError::InvalidArgument {
-                                field: format!("{field}.{}", f.name),
-                                reason: "missing required field".into(),
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                return Ok(());
-            }
-            Ok(())
-        }
-        TypeRef::Bytes { max_bytes } => {
-            let arr = val.as_array().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into(),
-                reason: "expected byte array".into(),
-            })?;
-            if let Some(limit) = max_bytes {
-                if arr.len() > *limit as usize {
-                    return Err(DoorError::InvalidArgument {
-                        field: field.into(),
-                        reason: format!("byte length {} exceeds max_bytes {limit}", arr.len()),
-                    });
-                }
-            }
-            Ok(())
-        }
-        TypeRef::Handle { .. } => {
-            val.as_u64()
-                .map(|_| ())
-                .ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into(),
-                    reason: "expected handle id".into(),
-                })
-        }
-    }
-}
-
 fn parse_origin(url: &str) -> Option<Origin> {
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
@@ -1367,14 +1236,16 @@ fn parse_origin(url: &str) -> Option<Origin> {
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h, p.parse::<u16>().ok()?),
-        None => (
-            authority,
-            match scheme.to_ascii_lowercase().as_str() {
-                "http" | "ws" => 80,
-                "https" | "wss" => 443,
-                _ => return None,
-            },
-        ),
+        None => {
+            let port = if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
+                80
+            } else if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
+                443
+            } else {
+                return None;
+            };
+            (authority, port)
+        }
     };
     Some(Origin::new(scheme, host, port))
 }

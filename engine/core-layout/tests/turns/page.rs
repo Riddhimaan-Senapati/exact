@@ -68,6 +68,7 @@ fn reclaimed(job: &mut LayoutSession) {
 
 pub fn committed(job: &mut LayoutSession, units: u32) {
     while !job.commit_txn(&mut Budget::new(units)) {}
+    job.settle();
     reclaimed(job);
 }
 
@@ -145,7 +146,8 @@ impl Page {
             tree.insert(Some(plain), sized(3., 4.));
         }
         let rows = leaves.iter().map(|&l| tree.parent(l).unwrap()).collect();
-        let job = LayoutReleases::default().into_job(1, 1, tree, solvers());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers());
+        job.share_calculations();
         let mut page = Page {
             job,
             roots: vec![
@@ -196,7 +198,7 @@ impl Page {
         drop(work);
         reclaimed(&mut self.job);
         Some(answer.map(|r| Flushed {
-            receipts: r.receipts,
+            receipts: r.receipts.to_vec(),
             retired: r.retired,
             full_roots: r.full_roots,
             short_circuits: r.short_circuits,
@@ -243,6 +245,9 @@ impl Page {
         });
         self.job
             .intern_calc_value(exact_layout::CalcValue::Linear(CalcExpression::default()));
+        let added = LayoutUnit::from_raw(64 + turn as i32);
+        let half = exact_layout::LengthValue::Percent(0.5);
+        self.job.add_length(half, added, LayoutUnit::ZERO);
     }
 
     /// Removes a box, as the driver does: to its end.

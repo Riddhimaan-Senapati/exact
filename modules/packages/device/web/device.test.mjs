@@ -108,7 +108,7 @@ async function checkSettle(create) {
   nav.onLine = true;
   conn.type = "wifi";
   conn.dispatch("change");
-  expect(await waiting).toEqual({ connection: "wifi", isInternetReachable: true, saveData: false });
+  expect(await waiting).toEqual({ connection: "wifi", isInternetReachable: true, saveData: false, revision: 1 });
   sa.destroy();
 
   const b = makeEnv({ connection: { type: "", saveData: false } });
@@ -117,12 +117,12 @@ async function checkSettle(create) {
   b.win.advanceTo(NETWORK_SETTLE_BOUND_MS - 1);
   expect(await peek(unsettled)).toBe("pending");
   b.win.advanceTo(NETWORK_SETTLE_BOUND_MS);
-  expect(await unsettled).toEqual({ connection: "unknown", isInternetReachable: null, saveData: false });
+  expect(await unsettled).toEqual({ connection: "unknown", isInternetReachable: null, saveData: false, revision: 0 });
   sb.destroy();
 
   const c = makeEnv({ onLine: true, connection: { type: "bluetooth", saveData: false } });
   const sc = create(c.env);
-  const vpn = { connection: "unknown", isInternetReachable: true, saveData: false };
+  const vpn = { connection: "unknown", isInternetReachable: true, saveData: false, revision: 1 };
   expect(await peek(sc.getNetwork())).toEqual(vpn);
   c.win.advanceTo(NETWORK_SETTLE_BOUND_MS + 100);
   expect(await peek(sc.getNetwork())).toEqual(vpn);
@@ -183,7 +183,7 @@ describe("@exact/device web adapter", () => {
     conn.dispatch("change");
     expect(seen.length).toBe(0);
     win.advanceTo(COALESCE_WINDOW_MS);
-    expect(seen).toEqual([{ connection: "ethernet", isInternetReachable: true, saveData: false }]);
+    expect(seen).toEqual([{ connection: "ethernet", isInternetReachable: true, saveData: false, revision: 3 }]);
 
     expect(win.listenerCount("online")).toBe(1);
     expect(conn.listenerCount("change")).toBe(1);
@@ -194,6 +194,42 @@ describe("@exact/device web adapter", () => {
     expect(conn.listenerCount("change")).toBe(0);
     await expect(session.getInfo()).rejects.toMatchObject({ code: "SESSION_DESTROYED" });
     await expect(session.getNetwork()).rejects.toMatchObject({ code: "SESSION_DESTROYED" });
+  });
+
+  test("arch is the browser's architecture hint, and the platform where it gives none", async () => {
+    // Every Mac's `navigator.platform` is "MacIntel", and `NavigatorUAData` has no
+    // `architecture` member: only `getHighEntropyValues` answers it.
+    const archOf = async (platform, getHighEntropyValues) => {
+      const { env } = makeEnv({ platform, onLine: true, userAgentData: { getHighEntropyValues } });
+      const session = createDeviceSession(env);
+      const { arch } = await session.getInfo();
+      session.destroy();
+      return arch;
+    };
+    const hint = (architecture) => async (names) => (names.includes("architecture") ? { architecture } : {});
+    expect(await archOf("MacIntel", hint("arm"))).toBe("aarch64");
+    expect(await archOf("Win32", hint("x86"))).toBe("x86_64");
+    expect(await archOf("MacIntel", hint(""))).toBe("x86_64");
+    expect(await archOf("MacIntel", async () => ({}))).toBe("x86_64");
+    expect(await archOf("MacIntel", () => Promise.reject(new Error("refused")))).toBe("x86_64");
+  });
+
+  test("destroy rejects all reads waiting for the same architecture hint", async () => {
+    let requests = 0;
+    const userAgentData = {
+      getHighEntropyValues() {
+        requests += 1;
+        return new Promise(() => {});
+      },
+    };
+    const { env } = makeEnv({ platform: "MacIntel", userAgentData });
+    const session = createDeviceSession(env);
+    const read = () => session.getInfo().catch((error) => error.code);
+    const reads = Promise.all([read(), read()]);
+    session.destroy();
+    await new Promise(setImmediate);
+    expect(await peek(reads)).toEqual(["SESSION_DESTROYED", "SESSION_DESTROYED"]);
+    expect(requests).toBe(1);
   });
 
   test("network reads follow the settle rule", async () => {
@@ -221,7 +257,7 @@ describe("@exact/device web adapter", () => {
       "timerHost.setTimeout(flushPending, COALESCE_WINDOW_MS)",
       "(0, timerHost.setTimeout)(flushPending, COALESCE_WINDOW_MS)",
     );
-    expect(() => runLaw(m.createDeviceSession, 1, 1)).toThrow("Illegal invocation");
+    expect(() => runLaw(m.createDeviceSession, 2, 1)).toThrow("Illegal invocation");
   });
 
   test("destroy rejects a read still waiting for the network", async () => {
@@ -232,6 +268,39 @@ describe("@exact/device web adapter", () => {
     session.destroy();
     await expect(waiting).rejects.toMatchObject({ code: "SESSION_DESTROYED" });
     expect(win.timerCount()).toBe(0);
+  });
+
+  test("networkChanges tells a reconnect from no change and ends with its reader", async () => {
+    const conn = Object.assign(makeTarget(), { type: "wifi", saveData: false });
+    const nav = { onLine: true, connection: conn };
+    const { win, env } = makeEnv(nav);
+    const session = createDeviceSession(env);
+    const abort = new AbortController();
+    const reader = session.networkChanges({ signal: abort.signal });
+    const wifi = { connection: "wifi", isInternetReachable: true, saveData: false };
+    expect((await reader.next()).value).toEqual({ ...wifi, revision: 1 });
+
+    const next = reader.next();
+    conn.dispatch("change");
+    expect(await peek(next)).toBe("pending");
+    nav.onLine = false;
+    win.dispatch("offline");
+    nav.onLine = true;
+    win.dispatch("online");
+    expect((await next).value).toEqual({ ...wifi, revision: 3 });
+
+    const last = reader.next();
+    abort.abort();
+    expect(await last).toEqual({ value: undefined, done: true });
+    nav.onLine = false;
+    win.dispatch("offline");
+    expect(await reader.next()).toEqual({ value: undefined, done: true });
+
+    const later = session.networkChanges({ signal: new AbortController().signal });
+    expect((await later.next()).value).toMatchObject({ connection: "none", revision: 4 });
+    const waiting = later.next();
+    session.destroy();
+    expect((await waiting).done).toBe(true);
   });
 
   test("networkChanges cost law holds at two sizes eight times apart", () => {

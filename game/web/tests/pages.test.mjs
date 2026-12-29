@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { describe, test } from 'bun:test';
 import { assertTierLinks, CEILING, EMBED, games, pageSeams, readPage } from '../pages.mjs';
-import { NIGHTLY, countsTowardRuntimeBudget, refusalSources, selectGame, selectToolchain } from '../build.mjs';
-import { appended } from '../../dev/place.mjs';
+import { NIGHTLY, countsTowardRuntimeBudget, declaredAsset, readSource, stripRingFixture, refusalSources, selectGame, selectToolchain } from '../build.mjs';
+import { appended, assetName, localName } from '../../dev/place.mjs';
 import { deviceSeams } from '../device-seams.mjs';
 import { BUILDS as IDENTITY_BUILDS, differences, main as identityMain } from './identity.mjs';
 import { pageBuild } from './page.mjs';
@@ -43,11 +43,52 @@ describe('the build reads every game from its description', () => {
     }
   });
 
+  test('nested page assets keep the same native names as the delivery audit', () => {
+    for (const paths of [posix, win32]) {
+      const root = paths === win32 ? 'C:\\Games\\dist' : '/games/dist';
+      const file = paths.join('web', 'page.mjs');
+      assert.equal(declaredAsset(root, 'web/page.mjs', paths), file);
+      assert.equal(localName(root, paths.join(root, file), paths), file);
+      assert.equal(localName(root, root, paths), '');
+      assert.equal(localName(root, paths.dirname(root), paths), null);
+      for (const name of [null, '', '.', '..', '../outside', 'web/../page.mjs', '/page.mjs', 'web//page.mjs'])
+        assert.equal(declaredAsset(root, name, paths), null, String(name));
+    }
+    assert.deepEqual(['./web/page.mjs', '././a.css', 'web/a.css', './../a.css', null].map(assetName), ['web/page.mjs', 'a.css', 'web/a.css', '../a.css', null]);
+    assert.equal(localName('C:\\dist', 'D:\\file.mjs', win32), null);
+    assert.equal(declaredAsset('C:\\dist', 'web\\page.mjs', win32), null);
+  });
+
+  test('source markers survive a CRLF checkout', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'web-source-'));
+    try {
+      const file = join(dir, 'ring.mjs'), ring = await readFile('gpu/ring/ring.mjs', 'utf8');
+      await writeFile(file, ring.replace(/\r?\n/g, '\r\n'));
+      assert.equal(stripRingFixture(await readSource(file)), stripRingFixture(ring.replaceAll('\r\n', '\n')));
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
+  test('the page reader uses only counted local modules', async () => {
+    const imports = new Bun.Transpiler({ loader: 'js' }).scanImports(await readSource('game/web/pages.mjs'));
+    for (const { path } of imports) {
+      if (path.startsWith('./')) assert(countsTowardRuntimeBudget(path), path);
+    }
+  });
+
   test('standalone examples own their source and shared runtime additions count by default', () => {
+    for (const paths of [posix, win32]) {
+      for (const dir of ['examples', 'tests', 'target', 'dist', 'dist-kept']) {
+        const file = paths.join(dir, 'game.rs');
+        assert.equal(countsTowardRuntimeBudget(file, paths), false, file);
+      }
+      assert.equal(countsTowardRuntimeBudget(paths.join('src', 'examples', 'parser.rs'), paths), true);
+    }
     for (const file of ['examples/canvas2d/src/main.rs', 'examples/another/host.mjs', 'examples/canvas2d/offline.test.mjs']) {
       assert.equal(countsTowardRuntimeBudget(file), false, file);
     }
-    for (const file of ['src/devices.rs', 'device-seams.mjs', 'new-runtime/reader.mjs', 'src/examples/parser.rs']) {
+    for (const file of ['src/devices.rs', 'device-seams.mjs', 'new-runtime/reader.mjs']) {
       assert.equal(countsTowardRuntimeBudget(file), true, file);
     }
   });
@@ -69,13 +110,32 @@ describe('a description is refused before anything compiles', () => {
   };
   const refused = async (root, text, manifest) => refusal(text, await mkdtemp(join(root, 'seed-')), manifest);
 
+  test('a store check cannot override a page with app-managed saves', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'game-resume-'));
+    try {
+      const page = good.replace('  keys:', "  resume: true, check: { instrument: true, store: 'kept' }, keys:");
+      assert.equal(await refusal(page, dir), null);
+      await assert.rejects(selectGame(['--game', dir, '--check', '--store']), /--store.*resume/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('the seeds: a field missing, a tier unknown, a package outside the workspace, a start or keys of another form', async () => {
     const root = await mkdtemp(join(tmpdir(), 'exact-game-page-'));
     try {
       const seeds = [
         ['good', good, null],
+        ['loader path', good.replace('  keys:', "  presentation: './web/load.mjs', keys:"), null],
+        ['missing loader name', good.replace('  keys:', '  presentation: true, keys:'), /invalid presentation.*fix:/],
+        ['outside loader', good.replace('  keys:', "  presentation: '../load.mjs', keys:"), /invalid presentation.*fix:/],
         ['frame rate', good.replace('  keys:', '  frameRate: true, keys:'), null],
         ['rate disabled', good.replace('  keys:', '  frameRate: false, keys:'), null],
+        ['app-managed save', good.replace('  keys:', '  resume: true, keys:'), null],
+        ['invalid resume', good.replace('  keys:', "  resume: 'yes', keys:"), /resume.*fix:.*resume: true/],
+        ['two startup saves', good.replace('  keys:', "  resume: true, store: { save: 'a', settings: 'b', persist: false }, keys:"), /resume.*store/],
+        ['multi-touch', good.replace('  keys:', '  multiTouch: true, keys:'), null],
+        ['a count of fingers', good.replace('  keys:', '  multiTouch: 5, keys:'), /multiTouch is invalid; fix: write multiTouch: true/],
         ['rate as text', good.replace('  keys:', "  frameRate: 'false', keys:"), /frameRate.*boolean/],
         ['devices with a whole-game embed', good.replace("'simple'", "'whole'").replace("keys: { Space: 'gust' }", "devices: true, embed: { html: 'hud.html', command: 'control' }"), null],
         ['read-only embed', good.replace('  keys:', "  embed: { html: 'web/embed.html' },\n  keys:"), null],

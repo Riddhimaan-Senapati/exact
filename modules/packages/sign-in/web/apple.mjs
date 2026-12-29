@@ -59,6 +59,9 @@ export function decodeJwtPayload(identityToken) {
   }
 }
 
+// What the SDK's `{ error }` rejection holds when the person closes the popup or declines in it.
+const CANCEL_REASONS = new Set(["popup_closed_by_user", "user_cancelled_authorize"]);
+
 // Bounds every attempt so the single-flight lock always releases, even when the provider
 // never reports an outcome.
 const DEFAULT_SIGN_IN_TIMEOUT_MS = 300000;
@@ -71,11 +74,17 @@ function createDefaultAppleBridge(context) {
       if (!appleAuth || typeof appleAuth.signIn !== "function") {
         throw makeError("Unavailable", "AppleID.auth browser SDK is unavailable");
       }
-      const res = await appleAuth.signIn({
-        clientId,
-        nonce: hashedNonce,
-        usePopup: true,
-      });
+      let res;
+      try {
+        res = await appleAuth.signIn({
+          clientId,
+          nonce: hashedNonce,
+          usePopup: true,
+        });
+      } catch (err) {
+        if (CANCEL_REASONS.has(err?.error)) throw makeError("Cancelled", "Apple sign-in was cancelled");
+        throw err;
+      }
       return {
         origin: win?.location?.origin ?? globalThis.location?.origin ?? "",
         identityToken: res?.authorization?.id_token ?? "",
@@ -101,13 +110,11 @@ export function createAppleSignInSession(context = {}) {
   const timeoutMs = context?.signInTimeoutMs ?? DEFAULT_SIGN_IN_TIMEOUT_MS;
 
   let destroyed = false;
-  let active = false;
-  let endActive = null;
   let attempt = null;
   const authorizedUsers = new Set();
   const revokedUsers = new Set();
 
-  function armAttempt() {
+  function armAttempt(signal) {
     const controller = new AbortController();
     attempt = controller;
     let onAbort = null;
@@ -123,7 +130,14 @@ export function createAppleSignInSession(context = {}) {
             timeoutMs
           )
         : null;
+    // Frees the session at once, so that the call that replaces this one is not `Busy`.
+    const cancel = () => {
+      attempt = null;
+      controller.abort(makeError("Cancelled", "Apple sign-in was cancelled"));
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
     const release = () => {
+      signal?.removeEventListener("abort", cancel);
       if (timer !== null) clearTimeout(timer);
       controller.signal.removeEventListener("abort", onAbort);
       if (attempt === controller) attempt = null;
@@ -141,8 +155,9 @@ export function createAppleSignInSession(context = {}) {
     packageId: PACKAGE_ID,
     sliceName: SLICE_NAME,
 
-    async signInWithApple({ nonce, userActivation = true, foreground = true } = {}) {
+    async signInWithApple({ nonce, userActivation = true, foreground = true } = {}, signal) {
       ensureAlive();
+      if (signal?.aborted) throw makeError("Cancelled", "Apple sign-in was cancelled");
       if (!foreground) {
         throw makeError("FOREGROUND_REQUIRED", "signInWithApple requires foreground state");
       }
@@ -155,15 +170,11 @@ export function createAppleSignInSession(context = {}) {
       if (!resolvedAllowedOrigin || resolvedAllowedOrigin === "null") {
         throw makeError("InvalidOrigin", "allowedOrigin must be configured and non-null");
       }
-      if (active) {
+      if (attempt !== null) {
         throw makeError("Busy", "apple sign-in sheet already active");
       }
       // Acquire single-flight lock synchronously BEFORE the first await.
-      active = true;
-      const { controller, stop, release } = armAttempt();
-      // `destroy()` ends the attempt even when the provider never answers.
-      endActive = () =>
-        controller.abort(makeError("SESSION_DESTROYED", `${PACKAGE_ID} apple session is destroyed`));
+      const { controller, stop, release } = armAttempt(signal);
       try {
         const digestPromise = Promise.resolve().then(() => hashNonceSha256Hex(nonce, subtle));
         digestPromise.catch(() => {});
@@ -214,8 +225,6 @@ export function createAppleSignInSession(context = {}) {
         };
       } finally {
         release();
-        active = false;
-        endActive = null;
       }
     },
 
@@ -242,8 +251,7 @@ export function createAppleSignInSession(context = {}) {
 
     destroy() {
       destroyed = true;
-      endActive?.();
-      active = false;
+      attempt?.abort(makeError("SESSION_DESTROYED", `${PACKAGE_ID} apple session is destroyed`));
       authorizedUsers.clear();
       revokedUsers.clear();
     },

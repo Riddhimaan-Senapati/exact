@@ -39,11 +39,14 @@ impl File {
 }
 
 impl Sources {
-    pub fn read(app: &Path) -> Result<Self, String> {
+    /// The sources a page for `target` reads. Without a target, each `by platform` import
+    /// reads the file it names (LLP 1091).
+    pub fn read(app: &Path, target: Option<&str>) -> Result<Self, String> {
         let root = app.canonicalize().map_err(|e| e.to_string())?;
         let mut sources = Self::read_in(
             &root,
             &[],
+            target,
             |_| true,
             |error, sources| {
                 public_error(error, &root, |path| {
@@ -74,18 +77,22 @@ impl Sources {
     pub(crate) fn read_contracts(
         root: &Path,
         overlays: &[(PathBuf, String)],
+        target: Option<&str>,
         refuse: impl Fn(contract::CompileError) -> String,
     ) -> Result<Self, String> {
-        Self::read_in(root, overlays, is_contract, |error, _| refuse(error))
+        Self::read_in(root, overlays, target, is_contract, |error, _| {
+            refuse(error)
+        })
     }
 
     fn read_in(
         root: &Path,
         overlays: &[(PathBuf, String)],
+        target: Option<&str>,
         includes: impl Fn(&Path) -> bool,
         refuse: impl Fn(contract::CompileError, &[contract::Source]) -> String,
     ) -> Result<Self, String> {
-        let mut session = contract::CompileSession::new();
+        let mut session = contract::CompileSession::for_target(target);
         session.set_contract_overlays(overlays.to_vec());
         let graph = session.source_graph(&root.join("app.contract"));
         if let Some(error) = graph.errors.into_iter().next() {
@@ -254,10 +261,13 @@ impl Sources {
             .files
             .get(name)
             .map_or_else(|| self.root.join(name), |file| file.path.clone());
+        let affects_contract = name == "app.contract" || is_contract(&path);
         self.files
             .insert(name.into(), File::new(path, text.as_bytes()));
         self.revision = Self::graph_revision(&self.files, false);
-        self.contract_revision = Self::graph_revision(&self.files, true);
+        if affects_contract {
+            self.contract_revision = Self::graph_revision(&self.files, true);
+        }
     }
 
     /// Check the held inputs. The staged writer checks the file it will replace.
@@ -552,13 +562,15 @@ fn source_name(path: &Path, origin: &contract::Origin, app: &Path) -> Result<Str
     })
 }
 
-fn offset(text: &str, line: u32, column: u32) -> u32 {
+fn line_offset(text: &str, line: u32) -> u32 {
     text.split_inclusive('\n')
         .take(line as usize - 1)
         .map(str::len)
         .sum::<usize>() as u32
-        + column
-        - 1
+}
+
+fn offset(text: &str, line: u32, column: u32) -> u32 {
+    line_offset(text, line) + column - 1
 }
 
 /// A checked single literal replacement or attribute insertion.
@@ -575,10 +587,8 @@ pub struct Shift {
 
 impl Shift {
     pub fn range(before: &str, span: Span) -> [u32; 2] {
-        [
-            offset(before, span.line, span.col),
-            offset(before, span.line, span.end_col),
-        ]
+        let base = line_offset(before, span.line);
+        [base + span.col - 1, base + span.end_col - 1]
     }
 
     pub fn new(file: &str, before: &str, after: &str, [start, end]: [u32; 2]) -> Self {
@@ -681,7 +691,8 @@ impl Shift {
         if place.end >= end {
             place.end = (i64::from(place.end) + delta) as u32;
         }
-        *revision = after.into();
+        revision.clear();
+        revision.push_str(after);
         Ok(())
     }
 }

@@ -41,16 +41,25 @@ impl Drop for TempDir {
     }
 }
 
-#[test]
-fn static_data_json_invalid_escape_before_utf8_returns_structured_error() {
-    let dir = TempDir::new("json-utf8-esc");
-    dir.write("bad.json", "\"\\é\"");
+fn assert_invalid_json_string(json: &str) {
+    let dir = TempDir::new("json-escape");
+    dir.write("bad.json", json);
     let entry = dir.write(
         "app.contract",
         "data s: string from \"./bad.json\"\ncomponent App:\n  view:\n    text s\n",
     );
-    let err = contract::compile_path(&entry).expect_err("invalid escape before UTF-8 must fail");
+    let err = contract::compile_path(&entry).expect_err("invalid JSON escape must fail");
     assert_eq!(err.id, "data-invalid-json", "{err}");
+}
+
+#[test]
+fn static_data_json_invalid_escape_before_utf8_returns_structured_error() {
+    assert_invalid_json_string(r#""\é""#);
+}
+
+#[test]
+fn static_data_json_unicode_escape_refuses_a_sign() {
+    assert_invalid_json_string(r#""\u+041""#);
 }
 
 #[cfg(unix)]
@@ -613,4 +622,142 @@ fn snapshot_check_inspects_match_arms_let_and_with_style() {
         errs.iter().any(|e| e.id == "snapshot-clock"),
         "expected snapshot-clock, got {errs:?}"
     );
+}
+
+#[test]
+fn file_input_filters_do_not_register_documents() {
+    let source = |list: &str| {
+        format!("component App:\n  view:\n    input type=\"file\" accept=\"{list}\" aria-label=\"Import\"\n")
+    };
+    for list in [
+        ".zip",
+        "application/zip",
+        ".zip,application/x-unknown-thing",
+        "audio/*,IMAGE/*,video/*",
+        ".tar.gz,application/vnd.example+json",
+        "*/*",
+        "",
+    ] {
+        contract::compile(&source(list)).unwrap();
+    }
+    let escaped = r#".caf\u{e9}, bad token"#;
+    let app = source(escaped);
+    let error = contract::compile(&app).unwrap_err();
+    assert_eq!(error.id, "lower-picker-accept");
+    let span = error.span;
+    let line = app.lines().nth(span.line as usize - 1).unwrap();
+    assert_eq!(
+        &line[span.col as usize - 1..span.end_col as usize - 1],
+        format!(r#""{escaped}""#)
+    );
+    for token in [
+        "zip file",
+        ".",
+        "text/",
+        "/zip",
+        "a/b/c",
+        "application/*",
+        "image/png;v=1",
+    ] {
+        let app = source(&format!(".café, {token}, .txt"));
+        let error = contract::compile(&app).unwrap_err();
+        assert_eq!(error.id, "lower-picker-accept");
+        let span = error.span;
+        let line = app.lines().nth(span.line as usize - 1).unwrap();
+        assert_eq!(
+            &line[span.col as usize - 1..span.end_col as usize - 1],
+            token
+        );
+    }
+}
+
+#[test]
+fn a_file_input_takes_a_computed_accept_and_a_folder() {
+    let app = |attributes: &str| {
+        format!(
+            "component App:\n  state kinds = \"image/*\"\n  view:\n    input {attributes} aria-label=\"Import\"\n"
+        )
+    };
+    for accept in ["kinds", "(kinds == \"\" ? \".zip\" : kinds)"] {
+        let plan = contract::compile(&app(&format!("type=\"file\" accept={accept}"))).unwrap();
+        assert!(exact_core_plan::computed_accept(&plan));
+    }
+    let plan = contract::compile(&app("type=\"file\" accept=\".zip\"")).unwrap();
+    assert!(!exact_core_plan::computed_accept(&plan));
+    assert!(!exact_core_plan::folder_input(&plan));
+    for accept in ["nonsense", "image/png?x", "a=b/c", "text/*", ".a/b"] {
+        let literal = contract::compile(&app(&format!("type=\"file\" accept=\"{accept}\"")));
+        assert!(literal.is_err(), "{accept}");
+    }
+    let plan = contract::compile(&app("type=\"file\" webkitdirectory=true")).unwrap();
+    assert!(exact_core_plan::folder_input(&plan));
+    assert!(contract::compile(&app("type=\"text\" webkitdirectory=true")).is_err());
+    let plan = contract::compile(&app("type=\"file\" webkitdirectory=false")).unwrap();
+    assert!(!exact_core_plan::folder_input(&plan));
+}
+
+#[test]
+fn a_composed_accept_is_a_literal_for_the_source_and_for_a_saved_plan() {
+    let source = |accept: &str| {
+        format!(
+            r#"fn extension(name: string) -> string = "." + name
+component App:
+  state chosen = ".zip"
+  derive fixed = ".zip"
+  action change:
+    chosen = ".csv"
+  view:
+    column:
+      Files(kinds=".zip", zip=true)
+      button "Change" press=change
+      text `${{chosen}}${{fixed}}`
+component Files(kinds: string, zip: bool):
+  view:
+    input type="file" accept={accept} aria-label="Import"
+"#
+        )
+    };
+    let dir = TempDir::new("composed-accept");
+    // Whether iOS refuses the source, and whether it refuses the plan without its source.
+    let refused = |source: &str| {
+        let input = dir.write("app.contract", source);
+        let (plan, map) = contract::compile_path_mapped(&input).unwrap();
+        [Some(&map), None].map(|map| {
+            let errors = contract::check_plan_target(&plan, "ios", map, &input).err();
+            let errors = errors.unwrap_or_default();
+            assert!(
+                errors
+                    .iter()
+                    .all(|e| e.message.contains("computed `accept`")),
+                "{errors:?}"
+            );
+            !errors.is_empty()
+        })
+    };
+    for accept in [
+        "\".zip\"",
+        "(\".\" + \"zip\")",
+        "`.${\"zip\"}`",
+        "extension(\"zip\")",
+        "(1 < 2 ? \".zip\" : \".csv\")",
+        "kinds",
+        "(zip ? kinds : \".csv\")",
+    ] {
+        assert_eq!(refused(&source(accept)), [false; 2], "{accept}");
+    }
+    for accept in [
+        "chosen",
+        "extension(chosen)",
+        "(chosen == \"\" ? \".zip\" : \".csv\")",
+    ] {
+        let source =
+            source("kinds").replace("Files(kinds=\".zip\"", &format!("Files(kinds={accept}"));
+        assert_eq!(refused(&source), [true; 2], "{accept}");
+    }
+    let derived = source("kinds").replace("Files(kinds=\".zip\"", "Files(kinds=fixed");
+    let [source_refused, plan_refused] = refused(&derived);
+    assert_eq!(source_refused, plan_refused);
+    // The compiler checks what it composes as it checks a literal.
+    let error = contract::compile(&source("(\"zip\" + \"/\")")).unwrap_err();
+    assert_eq!(error.id, "lower-picker-accept");
 }

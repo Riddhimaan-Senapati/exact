@@ -114,6 +114,21 @@ fn seeded_installed_typescript_package_checks_with_its_platform_binary() {
 }
 
 #[test]
+fn tools_are_found_from_the_folder_that_holds_the_versioned_one() {
+    let root = tempfile::tempdir().unwrap();
+    let versioned = root.path().join(TOOLS_CACHE_SUBDIR);
+    let error = Tools::resolve_in(root.path()).unwrap_err();
+    assert!(error.message.contains(TOOLS_CACHE_SUBDIR), "{error}");
+    for name in ["bin/esbuild", "lib/tsc"] {
+        let tool = versioned.join(name);
+        fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        fs::write(tool.with_extension(env::consts::EXE_EXTENSION), name).unwrap();
+    }
+    let direct = Tools::resolve_in(&versioned).unwrap();
+    assert_eq!(Tools::resolve_in(root.path()).unwrap(), direct);
+}
+
+#[test]
 fn define_args_are_mode_specific_sorted_json_literals() {
     let env = PublicEnv::try_from_pairs([("Z_LAST", "tail"), ("A_FIRST", "quote\"\n\\")]).unwrap();
     assert_eq!(env.keys().collect::<Vec<_>>(), ["A_FIRST", "Z_LAST"]);
@@ -177,6 +192,7 @@ fn admitted(source: &str, export: &str) -> BuiltBundle {
         &["app.ts"],
         GrantedCapabilities::default(),
         &Default::default(),
+        false,
     )
     .unwrap();
     let export_range = bundle_mjs.export().map(|c| c.range.clone());
@@ -188,6 +204,7 @@ fn admitted(source: &str, export: &str) -> BuiltBundle {
         modules: vec![],
         uses_intl,
         defined_env: vec![],
+        runtime_keys: Default::default(),
         bundle_sha256: sha256_hex(bundle_mjs.as_bytes()),
         tools: ToolDigests {
             bundler: ToolDigest {
@@ -200,6 +217,9 @@ fn admitted(source: &str, export: &str) -> BuiltBundle {
     };
     BuiltBundle {
         grants: Default::default(),
+        fetch: None,
+        secrets: None,
+        sockets: None,
         bundle_mjs,
         manifest,
         manifest_json: "{}".into(),
@@ -262,6 +282,17 @@ fn seeded_native_intl_requires_a_provider_for_formatting_but_allows_probes() {
         compile_to_ibc(&admitted(&source, "read")).unwrap();
         compile_app_entry(&source).unwrap();
     }
+}
+
+#[test]
+fn snapshot_resolves_a_nested_directory_before_probing_extensions() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("src/helpers")).unwrap();
+    fs::write(root.join("src/app.ts"), "import './helpers/';").unwrap();
+    let paths = snapshot::watch_hoisted_inputs(&root, "src/app.ts");
+    assert!(paths.contains(&root.join("src/helpers/index.ts")));
+    assert!(!paths.contains(&root.join("src/helpers/.ts")));
 }
 
 #[test]
@@ -650,6 +681,35 @@ fn seeded_hoisting_is_opt_in_and_never_mixes_versions_of_one_package() {
     assert!(!staged_extra());
 }
 
+#[cfg(unix)]
+#[test]
+fn seeded_package_links_stay_inside_the_app_or_the_hoisted_installation() {
+    use std::os::unix::fs::symlink;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let app = workspace.path().join("app");
+    for root in [app.as_path(), workspace.path()] {
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        let package = root.join("packages/pkg");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("index.ts"), "export {};").unwrap();
+    }
+    fs::write(app.join("app.ts"), "import 'pkg';").unwrap();
+    let stage = || snapshot::stage(&app, "app.ts", None, Some(&mut Default::default()), None);
+    let link = app.join("node_modules/pkg");
+    symlink("../packages/pkg", &link).unwrap();
+    let staged = stage().unwrap();
+    assert!(staged.path().join("node_modules/pkg/index.ts").is_file());
+    fs::remove_file(&link).unwrap();
+    let shared = workspace.path().join("node_modules/pkg");
+    for (link, target) in [(link, "../../packages/pkg"), (shared, "../packages/pkg")] {
+        symlink(target, &link).unwrap();
+        let err = stage().unwrap_err();
+        assert!(err.message.contains("escapes its source root"), "{err}");
+        fs::remove_file(link).unwrap();
+    }
+}
+
 #[test]
 fn seeded_checker_uses_the_reachable_graph_and_rechecks_a_changed_dependency() {
     let app = tempfile::tempdir().unwrap();
@@ -710,6 +770,99 @@ fn seeded_checker_uses_the_reachable_graph_and_rechecks_a_changed_dependency() {
             Err(std::io::Error::other("stop at checker"))
         })
         .unwrap_err();
-        assert_eq!(err.message, "stop at checker");
+        assert_eq!(err.message, "Cannot start tsc. stop at checker");
+    }
+}
+
+#[test]
+fn native_watch_includes_setting_files_only_for_declared_settings() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path().canonicalize().unwrap();
+    fs::write(root.join("app.ts"), "export function base() {}").unwrap();
+    let watch = || snapshot::watch_hoisted_inputs(&root, "app.ts");
+    assert!(!watch().contains(&root.join(".env")));
+    fs::write(root.join("app.json"), r#"{"env":["TEST_BASE"]}"#).unwrap();
+    let watched = watch();
+    for name in [".env", ".env.local"] {
+        assert!(watched.contains(&root.join(name)), "{name}");
+    }
+}
+
+#[test]
+fn seeded_only_direct_public_setting_reads_are_replaceable() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let env = PublicEnv::for_app(BTreeMap::from([("TEST_BASE".into(), None)]), []);
+    let refusal = |source: &str| {
+        fs::write(root.join("app.ts"), source).unwrap();
+        let snapshot = snapshot::stage(root, "app.ts", None, None, None).unwrap();
+        let declared = env.declarations(&snapshot.work.env_reads, "");
+        declared.expect_err(source).message
+    };
+    for expr in [
+        "import.meta.env",
+        "import.meta.env['TEST_BASE']",
+        "import.meta['env'].TEST_BASE",
+        "import.meta.env?.TEST_BASE",
+        "import.meta?.env.TEST_BASE",
+        "import.meta.env.TEST_BASE = 'other'",
+        "delete import.meta.env.TEST_BASE",
+        "import.meta.env.TEST_BASE++",
+    ] {
+        let message = refusal(&format!("const a = import.meta.env.TEST_BASE; {expr};"));
+        assert!(
+            message.contains("import.meta.env.NAME"),
+            "{expr}: {message}"
+        );
+    }
+    let unknown = refusal("const a = import.meta.env.TEST_BASE + import.meta.env.UNKNOWN;");
+    assert!(
+        unknown.contains("Declare UNKNOWN in app.json env"),
+        "{unknown}"
+    );
+    let unused = refusal("export {};");
+    assert!(
+        unused.contains("Remove unused TEST_BASE from app.json env"),
+        "{unused}"
+    );
+}
+
+#[test]
+fn filter_native_fetch_grants_drops_web_only_self() {
+    let kept = filter_native_fetch_grants(vec![
+        "net.fetch self".into(),
+        "  net.fetch   self  ".into(),
+        "net.fetch\tself".into(),
+        "net.fetch https://api.example.test".into(),
+        "net.fetch https://cdn.example.test".into(),
+        "net.fetch self extra".into(),
+    ]);
+    assert_eq!(
+        kept,
+        vec![
+            "net.fetch https://api.example.test",
+            "net.fetch https://cdn.example.test",
+            "net.fetch self extra",
+        ]
+    );
+    assert!(filter_native_fetch_grants(vec!["net.fetch self".into()]).is_empty());
+}
+
+#[test]
+fn a_type_only_import_keeps_no_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let keeps = |text: &str| {
+        fs::write(dir.path().join("app.ts"), text).unwrap();
+        calls::imports_secrets(dir.path())
+    };
+    let types = "import type { read } from \"exact:secrets\";\n";
+    assert!(!keeps(types));
+    for value in [
+        "import { read } from \"exact:secrets\";",
+        "export { read } from \"exact:secrets\";",
+        "export const later = () => import(\"exact:secrets\");",
+    ] {
+        assert!(keeps(value), "{value}");
+        assert!(keeps(&format!("{types}{value}")), "{value}");
     }
 }

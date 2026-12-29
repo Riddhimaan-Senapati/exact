@@ -20,7 +20,7 @@ use std::{
 pub(crate) struct Input {
     pub name: Option<&'static str>,
     pub condition: Expr,
-    pub attribute: Option<Span>,
+    pub class: Option<(Span, Span)>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Choice {
@@ -87,7 +87,7 @@ impl Choice {
         mut yes: Self,
         mut no: Self,
         name: Option<&'static str>,
-        attribute: Option<Span>,
+        class: Option<(Span, Span)>,
     ) -> Result<Self, LowerError> {
         let offset = yes.candidates.len() as f64;
         no.value = leaves(&no.value, &|e| match e {
@@ -96,12 +96,32 @@ impl Choice {
         });
         yes.candidates.extend(no.candidates);
         let span = condition.span();
-        let value = crate::states::choose(condition.clone(), yes.value, no.value, span)?;
-        let mut inputs = vec![Input {
-            name,
-            condition,
-            attribute,
-        }];
+        // State overrides fall through to their base. A class arm with
+        // no declaration has no winner, even if another arm sets the row.
+        let literal = crate::states::literal_role(name, &condition);
+        let value = if class.is_some() {
+            Expr::Ternary(
+                Box::new(condition.clone()),
+                Box::new(yes.value),
+                Box::new(no.value),
+                span,
+            )
+        } else {
+            crate::states::choose(
+                (!literal).then(|| condition.clone()),
+                yes.value,
+                no.value,
+                span,
+            )?
+        };
+        let mut inputs = Vec::new();
+        if !literal {
+            inputs.push(Input {
+                name,
+                condition,
+                class,
+            });
+        }
         inputs.extend(yes.inputs);
         inputs.extend(no.inputs);
         Ok(Self {
@@ -202,13 +222,17 @@ impl<'a> Lowerer<'a> {
             .map(|input| {
                 let sites = self.sites.as_ref().expect("mapped");
                 let range = input
-                    .attribute
-                    .and_then(|span| {
-                        self.authored_choices
-                            .as_ref()
-                            .unwrap_or(authored)
-                            .get(span)?
-                            .condition_range()
+                    .class
+                    .and_then(|(attribute, guard)| {
+                        let source = self.authored_choices.as_ref().unwrap_or(authored);
+                        let tree = &source.get(attribute)?.attribute().value;
+                        let mut range = None;
+                        contract_syntax::class::for_each_cond(tree, &mut |cond| {
+                            if cond.span() == guard {
+                                range = source.file.names.expression(cond);
+                            }
+                        });
+                        range
                     })
                     .unwrap_or_else(|| {
                         let span = input.condition.span();
@@ -372,24 +396,19 @@ impl<'a> Authored<'a> {
             return None;
         }
         // A same-name class binding is removed by class expansion before it
-        // reaches the deduplicator. Check the two possible class sources.
+        // reaches the deduplicator. Check every style the class may apply.
         if class.is_some_and(|class| {
-            let binds = |value: &Expr| {
-                let Expr::Ident(name, _) = value else {
-                    return false;
-                };
-                styles.get(name).is_some_and(|attrs| {
-                    attrs.iter().any(|a| {
-                        crate::anatomy::rows_of(a)
-                            .iter()
-                            .any(|row| rows.contains(row))
+            contract_syntax::class::style_names(&class.value)
+                .into_iter()
+                .any(|(name, _)| {
+                    styles.get(name).is_some_and(|attrs| {
+                        attrs.iter().any(|a| {
+                            crate::anatomy::rows_of(a)
+                                .iter()
+                                .any(|row| rows.contains(row))
+                        })
                     })
                 })
-            };
-            match &class.value {
-                Expr::Ternary(_, yes, no, _) => binds(yes) || binds(no),
-                value => binds(value),
-            }
         }) {
             return None;
         }
@@ -497,152 +516,5 @@ impl NumberArm {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{CaptureSites, Profile};
-
-    fn check_no_index(entries: usize) -> Result<(), usize> {
-        if entries != 0 {
-            return Err(entries);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn authored_condition_ranges_survive_the_compiler_pipeline() {
-        const ROOT: &str = "fn unit() -> number = 1\nfn total() -> number = unit() + unit()\ncomponent App:\n  state flag = true\n  view:\n    column gap=(((total() > 0) && flag) ? 1 : 2):\n      Panel(show=flag)\n      Panel(show=flag)\n";
-        let root_guard = "((total() > 0) && flag)";
-        let mut assertions = 0;
-        for guard in ["show", "(show)", "!(show)", "!((show))"] {
-            let panel = format!(
-                "component Panel:\n  props:\n    show: bool\n  view:\n    column gap=({guard} ? 1 : 2)\n"
-            );
-            let mut file = contract_syntax::parse_source(ROOT, 3).unwrap();
-            let child = contract_syntax::parse_source(&panel, 9).unwrap();
-            file.names.extend(child.names).unwrap();
-            file.components.extend(child.components);
-
-            let expanded = contract_syntax::expand_mapped(&file).unwrap();
-            let inlined = contract_syntax::inline(&file).unwrap();
-            for views in [&expanded.root.view, &inlined] {
-                assert_eq!(contract_syntax::Node::walk(views).count(), 3);
-            }
-            let shared = contract_syntax::share_calls(&file.fns[1].body, &|name| name == "unit");
-            assert!(matches!(shared, Expr::Let { .. }));
-            let checked = contract_types::check_all(&file, true, crate::tags::style, None).unwrap();
-            let analysis = contract_analyze::check_all(&checked).unwrap();
-            let (plan, sites) = crate::lower_all(
-                &checked,
-                &analysis,
-                None,
-                crate::CaptureSites::Selection,
-                crate::Profile::Web,
-                None,
-            )
-            .unwrap();
-            assert_eq!(plan.nodes.len(), 2);
-
-            fn check_range(
-                (first, last): (Span, Span),
-                source: &str,
-                source_id: u32,
-                line: u32,
-                guard: &str,
-            ) {
-                assert_eq!((first.source_id, last.source_id), (source_id, source_id));
-                assert_eq!((first.line, last.line), (line, line));
-                let text = source.lines().nth(line as usize - 1).unwrap();
-                assert_eq!(
-                    &text[first.col as usize - 1..last.end_col as usize - 1],
-                    guard
-                );
-            }
-
-            let index = Authored::new(&file);
-            let actual: Vec<_> = file
-                .authored_attributes()
-                .filter_map(|site| index.get(site.attribute().span).unwrap().condition_range())
-                .collect();
-            assert_eq!(actual.len(), 2);
-            check_range(actual[0], ROOT, 3, 6, root_guard);
-            check_range(actual[1], &panel, 9, 5, guard);
-            let sites = sites.unwrap();
-            assert_eq!(sites.attribute_arms.len(), 1);
-            for arm in sites.attribute_arms {
-                let [first, last] = arm.condition;
-                check_range((first, last), &panel, 9, 5, guard);
-            }
-            assertions += actual.len();
-        }
-        assert_eq!(assertions, 8);
-    }
-
-    #[test]
-    fn state_only_mapped_selection_indexes_no_authored_attributes() {
-        for size in [10, 1_000] {
-            let mut source = String::from(
-                "component App\n  state busy = true\n  view\n    column disabled=busy\n      :disabled\n        opacity=0.5\n",
-            );
-            for i in 0..size {
-                source.push_str(&format!("      column testId=\"unrelated-{i}\"\n"));
-            }
-            let file = contract_syntax::parse(&source).unwrap();
-            let checked = contract_types::check_all(&file, true, crate::tags::style, None).unwrap();
-            let analysis = contract_analyze::check_all(&checked).unwrap();
-            for capture in [
-                CaptureSites::Mapped,
-                CaptureSites::WithOmissions,
-                CaptureSites::Publication { omissions: false },
-                CaptureSites::Publication { omissions: true },
-                CaptureSites::Selection,
-            ] {
-                let start = std::time::Instant::now();
-                let (_, sites) =
-                    crate::lower_all(&checked, &analysis, None, capture, Profile::Web, None)
-                        .unwrap();
-                let sites = sites.unwrap();
-                assert_eq!(sites.nodes.len(), size + 1);
-                assert_eq!(sites.selections.len(), 1);
-                assert_eq!(sites.selections[0].inputs.len(), 1);
-                assert_eq!(sites.selections[0].inputs[0].0, Some("disabled"));
-                eprintln!(
-                    "{size} unrelated views, {} authored index entries, {:?}",
-                    sites.authored_attribute_entries,
-                    start.elapsed()
-                );
-                assert_eq!(check_no_index(sites.authored_attribute_entries), Ok(()));
-                if capture == CaptureSites::Mapped {
-                    // Force indexing for a source whose choice needs no attribute.
-                    let eager = Authored::new(&file);
-                    let first = file.authored_attributes().next().unwrap().attribute().span;
-                    assert!(eager.get(first).is_some());
-                    let refusal = check_no_index(eager.indexed_count()).unwrap_err();
-                    assert_eq!(refusal, size + 2);
-                    eprintln!("eager index refused: {refusal} entries");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn only_selection_capture_builds_an_attribute_evaluator() {
-        let file = contract_syntax::parse(
-            "component App\n  state on = true\n  view\n    column gap=(on ? 1 : 2)\n",
-        )
-        .unwrap();
-        let checked = contract_types::check_all(&file, true, crate::tags::style, None).unwrap();
-        let analysis = contract_analyze::check_all(&checked).unwrap();
-        for (capture, bytes) in [
-            (CaptureSites::None, 0),
-            (CaptureSites::Mapped, 0),
-            (CaptureSites::WithOmissions, 0),
-            (CaptureSites::Publication { omissions: false }, 0),
-            (CaptureSites::Publication { omissions: true }, 0),
-            (CaptureSites::Selection, 34),
-        ] {
-            let (_, sites) =
-                crate::lower_all(&checked, &analysis, None, capture, Profile::Web, None).unwrap();
-            assert_eq!(sites.map_or(0, |s| s.arm_program.len()), bytes);
-        }
-    }
-}
+#[path = "selection_tests.rs"]
+mod tests;

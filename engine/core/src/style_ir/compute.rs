@@ -46,24 +46,44 @@ impl StyleSite {
         kind: crate::layout_seam::LayoutKind,
         body: BodyFont,
         work: &TokenWork,
-        environment: Option<&crate::layout_seam::insets::Insets>,
+        environment: Option<(
+            &crate::layout_seam::insets::Insets,
+            &dyn Fn() -> [Option<i32>; 2],
+        )>,
         borders: Option<BorderGrid>,
     ) -> Result<ComputedStyle, CoreFault> {
-        let safe_area = environment.map(|e| e.values);
+        let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
+        let safe_area = environment.map(|(e, _)| e.values);
+        let reader = body;
+        let outer = reader.limited(parent.map_or(0, ComputedStyle::text_limit));
+        #[cfg_attr(not(exact_text_limit), allow(unused_mut))]
+        let mut body = outer;
         let mut style = ComputedStyle::default();
         style.font_size = body.size.units;
-        style.text.precise_size = body.size.precise;
+        style.text.precise_size = body.precise();
         if let Some(p) = parent {
             style.text = p.text;
             style.text.presence &= !8;
             style.direction = p.direction;
             style.font_size = p.font_size;
+            style.system_line = p.system_line;
         }
-        let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
         let metadata = kind == crate::layout_seam::LayoutKind::Metadata;
+        let mut declared = 0u128;
         let mut implied = 0u64;
-        if rules.is_empty() && inline.is_empty() {
-            if let Some(p) = parent.filter(|p| !p.tokens.is_empty()) {
+        // Translation gives even an unstyled label the initial content box.
+        // Keep the body font and safe area without linking the cascade.
+        if cfg!(exact_text_root) || (rules.is_empty() && inline.is_empty()) {
+            if cfg!(exact_text_root) {
+                if parent.is_some() || !inline.is_empty() {
+                    return Err(CoreFault::InvalidPlan);
+                }
+                if !rules.is_empty() {
+                    style.border_box = false;
+                    implied |= 1 << (StylePropId::BOX_SIZING.0 - 1);
+                }
+            }
+            if let Some(p) = parent.filter(|p| p.has_custom_tokens()) {
                 style.tokens = tokens::resolve_tokens(Vec::new(), Some(p), work)?;
             }
             if safe_area.is_some() {
@@ -75,7 +95,6 @@ impl StyleSite {
         } else {
             const _: () = assert!((StylePropId::LAST.0 as usize) <= 128);
             let mut winners = [None; StylePropId::LAST.0 as usize];
-            let mut written_mask = 0u128;
             let mut custom = Vec::new();
             let cascade = rules
                 .iter()
@@ -86,7 +105,7 @@ impl StyleSite {
                 if property < 0x8000 {
                     let idx = usize::from(property) - 1;
                     winners[idx] = Some(operand);
-                    written_mask |= 1u128 << idx;
+                    declared |= 1u128 << idx;
                 } else {
                     custom.try_reserve(1)?;
                     custom.push(tokens::declaration(
@@ -96,13 +115,27 @@ impl StyleSite {
                     ));
                 }
             }
-            if !custom.is_empty() || parent.is_some_and(|p| !p.tokens.is_empty()) {
+            if !custom.is_empty() || parent.is_some_and(ComputedStyle::has_custom_tokens) {
                 style.tokens = tokens::resolve_tokens(custom, parent, work)?;
             }
             let resolve = |style: &ComputedStyle, op| match op {
                 StyleOperand::Value(v) | StyleOperand::Implied(v) => Some(v),
                 StyleOperand::Var { token, fallback } => style.token(token).or(fallback),
             };
+            // Every size below reads the body, so the box's own limit comes first.
+            #[cfg(exact_text_limit)]
+            if let Some(StyleValue::Keyword(category)) = winners
+                [usize::from(StylePropId::MAX_TEXT_SIZE.0 - 1)]
+            .and_then(|op| resolve(&style, op))
+            .filter(|&v| StylePropId::MAX_TEXT_SIZE.accepts(v))
+            {
+                body = body.limited(category);
+                style.named = column.tracks_body();
+                if parent.is_none() {
+                    style.font_size = body.size.units;
+                    style.text.precise_size = body.precise();
+                }
+            }
             if safe_area.is_some() {
                 let display = winners[usize::from(StylePropId::DISPLAY.0 - 1)]
                     .and_then(|op| resolve(&style, op));
@@ -112,12 +145,42 @@ impl StyleSite {
                 }
                 style.inset_hidden = hidden_here || parent.is_some_and(|p| p.inset_hidden);
             }
+            // Resolve before recording written edges or deferring em lengths. An
+            // authored logical side overrides the box's implied physical default.
+            if cfg!(exact_inline_sides) {
+                use StylePropId as P;
+                let mut logical = declared & P::INLINE_MASK;
+                if logical != 0 {
+                    let direction = match winners[usize::from(P::DIRECTION.0 - 1)]
+                        .and_then(|op| resolve(&style, op))
+                    {
+                        Some(StyleValue::Direction(d)) => d,
+                        _ => style.direction,
+                    };
+                    declared &= !logical;
+                    while logical != 0 {
+                        let i = logical.trailing_zeros() as usize;
+                        logical &= logical - 1;
+                        let edge = P(i as u16 + 1).physical(direction);
+                        let target = usize::from(edge.0 - 1);
+                        // Lowering refuses both kinds of side on one element, so an explicit
+                        // left or right is the place the engine gives a native pane.
+                        if matches!(edge, P::LEFT | P::RIGHT)
+                            && matches!(winners[target], Some(StyleOperand::Value(_)))
+                        {
+                            continue;
+                        }
+                        winners[target] = winners[i];
+                        declared |= 1 << target;
+                    }
+                }
+            }
             let mut named = None;
             let mut shorthand = false;
-            let mut relative = Vec::new();
+            let mut relative = 0u128;
             let mut insets_read = 0u16;
             let parent_font = parent.map_or(body.points(), |s| s.text.size(s.font_size));
-            let mut mask = written_mask;
+            let mut mask = declared;
             while mask != 0 {
                 let i = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
@@ -132,18 +195,27 @@ impl StyleSite {
                             style.written |= 1 << i;
                         }
                     }
-                    if let StyleValue::Em(bits) = v {
-                        relative.try_reserve(1)?;
-                        relative.push((prop, bits));
+                    if let StyleValue::Em(_) = v {
+                        // Keep resolved variables in the winner table until the font is final.
+                        winners[i] = Some(StyleOperand::Value(v));
+                        relative |= 1 << i;
                         continue;
                     }
-                    let v = if let StyleValue::LengthRamp(id) = v {
+                    let v = if let StyleValue::OverlayWidth(width) = v {
+                        style.overlay_edges |=
+                            1 << prop.border_width_side().ok_or(MalformedStyle)?;
+                        StyleValue::Factor(width)
+                    } else if let StyleValue::LengthRamp(id) = v {
                         style.named = true;
                         StyleValue::Points(column.length(id, body)?.to_bits())
                     } else if let StyleValue::Rem(bits) = v {
-                        style.named = column.tracks_body();
+                        style.named |= column.tracks_body();
                         let resolved = range::em_length(body.points(), f32::from_bits(bits))?;
-                        StyleValue::Points(resolved.to_bits())
+                        if prop.border_width_side().is_some() {
+                            StyleValue::Factor(resolved.to_bits())
+                        } else {
+                            StyleValue::Points(resolved.to_bits())
+                        }
                     } else if let StyleValue::Inset(inset) = v {
                         if style.inset_hidden {
                             continue;
@@ -158,16 +230,11 @@ impl StyleSite {
                         let units = sample[usize::from(inset.edge)]
                             .checked_add(inset.adjustment)
                             .ok_or(CoreFault::IntegerOverflow)?;
-                        let signed = prop.margin_side().is_some()
-                            || prop.scroll_margin()
-                            || matches!(
-                                prop,
-                                StylePropId::TOP
-                                    | StylePropId::RIGHT
-                                    | StylePropId::BOTTOM
-                                    | StylePropId::LEFT
-                            );
-                        StyleValue::Length(if signed { units } else { units.max(0) })
+                        StyleValue::Length(if prop.signed_inset() {
+                            units
+                        } else {
+                            units.max(0)
+                        })
                     } else {
                         v
                     };
@@ -178,9 +245,11 @@ impl StyleSite {
                         _ if prop.font_math()
                             && let Some(input) = v.math_input() =>
                         {
-                            use crate::layout_seam::insets::{FONT_ROOT, FONT_VIEWPORT};
+                            use crate::layout_seam::insets::{FONT_PANE, FONT_ROOT, FONT_VIEWPORT};
                             let font = environment
-                                .and_then(|e| e.font(input, body.points(), parent_font))
+                                .and_then(|(e, pane)| {
+                                    e.font(input, body.points(), parent_font, pane)
+                                })
                                 .ok_or(MalformedStyle)?;
                             if prop == StylePropId::LINE_HEIGHT {
                                 style.apply(
@@ -196,6 +265,9 @@ impl StyleSite {
                             }
                             if font.reads_root {
                                 insets_read |= u16::from(FONT_ROOT);
+                            }
+                            if font.reads_pane {
+                                insets_read |= u16::from(FONT_PANE);
                             }
                             if font.reads_viewport {
                                 insets_read |= u16::from(FONT_VIEWPORT);
@@ -230,15 +302,24 @@ impl StyleSite {
                 column.start(&mut style, font, shorthand, own_leading, body)?;
                 style.named = true;
             }
-            for (p, multiple) in relative {
+            while relative != 0 {
+                let i = relative.trailing_zeros() as usize;
+                relative &= relative - 1;
+                let Some(StyleOperand::Value(StyleValue::Em(bits))) = winners[i] else {
+                    unreachable!()
+                };
                 let size = style.text.size(style.font_size);
-                let resolved = range::em_length(size, f32::from_bits(multiple))?;
-                style.apply(p, StyleValue::Points(resolved.to_bits()), 0.)?;
+                let resolved = range::em_length(size, f32::from_bits(bits))?;
+                style.apply(
+                    StylePropId(i as u16 + 1),
+                    StyleValue::Points(resolved.to_bits()),
+                    0.,
+                )?;
             }
             if insets_read != 0 {
                 style.set_extension(INSETS_READ, StyleValue::Keyword(insets_read))?;
             }
-            if !style.tokens.is_empty() && style.grid_columns().is_some() {
+            if style.grid_columns().is_some() || style.grid_rows().is_some() {
                 style.named |= column.tracks_body();
                 style.set_extension(GRID_REM, StyleValue::Points(body.points().to_bits()))?;
             }
@@ -246,242 +327,96 @@ impl StyleSite {
         if metadata {
             style.display = Display::None;
         }
-        style.finish_typography(parent)?;
-        if parent.is_some_and(|p| !p.tokens.is_empty())
+        // A link without href gets the browser's button default. A sheet
+        // that resolves to unset still declares alignment and blocks it.
+        const ALIGN: u64 = 1 << (StylePropId::TEXT_ALIGN.0 - 1);
+        if kind == crate::layout_seam::LayoutKind::ButtonBox && declared & u128::from(ALIGN) == 0 {
+            style.apply(StylePropId::TEXT_ALIGN, StyleValue::Keyword(2), 0.)?;
+            implied |= ALIGN;
+        }
+        style.finish_typography(parent, kind)?;
+        if parent.and_then(ComputedStyle::interactive) == Some(false)
             && style.interactive().is_none()
-            && parent.and_then(ComputedStyle::interactive) == Some(false)
         {
             style.set_extension(StylePropId::POINTER_EVENTS, StyleValue::Keyword(0))?;
+        }
+        // A style that is not computed again when the body changes cannot rely on having its size.
+        let at_body = style.named && style.text.size(style.font_size) == reader.points();
+        // A host draws a text without a size row at the reader's size, so a limit sends one.
+        #[cfg(exact_text_limit)]
+        if body != outer {
+            style.text.presence |= 1;
         }
         style.text.author(
             implied,
             style.written,
             kind,
             style.appearance,
+            at_body,
             &mut style.inherits,
         );
+        #[cfg(exact_host_appkit)]
+        if reader.app_selected()
+            && matches!(
+                kind,
+                crate::layout_seam::LayoutKind::Field
+                    | crate::layout_seam::LayoutKind::Select
+                    | crate::layout_seam::LayoutKind::Button
+            )
+        {
+            style.text.presence |= 1;
+        }
         if let Some(p) = parent.filter(|_| style.inherits & INHERITS_COLOR != 0) {
             style.color = p.color;
             style.dark = p.dark;
+            #[cfg(exact_theme_modes)]
+            {
+                style.ink = p.ink;
+            }
+        }
+        if super::ANDROID_IMAGE_SIZES && !kind.is_top_layer() {
+            let definite = style
+                .height
+                .definite_image_height(!matches!(style.position, 2 | 4))
+                .unwrap_or_else(|| {
+                    style.inherits |= super::INHERITS_IMAGE_HEIGHT;
+                    parent.is_none_or(ComputedStyle::has_image_height)
+                });
+            if definite {
+                style.inherits |= super::DEFINITE_IMAGE_HEIGHT;
+            }
         }
         Ok(style)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::*;
-    use crate::{layout_seam::Constraints, CoreSession};
-
-    fn rule(p: StylePropId, v: StyleValue) -> StyleRule {
-        StyleRule {
-            selector: Selector::default(),
-            specificity: 0,
-            order: 0,
-            property: p,
-            operand: StyleOperand::Value(v),
+impl StyleValue {
+    /// `None` means an in-flow percentage depends on its parent's height.
+    pub fn definite_image_height(self, in_flow: bool) -> Option<bool> {
+        match self {
+            Self::Length(_) | Self::Points(_) => Some(true),
+            Self::Percent(_) if in_flow => None,
+            _ => Some(false),
         }
-    }
-
-    include!("border_tests.rs");
-
-    #[test]
-    fn bitmask_cascade_and_mount_memo_match_fresh_styles_and_invalidate() {
-        let card = StyleSite::new(
-            StyleIr::compile(&[
-                rule(StylePropId::DISPLAY, StyleValue::Display(Display::Flex)),
-                rule(
-                    StylePropId::FLEX_DIRECTION,
-                    StyleValue::FlexDirection(FlexDirection::Column),
-                ),
-                rule(StylePropId::PAD_TOP, StyleValue::Length(8 * 64)),
-                rule(StylePropId::COLOR, StyleValue::Color(0x1122_33ff)),
-                StyleRule {
-                    selector: Selector {
-                        last_child: true,
-                        ..Selector::default()
-                    },
-                    specificity: 1,
-                    order: 1,
-                    property: StylePropId::PAD_BOTTOM,
-                    operand: StyleOperand::Value(StyleValue::Length(16 * 64)),
-                },
-            ])
-            .unwrap(),
-        );
-        let empty = StyleSite::default();
-        let space = Constraints::new(400 * 64, 800 * 64);
-        let mut s = CoreSession::new(1);
-        s.set_layout_driver(Some(alloc::boxed::Box::new(
-            crate::layout_seam::tests::MockDriver::default(),
-        )));
-        let (root, c0, c1, leaf0, leaf1) = s
-            .turn(|t| {
-                let root = t.layout_node(
-                    "",
-                    None,
-                    crate::layout_seam::LayoutKind::Container,
-                    space,
-                    empty.clone(),
-                )?;
-                let c0 = t.layout_node(
-                    "",
-                    Some(root),
-                    crate::layout_seam::LayoutKind::Container,
-                    Constraints::default(),
-                    card.clone(),
-                )?;
-                let l0 = t.layout_node(
-                    "a",
-                    Some(c0),
-                    crate::layout_seam::LayoutKind::Text,
-                    Constraints::default(),
-                    empty.clone(),
-                )?;
-                let c1 = t.layout_node(
-                    "",
-                    Some(root),
-                    crate::layout_seam::LayoutKind::Container,
-                    Constraints::default(),
-                    card.clone(),
-                )?;
-                let l1 = t.layout_node(
-                    "b",
-                    Some(c1),
-                    crate::layout_seam::LayoutKind::Text,
-                    Constraints::default(),
-                    empty.clone(),
-                )?;
-                Ok((root, c0, c1, l0, l1))
-            })
-            .unwrap();
-        // c0 lost :last-child when c1 mounted; c1 kept :last-child; leaf0 & leaf1 inherit color.
-        assert_eq!(
-            s.computed_style(c0).unwrap().padding[2],
-            StyleValue::Length(0)
-        );
-        assert_eq!(
-            s.computed_style(c1).unwrap().padding[2],
-            StyleValue::Length(16 * 64)
-        );
-        assert_eq!(s.computed_style(leaf0).unwrap().color, 0x1122_33ff);
-        assert_eq!(
-            *s.computed_style(leaf0).unwrap(),
-            *s.computed_style(leaf1).unwrap()
-        );
-        // Changing body font invalidates the mount memo and propagates cleanly.
-        let body20 = BodyFont::at(20.).unwrap().unwrap();
-        s.turn(|t| t.set_body_font(&[root], body20)).unwrap();
-        let c2 = s
-            .turn(|t| {
-                t.layout_node(
-                    "",
-                    Some(root),
-                    crate::layout_seam::LayoutKind::Container,
-                    Constraints::default(),
-                    card.clone(),
-                )
-            })
-            .unwrap();
-        assert_eq!(s.computed_style(c2).unwrap().font_size, 20 * 64);
-    }
-
-    #[test]
-    fn length_ramp_wire_checks_the_row_and_property() {
-        let value = StyleValue::LengthRamp(0);
-        let ir = StyleIr::compile(&[rule(StylePropId::WIDTH, value)]).unwrap();
-        let encoded = ir.encode().unwrap();
-        assert_eq!(ir.rules, StyleIr::decode(&encoded).unwrap().rules);
-        assert!(StyleIr::compile(&[rule(StylePropId::FONT_SIZE, value)]).is_err());
-        assert!(
-            StyleIr::compile(&[rule(StylePropId::WIDTH, StyleValue::LengthRamp(u8::MAX))]).is_err()
-        );
-    }
-
-    #[test]
-    fn rem_line_height_preserves_the_multiple_and_rejects_invalid_operands() {
-        let prop = StylePropId::LINE_HEIGHT;
-        let value = literal::value(prop, literal::Literal::Str("1.5rem")).unwrap();
-        assert_eq!(value, StyleValue::Rem(1.5f32.to_bits()));
-        for operand in [value, StyleValue::Math(1)] {
-            let ir = StyleIr::compile(&[rule(prop, operand)]).unwrap();
-            assert_eq!(
-                StyleIr::decode(&ir.encode().unwrap()).unwrap().rules,
-                ir.rules
-            );
-        }
-        assert!(StyleIr::compile(&[rule(prop, StyleValue::Math(0))]).is_err());
-        for n in [-1., f32::NAN, f32::INFINITY] {
-            assert!(StyleIr::compile(&[rule(prop, StyleValue::Rem(n.to_bits()))]).is_err());
-        }
-    }
-
-    #[test]
-    fn rem_length_resolves_against_root_body_font_and_roundtrips_wire() {
-        let parsed = literal::value(StylePropId::MAX_WIDTH, literal::Literal::Str("42rem"))
-            .expect("42rem should parse");
-        assert_eq!(parsed, StyleValue::Rem(42.0f32.to_bits()));
-        let ir = StyleIr::compile(&[rule(StylePropId::MAX_WIDTH, parsed)]).unwrap();
-        let encoded = ir.encode().unwrap();
-        let decoded = StyleIr::decode(&encoded).unwrap();
-        assert_eq!(ir.rules, decoded.rules);
-        let site = StyleSite::new(decoded);
-        let mut s = CoreSession::new(1);
-        s.set_layout_driver(Some(alloc::boxed::Box::new(
-            crate::layout_seam::tests::MockDriver::default(),
-        )));
-        let _node = s
-            .turn(|t| {
-                t.layout_node(
-                    "",
-                    None,
-                    crate::layout_seam::LayoutKind::Container,
-                    Constraints::new(1000 * 64, 1000 * 64),
-                    site,
-                )
-            })
-            .unwrap();
-        let parsed_w = literal::value(StylePropId::WIDTH, literal::Literal::Str("10rem"))
-            .expect("10rem should parse");
-        let ir_w = StyleIr::compile(&[rule(StylePropId::WIDTH, parsed_w)]).unwrap();
-        let node_w = s
-            .turn(|t| {
-                t.layout_node(
-                    "",
-                    None,
-                    crate::layout_seam::LayoutKind::Container,
-                    Constraints::new(1000 * 64, 1000 * 64),
-                    StyleSite::new(ir_w),
-                )
-            })
-            .unwrap();
-        assert_eq!(
-            s.computed_style(node_w).unwrap().width,
-            StyleValue::Points((10.0f32 * BodyFont::default().points()).to_bits())
-        );
-        // `font-size` in `rem` resolves against root body font rather than hitting the `em` suffix arm.
-        let parsed_fs = literal::value(StylePropId::FONT_SIZE, literal::Literal::Str("0.66rem"))
-            .expect("0.66rem font-size should parse");
-        assert_eq!(parsed_fs, StyleValue::Rem(0.66f32.to_bits()));
-        let ir_fs = StyleIr::compile(&[rule(StylePropId::FONT_SIZE, parsed_fs)]).unwrap();
-        let node_fs = s
-            .turn(|t| {
-                t.layout_node(
-                    "",
-                    None,
-                    crate::layout_seam::LayoutKind::Text,
-                    Constraints::new(1000 * 64, 1000 * 64),
-                    StyleSite::new(ir_fs),
-                )
-            })
-            .unwrap();
-        let expected_pts = 0.66f32 * BodyFont::default().points();
-        let expected_units = (f64::from(expected_pts) * 64.0).round() as i32;
-        assert_eq!(s.computed_style(node_fs).unwrap().font_size, expected_units);
     }
 }
 
 impl ComputedStyle {
+    pub(super) fn has_image_height(&self) -> bool {
+        self.inherits & super::DEFINITE_IMAGE_HEIGHT != 0
+    }
+}
+
+#[cfg(test)]
+#[path = "compute_tests.rs"]
+mod tests;
+
+impl ComputedStyle {
+    /// Whether each two boxes of this column have the distance that SwiftUI gives them.
+    pub fn system_gap(&self) -> bool {
+        super::SYSTEM_SPACING && self.gap[0] == StyleValue::SYSTEM_GAP
+    }
+
     /// A single scrolling axis takes precedence over the layout of the children.
     pub fn horizontal_scroll(&self) -> bool {
         // Layout computes visible (0) opposite hidden (1) as auto (3).
@@ -493,6 +428,25 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether a scroll container starts at the right edge of its content and continues to the
+    /// left (CSS Overflow 3 §2.2). Of the reversed containers, only the ones that can scroll count.
+    /// Content that is hidden at the left stays there.
+    pub fn scrolls_left(&self) -> bool {
+        use super::{Direction, FlexDirection};
+        let wraps_back = self.display == Display::Flex
+            && self.flex_direction == FlexDirection::Column
+            && self.wrap == 2;
+        !matches!(self.overflow[0], 1 | 4) && (self.direction == Direction::Rtl) != wraps_back
+    }
+
+    /// Whether both axes clip. Beside `hidden`, the other axis computes to a clipped value
+    /// (CSS Overflow 3 §3.1), and `clip` leaves it as it is.
+    pub fn clips(&self) -> bool {
+        const HIDDEN: u16 = 1;
+        const CLIP: u16 = 4;
+        matches!(self.overflow, [HIDDEN, _] | [_, HIDDEN] | [CLIP, CLIP])
+    }
+
     pub fn justify_items(&self) -> Option<u16> {
         match self.extension(StylePropId::JUSTIFY_ITEMS) {
             Some(StyleValue::Keyword(code)) => Some(code),
@@ -500,9 +454,30 @@ impl ComputedStyle {
         }
     }
 
+    #[inline]
+    pub fn order(&self) -> i32 {
+        match self.extension(StylePropId::ORDER) {
+            Some(StyleValue::Integer(bits)) if cfg!(exact_item_order) => bits as i32,
+            _ => 0,
+        }
+    }
+
     pub fn grid_columns(&self) -> Option<u32> {
-        match self.extension(StylePropId::GRID_COLUMNS) {
-            Some(StyleValue::GridColumns(id)) => Some(id),
+        self.grid_tracks(StylePropId::GRID_COLUMNS)
+    }
+
+    #[inline]
+    pub fn grid_rows(&self) -> Option<u32> {
+        if cfg!(exact_grid_rows) {
+            self.grid_tracks(StylePropId::GRID_ROWS)
+        } else {
+            None
+        }
+    }
+
+    fn grid_tracks(&self, axis: StylePropId) -> Option<u32> {
+        match self.extension(axis) {
+            Some(StyleValue::GridTracks(id)) => Some(id),
             _ => None,
         }
     }

@@ -1,26 +1,30 @@
 #![cfg(target_os = "macos")]
 
 //! Automated end-to-end iOS Simulator test for `LLP 1238.000` (`RowRasterHost.swift`,
-//! `RowRasterShelf.swift`, `RowRasterPainter.swift`, `SessionView`, and `Accessibility.swift`):
+//! `RowRasterShelf.swift`, `RowRasterPainter.swift`, `SessionView`, and the flat accessibility list):
 //! compiles the real Apple Swift session + row-raster sources against an in-memory `Session.h`
 //! C fixture and verifies on iOS Simulator:
 //! 1. Fail-closed eligibility (`1238.000/fail-closed-eligibility`): static `.box`+`.text` and
 //!    pressable-card rows admit; `editable`, `href` side-table, and `gesture` side-table rows
 //!    stay on native `RowRecycle` views.
 //! 2. Atomic off-main swap + non-interactive static `RasterRowHostView` + per-descendant
-//!    `Accessibility.swift` projection & object identity (`1238.000/atomic-handoff-and-a11y`).
+//!    accessibility projection & object identity (`1238.000/atomic-handoff-and-a11y`).
 //! 3. Synchronous stale-tile native restore before revision acknowledgement when a tiled row
 //!    mutates (`1238.000/presentation-epoch-and-stale-restore`).
 //! 4. Clean teardown via `SessionView.dispose()`.
 
-use exact_apple_tool::{build::emit_row_raster_list_links, root, Result};
+use exact_apple_tool::{
+    build::{emit_row_raster_list_links, link_moments},
+    root, Result,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
-const STUB_C: &str = r#"
+const STUB_C: &str = concat!(
+    r#"
 #include "Session.h"
 #include "Clock.h"
 #include <stdlib.h>
@@ -37,8 +41,12 @@ typedef struct {
     char text[128];
     uint32_t role;
     bool inert;
-    bool has_href;
-    bool has_gesture;
+    uint32_t side_table;
+    uint32_t paint_table;
+    ExactSceneTextColour ink;
+    ExactScenePaint paint;
+    uint32_t pattern_table;
+    ExactSceneBorderPattern pattern;
 } FakeNode;
 
 typedef struct {
@@ -114,10 +122,26 @@ void test_scene_set_node(
     }
 }
 
-void test_scene_set_side_flags(uint32_t id, bool has_href, bool has_gesture) {
+void test_scene_set_side(uint32_t id, uint32_t table) {
     if (id >= MAX_NODES) return;
-    g_scene.nodes[id].has_href = has_href;
-    g_scene.nodes[id].has_gesture = has_gesture;
+    g_scene.nodes[id].side_table = table;
+    if (id == 8) {
+        g_scene.nodes[id].ink.node = id;
+        g_scene.nodes[id].ink.light = g_scene.nodes[id].ink.dark = 0x010203ff;
+    }
+}
+
+// `table` is SceneTable.paint, which is nonzero.
+void test_scene_set_paint(uint32_t id, uint32_t table, uint32_t background, uint32_t pattern_table) {
+    if (id >= MAX_NODES) return;
+    FakeNode *fn = &g_scene.nodes[id];
+    fn->paint_table = table;
+    fn->paint.node = id;
+    fn->paint.background_light = background;
+    fn->paint.background_dark = background;
+    fn->pattern_table = pattern_table;
+    fn->pattern.node = id;
+    fn->pattern.styles = 1u << 27;
 }
 
 void test_scene_commit_revision(uint64_t revision, uint32_t whole, const uint32_t *touched, size_t touched_count) {
@@ -287,24 +311,30 @@ const uint32_t *exact_snapshot_children(const void *s, uint32_t id, size_t *n) {
 const void *exact_snapshot_row(const void *s, uint32_t table, uint64_t key) {
     (void)s;
     if (key >= MAX_NODES || !g_scene.nodes[key].present) return NULL;
-    // SceneTable.href == 23, SceneTable.gesture == 24 in scene/tables/scene.json.
-    if (g_scene.nodes[key].has_href && (table == 17 || table == 23)) return &g_scene.dummy_side_row;
-    if (g_scene.nodes[key].has_gesture && (table == 24 || table == 33)) return &g_scene.dummy_side_row;
+    const FakeNode *node = &g_scene.nodes[key];
+    if (!table) return NULL;
+    if (table == node->side_table && node->ink.node) return &node->ink;
+    if (table == node->side_table) return &g_scene.dummy_side_row;
+    if (table == node->pattern_table) return &node->pattern;
+    if (table == node->paint_table) return &node->paint;
     return NULL;
+}
+static uint64_t table_bit(uint32_t table) {
+    return table ? (1ULL << (table < 63 ? table : 63)) : 0;
 }
 uint64_t exact_snapshot_node_table_mask(const void *s, uint32_t node) {
     (void)s;
     if (node >= MAX_NODES || !g_scene.nodes[node].present) return 0;
-    uint64_t mask = 0;
-    if (g_scene.nodes[node].has_href) mask |= (1ULL << 23);
-    if (g_scene.nodes[node].has_gesture) mask |= (1ULL << 24);
-    return mask;
+    const FakeNode *n = &g_scene.nodes[node];
+    return table_bit(n->side_table) | table_bit(n->pattern_table) | table_bit(n->paint_table);
 }
 bool exact_snapshot_accepts_target(const void *s, uint32_t node, uint32_t generation) {
     (void)s; (void)node; (void)generation;
     return true;
 }
-"#;
+"#,
+    include_str!("support/snapshot_grid.c")
+);
 
 const HARNESS_SWIFT: &str = r#"
 import Foundation
@@ -327,10 +357,21 @@ func test_resting_offset() -> Double
 
 final class TestScroll: CompletionScroll {
   override var animatingOffset: Bool { requestedAnimation }
+  var requests: [(name: String, reply: (RowRasterReply) -> Void)] = []
+  var cancelled: [String] = []
+  var backedOff: String?
+  var sizes: [String] = []
+  var failures = 0
+  var reads = 0
+  var listGesture = false
   var simulatedTrack = false
   override var isTracking: Bool { simulatedTrack }
   var simulatedDrag = false
   override var isDragging: Bool { simulatedDrag }
+}
+
+@MainActor func listGestureHook(_ view: SessionView, _ id: UInt32, _ generation: UInt32) -> Bool {
+  generation == 1 && (view.views[id] as? TestScroll)?.listGesture == true
 }
 
 @_silgen_name("test_scene_reset")
@@ -341,8 +382,10 @@ func test_scene_set_node(
   _ x: Float, _ y: Float, _ w: Float, _ h: Float,
   _ parent: Int64, _ role: UInt32, _ text: UnsafePointer<CChar>?
 )
-@_silgen_name("test_scene_set_side_flags")
-func test_scene_set_side_flags(_ id: UInt32, _ hasHref: Bool, _ hasGesture: Bool)
+@_silgen_name("test_scene_set_side")
+func test_scene_set_side(_ id: UInt32, _ table: UInt32)
+@_silgen_name("test_scene_set_paint")
+func test_scene_set_paint(_ id: UInt32, _ table: UInt32, _ background: UInt32, _ patternTable: UInt32)
 @_silgen_name("test_scene_commit_revision")
 func test_scene_commit_revision(
   _ revision: UInt64, _ whole: UInt32, _ touched: UnsafePointer<UInt32>?, _ count: Int
@@ -380,6 +423,47 @@ func setNode(
   }
 }
 
+func rowRasterNeedsImageView(_ view: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> Bool {
+  id == 6
+}
+
+func rowRasterPendingAsset(
+  _ view: SessionView, _ scene: Snapshot, _ id: UInt32, _ generation: UInt32, _ rect: CGRect,
+  _ scale: CGFloat
+) -> RowRasterPendingAsset? {
+  guard scene.node(id)?.kind == imageKind else { return nil }
+  (view.views[2] as? TestScroll)?.reads += 1
+  let name = scene.text(id)
+  let local = name.hasPrefix("assets/") || name.hasPrefix("app:/")
+  return RowRasterPendingAsset(nodeId: id, nodeGeneration: generation,
+    kind: local ? 1 : 0, name: name, pixels: rect.size, fit: 3,
+    scale: scale, mode: .aspectFill, cornerRadius: 0)
+}
+
+func rowRasterWarmAsset(
+  _ view: SessionView, _ asset: RowRasterPendingAsset, onScreen: Bool,
+  _ done: @escaping (RowRasterReply) -> Void
+) -> (NSString, UUID)? {
+  (view.views[2] as! TestScroll).requests.append((asset.name, done))
+  return (asset.name as NSString, UUID())
+}
+
+func rowRasterCancelAsset(_ view: SessionView, _ key: NSString, _ ticket: UUID) {
+  (view.views[2] as! TestScroll).cancelled.append(key as String)
+}
+
+func rowRasterBackedOff(_ view: SessionView, _ asset: RowRasterPendingAsset) -> Bool {
+  (view.views[2] as! TestScroll).backedOff == asset.name
+}
+
+func rowRasterReportNaturalSize(_ view: SessionView, _ asset: RowRasterPendingAsset, _ size: CGSize) {
+  (view.views[2] as! TestScroll).sizes.append(asset.name)
+}
+
+func rowRasterReportFailure(_ view: SessionView, _ asset: RowRasterPendingAsset, _ error: Error) {
+  (view.views[2] as! TestScroll).failures += 1
+}
+
 func collectRasterHostViews(in root: UIView) -> [RasterRowHostView] {
   var result: [RasterRowHostView] = []
   func walk(_ v: UIView) {
@@ -390,25 +474,119 @@ func collectRasterHostViews(in root: UIView) -> [RasterRowHostView] {
   return result
 }
 
-func flattenAccessibilityLabels(_ elements: [Any]) -> [(label: String, obj: AnyObject)] {
-  var out: [(String, AnyObject)] = []
-  func walk(_ items: [Any]) {
-    for item in items {
-      let obj = item as AnyObject
-      if let label = (item as? NSObject)?.accessibilityLabel, !label.isEmpty {
-        out.append((label, obj))
-      }
-      if let children = (item as? NSObject)?.accessibilityElements {
-        walk(children)
-      }
-    }
-  }
-  walk(elements)
-  return out
-}
+// The list contains a pressable, so select the flat presenter's caption filter.
+func hasButtonCaptions(_: Snapshot) -> Bool { true }
 
 @main
 struct RowRasterHostSimTests {
+  @MainActor
+  static func checkPhotoReplacements(_ view: SessionView, _ image: CGImage) {
+    let host = RowRasterHost.ensure(on: view)
+    let scene = view.snapshot!
+    let scroll = TestScroll(frame: view.bounds)
+    scroll.tag = 2
+    let saved = view.views[2]
+    view.views[2] = scroll
+    defer { view.views[2] = saved }
+    func reply(_ name: String, _ result: RowRasterReply) {
+      guard let request = scroll.requests.last(where: { $0.name == name }) else {
+        return check(false, "no request for \(name)")
+      }
+      request.reply(result)
+    }
+    func mount(_ id: UInt32) -> RowRasterHost.CapturedRow {
+      let row = host.captureRowIfEligible(rowId: id, rowNode: scene.node(id)!, view: view,
+        snapshot: scene, scale: host.currentScale(view))!
+      host.installTile(row, image, view, scene)
+      return row
+    }
+
+    let box = CGRect(x: 0, y: 0, width: 120, height: 80)
+    setNode(14, kind: .box, frame: box, parent: 2)
+    test_scene_set_paint(14, SceneTable.paint.rawValue, 0x010203ff, 0)
+    test_scene_set_node(15, 1, imageKind, 0, 0, 0, 80, 80, 14, 0, "old")
+    test_scene_set_node(16, 1, imageKind, 0, 80, 0, 40, 40, 14, 0, "assets/missing")
+    _ = mount(14)
+    let sibling = host.warmingAssets[14]?[16]
+    test_scene_set_node(15, 1, imageKind, 0, 0, 0, 80, 80, 14, 0, "new")
+    let pair = mount(14)
+    check(sibling != nil && host.warmingAssets[14]?[16] === sibling &&
+      scroll.cancelled == ["old"] && scroll.requests.count == 3,
+      "replacing one photo cancelled or restarted its sibling")
+
+    reply("assets/missing", .failure(URLError(.fileDoesNotExist)))
+    host.scheduleAssetWarm(pair, view: view)
+    check(host.outcomes[16]?.retryAfter == .infinity && scroll.requests.count == 3,
+      "a missing local image did not wait for a new request")
+    scroll.backedOff = "new"
+    reply("new", .failure(URLError(.timedOut)))
+    host.scheduleAssetWarm(pair, view: view)
+    check(scroll.requests.count == 3, "the row retried during transport backoff")
+    scroll.backedOff = nil
+    host.scheduleAssetWarm(pair, view: view)
+    check(scroll.requests.count == 4 && host.warmingAssets[14]?[15] != nil,
+      "the row did not resume when transport backoff ended")
+
+    setNode(17, kind: .box, frame: box.offsetBy(dx: 0, dy: 80), parent: 2)
+    test_scene_set_paint(17, SceneTable.paint.rawValue, 0x010203ff, 0)
+    test_scene_set_node(18, 1, imageKind, 0, 0, 0, 60, 60, 17, 0, "other")
+    let other = mount(17)
+    // Charge the remaining bytes with one pinned key without allocating a screen-sized image.
+    let shelf = host.shelf
+    shelf.trimUnpinnedForRefill(neededBytes: shelf.maxBytes)
+    let filler = RowRasterKey(contentDigest: 0, envEpoch: shelf.envEpoch,
+      widthPx: 4, heightPx: Int32((shelf.maxBytes - shelf.totalChargedBytes) / 16))
+    shelf.storeRendered(key: filler, image: image)
+    shelf.pin(filler)
+    check(shelf.maxBytes - shelf.totalChargedBytes < 16, "the shelf has room for another tile")
+    let ready = RowRasterReply.success((image, box.size))
+    reply("new", ready)
+    reply("other", ready)
+    check(host.uncachedRedraw && host.deferredAssetRepaints[14] == nil &&
+      host.deferredAssetRepaints[17] != nil && host.activeTiles[17]?.key == other.snapshot.key,
+      "a full shelf must allow exactly one visible replacement")
+    func waitForRedraw() {
+      let deadline = Date().addingTimeInterval(10)
+      while host.uncachedRedraw {
+        check(Date() < deadline, "a visible replacement did not finish")
+        _ = RunLoop.main.run(mode: .default, before: deadline)
+      }
+    }
+    waitForRedraw()
+    for (row, node) in [(UInt32(14), UInt32(15)), (17, 18)] {
+      let tile = host.activeTiles[row]!
+      check(tile.decodedImages[node]?.image === image && shelf.cachedImage(for: tile.key) == nil,
+        "row \(row) did not replace its placeholder outside the full shelf")
+    }
+    test_scene_set_node(16, 1, imageKind, 0, 80, 0, 40, 40, 14, 0, "assets/found")
+    _ = mount(14)
+    check(scroll.requests.count == 6 && host.warmingAssets[14]?[16] != nil,
+      "the previous local failure blocked a new source")
+    reply("assets/found", .failure(URLError(.cancelled)))
+
+    test_scene_set_node(16, 1, imageKind, 0, 80, 0, 40, 40, 14, 0, "app:/tmp/photo.png")
+    let file = mount(14)
+    reply("app:/tmp/photo.png", .failure(URLError(.fileDoesNotExist)))
+    host.scheduleAssetWarm(file, view: view)
+    check(host.warmingAssets[14]?[16] != nil, "a failed read blocked a new file at the same path")
+    reply("app:/tmp/photo.png", ready)
+
+    // Another row can publish a shared tile while the file occupies the redraw slot.
+    test_scene_set_node(18, 1, imageKind, 0, 0, 0, 60, 60, 17, 0, "shared")
+    _ = mount(17)
+    reply("shared", ready)
+    guard case .raster(let key) = host.deferredAssetRepaints[17]?.wait else {
+      return check(false, "expected a second row waiting for a tile")
+    }
+    shelf.unpin(filler)
+    shelf.storeRendered(key: key, image: image)
+    host.flushDeferredAssetRepaints(view: view)
+    check(host.uncachedRedraw && host.activeTiles[17]?.key == key,
+      "a cached tile waited for an unrelated redraw")
+    waitForRedraw()
+    check(host.activeTiles[14]?.decodedImages.count == 2, "loading an app file lost a sibling")
+  }
+
   @MainActor
   static func main() {
     test_scene_reset()
@@ -419,13 +597,17 @@ struct RowRasterHostSimTests {
     //   Row 30: disqualified editable text (31, SceneFlag.editable)
     //   Row 40: disqualified by SceneTable.href on child (41)
     //   Row 50: disqualified by SceneTable.gesture on child (51)
+    //   Row 60: eligible box painted in a literal pair + text (61)
+    //   Row 62: disqualified by the same pair marked as the accent + text (63)
+    //   Row 52: disqualified text (53) that takes a context click
     setNode(1, kind: .box, frame: CGRect(x: 0, y: 0, width: 390, height: 844), parent: -1)
     setNode(
       2, kind: .box, flags: SceneFlag.scrolls | SceneFlag.scrollChanges | SceneFlag.scrollCompletion,
       frame: CGRect(x: 0, y: 0, width: 390, height: 844), parent: 1
     )
 
-    setNode(10, kind: .box, frame: CGRect(x: 0, y: 0, width: 390, height: 72), parent: 2)
+    setNode(10, kind: .box, frame: CGRect(x: 0, y: 0, width: 390, height: 72),
+      parent: 2, role: .listitem)
     setNode(
       11, kind: .text, frame: CGRect(x: 16, y: 20, width: 358, height: 24),
       parent: 10, role: .text, text: "Static Row Title"
@@ -433,7 +615,8 @@ struct RowRasterHostSimTests {
 
     setNode(
       20, kind: .pressable, flags: SceneFlag.pressable | SceneFlag.focusable,
-      frame: CGRect(x: 0, y: 72, width: 390, height: 72), parent: 2
+      frame: CGRect(x: 0, y: 72, width: 390, height: 72), parent: 2,
+      role: .button, text: "Pressable Card"
     )
     setNode(
       21, kind: .text, frame: CGRect(x: 16, y: 92, width: 358, height: 24),
@@ -452,19 +635,39 @@ struct RowRasterHostSimTests {
       41, kind: .text, frame: CGRect(x: 16, y: 236, width: 358, height: 24),
       parent: 40, role: .text, text: "Link Row"
     )
-    // Verify raw table IDs match our C stub constants (17 = href, 33 = gesture? check via fallback).
-    test_scene_set_side_flags(41, true, false)
+    test_scene_set_side(41, SceneTable.href.rawValue)
 
     setNode(50, kind: .box, frame: CGRect(x: 0, y: 288, width: 390, height: 72), parent: 2)
     setNode(
       51, kind: .text, frame: CGRect(x: 16, y: 308, width: 358, height: 24),
       parent: 50, role: .text, text: "Swipe Row"
     )
-    test_scene_set_side_flags(51, false, true)
+    test_scene_set_side(51, SceneTable.gesture.rawValue)
+
+    setNode(60, kind: .box, frame: CGRect(x: 0, y: 360, width: 390, height: 72), parent: 2)
+    setNode(
+      61, kind: .text, frame: CGRect(x: 16, y: 380, width: 358, height: 24),
+      parent: 60, role: .text, text: "Literal Fill"
+    )
+    test_scene_set_paint(60, SceneTable.paint.rawValue, 0x0088ffff, 0)
+
+    setNode(62, kind: .box, frame: CGRect(x: 0, y: 432, width: 390, height: 72), parent: 2)
+    setNode(
+      63, kind: .text, frame: CGRect(x: 16, y: 452, width: 358, height: 24),
+      parent: 62, role: .text, text: "Accent Fill"
+    )
+    test_scene_set_paint(62, SceneTable.paint.rawValue, 0x0088ffff, SceneTable.borderpattern.rawValue)
+
+    setNode(52, kind: .box, frame: CGRect(x: 0, y: 504, width: 390, height: 72), parent: 2)
+    setNode(
+      53, kind: .text, flags: SceneFlag.nativeContextMenu,
+      frame: CGRect(x: 16, y: 524, width: 358, height: 24),
+      parent: 52, role: .text, text: "Context Row"
+    )
 
     setNode(3, kind: .box, flags: SceneFlag.scrolls | SceneFlag.scrollChanges, frame: .zero, parent: 1)
     setNode(4, kind: .box, flags: SceneFlag.scrolls, frame: .zero, parent: 1)
-    let allNodes: [UInt32] = [1, 2, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 3, 4]
+    let allNodes: [UInt32] = [1, 2, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 60, 61, 62, 63, 52, 53, 3, 4]
     allNodes.withUnsafeBufferPointer { ptr in
       test_scene_commit_revision(1, 1, ptr.baseAddress, ptr.count)
     }
@@ -481,16 +684,25 @@ struct RowRasterHostSimTests {
     check(view.views[21] is UILabel, "row 20 text must be native before async raster finishes")
     check(view.views[31] is UILabel, "row 30 editable text must be native")
 
-    // Drain frame-commit acknowledgement + off-main worker queue + main swap callbacks.
-    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    func waitForTiles(_ revision: UInt64) {
+      let deadline = Date().addingTimeInterval(10)
+      while test_scene_last_ack_revision() != revision || collectRasterHostViews(in: view).count != 3 {
+        check(Date() < deadline, "waiting for three tiles and acknowledgement of revision \(revision)")
+        _ = RunLoop.main.run(mode: .default, before: deadline)
+      }
+    }
+    waitForTiles(1)
     check(test_scene_ack_calls() == 1 && test_scene_last_ack_revision() == 1, "revision 1 must ack, got calls=\(test_scene_ack_calls()) rev=\(test_scene_last_ack_revision())")
 
-    // 1. Fail-closed eligibility: rows 10 & 20 rasterized; rows 30, 40, 50 stayed native!
+    // A literal paint can rasterize. The sparse accent row requires a live view.
     let tiles = collectRasterHostViews(in: view)
-    check(tiles.count == 2, "expected exactly 2 rasterized rows (10 & 20), got \(tiles.count)")
+    check(tiles.count == 3, "expected exactly 3 rasterized rows (10, 20 & 60), got \(tiles.count)")
+    check(view.views[60] == nil && view.views[61] == nil, "literal painted row 60 must rasterize")
+    check(view.views[63] is UILabel, "accent row 62 must stay native to follow UIKit's tint")
     check(view.views[10] == nil && view.views[11] == nil, "row 10 native views must be removed after tile install")
     check(view.views[20] == nil && view.views[21] == nil, "row 20 native views must be removed after tile install")
     check(view.views[31] is UILabel, "disqualified editable row 30 MUST stay native")
+    check(view.views[53] is UILabel, "row 52 with a context click must stay native")
     check(view.views[41] is UILabel, "disqualified side-table row 40 MUST stay native")
     check(view.views[51] is UILabel, "disqualified side-table row 50 MUST stay native")
 
@@ -505,21 +717,51 @@ struct RowRasterHostSimTests {
     check(pressableTile!.isUserInteractionEnabled, "pressable card tile must accept taps on committed hit rects")
     check(pressableTile!.point(inside: CGPoint(x: 20, y: 20), with: nil), "pressable tile must hit inside card bounds")
 
-    // 3. Per-descendant Accessibility projection while rasterized!
-    let a11y = flattenAccessibilityLabels(view.accessibilityElements ?? [])
-    let staticElem = a11y.first { $0.label == "Static Row Title" }
-    let cardElem = a11y.first { $0.label == "Pressable Card" }
-    check(staticElem != nil, "rasterized static row text MUST remain accessible")
-    check(cardElem != nil, "rasterized pressable card text MUST remain accessible")
-    check((staticElem!.obj as? UIAccessibilityIdentification)?.accessibilityIdentifier == "11", "static row text element must preserve node id 11")
-    check((cardElem!.obj as? UIAccessibilityIdentification)?.accessibilityIdentifier == "21", "pressable card text element must preserve node id 21")
+    func tileStops() -> [UIAccessibilityElement] {
+      (view.accessibilityElements ?? []).compactMap { $0 as? UIAccessibilityElement }
+        .filter { $0.isAccessibilityElement }
+    }
+    // UIKit can release the array before it queries an element.
+    weak var previous: UIAccessibilityElement?
+    autoreleasepool {
+      previous = tileStops().first
+    }
+    check(previous != nil, "the tiled row must retain its text element between accessibility reads")
+    let stops = tileStops()
+    check(stops.map { $0.accessibilityLabel } == ["Static Row Title", "Pressable Card", "Literal Fill"],
+      "the tiled list must expose the text and button once each without an empty row stop")
+    check(stops.map { $0.accessibilityIdentifier } == ["11", "20", "61"],
+      "the button must speak its own caption after the static text")
+    check(previous === stops.first, "a second read must return the same text element")
+    let automation = view.accessibleContent(nil, forAutomation: true)
+    check(automation.contains { ($0 as? UIAccessibilityElement)?.accessibilityIdentifier == "21" },
+      "automation must still expose the button's text node")
+
+    // Start a literal tile offscreen, then restore its accent row in the same
+    // main-thread turn, before the worker can install the tile.
+    let saved = view.views[2]
+    let scroll = TestScroll(frame: window.bounds)
+    scroll.contentSize = CGSize(width: 390, height: 3000)
+    scroll.tag = 2
+    view.views[2] = scroll
+    scroll.contentOffset.y = 1200
+    test_scene_set_paint(62, SceneTable.paint.rawValue, 0x0088ffff, 0)
+    var touched: Set<UInt32> = [62], gates = Set<UInt32>()
+    var geometry = [UInt32](), replaced = [UInt32](), reordered = [UInt32](), moved = [UInt32]()
+    RowRasterHost.prepareApply(view, snapshot: view.snapshot!, touched: &touched, gates: &gates,
+      geometry: &geometry, replaced: &replaced, reordered: &reordered, moved: &moved, removed: [])
+    check(touched.isEmpty && view.views[63] == nil && collectRasterHostViews(in: view).count == 3,
+      "the offscreen literal row must await its tile")
+    view.views[2] = saved
+    scroll.contentOffset.y = 0
+    test_scene_set_paint(62, SceneTable.paint.rawValue, 0x0088ffff, SceneTable.borderpattern.rawValue)
 
     // 4. Synchronous stale-tile native restore BEFORE revision acknowledgement when Row 10 mutates!
     setNode(
       11, gen: 1, kind: .text, frame: CGRect(x: 16, y: 20, width: 358, height: 24),
       parent: 10, role: .text, text: "Updated Row Title"
     )
-    let touchedRev2: [UInt32] = [11]
+    let touchedRev2: [UInt32] = [11, 62]
     touchedRev2.withUnsafeBufferPointer { ptr in
       test_scene_commit_revision(2, 0, ptr.baseAddress, ptr.count)
     }
@@ -528,24 +770,27 @@ struct RowRasterHostSimTests {
     // IMMEDIATELY upon view.take() returning — BEFORE frame-commit acknowledgement (ack_calls still 1)!
     // Row 10 MUST be restored natively with zero blank frame!
     check(test_scene_ack_calls() == 1, "stale native restore must happen strictly BEFORE revision 2 acknowledgement")
+    check((view.views[63] as? UILabel)?.text == "Accent Fill",
+      "switching a pending row to the accent must restore its unchanged label")
     let restoredLabel = view.views[11] as? UILabel
     check(restoredLabel != nil, "mutated tiled row MUST synchronously restore native UILabel before acknowledgement")
     check(restoredLabel?.text == "Updated Row Title", "restored UILabel must show updated text, got \(String(describing: restoredLabel?.text))")
     let tilesImmediate = collectRasterHostViews(in: view)
-    check(tilesImmediate.count == 1, "stale row 10 tile must be retired synchronously while untouched row 20 stays tiled; got \(tilesImmediate.count)")
+    check(tilesImmediate.count == 2, "stale row 10 tile must be retired synchronously while untouched rows 20 & 60 stay tiled; got \(tilesImmediate.count)")
 
-    // Drain frame-commit ack + off-main queue again -> rev 2 acks & row 10 re-rasterizes with updated text!
-    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    waitForTiles(2)
     check(test_scene_ack_calls() == 2 && test_scene_last_ack_revision() == 2, "revision 2 must ack")
     let tilesAfterReRaster = collectRasterHostViews(in: view)
-    check(tilesAfterReRaster.count == 2, "updated row 10 must re-rasterize off-main")
-    let a11yUpdated = flattenAccessibilityLabels(view.accessibilityElements ?? [])
-    check(a11yUpdated.contains { $0.label == "Updated Row Title" }, "re-rasterized row 10 must project updated accessibility label")
+    check(tilesAfterReRaster.count == 3, "updated row 10 must re-rasterize off-main")
+    let updated = tileStops().first
+    check(updated === stops[0] && updated?.accessibilityLabel == "Updated Row Title",
+      "repainting the same generation must refresh its label and preserve its element")
+    setNode(11, gen: 2, kind: .text, frame: CGRect(x: 16, y: 20, width: 358, height: 24),
+      parent: 10, role: .text, text: "Next Row Title")
+    let replacement = tileStops().first
+    check(replacement !== stops[0] && replacement?.accessibilityLabel == "Next Row Title",
+      "a new generation must get a new accessibility element")
 
-    let saved = view.views[2]
-    let scroll = TestScroll(frame: window.bounds)
-    scroll.contentSize = CGSize(width: 390, height: 3000)
-    scroll.tag = 2
     view.views[2] = scroll
     let before = test_scroll_ends()
     func move(_ y: CGFloat) {
@@ -671,14 +916,36 @@ struct RowRasterHostSimTests {
     }
     view.reports.retire(4)
     view.views[4] = prefetch
+    prefetch.bounds.size.height = 200
+    prefetch.contentSize.height = 1280
+    prefetch.contentOffset.y = 400
+    prefetch.simulatedDrag = true
     view.scrollViewWillBeginDragging(prefetch)
     changes.simulatedDrag = true
     let start = test_changes()
     changes.contentOffset.y = 100
     view.scrollViewDidScroll(changes)
     let firstPending = test_changes() == start
-    prefetch.contentOffset.y = 180
+    prefetch.listGesture = true
+    prefetch.contentOffset.y = 550
     view.scrollViewDidScroll(prefetch)
+    check(view.reports.pending[4]?.offset == 550,
+      "a 150-point drag must not expire a deferred anchor in a 200-point viewport")
+    prefetch.simulatedDrag = false
+    prefetch.contentOffset.y = 400
+    view.scrollViewDidScroll(prefetch)
+    check(view.reports.pending[4]?.offset == 400, "the final drag sample must still be physical")
+    prefetch.listGesture = false
+    prefetch.requestedAnimation = true
+    prefetch.contentOffset.y = 550
+    view.scrollViewDidScroll(prefetch)
+    check(view.reports.pending[4]?.offset == 720, "an animated prefetch lost its lead")
+    prefetch.requestedAnimation = false
+    prefetch.simulatedDrag = true
+    prefetch.contentOffset.y = 400
+    view.scrollViewDidScroll(prefetch)
+    check(view.reports.pending[4]?.offset == 230, "an unrelated drag lost its lead")
+    prefetch.simulatedDrag = false
     let stillPending = test_changes() == start
     scroll.contentOffset.y = 340
     view.scrollViewDidScroll(scroll)
@@ -689,13 +956,21 @@ struct RowRasterHostSimTests {
     view.flushReports()
     check(firstPending && stillPending && separateJump && test_changes() == start + 1 && test_latest() == 200,
       "expected one authored offset at 200 despite prefetch, got \(test_changes() - start)")
+    view.reports.applying = true
+    prefetch.contentOffset.y = 550
+    view.scrollViewDidScroll(prefetch)
+    view.reports.applying = false
+    check(view.reports.pending[4]?.offset == 550,
+      "a placement must queue its physical position until the host answers")
+    view.flushReports()
     scroll.contentInset.top = 100
     move(64.0 / 3)
     let fractional = test_scroll_ends()
     scroll.contentInset.top = 0
     move(64.0 / 3)
     check(test_scroll_ends() == fractional, "removing an inset at a fractional origin cannot finish a scroll")
-    move(64.0 / 3 + 0.25)
+    // Step one physical pixel from the offset UIKit actually reached.
+    move(scroll.contentOffset.y + 1 / window.traitCollection.displayScale)
     check(test_scroll_ends() == fractional + 1, "a fractional jump must still finish")
     scroll.simulatedTrack = true
     move(130)
@@ -857,6 +1132,141 @@ struct RowRasterHostSimTests {
     (view.views[3], view.views[4]) = originals
     view.views[2] = saved
 
+    // A new image policy can keep the node generation while invalidating the old pixels.
+    let host = RowRasterHost.ensure(on: view)
+    let scene = view.snapshot!
+    let rect = CGRect(x: 0, y: 0, width: 80, height: 80)
+    setNode(5, kind: .box, frame: rect, parent: 2)
+    test_scene_set_node(6, 1, imageKind, 0, 0, 0, 80, 80, 5, 0, nil)
+    let thumb = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { $0.fill(rect) }
+    let policy = rowRasterPendingAsset(view, scene, 6, 1, rect, 1)!
+    host.warmDecodedImages[5] = [6: (policy, thumb.cgImage!)]
+    let captured = host.captureRowIfEligible(
+      rowId: 5, rowNode: scene.node(5)!, view: view, snapshot: scene, scale: 1)
+    check(captured == nil, "cache-only row reused a smaller bitmap after a resize")
+
+    setNode(12, kind: .box, frame: rect, parent: 2)
+    test_scene_set_paint(12, SceneTable.paint.rawValue, 0x010203ff, 0)
+    func capturePhoto(_ name: String) -> RowRasterHost.CapturedRow {
+      test_scene_set_node(13, 1, imageKind, 0, 0, 0, 80, 80, 12, 0, name)
+      return host.captureRowIfEligible(rowId: 12, rowNode: scene.node(12)!, view: view,
+        snapshot: scene, scale: host.currentScale(view))!
+    }
+    let first = capturePhoto("first")
+    check(first.pendingAssets.first?.name == "first", "missing first request")
+    host.warmDecodedImages[12] = [13: (first.pendingAssets[0], thumb.cgImage!)]
+    let second = capturePhoto("second")
+    check(second.pendingAssets.first?.name == "second" && second.decodedImages.isEmpty,
+      "a new source inherited the previous bitmap at the same generation")
+
+    view.views[2] = scroll
+    scroll.contentSize.height = 2000
+    func fling() {
+      let now = CACurrentMediaTime()
+      scroll.contentOffset.y = 200
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: now - 0.004)
+      scroll.contentOffset.y = 0
+      RowRasterHost.materializeApproachingRows(view, scroll: scroll, at: now)
+    }
+    RowRasterHost.setScrollerActive(view, scrollId: 3, active: true)
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: true)
+    fling()
+    host.installTile(second, thumb.cgImage!, view, scene)
+    check(scroll.requests.isEmpty && host.deferredAssetRepaints[12] != nil, "fling lost a photo")
+    RowRasterHost.setScrollerActive(view, scrollId: 2, active: false)
+    check(scroll.requests.count == 1 && host.shelf.isScrolling, "another scroll blocked the photo")
+    RowRasterHost.setScrollerActive(view, scrollId: 3, active: false)
+    let failed = RowRasterReply.failure(URLError(.cannotDecodeContentData))
+    let ready = RowRasterReply.success((thumb.cgImage!, rect.size))
+    scroll.requests[0].reply(failed)
+    host.scheduleAssetWarm(second, view: view)
+    check(scroll.failures == 1 && scroll.requests.count == 1 && host.warmingAssets[12] == nil,
+      "a failed decode held a slot or retried immediately")
+    host.outcomes[13]?.retryAfter = 0
+    host.scheduleAssetWarm(second, view: view)
+    scroll.requests[0].reply(ready)
+    check(scroll.requests.count == 2 && scroll.sizes.isEmpty, "a retired request reported a size")
+
+    let third = capturePhoto("third")
+    host.installTile(third, thumb.cgImage!, view, scene)
+    scroll.requests[1].reply(failed)
+    check(scroll.requests.count == 3 && scroll.failures == 1, "a replaced source reported failure")
+    host.warmDecodedImages[12] = [13: (third.pendingAssets[0], thumb.cgImage!)]
+    let shared = capturePhoto("third")
+    host.warmDecodedImages[12] = nil
+    guard case .admitted(let job) = host.shelf.reserve(node: 20, nodeGeneration: 1, key: shared.snapshot.key)
+    else { return check(false, "another row could not reserve the shared tile") }
+    scroll.requests[2].reply(ready)
+    let reads = scroll.reads
+    host.flushDeferredAssetRepaints(view: view, scroll: scroll)
+    check(scroll.reads == reads && host.deferredAssetRepaints[12] != nil,
+      "a visible row recaptured a shared tile still being rendered")
+    scroll.contentOffset.y = rect.maxY + 10
+    host.shelf.finishWorker(stamp: job, image: thumb.cgImage!, currentNodeGeneration: 1)
+    host.flushDeferredAssetRepaints(view: view)
+    check(host.activeTiles[12]?.key == shared.snapshot.key && scroll.sizes == ["third"],
+      "the completed tile did not replace the placeholder in overscan")
+    scroll.contentOffset.y = 0
+
+    // Keep the second list’s last slow sample fresh through the first list’s stop callback.
+    let slow = TestScroll(frame: scroll.frame)
+    slow.tag = 3
+    let priorScroll = view.views[3]
+    view.views[3] = slow
+    slow.contentSize.height = 2000
+    let deadline = Date().addingTimeInterval(10)
+    let sampleTime = CACurrentMediaTime() + deadline.timeIntervalSinceNow
+    for (index, y) in [0, 12, 13, 14, 15, 16].enumerated() {
+      slow.contentOffset.y = CGFloat(y)
+      RowRasterHost.materializeApproachingRows(view, scroll: slow,
+        at: sampleTime + 0.02 * Double(index))
+    }
+    let crawl = host.currentScrollVelocity(3)
+    check(crawl > 0 && crawl < 100, "expected a slow programmatic scroll")
+    fling()
+    host.installTile(capturePhoto("fourth"), thumb.cgImage!, view, scene)
+    check(host.outcomes[13] == nil && scroll.requests.count == 3, "replacement kept an old size")
+    while scroll.requests.count == 3 {
+      check(Date() < deadline, "programmatic scrolling stranded a visible photo")
+      _ = RunLoop.main.run(mode: .default, before: deadline)
+    }
+    check(host.currentScrollVelocity(3) == crawl, "a slow scroll settled while still moving")
+    RowRasterHost.setScrollerActive(view, scrollId: 3, active: false)
+    view.views[3] = priorScroll
+    setNode(12, kind: .box, frame: rect, parent: 3)
+    scroll.requests[3].reply(ready)
+    check(scroll.sizes == ["third"] && host.warmingAssets[12] == nil,
+      "a moved row accepted its former owner's reply")
+    host.reportSize(view, policy, rect.size)
+    test_scene_set_node(6, 1, imageKind, 0, 0, 0, 80, 80, 5, 0, "native")
+    touched = [6]
+    RowRasterHost.prepareApply(view, snapshot: scene, touched: &touched, gates: &gates,
+      geometry: &geometry, replaced: &replaced, reordered: &reordered, moved: &moved, removed: [])
+    check(host.outcomes[6] == nil, "a native image retained the old source in its size report")
+    view.views[2] = saved
+
+    setNode(7, kind: .box, frame: rect, parent: 2)
+    test_scene_set_paint(7, SceneTable.paint.rawValue, 0x0102_03ff, 0)
+    setNode(8, kind: .text, frame: rect, parent: 7, role: .text, text: "Contrast")
+    test_scene_set_side(8, SceneTable.textcolour.rawValue)
+    for raised in [true, false] {
+      let red = CGFloat(contrastPair(view, raised: raised).0 >> 24)
+      let tile = host.captureRowIfEligible(
+        rowId: 7, rowNode: scene.node(7)!, view: view, snapshot: scene, scale: 1)
+      guard case .styledBox(_, let fill, _, _, _, _, _)? = tile?.snapshot.items.first else {
+        check(false, "a row with a background has no box")
+        return
+      }
+      check(fill?.r == red / 255, "a tile missed the contrast")
+      guard case .styledText(_, _, _, _, let ink)? = tile?.snapshot.items.last else {
+        check(false, "missing row text")
+        return
+      }
+      check(ink.r == red / 255, "row ink missed the contrast")
+    }
+
+    checkPhotoReplacements(view, thumb.cgImage!)
+
     // 5. Dispose tears down RowRasterHost cleanly.
     view.dispose()
     check(RowRasterHost.attached(to: view) == nil, "SessionView.dispose must detach RowRasterHost")
@@ -866,90 +1276,6 @@ struct RowRasterHostSimTests {
   }
 }
 "#;
-
-struct SimulatorLease {
-    udid: String,
-    booted_by_us: bool,
-}
-
-impl Drop for SimulatorLease {
-    fn drop(&mut self) {
-        if self.booted_by_us {
-            let _ = Command::new("xcrun")
-                .args(["simctl", "shutdown", &self.udid])
-                .output();
-        }
-    }
-}
-
-fn acquire_simulator() -> Option<SimulatorLease> {
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let devices = json.get("devices")?.as_object()?;
-    let mut fallback_iphone: Option<String> = None;
-    for (runtime, list) in devices {
-        if !runtime.contains("iOS") {
-            continue;
-        }
-        let Some(arr) = list.as_array() else {
-            continue;
-        };
-        for dev in arr {
-            if !dev
-                .get("isAvailable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(udid) = dev.get("udid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let state = dev.get("state").and_then(|v| v.as_str()).unwrap_or("");
-            let name = dev.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if state == "Booted" && name.contains("iPhone") {
-                return Some(SimulatorLease {
-                    udid: udid.to_owned(),
-                    booted_by_us: false,
-                });
-            }
-            if fallback_iphone.is_none() && name.contains("iPhone") {
-                fallback_iphone = Some(udid.to_owned());
-            }
-        }
-    }
-    let udid = fallback_iphone?;
-    let boot = Command::new("xcrun")
-        .args(["simctl", "boot", &udid])
-        .output()
-        .ok()?;
-    if !boot.status.success()
-        && !String::from_utf8_lossy(&boot.stderr)
-            .contains("Unable to boot device in current state: Booted")
-    {
-        return None;
-    }
-    let ready = Command::new("xcrun")
-        .args(["simctl", "bootstatus", &udid, "-b"])
-        .output()
-        .ok()?;
-    if !ready.status.success() {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "shutdown", &udid])
-            .output();
-        return None;
-    }
-    Some(SimulatorLease {
-        udid,
-        booted_by_us: true,
-    })
-}
 
 fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
     let scene_swift = dir.join("Scene.swift");
@@ -961,8 +1287,8 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
     let harness_swift = dir.join("Harness.swift");
     let bin = dir.join("row_raster_host_sim");
 
-    fs::write(&scene_swift, exact_scene::SWIFT).map_err(|e| e.to_string())?;
-    fs::write(dir.join("Scene.h"), exact_scene::C_HEADER).map_err(|e| e.to_string())?;
+    fs::write(&scene_swift, exact_scene::NATIVE_SWIFT).map_err(|e| e.to_string())?;
+    fs::write(dir.join("Scene.h"), exact_scene::NATIVE_C_HEADER).map_err(|e| e.to_string())?;
     fs::write(&links_swift, emit_row_raster_list_links(true)).map_err(|e| e.to_string())?;
     fs::write(&bridge_h, "#include \"Session.h\"\n#include \"Clock.h\"\n")
         .map_err(|e| e.to_string())?;
@@ -970,7 +1296,14 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
         fs::read_to_string(root().join("apple/swift/App.swift")).map_err(|e| e.to_string())?;
     fs::write(&app_swift_copy, app_src.replacen("@main\n", "", 1)).map_err(|e| e.to_string())?;
     fs::write(&stub_c, STUB_C).map_err(|e| e.to_string())?;
-    fs::write(&harness_swift, HARNESS_SWIFT).map_err(|e| e.to_string())?;
+    fs::write(
+        &harness_swift,
+        HARNESS_SWIFT.replace(
+            "imageKind",
+            &(exact_scene_images::Kind::Image as u32).to_string(),
+        ),
+    )
+    .map_err(|e| e.to_string())?;
     fs::write(dir.join("hello.plan"), b"stub").map_err(|e| e.to_string())?;
 
     let sdk_out = Command::new("xcrun")
@@ -1011,13 +1344,14 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
         return Err(format!("clang failed:\n{}", String::from_utf8_lossy(&cc.stderr)).into());
     }
 
-    let sources = [
+    let mut sources = vec![
         scene_swift,
         links_swift,
         app_swift_copy,
         root().join("apple/swift/Applier.swift"),
         root().join("apple/swift/ApplierTake.swift"),
         root().join("apple/swift/ApplierApply.swift"),
+        root().join("apple/swift/ApplierMount.swift"),
         root().join("apple/swift/Snapshot.swift"),
         root().join("apple/scene/SceneReads.swift"),
         root().join("apple/swift/Reports.swift"),
@@ -1026,8 +1360,11 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
         root().join("apple/row-raster/RowRasterPainter.swift"),
         root().join("apple/row-raster/RasterRowHostView.swift"),
         root().join("apple/row-raster/RowRasterHost.swift"),
+        root().join("apple/accent/SystemBackground.swift"),
+        root().join("apple/tool/tests/RaisedContrast.swift"),
         harness_swift,
     ];
+    link_moments(dir, &mut sources).map_err(|e| e.to_string())?;
 
     let swiftc = Command::new("xcrun")
         .args([
@@ -1071,18 +1408,15 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
 }
 
 #[test]
+#[ignore = "runs its harness on a dedicated iOS simulator"]
 fn row_raster_host_eligibility_swap_a11y_and_stale_restore_hold_on_simulator() -> Result<()> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bin = build_simulator_binary(tmp.path())?;
 
-    let Some(sim) = acquire_simulator() else {
-        eprintln!(
-            "no available iPhone Simulator runtime; verified iphonesimulator compilation only"
-        );
-        return Ok(());
-    };
+    let sim = exact_apple_tool::simulator::Simulator::named("row-raster")?;
+    eprintln!("Testing raster eligibility on {}", sim.id);
     let run = Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
+        .args(["simctl", "spawn", &sim.id, bin.to_str().unwrap()])
         .output()
         .map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&run.stdout);

@@ -23,6 +23,50 @@ pub(super) struct Origin {
     pub(super) archive: OriginArchive,
     /// The sign-in record of an account product (`account_origin.rs`).
     pub(super) account: Option<String>,
+    pub(super) account_images: bool,
+    pub(super) account_sources: bool,
+    pub(super) account_secrets: bool,
+    pub(super) account_gestures: bool,
+    pub(super) account_modal_panels: bool,
+    pub(super) account_clipboard: bool,
+    pub(super) account_files: bool,
+    /// The app can open a second window, so its scenes share one origin (LLP 1172.009.001).
+    pub(super) account_windows: bool,
+    pub(super) account_streams: String,
+}
+
+impl Origin {
+    /// The sign-in record of an account product, and whether it shows several windows.
+    pub(super) fn signs_in(&self) -> Option<(&str, bool)> {
+        Some((self.account.as_deref()?, self.account_windows))
+    }
+}
+
+/// Only the standard storage interface can use the account worker's file codec.
+fn check_files(plan: &Plan, dir: &Path) -> std::result::Result<(), String> {
+    let manifest = contract::Manifest::read(dir)?;
+    reject_if!(!manifest.json["grants"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|g| g == "storage.files")) =>
+        "Account files require storage.files in app.json grants.".into());
+    reject_if!(plan
+        .modules
+        .iter()
+        .any(|row| plan.str(row.package) != "local/storage")
+        || !plan.views.is_empty()
+        || exact_core_plan::app_sources(plan).is_empty()
+        || !dir.join("app.ts").is_file() =>
+        "The iOS account host supports local/storage from app.ts only.".into());
+    let schema = std::fs::read_to_string(dir.join("modules/storage/module.contract"))
+        .map_err(|e| e.to_string())?;
+    let standard = exact_module_schema::local::install::files("storage")?
+        .into_iter()
+        .find(|(path, _)| path == "module.contract")
+        .expect("storage has a contract")
+        .1;
+    reject_if!(!schema.split_whitespace().eq(standard.split_whitespace()) =>
+        "Account files require the standard local/storage interface.");
+    Ok(())
 }
 
 pub(super) fn compile(
@@ -30,52 +74,42 @@ pub(super) fn compile(
     target: Target<'_>,
     compiler_error: impl Fn(Vec<CompileError>) -> Failure,
 ) -> Result<(Plan, SourceMap)> {
-    compile_in(None, source, target, compiler_error)
-}
-
-pub(super) fn compile_in(
-    session: Option<&mut contract::CompileSession>,
-    source: &Path,
-    target: Target<'_>,
-    compiler_error: impl Fn(Vec<CompileError>) -> Failure,
-) -> Result<(Plan, SourceMap)> {
-    compile_for_build_in(session, source, target, false, compiler_error)
-        .map(|(compiled, _)| compiled)
+    compile_for_build(None, source, target, false, compiler_error).map(|(compiled, _)| compiled)
 }
 
 pub(super) fn compile_for_build(
-    source: &Path,
-    target: Target<'_>,
-    qualify: bool,
-    compiler_error: impl Fn(Vec<CompileError>) -> Failure,
-) -> Result<((Plan, SourceMap), Option<Origin>)> {
-    compile_for_build_in(None, source, target, qualify, compiler_error)
-}
-
-pub(super) fn compile_for_build_in(
     session: Option<&mut contract::CompileSession>,
     source: &Path,
     target: Target<'_>,
     qualify: bool,
     compiler_error: impl Fn(Vec<CompileError>) -> Failure,
 ) -> Result<((Plan, SourceMap), Option<Origin>)> {
-    let compiled = match session {
-        Some(session) => session.compile_path_ported_for_target(source, "ios"),
-        None => contract::compile_path_ported_for_target(source, "ios"),
-    }
-    .map_err(&compiler_error)?;
+    // A one-shot build needs the same call and handler locations as the editor.
+    let compiled = session
+        .unwrap_or(&mut contract::CompileSession::new())
+        .compile_path_ported_for_target(source, "ios")
+        .map_err(&compiler_error)?;
     let (plan, map) = match &compiled {
         PortCompiled::Ordinary(plan, map) => (plan, map),
         PortCompiled::Collection(app) => (app.plan.plan(), &app.map),
     };
+    if let Some((manifest, _)) = map.admitted_manifest() {
+        let standalone = !matches!(target, Target::Resident);
+        manifest
+            .admit_data_actor(standalone, true)
+            .and_then(|_| manifest.admit_frame_health_host(standalone))
+            .map_err(|why| Failure::finding(why, &["exact", "check", "ios"]))?;
+    }
     contract::check_plan_target(plan, "ios", Some(map), source).map_err(compiler_error)?;
     match compiled {
         PortCompiled::Ordinary(plan, map) => {
-            let plan = fixed_answers(map.compiled_app_root(), plan)
+            reject_if!(qualify => "origin qualification requires a collection envelope".into());
+            let mut plan = fixed_answers(map.compiled_app_root(), plan)
                 .map_err(|why| Failure::finding(why, &["exact", "check", "ios"]))?;
+            crate::admit::select_scroll_views(&mut plan, &map);
             Ok(((plan, map), None))
         }
-        PortCompiled::Collection(compiled) => select_collection(source, target, compiled, qualify)
+        PortCompiled::Collection(compiled) => select_collection(source, target, compiled)
             .map(|(mapped, origin)| (mapped, Some(origin))),
     }
 }
@@ -89,9 +123,8 @@ pub fn fixed_answers(app: &Path, plan: Plan) -> std::result::Result<Plan, String
             "On iOS, `{source}()` requires an origin collection with `partition account keep-sealed`. Display its rows in a virtualized list and build the standalone app, or remove the account calls."
         ));
     }
-    let Some(package) = rust_snapshot::fixed_package(app).map_err(|e| e.detail)? else {
-        return Ok(plan);
-    };
+    let_or_return!(Some(package) = rust_snapshot::fixed_package(app).map_err(|e| e.detail)? =>
+        Ok(plan));
     rust_snapshot::apply(app, &package, &plan).map_err(|error| {
         format!(
             "Rust snapshot failed. {}. Prepare rust/answers.json with exact-web-bake snapshot APP.",
@@ -100,15 +133,26 @@ pub fn fixed_answers(app: &Path, plan: Plan) -> std::result::Result<Plan, String
     })
 }
 
-pub(super) fn admit_engine(
-    plan: &Plan,
+pub(super) fn admit_mapped(
+    (plan, map): &(Plan, SourceMap),
     origin: Option<&Origin>,
-) -> std::result::Result<(), String> {
-    if origin.is_some_and(|o| o.account.is_some()) {
-        return exact_core_link::admit_ios_account(plan).map(drop);
-    }
-    let images = exact_core_link::plan_uses_images(plan) || crate::selection::native(plan, "Image");
-    exact_core_link::admit_ios(plan, images).map(drop)
+    intents: bool,
+    fallback: impl FnOnce(String) -> Failure,
+) -> Result<()> {
+    use exact_core_link::IosArchive::*;
+    let mut gaps = exact_core_link::ProductGaps::default();
+    let archive = match origin {
+        None => Standalone,
+        Some(o) if o.account.is_some() => Account,
+        Some(_) => Origin,
+    };
+    let images = exact_core_link::plan_uses_images(plan)
+        || archive != Account && crate::selection::native(plan, "Image");
+    exact_core_link::admit_ios_product(plan, images, archive, intents, &mut gaps)
+        .map(drop)
+        .map_err(|reason| {
+            crate::admit::paint_failure(plan, map, &gaps).unwrap_or_else(|| fallback(reason))
+        })
 }
 
 /// Apply the ordinary standalone iOS build's collection selection to the editor's compiled source.
@@ -116,41 +160,121 @@ pub fn admit_ios_collection(
     source: &Path,
     compiled: CompiledCollection,
 ) -> Result<(Plan, SourceMap)> {
-    let app = source.parent().unwrap_or(Path::new("."));
-    let (mapped, origin) =
-        select_collection(source, Target::Standalone(app, false), compiled, false)?;
-    admit_engine(&mapped.0, Some(&origin)).map_err(|why| refusal(source, origin.range, why))?;
+    let app = compiled.directory.clone();
+    let (mapped, origin) = select_collection(source, Target::Standalone(&app, false), compiled)?;
+    admit_mapped(&mapped, Some(&origin), false, |why| {
+        refusal(source, origin.range.clone(), why)
+    })?;
     Ok(mapped)
 }
 
-fn select_collection(
+pub(super) fn select_collection(
     source: &Path,
     target: Target<'_>,
     compiled: CompiledCollection,
-    qualify: bool,
 ) -> Result<((Plan, SourceMap), Origin)> {
-    let app = source.parent().unwrap_or(Path::new("."));
-    let account = super::account_origin::select(app, &compiled.plan)
-        .map_err(|why| refusal(source, collection_declaration_range(&compiled.map), why))?;
+    let at_collection = |why| refusal(source, collection_declaration_range(&compiled.map), why);
+    reject_if!(compiled.map.admitted_manifest().is_some_and(|(m, _)| m.frame_health_core()) =>
+        at_collection("The iOS collection host cannot collect frame_health. \
+            Set frame_health.mode to \"off\" in app.json.".into()));
+    let account = super::account_origin::select_for(&compiled.directory, &compiled.plan, true)
+        .map_err(at_collection)?;
     let (plan, mut origin) =
         Origin::select(source, target, compiled, collection_declaration_range)?;
-    origin.account = account;
-    if qualify || origin.account.is_some() {
-        Ok((plan, origin))
+    if let Some(account) = account {
+        origin.account = Some(account.record);
+        origin.account_windows = super::publication::supports_multiple_scenes(&plan.0);
+        if super::native_views::local::has_calls(&plan.0) {
+            check_files(&plan.0, plan.1.compiled_app_root())
+                .map_err(|why| refusal(source, origin.range.clone(), why))?;
+            origin.account_files = true;
+        }
+        origin.account_gestures = super::swift_hooks::needs_gesture_bridge(&plan.0);
+        origin.account_modal_panels = crate::selection::modal_panels(&plan.0);
+        origin.account_clipboard = exact_core_plan::clipboard_writer_required(&plan.0);
+        origin.account_images = crate::selection::native(&plan.0, "Image");
+        origin.account_sources = !exact_core_plan::app_sources(&plan.0).is_empty()
+            && plan.1.compiled_app_root().join("app.ts").is_file();
     } else {
-        Err(origin.window_refusal(source))
+        let auth = plan
+            .1
+            .admitted_manifest()
+            .map(|(manifest, _)| manifest.auth_on("ios"))
+            .transpose()
+            .map_err(|why| refusal(source, origin.range.clone(), why))?
+            .flatten();
+        reject_if!(auth.is_some() || plan.0.account_call().is_some() => origin.account_required(source));
+        if let Some(feature) = unsupported_local(&plan.0, &origin.archive) {
+            return Err(refusal(source, origin.range, format!(
+                "A local iOS collection does not support {feature}. Remove the unsupported feature or build without the collection."
+            )));
+        }
     }
+    if !origin.account_sources {
+        super::app_bytecode::admit_origin(&plan.0, &plan.1)?;
+    }
+    Ok((plan, origin))
+}
+
+fn unsupported_local(plan: &Plan, archive: &OriginArchive) -> Option<&'static str> {
+    if unsupported_dialogs(plan, false) {
+        return Some("alerts, dialogs or Back guards");
+    }
+    if exact_core_plan::any_command(plan, |name, _| matches!(name, "focus" | "blur")) {
+        return Some("`focus` or `blur` commands");
+    }
+    if plan.bindings.iter().any(|binding| {
+        use exact_core_plan::BindingKey;
+        binding.is_prop(exact_schema::PropId::Autofocus)
+            && exact_core_plan::literal_value(plan, &binding)
+                != Some(exact_plan::Value::Bool(false))
+    }) {
+        return Some("`autofocus`");
+    }
+    if exact_core_plan::needs_switch(plan) {
+        return Some("a checkbox with `switch` or `role=\"switch\"`");
+    }
+    if crate::selection::shortcuts(plan) {
+        return Some("`aria-keyshortcuts`");
+    }
+    if archive.geometry {
+        return Some("`resize`, `intersect` or `truncationchange`");
+    }
+    if exact_core_plan::uses_scroll_metrics(plan) {
+        return Some("`scrollMetrics`");
+    }
+    if super::publication::supports_multiple_scenes(plan) {
+        return Some("multiple windows");
+    }
+    if plan.router.is_some() {
+        return Some("`routes`");
+    }
+    if archive.page {
+        return Some("`exactPage()`");
+    }
+    if super::images::uses_images(plan) || crate::selection::native(plan, "Svg") {
+        return Some("images or vector drawings");
+    }
+    if !plan.fetches.is_empty() || !plan.mutations.is_empty() {
+        return Some("HTTP requests");
+    }
+    super::account_origin::unsupported(plan, true)
+        .into_iter()
+        .next()
+}
+
+pub(super) fn unsupported_dialogs(plan: &Plan, ios_account: bool) -> bool {
+    exact_core_plan::back_guards_required(plan)
+        || !ios_account
+            && (crate::selection::alerts(plan) || exact_core_plan::dialog_commands_required(plan))
 }
 
 impl Origin {
     pub(super) fn check_view(&self, styled: bool, scrolling: bool) -> Result<()> {
-        if !scrolling {
-            return Err("An origin collection requires scroll reports.".into());
-        }
+        reject_if!(!scrolling => "An origin collection requires scroll reports.");
         // AccountOriginStartup passes measureText. OriginStartup needs measureStyledText.
-        if self.account.is_none() && !styled {
-            return Err("Origin qualification requires styled text.".into());
-        }
+        reject_if!(self.account.is_none() && !styled =>
+            "The local collection host requires a styled text measurer.");
         Ok(())
     }
 
@@ -171,27 +295,24 @@ impl Origin {
         let declaration = compiled.plan.declaration();
         let name = &declaration.name;
         let range = locate(&compiled.map);
-        match declaration.authority {
-            SERVED => {
-                return Err(refusal(
-                    source,
-                    range,
-                    format!("Apple builds do not yet carry the served collection `{name}`."),
-                ));
-            }
-            ORIGIN => {}
-            other => {
-                return Err(format!("unexpected authority {other} for collection `{name}`").into())
-            }
+        let unavailable = exact_module_schema::local::standalone_ios_refusals(compiled.plan.plan())
+            .map(|(message, fix)| diagnostic(source, range.clone(), message).expected(fix))
+            .collect::<Vec<_>>();
+        if !unavailable.is_empty() {
+            return Err(Failure::Findings(unavailable));
         }
-        let message = match target {
-            Target::Resident => {
-                format!("Apple's resident host does not yet carry the collection `{name}`.")
+        let message = match (declaration.authority, target) {
+            (SERVED, _) => {
+                format!("Apple builds do not yet carry the served collection `{name}`.")
             }
-            Target::Core => {
+            (ORIGIN, Target::Resident) => {
+                let build = " Run `exact build ios --sdk simulator` and install its bundle with `xcrun simctl install booted <bundle>`.";
+                format!("Apple's resident host does not yet carry the collection `{name}`.{build}")
+            }
+            (ORIGIN, Target::Core) => {
                 format!("The Apple incremental-core product does not yet carry the collection `{name}`.")
             }
-            Target::Standalone(app_dir, compile_only) => {
+            (ORIGIN, Target::Standalone(app_dir, compile_only)) => {
                 let plan = compiled.plan.plan();
                 if !crate::selection::app_drawers_requested(plan, app_dir, compile_only) {
                     let archive = OriginArchive::for_envelope(&compiled.envelope)
@@ -203,23 +324,82 @@ impl Origin {
                             range,
                             archive,
                             account: None,
+                            account_images: false,
+                            account_sources: false,
+                            account_secrets: false,
+                            account_files: false,
+                            account_windows: false,
+                            account_streams: String::new(),
+                            account_gestures: false,
+                            account_modal_panels: false,
+                            account_clipboard: false,
                         },
                     ));
                 }
                 format!("Apple Canvas products do not yet carry the collection `{name}`.")
             }
+            (other, _) => {
+                return Err(format!("unexpected authority {other} for collection `{name}`").into())
+            }
         };
         Err(refusal(source, range, message))
     }
 
-    pub(super) fn window_refusal(self, source: &Path) -> Failure {
-        refusal(
-            source,
-            self.range,
-            "Ordinary Apple builds do not yet carry origin collections. Notebook is the only product supported by the Apple qualification build.".into(),
-        )
+    pub(super) fn account_required(self, source: &Path) -> Failure {
+        let repair = "Keep the same id, fields and order. Add `partition account keep-sealed` after `order`. \
+            Declare an `exactAccount()` resource in the root component and configure `oauth2-pkce` in the `auth` block of `app.json`.";
+        let message = format!(
+            "Sign-in on iOS requires an account partition for origin collections. {repair}"
+        );
+        Failure::Findings(vec![
+            diagnostic(source, self.range, message).expected(repair)
+        ])
     }
 }
+
+/// What the host calls that the view of an app with a collection answers through entries of its
+/// own.
+pub(super) struct HostCalls {
+    /// Native interactions. The simulator's walk through the routes posts them in every app.
+    pub(super) native: bool,
+    /// What the host measured.
+    pub(super) measures: bool,
+    /// Why each node was drawn, for the log of a development build.
+    pub(super) explains: bool,
+}
+
+impl HostCalls {
+    pub(super) fn of(inputs: bool, native_hints: bool, explains: bool) -> Self {
+        Self {
+            native: inputs || native_hints,
+            measures: native_hints,
+            explains,
+        }
+    }
+
+    /// Bind each entry of `prefix` to the name that the host calls.
+    pub(super) fn bind(&self, prefix: &str, header: &mut String, registry: &mut String) {
+        if self.native {
+            header.push_str(&format!("bool {prefix}native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);\nbool {prefix}native_decision(void *, ExactSceneNativeDecision *);\n"));
+            registry.push_str(&format!("let exact_session_native = {prefix}native\nlet exact_session_native_decision = {prefix}native_decision\n"));
+        }
+        if self.measures {
+            super::measured::bind(header, registry, |_, _| Some(prefix));
+        }
+        if self.explains {
+            registry.push_str(UNEXPLAINED);
+        }
+    }
+}
+
+/// Only the core session keeps why a node was drawn.
+const UNEXPLAINED: &str = r#"func exact_session_drive(
+  _: UnsafeMutableRawPointer, _: UnsafePointer<UInt8>?, _: Int, _ size: UnsafeMutablePointer<Int>
+) -> UnsafePointer<UInt8>? {
+  size.pointee = 0
+  return nil
+}
+"#;
 
 /// The range of the collection declaration in the source bytes used for this build.
 pub fn collection_declaration_range(map: &SourceMap) -> Option<Range> {
@@ -235,21 +415,23 @@ pub fn collection_declaration_range(map: &SourceMap) -> Option<Range> {
     })
 }
 
-fn refusal(source: &Path, range: Option<Range>, message: String) -> Failure {
+fn diagnostic(source: &Path, range: Option<Range>, message: String) -> Diagnostic {
     let message = if range.is_some() {
         message
     } else {
         format!("{}: {message}", source.display())
     };
-    let diagnostic = Diagnostic::new(crate::failure::CHECK_FAILED, message)
-        .lost("No Apple app was built.")
-        .fix(Fix::command(
-            "Use an Apple toolchain that carries this collection on the selected product",
-            Applicability::None,
-            std::env::args(),
-        ));
-    Failure::Findings(vec![match range {
-        Some(range) => diagnostic.range(range),
-        None => diagnostic,
-    }])
+    let mut diagnostic =
+        Diagnostic::new(crate::failure::CHECK_FAILED, message).lost("No Apple app was built.");
+    diagnostic.range = range;
+    diagnostic
+}
+
+fn refusal(source: &Path, range: Option<Range>, message: String) -> Failure {
+    let fix = Fix::command(
+        "Use an Apple toolchain that carries this collection on the selected product",
+        Applicability::None,
+        std::env::args(),
+    );
+    Failure::Findings(vec![diagnostic(source, range, message).fix(fix)])
 }

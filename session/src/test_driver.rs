@@ -1,33 +1,128 @@
 //! Run an authored hostless test against an isolated session.
-use crate::api::{Answer, Op, Range, Recorded, Until};
+use crate::api::{Answer, Commit, Op, Range, Recorded, TestOrientation, Unmeasured, Until};
 use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
-use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
-use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, Viewport, DEFAULT_VIEWPORT};
+use contract_syntax::{Span, Step, TapForm, TestDecl};
+use exact_core_engine::{Compiled, CoreEngine};
+use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
-use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
+use exact_plan_observe::{not_saved, restore, save};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
+pub use crate::origin::verification_collection;
 pub use crate::startup::SuitePlan;
+pub use crate::test_faults::offline_account;
 pub use crate::test_faults::{Failure, Hit};
+pub use exact_js_ibex::LocalRequest;
+pub use fetch::checks_requests;
+use fetch::take_requests;
 
-mod unarranged;
+/// Answers the package calls from app.ts for a verifier. Arguments and replies use plan values.
+/// The request names the package as the plan links it: `local/@exact/…` for an Exact package.
+pub type NativeAnswers =
+    Box<dyn Fn(LocalRequest) -> Result<Vec<u8>, exact_engine_api::CallFailure> + Send>;
+
+mod calls;
+pub(crate) mod clock;
+mod cookies;
+mod drag;
+mod emit;
+pub(crate) mod expect;
+pub(crate) mod fetch;
+mod input;
+pub(crate) mod launch;
+pub(crate) mod layout;
+pub use launch::stored;
+mod request;
+pub(crate) mod secrets;
+pub(crate) mod unarranged;
+
+pub use calls::action_button;
+use calls::*;
 
 /// The source records kept by the hostless test session.
 #[derive(Clone, Copy)]
 pub enum CompileMode {
     Development,
+    /// A session on a platform's own files, still without its host.
+    DevelopmentFor(&'static str),
     Authored,
+    AuthoredFor(&'static str),
     Verification,
+    VerificationFor(&'static str),
 }
 
 impl CompileMode {
-    pub(crate) fn compiled(self, app: &Path) -> Result<exact_core_engine::Compiled, String> {
+    /// The mode of authored tests for `platform`, or without one.
+    pub(crate) fn authored(platform: Option<&'static str>) -> Self {
+        platform.map_or(Self::Authored, Self::AuthoredFor)
+    }
+
+    pub(crate) fn development(platform: Option<&'static str>) -> Self {
+        platform.map_or(Self::Development, Self::DevelopmentFor)
+    }
+
+    pub fn verification(platform: Option<&'static str>) -> Self {
+        platform.map_or(Self::Verification, Self::VerificationFor)
+    }
+
+    /// The platform whose files the engine runs.
+    pub(crate) fn platform(self) -> Option<&'static str> {
+        match self {
+            Self::DevelopmentFor(platform)
+            | Self::AuthoredFor(platform)
+            | Self::VerificationFor(platform) => Some(platform),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_verification(self) -> bool {
+        matches!(self, Self::Verification | Self::VerificationFor(_))
+    }
+
+    pub(crate) fn is_authored(self) -> bool {
+        matches!(self, Self::Authored | Self::AuthoredFor(_))
+    }
+
+    /// A compiler session for an engine of this mode. Every mode for a platform compiles what
+    /// the platform's authored tests run.
+    pub fn compiler(self) -> contract::CompileSession {
+        match self {
+            Self::Development | Self::Verification => contract::CompileSession::for_target(None),
+            _ => contract::CompileSession::for_test(self.platform()),
+        }
+    }
+
+    pub(crate) fn compile(
+        self,
+        entry: &Path,
+    ) -> Result<(Plan, contract::SourceMap), contract::CompileError> {
+        let mut session = self.compiler();
+        match self {
+            _ if self.is_verification() => session.compile_path_for_verification(entry),
+            _ => session.compile_path_mapped(entry),
+        }
+    }
+
+    /// Compile `entry` with the collection port.
+    pub(crate) fn compile_ported(
+        self,
+        entry: &Path,
+    ) -> Result<contract::PortCompiled, contract::CompileError> {
+        let capture = match self {
+            _ if self.is_verification() => contract_lower::CaptureSites::Verification,
+            _ => contract_lower::CaptureSites::WithOmissions,
+        };
+        self.compiler().compile_path_captured(entry, capture)
+    }
+
+    pub(crate) fn compiled(self, app: &Path) -> Result<Compiled, String> {
         self.compiled_with_refusal(app, |error| error.to_string())
     }
 
@@ -35,29 +130,36 @@ impl CompileMode {
         self,
         app: &Path,
         refuse: impl FnOnce(contract::CompileError) -> String,
-    ) -> Result<exact_core_engine::Compiled, String> {
-        use exact_core_engine::Compiled;
+    ) -> Result<Compiled, String> {
         let entry = entry(app);
-        match self {
-            Self::Development | Self::Authored => Compiled::with_refusal(&entry, refuse),
-            Self::Verification => Compiled::verification_with_refusal(&entry, refuse),
-        }
+        let (plan, map) = self.compile(&entry).map_err(refuse)?;
+        let directory = match self.is_authored() {
+            true => app.to_owned(),
+            false => (entry.parent().unwrap_or(app).canonicalize()).map_err(|e| e.to_string())?,
+        };
+        Compiled::mapped(plan, &map, directory)
     }
 
     /// Start a source-backed engine with this mode's development records.
-    pub fn engine(self, app: &Path) -> Result<exact_core_engine::CoreEngine, String> {
+    pub fn engine(self, app: &Path) -> Result<CoreEngine, String> {
         self.start(&self.compiled(app)?, crate::identity(app))
     }
 
-    pub(crate) fn start(
-        self,
-        app: &exact_core_engine::Compiled,
-        session: u64,
-    ) -> Result<exact_core_engine::CoreEngine, String> {
-        if matches!(self, Self::Authored) {
-            exact_core_engine::CoreEngine::compiled_for_test(app, session, false)
-        } else {
-            exact_core_engine::CoreEngine::compiled(app, session)
+    pub(crate) fn start(self, app: &Compiled, session: u64) -> Result<CoreEngine, String> {
+        match self {
+            Self::Development | Self::DevelopmentFor(_) => CoreEngine::compiled(app, session),
+            Self::Verification | Self::VerificationFor(_) => {
+                CoreEngine::compiled_for_verification(app, session)
+            }
+            Self::Authored | Self::AuthoredFor(_) => {
+                let plan = app.plan();
+                let accounts = plan.account_call().is_some()
+                    || plan.fetches.iter().any(|row| {
+                        plan.fetch_parts(row.headers)
+                            .any(|(_, v)| v.contains("{secret:"))
+                    });
+                CoreEngine::compiled_for_test(app, session, accounts)
+            }
         }
     }
 }
@@ -74,8 +176,8 @@ pub(crate) fn entry(app: &Path) -> std::path::PathBuf {
 
 /// A component `root` tested standalone has no app directory, so no data
 /// module to answer the app's own sources: one that asks any is refused.
-pub(crate) fn standalone(root: &str, engine: &exact_core_engine::CoreEngine) -> Result<(), String> {
-    let asked = engine.own_app_sources();
+pub(crate) fn standalone(root: &str, plan: &Plan) -> Result<(), String> {
+    let asked = exact_core_plan::app_sources(plan);
     if asked.is_empty() {
         return Ok(());
     }
@@ -93,6 +195,8 @@ pub struct TestApp<'a> {
     pub fixtures: &'a Path,
     pub carrying: &'a Carrying,
     pub suite: Option<&'a SuitePlan<'a>>,
+    /// The platform whose files the sessions run on. Without one they run on the shared files.
+    pub platform: Option<&'static str>,
 }
 
 impl<'a> TestApp<'a> {
@@ -106,11 +210,27 @@ impl<'a> TestApp<'a> {
             },
             carrying,
             suite: None,
+            platform: None,
         }
     }
 
     pub fn start_replay(self, dir: &Path, mode: CompileMode) -> Result<Started, String> {
-        let options = (Hosts::default(), self.suite, None, None, mode);
+        self.start(dir, mode, None)
+    }
+
+    fn start(
+        self,
+        dir: &Path,
+        mode: CompileMode,
+        opening: Option<(Case, &[Step])>,
+    ) -> Result<Started, String> {
+        let options = (
+            Hosts::default(),
+            self.suite,
+            opening,
+            Some(dir.join("data")),
+            mode,
+        );
         crate::start_chosen(
             dir,
             self.path,
@@ -125,24 +245,36 @@ impl<'a> TestApp<'a> {
         test: &TestDecl,
         mode: CompileMode,
         read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
-    ) -> Result<(T, Vec<String>), String> {
-        if let Some(reason) = host_requirement(test) {
+    ) -> CaseResult<T> {
+        if let Some(reason) = host_requirement_at(test) {
             return Err(reason);
         }
-        run_case(
-            (self.path, self.fixtures),
-            self.carrying.clone(),
-            test,
-            mode,
-            self.suite,
-            read,
-        )
+        let faults = Faults::watching(test);
+        let root = entry(self.path);
+        let root = root.parent().unwrap_or(self.path);
+        let undeclared = contract::check_test_secrets(root, test.steps.iter());
+        if let Some(first) = undeclared.into_iter().next() {
+            return Err(first);
+        }
+        {
+            let mut table = faults.lock();
+            table.secrets = secrets::Secrets::new(root.into());
+            table.root = root.into();
+            table.fixtures = self.fixtures.into();
+        }
+        run_case(self, test, mode, &faults, read).map_err(|why| (faults.lock().active_step, why))
+    }
+
+    /// The mode of the verifier's own sessions.
+    pub fn verification(self) -> CompileMode {
+        CompileMode::verification(self.platform)
     }
 
     /// Keep the input record across reloads, including replies served by fixtures.
-    pub fn authored(self, test: &TestDecl) -> Result<(TestResult, Vec<String>), String> {
-        self.run(test, CompileMode::Authored, |client, mut result| {
-            result.turns.extend(recorded(client)?);
+    pub fn authored(self, test: &TestDecl) -> CaseResult<TestResult> {
+        let mode = CompileMode::authored(self.platform);
+        self.run(test, mode, |client, mut result| {
+            result.turns.extend(recorded(client, Range::Since(None))?);
             result.checkpoint = Some(client.checkpoint());
             Ok(result)
         })
@@ -159,63 +291,238 @@ pub fn start_replay(
 }
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
-    let tests = contract::tests(source).map_err(|error| error.to_string())?;
-    let sources = std::cell::LazyCell::new(|| mode.engine(app).map(|e| e.own_app_sources()));
-    for step in tests.iter().flat_map(|test| &test.steps) {
-        let Step::FailCall { source, span, .. } = step else {
-            continue;
-        };
-        let declared = sources.as_ref().map_err(Clone::clone)?;
-        if !declared.contains(source) {
-            let allowed = match declared.as_slice() {
-                [] => "none".into(),
-                names => names.join(", "),
-            };
-            return Err(format!(
-                "{span}: fail call names undeclared app source {source:?}; declared app sources: {allowed}"
-            ));
-        }
-    }
+    let tests = contract::app_tests(source, &entry(app)).map_err(|error| error.to_string())?;
+    check_calls(&tests, app, mode, None)?;
     Ok(tests)
 }
 
-type Request = (String, String, Vec<u8>);
+pub(super) fn test_plan(compiled: &contract::PortCompiled) -> &Plan {
+    match compiled {
+        contract::PortCompiled::Ordinary(plan, _) => plan,
+        contract::PortCompiled::Collection(app) => app.plan.plan(),
+    }
+}
+
+pub fn syntax_finding(
+    file: &Path,
+    text: &str,
+    error: &contract::CompileError,
+) -> exact_diag::Diagnostic {
+    use exact_diag::{ids, Applicability, Diagnostic, Fix};
+    let code = format!("[{}]", error.id);
+    let mut finding = Diagnostic::new(ids::CHECK_FINDING, format!("{code} {}", error.message))
+        .actual(code)
+        .fix(Fix::command(
+            "Explain the syntax",
+            Applicability::None,
+            ["exact", "explain", &error.id],
+        ));
+    finding.range =
+        contract::edits::diagnostic_ranges(file.display().to_string(), text)(error.span);
+    finding
+}
+
+pub fn check_calls(
+    tests: &[TestDecl],
+    app: &Path,
+    mode: CompileMode,
+    plan: Option<&Plan>,
+) -> Result<(), String> {
+    let compiled = std::cell::LazyCell::new(|| {
+        (mode.compile_ported(&entry(app))).map_err(|error| error.to_string())
+    });
+    let plan = || -> Result<&Plan, String> {
+        match plan {
+            Some(plan) => Ok(plan),
+            None => compiled.as_ref().map(test_plan).map_err(Clone::clone),
+        }
+    };
+    let steps = tests.iter().flat_map(|test| &test.steps);
+    for step in steps.flat_map(|step| match step {
+        Step::Burst { steps, .. } => steps,
+        step => std::slice::from_ref(step),
+    }) {
+        if let Step::Emit {
+            target,
+            event,
+            payload,
+            span,
+            ..
+        } = step
+        {
+            emit::admit(plan()?, target, event, payload.as_deref())
+                .map_err(|why| format!("{span}: {why}"))?;
+            continue;
+        }
+        if named_call(step).is_some() {
+            let plan = plan()?;
+            if let Some((span, source, json)) = host_answer(step) {
+                if (plan.resources.iter()).any(|row| plan.str(row.source) == source) {
+                    if exact_core_plan::host_facts::admits_answer(plan, source, json) {
+                        continue;
+                    }
+                    let but = if source == ACTIVITIES {
+                        " except `linked`"
+                    } else {
+                        ""
+                    };
+                    return Err(format!("{span}: answer source {source:?} needs every field that the app declares{but}, with its type"));
+                }
+            }
+            let modules = crate::test_faults::module_calls(plan);
+            if let Some((span, why)) = undeclared_call(std::slice::from_ref(step), plan, modules) {
+                return Err(format!("{span}: {why}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+const ACTIVITIES: &str = "exactActivities";
+
+/// The source and the JSON of a step that gives what the host knows of the app's Live Activities
+/// or placed widgets.
+pub(crate) fn host_answer(step: &Step) -> Option<(Span, &str, &str)> {
+    match step {
+        Step::AnswerCall { source, body, span }
+            if [ACTIVITIES, exact_plan::PLACED_WIDGETS].contains(&source.as_str()) =>
+        {
+            Some((*span, source, body))
+        }
+        _ => None,
+    }
+}
+
+/// The statement and the source of a step that names a call.
+fn named_call(step: &Step) -> Option<(&str, &String)> {
+    Some(match step {
+        Step::FailCall { source, .. } => ("fail call", source),
+        Step::AnswerCall { source, .. } => ("answer call", source),
+        Step::DeferCall { source, .. } => ("defer call", source),
+        Step::ReleaseCall { source, .. } => ("release call", source),
+        _ => return None,
+    })
+}
+
+/// The first step that names a call of no source of the app.
+pub(crate) fn undeclared_call(
+    steps: &[Step],
+    plan: &Plan,
+    modules: impl Iterator<Item = String>,
+) -> Option<(Span, String)> {
+    let declared: Vec<_> = (exact_core_plan::app_sources(plan).into_iter())
+        .chain(modules)
+        .collect();
+    let renamed = crate::test_faults::renamed(plan);
+    steps.iter().find_map(|step| {
+        let (statement, source) = named_call(step)?;
+        let name = renamed.get(source.as_str()).copied().unwrap_or(source);
+        if declared.iter().any(|known| known == name) {
+            return None;
+        }
+        let exported = |name: &String| {
+            let mut names = renamed.iter().filter(|(_, planned)| *planned == name);
+            names
+                .next()
+                .map_or(name.clone(), |(own, _)| own.to_string())
+        };
+        let allowed = match declared.as_slice() {
+            [] => "none".into(),
+            names => names.iter().map(exported).collect::<Vec<_>>().join(", "),
+        };
+        Some((
+            step.span(),
+            format!(
+            "{statement} names undeclared app source {source:?}; declared app sources: {allowed}"
+        ),
+        ))
+    })
+}
+
+pub(crate) type Request = (String, String, Vec<u8>);
+type CaseResult<T> = Result<(T, Vec<String>), (Span, String)>;
 
 #[derive(Debug, Default)]
 pub struct TestResult {
-    pub assertions: Vec<String>,
-    pub failures: Vec<String>,
+    pub unknown: Option<(Span, String)>,
+    pub assertions: Vec<(Span, String)>,
+    pub failures: Vec<(Span, String)>,
     pub hits: Vec<Hit>,
     pub carrier_asks: usize,
+    pub held_sends: BTreeMap<u32, BTreeMap<String, usize>>,
     /// Preserve exact request bytes for replay, including non-UTF-8 bodies.
     pub request_mismatches: Vec<(u32, Vec<Request>)>,
     pub turns: Vec<Recorded>,
     pub checkpoint: Option<String>,
+    pub(crate) watch: unarranged::Unarranged,
+}
+
+pub fn messages(found: Vec<(Span, String)>) -> Vec<String> {
+    found.into_iter().map(|(_, why)| why).collect()
 }
 
 /// A hostless replay cannot substitute a press for a hit test or a transfer.
 pub fn host_requirement(test: &TestDecl) -> Option<String> {
+    host_requirement_at(test).map(|(_, reason)| reason)
+}
+
+pub(crate) fn host_requirement_at(test: &TestDecl) -> Option<(Span, String)> {
     if !test.hosts.is_empty() {
-        return Some(format!("requires a host from {}", test.hosts.join(", ")));
+        let hosts = test.hosts.join(", ");
+        return test
+            .steps
+            .iter()
+            .find_map(|step| Some((step.span(), step.host_refusal(&hosts)?)))
+            .or_else(|| Some((test.span, format!("requires a host from {hosts}"))));
     }
-    for step in &test.steps {
+    test.steps.iter().find_map(|step| {
         let input = match step {
-            Step::Tap { form, .. } | Step::TapRefusal { form, .. } => match form {
-                TapForm::PressAt(..) => "a press at a point",
-                TapForm::DragEnter(_) => "drag entry",
-                TapForm::Drop { .. } => "a drop",
-                _ => continue,
-            },
-            Step::Key { .. } if !is_enter(step) => "keyboard input beyond a single Enter",
+            Step::Tap {
+                form, modifiers, ..
+            }
+            | Step::TapRefusal {
+                form, modifiers, ..
+            } => tap_requirement(form, modifiers)?,
+            Step::ScreenshotRegion { .. } => "a screenshot comparison. Run `exact test web`",
+            Step::Key {
+                phase, duration, ..
+            } if phase.is_some() || duration.is_some() => "a key phase or held key",
+            Step::Drag {
+                to: None,
+                into: None,
+                mouse: false,
+                path,
+                during,
+                ..
+            } if path.is_empty() && during.is_empty() => return None,
             Step::Drag { .. } => "a drag",
-            _ => continue,
+            _ => return None,
         };
-        return Some(format!(
-            "line {} requires a host for {input}",
-            step.span().line
-        ));
+        let span = step.span();
+        Some((
+            span,
+            format!("line {} requires a host for {input}", span.line),
+        ))
+    })
+}
+
+fn tap_requirement(form: &TapForm, modifiers: &str) -> Option<&'static str> {
+    if !modifiers.is_empty() {
+        return Some("a modified press");
     }
-    None
+    Some(match form {
+        TapForm::Press | TapForm::Contextmenu | TapForm::Action(_) => return None,
+        TapForm::PressAt(..) => "a press at a point",
+        TapForm::Hover => "pointer hover",
+        TapForm::Dblclick => "a double click",
+        TapForm::DragEnter(_) => "drag entry",
+        TapForm::Drop { .. } => "a drop",
+        TapForm::Into(_) => "a keyed row reveal",
+        TapForm::Pinch { .. } => "a pinch",
+        TapForm::Wheel { .. } => "wheel input",
+        TapForm::History(_) => "browser history navigation",
+        TapForm::MediaSession { .. } => "a media session action",
+    })
 }
 
 pub fn run<T>(
@@ -225,27 +532,33 @@ pub fn run<T>(
     mode: CompileMode,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
-    TestApp::new(app, &carrying).run(test, mode, read)
+    TestApp::new(app, &carrying)
+        .run(test, mode, read)
+        .map_err(|(_, why)| why)
 }
 
 // One store per authored test. A fresh engine reads it before dependent initializers run.
 #[derive(Default)]
-pub(super) struct Settings(Mutex<std::collections::HashMap<String, String>>);
+pub struct Settings(Mutex<std::collections::HashMap<String, String>>);
 
 impl exact_core_plan::RootSettings for Settings {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
         let row = plan.slot(id);
         let values = self.0.lock().unwrap();
-        decode(plan, row.ty, values.get(plan.str(row.name))?.as_bytes())
+        restore(plan, row.ty, values.get(plan.str(row.name))?.as_bytes())
     }
 
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value) {
-        let mut text = String::new();
-        encode(value, &mut text);
-        if text.len() <= PERSIST_LIMIT {
-            let name = plan.str(plan.slot(id).name).to_owned();
-            self.0.lock().unwrap().insert(name, text);
-        }
+        let (row, mut kept) = (plan.slot(id), self.0.lock().unwrap());
+        let Some(text) = save(plan, row.ty, value) else {
+            return eprintln!("{}", not_saved(plan.str(row.name)));
+        };
+        kept.insert(plan.str(row.name).into(), text);
+    }
+
+    fn forget(&self, plan: &Plan, id: SlotsId, _: &Value) {
+        let name = plan.str(plan.slot(id).name);
+        self.0.lock().unwrap().remove(name);
     }
 }
 
@@ -254,154 +567,147 @@ pub(super) struct Case {
     pub(super) faults: Faults,
     pub(super) settings: Option<Arc<Settings>>,
     pub(super) clock: Option<(WallTime, String)>,
+    pub(super) locale: Option<String>,
 }
 
 impl Case {
     pub(super) fn prepare(mut self, app: &AppPlan, launch: &[Step]) -> Result<Self, String> {
-        self.faults.lock().before_data =
-            launch.iter().any(|s| matches!(s, Step::BeforeData { .. }));
+        let mut table = self.faults.lock();
+        let plan = match app {
+            AppPlan::Ordinary(plan, map) => {
+                table.prepare_streams(plan, map)?;
+                plan
+            }
+            AppPlan::Collection(app) => app.plan(),
+        };
+        let zone = self.clock.as_ref().map_or("UTC", |(_, name)| name.as_str());
+        table.time_zone = Some(Arc::new(
+            tzdb::tz_by_name(zone).ok_or_else(|| format!("unknown time zone {zone:?}"))?,
+        ));
+        table.before_data = launch.iter().any(|s| matches!(s, Step::BeforeData { .. }));
+        let opening = table.active_step;
         for step in launch {
+            if let Step::StoredSecret { name, value, span } = step {
+                table.active_step = *span;
+                table.secrets.seed(name, &value.0);
+                continue;
+            }
             let Step::Stored { name, value, span } = step else {
                 continue;
             };
+            table.active_step = *span;
             let at = format!("{span}: stored {name}");
             let AppPlan::Ordinary(plan, _) = app else {
                 return Err(format!("{at} is unsupported for collection apps"));
             };
-            let row = plan
-                .slots
-                .iter()
-                .find(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
-                .ok_or_else(|| format!("{at} needs a root state declared with `persist`"))?;
-            if value.len() > PERSIST_LIMIT {
-                return Err(format!("{at} exceeds {PERSIST_LIMIT} bytes"));
-            }
-            let Some(decoded) = decode(plan, row.ty, value.as_bytes()) else {
-                let ty = plan.str(plan.type_(row.ty).name);
-                return Err(format!("{at} needs a value of type {ty}"));
-            };
-            if !decoded.conforms(plan, row.ty) {
-                let why = exact_plan::mismatch(plan, &decoded, row.ty);
-                return Err(format!("{at}: {why}"));
-            }
+            let text = stored(plan, name, value, &at)?;
             let store = self.settings.get_or_insert_default();
-            store.0.lock().unwrap().insert(name.clone(), value.clone());
+            store.0.lock().unwrap().insert(name.clone(), text);
         }
+        table.active_step = opening;
+        table.prepare_calls(plan)?;
+        drop(table);
         Ok(self)
     }
-}
-
-fn launch_time(launch: &[Step]) -> Result<Option<(WallTime, String)>, String> {
-    use chrono::{DateTime, NaiveDate, NaiveTime, Offset, Utc};
-    let (mut epoch, mut zone) = (None, None);
-    for step in launch {
-        match step {
-            Step::Epoch { value, .. } => epoch = Some(value.as_str()),
-            Step::TimeZone { zone: name, .. } => zone = Some(name.as_str()),
-            _ => {}
-        }
-    }
-    if epoch.is_none() && zone.is_none() {
-        return Ok(None);
-    }
-    let value = epoch.unwrap_or("0");
-    let instant = match value {
-        "now" => Some(DateTime::<Utc>::from(std::time::SystemTime::now())),
-        _ if value.contains('T') => value.parse().ok(),
-        _ if value.contains('-') => value
-            .parse::<NaiveDate>()
-            .ok()
-            .map(|d| d.and_time(NaiveTime::MIN).and_utc()),
-        _ => value.parse().ok().and_then(DateTime::from_timestamp_millis),
-    }
-    .filter(|t| t.timestamp_millis() >= 0)
-    .ok_or_else(|| format!("invalid test epoch {value:?}"))?;
-    let name = zone.unwrap_or("UTC");
-    let tz = name
-        .parse::<chrono_tz::Tz>()
-        .map_err(|_| format!("unknown time zone {name:?}"))?;
-    let offset = instant.with_timezone(&tz).offset().fix().local_minus_utc();
-    let time = WallTime {
-        epoch_at_zero: instant.timestamp_millis() as f64,
-        utc_offset: f64::from(offset) / 60.0,
-    };
-    Ok(Some((time, name.into())))
 }
 
 pub(super) fn reloads(test: &TestDecl) -> bool {
     test.steps.iter().any(|s| matches!(s, Step::Reload { .. }))
 }
 
-fn recorded(client: &Client) -> Result<Vec<Recorded>, String> {
-    match call(client, Op::Record(Range::Since(None)))? {
+fn recorded(client: &Client, range: Range) -> Result<Vec<Recorded>, String> {
+    match call(client, Op::Record(range))? {
         Answer::Record(record) => Ok(record),
         _ => Err("the session did not return the test record".into()),
     }
 }
 
-pub(crate) fn run_case<T>(
-    roots: (&Path, &Path),
-    carrying: Carrying,
+fn run_case<T>(
+    app: TestApp<'_>,
     test: &TestDecl,
     mode: CompileMode,
-    suite: Option<&crate::startup::SuitePlan>,
+    faults: &Faults,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
     let lines @ (initial, _) = Step::split_launch(&test.steps);
-    let (app, _) = roots;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let case = Case {
-        faults: Faults::watching(&test.steps),
+    let at_line = |(span, why): (Span, String)| {
+        faults.lock().active_step = span;
+        why
+    };
+    let mut case = Case {
+        faults: faults.clone(),
         settings: reloads(test).then(Arc::default),
-        clock: launch_time(initial)?,
+        clock: launch::time(initial).map_err(&at_line)?,
+        locale: launch::locale(initial).map_err(&at_line)?,
     };
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
-        let ended = crate::close(dir.path()).map_err(|refusal| refusal.message)?;
+        let ended =
+            crate::close_client(&Client::local(&handle)).map_err(|refusal| refusal.message)?;
         handle.join();
         warnings.extend(crate::after_close(Ok(()), Ok(ended))?.1);
         Ok(())
     };
     let mut handle = None;
-    let mut launch = |setup: &[Step]| {
+    let mut launch = |setup: &[Step], elapsed: f64| {
+        if elapsed > 0. {
+            let (epoch, zone) = case.clock.as_ref().map_or((0., "UTC"), |(time, zone)| {
+                (time.epoch_at_zero, zone.as_str())
+            });
+            case.clock = Some(launch::wall_time(epoch + elapsed, zone)?);
+        }
         if let Some(previous) = handle.take() {
             close(previous)?;
         }
-        let opening = Some((case.clone(), setup));
-        let options = (Hosts::default(), suite, opening, None, mode);
-        let started =
-            crate::start_chosen(dir.path(), app, options, carrying.clone(), crate::app_calls)?;
+        let started = app.start(dir.path(), mode, Some((case.clone(), setup)))?;
         let Started::New(session) = started else {
             return Err("a session already answered at a fresh test directory".into());
         };
-        match Client::connect(dir.path()) {
-            Ok(client) => {
-                handle = Some(session);
-                Ok(client)
-            }
-            Err(error) => {
-                close(session)?;
-                Err(error.to_string())
-            }
-        }
+        let client = Client::local(&session);
+        handle = Some(session);
+        Ok(client)
     };
-    let mut client = launch(initial)?;
-    let faults = &case.faults;
+    let mut client = launch(initial, 0.)?;
     let mut result = TestResult::default();
-    let restart = || launch(&[]);
-    let steps = run_lines(&mut client, lines, faults, roots, &mut result, restart);
+    let restart = |elapsed| launch(&[], elapsed);
+    let steps = run_lines(&mut client, lines, faults, &app, &mut result, restart);
     let Some(handle) = handle else {
         return Err(steps.expect_err("only a failed reload leaves no live session"));
     };
-    let result = read(&mut client, report(faults, result, steps.err()));
+    // Only `expect no failures` needs an app whose failures can be read.
+    let _ = result.watch.observe(&client, faults);
+    {
+        let mut table = faults.lock();
+        if let Some(command) = &table.unpresented_command {
+            let reason = format!(
+                "line {} requested `{command}`. Run this interaction with a native presenter.",
+                table.active_step.line
+            );
+            result.unknown = Some((table.active_step, reason));
+        } else {
+            // A rule can be unused only because the test stopped before the step that uses it.
+            if result.unknown.is_none() {
+                result.failures = table.unmet();
+            }
+            if let Err(why) = steps {
+                table.error(why);
+            }
+        }
+        result.failures.append(&mut table.errors);
+        result.hits = std::mem::take(&mut table.hits);
+        result.carrier_asks = table.carrier_asks;
+        table.active_step = test.span;
+    }
+    let result = read(&mut client, result);
     let closed = close(handle);
     let value = result?;
     closed?;
     Ok((value, warnings))
 }
 
-fn authored_test_ids(app: &Path) -> Vec<String> {
-    let Ok(sources) = crate::authored::Sources::read(app) else {
+pub(crate) fn authored_test_ids(app: &Path, platform: Option<&str>) -> Vec<String> {
+    let Ok(sources) = crate::authored::Sources::read(app, platform) else {
         return Vec::new();
     };
     let mut ids = std::collections::BTreeSet::new();
@@ -418,11 +724,12 @@ fn authored_test_ids(app: &Path) -> Vec<String> {
     ids.into_iter().collect()
 }
 
-fn did_you_mean(target: &str, known: &[String]) -> String {
-    if let Some(id) = known
-        .iter()
-        .find(|id| *id != target && id.eq_ignore_ascii_case(target))
-    {
+/// Why a node was not found: a source names it but it is not mounted, or it is misspelt.
+pub(crate) fn missing_hint(target: &str, known: &[String]) -> String {
+    if known.iter().any(|id| id == target) {
+        return " (the source has it; it is not on screen at this step)".into();
+    }
+    if let Some(id) = known.iter().find(|id| id.eq_ignore_ascii_case(target)) {
         return format!(" (did you mean {id:?}?)");
     }
     let lower = target.to_ascii_lowercase();
@@ -438,79 +745,37 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn report(faults: &Faults, result: TestResult, refused: Option<String>) -> TestResult {
-    let mut table = faults.lock();
-    let mut failures = table.unmet();
-    failures.append(&mut table.errors);
-    failures.extend(refused);
-    TestResult {
-        failures,
-        hits: std::mem::take(&mut table.hits),
-        carrier_asks: table.carrier_asks,
-        ..result
-    }
-}
-
-fn take_requests(client: &Client) -> Result<Vec<Request>, String> {
-    let Answer::Work(work) = call(client, Op::TakeWork)? else {
-        return Err("the session did not return its released work".into());
-    };
-    Ok(work
-        .into_iter()
-        .map(|w| (w.method, w.url, w.body))
-        .collect())
-}
-
-fn format_requests(issued: &[Request]) -> String {
-    if issued.is_empty() {
-        return "no HTTP requests".into();
-    }
-    issued
-        .iter()
-        .map(|(method, url, body)| {
-            format!("{method} {url} {}", String::from_utf8_lossy(body))
-                .trim_end()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-pub fn checks_requests(steps: &[Step]) -> bool {
-    steps.iter().any(|step| {
-        matches!(
-            step,
-            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. } | Step::ExpectFetch { .. }
-        )
-    })
-}
-
 fn run_lines(
     client: &mut Client,
     (launch, steps): (&[Step], &[Step]),
     faults: &Faults,
-    (app, fixtures): (&Path, &Path),
+    app: &TestApp<'_>,
     result: &mut TestResult,
-    mut restart: impl FnMut() -> Result<Client, String>,
+    mut restart: impl FnMut(f64) -> Result<Client, String>,
 ) -> Result<(), String> {
-    let assertions = &mut result.assertions;
-    let mut location = "/";
-    let mut environment = std::collections::BTreeMap::new();
+    let mut table = faults.lock();
+    let (mut location, mut opening) = ("/", table.active_step);
+    let mut environment = BTreeMap::new();
     let mut viewport = DEFAULT_VIEWPORT;
     let mut edges = None;
+    let mut fold = Fold::default();
     for step in launch {
+        table.active_step = step.span();
         match step {
-            Step::At { location: at, .. } => location = at,
+            Step::At { location: at, span } => (location, opening) = (at.as_str(), *span),
             Step::BeforeData { .. }
             | Step::Stored { .. }
+            | Step::Locale { .. }
+            | Step::StoredSecret { .. }
             | Step::Epoch { .. }
             | Step::TimeZone { .. } => {}
             Step::Size { width, height, .. } => viewport = size(*width, *height),
             Step::Prefer { name, value, .. } if name == "safe-area" => edges = Some(insets(value)?),
-            Step::Prefer { name, .. } => {
+            Step::Prefer { name, value, .. } if name == "hinge" => fold.hinge = Some(hinge(value)?),
+            _ if table.arm(step) => {}
+            Step::Prefer { name, .. } | Step::AnswerCall { source: name, .. } => {
                 environment.insert(name, step);
             }
-            _ if faults.lock().arm(step) => {}
             _ => {
                 return Err(format!(
                     "the hostless test cannot launch with {}",
@@ -519,73 +784,170 @@ fn run_lines(
             }
         }
     }
+    table.active_step = opening;
+    drop(table);
     let launch = |client: &Client,
                   viewport,
                   edges: Option<[f32; 4]>,
-                  settings: &std::collections::BTreeMap<&String, &Step>| {
-        if viewport != DEFAULT_VIEWPORT || edges.is_some() {
-            resize(client, viewport, edges)?;
+                  fold: Fold,
+                  settings: &mut BTreeMap<&String, &Step>,
+                  reload: bool|
+     -> Result<(), String> {
+        if viewport != DEFAULT_VIEWPORT
+            || edges.is_some()
+            || fold.active
+            || fold.orientation != TestOrientation::Portrait
+        {
+            resize(client, viewport, edges, fold)?;
         }
-        for step in settings.values() {
-            configure(client, step)?;
+        let local = |name: &str| name.starts_with("reserved-regions.");
+        for (_, step) in settings.iter().filter(|(name, _)| !local(name)) {
+            configure(client, step).inspect_err(|_| faults.lock().active_step = step.span())?;
         }
         let before_data = faults.lock().before_data;
-        open(client, location, before_data)
-    };
-    launch(client, viewport, edges, &environment)?;
-    let mut rotation = usize::from(viewport.width > viewport.height);
-    let has_request_assertions = checks_requests(steps);
-    let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
-    let mut watch = unarranged::Unarranged::default();
-    for step in steps {
-        if faults.lock().arm(step) {
-            continue;
+        open(client, location, before_data)?;
+        let mut dropped = Vec::new();
+        for (&name, step) in settings.iter().filter(|(name, _)| local(name)) {
+            if !calls::configure_page(client, step, reload)
+                .inspect_err(|_| faults.lock().active_step = step.span())?
+            {
+                dropped.push(name);
+                continue;
+            }
+            if !before_data {
+                settle(client)?;
+            }
         }
-        match step {
-            Step::Reload { .. } => {
-                if faults.lock().watch_failures {
-                    watch.observe(client, faults)?;
+        for name in dropped {
+            settings.remove(name);
+        }
+        Ok(())
+    };
+    if viewport.width <= viewport.height {
+        fold.orientation = TestOrientation::Portrait;
+    }
+    launch(client, viewport, edges, fold, &mut environment, false)?;
+    let has_request_assertions = checks_requests(steps);
+    let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app.path, app.platform));
+    let mut held_events = emit::Held::default();
+    let mut layouts = layout::Layouts::default();
+    let mut jars = BTreeMap::<&str, cookies::Jar>::new();
+    for step in steps {
+        {
+            let mut table = faults.lock();
+            if table.unpresented_command.is_some() {
+                break;
+            }
+            table.active_step = step.span();
+            if table.arm(step) {
+                drop(table);
+                // A socket that is open hears the new schedule from now on.
+                if matches!(step, Step::AnswerSocket { .. }) {
+                    settle(client)?;
                 }
-                result.turns.extend(recorded(client)?);
-                *client = restart()?;
-                watch.reload(faults.lock().hits.len());
-                launch(client, viewport, edges, &environment)?;
+                continue;
+            }
+        }
+        let mut fail = |why| result.assertions.push((step.span(), why));
+        match step {
+            Step::Request {
+                method,
+                path,
+                body,
+                persona,
+                status,
+                span,
+            } => {
+                let persona =
+                    (persona.as_deref()).map(|name| (name, jars.entry(name).or_default()));
+                request::send(method, path, body.as_deref(), persona, *status)
+                    .map_err(|why| format!("{span}: request {method}: {why}"))?;
+            }
+            Step::Reload { .. } => {
+                let observed = result.watch.observe(client, faults);
+                if faults.lock().watch_failures {
+                    observed?;
+                }
+                result.turns.extend(recorded(client, Range::Since(None))?);
+                let Answer::Progress(progress) = call(client, Op::Progress)? else {
+                    return Err("the session did not return the clock reading".into());
+                };
+                *client = restart(progress.now_ms)?;
+                {
+                    let mut table = faults.lock();
+                    table.failed_call = None;
+                    table.picked.clear();
+                }
+                result.watch.reload(faults.lock().hits.len());
+                held_events.reload();
+                launch(client, viewport, edges, fold, &mut environment, true)?;
             }
             Step::Prefer { name, value, .. } if name == "safe-area" => {
                 let next = insets(value)?;
                 if next != edges.unwrap_or_default() {
                     edges = Some(next);
-                    resize(client, viewport, edges)?;
+                    resize(client, viewport, edges, fold)?;
+                    settle(client)?;
+                }
+            }
+            Step::Prefer { name, value, .. } if name == "hinge" => {
+                fold.hinge = Some(hinge(value)?);
+                if fold.active {
+                    resize(client, viewport, edges, fold)?;
+                    settle(client)?;
+                }
+            }
+            Step::Fold { degrees, .. } => {
+                let next = *degrees > 0. && *degrees < 180.;
+                let sample = faults.lock().set_hinge(Some(*degrees));
+                let posture = fold.active != next;
+                if posture {
+                    fold.active = next;
+                    resize(client, viewport, edges, fold)?;
+                }
+                if posture || sample {
                     settle(client)?;
                 }
             }
             Step::Rotate { orientation, .. } => {
                 let next = match orientation.as_str() {
-                    "portrait" => 0,
-                    "landscapeLeft" => 1,
-                    "portraitUpsideDown" => 2,
-                    "landscapeRight" => 3,
+                    "portrait" => TestOrientation::Portrait,
+                    "landscapeLeft" => TestOrientation::LandscapeLeft,
+                    "portraitUpsideDown" => TestOrientation::PortraitUpsideDown,
+                    "landscapeRight" => TestOrientation::LandscapeRight,
                     _ => return Err(format!("unsupported orientation {orientation}")),
                 };
-                let before = (viewport, edges);
-                if let Some(edges) = &mut edges {
-                    edges.rotate_left((next + 4 - rotation) % 4);
+                let before = (viewport, edges, fold.orientation);
+                let turns = (next as usize + 4 - fold.orientation as usize) % 4;
+                // From portrait the top edge becomes the left, bottom, then right.
+                let leading = if fold.orientation.columns(viewport) {
+                    3
+                } else {
+                    0
+                };
+                if matches!((leading + 4 - turns) % 4, 1 | 2) {
+                    if let Some([start, gap]) = &mut fold.hinge {
+                        *start = viewport.width.max(viewport.height) - *start - *gap;
+                    }
                 }
-                rotation = next;
+                if let Some(edges) = &mut edges {
+                    edges.rotate_left(turns);
+                }
+                fold.orientation = next;
                 // A window resize can change the aspect ratio without turning the edges.
-                if (viewport.width > viewport.height) != (next % 2 == 1) {
+                if (viewport.width > viewport.height) != next.landscape() {
                     std::mem::swap(&mut viewport.width, &mut viewport.height);
                 }
-                if before != (viewport, edges) {
-                    resize(client, viewport, edges)?;
+                if before != (viewport, edges, next) {
+                    resize(client, viewport, edges, fold)?;
                     settle(client)?;
                 }
             }
             Step::Resize { width, height, .. } => {
                 viewport = size(*width, *height);
-                resize(client, viewport, edges)?;
+                resize(client, viewport, edges, fold)?;
             }
-            Step::Prefer { name, .. } => {
+            Step::Prefer { name, .. } | Step::AnswerCall { source: name, .. } => {
                 run_step(client, step)?;
                 environment.insert(name, step);
             }
@@ -593,29 +955,108 @@ fn run_lines(
                 target, present, ..
             } => {
                 let node = find(client, target)?;
-                if *present != node.is_some() {
-                    let verb = if *present { "have" } else { "omit" };
-                    assertions.push(format!("expected tree to {verb} {target:?}"));
-                }
+                (expect::tree(target, *present, node.is_some()).into_iter()).for_each(fail);
             }
-            Step::ExpectName { target, value, .. } => {
-                match call(client, Op::TestName(target.clone()))? {
-                    Answer::TestName(Ok(name)) if name == *value => {}
-                    Answer::TestName(Ok(name)) => assertions.push(format!(
-                        "expected name {target:?} to be {value:?}, got {name:?}"
-                    )),
-                    Answer::TestName(Err(why)) => assertions.push(why),
-                    _ => return Err(format!("could not read the name of {target:?}")),
-                }
+            Step::ExpectName { target, .. } => {
+                let Answer::TestName(name) = call(client, Op::TestName(target.clone()))? else {
+                    return Err(format!("could not read the name of {target:?}"));
+                };
+                expect::name(step, name).into_iter().for_each(fail);
             }
             Step::ExpectFocused { target, .. } => {
-                match call(client, Op::TestFocus(target.clone()))? {
-                    Answer::TestFocus(Ok(true)) => {}
-                    Answer::TestFocus(Ok(false)) => {
-                        assertions.push(format!("expected {target:?} to be focused"))
+                let Answer::TestFocus(focused) = call(client, Op::TestFocus(target.clone()))?
+                else {
+                    return Err(format!("could not read focus for {target:?}"));
+                };
+                expect::focused(target, focused).into_iter().for_each(fail);
+            }
+            Step::Drag { target, span, .. } | Step::Scroll { target, span } => {
+                let kind = step.kind().to_ascii_lowercase();
+                let Some(node) = find(client, target)? else {
+                    let hint = missing_hint(target, &known_ids);
+                    fail(format!(
+                        "the Contract test found no {kind} target {target:?}{hint}"
+                    ));
+                    break;
+                };
+                if has_request_assertions {
+                    take_requests(client, Some(faults))?;
+                }
+                let op = match step {
+                    Step::Scroll { .. } => Op::Input(Event::Reveal { node }),
+                    Step::Drag { dx, dy, .. } => Op::TestPointerMount {
+                        node,
+                        by: [*dx, *dy],
+                    },
+                    _ => unreachable!("matched above"),
+                };
+                let answer = match call(client, op)? {
+                    Answer::TestScrollPort { horizontal, by } => {
+                        drag::scroll(client, step, node, horizontal, by)?
                     }
-                    Answer::TestFocus(Err(why)) => assertions.push(why),
-                    _ => return Err(format!("could not read focus for {target:?}")),
+                    answer => answer,
+                };
+                let refusal = match answer {
+                    Answer::Verdict(Verdict::Accepted) => {
+                        settle(client)?;
+                        continue;
+                    }
+                    Answer::TestPointerMount(Some(mount)) => {
+                        match drag::run(client, step, node, mount)? {
+                            Some(Unmeasured::Unknown(reason)) => {
+                                result.unknown =
+                                    Some((*span, format!("line {}: {reason}", span.line)));
+                                break;
+                            }
+                            Some(Unmeasured::Absent(why)) => Some(why),
+                            None => None,
+                        }
+                    }
+                    answer
+                    @ (Answer::TestPointerMount(None) | Answer::TestScrollBlocked { .. }) => {
+                        let why = match (answer, step) {
+                            // The blocking node was found at the center, where only a drag without `from` starts.
+                            (
+                                Answer::TestScrollBlocked { node, role },
+                                Step::Drag { from: None, .. },
+                            ) => format!(" because {role} node {node} receives the touch at the center of the scroll box"),
+                            _ => ", explicit pointer handlers or a local view drag in views.test.json".into(),
+                        };
+                        let reason =
+                            format!("line {}: drag on {target:?} needs a host{why}", span.line);
+                        result.unknown = Some((*span, reason));
+                        break;
+                    }
+                    Answer::Verdict(Verdict::Dropped) => {
+                        Some(format!("{kind} target {target:?} is unavailable"))
+                    }
+                    _ => return Err(format!("the Contract test's {kind} was refused")),
+                };
+                if let Some(why) = refusal {
+                    fail(why);
+                    break;
+                }
+            }
+            Step::Emit { .. } | Step::ReleaseEmit { .. } => {
+                if has_request_assertions {
+                    take_requests(client, Some(faults))?;
+                }
+                if let Some(why) = held_events.run(client, step, &known_ids)? {
+                    fail(why);
+                    break;
+                }
+            }
+            Step::DismissBrowser { .. } => {
+                if has_request_assertions {
+                    take_requests(client, Some(faults))?;
+                }
+                match call(client, Op::TestDismissBrowser)? {
+                    Answer::Verdict(Verdict::Accepted | Verdict::Delayed) => settle(client)?,
+                    Answer::Verdict(Verdict::Dropped) => fail("no open browser to dismiss".into()),
+                    Answer::Verdict(Verdict::AppRefused) => {
+                        fail("dismissal needs exactly one open browser".into())
+                    }
+                    _ => return Err("the session refused the browser dismissal".into()),
                 }
             }
             Step::ExpectDrag {
@@ -647,14 +1088,12 @@ fn run_lines(
                         (_, Some(n)) => format!(" named {n:?}"),
                         _ => String::new(),
                     };
-                    assertions.push(format!(
+                    fail(format!(
                         "expected drag source {target:?} to {want} {format}{detail}"
                     ));
                 }
             }
-            Step::ExpectDisabled {
-                target, disabled, ..
-            } => {
+            Step::ExpectDisabled { target, .. } => {
                 let question = Question::Disabled {
                     test_id: target.clone(),
                 };
@@ -663,98 +1102,58 @@ fn run_lines(
                 else {
                     return Err(format!("could not read the disabled state of {target:?}"));
                 };
-                let actual = actual.ok_or_else(|| format!("no node has test ID {target:?}"))?;
-                if actual != *disabled {
-                    let expected = if *disabled { "disabled" } else { "enabled" };
-                    assertions.push(format!("expected {expected} {target:?}"));
+                expect::disabled(step, actual).into_iter().for_each(fail);
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Step::ExpectSocket { prefix, check, .. } => {
+                if let Some(why) = faults.lock().servers.mismatch(prefix, check)? {
+                    fail(why);
                 }
             }
-            Step::ExpectState {
-                name,
-                comparison,
-                value,
-                ..
-            } => {
-                let request = crate::test_value::request(name, *comparison, value)?;
+            Step::ExpectState { .. } | Step::ExpectSent { .. } => {
+                let (label, request) = crate::test_value::request(step)?;
                 let Answer::TestMatches(result) = call(client, request)? else {
                     return Err("the session did not return a state assertion".into());
                 };
                 if let Err(why) = result {
-                    assertions.push(format!("state {name}: {why}"));
+                    fail(format!("{label}: {why}"));
                 }
             }
-            Step::ExpectLayout {
-                target,
-                dimension,
-                comparison,
-                value,
-                tolerance,
-                ..
-            } => {
-                let mut measures = vec![(target.clone(), dimension.clone())];
-                if let LayoutOperand::BoxMeasure {
-                    target, dimension, ..
-                } = value
-                {
-                    measures.push((target.clone(), dimension.clone()));
-                }
-                let Answer::Layout(read) = call(client, Op::Layout(measures))? else {
-                    return Err("the session did not return layout measurements".into());
-                };
-                let observed = match read {
-                    Ok(values) => values,
-                    Err(reason) => {
-                        assertions.push(reason);
-                        continue;
+            Step::RememberLayout { span, .. } | Step::ExpectLayout { span, .. } => {
+                let found = layouts.run(step, |measures| {
+                    match call(client, Op::Layout(measures)).map_err(layout::Stop::Failed)? {
+                        Answer::Layout(Ok(values)) => Ok(Ok(values)),
+                        Answer::Layout(Err(Unmeasured::Absent(why))) => Ok(Err(why)),
+                        Answer::Layout(Err(Unmeasured::Unknown(why))) => {
+                            Err(layout::Stop::Unknown(why))
+                        }
+                        _ => Err("the session did not return layout measurements"
+                            .to_string()
+                            .into()),
                     }
-                };
-                let (actual, expected) = match (observed.as_slice(), value) {
-                    ([actual], LayoutOperand::Points(wanted)) => (*actual, *wanted),
-                    ([actual, other], LayoutOperand::BoxMeasure { offset, .. }) => {
-                        // Compare the measured gap to the offset so a small offset is not
-                        // lost when added to a large viewport coordinate.
-                        (*actual - *other, offset.unwrap_or(0.))
+                });
+                match found {
+                    Ok(None) => {}
+                    Ok(Some(why)) => {
+                        fail(why);
+                        if matches!(step, Step::RememberLayout { .. }) {
+                            break;
+                        }
                     }
-                    _ => return Err("the session returned an incomplete layout measurement".into()),
-                };
-                let within = tolerance.unwrap_or(0.);
-                let (holds, sign) = match comparison {
-                    StateComparison::Equal => (
-                        expected >= actual - within && expected <= actual + within,
-                        "==",
-                    ),
-                    StateComparison::AtLeast => (actual + within >= expected, ">="),
-                    StateComparison::AtMost => (actual - within <= expected, "<="),
-                    StateComparison::In => {
-                        return Err("layout requires a numeric comparison".into())
+                    Err(layout::Stop::Unknown(why)) => {
+                        result.unknown = Some((*span, format!("line {}: {why}", span.line)));
+                        break;
                     }
-                };
-                if !holds {
-                    let left = match value {
-                        LayoutOperand::Points(_) => format!("{target:?} {dimension}"),
-                        LayoutOperand::BoxMeasure {
-                            target: other,
-                            dimension: measure,
-                            ..
-                        } => format!("the gap from {other:?} {measure} to {target:?} {dimension}"),
-                    };
-                    assertions.push(format!("expected {left} {sign} {expected} within {within} points, measured {actual}"));
+                    Err(layout::Stop::Failed(why)) => return Err(why),
                 }
             }
             Step::ExpectText { target, value, .. } => {
-                let Some(node) = find(client, target)? else {
-                    let hint = did_you_mean(target, &known_ids);
-                    assertions.push(format!(
-                        "expected text {target:?} to be {value:?}, but no node has testId {target:?}{hint}"
-                    ));
-                    continue;
+                let actual = match find(client, target)? {
+                    Some(node) => Some(read_text(client, node, target)?),
+                    None => None,
                 };
-                let actual = read_text(client, node, target)?;
-                if actual != *value {
-                    assertions.push(format!(
-                        "expected text {target:?} to be {value:?}, got Some({actual:?})"
-                    ));
-                }
+                let hint = || missing_hint(target, &known_ids);
+                (expect::text(target, value, actual.as_deref(), hint).into_iter()).for_each(fail);
             }
             Step::ExpectWakelock { held, .. } => {
                 // The session's committed wake result, the one a UIKit host applies
@@ -768,203 +1167,59 @@ fn run_lines(
                         true => ("held", "released"),
                         false => ("released", "held"),
                     };
-                    assertions.push(format!(
+                    fail(format!(
                         "expected wakelock {want}, the session has it {got}"
                     ));
                 }
             }
             Step::ExpectRefusal { target, .. } => {
-                watch.observe(client, faults)?;
-                if !watch.refused.remove(target) {
-                    assertions.push(format!("expected a new refused send for {target:?}"));
-                }
+                result.watch.observe(client, faults)?;
+                result.watch.refusal(target).into_iter().for_each(fail);
             }
             Step::ExpectNoFailures { .. } => {
-                watch.observe(client, faults)?;
-                watch.report(assertions);
+                result.watch.observe(client, faults)?;
+                result.watch.report(fail);
             }
-            Step::ExpectFetch { assertion, .. } => {
-                assertions.extend(faults.lock().check_fetch(assertion));
-            }
-            Step::ExpectNoRequests { .. } => {
-                let issued = take_requests(client)?;
-                if !issued.is_empty() {
-                    assertions.push(format!(
-                        "expected no HTTP requests, released {}",
-                        format_requests(&issued)
+            Step::ExpectStoredSecret { name, .. } => {
+                if faults.lock().secrets.present(name) {
+                    fail(format!(
+                        "expected stored secret {name:?} none, but it is still stored"
                     ));
-                    result.request_mismatches.push((step.span().line, issued));
                 }
             }
-            Step::ExpectRequest {
-                method, url, body, ..
-            } => {
-                let expected = crate::request_json::parse_expected(body.as_deref())?;
-                let issued = take_requests(client)?;
-                if !crate::request_json::matches_request(method, url, expected.as_ref(), &issued)? {
-                    let wanted = match body {
-                        Some(b) => format!("exactly one {method} {url} {b}"),
-                        None => format!("exactly one {method} {url}"),
-                    };
-                    let body_hint = match (body, issued.as_slice()) {
-                        (None, [(m, u, b)]) if m == method && u == url && !b.is_empty() => {
-                            " (request carried a JSON body; include the expected body after the URL)"
-                        }
-                        _ => "",
-                    };
-                    assertions.push(format!(
-                        "expected {wanted}, released {}{body_hint}",
-                        format_requests(&issued)
-                    ));
-                    result.request_mismatches.push((step.span().line, issued));
-                }
+            Step::ExpectFetch { .. }
+            | Step::ExpectNoRequests { .. }
+            | Step::ExpectRequest { .. } => fetch::expect(client, step, faults, result)?,
+            Step::DeferFetch { .. }
+            | Step::ReleaseFetch { .. }
+            | Step::DeferCall { .. }
+            | Step::ReleaseCall { .. } => {
+                fetch::defer(client, step, faults)?;
             }
-            _ => {
-                let target = match step {
-                    Step::Pick { target, .. }
-                    | Step::Tap { target, .. }
-                    | Step::TapRefusal { target, .. }
-                    | Step::Clipboard { target, .. }
-                    | Step::Key { target, .. }
-                    | Step::Type { target, .. }
-                    | Step::TypeRefusal { target, .. } => Some(target.as_str()),
-                    _ => None,
-                };
-                if has_request_assertions && (target.is_some() || matches!(step, Step::Back { .. }))
-                {
-                    let _ = take_requests(client)?;
-                }
-                if let Err(err) = drive(client, step, Some(fixtures)) {
-                    if let Some(t) = target.filter(|_| err.contains("found no ")) {
-                        return Err(format!("{err}{}", did_you_mean(t, &known_ids)));
-                    }
-                    return Err(err);
-                }
-            }
+            _ => input::run(
+                client,
+                step,
+                Some((app.fixtures, &mut *result)),
+                Some(faults),
+                has_request_assertions,
+                |target| missing_hint(target, &known_ids),
+            )?,
         }
     }
     Ok(())
 }
 
-fn call(client: &Client, op: Op) -> Result<Answer, String> {
-    client.call(op).map_err(|refusal| refusal.message)
-}
-
-fn read_text(client: &Client, node: u32, target: &str) -> Result<String, String> {
-    match call(client, Op::Sync(Question::Text { node }))? {
-        Answer::Answered(Answered::Texts(parts)) => Ok(parts.concat()),
-        _ => Err(format!("could not read text for {target:?}")),
-    }
-}
-
-fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
-    let question = Question::Find {
-        test_id: target.into(),
-    };
-    match call(client, Op::Sync(question))? {
-        Answer::Answered(Answered::Node(node)) => Ok(node),
-        _ => Err(format!("could not read the test witness {target:?}")),
-    }
-}
-
-/// The control a press names by its accessible name, where no node has that test ID: the
-/// one pressable control so named. With several, the press would have to choose among them.
-fn named(client: &Client, target: &str) -> Result<u32, String> {
-    let Answer::Named(read) = call(client, Op::Named(target.into()))? else {
-        return Err(format!("could not read the controls named {target:?}"));
-    };
-    match read?.as_slice() {
-        [] => Err(format!("the Contract test found no control {target:?}")),
-        [node] => Ok(*node),
-        several => Err(format!(
-            "the Contract test found {} controls named {target:?}; give the one to press a testId",
-            several.len()
-        )),
-    }
-}
-
-fn open(client: &Client, location: &str, before_data: bool) -> Result<(), String> {
-    match call(client, Op::Open(location.into()))? {
-        Answer::Opened(Ok(_)) if before_data => Ok(()),
-        Answer::Opened(Ok(_)) => settle(client),
-        Answer::Opened(Err(why)) => Err(format!(
-            "the Contract test could not open {location}: {}",
-            why.refusal().detail
-        )),
-        _ => Err(format!("the Contract test could not open {location}")),
-    }
-}
-
-fn size(width: f64, height: f64) -> Viewport {
-    Viewport {
-        width: width as f32,
-        height: height as f32,
-        ..DEFAULT_VIEWPORT
-    }
-}
-
-fn insets(value: &str) -> Result<[f32; 4], String> {
-    let mut parts = value.split_whitespace();
-    let mut edges = [0.; 4];
-    let why =
-        "prefer safe-area needs four finite nonnegative insets in top, right, bottom, left order";
-    for edge in &mut edges {
-        *edge = parts
-            .next()
-            .and_then(|n| n.parse::<f32>().ok())
-            .filter(|n| n.is_finite() && *n >= 0.)
-            .ok_or(why)?;
-    }
-    if parts.next().is_some() {
-        return Err(why.into());
-    }
-    Ok(edges)
-}
-
-fn resize(client: &Client, viewport: Viewport, edges: Option<[f32; 4]>) -> Result<(), String> {
-    match call(client, Op::TestViewport(viewport, edges))? {
-        Answer::Verdict(Verdict::Accepted) => Ok(()),
-        _ => Err(format!(
-            "the session refused the {} by {} viewport",
-            viewport.width, viewport.height
-        )),
-    }
-}
-
-fn configure(client: &Client, step: &Step) -> Result<(), String> {
-    let Step::Prefer { name, value, span } = step else {
-        unreachable!()
-    };
-    let op = Op::TestPreference {
-        name: name.clone(),
-        value: value.clone(),
-    };
-    let line = span.line;
-    match call(client, op)? {
-        Answer::Verdict(Verdict::Accepted | Verdict::Idle) => Ok(()),
-        Answer::Verdict(Verdict::AppRefused) => Err(format!(
-            "line {line}: unsupported test preference `prefer {name} {value}`"
-        )),
-        other => Err(format!(
-            "line {line}: `prefer {name} {value}` returned {other:?}"
-        )),
-    }
-}
-
-/// Only a complete Enter can stand for a field submission without a keyboard host.
-fn is_enter(step: &Step) -> bool {
-    matches!(step, Step::Key { key, phase: None, duration: None, .. } if key == "Enter")
-}
-
-pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static str, u64)> {
+/// The file that a test names, if it is inside `root`, which is canonical.
+pub(crate) fn fixture(root: &Path, path: &str) -> Option<std::path::PathBuf> {
     if path.contains([':', '\\', '\0']) || path.split('/').any(|s| matches!(s, "" | "." | "..")) {
         return None;
     }
     let file = root.join(path).canonicalize().ok()?;
-    if !file.starts_with(root) {
-        return None;
-    }
-    let meta = file.metadata().ok()?;
+    (file.starts_with(root) && file.is_file()).then_some(file)
+}
+
+pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static str, u64)> {
+    let meta = fixture(root, path)?.metadata().ok()?;
     let name = Path::new(path).file_name()?.to_str()?;
     let ext = Path::new(name).extension()?.to_str()?;
     let mime = match ext.to_ascii_lowercase().as_str() {
@@ -972,22 +1227,33 @@ pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static
         "png" => "image/png",
         _ => return None,
     };
-    (meta.is_file() && meta.len() > 0).then_some((name, mime, meta.len()))
+    (meta.len() > 0).then_some((name, mime, meta.len()))
 }
 
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
-    drive(client, step, None)
+    input::run(client, step, None, None, false, |_| String::new())
 }
 
-fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), String> {
+fn drive(
+    client: &Client,
+    step: &Step,
+    case: Option<(&Path, &mut TestResult)>,
+    faults: Option<&Faults>,
+    wait: bool,
+) -> Result<(), String> {
     let require = |target: &str, kind: &str| {
         find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
     };
     let event = match step {
-        Step::Pick { target, paths, .. } => {
+        Step::Pick {
+            target,
+            paths,
+            failed,
+            ..
+        } => {
             let node = require(target, "file input")?;
-            let root = fixtures.ok_or("pick needs a test file")?;
+            let (root, _) = case.ok_or("pick needs a test file")?;
             let root = root.canonicalize().map_err(|err| err.to_string())?;
             let batch = step.span().line;
             let mut rows = Vec::new();
@@ -995,19 +1261,23 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
                 let (name, mime, size) = photo(&root, path).ok_or_else(|| {
                     format!("invalid fixture {path:?}, choose a nonempty JPEG or PNG under the test directory")
                 })?;
-                rows.push(format!(
-                    "app:/tmp/picked/{batch}/{i}\0{name}\0{mime}\0{size}"
-                ));
+                let handle = format!("app:/tmp/picked/{batch}/{i}");
+                rows.push(format!("{handle}\0{name}\0{mime}\0{size}"));
+                if let (Some(faults), Some(file)) = (faults, fixture(&root, path)) {
+                    faults.lock().picked.insert(handle, file);
+                }
             }
-            let wire = (!rows.is_empty()).then(|| rows.join("\0"));
+            let wire = (*failed || !rows.is_empty()).then(|| rows.join("\0"));
             Event::Pick { node, wire }
         }
         Step::At { location, .. } => return open(client, location, false),
         Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
             points: points.map(|n| n as f32),
         },
-        Step::Resize { width, height, .. } => return resize(client, size(*width, *height), None),
-        Step::Prefer { .. } => {
+        Step::Resize { width, height, .. } => {
+            return resize(client, size(*width, *height), None, Fold::default())
+        }
+        Step::Prefer { .. } | Step::AnswerCall { .. } => {
             configure(client, step)?;
             return settle(client);
         }
@@ -1022,7 +1292,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             target,
             modifiers,
             ..
-        } if modifiers.is_empty() && matches!(form, TapForm::Contextmenu | TapForm::Press) => {
+        } if tap_requirement(form, modifiers).is_none() => {
             if *form == TapForm::Contextmenu {
                 let node = require(target, "context target")?;
                 Event::ContextMenu { node }
@@ -1031,6 +1301,16 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
                     Some(node) => node,
                     None => named(client, target)?,
                 };
+                if let TapForm::Action(name) = form {
+                    let (button, disabled) = action(client, node, target, name)?;
+                    if !disabled {
+                        return input::post(client, step, Event::Press { node: button }, wait);
+                    }
+                    return match step {
+                        Step::TapRefusal { .. } => settle(client),
+                        _ => Err(disabled_action(target, name)),
+                    };
+                }
                 Event::Press { node }
             }
         }
@@ -1040,9 +1320,23 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             node: require(target, "field")?,
             text: text.clone(),
         },
-        Step::Key { target, .. } if is_enter(step) => Event::Enter {
-            node: require(target, "field")?,
-        },
+        Step::Key {
+            target,
+            key,
+            phase: None,
+            duration: None,
+            ..
+        } => {
+            let node = require(target, "key target")?;
+            if key == "Enter" {
+                Event::Enter { node }
+            } else {
+                Event::Key {
+                    node,
+                    key: key.clone(),
+                }
+            }
+        }
         Step::Type {
             target,
             text,
@@ -1064,11 +1358,37 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             };
             Event::Text { node, text }
         }
+        Step::Emit {
+            target,
+            event,
+            payload,
+            ..
+        } => {
+            let node = require(target, "view")?;
+            Event::View(emit::mounted(client, node, target, event, payload)??)
+        }
         Step::Back { .. } => Event::Back,
         Step::Clock { arg, .. } if arg == "data" => return settle(client),
-        Step::Clock { arg, .. } if arg == "settle" => return clock_settle(client),
+        Step::Clock { arg, span } if arg == "settle" => {
+            let held = clock::settle(client)?;
+            if let Some((_, result)) = case.filter(|_| !held.is_empty()) {
+                result.held_sends.insert(span.line, held);
+            }
+            return Ok(());
+        }
+        Step::DeferSend { slot, .. } | Step::ReleaseSend { slot, .. } => {
+            let defer = matches!(step, Step::DeferSend { .. });
+            let op = Op::TestSend {
+                slot: slot.clone(),
+                defer,
+            };
+            if !matches!(call(client, op)?, Answer::Verdict(Verdict::Accepted)) {
+                return Err(format!("The session refused {} for {slot}", step.kind()));
+            }
+            return if defer { Ok(()) } else { settle(client) };
+        }
         Step::Clock { arg, .. } if arg.starts_with("until ") => {
-            return clock_until(client, arg);
+            return clock::until(client, arg);
         }
         Step::Clock { arg, .. } if arg == "held" || arg.starts_with("held ") => {
             return Err("the hostless test cannot wait for held requests with `clock held`".into());
@@ -1089,29 +1409,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
         Step::BeforeData { .. } => return Ok(()),
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
-    let answer = call(client, Op::Input(event))?;
-    match (step, answer) {
-        (Step::TapRefusal { .. } | Step::TypeRefusal { .. }, verdict) => {
-            let kind = if matches!(step, Step::TapRefusal { .. }) { "Tap" } else { "Type" };
-            match verdict {
-                Answer::Verdict(Verdict::CommitRefused | Verdict::Dropped) => settle(client),
-                Answer::Verdict(Verdict::Accepted) => Err(format!(
-                    "the Contract test expected {kind} to be refused, but it was accepted"
-                )),
-                other => Err(format!("the Contract test expected {kind} to be refused, got {other:?}")),
-            }
-        }
-        (_, Answer::Verdict(Verdict::Accepted)) => settle(client),
-        (Step::Key { target, .. }, Answer::Verdict(Verdict::Dropped)) => Err(format!(
-            "Enter was refused for {target:?}. Use a visible, enabled input with a submit handler and no keydown handler."
-        )),
-        (Step::Pick { target, .. }, Answer::Verdict(Verdict::Dropped)) => Err(format!(
-            "pick {target:?} needs a visible, enabled file input"
-        )),
-        (Step::Pick { target, paths, .. }, Answer::Verdict(Verdict::AppRefused)) if paths.len() > 1 =>
-            Err(format!("picking several files on {target:?} requires multiple=true")),
-        _ => Err(format!("the Contract test's {} was refused", step.kind())),
-    }
+    input::post(client, step, event, wait)
 }
 
 fn advance(client: &Client, mut step: TestClock) -> Result<(), String> {
@@ -1125,65 +1423,9 @@ fn advance(client: &Client, mut step: TestClock) -> Result<(), String> {
     }
 }
 
-fn clock_settle(client: &Client) -> Result<(), String> {
-    let mut rounds = 0;
-    loop {
-        settle(client)?;
-        let Answer::TestDeadline(next) = call(client, Op::TestDeadline)? else {
-            return Err("the session did not return its next deadline".into());
-        };
-        let Some(next) = next?.filter(|d| d.at_ms <= d.now_ms + 1.) else {
-            return Ok(());
-        };
-        if rounds == 16 {
-            return Err(format!(
-                "After {rounds} rounds of `clock settle`, work is still due within 1 ms. Use `clock +N` to advance explicitly."
-            ));
-        }
-        let by_ms = (next.at_ms - next.now_ms).max(0.);
-        advance(client, TestClock::Advance(by_ms))?;
-        rounds += 1;
-    }
-}
-
-/// The parser writes the scalar as JSON. It can itself contain ` == ` or ` within `.
-fn clock_until(client: &Client, arg: &str) -> Result<(), String> {
-    use crate::api::TestValue;
-
-    let (path, rest) = arg
-        .strip_prefix("until state ")
-        .and_then(|s| s.split_once(" == "))
-        .ok_or("`clock until` takes `state <path> == <literal> within <ms>`")?;
-    let (literal, bound) = rest
-        .rsplit_once(" within ")
-        .ok_or("missing `within <ms>`")?;
-    let within_ms = bound
-        .parse::<u64>()
-        .ok()
-        .filter(|ms| (1..=3_600_000).contains(ms))
-        .ok_or("`within` takes positive whole milliseconds up to an hour")?;
-    let expected = match serde_json::from_str(literal) {
-        Ok(serde_json::Value::Null) => TestValue::None,
-        Ok(serde_json::Value::Bool(b)) => TestValue::Bool(b),
-        Ok(serde_json::Value::String(s)) => TestValue::Text(s),
-        Ok(serde_json::Value::Number(n)) => {
-            TestValue::Number(n.as_f64().ok_or("expected a finite number")?)
-        }
-        _ => return Err("`clock until state` needs a scalar literal".into()),
-    };
-
-    // The session checks on admission, on committed turns and at the wall-clock bound.
-    // Posting a clock event here would fire app timers while the test waits.
-    let until = Until::TestState {
-        path: path.into(),
-        expected,
-    };
-    wait(client, until, within_ms).map_err(|why| format!("clock {arg}: {why}"))
-}
-
 /// The interval of a `clock +N` or `clock +N real` argument, spelled as the parser writes
 /// it, and whether real time passes with it.
-fn interval(arg: &str) -> Option<(f64, bool)> {
+pub(crate) fn interval(arg: &str) -> Option<(f64, bool)> {
     let number = arg.strip_prefix('+')?;
     let (number, real) = (number.strip_suffix(" real")).map_or((number, false), |n| (n, true));
     let ms = number.parse::<f64>().ok()?;

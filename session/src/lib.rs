@@ -1,10 +1,22 @@
-//! The resident session (LLP 1172.025 A2, A7): one engine per app and worktree, the journal
+//! The resident session (LLP 1172.025 A2, A7): at most one engine per app and worktree, the journal
 //! of the external events it was given, and the work it released that is not yet answered.
 //! Clients attach over a socket, act and detach; nothing is rebuilt between them.
 //!
 //! Everything mutable a session creates lives under its directory, except its socket, and
 //! nothing is process-wide: two sessions run in one process.
 #![forbid(unsafe_code)]
+
+/// Reclaim excess heap capacity from truncated vectors at or below a quarter full.
+macro_rules! shrink {
+    ($($v:expr),+ $(,)?) => {
+        $({
+            let v = &mut $v;
+            if v.capacity() > 32 && v.len() * 4 <= v.capacity() {
+                v.shrink_to(v.len().max(16));
+            }
+        })+
+    };
+}
 
 /// A closure that takes one kind of answer out of a reply and hands back any other.
 macro_rules! pick {
@@ -35,8 +47,10 @@ pub mod client;
 #[cfg(test)]
 mod close_tests;
 mod condition;
+mod connection;
 mod directories;
 pub mod edit;
+mod executable;
 mod handles;
 mod hosts;
 mod observed;
@@ -45,47 +59,66 @@ mod origin;
 mod origin_tests;
 mod paint_requests;
 pub mod request_json;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod scripts;
+mod serve;
 mod startup;
 mod state;
 pub mod test_driver;
 mod test_faults;
 mod test_value;
+mod waiting;
 
 pub use carried::{
-    built as built_carrier, AppCarriers, CarrierChannel, CarrierStarts, Carrying, Starts,
+    built as built_carrier, AppCarriers, CarrierChannel, CarrierStarts, Carrying, Issued,
+    ModuleWorker, Starts,
 };
-use directories::{canonical_destination, ignore_session_root, socket_at, under_session_root};
+use connection::{refused, Closing, CLOSED};
+use directories::{canonical_destination, ignore_session_root, under_session_root};
 pub use directories::{default_dir, id, socket};
 pub use hosts::Hosts;
+use serve::serve;
+pub use start_deferred as start_web;
 use startup::{app_calls, start_chosen};
-pub use startup::{start_app, start_app_verifying, start_app_with_data};
+pub use startup::{
+    compiles, start_app, start_app_for, start_app_verifying, start_app_with_data, start_deferred,
+};
 use test_driver::CompileMode;
-/// The verifier receives only the app directory and request so the walk cannot
-/// move the session's checkpoint (LLP 1172.025 A8).
-pub type Verifier = Arc<dyn Fn(&Path, api::VerifyRequest) -> api::OpenVerdict + Send + Sync>;
+use waiting::{admission_answer, missed, next_live_reading, Waiting};
+/// The verifier reads the app from disk and cannot move the session's checkpoint.
+/// A replacement or close sets the flag to stop it at the next step (LLP 1172.025 A8).
+pub type Verifier =
+    Arc<dyn Fn(&Path, api::VerifyRequest, Arc<AtomicBool>) -> api::OpenVerdict + Send + Sync>;
 
 /// A carrier bound to one app; `Hosts::carrier` uses the shared host launch type.
 pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>, String> + Send>;
 
 pub use exact_session_api as api;
 
-use api::{send, Code, Op, Refused, Reply, Request};
-use exact_core_engine::{Compiled, CoreEngine};
-use exact_engine_api::{
-    Arrival, Call, Calls, Engine, Event, SafeAreaInsets, TestClock, Verdict, Viewport,
-};
+#[cfg(unix)]
+use api::{send, Request};
+use api::{Code, Op, Refused, Reply};
+use exact_core_engine::{CoreEngine, StreamTurn};
+use exact_engine_api::{Arrival, Call, Engine, Event, TestClock, Verdict, ViewportSample};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
-use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader};
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError as Woke};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
+#[cfg(unix)]
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader},
+    os::unix::{
+        fs::MetadataExt,
+        net::{UnixListener, UnixStream},
+    },
+    sync::atomic::Ordering,
+};
 
 /// A copy of the app directory `from` at `to`, without any session's state under `.exact`,
 /// for a host whose edits must change its own copy and not the session's files.
@@ -138,6 +171,11 @@ pub trait Resolved {
     fn named(&self, name: &str) -> Result<Vec<u32>, String> {
         self.read_engine().named_controls(name)
     }
+    /// The name, the button and whether it is disabled, of each action offered on this node.
+    fn element_actions(&self, node: u32) -> Result<Vec<(String, u32, bool)>, String> {
+        let actions = self.read_engine().element_actions(node)?;
+        Ok((actions.into_iter().map(|a| (a.name, a.button, a.disabled))).collect())
+    }
     /// The scene as a whole snapshot would carry it; none before the app has a root.
     fn resolved(&self) -> Result<Option<Tables>, String> {
         self.read_engine().walk()
@@ -158,13 +196,19 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Change one host fact for an authored test.
     fn test_preference(&mut self, name: &str, value: &str) -> Verdict;
+    /// Read `persist` state from `store` at the first open, as a relaunched app does.
+    fn keep_settings(&mut self, _store: std::sync::Arc<dyn exact_core_plan::RootSettings>) {}
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
     /// Dispatch a development carrier's typing and report the accepting field's policy.
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict>;
+    fn test_stream(&mut self, cap: &Self::Capability, event: &StreamTurn) -> Verdict;
+    fn stream_changes(&mut self, _replay_one: bool) -> Verdict {
+        Verdict::AppRefused
+    }
     fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String>;
-    /// Commit an authored size and its safe area in one layout transaction.
-    fn test_viewport(&mut self, size: Viewport, edges: SafeAreaInsets) -> Verdict;
+    /// Commit an authored size, fold and safe area in one layout transaction.
+    fn test_viewport(&mut self, sample: ViewportSample) -> Verdict;
     /// Execute an ordinary journaled event and restore its original recording.
     fn replay_event(
         &mut self,
@@ -192,6 +236,10 @@ pub trait Carries: Engine {
     /// Deliver what the partition's writer answered since the last wake; nothing for an
     /// engine with no origin collection.
     fn collected(&mut self) {}
+    /// A verification fork has no session loop to pump its private writer.
+    fn settle_collection(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// Why this engine can be neither rebuilt nor have its app's sources edited, if it
     /// cannot: every such operation is answered with it before anything moves.
     fn fixed(&self) -> Option<&'static str> {
@@ -227,6 +275,14 @@ pub trait Carries: Engine {
 }
 
 impl Carries for CoreEngine {
+    fn test_stream(&mut self, cap: &Self::Capability, event: &StreamTurn) -> Verdict {
+        CoreEngine::stream_turn(self, cap, event)
+    }
+
+    fn stream_changes(&mut self, replay_one: bool) -> Verdict {
+        CoreEngine::stream_changes(self, replay_one)
+    }
+
     fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
         CoreEngine::test_clock(self, step)
     }
@@ -235,8 +291,8 @@ impl Carries for CoreEngine {
         CoreEngine::test_preference(self, name, value)
     }
 
-    fn test_viewport(&mut self, size: Viewport, edges: SafeAreaInsets) -> Verdict {
-        exact_engine_api::InsetViewport::resize_with_insets(self, size, edges)
+    fn test_viewport(&mut self, sample: ViewportSample) -> Verdict {
+        self.resize_with_sample(sample)
     }
 
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
@@ -290,8 +346,12 @@ impl Carries for CoreEngine {
         CoreEngine::restore_scene_generation(self, generation)
     }
 
+    fn keep_settings(&mut self, store: std::sync::Arc<dyn exact_core_plan::RootSettings>) {
+        self.set_root_settings(store)
+    }
+
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
-        Calls::take_calls(self)
+        CoreEngine::take_test_calls(self)
     }
 
     fn deliver_recorded(
@@ -341,11 +401,30 @@ pub fn resolved(scene: &Tables, node: u32, property: &str) -> Result<Option<Stri
     }
 }
 
+fn fnv1a(start: u64, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(start, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// FNV-1a, continued from `from` (zero starts it).
 pub(crate) fn digest(from: u64, bytes: &[u8]) -> u64 {
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    let start = if from == 0 { BASIS } else { from };
-    (bytes.iter()).fold(start, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3))
+    fnv1a(if from == 0 { BASIS } else { from }, bytes)
+}
+
+/// FNV-1a over formatted text without allocating an intermediate `String`.
+pub(crate) fn digest_fmt(from: u64, args: std::fmt::Arguments<'_>) -> u64 {
+    struct Hasher(u64);
+    impl std::fmt::Write for Hasher {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 = fnv1a(self.0, s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut hasher = Hasher(digest(from, b""));
+    std::fmt::Write::write_fmt(&mut hasher, args).expect("writing to the digest cannot fail");
+    hasher.0
 }
 
 pub enum Started {
@@ -398,13 +477,7 @@ where
 
 /// Start a private engine session for the interim host.
 #[doc(hidden)]
-pub fn embed<E, F>(dir: &Path, make: F) -> Result<Started, String>
-where
-    E: Carries + Resolved + Provenance + 'static,
-    F: Fn() -> Result<E, String> + Send + 'static,
-{
-    start_in(dir, make, Hosts::default())
-}
+pub use start as embed;
 
 /// Start a session holding the hosts `hosts` launches. Under `<app>/.exact`, it acts for
 /// `<app>` and keeps the design file its edits write so it can restore earlier checkpoints.
@@ -413,19 +486,11 @@ where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
-    start_in(dir, make, hosts)
-}
-
-fn start_in<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
-where
-    E: Carries + Resolved + Provenance + 'static,
-    F: Fn() -> Result<E, String> + Send + 'static,
-{
     let app = dir
         .parent()
         .filter(|p| p.ends_with(".exact"))
         .and_then(Path::parent);
-    start_engine(app, dir, make, hosts)
+    start_for(app, dir, make, hosts)
 }
 
 /// Start with an explicit app, independently of where the session keeps its state.
@@ -439,29 +504,12 @@ where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
-    start_engine(app, dir, make, hosts)
-}
-
-fn start_engine<E, F>(
-    app: Option<&Path>,
-    dir: &Path,
-    make: F,
-    hosts: Hosts,
-) -> Result<Started, String>
-where
-    E: Carries + Resolved + Provenance + 'static,
-    F: Fn() -> Result<E, String> + Send + 'static,
-{
     begin(app, dir, hosts, move |begun, ready| {
-        if let Err(why) = begun.prepare_dir() {
-            return drop(ready.send(Err(why)));
-        }
-        let engine = match make() {
-            Ok(engine) => engine,
-            Err(e) => return ready.send(Err(e)).unwrap_or(()),
-        };
-        let _ = ready.send(Ok(()));
-        begun.run(engine, Box::new(make), None)
+        let live = begun
+            .prepare_dir()
+            .and_then(|()| make())
+            .map(|engine| begun.live(engine, Box::new(make), None));
+        begun.started(ready, live);
     })
 }
 
@@ -475,7 +523,8 @@ struct Begun {
     hosts: Hosts,
     inbox: mpsc::Receiver<Msg>,
     tell: mpsc::Sender<Msg>,
-    ending: Ending,
+    #[cfg(unix)]
+    ending: Option<Ending>,
 }
 
 impl Begun {
@@ -494,40 +543,153 @@ impl Begun {
         .map_err(|error| format!("{}: {error}", self.dir.display()))
     }
 
-    fn run<E: Carries + Resolved + Provenance>(
-        self,
+    fn live<E: Carries + Resolved + Provenance + 'static>(
+        &self,
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
         carried: Option<carried::Hostless>,
-    ) {
-        let Begun {
-            app,
-            verifier,
-            test_faults,
-            compile_mode: _,
-            dir,
-            hosts,
-            inbox,
-            ending,
-            tell,
-        } = self;
-        let app = app.as_deref();
-        let board_config = (dir.join("board"), hosts.clone());
-        let hosts = hosts::Running::new(hosts, &dir, app, Some(tell));
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-        let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
-        if let Some(faults) = &test_faults {
+    ) -> Live {
+        let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
+        let mut state =
+            state::State::with_lazy_sources(engine, make, self.app.as_deref(), name.into_owned());
+        state.mode = self.compile_mode;
+        if let CompileMode::Development | CompileMode::DevelopmentFor(_) = self.compile_mode {
+            state.read_sources();
+        }
+        if let Some(faults) = &self.test_faults {
             state.enable_test_work(&faults.lock());
         }
-        state.board_config = Some(board_config);
-        let closing = serve(state, (hosts, verifier), inbox, carried, test_faults);
-        drop(ending);
-        // A close leaves nothing of the session's: its hosts' directories went as each
-        // closed, and the socket with `ending`. Anything else here is not the session's.
-        if let Some((close, reply)) = closing {
-            let _ = std::fs::remove_dir(&dir);
-            close.answer(reply);
+        state.board_config = Some((self.dir.join("board"), self.hosts.clone()));
+        Box::new(Local {
+            state,
+            carried,
+            key: 0,
+        })
+    }
+
+    fn started(self, ready: Ready, local: Result<Live, String>) {
+        let _ = ready.send(local.as_ref().map(|_| ()).map_err(Clone::clone));
+        if let Ok(live) = local {
+            serve(self, Some(live), None);
         }
+    }
+}
+
+// Only engine work crosses this boundary. The first such request selects
+// ordinary or collection storage without replacing the resident or its hosts.
+type Live = Box<dyn SessionEngine>;
+type Deferred = dyn Fn(&Begun) -> Result<Live, String>;
+
+trait SessionEngine {
+    fn turns(&self) -> u64;
+    fn checkpoint(&self) -> String;
+    fn fixed(&self) -> Option<&'static str>;
+    fn handle(&mut self, op: Op) -> Result<api::Answer, Refused>;
+    fn admit_wait(&mut self, until: &api::Until) -> Result<(), Refused>;
+    fn release_data(&mut self, until: &api::Until, faults: &test_faults::Faults);
+    fn holds(&mut self, until: &api::Until) -> Result<String, String>;
+    fn wake(&mut self, msg: Msg);
+    fn settle(&mut self, faults: Option<&test_faults::Faults>) -> bool;
+    fn close_board(&mut self);
+    fn end(&mut self) -> api::Ended;
+}
+
+struct Local<E: Engine> {
+    state: state::State<E>,
+    carried: Option<carried::Hostless>,
+    key: u64,
+}
+
+impl<E: Carries + Resolved + Provenance> SessionEngine for Local<E> {
+    fn turns(&self) -> u64 {
+        self.state.turns()
+    }
+    fn checkpoint(&self) -> String {
+        self.state.checkpoint()
+    }
+    fn fixed(&self) -> Option<&'static str> {
+        self.state.engine.fixed()
+    }
+    fn handle(&mut self, op: Op) -> Result<api::Answer, Refused> {
+        self.state.handle(op)
+    }
+    fn admit_wait(&mut self, until: &api::Until) -> Result<(), Refused> {
+        match until {
+            api::Until::TestData => {
+                if let Some(command) = self.state.engine.read_engine().unpresented_command() {
+                    return Err(Refused::new(
+                        Code::Engine,
+                        format!("{command} needs a native presenter"),
+                    ));
+                }
+                Ok(())
+            }
+            api::Until::TestState { path, .. } => self
+                .state
+                .observe_test_value(path)
+                .map(drop)
+                .map_err(|e| Refused::new(Code::Malformed, e)),
+            api::Until::State { read, .. } => self
+                .state
+                .check_state_schema(read)
+                .map_err(|e| Refused::new(Code::Busy, e)),
+            _ => Ok(()),
+        }
+    }
+    fn release_data(&mut self, until: &api::Until, faults: &test_faults::Faults) {
+        self.state.release_data(until, faults);
+    }
+    fn holds(&mut self, until: &api::Until) -> Result<String, String> {
+        self.state.holds(until)
+    }
+    fn wake(&mut self, msg: Msg) {
+        if matches!(msg, Msg::Collected) {
+            self.state.collected();
+        } else if let Some(carried) = self.carried.as_mut() {
+            carried.begin_pump(true);
+            for ((epoch, ticket), reply) in carried.receive(Duration::ZERO) {
+                self.state.called(epoch, ticket, reply);
+            }
+            carried.arm(false);
+        }
+    }
+    fn settle(&mut self, faults: Option<&test_faults::Faults>) -> bool {
+        if let Some(faults) = faults {
+            if let Some(text) = self.state.engine.read_engine().copied_text() {
+                faults.lock().copied = Some(text.to_owned());
+            }
+        }
+        // A fixture reply can change state before the presenter stop reaches the driver.
+        if faults.is_none()
+            || self
+                .state
+                .engine
+                .read_engine()
+                .unpresented_command()
+                .is_none()
+        {
+            carried::ask(&mut self.state, &mut self.carried, &mut self.key, faults);
+        }
+        if let Some(faults) = faults {
+            if let Some(command) = self.state.engine.read_engine().unpresented_command() {
+                faults
+                    .lock()
+                    .unpresented_command
+                    .get_or_insert_with(|| command.to_owned());
+                return true;
+            }
+        }
+        !self.state.waiting_for_calls()
+    }
+    fn close_board(&mut self) {
+        drop(self.state.board.take());
+        if let Some((dir, _)) = &self.state.board_config {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    fn end(&mut self) -> api::Ended {
+        drop(self.carried.take());
+        self.state.engine.end()
     }
 }
 
@@ -554,6 +716,19 @@ fn begin_prepared<F>(
 where
     F: FnOnce(Begun, Ready) + Send + 'static,
 {
+    begin_session(app, dir, hosts, false, prepare)
+}
+
+fn begin_session<F>(
+    app: Option<&Path>,
+    dir: &Path,
+    hosts: Hosts,
+    private: bool,
+    prepare: impl FnOnce(Option<&Path>) -> Result<F, String>,
+) -> Result<Started, String>
+where
+    F: FnOnce(Begun, Ready) + Send + 'static,
+{
     let at = |e| format!("{}: {e}", dir.display());
     let dir = canonical_destination(dir).map_err(at)?;
     match dir.metadata() {
@@ -563,8 +738,17 @@ where
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(e)),
         _ => {}
     }
-    let path = socket_at(&dir);
-    if UnixStream::connect(&path).is_ok() {
+    #[cfg(not(unix))]
+    if !private {
+        return Err("A resident session needs macOS or Linux.".into());
+    }
+    #[cfg(unix)]
+    let path = (!private).then(|| directories::socket_at(&dir));
+    #[cfg(unix)]
+    if path
+        .as_ref()
+        .is_some_and(|path| UnixStream::connect(path).is_ok())
+    {
         return Ok(Started::Attached);
     }
     let app = app
@@ -578,15 +762,23 @@ where
         })
         .transpose()?;
     let body = prepare(app.as_deref())?;
-    let Some(listener) = claim(&path).map_err(|e| format!("{}: {e}", path.display()))? else {
-        return Ok(Started::Attached);
+    #[cfg(unix)]
+    let (ending, listener) = if let Some(path) = path {
+        let Some(listener) = claim(&path).map_err(|e| format!("{}: {e}", path.display()))? else {
+            return Ok(Started::Attached);
+        };
+        let paint = hosts
+            .carries_in_place_style("web")
+            .then(|| Arc::new(paint_requests::Ingress::new(app.as_deref())));
+        let closed = Arc::new(AtomicBool::new(false));
+        let ending = Ending(closed.clone(), path);
+        let listen = move |calls| connection::accept(listener, calls, closed, paint);
+        (Some(ending), Some(listen))
+    } else {
+        (None, None)
     };
     let (calls, inbox) = mpsc::channel::<Msg>();
     let (ready, built) = mpsc::channel();
-    let closed = Arc::new(AtomicBool::new(false));
-    let paint = hosts
-        .carries_in_place_style("web")
-        .then(|| Arc::new(paint_requests::Ingress::new(app.as_deref())));
     let begun = Begun {
         app,
         verifier: None,
@@ -596,23 +788,31 @@ where
         hosts,
         inbox,
         tell: calls.clone(),
-        ending: Ending(closed.clone(), path.clone()),
+        #[cfg(unix)]
+        ending,
     };
     let actor = std::thread::spawn(move || body(begun, ready));
     built
         .recv()
         .map_err(|_| "the engine panicked".to_string())??;
-    let handle_inbox = calls.clone();
-    let accept = std::thread::spawn(move || accept(listener, calls, closed, paint));
-    Ok(Started::New(Handle {
-        threads: vec![actor, accept],
-        inbox: handle_inbox,
-    }))
+    let mut threads = Vec::new();
+    threads.push(actor);
+    #[cfg(unix)]
+    if let Some(listen) = listener {
+        let inbox = calls.clone();
+        threads.push(std::thread::spawn(move || listen(inbox)));
+    }
+    let handle = Handle {
+        threads,
+        inbox: calls,
+    };
+    Ok(Started::New(handle))
 }
 
 /// Bind under a name of this call's own, then link the socket's name to it. A link fails
 /// when the name exists, so of two starts one serves and the other attaches. A name no
 /// session answers is removed, if it is still the file that did not answer, and tried again.
+#[cfg(unix)]
 fn claim(path: &Path) -> io::Result<Option<UnixListener>> {
     let nanos = (SystemTime::UNIX_EPOCH.elapsed()).map_or(0, |d| d.subsec_nanos());
     let own = path.with_extension(format!("{}.{nanos}", std::process::id()));
@@ -637,8 +837,10 @@ fn claim(path: &Path) -> io::Result<Option<UnixListener>> {
 
 /// The actor's end, however it ends: the socket goes, so the next start begins a session
 /// instead of attaching to a dead one, and the accept loop is woken to see it closed.
+#[cfg(unix)]
 struct Ending(Arc<AtomicBool>, PathBuf);
 
+#[cfg(unix)]
 impl Drop for Ending {
     fn drop(&mut self) {
         self.0.store(true, Ordering::SeqCst);
@@ -660,7 +862,9 @@ enum Msg {
         Arc<paint_requests::Permit>,
     ),
     Close(Closing),
+    #[cfg(unix)]
     Attach(usize, UnixStream),
+    #[cfg(unix)]
     Detach(usize),
     /// What the carrier of this generation said.
     Carried,
@@ -676,497 +880,23 @@ enum Msg {
     ),
 }
 
-fn accept(
-    listener: UnixListener,
-    calls: mpsc::Sender<Msg>,
-    closed: Arc<AtomicBool>,
-    paint: Option<Arc<paint_requests::Ingress>>,
-) {
-    for (id, stream) in listener.incoming().enumerate() {
-        if closed.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok(stream) = stream else { continue };
-        let calls = calls.clone();
-        let paint = paint.clone();
-        std::thread::spawn(move || {
-            connection(id, stream, &calls, paint.as_deref());
-            let _ = calls.send(Msg::Detach(id));
-        });
-    }
+fn is_web(name: &str) -> bool {
+    name.split('#').next() == Some("web")
 }
 
-const CLOSED: &str = "the session has closed";
-
-fn refused(seq: u64, code: Code, message: &str) -> Reply {
-    let (checkpoint, result) = (String::new(), Err(Refused::new(code, message)));
-    Reply {
-        seq,
-        checkpoint,
-        result,
-    }
+fn is_ios(name: &str) -> bool {
+    name.split('#').next() == Some("ios")
 }
 
-/// One client: each request in turn, refused unread when out of sequence.
-fn connection(
-    id: usize,
-    stream: UnixStream,
-    calls: &mpsc::Sender<Msg>,
-    paint: Option<&paint_requests::Ingress>,
-) {
-    let (Ok(mut out), Ok(closer)) = (stream.try_clone(), stream.try_clone()) else {
-        return;
-    };
-    if calls.send(Msg::Attach(id, closer)).is_err() {
-        let _ = send(&mut out, &refused(0, Code::Closed, CLOSED));
-        return;
-    }
-    let (mut lines, mut next) = (BufReader::new(stream), 1);
-    loop {
-        let mut line = String::new();
-        match lines.read_line(&mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        let (seq, op) = match serde_json::from_str::<Request>(&line) {
-            Err(e) => (0, Err((Code::Malformed, format!("not a request: {e}")))),
-            Ok(r) if r.seq != next => {
-                let message = format!("request {} arrived where {next} was due", r.seq);
-                (r.seq, Err((Code::OutOfOrder, message)))
-            }
-            Ok(Request { seq, op: Op::Close }) => {
-                if let Some(paint) = paint {
-                    paint.barrier();
-                }
-                return close_connection(seq, out, lines.into_inner(), calls);
-            }
-            Ok(r) => {
-                next += 1;
-                (r.seq, Ok(r.op))
-            }
-        };
-        let op = op.map_err(|(code, message)| Refused { code, message });
-        let (tell, told) = mpsc::channel();
-        let call = Msg::Call(seq, op, tell);
-        let sent = if let Some(paint) = paint {
-            paint.send(calls, call)
-        } else {
-            calls.send(call)
-        };
-        let reply = match sent {
-            Ok(()) => told.recv().ok(),
-            Err(_) => None,
-        };
-        let reply = reply.unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
-        if send(&mut out, &reply).is_err() {
-            return;
-        }
-    }
+/// The platform by this name, if `use … by platform` can name it.
+pub fn platform(name: &str) -> Option<&'static str> {
+    let mut known = contract::MODULE_TARGETS.iter().copied();
+    known.find(|&known| known == name)
 }
 
-const CLOSE_WRITE_BOUND: Duration = Duration::from_millis(250);
-
-struct Closing {
-    seq: u64,
-    tell: mpsc::Sender<Reply>,
-    written: mpsc::Receiver<()>,
-    stream: UnixStream,
-}
-
-impl Closing {
-    fn answer(self, reply: Reply) {
-        if self.tell.send(reply).is_err() {
-            return;
-        }
-        // Keep the resident alive until its final reply is flushed. A peer that stops
-        // reading can block the writer, so end that write when the wait expires.
-        let wait = |bound| self.written.recv_timeout(bound);
-        #[cfg(test)]
-        let result = close_tests::wait_for_write(CLOSE_WRITE_BOUND, wait);
-        #[cfg(not(test))]
-        let result = wait(CLOSE_WRITE_BOUND);
-        if result == Err(Woke::Timeout) {
-            let _ = self.stream.shutdown(std::net::Shutdown::Write);
-        }
-    }
-}
-
-fn close_connection(seq: u64, mut out: UnixStream, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
-    let (tell, told) = mpsc::channel();
-    let (done, written) = mpsc::channel();
-    let close = Closing {
-        seq,
-        tell,
-        written,
-        stream,
-    };
-    let reply = if calls.send(Msg::Close(close)).is_ok() {
-        told.recv().ok()
-    } else {
-        None
-    };
-    let reply = reply.unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
-    #[cfg(test)]
-    if matches!(
-        reply.result,
-        Ok(api::Answer::Closed(_) | api::Answer::Unsaved { .. })
-    ) {
-        close_tests::before_write(&mut out);
-    }
-    if send(&mut out, &reply).is_ok() {
-        #[cfg(test)]
-        close_tests::flushed();
-        let _ = done.send(());
-    }
-}
-
-/// A wait not yet satisfied: woken by each turn, or each record to a host, and refused
-/// when its bound passes.
-struct Waiting {
-    seq: u64,
-    /// The host it reads; `None` for the engine.
-    host: Option<String>,
-    /// Checked once since it arrived.
-    asked: bool,
-    until: api::Until,
-    by: Instant,
-    tell: mpsc::Sender<Reply>,
-}
-
-/// How long a reply waits for the carrier to answer the calls its request released.
-const HOLD: Duration = Duration::from_secs(30);
-
-/// A reply on the engine held while the carrier answers calls, so that a client reads the
-/// app with its calls settled; given when none is outstanding, or at its bound.
-struct Held {
-    seq: u64,
-    result: Result<api::Answer, Refused>,
-    by: Instant,
-    tell: mpsc::Sender<Reply>,
-}
-
-/// The session's one thread that touches the engine.
-/// Returns the reply to the request that closed it, to give once the socket is gone.
-fn serve<E: Carries + Resolved + Provenance>(
-    mut state: state::State<E>,
-    (mut hosts, verifier): (hosts::Running, Option<Verifier>),
-    inbox: mpsc::Receiver<Msg>,
-    mut carried: Option<carried::Hostless>,
-    test_faults: Option<test_faults::Faults>,
-) -> Option<(Closing, Reply)> {
-    let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
-    let mut handles = handles::Handles::default();
-    let mut held = Vec::<Held>::new();
-    let mut carrier_key = 0;
-    let reply = |checkpoint: String, seq, result| Reply {
-        seq,
-        checkpoint,
-        result,
-    };
-    loop {
-        let soonest = (waiting.iter().map(|w| w.by))
-            .chain(held.iter().map(|h| h.by))
-            .chain(handles.deadline())
-            .min();
-        let before = (state.turns(), hosts.sent);
-        let mut response = None;
-        let msg = match soonest {
-            Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
-            None => inbox.recv().map_err(|_| Woke::Disconnected),
-        };
-        match msg {
-            Ok(Msg::Opened(handle, task, verdict, finished)) => {
-                hosts.adopt(*task);
-                handles.finish(&handle, verdict, finished)
-            }
-            Ok(Msg::Verified(handle, verdict, finished)) => {
-                handles.finish(&handle, verdict, finished)
-            }
-            Ok(Msg::Call(seq, Ok(Op::StartVerify(request)), tell)) => {
-                let result = handles.verify(
-                    verifier.as_ref(),
-                    state.app.as_deref(),
-                    hosts.dir(),
-                    request,
-                    hosts.owner(),
-                );
-                let _ = tell.send(reply(
-                    state.checkpoint(),
-                    seq,
-                    result.map(api::Answer::Handle),
-                ));
-            }
-            Ok(Msg::Call(seq, Ok(op), tell)) if handles.blocked(&op).is_some() => {
-                let _ = tell.send(reply(
-                    state.checkpoint(),
-                    seq,
-                    Err(handles.blocked(&op).expect("blocked")),
-                ));
-            }
-            Ok(Msg::Call(seq, Ok(Op::StartOpen { host, url }), tell)) => {
-                let owner = hosts.owner();
-                let result = handles
-                    .start(&mut hosts, host, url, owner)
-                    .map(api::Answer::Handle);
-                let _ = tell.send(reply(state.checkpoint(), seq, result));
-            }
-            Ok(Msg::Call(seq, Ok(Op::Handles), tell)) => {
-                let _ = tell.send(reply(
-                    state.checkpoint(),
-                    seq,
-                    handles.list().map(api::Answer::Handles),
-                ));
-            }
-            Ok(Msg::Call(seq, Ok(Op::WaitHandle { handle, within_ms }), tell)) => {
-                handles.wait(seq, handle, within_ms, tell, state.checkpoint())
-            }
-            Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
-            Ok(Msg::Carried) => {
-                if let Some(carried) = carried.as_mut() {
-                    carried.begin_pump(true);
-                    for ((epoch, ticket), reply) in carried.receive(Duration::ZERO) {
-                        state.called(epoch, ticket, reply);
-                    }
-                    carried.arm(false);
-                }
-            }
-            Ok(Msg::Collected) => state.collected(),
-            Ok(Msg::Hosted(name, key)) => hosts.hear(&name, &key),
-            Ok(Msg::CheckHostJournal(name, index, sample, tell)) => {
-                let _ = tell.send(hosts.check_host_journal(&name, index, &sample));
-            }
-            Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
-            Ok(Msg::Close(close)) => {
-                closing = Some(close);
-                break;
-            }
-            Ok(Msg::Call(
-                seq,
-                Ok(Op::Wait {
-                    mut until,
-                    within_ms,
-                    host,
-                }),
-                tell,
-            )) => {
-                let bound = Duration::from_millis(within_ms);
-                let by =
-                    (within_ms <= api::LONGEST_WAIT_MS).then(|| Instant::now().checked_add(bound));
-                let unheld = match host.as_deref() {
-                    Some(name) => hosts.admit_wait(name, &mut until).err(),
-                    None => match &until {
-                        api::Until::TestState { path, .. } => state
-                            .observe_test_value(path)
-                            .err()
-                            .map(|e| Refused::new(Code::Malformed, e)),
-                        api::Until::State { read, .. } => state
-                            .check_state_schema(read)
-                            .err()
-                            .map(|e| Refused::new(Code::Busy, e)),
-                        _ => None,
-                    },
-                };
-                match by.flatten() {
-                    _ if unheld.is_some() => {
-                        let result = Err(unheld.expect("refused"));
-                        let _ = tell.send(reply(state.checkpoint(), seq, result));
-                    }
-                    Some(by) => {
-                        if let Some(faults) = &test_faults {
-                            state.release_data(&until, faults);
-                        }
-                        waiting.push(Waiting {
-                            seq,
-                            host,
-                            asked: false,
-                            until,
-                            by,
-                            tell,
-                        })
-                    }
-                    None => {
-                        let longest = api::LONGEST_WAIT_MS;
-                        let message = format!("a bound of {within_ms} ms is over {longest} ms");
-                        let refused = Err(Refused::new(Code::Malformed, message));
-                        let _ = tell.send(reply(state.checkpoint(), seq, refused));
-                    }
-                }
-            }
-            Ok(Msg::Edit(seq, host, record, tell, permit)) => {
-                let blocked = origin::edit_admitted(&state.engine).err();
-                let result = match blocked.or_else(|| handles.blocked_host(&host)) {
-                    Some(why) => Err(why),
-                    None => hosts.checked_edit(&host, record, &permit),
-                };
-                let _ = tell.send(reply(hosts.checkpoint(&host), seq, result));
-            }
-            Ok(Msg::Call(seq, op, tell)) => {
-                let (result, host) = match op.and_then(|op| origin::admitted(&state.engine, op)) {
-                    Ok(Op::Why(subject)) if subject.ends_with("/publication") => (
-                        Ok(api::Answer::Why(hosts.why_build(&subject).map(Box::new))),
-                        None,
-                    ),
-                    Ok(Op::Selection {
-                        host: Some(host),
-                        query,
-                    }) => (hosts.selection(&host, query), Some(host)),
-                    Ok(Op::EditStyle {
-                        host: Some(host),
-                        test_id,
-                        property,
-                        value,
-                        expect,
-                    }) => (
-                        hosts.edit_style(&host, test_id, property, value, expect.as_deref(), None),
-                        Some(host),
-                    ),
-                    Ok(Op::EditHostToken {
-                        host,
-                        name,
-                        value,
-                        range,
-                    }) => (
-                        hosts.edit_token(
-                            &host,
-                            exact_session_host::Record::SetToken { name, value, range },
-                            None,
-                        ),
-                        Some(host),
-                    ),
-                    Ok(Op::UndoHost { host, expect }) => {
-                        (hosts.undo(&host, expect.as_deref()), Some(host))
-                    }
-                    Ok(Op::Host { host, record }) => (hosts.record(&host, record), Some(host)),
-                    Ok(Op::ReopenHost { host, checkpoint }) => {
-                        (hosts.reopen(&host, &checkpoint), Some(host))
-                    }
-                    op => (op.and_then(|op| state.handle(op)), None),
-                };
-                response = Some((seq, result, host, tell));
-            }
-            Err(Woke::Timeout) => {}
-            Err(Woke::Disconnected) => break,
-        }
-        ask(
-            &mut state,
-            &mut carried,
-            &mut carrier_key,
-            test_faults.as_ref(),
-        );
-        let quiet = !state.waiting_for_calls();
-        if let Some((seq, result, host, tell)) = response {
-            if host.is_none() && !quiet {
-                let by = Instant::now() + HOLD;
-                held.push(Held {
-                    seq,
-                    result,
-                    by,
-                    tell,
-                });
-            } else {
-                let checkpoint =
-                    (host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
-                let _ = tell.send(reply(checkpoint, seq, result));
-            }
-        }
-        let now = Instant::now();
-        for h in held.extract_if(.., |h| quiet || h.by <= now) {
-            let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
-        }
-        handles.wake(&state.checkpoint());
-        // Reading one wait can deliver a carrier reply after another wait was checked.
-        let mut observed = before;
-        loop {
-            let current = (state.turns(), hosts.sent);
-            let moved = current != observed;
-            let now = Instant::now();
-            waiting.retain_mut(|w| {
-                if let Some(host) = w.host.as_deref() {
-                    if let Some(busy) = handles.blocked_host(host) {
-                        if w.by > now {
-                            return true;
-                        }
-                        let _ = w.tell.send(reply(hosts.checkpoint(host), w.seq, Err(busy)));
-                        return false;
-                    }
-                }
-                if w.asked && !moved && w.by > now {
-                    return true;
-                }
-                w.asked = true;
-                let held = match &w.host {
-                    None => match state.holds(&w.until) {
-                        Ok(seen) => hosts::Hold::Met(seen),
-                        Err(last) => hosts::Hold::Pending(last),
-                    },
-                    Some(host) => hosts.holds(host, &w.until),
-                };
-                let answer = match held {
-                    hosts::Hold::Met(seen) => Ok(api::Answer::Held(seen)),
-                    hosts::Hold::Refused(refused) => Err(refused),
-                    hosts::Hold::Pending(last) if w.by <= now => {
-                        let message = format!("not within the bound; last seen: {last}");
-                        Err(Refused::new(Code::Missed, message))
-                    }
-                    hosts::Hold::Pending(_) => return true,
-                };
-                let checkpoint =
-                    (w.host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
-                let _ = w.tell.send(reply(checkpoint, w.seq, answer));
-                false
-            });
-            if hosts.sent == current.1 {
-                break;
-            }
-            observed = current;
-        }
-    }
-    handles.join();
-    for msg in inbox.try_iter() {
-        match msg {
-            Msg::Opened(handle, task, verdict, finished) => {
-                hosts.adopt(*task);
-                handles.finish(&handle, verdict, finished);
-            }
-            Msg::Verified(handle, verdict, finished) => handles.finish(&handle, verdict, finished),
-            _ => {}
-        }
-    }
-    drop(state.board.take());
-    if let Some((dir, _)) = &state.board_config {
-        let _ = std::fs::remove_dir(dir);
-    }
-    let ended = hosts.close();
-    for w in waiting {
-        let _ = w.tell.send(refused(w.seq, Code::Closed, CLOSED));
-    }
-    for h in held {
-        let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
-    }
-    drop(carried);
-    // Each connection reads its end and stops; a reply already given is still written.
-    for stream in streams.values() {
-        let _ = stream.shutdown(std::net::Shutdown::Read);
-    }
-    // A request arriving from here on is refused at once, and a client waiting on a
-    // handle is answered `Closed`, neither left to wait out the end.
-    drop(inbox);
-    drop(handles);
-    let result = match state.engine.end() {
-        left if left.unsaved > 0 || left.unstored_replies > 0 || left.store_close.is_some() => {
-            api::Answer::Unsaved {
-                hosts: ended,
-                ended: left,
-            }
-        }
-        _ => api::Answer::Closed(ended),
-    };
-    // The checkpoint after the end: the record's last turn, which the end's deliveries to
-    // the engine do not extend.
-    closing.map(|close| {
-        let reply = reply(state.checkpoint(), close.seq, Ok(result));
-        (close, reply)
-    })
+/// The target whose files a page on `host` is built from.
+fn target_of(host: &str) -> Option<&'static str> {
+    platform(host.split('#').next()?)
 }
 
 fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Hostless {
@@ -1175,60 +905,16 @@ fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Ho
     carrier
 }
 
-/// Hand the calls the engine released to the carrier, and deliver what fails at once, until
-/// nothing more is released.
-fn ask<E: Carries + Resolved + Provenance>(
-    state: &mut state::State<E>,
-    carried: &mut Option<carried::Hostless>,
-    key: &mut u64,
-    faults: Option<&test_faults::Faults>,
-) {
-    use test_faults::Release;
-    loop {
-        let fetched = faults.is_some_and(|f| state.serve_fetches(f));
-        let asked = state.take_asked();
-        if asked.is_empty() && !fetched {
-            return;
-        }
-        let replies: Vec<_> = asked
-            .into_iter()
-            .flat_map(|asked| {
-                let capability = (asked.epoch, asked.ticket);
-                if let Some(reply) = asked.saved {
-                    return vec![(capability, reply)];
-                }
-                if let Some(faults) = faults {
-                    if !state.test_live(asked.ticket) {
-                        return vec![];
-                    }
-                    let mut table = faults.lock();
-                    if table.deliver(Release::Call(&asked.source), |reply| {
-                        state.test_delivery(asked.ticket, reply)
-                    }) {
-                        return vec![];
-                    }
-                    table.carrier_asks += usize::from(carried.is_some());
-                }
-                let Some(carrier) = carried.as_mut() else {
-                    let why = "no app carrier is configured; start the session with the app's data carrier";
-                    return vec![(capability, carried::failed(&asked.source, why))];
-                };
-                *key += 1;
-                carrier.ask(*key, capability, asked.source, asked.args)
-            })
-            .collect();
-        for ((epoch, ticket), reply) in replies {
-            state.called(epoch, ticket, reply);
-        }
-    }
-}
-
 /// Ask a session to close, by its directory: what its end left unsaved of the edits the app
 /// took for its origin collection, nothing for a clean close.
 pub fn close(dir: &Path) -> Result<api::Ended, Refused> {
     let client =
         client::Client::connect(dir).map_err(|e| Refused::new(Code::Closed, e.to_string()));
-    client?.call(Op::Close).map(|answer| match answer {
+    close_client(&client?)
+}
+
+fn close_client(client: &client::Client) -> Result<api::Ended, Refused> {
+    client.call(Op::Close).map(|answer| match answer {
         api::Answer::Unsaved { ended, .. } => ended,
         _ => api::Ended::default(),
     })
@@ -1248,21 +934,21 @@ pub fn after_close<T>(
     let (warnings, ways): (Vec<_>, Vec<_>) = cli::not_saved(&left)
         .into_iter()
         .partition(|d| d.severity == exact_diag::Severity::Warning);
-    let said = |findings: Vec<exact_diag::Diagnostic>| -> Vec<String> {
-        let each = |d: exact_diag::Diagnostic| match d.lost {
-            Some(lost) => format!("{}: {lost}", d.message),
-            None => d.message,
-        };
-        findings.into_iter().map(each).collect()
-    };
     if left.unsaved == 0 {
-        return Ok((value, said(warnings)));
+        let msgs = warnings
+            .into_iter()
+            .map(|d| match d.lost {
+                Some(lost) => format!("{}: {lost}", d.message),
+                None => d.message,
+            })
+            .collect();
+        return Ok((value, msgs));
     }
     let ways: Vec<_> = ways.into_iter().map(|d| d.message).collect();
     let edits = if left.unsaved == 1 { "edit" } else { "edits" };
-    let count = format!("{} {edits}", left.unsaved);
     Err(format!(
-        "the session closed with {count} unsaved: {}",
+        "the session closed with {} {edits} unsaved: {}",
+        left.unsaved,
         ways.join("; ")
     ))
 }
@@ -1272,15 +958,15 @@ pub fn after_close<T>(
 /// and kept across its reopens, so no other session, of this app or another, accepts its
 /// completions (LLP 1172.025 A7).
 pub fn core_engine_for(app: &Path, dir: &Path) -> impl Fn() -> Result<CoreEngine, String> + Send {
-    core_engine_for_with(app, dir, None)
+    core_engine_for_session(app, session_identity(dir), None)
 }
 
 /// Mint a non-zero session identity for a host capture directory, kept across candidate
 /// rebuilds of that host so old capabilities remain distinguishable as stale generations.
 pub fn session_identity(dir: &Path) -> u64 {
     let dir = digest(0, dir.as_os_str().as_encoded_bytes());
-    let now = format!("{:?}", (std::process::id(), SystemTime::now()));
-    (digest(dir, now.as_bytes()) >> 1) | 1
+    let now = format_args!("{:?}", (std::process::id(), SystemTime::now()));
+    (digest_fmt(dir, now) >> 1) | 1
 }
 
 /// An engine maker whose compile and checkpoint replay run on a private capture.
@@ -1302,30 +988,19 @@ pub fn core_engine_for_capture_session(
     core_engine_for_session(app, session, Some(host))
 }
 
-fn core_engine_for_with(
-    app: &Path,
-    dir: &Path,
-    host: Option<&'static str>,
-) -> impl Fn() -> Result<CoreEngine, String> + Send {
-    core_engine_for_session(app, session_identity(dir), host)
-}
-
 fn core_engine_for_session(
     app: &Path,
     session: u64,
     host: Option<&'static str>,
 ) -> impl Fn() -> Result<CoreEngine, String> + Send {
-    let app = app.join("app.contract");
+    let app = app.to_owned();
+    let mode = CompileMode::development(host.and_then(target_of));
     move || {
-        let compiled = Compiled::with_refusal(&app, |error| {
-            if let Some(host) = host {
-                let root = app.parent().expect("an app directory");
-                edit::compile_refusal(error, root, Some(host))
-                    .message()
-                    .to_owned()
-            } else {
-                error.to_string()
-            }
+        let compiled = mode.compiled_with_refusal(&app, |error| match host {
+            Some(h) => edit::compile_refusal(error, &app, Some(h))
+                .message()
+                .to_owned(),
+            None => error.to_string(),
         })?;
         CoreEngine::compiled(&compiled, session)
     }
@@ -1338,9 +1013,7 @@ pub fn core_engine(app: &Path) -> Result<CoreEngine, String> {
 }
 
 /// [`core_engine`] for an app whose plan has an app source: the engine that issues its calls.
-pub fn calling(app: &Path) -> Result<CoreEngine, String> {
-    CoreEngine::from_app(&app.join("app.contract"), identity(app))
-}
+pub use core_engine as calling;
 
 fn identity(app: &Path) -> u64 {
     (digest(0, app.as_os_str().as_encoded_bytes()) >> 1) | 1

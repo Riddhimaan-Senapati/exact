@@ -1,21 +1,16 @@
-//! A product on the incremental core (LLP 1190 C8): the links generated for its plan and
-//! the Apple session's archive built for them, in place of a catalogue archive. The
-//! current engine stays every product's default; this is a second, explicit build.
+//! Select a catalogue session or compile the links for a dedicated product (LLP 1190 C8).
+pub use super::core_archive::*;
 use super::*;
 
-const FIX: [&str; 7] = [
-    "cargo",
-    "run",
-    "-p",
-    "exact-apple-tool",
-    "--",
-    "build",
-    "device",
-];
+#[path = "watch_state.rs"]
+mod watch_state;
+#[path = "widgets/values.rs"]
+mod widget_values;
 
+#[derive(Debug)]
 /// A product with a session archive of its own: Hello on the incremental core, the same
 /// build with the current engine in the core's place, or the stampable `dev-device` host
-/// linked against `exact_core_link::dynamic(StyleColumn::Web)` (LLP 1242 D2.2).
+/// linked against `exact_core_link::apple_window(false, images)` (LLP 1242 D2.2).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Own {
     Core,
@@ -40,41 +35,50 @@ impl Own {
     }
 }
 
+#[derive(Debug)]
 /// What a build holds of a product with a session archive of its own: which of the pair
 /// it is, if either, whether it reports the host's launch mark on a device, and the core
 /// links generated for its plan.
+#[derive(Default)]
 pub(super) struct Selected {
     pub(super) module_host: bool,
+    /// The module host stays on this machine ([`push_quick`]).
+    pub(super) quick: bool,
+    pub(super) account_files: bool,
     pub(super) packages: super::native_views::local::Packages,
+    pub(super) config: CoreArchivePlan,
     development: bool,
+    text_root: bool,
     own: Option<Own>,
-    observed: bool,
+    /// Whether this is the second link of a pair, observed even on device.
+    pub(super) observed: bool,
     stress_lab: bool,
-    images: bool,
-    worlds: bool,
-    gestures: bool,
-    ibex_carrier: bool,
-    worker_haptics: bool,
-    pub(super) clipboard_writer: bool,
-    /// The plan binds `wakelock`: the archive compiles its holders (`exact_wakelock`) and
-    /// the app links `Wakelock.swift`.
-    pub(super) wakelock: bool,
-    pub(super) orientationlock: bool,
-    pub(super) bar_menus: bool,
-    pub(super) arrangement: bool,
-    pub(super) key_routes: bool,
-    pub(super) file_picker: bool,
-    pub(super) bound_path: bool,
-    pub(super) date_picker: bool,
-    select_control: bool,
-    switch_control: bool,
-    wall_clock: bool,
-    pub(super) button_metrics: bool,
-    root_settings: bool,
-    links: Option<String>,
+    /// The manifest declares `background_tasks`: the app links `ExactBackgroundAdapter` and
+    /// `apple/background/BackgroundHost.swift` (`LLP 1266.003`).
+    pub(super) background_tasks: bool,
+    /// An activity has buttons, which run an app source as a background task does.
+    pub(super) activity_presses: bool,
+    /// One of them has kind `module`.
+    pub(super) module_tasks: bool,
+    /// The watch app that this build embeds.
+    pub(super) watch: Option<contract::WatchEntry>,
+    /// The app's id and the states that it sends to its watch app.
+    pub(super) watch_state: Option<(String, Vec<String>)>,
+    pub(super) tools: Option<widgets::tools::Tools>,
+    /// The Swift with which the app reads the choices of its placed widgets.
+    pub(super) placed_widgets: Option<String>,
+    pub(super) links: Option<String>,
+    pub(super) delivery: Option<delivery::LinkedValues>,
 }
 
 impl Options {
+    pub(super) fn development(simulator: bool) -> Self {
+        Self {
+            development: true,
+            ..Self::release(simulator)
+        }
+    }
+
     pub(super) fn release(simulator: bool) -> Self {
         Self {
             simulator,
@@ -111,7 +115,7 @@ fn product_for(
 }
 
 fn hello(options: Options, own: Own, observed: bool) -> Result<Product> {
-    let source = root().join("apps/hello/app.contract");
+    let source = products::app_source("hello");
     product_for(options, "hello", &source, own, observed)
 }
 
@@ -131,14 +135,13 @@ pub fn build_core_seed(options: Options) -> Result<Product> {
 /// Build the Tier-2 inline text vertical slice (`apps/tier2-text/app.contract`, `LLP 1186.003` D4):
 /// `exact-text` + session-local `CoreTextShaper` + `CTFontDrawGlyphs` rendering.
 pub fn build_tier2(options: Options) -> Result<Product> {
-    let source = root().join("apps/tier2-text/app.contract");
+    let source = products::app_source("tier2-text");
     product_for(options, "tier2-text", &source, Own::Tier2, false)
 }
 
 /// Build any app whose plan the incremental core admits whole, on the core.
 pub fn build_app_core(options: Options, app: &str) -> Result<Product> {
-    let source = root().join(format!("apps/{app}/app.contract"));
-    build_app_core_from(options, app, &source)
+    build_app_core_from(options, app, &products::app_source(app))
 }
 
 /// Build any app source whose plan the incremental core admits whole, on the core.
@@ -146,7 +149,12 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
     product_for(options, app, source, Own::Core, false)
 }
 
-/// Link a standalone Simulator app under the identity declared in its manifest.
+/// Link an app selected by source path, preserving the identity declared in app.json.
+pub fn build_path(options: Options, app: &str, source: &Path, core: bool) -> Result<Product> {
+    options.link_standalone(app, source, BuildAction::LinkPath { core, out: None })
+}
+
+/// Require an explicit identity for a standalone Simulator app.
 pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
     Options::release(true).link_standalone(app, source, BuildAction::LinkSimulatorApp)
 }
@@ -154,23 +162,15 @@ pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
 /// The paired build of any app on the current engine using the core product's own recipe.
 #[doc(hidden)]
 pub fn build_app_core_seed(options: Options, app: &str) -> Result<Product> {
-    let source = root().join(format!("apps/{app}/app.contract"));
+    let source = products::app_source(app);
     product_for(options, app, &source, Own::Seed, false)
 }
 
 /// Build the stampable unsigned physical-device development host (`dev-device`,
-/// `PLATFORM_IOS = 2`) on `engine/core` with `StyleColumn::Web`, live clock, and
+/// `PLATFORM_IOS = 2`) on `engine/core` with `StyleColumn::Ios`, live clock, and
 /// unconditional `URLSession` transport, compiled without `-D RESIDENT` (LLP 1242 D2.2).
 pub fn build_dev_device() -> Result<Product> {
-    hello(
-        Options {
-            simulator: false,
-            development: true,
-            reference: false,
-        },
-        Own::DynamicCore,
-        false,
-    )
+    hello(Options::development(false), Own::DynamicCore, false)
 }
 
 /// The pair linked again for a device with the host's launch mark compiled in, the core
@@ -194,40 +194,33 @@ impl Selected {
 
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
-            BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
-            BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
+            BuildAction::ModuleHost(..) => (Some(Own::DynamicCore), false),
+            BuildAction::LinkPath { core: true, .. } | BuildAction::LinkSimulatorApp => {
+                (Some(Own::Core), false)
+            }
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
+            #[cfg(test)]
+            BuildAction::ListSwift(build, _) => return Self::of(build),
             _ => (None, false),
         };
         Self {
             own,
-            module_host: matches!(action, BuildAction::ModuleHost(_)),
-            packages: Default::default(),
-            development: false,
+            module_host: matches!(action, BuildAction::ModuleHost(..)),
             observed,
             stress_lab: own == Some(Own::Tier2),
-            images: false,
-            worlds: false,
-            gestures: false,
-            ibex_carrier: false,
-            worker_haptics: false,
-            clipboard_writer: false,
-            wakelock: false,
-            orientationlock: false,
-            bar_menus: false,
-            arrangement: false,
-            key_routes: false,
-            file_picker: false,
-            bound_path: false,
-            date_picker: false,
-            select_control: false,
-            switch_control: false,
-            wall_clock: false,
-            button_metrics: false,
-            root_settings: false,
-            links: None,
+            quick: matches!(action, BuildAction::ModuleHost(_, true)),
+            ..Self::default()
         }
+    }
+
+    /// An app with a collection links the origin archives, also where its action names the core.
+    pub(super) fn leave_core(&mut self, manifest: &contract::Manifest) -> Result<()> {
+        if self.watch_state.is_some() {
+            manifest.admit_watch_sync(true)?;
+        }
+        self.own = None;
+        Ok(())
     }
 
     /// Whether the product builds on the incremental core.
@@ -235,9 +228,32 @@ impl Selected {
         self.module_host || matches!(self.own, Some(Own::Core | Own::Tier2))
     }
 
+    /// Whether the product links only its plan's record.
+    pub(super) fn is_record(&self) -> bool {
+        self.own == Some(Own::Core) && !self.module_host
+    }
+
     /// Whether the product selects the Tier-2 inline text stack (`LLP 1186.003` D4).
     pub(super) fn is_tier2(&self) -> bool {
         self.own == Some(Own::Tier2)
+    }
+
+    fn uses_local_provider(&self, plan: &exact_plan::Plan) -> bool {
+        (!self.account_files && native_views::local::has_calls(plan))
+            || native_views::local::has_views(plan)
+    }
+
+    pub(super) fn select_vector_features(&mut self, plan: &exact_plan::Plan) {
+        use exact_schema::NodeType::{SvgClipPath, SvgLinearGradient, SvgMask, SvgRadialGradient};
+        for node in plan.nodes.iter() {
+            match exact_schema::NodeType::from_wire(node.node_type) {
+                Some(SvgClipPath | SvgMask) => self.config.uikit.vector_clips = true,
+                Some(SvgLinearGradient | SvgRadialGradient) => {
+                    self.config.uikit.vector_gradients = true
+                }
+                _ => {}
+            }
+        }
     }
 
     pub(super) fn select_app_providers(
@@ -246,31 +262,103 @@ impl Selected {
         manifest: &serde_json::Value,
         standalone: bool,
     ) -> std::result::Result<(), String> {
-        self.button_metrics = super::button_metrics::sized(plan);
+        self.select_vector_features(plan);
+        self.config.timer_delays = crate::selection::timer_delays(plan, self.config.any_expression);
+        self.config.destructive_button = exact_core_link::plan_uses_destructive_button(plan);
+        self.config.button_hints = selection::control_hints(plan);
+        self.config.access_options = exact_core_plan::access_options(plan);
+        self.config.uikit.list_rotors = exact_core_plan::list_rotors(plan);
+        self.config.accessibility_actions = exact_core_plan::accessibility_actions(plan);
+        self.config.uikit.access_focus = selection::accessibility_focus(plan);
+        self.config.uikit.access_disabled = selection::access_disabled(plan);
+        self.config.show_picker = super::sharing::uses_show_picker(plan);
+        self.config.uikit.url_results = exact_apple_stamp::classify::url_results(plan);
+        reject_if!(standalone && self.own == Some(Own::Seed) && self.config.uikit.url_results =>
+            "canOpenURL and openURL(url, id) require a UIKit archive with URL results. Build with core.".into());
+        reject_if!(standalone && self.own == Some(Own::Seed) && self.config.show_picker =>
+            "showPicker requires a per-app UIKit archive. Build with core instead of core-seed.".into());
+        self.config.uikit.shared_elements = exact_core_plan::shared_elements(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
-        if self.button_metrics && !per_app {
-            return Err(super::button_metrics::UNSUPPORTED.into());
-        }
-        let local = super::native_views::local::has_calls(plan)
-            || super::native_views::local::has_views(plan);
-        if local && !standalone {
-            return Err("Local Swift providers require a standalone UIKit app".into());
-        }
-        self.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
+        self.config.uikit.date_metrics = per_app && exact_apple_stamp::kinds::date_button(plan);
+        self.config.uikit.button_metrics =
+            self.config.uikit.date_metrics || per_app && super::button_metrics::sized(plan);
+        self.config.uikit.remote_tab_icons =
+            per_app && exact_core_link::native_tabs(plan, true).remote_icons;
+        self.config.playback =
+            crate::admit::playback(plan, manifest, per_app).map_err(|(_, message)| message)?;
+        self.config.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
+        use exact_module_schema::local::{clipboard, sanitizes_clipboard};
+        self.config.clipboard_html = [clipboard::WRITE_HTML, clipboard::WRITE_PNG]
+            .into_iter()
+            .any(|call| sanitizes_clipboard(plan, call));
+        let tasks = manifest["background_tasks"].as_array();
+        self.background_tasks =
+            self.activity_presses || tasks.is_some_and(|entries| !entries.is_empty());
+        self.module_tasks =
+            tasks.is_some_and(|entries| entries.iter().any(|task| task["kind"] == "module"));
+        reject_if!(self.background_tasks && !per_app =>
+            "background_tasks and the press of live_activities require a per-app standalone UIKit product with ExactBackgroundAdapter linked".into());
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_wakelock(plan) {
-            if !standalone {
-                return Err(message.into());
-            }
-            self.wakelock = true;
+            reject_if!(!standalone => message.into());
+            self.config.wakelock = true;
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_sounds(plan) {
+            reject_if!(!per_app => message.into());
+            self.config.sounds = true;
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_reader(plan) {
+            reject_if!(!per_app => message.into());
+            self.config.reader = true;
+            self.config.reader_links = !reader::listeners(plan, EventKind::Navigate).is_empty();
+            self.config.reader_place = !reader::listeners(plan, EventKind::Scroll).is_empty()
+                || reader::opens_at_a_place(plan);
+            self.config.document_commands = exact_core_plan::document_commands_required(plan);
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_field_decorations(plan) {
+            reject_if!(!per_app => message.into());
+            self.config.field_decorations = true;
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_atom_faces(plan) {
+            reject_if!(!per_app => message.into());
+            self.config.inline_atoms = true;
+            self.config.atom_press = exact_core_plan::atom_press(plan);
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::tier2_atom_faces(plan) {
+            reject_if!(self.is_tier2() => message.into());
         }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_orientationlock(plan) {
-            if !per_app {
-                return Err(message.into());
-            }
-            self.orientationlock = true;
+            reject_if!(!per_app => message.into());
+            self.config.uikit.orientationlock = true;
         }
-        let screen = self.wakelock || self.orientationlock;
-        if !local && !self.clipboard_writer && !screen && !self.button_metrics {
+        let hatches = self.packages.has_hatches() || selection::scroll_edge_bar(plan);
+        self.config.uikit.hatches = hatches;
+        reject_if!(hatches && !per_app =>
+            "UIKit element hatches require a per-app standalone UIKit archive".into());
+        let screen = self.config.wakelock || self.config.uikit.orientationlock;
+        if (!standalone || self.config.queries.is_none())
+            && !self.config.uikit.remote_tab_icons
+            && !self.config.playback.needs_own_app()
+            && self.config.data_actor.is_empty()
+            && (!standalone || self.config.event_streams.is_empty())
+            && !self.uses_local_provider(plan)
+            && !self.config.field_decorations
+            && !self.config.inline_atoms
+            && !hatches
+            && !(standalone && self.config.clipboard_writer)
+            && !(per_app && (self.config.show_picker || self.config.uikit.url_results))
+            && !(standalone && self.config.geometry_observers)
+            && !(standalone && (self.config.list_selection || self.config.list_pins))
+            && !screen
+            && !self.background_tasks
+            && !self.config.sounds
+            && !self.config.reader
+            && !(per_app && self.config.timer_delays)
+            && !self.config.uikit.button_metrics
+            && !(per_app && exact_core_plan::max_zoom(plan))
+            && !(per_app && exact_core_plan::text_language(plan))
+            && !(per_app && exact_core_plan::inset::inset_clip(plan))
+            && !(per_app && exact_core_plan::text_size_limit(plan))
+        {
             return Ok(());
         }
         match self.own {
@@ -284,6 +372,106 @@ impl Selected {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn configure_plan_providers(
+        &mut self,
+        plan: &exact_plan::Plan,
+        manifest: &serde_json::Value,
+        (has_canvas, resident, origin): (bool, bool, bool),
+    ) -> Result<()> {
+        reject_if!(has_canvas && self.watch_state.is_some() =>
+            "An iOS app with its own Canvas drawer cannot sync watch state. Remove watch.sync from app.json or remove the drawer.".into());
+        super::native_views::configure(&mut self.packages, has_canvas, resident)?;
+        if self.module_host {
+            self.packages.enable_installed_abi();
+        }
+        self.config.apple_backdrop =
+            super::scene_headers::holds_backdrops(plan, self.links_every_reader(resident));
+        self.config.popover_side =
+            resident || self.is_dynamic_core() || selection::popover_side(plan);
+        self.config.modal_panels =
+            resident || self.is_dynamic_core() || selection::modal_panels(plan);
+        self.config.text_popover =
+            resident || self.is_dynamic_core() || selection::text_popover(plan);
+        self.config.popover_anchor =
+            resident || self.is_dynamic_core() || selection::popover_anchor(plan);
+        self.config.popover_rect =
+            resident || self.is_dynamic_core() || selection::popover_rect(plan);
+        self.config.shared_labels =
+            resident || self.is_dynamic_core() || selection::shared_labels(plan);
+        self.config.scroll_zoom =
+            resident || self.is_dynamic_core() || exact_core_plan::max_zoom(plan);
+        self.config.scroll_clip =
+            resident || self.is_dynamic_core() || exact_core_plan::scroll_clip_margin(plan);
+        self.config.box_edges = resident || self.is_dynamic_core() || selection::box_edges(plan);
+        self.config.background_layers =
+            resident || self.is_dynamic_core() || selection::background_layers(plan);
+        let choice = exact_apple_stamp::classify::unlinked_pane_choice(plan);
+        self.config.pane_choice = resident || self.is_dynamic_core() || choice.is_some();
+        self.config.uikit.positions = !has_canvas && !resident && keyed_translation(plan);
+        self.config.uikit.resource_usage =
+            self.links_every_reader(resident) || selection::resource_usage(plan);
+        if has_canvas || origin {
+            if let Some((_, message)) = selection::unlinked_file_drops(plan) {
+                return Err(message.into());
+            }
+        }
+        let app_host = !resident && !origin && !has_canvas;
+        reject_if!(!app_host && self.uses_local_provider(plan) =>
+            "Local Swift providers require a standalone UIKit app".into());
+        let standalone = app_host && !self.config.worlds;
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_list_pins(plan) {
+            reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
+            self.config.list_pins = true;
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_list_selection(plan) {
+            reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
+            self.config.list_selection = true;
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_geometry(plan) {
+            reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
+            self.config.geometry_observers = true;
+        }
+        if let Some((_, message)) = choice {
+            reject_if!(!standalone => message.into());
+        }
+        self.select_app_providers(plan, manifest, standalone)
+            .map_err(Into::into)
+    }
+
+    pub(super) fn native_inputs(&self, native_hints: bool, worker: bool) -> bool {
+        self.config.geometry_observers || (native_hints && !worker)
+    }
+
+    pub(super) fn link_intersections(&self, swift: &mut String, worker: bool) {
+        if self.config.geometry_observers {
+            swift.push_str(&format!(
+                "let observerDisplayNoneMask: UInt32 = {}\n",
+                exact_scene::state::DISPLAYNONE
+            ));
+            swift.push_str(include_str!("../../../scene/GeometryObservers.swift"));
+            swift.push_str(include_str!("../../../swift/Intersections.swift"));
+            swift.push_str(if worker {
+                "func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.authority != nil }\n"
+            } else {
+                "func geometryCanDefer(_ scene: Snapshot) -> Bool { false }\n"
+            });
+        }
+    }
+
+    pub(super) fn select_session_archive(
+        &self,
+        plan: Option<&exact_plan::Plan>,
+        dedicated_base: bool,
+        ibex_carrier: bool,
+        development_app: Option<&Path>,
+    ) -> (bool, Option<SessionArchive>) {
+        let dedicated = self.is_some() || dedicated_base;
+        let archive = plan
+            .filter(|_| !dedicated)
+            .and_then(|plan| SessionArchive::for_plan(plan, ibex_carrier, development_app));
+        (dedicated, archive)
     }
 
     /// Auto-promotes an ordinary or core product to Tier-2 inline text (`LLP 1186.003` D1)
@@ -301,44 +489,34 @@ impl Selected {
         self.is_tier2() && self.stress_lab
     }
 
+    pub(super) fn set_tools(&mut self, tools: Option<widgets::tools::Tools>) {
+        if tools.is_some() {
+            self.own.get_or_insert(Own::Core);
+            self.config.uikit.app_intents = true;
+        }
+        self.tools = tools;
+    }
+
     /// Selects `exact_apple_world` on a core product when the app declares `worlds`.
     pub(super) fn set_worlds(&mut self, worlds: bool) {
-        self.worlds = worlds;
+        self.config.worlds = worlds;
         if worlds && self.own.is_none() {
             self.own = Some(Own::Core);
         }
     }
 
-    /// Enables the `gestures` Cargo feature on a core/world/tier2 product archive
-    /// so `worlds` or `tier2` products that also declare `gesture="..."` never drop
-    /// `--cfg exact_apple_world` or `--cfg exact_tier2_text`.
-    pub(super) fn set_gestures(&mut self, gestures: bool) {
-        self.gestures = gestures;
-    }
-
-    /// Enables the `ibex-carrier` Cargo feature on a core/world/tier2 product archive
-    /// when `app.ibc` is bundled beside `app.contract` (`LLP 1208`, P9).
-    pub(super) fn set_ibex_carrier(&mut self, ibex_carrier: bool) {
-        self.ibex_carrier = ibex_carrier;
-    }
-
-    /// Whether the product is the pair's second link, which a device build observes.
-    pub(super) fn observed(&self) -> bool {
-        self.observed
-    }
-
     /// Compiles the launch mark's report into the observed link and `GlyphTextView.swift`
     /// into a Tier-2 product, and into no other.
     pub(super) fn mark(&self, sources: &mut Vec<PathBuf>) {
-        if self.observed {
-            sources.push(root().join("apple/swift/LaunchMark.swift"));
-        }
+        sources.swift(self.observed, "swift/LaunchMark");
         if self.is_tier2() {
             sources.push(root().join("apple/selection/GlyphLayout.swift"));
+            sources.push(root().join("apple/selection/GlyphInks.swift"));
             sources.push(root().join("apple/swift/GlyphTextView.swift"));
-            if self.has_tier2_stress_lab() {
-                sources.push(root().join("apple/tests/swift/Tier2StressLab.swift"));
-            }
+            let holds = |file: &PathBuf| file.ends_with("selection/InlineControls.swift");
+            let controls = sources.iter().any(holds);
+            sources.swift(controls, "selection/GlyphControls");
+            sources.swift(self.has_tier2_stress_lab(), "tests/swift/Tier2StressLab");
         }
     }
 
@@ -346,20 +524,20 @@ impl Selected {
     /// (`CoreText` for Tier-2 text; `_exact_snapshot_admits_canvas` for Canvas/World).
     pub(super) fn link_frameworks(&self, canvas: bool, has_engine: bool, args: &mut Vec<String>) {
         if self.is_tier2() {
-            args.extend(strings(&[
-                "-framework",
-                "CoreText",
-                "-framework",
-                "CoreFoundation",
-            ]));
+            args.extend(swift_args("-framework", ["CoreText", "CoreFoundation"]));
         }
-        if has_engine && (canvas || self.worlds) {
-            args.extend(strings(&[
+        if has_engine && (canvas || self.config.worlds) {
+            args.extend(swift_args(
                 "-Xlinker",
-                "-u",
-                "-Xlinker",
-                "_exact_snapshot_admits_canvas",
-            ]));
+                ["-u", "_exact_snapshot_admits_canvas"],
+            ));
+        }
+    }
+
+    pub(super) fn apply_plist(&self, opts: &mut exact_apple_stamp::plist::PlistOptions) {
+        self.packages.apply_plist(opts);
+        if self.config.playback.background || self.config.playback.picture {
+            opts.add_background_modes(["audio".into()]);
         }
     }
 
@@ -383,18 +561,60 @@ impl Selected {
         self.own.is_some()
     }
 
-    /// Whether the product is the stampable `dev-device` dynamic-core host (LLP 1242 D2.2).
     pub(super) fn is_dynamic_core(&self) -> bool {
         self.own == Some(Own::DynamicCore)
+    }
+
+    pub(super) fn vector_data(
+        &self,
+        plan: &exact_plan::Plan,
+        resident: bool,
+        canvas: bool,
+    ) -> std::result::Result<Option<Vec<u8>>, String> {
+        use exact_apple_stamp::vectors;
+        (!canvas && (resident || self.is_dynamic_core() || vectors::needed(plan)))
+            .then(|| vectors::bake(plan))
+            .transpose()
+    }
+
+    pub(super) fn simulator_checks(&self, options: Options) -> bool {
+        options.simulator && !self.module_host
     }
 
     pub(super) fn is_shared_host(&self) -> bool {
         self.module_host || self.is_dynamic_core()
     }
 
-    pub(super) fn select_plan_updates(&mut self, updates: bool) {
-        if let (true, Some(links)) = (updates, &mut self.links) {
-            exact_core_link::enable_plan_updates(links);
+    /// Whether the host opens app plans that its link never saw. Its placeholder's plan
+    /// cannot select readers, so it links every one (LLP 1242 D4).
+    pub(super) fn links_every_reader(&self, resident: bool) -> bool {
+        resident || self.is_dynamic_core()
+    }
+
+    fn fixed_text_root(&self, plan: &exact_plan::Plan) -> bool {
+        !self.development
+            && !self.observed
+            && !self.background_tasks
+            && !self.packages.selected()
+            // The text session has no part of any feature that the app or its host selects.
+            && self.config == CoreArchivePlan::default()
+            && CoreArchivePlan::fixed_text_root(plan)
+    }
+
+    pub(super) fn base_session(&mut self, plan: &exact_plan::Plan) -> &'static str {
+        self.text_root = self.fixed_text_root(plan);
+        if self.text_root || self.is_record() {
+            "session"
+        } else {
+            // Transport exports the general session. Without a request entry
+            // the linker strips the carrier.
+            "transport"
+        }
+    }
+
+    pub(super) fn select_plan_updates(&mut self, updates: bool, ibc: Option<&[u8]>) {
+        if let Some(links) = &mut self.links {
+            select_code(links, updates, ibc);
         }
     }
 
@@ -407,7 +627,7 @@ impl Selected {
             || self.is_dynamic_core()
             || hooks.resident
             || hooks.delivery != swift_hooks::DeliveryHooks::None;
-        self.worker_haptics = hooks.worker_engine && needed;
+        self.config.worker_haptics = hooks.worker_engine && needed;
         needed
     }
 
@@ -433,73 +653,66 @@ impl Selected {
         header: &mut String,
         registry: &mut String,
     ) -> Result<()> {
-        self.switch_control = exact_core_plan::needs_switch(plan);
-        if !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
+        self.config.switch_control = exact_core_plan::needs_switch(plan);
+        self.config.system_spacing = exact_core_plan::needs_system_spacing(plan);
+        self.config.lossless_changes = exact_core_plan::lossless_changes(plan);
+        self.config.shared_streams = exact_core_plan::shares_streams(plan);
+        self.config.uikit.scroll_drag_end = crate::selection::scroll_drag_end(plan);
+        self.config.snap_changes = exact_core_plan::snap_changes(plan);
+        self.config.swipe_toggles = exact_core_plan::presentation::has_swipe_toggles(plan);
+        self.config.uikit.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
+        self.config.uikit.tile_reorder = exact_core_plan::lists::uses_tile_reorder(plan);
+        self.config.uikit.section_reorder = exact_core_plan::lists::uses_section_reorder(plan);
+        self.config.uikit.section_rows = exact_core_plan::lists::windows_sections(plan);
+        if !self.text_root && !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
-        if matches!(self.own, Some(Own::Core | Own::Tier2)) {
-            self.images = images;
-            self.select_control = exact_core_link::plan_uses_select(plan);
-            self.key_routes = crate::selection::window_keys(plan);
-            self.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
-            self.root_settings = plan.root_settings_required();
-            let mut gaps = Vec::new();
-            let development = self.development && self.packages.can_reuse_host();
-            self.links = Some(
-                exact_core_link::emit_uikit_with_sites(
-                    plan,
-                    images,
-                    self.is_tier2(),
-                    native_hints,
-                    scene_admission,
-                    development,
-                    &mut gaps,
-                )
-                .map_err(|reason| {
-                    if let Some(map) = map.filter(|_| !gaps.is_empty()) {
-                        let mut findings = Vec::new();
-                        for (node, id) in crate::admit::paint_sites(plan, &gaps) {
-                            let binding = plan.binding(id);
-                            let Some((file, span)) =
-                                map.binding_source(node.0 as usize, binding.kind, binding.id)
-                            else {
-                                continue;
-                            };
-                            let Some((_, text)) =
-                                map.compiled_sources().find(|(path, _)| *path == file)
-                            else {
-                                continue;
-                            };
-                            let Some((start, end)) = contract::edits::span_byte_range(text, span)
-                            else {
-                                continue;
-                            };
-                            let mut finding =
-                                crate::failure::check_failed(&reason, &["exact", "check", "ios"])
-                                    .range(exact_diag::Range::in_text(
-                                        file.to_string_lossy(),
-                                        text,
-                                        start,
-                                        end,
-                                    ));
-                            finding.actual = Some("style-binding.computed".into());
-                            finding.expected = Some(exact_core_link::UIKIT_PAINT_REPAIR.into());
-                            findings.push(finding);
-                        }
-                        if !findings.is_empty() {
-                            return Failure::Admission(findings);
-                        }
-                    }
-                    Failure::finding(
-                        format!("the incremental core does not admit this plan whole: {reason}"),
-                        &FIX,
-                    )
-                })?,
+        self.config.images = images;
+        // The shared text session holds the links of a fixed text.
+        if matches!(self.own, Some(Own::Core | Own::Tier2)) && !self.text_root {
+            self.config.markdown_runs = crate::selection::markdown_labels(plan);
+            self.config.control_label = crate::selection::control_label(plan);
+            self.config.select_control = exact_core_link::plan_uses_select(plan);
+            self.config.search_tokens = exact_core_plan::search_tokens(plan);
+            self.config.live_options = exact_core_plan::select_mounts(plan).next().is_some();
+            self.config.uikit.key_routes = crate::selection::window_keys(plan);
+            self.config.uikit.pointer_events = exact_core_plan::pointer_events(plan);
+            self.config.uikit.pointer_samples = plan.names_samples();
+            self.config.uikit.context_events = crate::selection::context_events(plan);
+            self.config.bundle_version = exact_core_plan::host_facts::reads_bundle_version(plan);
+            self.config.localized = exact_origin_state::time::reads_region(plan);
+            self.config.wall_clock = crate::selection::reads_wall_clock(plan);
+            self.config.uikit.page = exact_core_plan::host_facts::reads_window_visibility(plan);
+            self.config.uikit.activities = exact_core_plan::uses_activities(plan);
+            self.config.root_settings = plan.root_settings_required();
+            self.config.shared_settings =
+                self.config.root_settings && publication::supports_multiple_scenes(plan);
+            self.config.uikit.later_rows = exact_core_plan::lists::opens_long_pages(plan);
+            let mut gaps = exact_core_link::ProductGaps::default();
+            self.config.development = self.development;
+            let links = self.config.emit_links(
+                plan,
+                self.is_tier2(),
+                native_hints.then_some(scene_admission),
+                &mut gaps,
             );
+            self.links = Some(links.map_err(|reason| {
+                let failure = map.and_then(|map| crate::admit::paint_failure(plan, map, &gaps));
+                let message =
+                    format!("the incremental core does not admit this plan whole: {reason}");
+                failure.unwrap_or_else(|| Failure::finding(message, &build_fix("device")))
+            })?);
+            if !self.development && !self.config.worlds {
+                let any = self.config.any_expression;
+                self.delivery = Some(delivery::LinkedValues::collect(plan, images, any)?);
+            }
         }
         header.clear();
         if self.is_tier2() {
             header.push_str(swift_hooks::TIER2_TEXT_C_HEADER);
+            if self.config.uniform {
+                header.push_str("#include \"Uniform.h\"\n");
+            }
             if self.has_tier2_stress_lab() {
                 header.push_str(swift_hooks::TIER2_STRESS_LAB_C_HEADER);
             }
@@ -511,21 +724,44 @@ impl Selected {
         };
         let image_shims = if images { CORE_IMAGE_SHIMS } else { "" };
         *registry = format!("import UIKit\n{OPENS}\n{entries}{image_shims}");
+        // A fixed label has no commands, callbacks or changing links.
+        if self.text_root {
+            registry.push_str(
+                r"struct FixedTextPublication {
+  var sequence: UInt64 { get { 0 } set {} }
+  var unapplied: Bool { get { false } set {} }
+  var failure: String? { get { nil } set {} }
+}
+func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
+@inline(__always) func fixedTextRoot(_: SessionView) -> Bool { true }
+",
+            );
+        }
         Ok(())
     }
 
     pub(super) fn emit_wall_clock(
         &self,
-        archive: Option<SessionArchive>,
+        (archive, canvas): (Option<SessionArchive>, Option<canvas::Configuration>),
         worker: bool,
         header: &mut String,
         registry: &mut String,
     ) {
-        if self.wall_clock || self.is_dynamic_core() || archive.is_some_and(|a| a.wall_clock) {
-            let owner = if worker { "worker" } else { "session" };
-            let entry = format!("exact_{owner}_refresh_wall_clock");
-            *header += &format!("bool {entry}(void *);\n");
-            *registry += &format!("let refreshSessionWallClock = {entry}\n");
+        if self.config.wall_clock
+            || self.is_dynamic_core()
+            || archive.is_some_and(|a| a.wall_clock)
+            || canvas.is_some_and(|c| c.wall_clock)
+        {
+            link_wall_clock(header, registry, worker, false);
+            let localized = self.config.localized
+                || self.is_dynamic_core()
+                || archive.is_some_and(|a| a.localized)
+                || canvas.is_some_and(|c| c.localized);
+            *registry += "@MainActor private var wallClockNotifications: [Notification.Name] { [UIApplication.significantTimeChangeNotification, .NSSystemTimeZoneDidChange";
+            if localized {
+                *registry += ", NSLocale.currentLocaleDidChangeNotification";
+            }
+            *registry += "] }\n";
             *registry += include_str!("../../../swift/WallClock.swift");
         }
     }
@@ -534,30 +770,21 @@ impl Selected {
     /// archive's real `image_sizes` entry instead of a no-op stub (`LLP 1224.000` D2).
     pub(super) fn emit_image_sizes(
         &self,
-        images: bool,
         selected_inputs: Option<captured_inputs::CapturedInputs>,
         worker_engine: bool,
         header: &mut String,
         registry: &mut String,
     ) {
-        if !images || !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
-            return;
-        }
-        let symbol = if worker_engine {
-            "exact_worker_image_sizes".to_owned()
-        } else {
-            match selected_inputs {
-                Some(selected) => format!("{}image_sizes", selected.prefix()),
-                None => "exact_session_image_sizes".to_owned(),
-            }
-        };
+        return_if!(!self.config.images);
+        let prefix = CapturedInputs::session_prefix(selected_inputs, worker_engine);
+        let symbol = format!("{prefix}image_sizes");
         *header += &format!(
             "bool {symbol}(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n"
         );
         *registry += &format!("let exact_images_sizes = {symbol}\n");
     }
 
-    fn ios_plan(
+    pub(super) fn ios_plan(
         &self,
         development: bool,
         (catalogue, target, piece): (&str, &str, &str),
@@ -565,43 +792,35 @@ impl Selected {
     ) -> CoreArchivePlan {
         CoreArchivePlan {
             target: target.into(),
-            deployment_target: None,
             development,
+            quick: development && target.ends_with("-sim"),
             catalogue: catalogue.into(),
             piece: piece.into(),
-            images: self.images,
-            worlds: self.worlds,
             tier2: self.is_tier2(),
-            gestures: self.gestures,
             tier2_stress_lab: self.has_tier2_stress_lab(),
-            literal_colours: false,
-            debug_info: false,
-            appkit_host: false,
-            mac_reader: false,
-            mac_markdown: false,
+            text_root: self.text_root,
             host_requires_std,
-            ibex_carrier: self.ibex_carrier,
             app_modules: self.packages.calls,
             app_module_views: self.packages.local_views(),
-            worker_haptics: self.worker_haptics,
-            clipboard_writer: self.clipboard_writer,
-            wakelock: self.wakelock,
-            orientationlock: self.orientationlock,
-            bar_menus: self.bar_menus,
-            arrangement: self.arrangement,
-            key_routes: self.key_routes,
-            file_picker: self.file_picker,
-            bound_path: self.bound_path,
-            date_picker: self.date_picker,
-            select_control: self.select_control,
-            switch_control: self.switch_control,
-            wall_clock: self.wall_clock,
-            button_metrics: self.button_metrics,
-            root_settings: self.root_settings,
-            mac_store: None,
-            mac_store_package: None,
-            mac_store_sources: Vec::new(),
+            bundle_version: self.config.bundle_version || self.config.uikit.delivery_check,
+            ..self.config.clone()
         }
+    }
+
+    /// The uniform renderer's object, for an app that chooses it.
+    pub(super) fn uniform_archive(
+        &self,
+        out: &Path,
+        options: Options,
+        (catalogue, target, piece): (&str, Option<&str>, &str),
+        minimum_os: &str,
+    ) -> Result<Option<PathBuf>> {
+        let Some(target) = target.filter(|_| self.config.uniform) else {
+            return Ok(None);
+        };
+        let plan = self.ios_plan(options.development, (catalogue, target, piece), false);
+        let release = !options.development;
+        super::uniform_archive(&plan, minimum_os, release, out).map(Some)
     }
 
     /// The archive the product links: its own session archive, built in its directory, or
@@ -615,16 +834,23 @@ impl Selected {
         host_requires_std: bool,
     ) -> Result<PathBuf> {
         match self.own {
-            Some(Own::DynamicCore) => {
-                dynamic_archive(out, options, (catalogue, piece), self.module_host)
-            }
+            Some(Own::DynamicCore) => dynamic_archive(out, options, (catalogue, piece), self),
             Some(_) => {
                 let plan = self.ios_plan(
                     options.development,
                     (catalogue, target, piece),
                     host_requires_std,
                 );
-                archive(out, &plan, self.links.as_deref())
+                let archive = build_target_core_archive(out, &plan, self.links.as_deref())?;
+                #[cfg(unix)]
+                if self.delivery.is_some() {
+                    let deps = fs::read_to_string(archive.with_extension("d"))?;
+                    let source = out.join("core-links.rs");
+                    reject_if!(!catalogue::dependencies(&deps)?.any(|p| p == source)
+                        || fs::read_to_string(source).ok() != self.links =>
+                        "The archive did not compile the selected evaluator and styles. Rebuild without Cargo overrides.".into());
+                }
+                Ok(archive)
             }
             None => Ok(prebuilt.join(format!(
                 "{catalogue}/{target}/release/libexact_apple_{piece}.a"
@@ -639,586 +865,38 @@ const OPENS: &str = "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutab
 /// Core products with images publish `ImageSource` and `ImageStyle` directly through the
 /// primary scene tables, so `ImageHost.swift` reads sources from `exact_snapshot_side_text`
 /// without linking the companion image archive.
-const CORE_IMAGE_SHIMS: &str = "\
+pub(super) const CORE_IMAGE_SHIMS: &str = "\
 func exact_images_snapshot_source(_ raw: UnsafeRawPointer?, _ id: UInt32, _ count: UnsafeMutablePointer<Int>?) -> UnsafePointer<UInt8>? {
   exact_snapshot_side_text(raw, SceneTable.imagesource.rawValue, UInt64(id), count)
 }
 ";
 
-/// Map a supported core product piece to its Cargo package and library target name.
-fn package_for(piece: &str) -> Option<(&'static str, &'static str)> {
-    match piece {
-        "session" => Some(("exact-apple-session", "exact_apple_session")),
-        "transport" => Some(("exact-apple-transport", "exact_apple_transport")),
-        "shown" => Some(("exact-apple-shown", "exact_apple_shown")),
-        "inputs" => Some(("exact-apple-inputs", "exact_apple_inputs")),
-        _ => None,
+/// A host that accepts replacement bytecode needs the full native prelude.
+pub fn select_code(links: &mut String, updates: bool, ibc: Option<&[u8]>) {
+    if updates {
+        exact_core_link::enable_plan_updates(links);
+    } else if let Some(ibc) = ibc {
+        links.push_str(&exact_js_ibex::links::for_module(ibc));
     }
 }
 
-/// Core products support the session, transport, shown, and inputs archives of the
-/// base, typography, native, admission, and vector catalogues, in both release and development builds.
-fn admit(_development: bool, catalogue: &str, piece: &str) -> Result<(&'static str, &'static str)> {
-    let base_catalogue = catalogue.strip_suffix("-images").unwrap_or(catalogue);
-    if !matches!(
-        base_catalogue,
-        "rust"
-            | "rust-typography"
-            | "rust-native"
-            | "rust-admission"
-            | "rust-vectors"
-            | "rust-vectors-typography"
-            | "rust-vectors-native"
-            | "rust-vectors-admission"
-    ) {
-        return Err(Failure::finding(
-            format!(
-                "a core product's session has no {piece} archive of the {catalogue} catalogue; build this product on the current engine"
-            ),
-            &FIX,
-        ));
-    }
-    package_for(piece).ok_or_else(|| {
-        Failure::finding(
-            format!(
-                "a core product's session has no {piece} archive of the {catalogue} catalogue; build this product on the current engine"
-            ),
-            &FIX,
-        )
-    })
-}
-
-/// The directory, under a product's own, that its session archive is built in, and the
-/// cfg that selects the core in it. No catalogue recipe has either.
-const DIRECTORY: &str = "rust-core";
-const DIRECTORY_TIER2: &str = "rust-core-tier2";
-const DYNAMIC_DIRECTORY: &str = "rust-core-dynamic";
-const SELECTS: &str = "exact_core_product";
-const DYNAMIC: &str = "exact_core_dynamic";
-const NO_STD: &str = "exact_core_no_std";
-const TIER2_TEXT: &str = "exact_tier2_text";
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn recipe(
-    directory: &str,
-    target: &str,
-    development: bool,
-    catalogue: &str,
-    piece: &str,
-    images: bool,
-    tier2: bool,
-    links: Option<&str>,
-) -> Vec<String> {
-    recipe_with_options(
-        directory,
-        target,
-        development,
-        catalogue,
-        piece,
-        images,
-        false,
-        tier2,
-        false,
-        false,
-        false,
-        links,
-    )
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn recipe_with_options(
-    directory: &str,
-    target: &str,
-    development: bool,
-    catalogue: &str,
-    piece: &str,
-    images: bool,
-    worlds: bool,
-    tier2: bool,
-    gestures: bool,
-    ibex_carrier: bool,
-    tier2_stress_lab: bool,
-    links: Option<&str>,
-) -> Vec<String> {
-    let mut selected = Selected::of(&BuildAction::LinkOwn(if tier2 {
-        Own::Tier2
-    } else {
-        Own::Core
-    }));
-    selected.images = images;
-    selected.worlds = worlds;
-    selected.gestures = gestures;
-    selected.ibex_carrier = ibex_carrier;
-    selected.stress_lab = tier2_stress_lab;
-    let plan = selected.ios_plan(development, (catalogue, target, piece), false);
-    core_archive_recipe(directory, &plan, links).unwrap()
-}
-
-fn core_archive_args(directory: &str, target: &str, piece: &str) -> Vec<String> {
-    let (package, _) = package_for(piece).expect("admitted core product piece");
-    strings(&[
-        "rustc",
-        "--locked",
-        "--offline",
-        "--message-format=json-render-diagnostics",
-        "-p",
-        package,
-        "--release",
-        "--lib",
-        "--target",
-        target,
-        "--crate-type",
-        "staticlib",
-        "--target-dir",
-        directory,
-        "--config",
-        catalogue::RELEASE_CONFIG,
-    ])
-}
-
-fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>) -> Vec<String> {
-    let target = &plan.target;
-    let catalogue = &plan.catalogue;
-    let piece = plan.piece.as_str();
-    let mut args = core_archive_args(directory, target, piece);
-    let mut features = Vec::new();
-    if plan.tier2 {
-        let name = if plan.tier2_stress_lab {
-            "tier2-stress-lab"
-        } else {
-            "tier2-text"
-        };
-        features.push(if piece == "session" {
-            name.to_owned()
-        } else {
-            format!("exact-apple-session/{name}")
-        });
-    }
-    if plan.gestures {
-        features.push(if piece == "session" {
-            "gestures".to_owned()
-        } else {
-            "exact-apple-session/gestures".to_owned()
-        });
-    }
-    if plan.app_modules || plan.app_module_views {
-        let feature = if plan.app_modules {
-            "app-modules"
-        } else {
-            "app-module-views"
-        };
-        features.push(if piece == "session" {
-            feature.to_owned()
-        } else {
-            format!("exact-apple-session/{feature}")
-        });
-    }
-    if plan.ibex_carrier {
-        features.push(if piece == "session" {
-            "ibex-carrier".to_owned()
-        } else {
-            "exact-apple-session/ibex-carrier".to_owned()
-        });
-    }
-    if plan.clipboard_writer {
-        features.push(
-            if matches!(piece, "session" | "inputs" | "shown") {
-                "clipboard-writer"
-            } else {
-                "exact-apple-session/clipboard-writer"
-            }
-            .to_owned(),
-        );
-    }
-    if plan.worker_haptics {
-        features.push("worker-haptics".to_owned());
-    }
-    if !features.is_empty() {
-        args.push("--features".into());
-        args.push(features.join(","));
-    }
-    let mut flags: Vec<&str> = Vec::new();
-    if links.is_some() {
-        flags.extend([
-            "--remap-path-prefix=.=exact3",
-            "--remap-path-prefix=/rustc/=/rustc/",
-        ]);
-    }
-    catalogue_flags(&mut flags, catalogue, plan.images);
-    if plan.worlds {
-        flags.extend(["--cfg", "exact_apple_world"]);
-    }
-    if plan.tier2 {
-        flags.extend(["--cfg", TIER2_TEXT]);
-    }
-    if plan.switch_control {
-        flags.extend(["--cfg", "exact_switch_control"]);
-    }
-    // AppKit module packs can reuse an archive across plans. Its settings
-    // callbacks must still match Links.swift when there is no links file.
-    if plan.root_settings {
-        flags.extend(["--cfg", "exact_root_settings"]);
-    }
-    if let Some(links) = links {
-        flags.extend(["--cfg", SELECTS]);
-        for (enabled, flag) in [
-            (plan.button_metrics, "exact_button_metrics"),
-            (plan.wall_clock, "exact_wall_clock"),
-            (plan.select_control, "exact_select_control"),
-            (plan.key_routes, "exact_key_routes"),
-            (plan.bar_menus, "exact_bar_menus"),
-            (plan.arrangement, "exact_arrangement"),
-            (plan.file_picker, "exact_file_input"),
-            (plan.bound_path, "exact_bound_path"),
-            (plan.date_picker, "exact_date_input"),
-            (plan.orientationlock, "exact_orientationlock"),
-            (plan.wakelock, "exact_wakelock"),
-            (plan.uses_no_std(), NO_STD),
-        ] {
-            if enabled {
-                flags.extend(["--cfg", flag]);
-            }
-        }
-        args.push("--config".into());
-        args.push("profile.release.panic=\"abort\"".into());
-        args.push("--config".into());
-        args.push(format!("env.EXACT_CORE_LINKS={links:?}"));
-    }
-    push_rustflags(&mut args, &flags);
-    args
-}
-
-/// Cargo's arguments for the stampable `dev-device` dynamic-core archive (LLP 1242 D2.2):
-/// isolated in `rust-core-dynamic` with `exact_core_dynamic` so per-app core products never
-/// depend on `exact-core-link`, `exact-runner`, or `exact-kernel` (P9).
-fn dynamic_recipe(
-    directory: &str,
-    target: &str,
-    catalogue: &str,
-    piece: &str,
-    extra_cfgs: &[&str],
-) -> Vec<String> {
-    let mut args = core_archive_args(directory, target, piece);
-    args.extend(strings(&["--config", "profile.release.panic=\"abort\""]));
-    let mut flags = vec![
-        "--remap-path-prefix=.=exact3",
-        "--remap-path-prefix=/rustc/=/rustc/",
-    ];
-    for cfg in [
-        SELECTS,
-        DYNAMIC,
-        "exact_bar_menus",
-        "exact_arrangement",
-        "exact_date_input",
-    ] {
-        flags.extend(["--cfg", cfg]);
-    }
-    if !extra_cfgs.contains(&"exact_host_appkit") {
-        flags.extend(["--cfg", "exact_key_routes"]);
-        if catalogue.starts_with("rust-vectors") {
-            flags.extend(["--cfg", "exact_bound_path"]);
-        }
-        flags.extend(["--cfg", "exact_file_input"]);
-        flags.extend(["--cfg", "exact_switch_control"]);
-        flags.extend(["--cfg", "exact_select_control", "--cfg", "exact_wall_clock"]);
-    }
-    catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
-    for &cfg in extra_cfgs {
-        flags.extend(["--cfg", cfg]);
-    }
-    push_rustflags(&mut args, &flags);
-    args
-}
-
-fn dynamic_archive(
-    out: &Path,
-    options: Options,
-    (catalogue, piece): (&str, &str),
-    module_host: bool,
-) -> Result<PathBuf> {
-    let (_, library) = admit(options.development, catalogue, piece)?;
-    let dir = out.join(DYNAMIC_DIRECTORY);
-    let target = catalogue::target(options.simulator);
-    let mut args = dynamic_recipe(archive_path(&dir)?, target, catalogue, piece, &[]);
-    if module_host {
-        args.extend(strings(&[
-            "--features",
-            if piece == "session" {
-                "app-modules,clipboard-writer"
-            } else {
-                "exact-apple-session/app-modules,clipboard-writer"
-            },
-        ]));
-    }
-    let cargo = catalogue::device_cargo(&root(), &dir, &mut args)?;
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    artifact_archive(&messages, library)
-        .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
-}
-
-fn core_directory(out: &Path, tier2: bool) -> PathBuf {
-    out.join(if tier2 { DIRECTORY_TIER2 } else { DIRECTORY })
-}
-
-fn archive_path(path: &Path) -> Result<&str> {
-    path.to_str()
-        .ok_or_else(|| "the core product's output path is not UTF-8".into())
-}
-
-fn core_links(out: &Path, source: &str) -> Result<String> {
-    let path = out.join("core-links.rs");
-    // Cargo tracks this include! by timestamp. Keep an unchanged archive fresh.
-    if fs::read(&path).as_deref().ok() != Some(source.as_bytes()) {
-        fs::write(&path, source).map_err(|e| e.to_string())?;
-    }
-    Ok(archive_path(&path)?.to_owned())
-}
-
-#[cfg(test)]
-pub(super) fn command(
-    out: &Path,
-    options: Options,
-    selected: (&str, &str),
-    product: &Selected,
-) -> Result<(std::process::Command, Vec<String>)> {
-    let plan = product.ios_plan(
-        options.development,
-        (selected.0, catalogue::target(options.simulator), selected.1),
-        false,
-    );
-    archive_command(out, &plan, product.links.as_deref())
-}
-
-/// Shared single-archive Apple Core-product recipe plan (`LLP 1252` D1.2, `P11`).
-#[derive(Clone, Debug)]
-pub struct CoreArchivePlan {
-    pub target: String,
-    pub deployment_target: Option<String>,
-    pub development: bool,
-    pub catalogue: String,
-    pub piece: String,
-    pub images: bool,
-    pub worlds: bool,
-    pub tier2: bool,
-    pub gestures: bool,
-    pub tier2_stress_lab: bool,
-    pub literal_colours: bool,
-    /// Emit DWARF line tables inside the release staticlib so macOS `dsymutil` captures Rust
-    /// symbols before `strip -S -x` strips the shipping executable (`LLP 1258.002` D3).
-    pub debug_info: bool,
-    /// Enable `Host::Appkit` snapshot validation in `apple/src/snapshot.rs` (`LLP 1258.001` D1).
-    pub appkit_host: bool,
-    /// A virtualized AppKit list presents a local WebKit document on the worker.
-    pub mac_reader: bool,
-    pub mac_markdown: bool,
-    /// Swift entry points that need the full session even in the minimal scene catalogue.
-    pub host_requires_std: bool,
-    pub ibex_carrier: bool,
-    pub app_modules: bool,
-    pub app_module_views: bool,
-    pub worker_haptics: bool,
-    pub clipboard_writer: bool,
-    pub wakelock: bool,
-    pub orientationlock: bool,
-    pub bar_menus: bool,
-    pub arrangement: bool,
-    pub key_routes: bool,
-    pub file_picker: bool,
-    pub bound_path: bool,
-    pub date_picker: bool,
-    pub select_control: bool,
-    pub switch_control: bool,
-    pub wall_clock: bool,
-    pub button_metrics: bool,
-    pub root_settings: bool,
-    pub mac_store: Option<PathBuf>,
-    pub mac_store_package: Option<mac_store::Package>,
-    /// Names of app calls routed to the native store.
-    pub mac_store_sources: Vec<String>,
-}
-
-impl CoreArchivePlan {
-    /// The minimal generated session omits styled text, identifier and window entry points.
-    /// Swift link selection and the archive's Rust flags must agree on this ABI.
-    pub fn uses_no_std(&self) -> bool {
-        !self.development
-            && !self.host_requires_std
-            && !self.root_settings
-            && !self.button_metrics
-            && !self.images
-            && !self.worlds
-            && !self.tier2
-            && !self.gestures
-            && !self.ibex_carrier
-            && !self.app_modules
-            && !self.clipboard_writer
-            && self.mac_store.is_none()
-            && self.catalogue == "rust"
-            && self.piece == "session"
-    }
-}
-
-/// Build the exact `cargo rustc` arguments for a single Apple Core-product staticlib
-/// archive (`session`, `shown`, `inputs`, or `transport`), shared by iOS and macOS (`P11`).
-pub fn core_archive_recipe(
-    directory: &str,
-    plan: &CoreArchivePlan,
-    links_path: Option<&str>,
-) -> Result<Vec<String>> {
-    admit(plan.development, &plan.catalogue, &plan.piece)?;
-    if links_path.is_none() && (plan.wakelock || plan.orientationlock) {
-        return Err("Generate per-app links for wakelock or orientationlock.".into());
-    }
-    let mut args = recipe_for_plan(directory, plan, links_path);
-    if plan.debug_info {
-        args.push("--config".into());
-        args.push("profile.release.debug=\"line-tables-only\"".into());
-    }
-    let mut extra_cfgs = Vec::new();
-    if plan.mac_store.is_some() {
-        extra_cfgs.push("exact_mac_store");
-    }
-    if plan.literal_colours {
-        extra_cfgs.push("exact_no_scene_colours");
-    }
-    if plan.appkit_host {
-        extra_cfgs.push("exact_host_appkit");
-        if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
-            extra_cfgs.extend([SELECTS, DYNAMIC]);
-        }
-        if plan.mac_markdown {
-            extra_cfgs.push("exact_mac_markdown");
-        }
-        if plan.mac_reader {
-            extra_cfgs.push("exact_mac_reader");
-        }
-        if plan.piece == "inputs" && plan.app_modules {
-            extra_cfgs.push("exact_mac_modules");
-        }
-        // The inputs archive accepts owned replies from either Mac provider.
-        if plan.piece == "inputs" && (plan.ibex_carrier || plan.mac_store.is_some()) {
-            extra_cfgs.push("exact_mac_calls");
-        }
-    }
-    if !extra_cfgs.is_empty() {
-        let extra = extra_cfgs
-            .iter()
-            .map(|c| format!("'--cfg','{c}'"))
-            .collect::<Vec<_>>()
-            .join(",");
-        if let Some(last) = args
-            .last_mut()
-            .filter(|a| a.starts_with("build.rustflags=["))
-        {
-            let trimmed = last.trim_end_matches(']');
-            *last = format!("{trimmed},{extra}]");
-        } else {
-            args.push("--config".into());
-            args.push(format!("build.rustflags=[{extra}]"));
-        }
-    }
-    Ok(args)
-}
-
-/// Build a stampable dynamic-core staticlib archive for a target (`aarch64-apple-darwin` on macOS)
-/// supporting full scene admission, typography, native hints, images, and vectors (`LLP 1252` D1.3).
-pub fn build_target_dynamic_core_archive(
-    out: &Path,
-    target: &str,
-    deployment_target: Option<&str>,
-) -> Result<PathBuf> {
-    let piece = "inputs";
-    let catalogue = "rust-vectors-admission-images";
-    let (_, library) = admit(true, catalogue, piece)?;
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let directory = out.join(DYNAMIC_DIRECTORY);
-    let mut cfgs = vec!["exact_no_scene_colours"];
-    if target.ends_with("-darwin") {
-        cfgs.extend(["exact_host_appkit", "exact_mac_markdown"]);
-    }
-    let mut args = dynamic_recipe(archive_path(&directory)?, target, catalogue, piece, &cfgs);
-    let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
-    if let Some(deploy) = deployment_target {
-        cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
-    }
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    artifact_archive(&messages, library)
-        .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
-}
-
-/// Compile one Apple Core-product staticlib archive for `plan` (e.g. `aarch64-apple-darwin`
-/// on macOS) and return the path Cargo emitted (`LLP 1252` D1.2, `P11`).
-pub fn build_target_core_archive(
-    out: &Path,
-    plan: &CoreArchivePlan,
-    links_source: Option<&str>,
-) -> Result<PathBuf> {
-    archive(out, plan, links_source)
-}
-
-fn archive_command(
-    out: &Path,
-    plan: &CoreArchivePlan,
-    links_source: Option<&str>,
-) -> Result<(std::process::Command, Vec<String>)> {
-    let generated = links_source
-        .map(|source| core_links(out, source))
-        .transpose()?;
-    let directory = core_directory(out, plan.tier2);
-    let mut args = core_archive_recipe(archive_path(&directory)?, plan, generated.as_deref())?;
-    let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
-    if let Some(store) = &plan.mac_store {
-        if let Some(package) = &plan.mac_store_package {
-            package.link(
-                out,
-                &plan.target,
-                plan.deployment_target.as_deref(),
-                &mut cargo,
-                &mut args,
-            )?;
-        }
-        cargo
-            .env("EXACT_MAC_STORE", store)
-            .env("EXACT_MAC_STORE_SOURCES", plan.mac_store_sources.join("\n"));
-    }
-    if let Some(deploy) = &plan.deployment_target {
-        cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
-    }
-    Ok((cargo, args))
-}
-
-fn archive(out: &Path, plan: &CoreArchivePlan, links_source: Option<&str>) -> Result<PathBuf> {
-    let (_, library) = admit(plan.development, &plan.catalogue, &plan.piece)?;
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let (cargo, args) = archive_command(out, plan, links_source)?;
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    artifact_archive(&messages, library)
-        .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
-}
-
-/// The chosen static library, where Cargo's own messages say it wrote it.
-pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
-    let archives = messages
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == library)
-        .filter_map(|row| {
-            let files = row["filenames"].as_array()?;
-            let archive = |path: &&str| Path::new(path).extension().is_some_and(|e| e == "a");
-            files
-                .iter()
-                .filter_map(|path| path.as_str())
-                .find(archive)
-                .map(PathBuf::from)
-        });
-    archives.last()
+/// Bind the wall clock refresh entry to the object that owns this session's engine.
+pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, origin: bool) {
+    let owner = match (origin, worker) {
+        (true, _) => "origin_view",
+        (_, true) => "worker",
+        _ => "session",
+    };
+    let entry = format!("exact_{owner}_refresh_wall_clock");
+    *header += &format!("bool {entry}(void *);\n");
+    *swift += &format!("let refreshSessionWallClock = {entry}\n");
 }
 
 #[cfg(test)]
 #[path = "core_product_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::{command, registered_product};
 
 #[cfg(test)]
 #[path = "menu_hooks_tests.rs"]
@@ -1227,3 +905,15 @@ mod menu_hooks_tests;
 #[cfg(test)]
 #[path = "orientationlock_tests.rs"]
 mod orientationlock_tests;
+
+#[cfg(test)]
+#[path = "audio_tests.rs"]
+mod audio_tests;
+
+#[cfg(test)]
+#[path = "beside_drawing_tests.rs"]
+mod beside_drawing_tests;
+
+#[cfg(test)]
+#[path = "hatches_tests.rs"]
+mod hatches_tests;

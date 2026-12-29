@@ -26,7 +26,7 @@ internal class ExactDialogHost(
     @Suppress("UNUSED_PARAMETER") onCreateSheetNativeViewHost: ((FrameLayout, ExactCanvasView) -> NativeViewHostSlot?)? = null,
     @Suppress("UNUSED_PARAMETER") onSheetLocalScroll: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onCaptureHostFieldFocus: () -> ExactFieldHost.SavedFieldFocus? = { null },
-    @Suppress("UNUSED_PARAMETER") onCaptureHostAxFocus: () -> Long = { 0L },
+    @Suppress("UNUSED_PARAMETER") hostCanvas: () -> ExactCanvasView,
     @Suppress("UNUSED_PARAMETER") onRestoreHostFocus: (ExactFieldHost.SavedFieldFocus?, Long) -> Unit = { _, _ -> },
     @Suppress("UNUSED_PARAMETER") onDrainOwnerAndSettle: ((() -> Unit) -> Unit)? = null,
     @Suppress("UNUSED_PARAMETER") onSurfaceActivityChanged: () -> Unit = {},
@@ -36,11 +36,22 @@ internal class ExactDialogHost(
     fun isDialogOpen(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false
     fun hasDesiredOpenDialog(): Boolean = false
     fun hasOpenDialog(): Boolean = false
+    @Suppress("UNUSED_PARAMETER")
+    fun isExposed(nodeId: Int): Boolean = true
+    @Suppress("UNUSED_PARAMETER")
+    fun leavesEscape(nodeId: Int): Boolean = true
+    @Suppress("UNUSED_PARAMETER")
+    fun depth(nodeId: Int): Int = 0
+    fun topFields(): ExactFieldHost? = null
+    fun topWindow(): android.view.Window? = null
+    fun topCanvas(): ExactCanvasView? = null
     fun applyTail(@Suppress("UNUSED_PARAMETER") buf: ByteBuffer) {}
-    fun sync(@Suppress("UNUSED_PARAMETER") darkMode: Boolean) {}
+    @Suppress("UNUSED_PARAMETER") fun sync(darkMode: Boolean, commands: ByteBuffer?) {}
+    fun onSceneUpdated() {}
     fun layoutFrame() {}
-    fun invalidateCanvases() {}
-    fun onThemeChanged(@Suppress("UNUSED_PARAMETER") darkMode: Boolean) {}
+    fun sheetCanvasFor(@Suppress("UNUSED_PARAMETER") node: SceneNode): ExactCanvasView? = null
+    fun invalidateCanvases(@Suppress("UNUSED_PARAMETER") pictures: List<String> = emptyList()) {}
+    @Suppress("UNUSED_PARAMETER") fun onThemeChanged(darkMode: Boolean, syncingDialogs: Boolean) {}
     fun onPausePredictiveBack() {}
     fun onResumePredictiveBack() {}
     fun cancelPredictiveBackImmediate() {}

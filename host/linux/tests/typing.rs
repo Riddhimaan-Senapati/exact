@@ -181,25 +181,56 @@ fn tab_scrolls_the_focus_into_view() {
     let rows: String = (1..=9)
         .map(|n| format!("      button \"Row {n}\" testId=\"row{n}\" height=30\n"))
         .collect();
-    let source = format!("component App\n  view\n    scroll height=100 testId=\"port\"\n{rows}");
-    let mut host = boot(&source);
-    for _ in 0..9 {
-        tab(&mut host);
+    for border in [
+        "",
+        r#"border-style="solid" border-top-width=4 border-bottom-width=12"#,
+    ] {
+        let source = format!("component App\n  view\n    scroll height=100 {border}\n{rows}");
+        let mut host = boot(&source);
+        for _ in 0..9 {
+            tab(&mut host);
+            let shown = host.presented().unwrap();
+            let row = shown
+                .controls
+                .iter()
+                .find(|c| Some(c.node) == host.focus())
+                .unwrap();
+            assert_eq!(row.rect.intersect(row.clip), row.rect, "{row:?}");
+        }
+        assert_eq!(focused(&host), "row9");
+        let offset = |host: &Host| host.presented().unwrap().scrollers[0].offset;
+        assert_eq!(offset(&host), 170.);
+        strike(&mut host, HOME);
+        assert_eq!(offset(&host), 0.);
+        strike(&mut host, PAGE_DOWN);
+        assert_eq!(offset(&host), 82.);
+        host.wheel(20., 50., 500.).unwrap();
+        host.frame().unwrap();
+        assert_eq!(offset(&host), 170.);
     }
-    assert_eq!(focused(&host), "row9");
-    let shown = host.presented().unwrap();
-    let port = shown.scrollers[0];
-    let row = shown
-        .controls
-        .iter()
-        .find(|c| Some(c.node) == host.focus())
-        .unwrap();
-    assert!(port.offset > 0.0, "the scroller moved: {port:?}");
-    assert_eq!(
-        row.rect.intersect(port.port),
-        row.rect,
-        "the focus is in the port"
+}
+
+#[test]
+fn seeded_a_stop_taller_than_the_page_shows_its_start() {
+    let mut host = boot(
+        r#"component App
+  view
+    scroll height=100
+      button "First" height=30
+      button "Tall" height=300
+      button "Last" height=30
+"#,
     );
+    let mut offsets = Vec::new();
+    for back in [false, false, false, true] {
+        if back {
+            chord(&mut host, SHIFT, TAB);
+        } else {
+            tab(&mut host);
+        }
+        offsets.push(host.presented().unwrap().scrollers[0].offset);
+    }
+    assert_eq!(offsets, [0., 30., 260., 30.]);
 }
 
 #[test]
@@ -268,7 +299,7 @@ fn a_field_keeps_its_typing_from_a_plain_chord_and_not_from_a_control_chord() {
 
 #[test]
 fn a_chord_is_its_modifiers_exactly_and_a_held_one_presses_once() {
-    let mut host = boot(FORM);
+    let mut host = boot(&FORM.replace("Control+S", "Mod+S"));
     host.key_down(CONTROL, false).unwrap();
     host.key_down(SHIFT, false).unwrap();
     strike(&mut host, S);
@@ -378,6 +409,38 @@ fn the_arrows_and_the_paging_keys_scroll_and_move_no_focus() {
 }
 
 #[test]
+fn scroll_keys_skip_clipped_and_inert_panes_and_respect_direct_focus() {
+    let mut host = boot(
+        r#"component App
+  view
+    row width=300 height=100
+      scroll position="absolute" top=400 width=100 height=100
+        text "Offscreen" height=140
+      scroll inert=true width=100 height=100
+        text "Inert" height=140
+      scroll width=100 height=100
+        text "First" height=140
+      scroll tabindex=0 testId="last" width=100 height=100
+        text "Last" height=300
+"#,
+    );
+    let offsets = |h: &Host| {
+        let ports = &h.presented().unwrap().scrollers;
+        ports.iter().map(|s| s.offset).collect::<Vec<_>>()
+    };
+    strike(&mut host, END);
+    assert_eq!(offsets(&host), [0., 0., 40., 0.]);
+    strike(&mut host, HOME);
+    assert_eq!(tab(&mut host), "last");
+    for _ in 0..2 {
+        strike(&mut host, END);
+        assert_eq!(offsets(&host), [0., 0., 0., 200.]);
+    }
+}
+
+// With `native-fields` the window's editor draws the caret.
+#[cfg(not(feature = "native-fields"))]
+#[test]
 fn a_focused_field_shows_where_the_next_key_goes() {
     let mut host = boot(FORM);
     focus(&mut host, "note");
@@ -409,4 +472,136 @@ fn a_focused_field_shows_where_the_next_key_goes() {
     host.keys_are(Keys::Keypad(KEYPAD));
     host.frame().unwrap();
     assert_eq!(caret(&host), [0i32; 0]);
+}
+
+// With `native-fields` the window's editor draws the caret.
+#[cfg(not(feature = "native-fields"))]
+#[test]
+fn a_long_field_matches_the_full_line_clipped_at_the_caret() {
+    use exact_linux::frame::{Clip, SQUARE};
+    use exact_linux::paint::{paint, View, INK};
+    use exact_linux::{font, Rect};
+    use std::collections::HashMap;
+
+    let host = support::boot(
+        r#"component App:
+  view:
+    column:
+      input testId="title" aria-label="Title" width=100 height=32
+      input testId="code" aria-label="Code" type="password" width=100 height=32
+"#,
+        (100, 64),
+    );
+    let text = "Wi界é i".repeat(64);
+    let mask = "*".repeat(text.chars().count());
+    for (name, line, top) in [("title", &text, 0), ("code", &mask, 32)] {
+        let id = host.find(name).unwrap();
+        let mut expected = paint(&host.view()).frame;
+        // The 92 inner pixels end with the caret at column 95.
+        let clip = Clip::to(Rect::snap(4., (top + 1) as f32, 92., 30.));
+        let x = 95 - (font::width(line) as i32 + 1);
+        expected.text(line, x, top + 7, 1, clip, INK);
+        let caret = Rect::snap(95., (top + 8) as f32, 1., 16.);
+        expected.fill(caret, SQUARE, clip, INK);
+        let actual = paint(&View {
+            typed: &HashMap::from([(id, text.clone())]),
+            caret: Some(id),
+            ..host.view()
+        });
+        assert!(
+            actual.frame == expected,
+            "{name} differs from the clipped line"
+        );
+    }
+}
+
+#[test]
+fn editing_a_shortcut_list_keeps_chords_separated_by_whitespace() {
+    let source = FORM.replace("aria-keyshortcuts=\"Control+S\"", "aria-keyshortcuts=name");
+    let mut host = boot(&source);
+    host.enter(host.find("name").unwrap(), "Mod+H\u{a0}Mod+S\u{b}/".into())
+        .unwrap();
+    host.frame().unwrap();
+    chord(&mut host, CONTROL, S);
+    assert_eq!(text(&host, "log"), "save;");
+}
+
+#[test]
+fn computed_shortcuts_ignore_bad_chords_and_keep_the_rest_of_the_list() {
+    let source = FORM
+        .replace(
+            "state log",
+            "state keys = \"FooMod+K  Shift+Ctrl+Mod+K Mod+Control+H Mod+ Shift+Mod  + Mod++ Mod+Plus Shift+Mod+Control Shift+Mod+Mod+K Mod+S /\"\n  state log",
+        )
+        .replace("aria-keyshortcuts=\"Control+S\"", "aria-keyshortcuts=keys");
+    let mut host = boot(&source);
+    let save = host
+        .companion()
+        .nodes
+        .values()
+        .find(|m| m.test_id.as_deref() == Some("save"))
+        .unwrap();
+    assert_eq!(
+        save.aria_keyshortcuts.as_deref(),
+        Some("+ Control++ Control+Plus Shift+Control+Control Shift+Control+Control+K Control+S /")
+    );
+    chord(&mut host, CONTROL, H);
+    assert_eq!(text(&host, "log"), "");
+    chord(&mut host, CONTROL, S);
+    assert_eq!(text(&host, "log"), "save;");
+}
+
+#[test]
+fn typing_stops_at_a_fields_maxlength() {
+    let page = r#"component App
+  state name = ""
+  state inputs = 0
+  action rename(v: string)
+    name = v
+    inputs = inputs + 1
+  view
+    column gap=4 padding=8
+      input value=name input=rename maxlength=3 aria-label="Name" testId="name"
+      input maxlength=3 aria-label="Free" testId="free"
+      input type="number" maxlength=1 aria-label="Count" testId="count"
+      text name testId="shown"
+      text `${inputs}` testId="inputs"
+"#;
+    let mut host = boot(page);
+    focus(&mut host, "name");
+    for code in [H, I, D, S, Z] {
+        strike(&mut host, code);
+    }
+    assert_eq!(text(&host, "shown"), "hid");
+    assert_eq!(
+        text(&host, "inputs"),
+        "3",
+        "a key that does not fit sends no input"
+    );
+    strike(&mut host, BACKSPACE);
+    strike(&mut host, Z);
+    assert_eq!(
+        text(&host, "shown"),
+        "hiz",
+        "a deleted character makes room again"
+    );
+    focus(&mut host, "free");
+    for code in [H, I, D, S] {
+        strike(&mut host, code);
+    }
+    let free = host.find("free").unwrap();
+    assert_eq!(
+        host.field_text(free),
+        "hid",
+        "a field no handler reads keeps the limit too"
+    );
+    focus(&mut host, "count");
+    strike(&mut host, ONE);
+    strike(&mut host, ONE);
+    let count = host.find("count").unwrap();
+    assert_eq!(
+        host.field_text(count),
+        "11",
+        "HTML gives a number field no maxlength"
+    );
 }

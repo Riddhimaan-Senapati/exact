@@ -15,10 +15,16 @@ pub(super) enum Setting {
     Live { slots: BTreeMap<String, String> },
 }
 
-pub(super) fn setting(root: &Path) -> Result<Option<Setting>, String> {
-    contract::Manifest::read(root)?
-        .json
-        .pointer("/host/linux/updates")
+pub(super) fn setting(root: &Path, plan: &exact_plan::Plan) -> Result<Option<Setting>, String> {
+    let manifest = contract::Manifest::read(root)?;
+    let setting = manifest.json.pointer("/host/linux/updates");
+    if setting.is_some() && api::providers::reminders(plan) {
+        return Err(
+            "To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit host.linux.updates from app.json."
+                .into(),
+        );
+    }
+    setting
         .map(|value| Setting::deserialize(value).map_err(|e| format!("host.linux.updates: {e}")))
         .transpose()
 }
@@ -34,10 +40,11 @@ const NATIVE: &str = "linux-native.json";
 impl Setting {
     pub(super) fn prepare(
         self,
-        root: &Path,
+        map: &contract::SourceMap,
         plan: &exact_plan::Plan,
         release: Option<api::delivery::Release<'_>>,
-    ) -> Result<(api::App, Package), String> {
+    ) -> Result<(api::App, Package), api::Refusals> {
+        let root = map.compiled_app_root();
         let mut data = Vec::new();
         fs::File::open(root.join("delivery.json"))
             .and_then(|file| {
@@ -90,7 +97,7 @@ impl Setting {
                     build_number: None,
                 })
             });
-            let (app, _) = ordinary(root, plan, false, identity)?;
+            let (app, _) = ordinary(map, plan, false, identity)?;
             if boot.domain != app.id {
                 return Err("Match delivery.json to app.id.".into());
             }
@@ -134,7 +141,7 @@ impl Setting {
                     .collect::<Vec<_>>(),
             )?,
         };
-        let bytes = api::encode(&app, plan)?;
+        let bytes = api::encode_update(&app, plan)?;
         let embedded = package::blob(&bytes);
         let provider = app.provider(plan);
         if boot.target == "linux" {

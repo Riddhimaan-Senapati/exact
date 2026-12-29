@@ -12,6 +12,11 @@ const _: &str = include_str!("../ratchets/turn_leaves.toml");
 #[path = "support/records.rs"]
 mod recorded;
 use std::path::Path;
+#[path = "support/activation.rs"]
+mod activation;
+#[path = "support/forms.rs"]
+mod forms;
+
 #[test]
 fn turn_fixture_publications() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -32,7 +37,7 @@ fn turn_fixture_publications() {
                 fragment: None,
             });
             assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-            let html = std::fs::read_to_string(dest.join("index.html")).unwrap();
+            let html = activation::document(&dest, "index.html");
             assert_eq!(html.contains("r.turnWork=$work;"), development);
         }
     }
@@ -91,17 +96,20 @@ fn turn_mechanisms_are_priced() {
     let scopes = concat!(
         include_str!("../src/binding-scopes.js"),
         include_str!("../src/scope-retire.js")
-    )
-    .replace("/*scope.entry.retired*/", "");
-    for (name, helper) in [
-        ("turn_derives", include_str!("../src/derive.js")),
-        ("turn_bindings", include_str!("../src/bindings.js")),
-        ("turn_scopes", scopes.as_str()),
-        ("turn_members", include_str!("../src/binding-members.js")),
-        ("turn_equality", include_str!("../src/cache-equal.js")),
-        ("turn_numbers", numbers.as_str()),
-        ("turn_leaves", include_str!("../src/leaf-updates.js")),
+    );
+    let members = include_str!("../src/binding-members.js");
+    let cache = ["region", "region-cache", "derives"];
+    for (name, helper, on) in [
+        ("turn_derives", include_str!("../src/derive.js"), &[][..]),
+        ("turn_bindings", include_str!("../src/bindings.js"), &cache),
+        ("turn_scopes", scopes, &["locals"]),
+        ("turn_members", members, &["locals"]),
+        ("turn_members", members, &[]),
+        ("turn_equality", include_str!("../src/cache-equal.js"), &[]),
+        ("turn_numbers", numbers.as_str(), &[]),
+        ("turn_leaves", include_str!("../src/leaf-updates.js"), &[]),
     ] {
+        let helper = forms::form(helper, on);
         let raw = helper.len();
         let brotli = compressed(helper.as_bytes());
         println!("TURN_HELPER={name}: {raw}/{brotli}");

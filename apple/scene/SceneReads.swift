@@ -3,6 +3,7 @@ import Foundation
 final class Revision: SceneRevision {
   let raw: UnsafeMutableRawPointer
   var header: ExactSceneHeader { exact_revision_header(raw).pointee }
+  var tableMask: UInt64 { sceneTableMask(exact_revision_header(raw).pointee.tables) }
   init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
   #if CANVAS
     private var combined: CanvasFrame?
@@ -62,6 +63,16 @@ final class Snapshot {
 
   #if os(macOS)
     var hiddenRoots = Set<UInt32>()
+    var seenTables: UInt64 = ~0
+    @inline(__always) func hasTable(_ table: SceneTable) -> Bool {
+      seenTables & (1 << min(table.rawValue, 63)) != 0
+    }
+
+    @inline(__always) func withChildren<R>(_ id: UInt32, _ body: (UnsafeBufferPointer<UInt32>) -> R)
+      -> R
+    {
+      body(slice { exact_snapshot_children(raw, id, $0) })
+    }
   #endif
   #if SNAP || os(macOS)
     private(set) var snapAreas = SnapAreas()
@@ -91,9 +102,13 @@ final class Snapshot {
     Array(slice { exact_snapshot_order(raw, $0) })
   }
   var hasModal: Bool { exact_snapshot_has_modal(raw) }
-  func scrollExtent(_ id: UInt32) -> CGSize {
+  func scrollExtent(_ id: UInt32, inset: CGFloat = 0) -> CGSize {
     var (w, h): (Float, Float) = (0, 0)
-    exact_snapshot_scroll_extent(raw, id, &w, &h)
+    #if SCROLL && BOX_PAINT
+      exact_snapshot_scroll_extent_inset(raw, id, Float(inset), &w, &h)
+    #else
+      exact_snapshot_scroll_extent(raw, id, &w, &h)
+    #endif
     return CGSize(width: CGFloat(w), height: CGFloat(h))
   }
   var all: [UInt32] {
@@ -137,6 +152,13 @@ final class Snapshot {
   }
   func text(_ id: UInt32) -> String { stringBytes { exact_snapshot_text(raw, id, $0) } }
   func name(_ id: UInt32) -> String { stringBytes { exact_snapshot_name(raw, id, $0) } }
+  /// An option's label row holds its value and, after a NUL, its accessible name. Without the row
+  /// the text is the value.
+  func option(_ id: UInt32) -> (value: String, name: String?) {
+    guard (row(id, .label) as ExactSceneLabel?) != nil else { return (text(id), nil) }
+    let parts = name(id).split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false)
+    return (String(parts[0]), parts.count > 1 ? String(parts[1]) : nil)
+  }
   func role(_ id: UInt32) -> SceneRole {
     SceneRole(rawValue: exact_snapshot_role(raw, id)) ?? .none
   }
@@ -146,14 +168,17 @@ final class Snapshot {
   }
   func font(_ id: UInt32) -> Float? { exact_snapshot_font(raw, id)?.pointee.size }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
-    exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self).pointee
+    #if os(macOS)
+      guard hasTable(table) else { return nil }
+    #endif
+    return exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self)
+      .pointee
   }
 
   #if APPEARANCE || os(macOS)
-    func baseTier(_ n: ExactSceneNode) -> SceneTier {
-      n.tier { table in
-        table.raisesTier(exact_snapshot_row(raw, table.rawValue, UInt64(n.node)))
-      }
+    var liveTables: UInt64 { sceneLiveTables(exact_snapshot_header(raw)) }
+    func baseTier(_ n: ExactSceneNode, _ tables: UInt64) -> SceneTier {
+      n.tier(activeTables: tables) { exact_snapshot_row(raw, $0.rawValue, UInt64(n.node)) }
     }
   #endif
 }

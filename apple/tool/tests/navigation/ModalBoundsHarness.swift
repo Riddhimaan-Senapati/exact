@@ -1,159 +1,6 @@
 import Foundation
 import UIKit
 
-enum ScenePresentation: UInt32 {
-  case push = 0
-  case sheet = 1
-  case fullscreen = 2
-  case inspector = 4
-}
-final class DraggingSheet: UINavigationController {
-  var dragging = true
-  override var isBeingDismissed: Bool { dragging || super.isBeingDismissed }
-}
-enum SceneTable: UInt32 { case paintorder = 1 }
-
-struct ExactSceneHeader { var whole: UInt32 = 0 }
-struct ExactSceneEntry {
-  var visit: UInt64 = 0
-  var node: UInt32 = 0
-  var outlet: UInt32 = 0
-  var order: UInt32 = 0
-  var presentation: UInt32 = 0
-  var route: UInt32 = 0
-  var modal_group: UInt32 = 0
-  var column: UInt32 = 0
-  var backGuarded: Bool = false
-  var stackOrder: UInt32 { order }
-}
-
-struct ProbeNode { let generation: UInt32 }
-final class Snapshot {
-  var generation: UInt32 = 1
-  func node(_ id: UInt32) -> ProbeNode? { ProbeNode(generation: generation) }
-  var header = ExactSceneHeader()
-  var all: [UInt32] = []
-  var entries: [ExactSceneEntry] = []
-  func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
-}
-
-struct ExactContentOwnerId {
-  let node: UInt32
-  let generation: UInt32
-}
-
-func exact_session_attach_inspector(
-  _ raw: UnsafeMutableRawPointer?, _ visit: UInt64, _ id: ExactContentOwnerId, _ attached: Bool
-) -> Int32 { 0 }
-
-final class BoundsRecorder {
-  var calls: [(group: UInt32, width: Float, height: Float)] = []
-  var returnStatus: Int32 = 1
-  var backs = 0
-}
-
-func exact_session_set_modal_bounds(
-  _ raw: UnsafeMutableRawPointer?, _ group: UInt32, _ width: Float, _ height: Float
-) -> Int32 {
-  guard let raw else { return -1 }
-  let rec = Unmanaged<BoundsRecorder>.fromOpaque(raw).takeUnretainedValue()
-  rec.calls.append((group, width, height))
-  return rec.returnStatus
-}
-func exact_session_dismiss_modal(_ raw: UnsafeMutableRawPointer?, _ visit: UInt64, _ count: UInt32)
-  -> Bool
-{ true }
-func exact_session_back(_ raw: UnsafeMutableRawPointer?) -> Bool {
-  guard let raw else { return false }
-  Unmanaged<BoundsRecorder>.fromOpaque(raw).takeUnretainedValue().backs += 1
-  return true
-}
-
-@MainActor @inline(__always)
-func layoutSearchPanes(_ host: SessionView) {}
-func searchSidebar(_ host: SessionView, _ outlet: UInt32, _ frame: CGRect) -> CGRect { frame }
-func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {
-  if let c = content as? SceneContent { view.sceneContentDidLayout(c) }
-}
-@MainActor @inline(__always)
-func scheduleModalBoundsSyncHook(_ view: SessionView) {
-  view.scheduleModalBoundsSync()
-}
-@MainActor @inline(__always)
-func isRefreshControlHook(_: SessionView, _ view: UIView) -> Bool {
-  view is UIRefreshControl
-}
-@MainActor
-func routeInitialDetent(_: SessionView, _ route: UInt32)
-  -> UISheetPresentationController.Detent.Identifier?
-{ route == 5 ? .large : nil }
-
-final class SessionView: UIView {
-  var reportedColumns: [CGRect] = []
-  var splitSpecs: [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] = [:]
-  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { splitSpecs }
-  var session: UnsafeMutableRawPointer?
-  var snapshot: Snapshot?
-  var views: [UInt32: UIView] = [:]
-  var layers: [UInt32: CALayer] = [:]
-  var navigation: [UInt32: UINavigationController] = [:]
-  var controllers: [UInt64: UIViewController] = [:]
-  let modals = ModalChain()
-  var paintProbe = InspectorPaintProbe()
-  var routeDetents: [UInt32: [UISheetPresentationController.Detent]] = [:]
-  var entryByNode: [UInt32: ExactSceneEntry] = [:]
-  var installing = false
-  var departingLayers: Set<CALayer> = []
-  var pendingPops: [UInt32: UIViewController] = [:]
-  var pendingModalPops: Set<UInt32> = []
-  var pendingBarHidden: [UInt32: Bool] = [:]
-  var pendingModalBarHidden: [UInt32: Bool] = [:]
-  var interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:]
-  var interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:]
-  var interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:]
-  var interactiveChromeCoords: [ObjectIdentifier: ObjectIdentifier] = [:]
-  var interactiveDriver: UIPercentDrivenInteractiveTransition?
-  var interactiveAnimator: InteractivePopAnimator?
-  var takeCount = 0
-  var refused: String?
-
-  func take() { takeCount += 1 }
-  var posts = 0
-  func runPosted() { posts += 1 }
-  func sessionError() -> String { "err" }
-  func refuse(_ msg: String) { refused = msg }
-  func worked(_ name: String, _ id: UInt32) {}
-  func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
-  func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
-  func accessibleContent(_ root: UInt32?) -> [Any] { [] }
-  func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController
-    .Detent]?
-  { route == 5 ? [.medium(), .large()] : nil }
-  func publishWindowActivity() {}
-  func drainWindowIntents() {}
-  var split: SplitHost?
-  func syncSplitColumns(
-    _ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush: Bool,
-    _ build: (ExactSceneEntry) -> UIViewController,
-    _ makeNav: (UInt32) -> UINavigationController
-  ) -> Bool {
-    split?.syncColumns(
-      self, outlet: outlet, entries: entries, animatePush: animatePush, buildController: build,
-      makeNavController: makeNav)
-      ?? false
-  }
-  var columns = 1
-  func splitColumnCount(_ outlet: UInt32) -> Int { columns }
-  func layoutSplitColumns(_ outlet: UInt32) {}
-  var secondary: UINavigationController?
-  func splitColumnNavs() -> [UINavigationController] { secondary.map { [$0] } ?? [] }
-  func splitColumnOwner(_ nav: UINavigationController) -> (outlet: UInt32, column: UInt32)? {
-    nav === secondary ? (100, 1) : nil
-  }
-  func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
-  func teardownSplitColumns(_ outlet: UInt32) {}
-}
-
 @main
 final class ProbeAppDelegate: UIResponder, UIApplicationDelegate {
   func application(
@@ -274,6 +121,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let attached = syncInspector(host, snap.entries)
         check(attached == info.visit && !split.isCollapsed, "missing initial inspector")
         let panel = host.controllers[info.visit]
+        var pending = info
+        pending.modal_group = sheet.modal_group
+        check(
+          routePresentationOwner(host, pending, false, requireTop: false) === panel,
+          "inspector lost its child before the column was acknowledged")
         func checkMaterial() {
           host.checkInspectorPaint(info, check)
           check(
@@ -340,7 +192,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
           "lost detail or inspector on expansion")
         checkOrder()
         checkMaterial()
-        host.checkInspectorTransfer(info, check)
+        await host.checkInspectorTransfer(info, check) { await waitUntil($0) }
         // A later reconciliation can hide a second presentation.
         _ = split.delegate?.splitViewController?(
           split, topColumnForCollapsingToProposedTopColumn: .secondary)
@@ -350,7 +202,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         check(
           panel?.view.backgroundColor == .secondarySystemGroupedBackground
             && panel?.view.isOpaque == false, "second handoff lost sheet appearance")
-        let sidebar = UINavigationController(rootViewController: UIViewController())
+        let sidebar = ReenteringSidebar(rootViewController: UIViewController())
         parent.addChild(sidebar)
         host.addSubview(sidebar.view)
         sidebar.didMove(toParent: parent)
@@ -359,9 +211,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         func pair(_ frames: [CGRect]) -> Bool {
           shareSplitColumns(sidebar, nav, frames)
         }
+        var keptParent = false
+        sidebar.onRemoval = {
+          keptParent = pair([leading, trailing]) && sidebar.parent === parent
+        }
         check(
           pair([leading, trailing]) && split.viewController(for: .primary) === sidebar,
           "sidebar outside inspector split")
+        check(
+          keptParent && sidebar.onRemoval == nil && sidebar.parent === split,
+          "sidebar lost its parent during nested layout")
         check(
           !pair([leading, trailing.offsetBy(dx: 1, dy: 0)]) && sidebar.parent === parent
             && sidebar.view.superview === host, "split crossed hinge")
@@ -485,6 +344,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         columns.teardownSecondaryColumns(outlet: 100)
 
         sidebar.setViewControllers([pages[0]], animated: false)
+        host.checkDetailEditor(home, pages[0], check)
         host.checkEmptyDetail(home, detail, leading, trailing, check)
       } else {
         failures.append("requires iOS 26")
@@ -492,15 +352,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       writeReport(failures: failures)
       return
     }
+    let detail = ExactSceneEntry(visit: 4, node: 40, outlet: 100, order: 1)
+    let next = ExactSceneEntry(visit: 5, node: 50, outlet: 100, order: 2)
     if shouldRun("push") && !shouldRun("present") {
       let snap = Snapshot()
-      let detail = ExactSceneEntry(visit: 4, node: 40, outlet: 100, order: 1)
       var secondary = detail
       secondary.column = 1
       check(!SessionView.changesNavigation(from: detail, to: detail), "unchanged visit moved")
       check(SessionView.changesNavigation(from: secondary, to: detail), "missed collapse")
       check(SessionView.changesNavigation(from: detail, to: secondary), "missed expansion")
-      let next = ExactSceneEntry(visit: 5, node: 50, outlet: 100, order: 2)
       host.snapshot = snap
       snap.all = [100, 10, 40, 50]
       func install(_ stack: [ExactSceneEntry]) {
@@ -511,8 +371,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       install([home])
       let nav = host.navigation[100]!
       check(nav.transitionCoordinator == nil, "initial installation animated")
+      check(nav.isNavigationBarHidden, "an empty navigation bar displaced the root page")
       host.columns = 2
       install([home, detail])
+      check(!nav.isNavigationBarHidden, "the detail page lost its Back button")
       check(nav.transitionCoordinator == nil, "split collapse animated an existing detail")
       _ = await waitUntil { nav.transitionCoordinator == nil }
       host.columns = 1
@@ -626,8 +488,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
     if shouldRun("interactive") && !shouldRun("present") {
       let snap = Snapshot()
-      let detail = ExactSceneEntry(visit: 4, node: 40, outlet: 100, order: 1)
-      let next = ExactSceneEntry(visit: 5, node: 50, outlet: 100, order: 2)
       host.snapshot = snap
       snap.all = [100, 10, 20, 40, 50]
       func syncInstall(_ stack: [ExactSceneEntry]) {
@@ -678,6 +538,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         "cancelled interactive swipe failed (count=\(nav.viewControllers.count), posts=\(host.posts), refused=\(host.refused ?? "nil"))"
       )
 
+      check(!nav.isNavigationBarHidden, "cancelling Back hid the detail bar")
       // 2. Unchanged stack with concurrent revision during drag, then FINISH -> 1 Back, no snap-back.
       await startInteractivePop(nav, progress: 0.65)
       UIView.performWithoutAnimation { try! host.presentEntries(animatePush: true) }
@@ -700,6 +561,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         "completed interactive swipe failed (count=\(nav.viewControllers.count), posts=\(host.posts), refused=\(host.refused ?? "nil"))"
       )
 
+      check(nav.isNavigationBarHidden, "finishing Back left an empty bar on the root")
       // 3. Divergent push during drag, then CANCEL -> reconciles to [home, detail, next], 0 Backs.
       host.posts = 0
       syncInstall([home, detail])
@@ -783,8 +645,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
           && host.interactiveDivergedNavs.isEmpty,
         "modal presented during interactive swipe failed (posts=\(host.posts), mainCount=\(nav.viewControllers.count), modalUp=\(host.modals.navigation[2]?.presentingViewController != nil), refused=\(host.refused ?? "nil"))"
       )
+      let retiring = host.modals.navigation[2]
       syncInstall([home, detail])
-      _ = await waitUntil(timeoutMs: 1000) { host.modals.navigation[2] == nil }
+      let detached = await waitUntil { retiring?.viewIfLoaded?.window == nil }
+      check(detached && host.modals.navigation[2] == nil, "sheet still attached before next swipe")
       await drainPendingMainTurns()
 
       // 6. Concurrent route removal at mid-swipe retains .from content through transition completion/cancellation.
@@ -974,8 +838,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
     if shouldRun("pop") && !shouldRun("present") {
       let snap = Snapshot()
-      let detail = ExactSceneEntry(visit: 4, node: 40, outlet: 100, order: 1)
-      let next = ExactSceneEntry(visit: 5, node: 50, outlet: 100, order: 2)
       let other = ExactSceneEntry(visit: 6, node: 60, outlet: 100, order: 2)
       let extra = ExactSceneEntry(visit: 7, node: 70, outlet: 100, order: 3)
       let sheetDetail = ExactSceneEntry(
@@ -983,30 +845,30 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         presentation: ScenePresentation.sheet.rawValue, route: 4, modal_group: 2, column: 0)
       host.snapshot = snap
       snap.all = [100, 10, 20, 40, 50, 60, 70, 80]
-      func applyStack(
+      @discardableResult func applyStack(
         _ stack: [ExactSceneEntry], removed: Set<UInt64> = [],
         replacing old: [ExactSceneEntry] = [],
         animate: Bool = true, retireCheck: (() -> Void)? = nil, beforeFinish: (() -> Void)? = nil
-      ) {
+      ) -> Bool {
         snap.entries = stack
         host.entryByNode = Dictionary(uniqueKeysWithValues: stack.map { ($0.node, $0) })
         host.retainDepartingLayers(
           removed, replacing: old, with: snap,
           animated: animate && !UIAccessibility.isReduceMotionEnabled)
         retireCheck?()
-        if animate {
-          UIView.performWithoutAnimation { try! host.presentEntries(animatePush: true) }
+        var retained = false
+        func finish() {
+          retained = !host.departingLayers.isEmpty
           beforeFinish?()
           host.departingLayers.removeAll()
           host.finishPendingPops()
-        } else {
-          UIView.performWithoutAnimation {
-            try! host.presentEntries(animatePush: false)
-            beforeFinish?()
-            host.departingLayers.removeAll()
-            host.finishPendingPops()
-          }
         }
+        UIView.performWithoutAnimation {
+          try! host.presentEntries(animatePush: animate)
+          if !animate { finish() }
+        }
+        if animate { finish() }
+        return retained
       }
 
       // Initial install stays synchronous and keeps interactivePopGestureRecognizer enabled.
@@ -1023,10 +885,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       check(
         nav.transitionCoordinator == nil && nav.viewControllers.count == 3,
         "multi-route install animated")
-      var replacementRetained = true
-      applyStack([home, detail, other], removed: [next.visit]) {
-        replacementRetained = !host.departingLayers.isEmpty
-      }
+      let replacementRetained = applyStack([home, detail, other], removed: [next.visit])
       check(!replacementRetained, "replacement retained departingLayers unexpectedly")
       check(
         nav.transitionCoordinator == nil && nav.viewControllers.count == 3
@@ -1039,10 +898,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       check(
         nav.transitionCoordinator == nil && nav.viewControllers.count == 4,
         "suppressed push animated")
-      var suppressedRetained = true
-      applyStack([home, detail, other], removed: [extra.visit], animate: false) {
-        suppressedRetained = !host.departingLayers.isEmpty
-      }
+      let suppressedRetained = applyStack(
+        [home, detail, other], removed: [extra.visit], animate: false)
       check(
         !suppressedRetained, "performWithoutAnimation pop retained departingLayers unexpectedly")
       check(
@@ -1052,10 +909,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
       // Multi-route pop stays synchronous and does not retain layers.
       applyStack([home, detail, other, extra], animate: false)
-      var multiPopRetained = true
-      applyStack([home, detail], removed: [other.visit, extra.visit]) {
-        multiPopRetained = !host.departingLayers.isEmpty
-      }
+      let multiPopRetained = applyStack([home, detail], removed: [other.visit, extra.visit])
       check(!multiPopRetained, "multi-route pop retained departingLayers unexpectedly")
       check(
         nav.transitionCoordinator == nil && nav.viewControllers.count == 2,
@@ -1102,19 +956,20 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         "pop failed to settle cleanly"
       )
 
-      // UIKit-driven pop (swipe-back / native Back) fires didShow -> postBack cleanly, and
-      // the following revision does not animate a second pop.
+      // Publish the destination while UIKit is still sliding the detail away.
       nav.popViewController(animated: true)
-      _ = await waitUntil { nav.transitionCoordinator == nil && host.posts == 1 }
+      nav.view.layoutIfNeeded()
+      let slide = nav.transitionCoordinator
+      check(slide != nil && host.posts == 1, "Back waited for the slide to end")
+      let retained = applyStack([home], removed: [detail.visit])
+      check(retained, "native Back lost the departing page")
       check(
-        host.posts == 1 && host.refused == nil,
-        "UIKit-driven pop failed to postBack cleanly (posts=\(host.posts), refused=\(host.refused ?? "nil"))"
-      )
-      applyStack([home], removed: [detail.visit])
+        nav.transitionCoordinator === slide && nav.viewControllers.count == 1,
+        "revision during UIKit-driven pop replaced the transition")
+      let finished = await waitUntil { nav.transitionCoordinator == nil }
       check(
-        nav.transitionCoordinator == nil && nav.viewControllers.count == 1,
-        "revision after UIKit-driven pop started a duplicate transition"
-      )
+        finished && host.posts == 1 && host.refused == nil,
+        "UIKit-driven pop failed to settle with one Back")
 
       // Already-presented modal UINavigationController animates visible single-route push and pop.
       applyStack([home, sheet])
@@ -1141,10 +996,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
           modalNav.transitionCoordinator == nil && modalNav.viewControllers.count == 2,
           "covered modal animated push behind presented controller (coord=\(modalNav.transitionCoordinator != nil), count=\(modalNav.viewControllers.count))"
         )
-        var coveredModalRetained = true
-        applyStack([home, sheet], removed: [sheetDetail.visit]) {
-          coveredModalRetained = !host.departingLayers.isEmpty
-        }
+        let coveredModalRetained = applyStack([home, sheet], removed: [sheetDetail.visit])
         check(
           !coveredModalRetained && modalNav.transitionCoordinator == nil
             && modalNav.viewControllers.count == 1,
@@ -1236,7 +1088,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       snap.entries = [home, sheet]
       host.snapshot = snap
       host.entryByNode = [10: home, 20: sheet]
+      host.routeDetents[sheet.route] = [.medium(), .large()]
       present("sheet")
+      host.routeDetents[sheet.route] = nil
       _ = await waitUntil(timeoutMs: 1200) {
         host.modals.navigation[2]?.viewIfLoaded?.window != nil
           && recorder.calls.contains { $0.group == 2 }
@@ -1244,6 +1098,35 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       await drainPendingMainTurns()
 
       if let nav = host.modals.navigation[2], let vc = host.controllers[2] {
+        if #available(iOS 26, *) {
+          let plain = UIViewController()
+          nav.pushViewController(plain, animated: false)
+          nav.view.layoutIfNeeded()
+          check(
+            (plain.view.backgroundColor?.cgColor.alpha ?? 0) == 0, "UIKit supplied a solid page")
+          nav.popViewController(animated: false)
+          let child = ExactSceneEntry(visit: 4, node: 40, outlet: 100, order: 2, modal_group: 2)
+          host.entryByNode[40] = child
+          let pushed = host.modalEntryController(child)
+          nav.pushViewController(pushed, animated: false)
+          check(pushed.view.backgroundColor == .clear, "pushed page covered the material")
+          nav.popViewController(animated: false)
+          host.controllers[4] = nil
+          host.entryByNode[40] = nil
+          paintInspectorSheet(host, sheet.node)
+          check(vc.view.backgroundColor == .clear, "unpainted sheet covered its material")
+          if let presentation = nav.sheetPresentationController {
+            let partial = vc.view.bounds.height
+            presentation.selectedDetentIdentifier = .large
+            nav.view.layoutIfNeeded()
+            let expanded = await waitUntil { vc.view.bounds.height > partial }
+            check(expanded && vc.view.backgroundColor == .clear, "expansion covered the material")
+            await drainPendingMainTurns()
+          }
+          host.paintProbe.implicit_backgrounds = 0
+          check(!sheetMaterial(host, sheet.node), "explicit default became glass")
+          host.paintProbe.implicit_backgrounds = 3
+        }
         let reference = UINavigationController(rootViewController: UIViewController())
         check(
           nav.modalPresentationStyle == reference.modalPresentationStyle,
@@ -1265,10 +1148,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let takesBeforeNoop = host.takeCount
         let body = CGRect(origin: .zero, size: CGSize(width: vc.view.bounds.width, height: 100))
         let layer = CALayer()
-        for colour in [UIColor.blue, UIColor.yellow] {
+        for colour in [UIColor.systemBackground, UIColor.blue, UIColor.yellow] {
           layer.backgroundColor = colour.cgColor
           applyFitSheetGround(vc.view, body, layer)
           check(vc.view.backgroundColor?.cgColor == colour.cgColor, "stale fit sheet ground")
+          if colour == .systemBackground {
+            nav.pushViewController(UIViewController(), animated: false)
+            nav.popViewController(animated: false)
+            check(vc.view.backgroundColor?.cgColor == colour.cgColor, "lost sheet fill on Back")
+          }
         }
         applyFitSheetGround(vc.view, body.insetBy(dx: 16, dy: 0), layer)
         check(vc.view.backgroundColor == .systemBackground, "inset card painted the sheet")

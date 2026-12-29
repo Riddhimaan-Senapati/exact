@@ -1,8 +1,8 @@
 //! Compare one proposed update to one recovery snapshot (LLP 1209.002.000 D3).
 use crate::directory::Directory;
-use crate::host::{SignedUpdateMetadata, METADATA_JSON_LIMIT};
+use crate::host::{SignedUpdateMetadata, BUNDLE_JSON_LIMIT, METADATA_JSON_LIMIT};
 use crate::{
-    blob_index, check_beta_ota_evolution, check_envelope, encode_hex, record, transfer_blob,
+    check_beta_ota_evolution, check_envelope, encode_hex, record, transfer_blob, validated_blobs,
     verify_blob, verify_head, Blob, BundleManifest, DeliveryBootstrap, Error, EvolutionManifest,
     ReleaseId, Result, Schema,
 };
@@ -11,6 +11,9 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod macos;
+pub use macos::{mac_build, mac_manifest, publish_mac, MAC_TARGET};
 
 #[cfg(unix)]
 mod sets;
@@ -28,21 +31,80 @@ pub struct Comparison {
     pub files: Vec<(PathBuf, Blob)>,
 }
 
-fn bounded(file: File) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    file.take(METADATA_JSON_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > METADATA_JSON_LIMIT {
-        return Err(Error::OversizedMetadata {
-            bytes: bytes.len(),
-            limit: METADATA_JSON_LIMIT,
-        });
+/// The record digest binds the operator's approval to the build whose
+/// evaluator accepts the verified candidate bytes.
+pub trait PlanCheck {
+    fn record_sha256(&self) -> [u8; 32];
+    fn verify(
+        &self,
+        bootstrap_sha256: &str,
+        prior: &[u8],
+        plan: &[u8],
+    ) -> std::result::Result<(), String>;
+}
+
+/// Check the manifest against the recovery plan, the candidate plan and the candidate's
+/// optional app.ibc. Read each asset by its signed digest before passing it to the checker.
+pub type PlanNeeds =
+    fn(&BundleManifest, &[u8], &[u8], Option<&[u8]>) -> std::result::Result<(), String>;
+
+fn check_plan_needs(
+    app: &DeliveryBootstrap,
+    prior: (&Directory, &BundleManifest),
+    next: (&Directory, &BundleManifest),
+    needs: PlanNeeds,
+    build: Option<(&dyn PlanCheck, &str)>,
+) -> Result<()> {
+    if app.target != "ios-arm64" {
+        return Ok(());
     }
-    Ok(bytes)
+    // An app with an origin collection launches from the envelope around its plan.
+    let plan = |(dir, manifest): (&Directory, &BundleManifest)| {
+        let mut names = ["hello.plan", "origin.plan"].into_iter();
+        let name = names.find(|name| manifest.assets.contains_key(*name));
+        name.map(|name| asset(dir, manifest, name)).transpose()
+    };
+    let (prior, plan) = (plan(prior)?, plan(next)?);
+    let ibc = next
+        .1
+        .assets
+        .contains_key("app.ibc")
+        .then(|| asset(next.0, next.1, "app.ibc"))
+        .transpose()?;
+    let prior = prior.unwrap_or_default();
+    if let Some((build, base)) = build {
+        let candidate = plan
+            .as_deref()
+            .filter(|_| next.1.assets.contains_key("hello.plan"))
+            .ok_or_else(|| Error::MissingAsset("hello.plan".into()))?;
+        build.verify(base, &prior, candidate).map_err(invalid)?;
+    }
+    if plan.is_none() && ibc.is_none() {
+        return Ok(());
+    }
+    needs(next.1, &prior, &plan.unwrap_or_default(), ibc.as_deref()).map_err(invalid)
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::Io(io::Error::new(io::ErrorKind::InvalidData, message.into()))
+}
+
+pub fn open_input(path: &Path) -> Result<File> {
+    record::open(path)?.ok_or_else(|| Error::MissingAsset(path.display().to_string()))
+}
+
+fn bounded(file: File, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    match bytes.len() {
+        n if n <= limit => Ok(bytes),
+        _ if limit == BUNDLE_JSON_LIMIT => Err(invalid("release document exceeds 64 MiB")),
+        bytes => Err(Error::OversizedMetadata { bytes, limit }),
+    }
 }
 
 fn input(path: &Path) -> Result<Vec<u8>> {
-    bounded(record::open(path)?.ok_or_else(|| Error::MissingAsset(path.display().to_string()))?)
+    bounded(open_input(path)?, METADATA_JSON_LIMIT)
 }
 
 fn blobs(path: &Path) -> Result<Directory> {
@@ -57,13 +119,17 @@ fn open(dir: &Directory, name: &str) -> Result<File> {
 }
 
 fn evolution(dir: &Directory, m: &BundleManifest) -> Result<EvolutionManifest> {
-    let blob = m
-        .assets
-        .get("evolution.json")
-        .ok_or_else(|| Error::MissingAsset("evolution.json".into()))?;
-    let bytes = bounded(open(dir, &encode_hex(blob.sha256))?)?;
-    verify_blob(&bytes[..], *blob)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(serde_json::from_slice(&asset(dir, m, "evolution.json")?)?)
+}
+
+fn configuration(app: &DeliveryBootstrap) -> crate::host::HostConfig {
+    let v = app.schema_version;
+    let schema = Schema {
+        min_read: v,
+        max_read: v,
+        writes: v,
+    };
+    app.into_host_config(PathBuf::new(), PathBuf::new(), schema, Default::default())
 }
 
 fn authenticate(
@@ -92,19 +158,10 @@ fn historical(
     now: u64,
 ) -> Result<exact_trust::VerifiedOutcome> {
     let issued = match &meta.timestamp {
-        Some(ts) => {
-            exact_trust::parse_timestamp(ts.as_bytes())
-                .map_err(Error::Trust)?
-                .1
-                .issued_at
-        }
-        None => {
-            exact_trust::parse_targets(meta.targets.as_bytes())
-                .map_err(Error::Trust)?
-                .1
-                .issued_at
-        }
-    };
+        Some(ts) => exact_trust::parse_timestamp(ts.as_bytes()).map(|(_, t)| t.issued_at),
+        None => exact_trust::parse_targets(meta.targets.as_bytes()).map(|(_, t)| t.issued_at),
+    }
+    .map_err(Error::Trust)?;
     if issued > now {
         return Err(Error::Schema("recovery snapshot is dated in the future"));
     }
@@ -117,9 +174,7 @@ fn content(
     dest: Option<&Path>,
 ) -> Result<Vec<(PathBuf, Blob)>> {
     let mut files = Vec::new();
-    for blob in
-        blob_index(manifest.assets.iter().map(|(name, b)| (name.as_str(), *b)))?.into_values()
-    {
+    for &blob in validated_blobs(&manifest.assets)? {
         let name = encode_hex(blob.sha256);
         let reader = open(dir, &name)?;
         if let Some(root) = dest {
@@ -186,16 +241,23 @@ fn clock() -> Result<u64> {
         .map_err(|_| Error::Trust(TrustError::ClockUnavailable))
 }
 
-fn linux_package(dir: &Directory, manifest: &BundleManifest) -> Result<Vec<u8>> {
-    let blob = manifest
+fn asset(dir: &Directory, m: &BundleManifest, name: &str) -> Result<Vec<u8>> {
+    let blob = *m
         .assets
-        .get("app.exact")
-        .ok_or_else(|| Error::MissingAsset("app.exact".into()))?;
-    if blob.bytes > crate::host::BUNDLE_JSON_LIMIT as u64 {
+        .get(name)
+        .ok_or_else(|| Error::MissingAsset(name.into()))?;
+    if name == "app.exact" && blob.bytes > BUNDLE_JSON_LIMIT as u64 {
         return Err(Error::Envelope("oversized Linux package".into()));
     }
+    let file = open(dir, &encode_hex(blob.sha256))?;
+    if name == "evolution.json" {
+        let bytes = bounded(file, METADATA_JSON_LIMIT)?;
+        verify_blob(&bytes[..], blob)?;
+        return Ok(bytes);
+    }
+    // Binary assets stream to the manifest length. Do not reserve an unverified size.
     let mut bytes = Vec::new();
-    transfer_blob(open(dir, &encode_hex(blob.sha256))?, *blob, &mut bytes)?;
+    transfer_blob(file, blob, &mut bytes)?;
     Ok(bytes)
 }
 
@@ -207,17 +269,27 @@ pub fn compare(
     candidate: &Path,
     stage: Option<(&str, PathBuf)>,
 ) -> Result<Comparison> {
-    compare_with_linux(bootstrap, recovery, candidate, stage, |_, _, _| {
-        Err("Use a publisher with Linux support.".into())
-    })
+    let linux = "Use a publisher with Linux support.";
+    let needs: PlanNeeds = |_, _, _, _| Ok(());
+    compare_with(
+        bootstrap,
+        recovery,
+        candidate,
+        stage,
+        None,
+        needs,
+        |_, _, _| Err(linux.into()),
+    )
 }
 
-/// Keep GTK decoding in the toolchain that supplies the Linux presenter.
-pub fn compare_with_linux(
+/// Keep plan checks in the toolchain that supplies each host.
+pub fn compare_with(
     bootstrap: &Path,
     recovery: &Path,
     candidate: &Path,
     stage: Option<(&str, PathBuf)>,
+    ios: Option<&dyn PlanCheck>,
+    needs: PlanNeeds,
     validate: impl FnOnce(
         &DeliveryBootstrap,
         (&BundleManifest, &[u8]),
@@ -228,23 +300,18 @@ pub fn compare_with_linux(
     let raw = input(bootstrap)?;
     let (app, _) = DeliveryBootstrap::parse_for_launch(&raw)?;
     let linux = app.target.starts_with("linux-x86_64/");
-    if !linux && !matches!(app.target.as_str(), "ios-arm64" | "android-arm64") {
+    if !linux
+        && !matches!(
+            app.target.as_str(),
+            "ios-arm64" | "android-arm64" | MAC_TARGET
+        )
+    {
         return Err(Error::Envelope(format!(
             "unsupported update target {}",
             app.target
         )));
     }
-    let v = app.schema_version;
-    let config = app.into_host_config(
-        PathBuf::new(),
-        PathBuf::new(),
-        Schema {
-            min_read: v,
-            max_read: v,
-            writes: v,
-        },
-        Default::default(),
-    );
+    let config = configuration(&app);
     let state = config.bootstrap.into_trust_state();
     let prior: SignedUpdateMetadata = serde_json::from_slice(&input(recovery)?)?;
     let verified = historical(&state, &prior, now)?;
@@ -271,6 +338,11 @@ pub fn compare_with_linux(
         (None, m)
     };
     let src = blobs(candidate)?;
+    let base = sha256_bytes(&raw);
+    let bootstrap_sha256 = encode_hex(base);
+    if ios.is_some() && app.target != "ios-arm64" {
+        return Err(invalid("select an iOS bootstrap for --ios-build"));
+    }
     if linux {
         if std::iter::once(id)
             .chain(release)
@@ -282,31 +354,45 @@ pub fn compare_with_linux(
         }
         validate(
             &app,
-            (&old, &linux_package(&source, &old)?),
-            (&new, &linux_package(&src, &new)?),
+            (&old, &asset(&source, &old, "app.exact")?),
+            (&new, &asset(&src, &new, "app.exact")?),
         )
         .map_err(Error::Envelope)?;
+    } else if app.target == MAC_TARGET {
+        for manifest in [&old, &new] {
+            macos::check_files(&app, manifest)?;
+            if manifest.schema.writes != app.schema_version
+                || !manifest.schema.reads(app.schema_version)
+            {
+                return Err(Error::Schema("keep the shipped Mac data schema"));
+            }
+        }
     } else {
         check_data(
-            v,
+            app.schema_version,
             &old,
             &new,
             &evolution(&source, &old)?,
             &evolution(&src, &new)?,
         )?;
+        check_plan_needs(
+            &app,
+            (&source, &old),
+            (&src, &new),
+            needs,
+            ios.map(|build| (build, bootstrap_sha256.as_str())),
+        )?;
     }
 
-    let base = sha256_bytes(&raw);
     let digest = sha256_bytes(manifest_bytes);
-    let comparison = encode_hex(sha256_bytes(
-        &[
-            &base[..],
-            &id.sequence.to_be_bytes(),
-            &id.manifest_sha256,
-            &digest,
-        ]
-        .concat(),
-    ));
+    let mut comp = base.to_vec();
+    comp.extend(id.sequence.to_be_bytes());
+    comp.extend(id.manifest_sha256);
+    comp.extend(digest);
+    if let Some(build) = ios {
+        comp.extend(build.record_sha256());
+    }
+    let comparison = encode_hex(sha256_bytes(&comp));
     let mut files = vec![];
     if let Some((expected, out)) = stage {
         if expected != comparison {
@@ -352,7 +438,7 @@ pub fn compare_with_linux(
         target: app.target,
         recovery: id,
         release,
-        bootstrap_sha256: encode_hex(base),
+        bootstrap_sha256,
         manifest_sha256: encode_hex(digest),
         manifest_bytes: manifest_bytes.len() as u64,
         comparison,

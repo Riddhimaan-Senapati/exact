@@ -5,21 +5,17 @@ import UniformTypeIdentifiers
 private final class LinkDrag: UIDragInteraction {
   let id: UInt32
   let generation: UInt32
-  private var held: NSHashTable<UIDragItem>?
-  private var owner: UInt64 = 0
-  private var epoch: UInt32 = 0
+  private var held: (items: NSHashTable<UIDragItem>, session: UInt64, epoch: UInt32)?
 
   func hold(_ items: [UIDragItem], _ scene: Snapshot) {
     let members = NSHashTable<UIDragItem>(options: [.weakMemory, .objectPointerPersonality])
     for item in items { members.add(item) }
-    held = members
-    owner = scene.header.session
-    epoch = scene.header.generation
+    held = (members, scene.header.session, scene.header.generation)
   }
 
   func carries(_ item: UIDragItem, _ scene: Snapshot) -> Bool {
-    held?.contains(item) == true && owner == scene.header.session
-      && epoch == scene.header.generation
+    held?.items.contains(item) == true && held?.session == scene.header.session
+      && held?.epoch == scene.header.generation
       && scene.node(id)?.generation == generation
   }
 
@@ -35,20 +31,35 @@ private final class LinkDrag: UIDragInteraction {
 func bindDragLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {
   guard view is UIControl else { return }
   let current = view.interactions.first { $0 is LinkDrag } as? LinkDrag
-  guard let node, let scene = host.snapshot,
-    scene.row(node.node, .dragoffer) as ExactSceneDragOffer? != nil
-  else {
-    if let current { view.removeInteraction(current) }
-    return
+  let binding: ExactSceneDragOffer? = node.flatMap { host.snapshot?.row($0.node, .dragoffer) }
+  let sameLink = current?.id == node?.node && current?.generation == node?.generation
+  if binding != nil && sameLink && current?.delegate === host { return }
+  if let current { view.removeInteraction(current) }
+  if let node, binding != nil { view.addInteraction(LinkDrag(host, node)) }
+}
+
+@MainActor
+func linkLiftParameters(_ scene: Snapshot, _ id: UInt32, _ view: UIView) -> UIDragPreviewParameters?
+{
+  guard let window = view.window, let offer: ExactSceneDragOffer = scene.row(id, .dragoffer)
+  else { return nil }
+  let parameters = UIDragPreviewParameters()
+  let style = LinkLiftStyle(offer)
+  let (rect, radius) =
+    style.outline(in: view.bounds, limit: window.bounds.size)
+    ?? (view.bounds, view.layer.cornerRadius)
+  if radius > 0 || rect != view.bounds {
+    parameters.visiblePath = UIBezierPath(roundedRect: rect, cornerRadius: radius)
   }
-  if let current {
-    if current.id == node.node && current.generation == node.generation && current.delegate === host
-    {
-      return
-    }
-    view.removeInteraction(current)
+  switch style.ground {
+  case .automatic: parameters.backgroundColor = view.backgroundColor ?? .clear
+  case .transparent: parameters.backgroundColor = .clear
+  case .background: parameters.backgroundColor = .systemBackground
+  case .grouped: parameters.backgroundColor = .systemGroupedBackground
+  case .secondaryGrouped: parameters.backgroundColor = .secondarySystemGroupedBackground
+  case .tertiaryGrouped: parameters.backgroundColor = .tertiarySystemGroupedBackground
   }
-  view.addInteraction(LinkDrag(host, node))
+  return parameters
 }
 
 extension SessionView: UIDragInteractionDelegate {
@@ -59,7 +70,21 @@ extension SessionView: UIDragInteractionDelegate {
     return linkDragItems(interaction, at: session.location(in: window), session: session)
   }
 
-  func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+  func dragInteraction(
+    _ interaction: UIDragInteraction,
+    sessionIsRestrictedToDraggingApplication session: UIDragSession
+  ) -> Bool {
+    (session.items.first?.localObject as? LocalLinkTransfer)?.confined == true
+  }
+
+  func dragInteraction(
+    _ interaction: UIDragInteraction, sessionAllowsMoveOperation session: UIDragSession
+  ) -> Bool {
+    (session.items.first?.localObject as? LocalLinkTransfer)?.moves == true
+  }
+
+  // The system can also ask for the items without a person who drags them. Only a drag moves.
+  func dragInteraction(_ interaction: UIDragInteraction, sessionDidMove session: UIDragSession) {
     (session.localContext as? LinkLift)?.begin()
   }
 
@@ -67,7 +92,7 @@ extension SessionView: UIDragInteractionDelegate {
     _ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation
   ) {
     (session.items.first?.localObject as? LocalLinkTransfer)?.end()?.finish()
-    (session.localContext as? LinkLift)?.finish()
+    (session.localContext as? LinkLift)?.finish(copied: operation == .copy)
   }
 
   func dragInteraction(
@@ -85,48 +110,17 @@ extension SessionView: UIDragInteractionDelegate {
 
   func linkPreview(_ interaction: UIDragInteraction, _ item: UIDragItem) -> UITargetedDragPreview? {
     guard let drag = interaction as? LinkDrag, let scene = snapshot, drag.carries(item, scene),
-      let view = drag.view, views[drag.id] === view, let window = view.window,
-      !view.bounds.isEmpty, !view.isHidden, let parent = view.superview,
-      let offer: ExactSceneDragOffer = scene.row(drag.id, .dragoffer)
+      let view = drag.view, views[drag.id] === view, let target = linkPreviewTarget(view),
+      let parameters = linkLiftParameters(scene, drag.id, view)
     else { return nil }
-    // Anchor above the scrolling strip, inside its own sheet or route.
-    // UIKit can ask again after scrolling, so convert the live center and axes.
-    var container = parent
-    while !(container.next is UIViewController), let next = container.superview {
-      if next === window { break }
-      container = next
-    }
-    let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-    let center = view.convert(middle, to: container)
-    let x = view.convert(CGPoint(x: middle.x + 1, y: middle.y), to: container)
-    let y = view.convert(CGPoint(x: middle.x, y: middle.y + 1), to: container)
-    let transform = CGAffineTransform(
-      a: x.x - center.x, b: x.y - center.y, c: y.x - center.x, d: y.y - center.y, tx: 0, ty: 0)
-    let determinant = transform.a * transform.d - transform.b * transform.c
-    guard determinant.isFinite, determinant != 0 else { return nil }
-    let target = UIDragPreviewTarget(container: container, center: center, transform: transform)
-    let parameters = UIDragPreviewParameters()
-    let style = LinkLiftStyle(offer)
-    let (rect, radius) =
-      style.outline(in: view.bounds, limit: window.bounds.size)
-      ?? (view.bounds, view.layer.cornerRadius)
-    if radius > 0 || rect != view.bounds {
-      parameters.visiblePath = UIBezierPath(roundedRect: rect, cornerRadius: radius)
-    }
-    switch style.ground {
-    case .automatic: parameters.backgroundColor = view.backgroundColor ?? .clear
-    case .transparent: parameters.backgroundColor = .clear
-    case .background: parameters.backgroundColor = .systemBackground
-    case .grouped: parameters.backgroundColor = .systemGroupedBackground
-    case .secondaryGrouped: parameters.backgroundColor = .secondarySystemGroupedBackground
-    case .tertiaryGrouped: parameters.backgroundColor = .tertiarySystemGroupedBackground
-    }
     return UITargetedDragPreview(view: view, parameters: parameters, target: target)
   }
 
-  func postLinkDrag(_ id: UInt32, _: UInt32, _ kind: SceneNativeEvent, _ scene: Snapshot) {
+  func postLinkDrag(
+    _ id: UInt32, _: UInt32, _ kind: SceneNativeEvent, _ scene: Snapshot, _ value: String
+  ) {
     guard let target = scene.nativeTarget(id) else { return }
-    _ = nativeInput(target, kind)
+    _ = nativeInput(target, kind, value: value)
   }
 
   func linkDragItems(
@@ -149,41 +143,20 @@ extension SessionView: UIDragInteractionDelegate {
 
 extension LinkOffer {
   @MainActor func dragItems() -> [UIDragItem] {
-    if files {
-      return photos.map { photo in
-        let provider = NSItemProvider()
-        provider.suggestedName = photo.name
-        provider.registerFileRepresentation(
-          forTypeIdentifier: photo.type.identifier, fileOptions: [], visibility: .all
-        ) { done in
-          // The system copies the immutable resource for the receiver.
-          done(photo.url, false, nil)
-          return nil
-        }
-        return UIDragItem(itemProvider: provider)
-      }
-    }
+    if files { return linkFileItems(photos) }
     let provider = NSItemProvider()
-    if let document {
-      for type in document.types {
-        provider.registerDataRepresentation(
-          forTypeIdentifier: type.identifier, visibility: .all
-        ) { done in
+    let fallback = document == nil ? html : Data()
+    for type in document?.types ?? (fallback.isEmpty ? [] : [.html]) {
+      provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) {
+        [document] done in
+        if let document {
           DispatchQueue.global(qos: .userInitiated).async {
-            if let data = document.render(type) {
-              done(data, nil)
-            } else {
-              done(nil, CocoaError(.fileWriteUnknown))
-            }
+            let data = document.render(type)
+            done(data, data == nil ? CocoaError(.fileWriteUnknown) : nil)
           }
-          return nil
+        } else {
+          done(fallback, nil)
         }
-      }
-    } else if !html.isEmpty {
-      provider.registerDataRepresentation(
-        forTypeIdentifier: UTType.html.identifier, visibility: .all
-      ) { [html] done in
-        done(html, nil)
         return nil
       }
     }

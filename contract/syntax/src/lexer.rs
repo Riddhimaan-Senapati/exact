@@ -79,8 +79,7 @@ impl Lexer {
         Self::tokenize_all(src, origin).map_err(|mut all| all.swap_remove(0))
     }
 
-    /// Tokenize, reporting a refusal on every line that has one (at most
-    /// [`crate::parser::MAX_REFUSALS`]).
+    /// Tokenize, reporting a refusal on every line that has one.
     pub fn tokenize_all(src: &str, origin: Span) -> Result<Vec<Token>, Vec<LexError>> {
         match Self::tokenize_recovering(src, origin) {
             (tokens, errors) if errors.is_empty() => Ok(tokens),
@@ -128,7 +127,8 @@ impl Lexer {
 
     fn from_raw(src: &str, raw: &[RawToken], origin: Span) -> (Vec<Token>, Vec<LexError>) {
         let mut out = Vec::with_capacity(raw.len() / 2 + 8);
-        let mut indents: Vec<usize> = vec![0];
+        let mut indents: Vec<usize> = Vec::with_capacity(8);
+        indents.push(0);
         let mut delims: Vec<Delim> = Vec::new();
         let mut continued = false;
         let mut errors = Vec::new();
@@ -167,9 +167,6 @@ impl Lexer {
                     });
                 }
                 errors.push(e);
-                if errors.len() >= crate::parser::MAX_REFUSALS {
-                    break;
-                }
             }
 
             line_start_idx = if line_end_idx < raw.len() {
@@ -179,9 +176,14 @@ impl Lexer {
             };
         }
 
+        let total_lines = if line_start_idx >= raw.len() {
+            physical_lines
+        } else {
+            src.lines().count() as u32
+        };
         let end = Span {
             source_id: origin.source_id,
-            ..Span::point(origin.line + src.lines().count() as u32, 1)
+            ..Span::point(origin.line + total_lines, 1)
         };
         while indents.len() > 1 {
             indents.pop();
@@ -432,8 +434,20 @@ impl Lexer {
                             && prev.span.line == span.line
                             && prev.span.end_col == span.col
                     });
-                    if touching_prev_ident
-                        && !body.is_empty()
+                    // So does `#id:` that begins a line, a child named in a state part.
+                    let heads_block = line_raw
+                        .get(code_start + offset + 1)
+                        .is_some_and(|t| t.text(src) == ":")
+                        && out.last().is_some_and(|prev| {
+                            matches!(
+                                prev.kind,
+                                TokenKind::Newline
+                                    | TokenKind::Indent
+                                    | TokenKind::Dedent
+                                    | TokenKind::Punct("/-")
+                            )
+                        });
+                    if (touching_prev_ident || heads_block)
                         && body
                             .as_bytes()
                             .first()
@@ -700,7 +714,13 @@ pub(crate) fn escape(rest: &str) -> Result<(char, usize), String> {
                 .map(|decoded| (decoded, len))
                 .ok_or_else(|| format!("`\\u{{{hex}}}` is no Unicode character: a code point is 0 to 10FFFF, and not a surrogate (write `\\u{{1F600}}`, not a surrogate pair)"));
         }
-        c => return Err(format!("unknown escape `\\{c}`; {ACCEPTED}")),
+        c => {
+            let mut message = format!("unknown escape `\\{c}`; {ACCEPTED}");
+            if c == 'r' {
+                message.push_str(r". Write `\u000d` for a carriage return or `\\r` for a backslash followed by r.");
+            }
+            return Err(message);
+        }
     };
     Ok((simple, c.len_utf8()))
 }
@@ -725,14 +745,14 @@ enum Nest {
 
 fn template_end(text: &str, mut pos: usize, outer: Nest) -> Option<usize> {
     let bytes = text.as_bytes();
-    let mut stack = vec![outer];
+    let mut stack = crate::stack::Stack::<_, 8>::new(outer);
     while pos < bytes.len() {
         let top = stack.last_mut()?;
         match (*top, bytes[pos]) {
             (_, b'\\') => pos = skip_escaped(text, pos),
             (Nest::Template, b'`') | (Nest::Expr(0), b'}') => {
                 stack.pop();
-                if stack.is_empty() {
+                if stack.last_mut().is_none() {
                     return Some(pos);
                 }
                 pos += 1;
@@ -754,7 +774,13 @@ fn template_end(text: &str, mut pos: usize, outer: Nest) -> Option<usize> {
                 *top = Nest::Expr(depth - 1);
                 pos += 1;
             }
-            _ => pos += char_len(text, pos),
+            _ => {
+                pos += if bytes[pos] < 0x80 {
+                    1
+                } else {
+                    char_len(text, pos)
+                }
+            }
         }
     }
     None
@@ -784,4 +810,15 @@ fn skip_escaped(text: &str, slash: usize) -> usize {
 
 fn char_len(text: &str, pos: usize) -> usize {
     text[pos..].chars().next().map(char::len_utf8).unwrap_or(1)
+}
+
+#[test]
+fn nested_templates_return_to_the_outer_delimiter() {
+    let mut text = String::from(r#""}""#);
+    for _ in 0..10 {
+        text = format!("`é}}${{{text}}}`");
+    }
+    assert_eq!(template_literal_end(&text, 0), Some(text.len() - 1));
+    text.pop();
+    assert_eq!(template_literal_end(&text, 0), None);
 }

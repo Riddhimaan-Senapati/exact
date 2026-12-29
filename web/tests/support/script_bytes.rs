@@ -1,7 +1,7 @@
-use std::path::Path;
+#[path = "activation.rs"]
+pub mod activation;
 
-pub fn inline_script_sizes(document: &Path) -> Vec<u64> {
-    let html = std::fs::read_to_string(document).unwrap();
+pub fn script_sizes(html: &str) -> Vec<u64> {
     let scripts = html
         .split("<script")
         .skip(1)

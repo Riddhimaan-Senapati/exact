@@ -1,67 +1,78 @@
 # Recipe: work that runs while the app is unseen
 
-`@exact/background` (LLP 1133.017) has Background Sync's and Periodic
-Background Sync's names. The app registers a tag; the platform later runs the
-root's `sync` or `periodicsync` handler in a **wake**: a session that may have
-no window, with a 30 s budget. Nothing is shown to the person while it runs.
+A **standalone iOS app** can ask the system to run a handler of `app.ts` from
+time to time. [`@exact/background`](../../../../modules/PACKAGES.md#exactbackground)
+turns this on and off. The other targets refuse its calls by name.
 
-1. **Declare** the grant lines, bare (no purpose: no platform shows one):
+**Targets** iOS
 
-   ```ts
-   export const grants = 'device.background-sync\ndevice.periodic-background-sync';
-   ```
+Call `registerSync` and `unregisterSync` from a switch. The handler must be an
+app source, so a `resource` names it. The resource also runs the handler when
+the page opens.
 
-2. **Register** from data code or an action. A `sync` fires once, at the next
-   chance the platform gives the app to run online: on the web while the page
-   is open, on a Mac while it runs, on an iPhone at the next refresh or
-   processing wake or launch, which can be hours.
-   A `periodicsync` fires no sooner than `minInterval` (at least 15 minutes)
-   after its last run, when the platform chooses, and never on the web.
+```contract
+use registerSync, unregisterSync from "@exact/background"
 
-   ```ts
-   import { registerSync } from '@exact/background';
-   if (!round.ok) await registerSync({ tag: `outbox:${persona}` });
-   ```
-
-3. **Handle** on the root. The handler sends to data code; the wake ends when
-   that work settles, or expires at 30 s, the work then settling as the app's.
-   A handler that registers its own tag again retries it after a backoff (5
-   minutes, doubling to an hour; `lastChance` is true on the third attempt).
-
-```text
-use registerPeriodicSync, unregisterPeriodicSync, backgroundSyncStatus, periodicSyncTags, sync, periodicsync, BackgroundSyncStatus, SyncEvent, SyncRegistration from "@exact/background"
-
-shape Flushed
-  sent: bool
-
-component App
-  resource background = backgroundSyncStatus() as shape BackgroundSyncStatus
-  resource catchUps = periodicSyncTags() as shape SyncRegistration[]
-  mutation flushed as shape Flushed
-  action outboxDue(tag: string, e: SyncEvent)
-    send flushed = flushOutbox(tag)
-  action caughtUp(tag: string)
-    send flushed = catchUp(tag)
-  action setCatchUp(on: bool)
-    if on
-      registerPeriodicSync(tag="catch-up", minInterval=1800000)
-    else
-      unregisterPeriodicSync(tag="catch-up")
-  view
-    main sync=outboxDue periodicsync=caughtUp
-      if background.periodic
-        input type="checkbox" switch checked=(catchUps.length > 0) change=setCatchUp aria-label="Check for mentions"
+component App:
+  mutation scheduled as shape bool
+  mutation stopped as shape bool
+  resource fresh = refreshFeeds() as shape bool
+  state refreshes = false persist
+  action follow(on: bool):
+    refreshes = on
+    if on:
+      send scheduled = registerSync(taskId="feeds", minIntervalMs=21600000)
+    else:
+      send stopped = unregisterSync(taskId="feeds")
+  view:
+    column gap=12:
+      input type="checkbox" switch
+        checked=refreshes
+        change=follow
+        aria-label="Refresh followed feeds"
+      match failure(scheduled):
+        some(f):
+          if f.code == "PermissionDenied":
+            text "Turn on Background App Refresh for this app in Settings."
+        none:
+          if fresh:
+            text "Feeds are up to date"
 ```
 
-A wake may not open system UI, ask the person or play sound (`share`,
-`openURL`, the pickers, …): each is refused into the journal. No timer fires
-in a wake with no window or a hidden one. A quit Mac app has no wake:
-`"keepRunning": true` under `host.macos.window` (on Windows,
-`host.windows.window`) keeps it running.
+Declare the task in [`app.json`](../../APP-JSON.md#background-tasks-on-ios).
 
-**Driving it:** `state.backgroundSync` lists each registration (`ref`,
-`kind`, `due`, `lastRun`); `tap @<ref>` runs it as a warm wake (refused `not
-due` early, `offline` while `prefer online false`); `state.wake` shows its
-outcome; `--wake '<entry>'` launches the app cold for one.
+```json app.json
+{
+  "app": { "id": "org.example.feeds", "name": "Feeds" },
+  "host": { "ios": {} },
+  "packages": ["@exact/background"],
+  "grants": ["background.sync"],
+  "background_tasks": [{ "id": "feeds", "kind": "refresh", "handler": "refreshFeeds" }]
+}
+```
 
-Transfers the system finishes: `contract vocab background-transfers`.
+Export the handler from `app.ts`. It can await a
+[Swift module of the app](../../../../modules/AUTHORING.md), such as one that
+writes a snapshot to an App Group and reloads a widget. Return `false` to ask
+for another try.
+
+```ts app.ts
+export async function refreshFeeds(): Promise<boolean> {
+  return true;
+}
+```
+
+The interval is a minimum. iOS decides when the handler runs, and it can take
+much longer. A wake opens no window. A second `registerSync` with the same
+interval keeps the date of the first, so an app can call it at each launch.
+
+When the wake comes from an iOS framework, such as HealthKit, the app's own
+Swift module can [run a handler of
+`app.ts`](../../../../modules/AUTHORING.md#read-new-health-samples-while-the-app-is-closed)
+for it.
+
+The Simulator schedules no background work, so `registerSync` fails there with
+`PermissionDenied`. On an iPhone, pause the app in Xcode after the call and
+[launch the task from the debugger](https://developer.apple.com/documentation/backgroundtasks/starting-and-terminating-tasks-during-development).
+The identifier is the bundle id followed by `.refresh`. The package runs a task
+only once its date has passed, so try it with a short interval.

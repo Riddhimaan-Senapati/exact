@@ -81,6 +81,14 @@ def refused(result, code):
         assert envelope["verdict"] != "pass" and envelope["exit_code"] == result.returncode
         observed = finding["actual"] or finding["id"]
         assert observed == code, (code, finding)
+    elif result.args[0] == BINS / "exact":
+        # The CLI prints uncatalogued codes in the finding's actual field.
+        lines = [line.split() for line in result.stderr.splitlines()]
+        actual = [words for words in lines if words[:1] == ["actual"]]
+        if actual:
+            assert actual == [["actual", code]], (code, result.stderr)
+        else:
+            assert any(words[:1] == [f"error[{code}]"] for words in lines), (code, result.stderr)
     else:
         diagnostic, = [line.strip() for line in result.stderr.splitlines() if line.strip().startswith("toolchain.")]
         assert diagnostic.partition(":")[0] == code, (code, diagnostic)
@@ -98,7 +106,9 @@ def snapshot(root):
 def update_schema():
     ops = json.loads(passed(command(BINS / "exact", "ops", "update", "--json")))
     row, = ops["result"]["operations"]
-    return row["output_schema"]["properties"]["result"]["anyOf"][1]
+    variants = row["output_schema"]["properties"]["result"]["anyOf"][1]["oneOf"]
+    pin, = (schema for schema in variants if "status" in schema["required"])
+    return pin
 
 
 def update_result(output, schema, old=False):

@@ -6,6 +6,8 @@ const checkHost = host => host.replace('workerOptions.origin = performance.timeO
   if (probeQuery.has('table')) workerOptions.table = probeQuery.get('table');
   if (probeQuery.has('raw-args')) workerOptions.rawArgs = probeQuery.get('raw-args');`);
 const besidePage = worker => worker.replaceAll("'./ring/", "'../ring/").replace("new URL('./looks', import.meta.url)", "new URL('../looks', import.meta.url)")
+    .replace("from './presentation.mjs'", "from '../presentation.mjs'")
+    .replace("loadPresentation, new URL('./', import.meta.url)", "loadPresentation, new URL('../', import.meta.url)")
     .replace("let asked = ask(false), compiled = WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url), { signal: lifetime.signal }));", "let asked = ask(false), compiled;")
     .replace('asked.catch(() => {}); compiled.catch(() => {});', 'asked.catch(() => {});')
     .replace('const module = await wait(earlyWasm)', "const module = await wait(WebAssembly.compileStreaming(fetch(new URL(options.wasm ? './' + options.wasm : '../fixture.wasm', import.meta.url), { signal: lifetime.signal })))");
@@ -36,11 +38,11 @@ const nativeAdvance = advance;
   if (away || !turned.rest) schedule();`);
   worker = worker.replace("case 'suspend':", "case 'suspend': if (captureResume) captureResume = data.value ? 'hidden' : 'next';");
   worker = worker.replace(/(case 'input':[\s\S]*?invoke\('input'\);)/, '$1 if (!held && !counts.wakeCallbacks) { counts.wakeCallbacks = []; counts.wakeStart = counts.ticks; } counts.events.push(data.kind);');
-  worker = worker.replace('if (!await drain()) return;', `if (growAfterSubmit) {
+  worker = worker.replace('if (!await drain(inspect)) return;', `if (growAfterSubmit) {
     growAfterSubmit = false; const buffer = wasm.memory.buffer;
     wasm.allocate(pointer, buffer.byteLength + 1024 * 1024);
     if (buffer.byteLength === 0) counts.grows++;
-  } if (!await drain()) return;`);
+  } if (!await drain(inspect)) return;`);
   worker = worker.replace("const ran = n => {", "const ran = n => { counts.ticks += n;");
   worker = worker.replace('const binding = bindEncoder', 'const binding = bindEncoder');
   worker = worker.replace('held = options.held ?? false;', `

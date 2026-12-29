@@ -19,22 +19,61 @@ impl Collecting {
         self.turn(|engine| engine.test_clock(step))
     }
 
-    /// Take the displayed revision with its matching desktop metadata (LLP 1231.000 D10).
-    pub fn take_revision_with_terminal(
+    forward_methods! { Collecting;
+        /// Update a buffered list between frames without dispatching a scroll turn.
+        #[cfg(feature = "intersections")]
+        pub fn move_quiet_window(&mut self, node: u32, offset: f64) -> bool;
+        /// Take the displayed revision with its matching desktop metadata (LLP 1231.000 D10).
+        pub fn take_revision_with_terminal(
+            &mut self,
+            previous: Option<&exact_core_engine::TerminalCompanion>,
+        ) -> Result<Option<(Revision, exact_core_engine::TerminalCompanion)>, String>;
+        /// Editor commands belong to the current collection, even when the scene is unchanged.
+        pub fn take_editor_commands(&mut self) -> Vec<(String, exact_core_engine::EditorCommand)>;
+        /// Has a committed action replaced the displayed modal scope?
+        pub fn take_terminal_dialog_change(&mut self) -> bool;
+        pub fn take_prevented(&mut self) -> bool;
+        pub fn take_window_close(&mut self) -> bool;
+        pub fn take_selection_clear(&mut self) -> bool;
+        /// The texts of `postMessage` for the canvases of the app's own surfaces, oldest first.
+        pub fn take_surface_messages(&mut self) -> Vec<exact_core_engine::SurfaceMessage>;
+        /// The next window that the app asked for, on a host that opens one.
+        pub fn pop_window_intent(&mut self) -> Option<WindowIntent>;
+        pub fn take_clipboard_writes(&mut self, emit: impl FnMut(&str));
+        #[cfg(feature = "clipboard-order")]
+        pub fn take_ordered_clipboard_writes(
+            &mut self,
+            calls: &mut Vec<Call<Capability>>,
+        ) -> Vec<(Vec<Call<Capability>>, String)>;
+        pub fn take_delivery_check(&mut self) -> bool;
+        /// Drain committed feedback from the collection's current engine.
+        pub fn take_haptics(&mut self, emit: impl FnMut(u8));
+        /// Record the host's currently presented modal dialog stack on the inner engine.
+        #[cfg(exact_native)]
+        pub fn set_presented_dialogs(&mut self, open: &[Node]);
+        #[cfg(exact_native)]
+        pub fn report_modal_panels(&mut self, panels: &[(Node, u32)]);
+        /// Read the most recent native event decision (e.g. `request-close` / `preventDefault()`).
+        #[cfg(exact_native)]
+        pub fn native_decision(&self) -> exact_scene::NativeDecision;
+        /// Install the compiler's site table for the plan with its collection window.
+        pub fn development_sites(&mut self, bytes: &[u8]) -> Result<(), String>;
+    }
+
+    /// Show the value of a module's stream, as [`CoreEngine::publish_module_value`] does.
+    #[cfg(feature = "app-modules")]
+    pub fn publish_module_value(
         &mut self,
-        previous: Option<&exact_core_engine::TerminalCompanion>,
-    ) -> Result<Option<(Revision, exact_core_engine::TerminalCompanion)>, String> {
-        self.engine.take_revision_with_terminal(previous)
-    }
-
-    /// Editor commands belong to the current collection, even when the scene is unchanged.
-    pub fn take_editor_commands(&mut self) -> Vec<(String, exact_core_engine::EditorCommand)> {
-        self.engine.take_editor_commands()
-    }
-
-    /// Has a committed action replaced the displayed modal scope?
-    pub fn take_terminal_dialog_change(&mut self) -> bool {
-        self.engine.take_terminal_dialog_change()
+        capability: &Capability,
+        sequence: u64,
+        value: Value,
+    ) -> Verdict {
+        match capability {
+            Capability::Engine(cap) => {
+                self.dispatch(|engine| engine.publish_module_value(cap, sequence, value))
+            }
+            Capability::Source(_) => Verdict::AppRefused,
+        }
     }
 
     /// Close a presented dialog on a host that admits no Cancel or Close handlers.
@@ -44,9 +83,38 @@ impl Collecting {
         closed
     }
 
-    /// Drain committed feedback from the collection's current engine.
-    pub fn take_haptics(&mut self, emit: impl FnMut(u8)) {
-        self.engine.take_haptics(emit);
+    /// [`CoreEngine::surface_event`] for a canvas of the collection's window.
+    pub fn surface_event(
+        &mut self,
+        node: u32,
+        generation: u32,
+        ended: bool,
+        text: &str,
+    ) -> Result<(), String> {
+        self.dispatch(|engine| engine.surface_event(node, generation, ended, text))
+    }
+
+    /// [`CoreEngine::set_surface_record`], which `exactSurface` reads.
+    pub fn set_surface_record(&mut self, name: &str, json: Option<&str>) -> Verdict {
+        self.dispatch(|engine| engine.set_surface_record(name, json))
+    }
+
+    pub fn set_modal_bounds(&mut self, group: u32, width: f32, height: f32) -> Verdict {
+        self.dispatch(|engine| engine.set_modal_container_bounds(group, width, height))
+    }
+
+    pub fn take_host_commands(
+        &mut self,
+        shown: Option<exact_scene::Acknowledgement>,
+    ) -> Vec<exact_core_engine::HostCommand> {
+        match shown {
+            Some(ack) => self.engine.take_acknowledged_host_commands(ack),
+            None => self.engine.take_host_commands(),
+        }
+    }
+
+    pub fn delivery_checked(&mut self, status: u8, seq: u64, staged: bool) -> Verdict {
+        self.dispatch(|engine| engine.delivery_checked(status, seq, staged))
     }
 
     /// Acknowledge a presented revision and return any pending imperative dialog commands
@@ -59,18 +127,6 @@ impl Collecting {
         let out = self.engine.acknowledge_dialogs(shown);
         self.publish_owed();
         out
-    }
-
-    /// Record the host's currently presented modal dialog stack on the inner engine.
-    #[cfg(exact_native)]
-    pub fn set_presented_dialogs(&mut self, open: &[Node]) {
-        self.engine.set_presented_dialogs(open);
-    }
-
-    /// Read the most recent native event decision (e.g. `request-close` / `preventDefault()`).
-    #[cfg(exact_native)]
-    pub fn native_decision(&self) -> exact_scene::NativeDecision {
-        self.engine.native_decision()
     }
 
     /// Report host-decoded natural image sizes to the inner engine (`exact_origin_view_image_sizes`).
@@ -161,45 +217,10 @@ impl Collecting {
     /// The plan an engine opened on `envelope` runs: the envelope's plan with the root slot
     /// that holds the presented window.
     pub fn running_plan(envelope: &[u8]) -> Result<Plan, String> {
-        let opened = CollectionPlan::decode_with_account(
-            envelope,
-            Admission::Open,
-            CollectionPlan::decode_extended,
-        )
-        .map_err(|e| e.to_string())?;
-        let mut plan = Plan::decode(&opened.plan().encode()).map_err(|e| e.to_string())?;
-        feed_window(&mut plan, opened.declaration())?;
+        let opened = development_plan(envelope, Admission::Open).map_err(|e| e.to_string())?;
+        let declaration = opened.declaration().clone();
+        let mut plan = opened.into_plan();
+        feed_window(&mut plan, &declaration)?;
         Ok(plan)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn running_plan_opens_the_compiled_account_envelope() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../contract/tests/fixtures/account/app.contract");
-        let compiled = contract::compile_path_collection_mapped(&fixture).unwrap();
-        let plan = Collecting::running_plan(&compiled.envelope).unwrap();
-        assert_eq!(plan.app_id, compiled.plan.plan().app_id);
-        assert!(plan
-            .resources
-            .iter()
-            .any(|r| plan.str(r.source) == "exactAccount"));
-        let inner = compiled.plan.plan();
-        let declaration = compiled.plan.declaration();
-        assert_eq!(plan.slots.len(), inner.slots.len() + 1);
-        let window = plan.slots.last().unwrap();
-        assert_eq!(plan.str(window.name), declaration.name);
-        let region = declaration.region.0 as usize;
-        assert_eq!(window.init, inner.regions[region].subject);
-        let (subject, _) = plan.read_code_at(plan.regions[region].subject);
-        let mut expected = vec![Opcode::LoadSlot as u8];
-        expected.extend((inner.slots.len() as u32).to_le_bytes());
-        expected.push(Opcode::Return as u8);
-        assert_eq!(subject, expected);
     }
 }

@@ -1,14 +1,23 @@
-check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_fixtures"
+check = """cargo test -p exact-apple-tool --test simulator --test navigation_phase --test resident_sources \
+    -- --ignored --exact --test-threads=1 \
+    field_turn::field_lifetime::focus_checks_the_editor_and_its_authored_ancestors \
+    resident_stamps_named_icons_for_the_selected_device_family \
+    audio::a_player_reports_to_its_app_and_takes_a_seek"""
 
-exclusive = ["simulator", "target/skelios/simulator-notes-development"]
+builds = "Build core archives with the generated links for each simulator app."
+exclusive = ["simulator", "cache:apple-session"]
 
-prebuilt = ["cache:apple-simulator"]
+prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
 
 gate = false
+daily = true
+hourly_seconds = 6700.0
 platform = "macos"
 
 package = "exact-apple-tool"
 
 paths = ["apple", "scene", "engine"]
 
-reason = "Boundary fixture apps compare incremental UIKit application with a fresh mount and scene frames."
+requires = ["xcrun --find simctl"]
+
+reason = "Check editor focus through ancestors, stamped icons, playback and seeking on the simulator."

@@ -4,7 +4,6 @@ use super::*;
 use std::time::Instant;
 
 const SIZES: [u32; 3] = [100, 1_000, 8_000];
-#[cfg(exact_native)]
 const SELECT_TOP_READS: usize = 4;
 
 fn assert_growth(counts: [usize; 3], bound: usize) -> Refusal {
@@ -45,18 +44,13 @@ fn apply_edit(
 
 #[test]
 fn navigation_url_and_first_inert_edits_read_only_changed_rows() {
-    #[cfg(exact_native)]
-    let selections = [false, true];
-    #[cfg(not(exact_native))]
-    let selections = [false];
-    for selected in selections {
+    for selected in [false, true] {
         let mut urls = [0; 3];
         let mut inert = [0; 3];
         let mut outlet = [0; 3];
         let mut seeded_outlet = [0; 3];
         let mut seeded_urls = [0; 3];
         let mut seeded_inert = [0; 3];
-        #[cfg(exact_native)]
         let (mut select_top, mut seeded_select) = ([0; 3], [0; 3]);
         for (i, visits) in SIZES.into_iter().enumerate() {
             let root = node_item(1, 1, 0., 0, (2..2 + visits).collect());
@@ -66,12 +60,7 @@ fn navigation_url_and_first_inert_edits_read_only_changed_rows() {
             for id in 2..2 + visits {
                 let mut entry =
                     Entry::new(u64::from(id), id, 1, id, Presentation::Push as u32, 0, 0, 0);
-                #[cfg(exact_native)]
-                {
-                    entry.presented_stack = u32::from(selected);
-                }
-                #[cfg(not(exact_native))]
-                let _ = (&mut entry, selected);
+                entry.presented_stack = u32::from(selected);
                 sides.entries.insert(entry.visit, (entry, format!("/visit/{id}")));
             }
             let items: Vec<_> = std::iter::once(&root).chain(&leaves).collect();
@@ -99,20 +88,22 @@ fn navigation_url_and_first_inert_edits_read_only_changed_rows() {
             inert[i] = work.entry_reads;
             assert!(after_inert.inert(leaf.node.node));
             assert_eq!(after_inert.covered, base.covered);
-            let mut rows = Sides::default();
-            let mut former_top = sides.entries[&visit].0;
-            former_top.order = 0;
-            rows.entries.insert(visit, (former_top, "/moved".into()));
-            let reorder = encode(header(2, 0), &[1], &[], &rows, vec![]).unwrap();
-            let (after_order, work) = apply_edit(&base, &reorder, ApplySeed::None);
-            outlet[i] = work.entry_reads;
-            assert!(after_order.navigation_covered(visit as u32));
-            assert!(!after_order.navigation_covered(visit as u32 - 1));
-            assert_eq!(after_order.covered.len(), visits as usize - 1);
-            seeded_outlet[i] =
-                apply_edit(&base, &reorder, ApplySeed::RebuildCoverage).1.entry_reads;
+            // Reordering the top or deselecting its tab exposes the same row.
+            let top = sides.entries[&visit].0;
+            let edits = [Entry { order: 0, ..top }, Entry { presented_stack: 0, ..top }];
+            for former_top in edits.into_iter().take(if selected { 2 } else { 1 }) {
+                let mut rows = Sides::default();
+                rows.entries.insert(visit, (former_top, "/moved".into()));
+                let reorder = encode(header(2, 0), &[1], &[], &rows, vec![]).unwrap();
+                let (after_order, work) = apply_edit(&base, &reorder, ApplySeed::None);
+                outlet[i] = outlet[i].max(work.entry_reads);
+                assert!(after_order.navigation_covered(visit as u32));
+                assert!(!after_order.navigation_covered(visit as u32 - 1));
+                assert_eq!(after_order.covered.len(), visits as usize - 1);
+                seeded_outlet[i] = seeded_outlet[i]
+                    .max(apply_edit(&base, &reorder, ApplySeed::RebuildCoverage).1.entry_reads);
+            }
             // Select the visible top: a tab appears, and every other entry stays covered.
-            #[cfg(exact_native)]
             if !selected {
                 let mut chosen = sides.entries[&visit].clone();
                 chosen.0.presented_stack = 1;
@@ -142,15 +133,14 @@ fn navigation_url_and_first_inert_edits_read_only_changed_rows() {
             let refusal = assert_growth(seeded_outlet, 4).unwrap_err();
             assert!(refusal.contains("exceed bound"));
             println!("outlet rebuild refused: {refusal}");
-        }
-        // Selecting the visible top reads the changed row twice (validation and shape), then
-        // the two outlet tops the mode change reevaluates.
-        #[cfg(exact_native)]
-        if !selected {
-            assert_growth(select_top, SELECT_TOP_READS).unwrap();
-            let refusal = assert_growth(seeded_select, SELECT_TOP_READS).unwrap_err();
-            assert!(refusal.contains("exceed bound"));
-            println!("selection rebuild refused: {refusal}");
+            // Selecting the visible top reads the changed row twice (validation and shape), then
+            // the two outlet tops the mode change reevaluates.
+            if !selected {
+                assert_growth(select_top, SELECT_TOP_READS).unwrap();
+                let refusal = assert_growth(seeded_select, SELECT_TOP_READS).unwrap_err();
+                assert!(refusal.contains("exceed bound"));
+                println!("selection rebuild refused: {refusal}");
+            }
         }
         let url_refusal = assert_growth(seeded_urls, 2).unwrap_err();
         let inert_refusal = assert_growth(seeded_inert, 0).unwrap_err();
@@ -480,7 +470,7 @@ fn core_ios_fallback_reads_follow_the_change() {
             let entry = Entry::new(u64::from(id), id, 1, id, Presentation::Push as u32, 0, 0, 0);
             base.sides.entries.insert(entry.visit, (entry, format!("/visit/{id}")));
         }
-        let gone: Ids = [unnamed].into_iter().collect();
+        let gone = GoneSet::from_sorted(vec![unnamed]);
         base.reset_work();
         assert_eq!(base.held_unbound(&gone, &Upserts::default(), |_| true), None);
         scans[i] = base.work.finish().entry_reads;
@@ -494,4 +484,78 @@ fn core_ios_fallback_reads_follow_the_change() {
     let scan = assert_growth(scans, 0);
     let cover = assert_growth(covers, 4);
     assert!(scan.is_ok() && cover.is_ok(), "{scan:?}; {cover:?}");
+}
+
+#[test]
+fn small_sorted_patch_keeps_unedited_chunks_and_node_capacity() {
+    for width in [256, 2048] {
+        let mut base = Snapshot { header: header(1, 1), roots: vec![1], ..Snapshot::default() };
+        base.put_item(node_item(1, 1, 0., 0, (2..=width).collect()));
+        let mut changes = Sides::default();
+        let mut frames = Vec::new();
+        for node in 2..=width {
+            base.parents.insert(node, 1);
+            base.put_item(node_item(node, 1, 0., 0, vec![]));
+            let text = Text { node, ..Default::default() };
+            base.sides.texts.insert(node.into(), (text, "old".into()));
+            if node < 19 {
+                changes.texts.insert(node.into(), (text, "new".into()));
+                frames.push(node_item(node, 1, 1., 0, vec![]));
+            }
+        }
+        let items: Vec<_> = frames.iter().collect();
+        let delta = encode(header(2, 0), &[1], &items, &changes, vec![]).unwrap();
+        let mut scene = base.clone();
+        let capacity = scene.items.dense.capacity();
+        scene.apply(&delta).unwrap();
+        assert_eq!(base.row::<Text>(2).unwrap().1, "old");
+        assert_eq!(scene.row::<Text>(2).unwrap().1, "new");
+        assert_eq!(scene.item(17).unwrap().node.y, 1.);
+        let detached = base
+            .sides
+            .texts
+            .iter()
+            .zip(&scene.sides.texts)
+            .filter(|((_, old), (_, new))| !std::ptr::eq(*old, *new))
+            .count();
+        // All edits fit in the first 64-row chunk. No nodes were added.
+        assert_eq!((detached, scene.items.dense.capacity()), (64, capacity));
+    }
+}
+
+#[test]
+fn retiring_whole_chunks_skips_individual_membership_tests() {
+    let mut scene = Snapshot::default();
+    for node in 1..=192 {
+        scene
+            .sides
+            .labels
+            .insert(node.into(), (Label { node, ..Default::default() }, String::new()));
+    }
+    let gone = (1..=64).chain(129..=260).collect();
+    scene.reset_work();
+    scene.sides.remove_nodes(&gone);
+    assert!(scene.sides.labels.keys().copied().eq(65..=128));
+    assert_eq!(scene.work.finish().retirement_searches, 0);
+}
+
+#[test]
+fn scattered_departures_probe_only_the_five_removed_keys() {
+    for width in [512, 4096] {
+        let mut scene = Snapshot::default();
+        for node in 1..=width {
+            let row = Label { node, ..Default::default() };
+            scene.sides.labels.insert(node.into(), (row, String::new()));
+        }
+        let gone = [1, 65, 129, 193, width].into_iter().collect();
+        scene.reset_work();
+        assert_eq!(scene.sides.remove_nodes(&gone), 5);
+        assert!(scene
+            .sides
+            .labels
+            .keys()
+            .copied()
+            .eq((1..=width).filter(|id| !gone.contains(id)).map(u64::from)));
+        assert_eq!(scene.work.finish().retirement_searches, 0);
+    }
 }

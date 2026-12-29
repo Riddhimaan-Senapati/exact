@@ -2,13 +2,12 @@ source answer() -> number:
   url "https://fixture.example/answer"
 component App:
   resource value = answer() as shape number else empty()
-  state count = 0
   action run:
     focus()
-    count = sin(count)
+    relaunch()
   view:
     column:
-      image "symbol:sf/flag.checkered"
+      image "symbol:sf/flag.checkered" alt="Finish"
       if false:
         column aria-controls="absent":
           text "Hidden"

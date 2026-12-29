@@ -36,7 +36,7 @@ impl Render {
         if !state.conforms(&entry.plan, entry.state) {
             return Err("wrong activity state".into());
         }
-        let origin = clock.as_ref().map_or_else(Instant::now, |c| c.origin);
+        let origin = clock.as_ref().map_or_else(Instant::now, |c| c.poll.origin);
         let mut host: crate::Host = crate::Host::start_measured(
             entry.plan.clone(),
             (1, "/", |engine| {
@@ -430,11 +430,11 @@ mod display;
 pub(super) use display::Display;
 
 pub fn installed() -> Result<(), String> {
-    let Some((bundle, dev, entry)) = super::package(api::Provider::Activities)? else {
+    let Some((bundle, dev, entry)) = super::package_for::<false>(api::Provider::Activities)? else {
         return Ok(());
     };
     let local = bundle.decode(api::activity::decode)?;
-    entry.check(&local.plan)?;
+    entry.admit(&local.plan)?;
     show(local, entry, dev, ())
 }
 
@@ -453,7 +453,8 @@ pub(super) fn pin(path: &std::path::Path) -> Result<(std::fs::File, std::path::P
 
 #[cfg(feature = "activity-queries")]
 pub fn installed_queries() -> Result<(), String> {
-    let Some((bundle, dev, entry)) = super::package(api::Provider::ActivityQueries)? else {
+    let Some((bundle, dev, entry)) = super::package_for::<false>(api::Provider::ActivityQueries)?
+    else {
         return Ok(());
     };
     let path = std::env::current_exe()
@@ -461,7 +462,7 @@ pub fn installed_queries() -> Result<(), String> {
         .with_file_name(api::live::FILE);
     let (worker, pinned) = pin(&path)?;
     let local = bundle.decode(|data| api::activity::decode_queries(data, &pinned))?;
-    entry.check(&local.plan)?;
+    entry.admit(&local.plan)?;
     let (calls, supervisor) = crate::live::Queries::start(pinned)?;
     let result = show(local, entry, dev, calls);
     supervisor
@@ -527,7 +528,9 @@ pub(super) fn next_deadline(service: Option<&mut Service>, due: Option<f64>) -> 
 
 fn show(
     Local {
+        dev: development,
         name,
+        hint_delays,
         images,
         plan,
         placements,
@@ -540,9 +543,11 @@ fn show(
 ) -> Result<(), String> {
     let (display, service) = connect(placements);
     let options = super::Options {
+        settings: crate::settings::open(&plan, || super::app_dir(&plan.app_id, development)),
         entry,
         dev,
         activities: Some(display),
+        hint_delays,
         ..Default::default()
     };
     super::window(name, options, move |font, channels| {

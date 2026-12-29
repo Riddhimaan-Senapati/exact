@@ -1,6 +1,9 @@
 //! Secure focus never gives TSF a document containing the password.
 use super::Password;
-use exact_windows_editor::tsf::{character, Line, Store};
+use exact_windows_editor::{
+    tsf::{character, Line, PendingChar, Store},
+    Document,
+};
 use std::cell::Cell;
 use windows::Win32::{
     Foundation::*,
@@ -51,7 +54,7 @@ pub struct Focus {
     empty: ITfDocumentMgr,
     context: ITfContext,
     active: Active,
-    high: Cell<Option<u16>>,
+    high: PendingChar,
 }
 
 impl Focus {
@@ -127,12 +130,12 @@ impl Focus {
         Ok(())
     }
 
-    pub fn character(&self, unit: u16) -> Result<Option<char>> {
+    pub fn character(&self, unit: u16, mask: &Store) -> Result<Option<char>> {
         if let Err(error) = self.check() {
             self.high.set(None);
             return Err(error);
         }
-        Ok(character(&self.high, unit))
+        Ok(character(&self.high, unit, mask))
     }
 
     pub fn paint(&self, password: &Password, line: &Line, rect: RECT, dpi: u32) -> Result<()> {
@@ -142,15 +145,19 @@ impl Focus {
 }
 
 impl Password {
-    /// Only bullets are copied into the object used for painting and navigation.
     pub fn display(&self, hwnd: HWND) -> Result<ComObject<Store>> {
+        Ok(Store::new(hwnd, self.bullets()?))
+    }
+
+    /// Only bullets are copied into the object used for painting and navigation.
+    pub fn bullets(&self) -> Result<Document> {
         let mask = self.mask();
         let mut display = self
             .document
             .projection(&mask.text)
             .map_err(|_| E_INVALIDARG)?;
         display.select(mask.selection).map_err(|_| E_INVALIDARG)?;
-        Ok(Store::new(hwnd, display))
+        Ok(display)
     }
 }
 

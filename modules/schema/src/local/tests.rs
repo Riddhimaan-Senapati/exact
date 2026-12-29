@@ -1,6 +1,18 @@
 use super::*;
 use std::fs;
 
+mod arguments;
+mod grants;
+mod info_keys;
+#[cfg(unix)]
+mod linked;
+mod linux;
+mod names;
+mod rust;
+#[cfg(unix)]
+mod rust_build;
+mod window_capture;
+
 struct App(PathBuf);
 impl App {
     fn new() -> Self {
@@ -71,7 +83,8 @@ fn type_only_import_shares_the_contract_without_pulling_in_a_provider() {
     );
     assert_eq!(schema.published_values[0].ty, TypeRef::Bool);
     assert_eq!(schema.views[0].name, "barcode-scanner");
-    assert!(schema.views[0].props[0].optional);
+    // Lowering writes the default into every placement, so a provider always gets a value.
+    assert!(!schema.views[0].props[0].optional);
     assert_eq!(schema.views[0].commands[0].replay, ViewReplayPolicy::Once);
     let exported: serde_json::Value =
         serde_json::from_str(&declaration(&app.0, "local/scanner").unwrap()).unwrap();
@@ -80,6 +93,8 @@ fn type_only_import_shares_the_contract_without_pulling_in_a_provider() {
         exported["views"]["barcode-scanner"]["events"][0]["name"],
         "scanned"
     );
+    let defaults = &exported["views"]["barcode-scanner"]["defaults"];
+    assert_eq!(defaults["paused"], false);
     assert!(inputs(&app.0, "local/scanner")
         .unwrap()
         .iter()
@@ -88,6 +103,7 @@ fn type_only_import_shares_the_contract_without_pulling_in_a_provider() {
         .unwrap_err()
         .contains("web"));
 }
+
 #[test]
 fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
     let app = App::new();
@@ -103,6 +119,9 @@ fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
         "async read(value: Unknown) -> string",
         "async read() -> string\n  async read() -> string",
         "stream scans: string lossless(0)",
+        "stream scans(): string latest-value",
+        "stream scans(key: string, key: number): string lossless(2)",
+        "stream scans(key: string)more: string latest-value",
         "view wrong:\n    command focus() twice",
         "unknown read()",
     ] {
@@ -120,6 +139,94 @@ fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
     assert!(declaration(&app.0, "local/scanner")
         .unwrap_err()
         .contains("cycle"));
+}
+
+#[test]
+fn named_choices_reach_calls_records_and_importing_modules() {
+    let app = App::new();
+    let declare = |head: &str, member: &str| {
+        app.file(
+            "modules/barcode/module.contract",
+            &format!("{head}\nmodule:\n  {member}\n"),
+        );
+        interface(&app.0, "local/barcode")
+    };
+    let mode = r#"enum Mode = "read-only" | "write""#;
+    let head = format!("{mode}\ntype Code = {{ mode: Mode }}");
+    let schema = declare(&head, "async open(mode: Mode) -> Code").unwrap();
+    assert_eq!(schema.enums[0].name, "Mode");
+    assert_eq!(schema.enums[0].members, ["read-only", "write"]);
+    let copy: ModuleSchema =
+        serde_json::from_str(&serde_json::to_string(&schema).unwrap()).unwrap();
+    assert_eq!(copy, schema);
+    let exported: Value =
+        serde_json::from_str(&declaration(&app.0, "local/barcode").unwrap()).unwrap();
+    assert_eq!(exported["enums"]["Mode"][0], "read-only");
+    let argument = &exported["operations"][0]["options"]["mode"];
+    assert_eq!(argument["type"], "enum<read-only|write>");
+
+    // A record brings the choices that it names.
+    let scanner = interface(&app.0, "local/scanner").unwrap();
+    assert_eq!(scanner.enums, schema.enums);
+
+    for (head, member, message) in [
+        (
+            "enum Mode = Read | Write",
+            "async open() -> Mode",
+            "line 1: write the choices",
+        ),
+        (
+            r#"enum Mode = "a" | *"b""#,
+            "async open() -> Mode",
+            "line 1: remove `*`",
+        ),
+        (
+            r#"enum Mode = "a|b""#,
+            "async open() -> Mode",
+            "distinct identifiers",
+        ),
+        (
+            r#"enum str = "a" | "b""#,
+            "async open() -> str",
+            "conflicts with the generated Rust binding `str`",
+        ),
+        (
+            "",
+            r#"async open(mode: enum<"a", "b">) -> string"#,
+            "name the choices above `module:`",
+        ),
+        ("", mode, "write `enum Mode` above `module:`"),
+        (
+            r#"enum Mode = "a""#,
+            r#"async open(mode: Modes) -> string"#,
+            "unknown named type",
+        ),
+        (
+            mode,
+            "view mode-view:\n    prop mode: Mode = \"append\"",
+            "default has wrong type for mode of mode-view",
+        ),
+        (
+            "type Mode = { name: string }",
+            "view mode-view:\n    prop mode: Mode = \"write\"",
+            "default has wrong type for mode of mode-view",
+        ),
+    ] {
+        let error = declare(head, member).unwrap_err();
+        assert!(error.contains(message), "{head}: {error}");
+    }
+    declare(mode, "view mode-view:\n    prop mode: Mode = \"write\"").unwrap();
+
+    let import = |default: &str| {
+        app.file(
+            "modules/scanner/module.contract",
+            &format!("use Mode from \"local/barcode\"\nmodule:\n  view scan-view:\n    prop mode: Mode = {default}\n"),
+        );
+        interface(&app.0, "local/scanner")
+    };
+    import("\"write\"").unwrap();
+    let error = import("\"append\"").unwrap_err();
+    assert!(error.contains("mode of scan-view"), "{error}");
 }
 
 #[cfg(unix)]
@@ -146,18 +253,17 @@ fn platform_dependencies_are_inputs_and_permissions_need_app_approval() {
         app.file(&format!("modules/barcode/android/{name}"), "");
     }
     let mut schema = load(&app.0, "local/barcode", Target::Android).unwrap();
-    let names = ["android.permission.CAMERA".to_owned()];
-    assert!(android_permissions(&app.0, &mut schema, &names).is_err());
+    let name = "android.permission.CAMERA".to_owned();
+    let requests = BTreeSet::from([(name.clone(), "Camera.aar!/AndroidManifest.xml".into())]);
+    assert!(android_permissions(&app.0, &mut schema, &requests).is_err());
     app.file(
         "app.json",
         r#"{"packages":["local/barcode"],"android":{"permissions":["android.permission.CAMERA"]}}"#,
     );
-    android_permissions(&app.0, &mut schema, &names).unwrap();
+    android_permissions(&app.0, &mut schema, &requests).unwrap();
     assert!(schema.slices[0]
         .contributions
-        .contains(&BundleContribution::AndroidPermission {
-            name: names[0].clone()
-        }));
+        .contains(&BundleContribution::AndroidPermission { name }));
     let files = inputs(&app.0, "local/barcode").unwrap();
     for name in [
         "Reader.kt",
@@ -207,6 +313,23 @@ fn unused_implementations_stay_out_of_the_target_record_and_changed_libraries_re
     let mut extension = first.clone();
     extension.surface.artifact_id = "widget".into();
     assert!(first.check(&extension).is_err());
+}
+
+#[test]
+fn a_changed_shader_or_header_requires_a_new_binary() {
+    let app = App::new();
+    for name in ["apple/Wave.metal", "ios/Dots.h"] {
+        let file = format!("modules/scanner/{name}");
+        let record = |text: &str| {
+            app.file(&file, text);
+            release_for(&app.0, Target::Ios, "shop", &["local/scanner"]).unwrap()
+        };
+        let first = record("// first");
+        assert!(first.check(&record("// first")).is_ok());
+        assert!(first.check(&record("// second")).is_err(), "{name}");
+    }
+    fs::create_dir(app.0.join("modules/scanner/ios/Blur.metal")).unwrap();
+    assert!(release_for(&app.0, Target::Ios, "shop", &["local/scanner"]).is_err());
 }
 
 #[test]
@@ -445,199 +568,406 @@ fn shared_swift_sources_bind_both_apple_receipts_and_neither_other_host() {
 }
 
 #[test]
-fn seeded_linux_provider_needs_its_own_clipboard_grant() {
+fn seeded_a_refused_operation_says_what_would_work() {
     let app = App::new();
-    let id = "local/board";
-    let source = "module:\n  requires clipboard.write\n  present copy(text: string) -> bool\n";
-    app.file("modules/board/module.contract", source);
-    app.file("modules/board/linux/lib.rs", "");
-    app.file("modules/other/linux/lib.rs", "");
+    app.file("app.json", r#"{"packages":["local/board"]}"#);
+    app.file("modules/board/windows/lib.rs", "");
     app.file(
-        "modules/other/module.contract",
-        "module:\n  present pick() -> bool\n",
+        "modules/board/module.contract",
+        "module:\n  requires clipboard.write\n  async copy(text: string) -> bool\n  async names() -> bytes\n",
     );
-    let release = || release_for(&app.0, Target::Linux, "test.app", &[id, "local/other"]);
-    app.file("app.json", r#"{"packages":["local/board","local/other"]}"#);
-    assert!(release().unwrap_err().contains("clipboard.write"));
-    app.file(
-        "app.json",
-        r#"{"packages":["local/board","local/other"],"grants":["clipboard.write","media.camera"]}"#,
-    );
-    let receipt = release().unwrap();
-    assert_eq!(receipt.grants.len(), 1);
-    let load_board = || load(&app.0, id, Target::Linux).unwrap();
-    let mut board = load_board();
-    let mut other = load(&app.0, "local/other", Target::Linux).unwrap();
-    assert!(crate::codegen::generate_linux(&board)
-        .unwrap()
-        .contains("WriteText"));
-    let granted = receipt.linux_capabilities(&[&board, &other]).unwrap();
-    assert_eq!(granted, ["clipboard.write".to_string()].into());
-    let mut missing = receipt.clone();
-    missing.grants.clear();
-    assert!(missing.linux_capabilities(&[&board, &other]).is_err());
-    let mut foreign = receipt.clone();
-    let mut extra = foreign.surface.entries.first().unwrap().clone();
-    extra.package_id = "local/foreign".into();
-    foreign.surface.entries.insert(extra);
-    assert!(foreign.linux_capabilities(&[&board, &other]).is_err());
-    std::mem::swap(&mut board.slices[0].grants, &mut other.slices[0].grants);
-    assert!(receipt.linux_capabilities(&[&board, &other]).is_err());
-    for bad in [
-        source.replace("clipboard.write", "clipboard.read"),
-        source.replace("present copy", "async copy"),
-        source.replace("-> bool", "-> string"),
+    let mut board = load(&app.0, "local/board", Target::Windows).unwrap();
+    let error = crate::codegen::generate_windows(&board).unwrap_err();
+    assert!(error.contains("names. Return a scalar"), "{error}");
+    assert!(!error.contains("grants"), "{error}");
+    board.operations.retain(|op| op.name == "copy");
+    crate::codegen::generate_windows(&board).unwrap();
+    board.operations[0].grants = board.slices[0].grants.clone();
+    let error = crate::codegen::generate_windows(&board).unwrap_err();
+    assert!(error.contains("whole module"), "{error}");
+}
+
+#[test]
+fn seeded_streams_take_arguments_except_on_tvos() {
+    let app = App::new();
+    app.file("app.json", r#"{"packages":["local/board"]}"#);
+    app.file("modules/board/windows/lib.rs", "");
+    let declare = |members: &str| {
+        let text = format!("module:\n{members}");
+        app.file("modules/board/module.contract", &text);
+        load(&app.0, "local/board", Target::Windows)
+    };
+    let board = declare("  stream presses(keys: string): number lossless(4)\n").unwrap();
+    let api = crate::codegen::generate_windows(&board).unwrap();
+    let opens = "fn presses(&mut self, context: &Context, args: PressesArgs, sender: Sender<f64>) -> Result<(), String>;";
+    assert!(api.contains(opens), "{api}");
+    let linux = crate::codegen::generate_linux(&board).unwrap();
+    assert!(linux.contains(opens) && linux.contains("providers::Sender;"));
+    let value = declare("  value ready: bool\n").unwrap();
+    for api in [
+        crate::codegen::generate_windows(&value),
+        crate::codegen::generate_linux(&value),
     ] {
-        app.file("modules/board/module.contract", &bad);
-        assert!(
-            crate::codegen::generate_linux(&load_board()).is_err(),
-            "{bad}"
+        assert!(api.unwrap_err().contains("`latest-value` stream"));
+    }
+    let error =
+        crate::codegen::generate_windows(&declare("  stream rows: bytes latest-value\n").unwrap());
+    assert!(error.unwrap_err().contains("Return a scalar"));
+
+    // The adapter of tvOS reads no arguments. The build says so.
+    declare("  stream presses(keys: string): number lossless(4)\n").unwrap();
+    for target in [
+        Target::Android,
+        Target::Linux,
+        Target::Tvos,
+        Target::Web,
+        Target::Ios,
+        Target::Macos,
+    ] {
+        let (path, reads) = match target {
+            Target::Web => ("web/index.js", true),
+            Target::Android => ("android/Board.kt", true),
+            Target::Linux => ("linux/lib.rs", true),
+            Target::Tvos => ("tvos/Board.swift", false),
+            _ => ("apple/Board.swift", true),
+        };
+        app.file(&format!("modules/board/{path}"), "");
+        let refusal = format!("cannot take stream arguments on {}", target.as_str());
+        match load(&app.0, "local/board", target) {
+            Ok(_) => assert!(reads, "{refusal}"),
+            Err(error) => assert!(!reads && error.contains(&refusal), "{error}"),
+        }
+    }
+}
+
+#[test]
+fn seeded_a_view_command_answers_once_on_each_view_host() {
+    let app = App::new();
+    app.file("app.json", r#"{"packages":["local/ink"]}"#);
+    for path in [
+        "web/index.js",
+        "android/Ink.kt",
+        "linux/lib.rs",
+        "apple/Ink.swift",
+        "tvos/Ink.swift",
+    ] {
+        app.file(&format!("modules/ink/{path}"), "");
+    }
+    let declare = |command: &str| {
+        let text = format!(
+            "type UndoResult = {{ changed: boolean, remaining: number }}\nmodule:\n  view ink-canvas:\n    {command}\n"
+        );
+        app.file("modules/ink/module.contract", &text);
+    };
+    let slice = |schema: &ModuleSchema| {
+        crate::digest::target_schema_digest(schema, "default", "core", Target::Web).unwrap()
+    };
+    declare("command undo() once");
+    let unit = load(&app.0, "local/ink", Target::Web).unwrap();
+    // An answer adds nothing to the declaration of a command without one.
+    let exported = serde_json::to_value(&unit.views[0].commands[0]).unwrap();
+    assert_eq!(
+        exported,
+        serde_json::json!({"name":"undo","args":[],"replay":"once","doc":""})
+    );
+    load(&app.0, "local/ink", Target::Ios).unwrap();
+
+    declare("command undo() -> UndoResult once");
+    let ink = load(&app.0, "local/ink", Target::Web).unwrap();
+    assert_eq!(
+        ink.views[0].commands[0].result,
+        TypeRef::Named {
+            name: "UndoResult".into()
+        }
+    );
+    assert_ne!(slice(&unit), slice(&ink));
+    let types = crate::codegen::reachable_types(&ink, &["core"]);
+    assert_eq!(types.shapes[0].name, "UndoResult");
+    for target in [
+        Target::Ios,
+        Target::Macos,
+        Target::Web,
+        Target::Android,
+        Target::Linux,
+    ] {
+        load(&app.0, "local/ink", target).unwrap();
+    }
+
+    let error = load(&app.0, "local/ink", Target::Tvos).unwrap_err();
+    assert!(
+        error.contains("`ink-canvas.undo` cannot answer its caller on tvos"),
+        "{error}"
+    );
+
+    for (wrong, message) in [
+        ("command undo() -> UndoResult replay-safe", "runs once"),
+        ("command undo() -> UndoResult", "runs once"),
+        ("command undo() -> unit once", "omit `-> unit`"),
+        ("command undo() -> unit  once", "omit `-> unit`"),
+        ("command undo() -> Missing once", "Missing"),
+    ] {
+        declare(wrong);
+        let error = load(&app.0, "local/ink", Target::Web).unwrap_err();
+        assert!(error.contains(message), "{wrong}: {error}");
+    }
+    // A package that states its schema in Rust meets the same rule.
+    let mut replayed = ink;
+    replayed.views[0].commands[0].replay = ViewReplayPolicy::ReplaySafe;
+    let errors = replayed.validate().unwrap_err();
+    assert_eq!(errors[0].code, "module.schema.view-command-answer");
+}
+
+#[test]
+fn answering_view_commands_must_fit_the_swift_view() {
+    let app = App::new();
+    app.file("app.json", r#"{"packages":["local/ink"]}"#);
+    app.file("modules/ink/apple/Ink.swift", "");
+    app.file("modules/ink/web/index.js", "");
+    let declare = |command: &str| {
+        app.file(
+            "modules/ink/module.contract",
+            &format!("module:\n  view ink-canvas:\n    event tick()\n    command {command} once\n"),
+        );
+    };
+    for name in [
+        "destroy",
+        "view",
+        "Props",
+        "emitTick",
+        "keyView",
+        "viewController",
+        "contentScrollView",
+        "containerAutoresizingMask",
+    ] {
+        declare(&format!("{name}() -> boolean"));
+        for target in [Target::Ios, Target::Macos] {
+            let result = load(&app.0, "local/ink", target);
+            if matches!(
+                (target, name),
+                (Target::Ios, "keyView")
+                    | (
+                        Target::Macos,
+                        "viewController" | "contentScrollView" | "containerAutoresizingMask"
+                    )
+            ) {
+                result.unwrap();
+            } else {
+                let reason = result.unwrap_err();
+                assert!(
+                    reason.contains(&format!("ink-canvas.{name}")) && reason.contains("Rename"),
+                    "{reason}"
+                );
+            }
+        }
+        load(&app.0, "local/ink", Target::Web).unwrap();
+    }
+    for signature in [
+        "destroy()",
+        "destroy(id: string) -> boolean",
+        "update() -> boolean",
+        "emitTick(self: string) -> boolean",
+    ] {
+        declare(signature);
+        load(&app.0, "local/ink", Target::Ios).unwrap();
+    }
+}
+
+#[test]
+fn seeded_the_answer_of_a_view_command_reserves_names_as_a_result_does() {
+    let refusal = |name: &str, answer: &str| {
+        meter_schema(&format!(
+            "type {name} = {{ text: string }}\nmodule:\n  view ink-canvas:\n    command undo() -> {answer} once\n"
+        ))
+        .validate()
+        .err()
+        .map(|errors| errors[0].path.clone())
+    };
+    for (name, answer) in [
+        ("Option", "Option?"),
+        ("Vec", "Vec[]"),
+        ("Default", "Default"),
+    ] {
+        assert_eq!(refusal(name, answer), Some(format!("shapes.{name}")));
+    }
+    // The generated code does not name these types here.
+    assert_eq!(refusal("Option", "Option"), None);
+    assert_eq!(refusal("Vec", "Vec"), None);
+}
+
+fn meter_schema(source: &str) -> ModuleSchema {
+    let mut schema = parse::read(source, "local/meter").unwrap().0.schema;
+    schema.providers[0].targets = crate::tests::all_targets(&Target::ALL);
+    schema
+}
+
+#[test]
+fn installed_web_providers_follow_their_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, source) in install::files("gamepad").unwrap() {
+        let path = dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let gamepad = dir.path().join("web/shortcuts.test.mjs");
+    fs::copy("src/local/install/gamepad/shortcuts.mjs", &gamepad).unwrap();
+    let output = std::process::Command::new("bun")
+        .args([
+            "test",
+            "./src/local/install/speech-synthesis/range.test.mjs",
+            "./src/local/install/audio/transport.test.mjs",
+            "./src/local/install/midi/input.test.mjs",
+            "./src/local/install/microphone/tap.test.mjs",
+            "./src/local/install/camera/preview.test.mjs",
+        ])
+        .arg(gamepad)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn switching_to_a_read_changes_both_digests_but_keeps_the_provider_signature() {
+    let app = App::new();
+    let projection = |kind: &str| {
+        app.file(
+            "modules/barcode/module.contract",
+            &format!(
+                "type Code = {{ text: string }}\nmodule:\n  {kind} decode(image: string) -> Code\n"
+            ),
+        );
+        let schema = load(&app.0, "local/barcode", Target::Web).unwrap();
+        (
+            declaration(&app.0, "local/barcode").unwrap(),
+            crate::digest::target_schema_digest(&schema, "default", "core", Target::Web).unwrap(),
+            codegen::generate_swift6(&schema, "core", "ExactModules").unwrap(),
+        )
+    };
+    let send = projection("async");
+    let read = projection("read");
+    assert_ne!(send.0, read.0);
+    assert_ne!(send.1, read.1);
+    assert_eq!(send.2, read.2);
+    let schema = interface(&app.0, "local/barcode").unwrap();
+    assert_eq!(codegen::generate_vocab_and_docs(&schema).0[0].kind, "read");
+    assert!(!codegen::generate_typescript_dts(&schema)
+        .content
+        .contains("function decode"));
+    app.file(
+        "modules/barcode/module.contract",
+        "module:\n  read erase() -> unit\n",
+    );
+    let error = interface(&app.0, "local/barcode").unwrap_err();
+    assert!(error.contains("erase") && error.contains("unit"), "{error}");
+}
+
+#[test]
+fn stream_keys_reach_their_types_and_change_the_provider_digest() {
+    let source = "type Filter = { text: string }
+module:
+  stream samples(query: option<Filter>): number latest-value";
+    let schema = meter_schema(source);
+    schema.validate().unwrap();
+    let reached = codegen::reachable_types(&schema, &["core"]);
+    assert_eq!(reached.shapes[0].name, "Filter");
+    let digest = |s: &ModuleSchema| {
+        crate::digest::target_schema_digest(s, "default", "core", Target::Ios).unwrap()
+    };
+    for change in [
+        source.replace("text: string", "text: number"),
+        source.replace("query:", "search:"),
+        source.replace("option<Filter>", "Filter"),
+    ] {
+        assert_ne!(digest(&schema), digest(&meter_schema(&change)));
+    }
+    let invalid = meter_schema(&source.replace("option<Filter>", "Missing"));
+    assert!(invalid
+        .validate()
+        .unwrap_err()
+        .iter()
+        .any(|e| e.path == "streams.samples.args.query"));
+}
+
+#[test]
+fn parameterless_streams_keep_their_wire_format() {
+    for (mode, policy) in [
+        ("latest-value", r#"{"kind":"latest-value","window_ms":16}"#),
+        ("lossless(2)", r#"{"kind":"lossless","capacity":2}"#),
+        (
+            "loss-tolerant(3)",
+            r#"{"kind":"loss-tolerant","capacity":3}"#,
+        ),
+    ] {
+        let schema = meter_schema(&format!("module:\n  stream samples: string {mode}"));
+        let old = format!(
+            r#"{{"name":"samples","slice":"core","item":{{"kind":"string","max_bytes":null}},"contract":{policy},"grants":[],"doc":""}}"#
+        );
+        assert_eq!(serde_json::to_string(&schema.streams[0]).unwrap(), old);
+        let export = export::export_declaration_json(&schema).unwrap();
+        let doc: Value = serde_json::from_str(&export).unwrap();
+        assert_eq!(
+            doc["streams"]["samples"],
+            serde_json::from_str::<Value>(&old).unwrap()
+        );
+        assert_eq!(
+            serde_json::from_str::<StreamDecl>(&old).unwrap(),
+            schema.streams[0]
         );
     }
 }
 
+#[cfg(unix)]
 #[test]
-fn seeded_linux_view_command_requires_a_single_delivery_and_typed_fields() {
+fn sdk_binary_aliases_and_bytes_enter_the_provider_receipt() {
+    use std::os::unix::fs::symlink;
     let app = App::new();
-    app.file("app.json", r#"{"packages":["local/lens"]}"#);
-    app.file("modules/lens/linux/lib.rs", "");
-    app.file(
-        "modules/lens/module.contract",
-        "module:\n  view lens-finder:\n    command focus(delay: boolean) once\n    command reset() once\n",
-    );
-    let mut schema = load(&app.0, "local/lens", Target::Linux).unwrap();
-    let generated = crate::codegen::generate_linux(&schema).unwrap();
-    assert!(generated.contains("fn command(&mut self, command: Command)"));
-    assert!(generated.contains("delay: bool"));
-    assert!(generated.contains("Command::Reset"));
-    schema.views[0].commands[0].replay = ViewReplayPolicy::ReplaySafe;
-    assert!(crate::codegen::generate_linux(&schema).is_err());
-    schema.views[0].commands[0].replay = ViewReplayPolicy::Once;
-    schema.views[0].commands[0].args[0].optional = true;
-    assert!(crate::codegen::generate_linux(&schema).is_err());
-}
-
-#[test]
-fn seeded_linux_provider_camera_needs_a_press_and_its_own_grant() {
-    let app = App::new();
-    let id = "local/lens";
-    let source = "module:\n  requires media.camera\n  present allow() -> bool\n  view lens-finder:\n    event scanned(value: string)\n";
-    app.file("modules/lens/module.contract", source);
-    app.file("modules/lens/linux/lib.rs", "");
-    let release = || release_for(&app.0, Target::Linux, "test.lens", &[id]);
-    app.file(
-        "app.json",
-        r#"{"packages":["local/lens"],"grants":["clipboard.write"]}"#,
-    );
-    assert!(release().is_err());
-    app.file(
-        "app.json",
-        r#"{"packages":["local/lens"],"grants":["media.camera"]}"#,
-    );
-    let receipt = release().unwrap();
-    let mut schema = load(&app.0, id, Target::Linux).unwrap();
-    assert_eq!(
-        receipt.linux_capabilities(&[&schema]).unwrap(),
-        ["media.camera".to_string()].into()
-    );
-    let binding = crate::codegen::generate_linux(&schema).unwrap();
-    assert!(binding.contains("RequestCamera<bool>"));
-    assert!(binding.contains("pub fn camera("));
-    schema.operations[0].requires_user_activation = false;
-    assert!(crate::codegen::generate_linux(&schema).is_err());
-    schema.operations[0].requires_user_activation = true;
-    schema.operations[0].requires_foreground = false;
-    assert!(crate::codegen::generate_linux(&schema).is_err());
-    schema.operations[0].requires_foreground = true;
-    let mut missing = schema.clone();
-    missing.views.clear();
-    assert!(crate::codegen::generate_linux(&missing).is_err());
-    schema.operations[0].affinity = ExecutionAffinity::Pool;
-    assert!(crate::codegen::generate_linux(&schema).is_err());
-}
-
-#[test]
-fn seeded_linux_provider_result_must_be_a_closed_scalar_record() {
-    let app = App::new();
-    app.file("modules/barcode/linux/lib.rs", "");
-    let generate = |field: &str| {
-        app.file("modules/barcode/module.contract", &format!(
-            "type Code = {{\n  value: string,\n  index: {field},\n}}\nmodule:\n  async read() -> Code\n"
-        ));
-        crate::codegen::generate_linux(&load(&app.0, "local/barcode", Target::Linux)?)
-    };
-    generate("number").unwrap();
-    assert!(generate("bytes").is_err());
-    app.file(
-        "modules/barcode/module.contract",
-        "module:\n  present pick() -> string\n",
-    );
-    let schema = load(&app.0, "local/barcode", Target::Linux).unwrap();
-    crate::codegen::generate_linux(&schema).unwrap();
-}
-
-#[test]
-fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
-    let app = App::new();
-    let id = "local/barcode";
-    let linux = || load(&app.0, id, Target::Linux);
-    let record = || release_for(&app.0, Target::Linux, "shop", &[id]).unwrap();
-    assert!(linux().is_err());
-    let file = "modules/barcode/linux/lib.rs";
-    app.file(file, "pub struct First;");
-    let schema = linux().unwrap();
-    let binding = schema.providers[0]
-        .targets
-        .iter()
-        .find(|t| t.target == Target::Linux)
-        .unwrap();
-    assert_eq!(binding.binding.as_deref(), Some("linux/lib.rs"));
-    assert!(inputs(&app.0, id)
-        .unwrap()
-        .contains(&app.0.join(file).canonicalize().unwrap()));
-    let original = record();
-    app.file("modules/barcode/web/index.mjs", "// unrelated");
-    assert_eq!(record(), original);
-    app.file(file, "pub struct Second;");
-    assert!(original.check(&record()).is_err());
-
-    let dir = app.0.join("modules/barcode/linux");
-    for extra in ["Cargo.toml", "build.rs", "other.rs", "extra/file"] {
-        app.file(&format!("modules/barcode/linux/{extra}"), "");
-        assert!(linux().is_err(), "{extra}");
-        assert!(load(&app.0, id, Target::Web).is_ok());
-        fs::remove_file(dir.join(extra)).unwrap();
-    }
-    assert!(linux().is_err());
-    fs::remove_dir(dir.join("extra")).unwrap();
-    fs::remove_file(dir.join("lib.rs")).unwrap();
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("../module.contract", dir.join("lib.rs")).unwrap();
-        assert!(linux().is_err());
+    for target in [Target::Ios, Target::Macos] {
+        let provider = format!("modules/scanner/{}", target.as_str());
+        app.file(&format!("{provider}/Camera.swift"), "// adapter");
+        let base = format!("{provider}/SDK/Kit/Camera.xcframework/macos-arm64/Camera.framework");
+        let image = format!("{base}/Versions/A/Camera");
+        app.file(&image, "first");
+        let dir = app.0.join(base);
+        symlink("A", dir.join("Versions/Current")).unwrap();
+        symlink("Versions/Current/Camera", dir.join("Camera")).unwrap();
+        let record = || release_for(&app.0, target, "shop", &["local/scanner"]);
+        let first = record().unwrap();
+        app.file(&image, "second");
+        assert!(first.check(&record().unwrap()).is_err());
+        fs::remove_file(dir.join("Camera")).unwrap();
+        symlink("../../outside", dir.join("Camera")).unwrap();
+        assert!(record().is_err());
     }
 }
 
 #[test]
-fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
+fn shared_swift_package_tracks_migrations_and_pins_on_both_hosts() {
     let app = App::new();
+    let record = |target| release_for(&app.0, target, "shop", &["local/scanner"]).unwrap();
+    app.file("modules/scanner/apple/Words.swift", "import Lexicon");
     app.file(
-        "modules/scanner/module.contract",
-        "module:\n  requires photos.library\n  present scan() -> string\n",
+        "modules/scanner/apple/SDK/Lexicon/Package.swift",
+        "// package",
     );
-    let record = |purpose: &str| {
-        let doc = serde_json::json!({
-            "packages":["local/scanner"],"grants":["photos.library"],
-            "apple":{"permissions":{"NSPhotoLibraryUsageDescription":purpose}}
-        });
-        app.file("app.json", &doc.to_string());
-        release_for(&app.0, Target::Ios, "shop", &["local/scanner"])
+    let migration = "modules/scanner/apple/SDK/Lexicon/Sources/Migration.swift";
+    app.file(migration, "let version = 1");
+    let pin = |rev| {
+        app.file(
+            "modules/Package.resolved",
+            &format!(r#"{{"pins":[{{"identity":"vendor","state":{{"revision":"{rev}"}}}}]}}"#),
+        )
     };
-    let reader = record("Read test album").unwrap();
-    assert!(reader
-        .check(&record("Read a different album").unwrap())
-        .is_err());
-    assert!(record("  ")
-        .unwrap_err()
-        .contains("NSPhotoLibraryUsageDescription"));
+    pin("abc");
+    let ios = record(Target::Ios);
+    let mac = record(Target::Macos);
+    app.file(migration, "let version = 2");
+    assert!(ios.check(&record(Target::Ios)).is_err());
+    assert!(mac.check(&record(Target::Macos)).is_err());
+    app.file(migration, "let version = 1");
+    pin("xyz");
+    assert!(ios.check(&record(Target::Ios)).is_err());
+    assert!(mac.check(&record(Target::Macos)).is_err());
+    pin("abc");
+    app.file("modules/scanner/ios/Scanner.swift", "struct Phone {}");
+    assert!(ios.check(&record(Target::Ios)).is_err());
+    mac.check(&record(Target::Macos)).unwrap();
 }

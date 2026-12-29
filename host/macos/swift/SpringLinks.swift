@@ -5,7 +5,7 @@ func bindSpringLink(_ view: SceneControlView, _ node: ExactSceneNode, _ snapshot
   (view as? AppSceneControl)?.bind(node, snapshot)
 }
 
-final class AppSceneControl: SceneControlView, NSSpringLoadingDestination {
+final class AppSceneControl: MacLinkControl, NSSpringLoadingDestination {
   private struct Link: Equatable {
     let generation: UInt32
     let destination: String
@@ -30,7 +30,7 @@ final class AppSceneControl: SceneControlView, NSSpringLoadingDestination {
     guard let row: ExactSceneHref = snapshot.row(nodeId, .href),
       row.external == 0, row.springload != 0, node.flags & SceneFlag.disabled == 0
     else { return nil }
-    return Link(generation: node.generation, destination: appHrefValue(snapshot, nodeId))
+    return Link(generation: node.generation, destination: snapshot.sideText(nodeId, .href))
   }
 
   func bind(_ node: ExactSceneNode, _ snapshot: Snapshot) {
@@ -40,7 +40,7 @@ final class AppSceneControl: SceneControlView, NSSpringLoadingDestination {
     if next == nil {
       unregisterDraggedTypes()
     } else if link == nil {
-      registerForDraggedTypes([.string, .URL, .fileURL, .html, .png, .tiff])
+      registerForDraggedTypes(macDragTypes([.string, .URL, .fileURL, .html, .png, .tiff]))
     }
     link = next
   }
@@ -145,7 +145,7 @@ final class AppSceneControl: SceneControlView, NSSpringLoadingDestination {
   }
 
   override func draggingEnded(_ sender: NSDraggingInfo) {
+    enclosingSessionView()?.draggingEnded(sender)
     springLoadingExited(sender)
-    super.draggingEnded(sender)
   }
 }

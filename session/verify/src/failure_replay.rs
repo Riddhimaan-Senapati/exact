@@ -3,7 +3,7 @@ use crate::api::{Counterexample, Replayed};
 use crate::{facts, replay, walk};
 use exact_engine_api::{Call, CapabilityInfo, Work};
 use exact_session::api::{Answer, Op, Range};
-use exact_session::test_driver::{self, Failure, TestApp};
+use exact_session::test_driver::{self, messages, Failure, TestApp};
 
 pub struct Candidate {
     pub target: crate::failure_view::Target,
@@ -15,9 +15,9 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    pub fn call(call: &Call<CapabilityInfo>) -> Work<CapabilityInfo> {
+    pub fn call<C>(call: &Call<C>, capability: CapabilityInfo) -> Work<CapabilityInfo> {
         Work {
-            capability: call.capability.clone(),
+            capability,
             target: call.target.clone(),
             method: "call".into(),
             url: call.source.clone(),
@@ -60,6 +60,9 @@ impl Candidate {
                 crate::failure_view::Target::Tail(_) => {
                     "declare a named failure view under the target's `failedMore` guard"
                 }
+                crate::failure_view::Target::Mutation(_) => {
+                    "declare a named failure view under the target's `failed` guard, or show a state that its `on failed` sets"
+                }
                 _ => "declare a named failure view under the target's `failed` guard",
             })?;
         let base = replay(&self.path, false)?;
@@ -76,17 +79,21 @@ impl Candidate {
         let injection = written.step(self.work.url.clone());
         steps.push(injection.failure_line().expect("the failure has a test word"));
         steps.push(trigger);
+        // `before data` holds the failure until the test waits for data.
+        steps.push("clock data".into());
         steps.push(format!("expect tree has {}", replay::quote(&witness)));
         let source =
             format!("test \"the failed request is presented\"\n  {}\n", steps.join("\n  "));
-        let mode = test_driver::CompileMode::Verification;
-        let tests = test_driver::parse(app.path, &source, mode)?;
+        let mode = app.verification();
+        let entry = app.path.join("app.contract");
+        let tests = contract::app_tests(&source, &entry).map_err(|error| error.to_string())?;
+        test_driver::check_calls(&tests, app.path, mode, Some(ctx.plan))?;
         let [test] = tests.as_slice() else { return Err("expected one failure test".into()) };
         app.run(test, mode, |client, result| {
             if !result.failures.is_empty() {
                 return Err(format!(
                     "failure injection did not run: {}",
-                    result.failures.join("; ")
+                    messages(result.failures).join("; ")
                 ));
             }
             let [hit] = result.hits.as_slice() else {
@@ -96,12 +103,11 @@ impl Candidate {
                 return Err(format!("the test delivered the wrong failure: {:?}", hit.reply));
             }
             if hit.work.capability.ticket != self.work.capability.ticket
-                || !crate::requests::same_work(&hit.work, &self.work)
+                || !exact_session_host::same_request(&hit.work, &self.work)
             {
                 return Err("the fixture failed a different release".into());
             }
-            let missing = format!("expected tree to have {witness:?}");
-            if result.assertions != [missing] {
+            if messages(result.assertions) != [format!("expected tree to have {witness:?}")] {
                 return Err("the expected failure witness was present or did not replay".into());
             }
             let Answer::Turns(turns) = client.call(Op::Turns(0)).map_err(|r| r.message)? else {
@@ -125,5 +131,6 @@ impl Candidate {
         })
         // A check's own session: what its end said that fails nothing is not its finding.
         .map(|(value, _)| value)
+        .map_err(|(_, why)| why)
     }
 }

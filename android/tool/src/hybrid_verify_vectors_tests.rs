@@ -9,10 +9,16 @@ use crate::PAGE;
 
 fn svg_plan_and_baked() -> (Vec<u8>, Vec<u8>) {
     let plan_bytes = compile_android_plan_bytes(
-        "component App:\n  view:\n    main:\n      svg(viewBox=\"0 0 16 16\", width=16, height=16):\n        rect(x=1, y=1, width=14, height=14, fill=\"#2563eb\")\n",
+        r##"component App:
+  state label = "Chart"
+  view:
+    main:
+      svg viewBox="0 0 16 16" width=16 height=16 aria-label=label:
+        rect x=1 y=1 width=14 height=14 fill="#2563eb"
+"##,
     );
     let plan = exact_plan::Plan::decode(&plan_bytes).expect("decode compiled svg plan");
-    let baked = exact_vector::bake(&plan).expect("bake compiled svg plan");
+    let baked = exact_vector::bake_android(&plan).expect("bake compiled svg plan");
     assert!(baked.len() > 4, "svg plan must bake at least one record");
     (plan_bytes, baked)
 }
@@ -22,9 +28,11 @@ fn vectors_bin_verified_against_compiled_svg_and_non_svg_plans() {
     let so = elf(PAGE);
     let dex = minimal_dex("Lexact/android/ExactActivity;");
     let exp = HybridExpectation {
+        manifest: None,
         package: "com.exact.vectors".into(),
         min_sdk: 29,
         world: None,
+        surfaces: false,
         allow_cleartext: false,
     };
     let check = |apk: &[u8]| {

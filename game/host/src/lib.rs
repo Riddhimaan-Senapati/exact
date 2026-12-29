@@ -72,7 +72,7 @@ pub struct FrameClock {
 }
 
 /// When the host should ask again. Sleep is an absolute deadline (target plus
-/// the wait). Rest wakes on external work such as input or a skipped present.
+/// the wait). Rest wakes on external work such as input, a draw request or a skipped present.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Frame,
@@ -202,6 +202,22 @@ impl Origin {
         };
         (origin, body)
     }
+
+    /// The record, one JSON object, with an origin below the app's as its first member.
+    pub fn mark(self, record: &str) -> String {
+        let word = match self {
+            Self::Device => "device",
+            Self::Wake => "wake",
+            Self::Tool => "tool",
+            Self::App => return record.to_string(),
+        };
+        let members = record.trim_start()[1..].trim_start();
+        if members.starts_with('}') {
+            format!("{{\"_origin\":\"{word}\"}}")
+        } else {
+            format!("{{\"_origin\":\"{word}\",{members}")
+        }
+    }
 }
 
 /// Normalize RGBA8 or BGRA8 in place. Refuse other formats and partial pixels atomically.
@@ -211,7 +227,7 @@ pub fn rgba_readback(format: Format, bytes: &mut [u8]) -> Result<(), Refusal> {
         return Err(Refusal("supply whole RGBA8 or BGRA8 unorm pixels".into()));
     }
     if format == Format::Bgra8Unorm {
-        for p in bytes.chunks_exact_mut(4) {
+        for p in bytes.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
         }
     }

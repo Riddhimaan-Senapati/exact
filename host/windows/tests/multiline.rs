@@ -3,7 +3,7 @@
 mod desktop;
 #[path = "field/geometry.rs"]
 mod geometry;
-use desktop::{show, window};
+use desktop::{isolated, show, window};
 use exact_windows_editor::{
     tsf::{Binding, Decoration, Line, Motion, Store},
     Document, Field,
@@ -25,6 +25,50 @@ const RECTANGLE: RECT = RECT {
     right: 420,
     bottom: 122,
 };
+
+#[test]
+#[ignore = "requires a private Windows desktop"]
+fn seeded_fractional_rows_release_the_wheel_at_each_edge() -> Result<()> {
+    let window = window()?;
+    let text = (0..40)
+        .map(|n| format!("row {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let store = Store::multiline(window.0, Document::new(FIELD, 0, &text).unwrap());
+    store.set_typeface(Some(exact_windows_editor::tsf::Typeface {
+        family: windows_core::w!("Segoe UI"),
+        list: None,
+        size: 16.,
+        weight: 400,
+        italic: false,
+        rtl: false,
+        spacing: 0.,
+        tabular: false,
+        height: 22.4,
+        baseline: 16.8,
+        wrap: Some(200.),
+    }))?;
+    let line = Line::interactive(window.0)?;
+    let bounds = RECT {
+        right: 200,
+        bottom: 90,
+        ..Default::default()
+    };
+    store.scroll_to(Default::default())?;
+    line.draw(&store, bounds, 96, 0)?;
+    for (up, step) in [(false, 3), (true, -3)] {
+        assert!(store.scrolls(up));
+        // Fourteen three-row turns cover the document. Further turns must leave the edge stable.
+        for _ in 0..14 {
+            line.draw(&store, bounds, 96, step)?;
+        }
+        for _ in 0..3 {
+            assert!(!store.scrolls(up), "still taking wheel input with up={up}");
+            line.draw(&store, bounds, 96, step)?;
+        }
+    }
+    Ok(())
+}
 
 #[test]
 #[ignore = "needs an interactive Windows desktop with TSF"]
@@ -524,8 +568,6 @@ fn seeded_line_split_cannot_reuse_shifted_offsets_or_old_dpi() -> Result<()> {
 
 #[path = "multiline/bidi.rs"]
 mod bidi;
-#[path = "desktop/isolated.rs"]
-mod isolated;
 
 #[test]
 #[ignore = "run alone on a signed-in Windows desktop"]
@@ -856,6 +898,66 @@ fn shifted_wraps(hwnd: HWND) -> Result<()> {
     assert_eq!(store.span_lines(0, i32::MAX, false)?, (4, 2));
     assert_eq!(store.span_lines(4, i32::MIN, false)?, (0, -2));
     assert_eq!(store.span_lines(0, i32::MAX, true)?, (2, 1));
+    Ok(())
+}
+
+#[test]
+#[ignore = "paint wrapped words on an isolated Windows desktop"]
+fn seeded_word_drag_stays_on_the_pointed_row() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let line = Line::new()?;
+    for dpi in [96, 120, 144, 192] {
+        let doc = Document::new(FIELD, 1, "red green WWWWWW blue").unwrap();
+        let store = Store::multiline(hwnd, doc);
+        store.enable_history();
+        let binding = Binding::focus(&store)?;
+        let area = RECT {
+            right: RECTANGLE.left + 100 * dpi as i32 / 96,
+            ..RECTANGLE
+        };
+        line.paint(&store, area, dpi)?;
+        let green = query(&binding, 5)?.0;
+        let next = query(&binding, 10)?.0;
+        let screen = unsafe { binding.context().GetActiveView()?.GetScreenExt()? };
+        let margin = POINT {
+            x: screen.right - 2,
+            y: (green.top + green.bottom) / 2,
+        };
+        assert!(next.top > green.top);
+        let center = |rect: RECT| POINT {
+            x: (rect.left + rect.right) / 2,
+            y: (rect.top + rect.bottom) / 2,
+        };
+        store.navigate(Motion::WordAt(center(green)), false)?;
+        assert_eq!(store.selection(), 4..10);
+        line.paint(&store, area, dpi)?;
+        store.navigate(Motion::LineStart, false)?;
+        assert_eq!(store.selection(), 0..0);
+
+        store.navigate(Motion::ScreenPoint(margin), false)?;
+        assert_eq!(store.selection(), 10..10);
+        store.navigate(Motion::WordAt(margin), false)?;
+        assert_eq!(store.selection(), 4..10);
+        store.navigate(Motion::ExtendWord(center(next), [4, 10]), true)?;
+        assert_eq!(store.selection(), 4..17);
+        store.navigate(Motion::ExtendWord(margin, [4, 10]), true)?;
+        assert_eq!(store.selection(), 4..10);
+        store.insert("X")?;
+        assert_eq!(store.value()?, "red XWWWWWW blue");
+        assert!(store.undo()?);
+        assert_eq!(store.selection(), 4..10);
+        line.paint(&store, area, dpi)?;
+        store.navigate(Motion::LineStart, false)?;
+        assert_eq!(store.selection(), 0..0);
+
+        store.navigate(Motion::WordAt(center(next)), false)?;
+        assert_eq!(store.selection(), 10..17);
+        store.navigate(Motion::ExtendWord(margin, [10, 17]), true)?;
+        assert_eq!(store.selection(), 4..17);
+    }
     Ok(())
 }
 

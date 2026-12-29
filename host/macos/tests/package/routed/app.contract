@@ -1,0 +1,16 @@
+routes nav:
+  home "/" Home
+  read "/read" Reader
+
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+
+component Home:
+  view:
+    text "Home"
+
+component Reader:
+  view:
+    text "Reader"

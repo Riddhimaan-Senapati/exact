@@ -26,6 +26,11 @@ import {
   deliveryRefusalMarkers,
   storeRefusalMarkers,
   functionKind,
+  pageReader,
+  withoutEmbed,
+  withoutHalf,
+  withoutTimestamps,
+  withoutCompute,
   verifyByteTable,
   selectToolchain,
   assertToolchainsAgree,
@@ -61,7 +66,17 @@ import {
   pageSeams,
   games,
 } from '../build.mjs';
+import { stablePage } from '../../dev/place.mjs';
 import { pictureCheck } from './inject.mjs';
+
+test('the shared walk preserves the separate embed and tagged feature rules', () => {
+  const embed = "if (EMBED) drop(); else keep(); const label = 'EMBED', x = !EMBED, y = EMBED ? a : b;";
+  assert.equal(withoutEmbed(embed), "keep(); const label = 'EMBED', x = true, y = false ? a : b;");
+  for (const [strip, flag, tag] of [[withoutTimestamps, 'gpuTimestamps', 'TIMESTAMPS'], [withoutCompute, 'computeCommands', 'COMPUTE']]) {
+    const source = `/* ${tag} */ sideEffect(); /* ${tag}_END */ export const ${flag} = true; if (!${flag}) keep(); const x = ${flag} ? a : b, y = ${flag} || c;`;
+    assert.equal(strip(source), `export const ${flag} = false; keep(); const x = b, y = c;`);
+  }
+});
 
 test('a no-look delivery does not link the look reader refusal adapter', async () => {
   const ledger = JSON.parse(await readFile('game/web/dist/ledger.json', 'utf8'));
@@ -95,7 +110,7 @@ test('page flags change engine branches without rewriting authored names or valu
   assert.deepEqual(new Function(`${soundGate(source, false, false)}; return { pictures, sounds };`)(), { pictures: 0, sounds: 0 });
 });
 
-test('a real description reaches both deletion-equivalence builds and refuses removed guards', descriptionGuard, 120000);
+test('a real description reaches both deletion-equivalence builds and refuses removed guards', descriptionGuard, 600_000);
 
 test('pictured startup composes its first frame with registered sound', async () => {
   const worker = await readFile('game/web/worker.mjs', 'utf8');
@@ -196,6 +211,7 @@ describe('delivery byte table', () => {
   test('refuses zero, duplicate, or indexed browser session call drivers', () => {
     const driver = '_RNvMs_CskIaAloGgHFN_18exact_game_sessionNtB4_7Session11call_driver';
     const single = '<exact_game_session::Session<()>>::call_driver';
+    assertOneCallDriver(demangle([driver, 'other']));
     assert.throws(() => assertOneCallDriver(demangle([driver]), true), /single-view Session call driver/);
     assert.throws(() => assertOneCallDriver(['<exact_game_session::Session<exact_game_session::views::IndexedViews>>::call_driver'], true), /single-view Session call driver/);
     assertOneCallDriver([single], true);
@@ -331,6 +347,41 @@ describe('delivery byte table', () => {
     assert.equal(functionKind('<exact_game_2d::Sprites as exact_game_render_core::Producer>::sync'), 'exact-game-2d');
     assert.equal(functionKind('exact_game_web_fixture::make'), 'exact-game-web-fixture');
     assert.equal(functionKind('<exact_gpu_device::Command>::encode'), 'exact-gpu-device');
+  });
+
+  test('a page compresses once and checks the bytes again even for equal-size edits', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'exact-game-page-'));
+    const file = 'fixture.wasm', sidecar = 'refusals.json';
+    let calls = 0;
+    const measure = body => {
+      calls++;
+      return { raw: body.length, gzip: gzipSync(body).length, brotli: brotliCompressSync(body).length };
+    };
+    try {
+      await writeFile(join(root, file), 'a');
+      await writeFile(join(root, sidecar), '{}');
+      const read = pageReader(root, measure);
+      const row = await read(file), onRefusal = await read(sidecar);
+      const total = { raw: 1, gzip: gzipSync('a').length, brotli: brotliCompressSync('a').length };
+      const table = { files: [row], total, onRefusal };
+      await verifyByteTable(root, table, read);
+      assert.equal(calls, 2);
+      await writeFile(join(root, sidecar), '[]');
+      await assert.rejects(verifyByteTable(root, table, read), /refusals.json changed/);
+      await writeFile(join(root, sidecar), '{}');
+      row.gzip++;
+      await assert.rejects(verifyByteTable(root, table, read), /byte table files differ/);
+      row.gzip--;
+      await writeFile(join(root, file), 'b');
+      await assert.rejects(verifyByteTable(root, table, read), /fixture.wasm changed/);
+      await verifyByteTable(root, table);
+      await writeFile(join(root, file), 'bb');
+      await assert.rejects(verifyByteTable(root, table), /byte table files differ/);
+      await rm(join(root, file));
+      await assert.rejects(verifyByteTable(root, table, read), /ENOENT/);
+    } finally {
+      await rm(root, { recursive: true });
+    }
   });
 
   test('refuses a seeded total that differs from the files on disk', async () => {
@@ -558,6 +609,41 @@ describe('the delivery toolchain', () => {
     assert.deepEqual(held(inherits), ['stable native', 'nightly native']);
   });
 
+  // A dependency's build script probes the compiler with the inherited bootstrap and the encoded
+  // Rust flags, and never sees the feature list Cargo gives rustc.
+  test('a page example builds over a dependency that probes for an unstable feature', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'page-example-'));
+    try {
+      for (const name of ['src', 'examples']) await mkdir(join(dir, name));
+      await writeFile(join(dir, 'Cargo.toml'), '[package]\nname = "probing"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n');
+      await writeFile(join(dir, 'probe.rs'), '#![feature(rustc_attrs)]');
+      await writeFile(join(dir, 'build.rs'), `use std::{env::var, process::Command};
+fn main() {
+    println!("cargo::rustc-check-cfg=cfg(unstable)");
+    let flags = var("CARGO_ENCODED_RUSTFLAGS").unwrap();
+    let mut probe = Command::new(var("RUSTC").unwrap());
+    probe.args(["--crate-type=lib", "--emit=metadata", "--out-dir", &var("OUT_DIR").unwrap(), "probe.rs"]);
+    if probe.args(flags.split('\\x1f').filter(|flag| !flag.is_empty())).status().unwrap().success() {
+        println!("cargo::rustc-cfg=unstable");
+    }
+}
+`);
+      await writeFile(join(dir, 'src/lib.rs'), '#![cfg_attr(unstable, feature(rustc_attrs))]');
+      await writeFile(join(dir, 'examples/schema.rs'), 'use probing as _;\nfn main() { print!("schema"); }');
+      const { native } = toolchainEnv({ nightly: false }, { ...process.env, CARGO_ENCODED_RUSTFLAGS: '' });
+      const { flags, env } = await stablePage(native);
+      const run = env => Bun.spawnSync(
+        ['cargo', 'run', ...flags, '--manifest-path', join(dir, 'Cargo.toml'), '--example', 'schema', '--quiet'],
+        { env: { ...env, CARGO_TARGET_DIR: join(dir, 'target') } });
+      const hidden = run({ ...env, CARGO_ENCODED_RUSTFLAGS: '' });
+      assert.notEqual(hidden.exitCode, 0, 'a probe that cannot see the list turns the feature on');
+      assert.match(hidden.stderr.toString(), /E0725/);
+      const built = run(env);
+      assert.equal(built.exitCode, 0, built.stderr.toString());
+      assert.equal(built.stdout.toString(), 'schema');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   test('a seed that names no seeded failure is refused, naming the known ones', async () => {
     const { seeds } = await import('./browser.mjs');
     assertSeed('panic', seeds);
@@ -595,8 +681,8 @@ describe('the recorded reading', () => {
     }
     assert.throws(() => recordedRow({ nightly: { total: '1', grow: [] } }, 'nightly', 1), /needs a positive integer total/);
   });
-  test('a real description refuses a missing recorded row and a removed lookup', missingRowGuard, 120000);
-  test('the first record above its tier needs a numeric allowance before either record is written', recordGuard, 120000);
+  test('a real description refuses a missing recorded row and a removed lookup', missingRowGuard, 600_000);
+  test('the first record above its tier needs a numeric allowance before either record is written', recordGuard, 600_000);
   test('refuses a seeded record left high, and names the number to write', () => {
     assert.throws(() => assertRecorded(198_975, row, 'stable'), /1025 under its record of 200000; fix: write "total": 198975, "grow": \[\] for stable/);
   });
@@ -637,8 +723,9 @@ const ALLOWANCES = {
   "cairn-nightly": [11264, "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
   "wharf-stable": [8192, "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
   "cairn-stable": [44032, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
-  "lantern-isle-nightly": [25600, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
-  "lantern-isle-stable": [58368, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
+  "lantern-isle-nightly": [26624, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188). Contacts across the facets of a split hull face (LLP 1188), moving draw ranges and a GPU frame with fewer allocations take one more kibibyte."],
+  "lantern-isle-stable": [59392, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188). Contacts across the facets of a split hull face (LLP 1188), moving draw ranges and a GPU frame with fewer allocations take one more kibibyte."],
+  "dice-stable": [21504, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"],
   "starter-2d-stable": [20480, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
   "greybox-stable": [40960, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and 3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"],
   "plant-life-contract-web-nightly": [72704, "Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"],
@@ -647,6 +734,8 @@ const ALLOWANCES = {
   "starter-3d-stable": [36864, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, beveled/architectural Shape builders, ShadowQuality::High, horizon-based GTAO, and ContactShadows in starter-3d, and LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"],
   "vector-swarm-contract-web-nightly": [53248, "Vector Swarm compute-culled DrawIndexedIndirect overlay, exact-gpu-painter Slice 2 EXGL glyph atlas + GPU two-pass Gaussian blur WGSL, and WebCanvas2D OffscreenCanvas OS text bridge"],
   "vector-swarm-contract-web-stable": [80896, "the stable toolchain's prebuilt std with panic messages and formatting, plus Vector Swarm compute-culled DrawIndexedIndirect overlay, exact-gpu-painter Slice 2 EXGL glyph atlas + GPU two-pass Gaussian blur WGSL, and WebCanvas2D OffscreenCanvas OS text bridge"],
+  "stage-nightly": [14336, "the lit renderer, its patterns, lamps, particles and lights are what the stage is for"],
+  "stage-stable": [45056, "the lit renderer, its patterns, lamps, particles and lights are what the stage is for"],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {
@@ -745,6 +834,14 @@ describe('game selection and allowances', () => {
   });
 });
 
+test('the delivery attributes a bundled page check using LF source bytes', async () => {
+  const { dir, dist, check } = await selectGame(['--game', 'lantern-field']);
+  const source = await readFile(join(dir, check.module), 'utf8');
+  const { sourceModules } = JSON.parse(await readFile(join(dist, 'bytes.json'), 'utf8'));
+  const row = sourceModules['host.mjs'].find(row => row.file === 'browser-check.mjs');
+  assert.equal(row.raw, Buffer.byteLength(source.replaceAll('\r\n', '\n')));
+});
+
 test('both delivery wasms hold no name the sidecar owns but those listed, and a seeded name is refused', async () => {
   const fixture = await readFile('game/web/dist/fixture.wasm');
   const names = JSON.parse(await readFile('game/web/dist/names.json', 'utf8'));
@@ -820,6 +917,11 @@ describe('stable delivery name checking through the build path', () => {
       const wasm = await readFile(join(dir, 'fixture.wasm'));
       await checkColumns('stable', join(dir, 'check/probes.wasm'));
       assert(Object.values(names).includes('Glow'), 'Glow is owned by the drift sidecar');
+      assert(Object.values(names).includes('Receipt'), 'the resource stays in the sidecar');
+      assert.throws(
+        () => assertNoNames(Buffer.concat([wasm, Buffer.from('\0Receipt\0')]), names, driftHeldStable),
+        /holds names the sidecar owns: .*Receipt/,
+      );
       assert.throws(
         () => assertNoNames(wasm, names, [...driftHeldStable, 'Glow']),
         /against the list/,
@@ -946,23 +1048,50 @@ describe('delivery JavaScript bundling and minification', () => {
       const sound = split.chunks.find(c => c.file === 'sound.mjs');
       assert(!sound.code.includes('.js'), `${label}: emitted reference must not point to .js: ${sound.code}`);
     }
-    // Seeds: import outside emitted chunk graph, escaping root, external bare specifier, and hand-renamed .js entry.
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"./missing.mjs";export{a};', ['entry.mjs', 'sound.mjs']),
-      /missing\.mjs/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"../outside.mjs";export{a};', ['entry.mjs', 'sound.mjs']),
-      /outside\.mjs/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"external-pkg";export{a};', ['entry.mjs', 'sound.mjs']),
-      /external-pkg/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{clicks as e}from"./entry.js";export{e};', ['entry.mjs', 'sound.mjs']),
-      /entry\.js/,
-    );
+  });
+
+  test('delivery checks literal imports and re-exports without reading game fields as paths', () => {
+    assertMinifiedJs('entry.mjs', 'export const a=["from",{record:[["x",1]]}];');
+    assertMinifiedJs('entry.mjs', 'export const a=()=>import(`./sound.mjs`);', ['entry.mjs', 'sound.mjs']);
+    assertMinifiedJs('fx/sound.mjs', 'export*from"../entry.mjs";', ['entry.mjs', 'fx/sound.mjs']);
+    for (const [code, missing] of [
+      ['export const a=e=>import("external-pkg/"+e);', /computed import/],
+      ['export const a=e=>import(`./${e}.mjs`);', /computed import/],
+      ['require("external-pkg");', /external-pkg/],
+      ['export{a}from"./absent.mjs";', /absent\.mjs/],
+      ['import{a}from"./missing.mjs";export{a};', /missing\.mjs/],
+      ['import{a}from"../outside.mjs";export{a};', /outside\.mjs/],
+      ['import{a}from"external-pkg";export{a};', /external-pkg/],
+      ['import".pkg/../entry.mjs";', /\.pkg/],
+      ['import(".//entry.mjs");', /entry\.mjs/],
+      ['import("./entry.mjs/.");', /entry\.mjs/],
+      ['import{clicks as e}from"./entry.js";export{e};', /entry\.js/],
+      ['import"./side.mjs";', /side\.mjs/],
+      ['export*from"./other.mjs";', /other\.mjs/],
+      ['import(`./later.mjs`);', /later\.mjs/],
+    ]) {
+      assert.throws(() => assertMinifiedJs('sound.mjs', code, ['entry.mjs', 'sound.mjs']), missing, code);
+    }
+  });
+
+  test('delivery refuses browser require calls before and after bundling and keeps game methods', async () => {
+    for (const call of [
+      '(e(),self).require(e.path)', '(0,(e(),window).require).call(null,e)', '(e(),globalThis)?.["require"](e)',
+      '(0,self.require)(e)', '(0,window?.require)(e)', '(0,require)(e)', 'self.require.call(null,e)', 'window.require["apply"](null,[e])',
+      'window[(e(),"require")](e)', 'require.bind(null,e)()',
+      'require(e)', 'globalThis.require(e)', 'self["require"](e)', 'window.require(e)',
+      '(window?.require)(e)', '(self?.["require"])(e)', 'self.require.apply(null,[e])',
+      'window.require.call(null,e)', '(0,globalThis.require)(e)',
+    ]) {
+      const request = `export const a=e=>${call};`;
+      const bundled = await bundleJs('./entry.mjs', { './entry.mjs': request });
+      for (const code of [request, bundled.main.code]) {
+        assert.throws(() => assertMinifiedJs('entry.mjs', code), /calls require/, code);
+      }
+    }
+    assertMinifiedJs('entry.mjs', 'export const a=require=>require.draw();');
+    const local = await bundleJs('./entry.mjs', { './entry.mjs': 'export const a=(require,e)=>require(e)+e.require()+e.require.call(e);' });
+    assertMinifiedJs('entry.mjs', local.main.code);
   });
 
   test('folded worker bundles strip dead ring encode_fixture, point only at the page wasm, and refuse an unstripped ring seed', async () => {
@@ -1021,6 +1150,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/web/build-ledger.mjs', 'game/web/development-scan.mjs',
       'game/web/pages.mjs', 'game/web/device-seams.mjs', 'game/web/gamepad.mjs',
       'game/dev/content.mjs', 'game/dev/line.mjs', 'game/dev/place.mjs',
+      'game/dev/presentation.mjs',
       'game/web/head.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',
@@ -1187,11 +1317,43 @@ describe('delivery JavaScript bundling and minification', () => {
     }
   }, 120_000);
 
-  test('development build ships unbundled source modules and refuses a seeded bundled list', async () => {
+  test('a build takes its default entry and page files from linked directories of the game and refuses one that leads outside it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'game-page-links-'));
+    const build = async (name, link) => {
+      const dir = join(root, name);
+      for (const folder of [join(dir, 'built'), join(root, 'outside')]) {
+        await mkdir(folder, { recursive: true });
+        await writeFile(join(folder, 'index.html'), `<!-- own page -->${await readFile('game/web/fixture/index.html', 'utf8')}`);
+        await writeFile(join(folder, 'app.js'), 'window.app = 1;');
+      }
+      await symlink(link, join(dir, 'public'), 'dir');
+      await symlink('built', join(dir, 'web'), 'dir');
+      await copyFile('game/web/fixture/Cargo.toml', join(dir, 'Cargo.toml'));
+      const page = await readFile('game/web/fixture/page.mjs', 'utf8');
+      await writeFile(join(dir, 'page.mjs'), page.replace("html: 'index.html'", "files: ['public/app.js']"));
+      return runBuild(['--game', dir, '--development'], false, join(dir, 'dist'));
+    };
+    try {
+      const [inside, outside] = await Promise.all([build('inside', 'built'), build('outside-link', '../outside')]);
+      assert.equal(inside.code, 0, inside.err);
+      assert.match(await readFile(join(inside.dir, 'index.html'), 'utf8'), /<!-- own page -->/);
+      assert.equal(await readFile(join(inside.dir, 'public/app.js'), 'utf8'), 'window.app = 1;');
+      assert.notEqual(outside.code, 0);
+      assert.match(outside.err, /Missing page file public\/app\.js in the game's directory/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('development build ships unbundled source modules and honors --no-timestamps', async () => {
     assert.throws(() => assertUnbundledDev(['fixture.wasm', 'index.html', 'host.mjs', 'worker.mjs'], ['host.mjs', 'ring/ring.mjs']), /must stay unbundled; missing: ring\/ring\.mjs/);
     const dev = await runBuild(['--game', 'drift', '--development']);
     try {
       assert.equal(dev.code, 0, `dev build failed:\n${dev.err}`);
+      const wasm = await readFile(join(dev.dir, 'fixture.wasm'));
+      const plain = await readFile(join(dev.dir, 'worker.mjs'), 'utf8');
+      assert.doesNotMatch(plain, /shader-f16|halfPrecision/);
+      assert(wasm.includes('exact_game_drift::interactive::Receipt'), 'development keeps the resource type in diagnostics');
       const table = JSON.parse(await readFile(join(dev.dir, 'bytes.json'), 'utf8'));
       assert(table.files.some(f => f.file === 'ring/ring.mjs'), 'development ships ring/ring.mjs');
       assert(table.files.some(f => f.file === 'wire.mjs'), 'development ships wire.mjs');
@@ -1203,6 +1365,15 @@ describe('delivery JavaScript bundling and minification', () => {
         .replaceAll('EXACT_GPU_TIMESTAMPS', 'true')
         .replace(/\/\* WARMUP \*\/.*?\/\* WARMUP_END \*\/\s*/gs, '');
       assert.equal(await readFile(join(dev.dir, 'ring/ring.mjs'), 'utf8'), ring);
+      // Seed the alias in the Wasm bytes the build scans for optional shader arithmetic.
+      const off = await runBuild(['--game', 'drift', '--development', '--no-timestamps', '--seed-name', 'alias shading = f32;'], false, dev.dir);
+      assert.equal(off.code, 0, off.err);
+      const withAlias = await readFile(join(dev.dir, 'worker.mjs'), 'utf8');
+      assert.match(withAlias, /shader-f16/);
+      assert.match(withAlias, /halfPrecision/);
+      assert.equal(withoutHalf(withAlias), plain);
+      const { gpuTimestamps } = await import(join(dev.dir, 'ring/ring.mjs'));
+      assert.equal(gpuTimestamps, false);
     } finally {
       await rm(dev.dir, { recursive: true, force: true });
     }

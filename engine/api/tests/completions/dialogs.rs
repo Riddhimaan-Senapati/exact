@@ -56,6 +56,7 @@ fn selected(mut engine: CoreEngine, url: &str) -> (CoreEngine, Presented) {
 fn show(target: u32) -> DialogCommand {
     DialogCommand {
         target,
+        popover: None,
         action: DialogAction::ShowModal,
     }
 }
@@ -63,6 +64,7 @@ fn show(target: u32) -> DialogCommand {
 fn close(target: u32) -> DialogCommand {
     DialogCommand {
         target,
+        popover: None,
         action: DialogAction::Close,
     }
 }
@@ -273,6 +275,21 @@ fn refused_turn_does_not_publish_the_command() {
     assert_eq!(press(&mut engine, "refused"), Verdict::CommitRefused);
     shown.publish(&mut engine, &[]);
     assert_eq!(engine.url(), "/");
+}
+
+#[test]
+fn an_open_dialog_can_close_in_the_turn_that_removes_it() {
+    let (mut engine, mut shown) = selected(interim(SOURCE, 23), "/");
+    shown.publish(&mut engine, &[]);
+    assert_eq!(press(&mut engine, "mount"), Verdict::Accepted);
+    let dialog = node(&mut engine, "confirm");
+    shown.publish(&mut engine, &[show(dialog)]);
+    engine.set_presented_dialogs(&[dialog]);
+    assert_eq!(press(&mut engine, "discard"), Verdict::Accepted);
+    shown.publish(&mut engine, &[]);
+    assert!(shown.scene.item(dialog).is_none());
+    // Nothing leaves in this turn, so the name has no dialog.
+    assert_eq!(press(&mut engine, "discard"), Verdict::CommitRefused);
 }
 
 #[test]

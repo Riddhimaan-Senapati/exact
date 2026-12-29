@@ -1,24 +1,27 @@
 //! Cold scalar regions and route templates share the existing emitted session.
+use crate::control_emission::{choose, pick};
+use crate::events::Template;
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use exact_core_engine::DevStyleSnapshot;
-use exact_plan::{Code, Opcode, RegionKind, Stdlib, Value};
+use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, Stdlib, Value};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "region_cold.rs"]
 mod cold;
+pub(crate) use cold::{sri as sri_of, Map};
 #[path = "region_drafts.rs"]
 mod drafts;
 #[path = "literal_regions.rs"]
 pub(crate) mod literal;
-#[path = "local_delivery.rs"]
-mod local_delivery;
 #[path = "press_rows.rs"]
 mod press;
 #[path = "scalar_region.rs"]
 mod scalar;
 use press::PressRows;
+mod below;
+pub(crate) use below::{draws_stack, every_tab, opened_stack};
 mod data_arms;
-pub(crate) use data_arms::route_test;
-mod data_library;
+pub(crate) use data_arms::{holds_waits, reads_route, RouteTargets};
+pub(crate) mod data_library;
 pub(crate) mod data_split;
 mod eligibility;
 mod loader;
@@ -27,21 +30,36 @@ mod name_guards;
 pub(crate) use eligibility::REPEATED_MANIFEST;
 use eligibility::*;
 pub(crate) use eligibility::{
-    admit_stack_entry, can_defer, data_eligible, eligible, own_selection, share_url, stack_views,
+    admit_stack_entry, can_defer, changes_router, data_blockers, data_eligible, eligible,
+    guarded_frames, guarded_page, guards_need_data_split, opening_guards, own_selection,
+    reads_entry_fragment, share_url, stack_views,
 };
 use loader::*;
 use name_guards::*;
-pub(crate) use name_guards::{route_candidates, selection, unmatched_name_guard, NameGuards};
+pub(crate) use name_guards::{
+    beside_documents, every_page_lists, has_live_view, one_page, own_view, route_candidates,
+    route_selections, route_views, selection, skip_undrawn, unmatched_name_guard, LiveViews,
+    NameGuards,
+};
 
 type Files = BTreeMap<String, Vec<u8>>;
+pub(crate) enum SiteKey {
+    Bare,
+    Qualified,
+    Repeated,
+}
+
 pub(crate) struct Document {
     pub activation: std::ops::Range<usize>,
     pub shape_bytes: usize,
     pub cold: crate::control::ColdControls,
     pub rebind_controls: bool,
+    pub stamp_keys: bool,
+    /// The markup holds the first rows of a virtualized list.
+    pub window_baked: bool,
     pub view: std::ops::Range<usize>,
     pub edits: Vec<Edit>,
-    pub sites: BTreeMap<exact_plan::NodesId, bool>,
+    pub sites: BTreeMap<exact_plan::NodesId, SiteKey>,
     pub covered: bool,
     pub pattern_shell: bool,
     pub deferred_href: bool,
@@ -56,10 +74,19 @@ pub(crate) struct Document {
 }
 
 impl Document {
-    pub(crate) fn remap_ranges(&mut self, map: &impl Fn(usize) -> usize) {
+    pub(crate) fn remap_ranges(
+        &mut self,
+        map: impl Fn(usize) -> usize,
+        mut expand: impl FnMut(&mut String),
+    ) {
         self.view = map(self.view.start)..map(self.view.end);
         for edit in &mut self.edits {
             edit.range = map(edit.range.start)..map(edit.range.end);
+            // Preserve the independent edit check across CSS expansion.
+            expand(&mut edit.source);
+            if let Change::Replace(body) = &mut edit.change {
+                expand(body);
+            }
         }
     }
 }
@@ -75,7 +102,7 @@ impl Draft {
         let name = route_name(runner)?;
         let arms = selection(plan, runner);
         let mut selected = plan.selection();
-        selected.facts.route_arms = Some(arms.clone());
+        selected.facts.route_arms = Some(arms.clone()).into();
         let timers = cold_timers(&selected, runner, true);
         Ok(Self { name, arms, timers })
     }
@@ -85,32 +112,40 @@ impl Draft {
 pub(crate) struct Edit {
     range: std::ops::Range<usize>,
     source: String,
-    body: Option<String>,
-    covering: bool,
-    route_url: bool,
+    change: Change,
+}
+
+#[derive(Clone)]
+enum Change {
+    Replace(String),
+    RemoveCover,
+    // The shared URL codec gets its name after the documents are emitted.
+    RouteUrl,
 }
 
 impl Edit {
-    pub(crate) fn at(start: usize, source: &str, body: Option<String>) -> Self {
+    fn new(start: usize, source: &str, change: Change) -> Self {
         Self {
             range: start..start + source.len(),
             source: source.into(),
-            body,
-            covering: false,
-            route_url: false,
+            change,
         }
     }
 
+    pub(crate) fn at(start: usize, source: &str, body: String) -> Self {
+        Self::new(start, source, Change::Replace(body))
+    }
+
     pub(crate) fn covering(start: usize, source: &str) -> Self {
-        let mut edit = Self::at(start, source, Some(String::new()));
-        edit.covering = true;
-        edit
+        Self::new(start, source, Change::RemoveCover)
+    }
+
+    fn removes_cover(&self) -> bool {
+        matches!(self.change, Change::RemoveCover)
     }
 
     pub(crate) fn route_url(start: usize) -> Self {
-        let mut edit = Self::at(start, "", None);
-        edit.route_url = true;
-        edit
+        Self::new(start, "", Change::RouteUrl)
     }
 
     pub(crate) fn template(
@@ -124,7 +159,7 @@ impl Edit {
             .next()
             .filter(|_| matches.next().is_none())
             .ok_or_else(|| format!("Continuation template needs one {source:?} point"))?;
-        Ok(Self::at(start + offset, source, Some(body.into())))
+        Ok(Self::at(start + offset, source, body.into()))
     }
 
     pub(crate) fn shift(&mut self, start: usize, bytes: usize) {
@@ -140,10 +175,11 @@ struct Handoff<'a> {
     literal_build: bool,
     redirects: bool,
     timers: bool,
-    covering: bool,
-    tabpanel_covering: bool,
+    covering: String,
     keep_covering: bool,
     route_url: &'a str,
+    /// A scalar script left the published keys, which rows and component calls share.
+    published_keys: bool,
     /// The route-to-template manifest, the module's first statement: the host reads it
     /// there and the continuation opens each later route's template by it.
     paths: &'a str,
@@ -153,7 +189,6 @@ fn continuation(
     script: &str,
     document: &Document,
     view: &str,
-    live: &str,
     handoff: Handoff<'_>,
     local: bool,
 ) -> Result<String, String> {
@@ -168,7 +203,7 @@ fn continuation(
     let mut edits = document
         .edits
         .iter()
-        .filter(|edit| !edit.covering || !handoff.keep_covering)
+        .filter(|edit| !edit.removes_cover() || !handoff.keep_covering)
         .collect::<Vec<_>>();
     let start = document
         .view
@@ -179,7 +214,7 @@ fn continuation(
         .get(start..document.view.end)
         .filter(|text| text.starts_with("const view="))
         .ok_or("Continuation view definition")?;
-    let view = Edit::at(start, definition, Some(view.into()));
+    let view = Edit::at(start, definition, view.into());
     edits.push(&view);
     // A control can enlarge the row writer after the transaction template is assembled.
     // Locate the patch in the final script, outside the authored view.
@@ -198,9 +233,9 @@ fn continuation(
         redirects,
         timers,
         covering,
-        tabpanel_covering,
         keep_covering: _,
         route_url,
+        published_keys,
         paths,
     } = handoff;
     let mut js = String::new();
@@ -211,7 +246,7 @@ fn continuation(
     js.push_str(if redirects { ",regionHints" } else { ",signal" });
     js.push_str(concat!(
         "}){",
-        "let regionSetup=[];const regionListen=(target,...args)=>regionSetup?regionSetup.push(()=>target.addEventListener(...args)):target.addEventListener(...args),",
+        "let regionSetup=[],regionArrive;const regionListen=(target,...args)=>regionSetup?regionSetup.push(()=>target.addEventListener(...args)):target.addEventListener(...args),",
         "addEventListener=(...args)=>regionListen(window,...args);"
     ));
     for edit in edits {
@@ -226,26 +261,24 @@ fn continuation(
             ));
         }
         js.push_str(&script[at..edit.range.start]);
-        if edit.route_url {
-            js.push_str(route_url);
-        } else {
-            js.push_str(edit.body.as_deref().unwrap_or(live));
-        }
+        js.push_str(match &edit.change {
+            Change::Replace(body) => body,
+            Change::RemoveCover => "",
+            Change::RouteUrl => route_url,
+        });
         at = edit.range.end;
     }
     js.push_str(&script[at..end]);
-    if redirects {
-        js.push_str(include_str!("region-navigation.js"));
-    }
+    js.push_if(redirects, include_str!("region-navigation.js"));
     js.push_str(concat!(
         "regionViews.set(routeTop()[1],regionFactory(regionInitial[1]));",
         "regionViews.set(routeURL(destination).row.name,regionFactory(regionInitial[0]));",
     ));
-    js.push_str(if document.rebind_controls {
-        "let source=view();"
-    } else {
-        "const source=view();"
-    });
+    js.push_str(choose(
+        document.rebind_controls,
+        "let source=view();",
+        "const source=view();",
+    ));
     if literal_build {
         js.push_str(literal::PREPARE_CONTINUATION);
         js.push_str("signal.throwIfAborted();");
@@ -258,26 +291,28 @@ fn continuation(
         js.push_str("signal.throwIfAborted();");
     }
     js.push_str("regionState.retire?.();");
-    if timers {
-        js.push_str("if(regionState.clock){regionState.clock(T,clockKeys(),c.now());tick();}");
-    }
+    js.push_if(
+        timers,
+        "if(regionState.clock){regionState.clock(T,clockKeys(),c.now());tick();}",
+    );
     js.push_str(concat!(
         "const setup=regionSetup;regionSetup=null;for(const start of setup)start();",
         "published=nav;record=null;",
         "regionState.depart=null;",
-        "patch(r,source);",
     ));
-    if document.early_controls {
-        js.push_str(crate::control::COLD_MODELS);
-    }
-    if document.rebind_controls {
-        js.push_str("source=null;");
-    }
-    if !redirects {
-        js.push_str("return ()=>{");
-    }
+    // Adoption goes by position, and a scalar script never moves a row. Without the row keys, the
+    // patch would replace the rows and lose what a person typed.
+    js.push_if(
+        published_keys,
+        "if(regionState.publishedKeys){for(const n of r.querySelectorAll(':scope>script'))n.remove();adopt(r,source);}",
+    );
+    js.push_str("patch(r,source);");
+    js.push_if(document.early_controls, crate::control::COLD_MODELS);
+    js.push_if(document.rebind_controls, "source=null;");
+    js.push_if(!redirects, "return ()=>{");
     // The browser has committed the URL. Keep the source mounted until the entry accepts its stamp.
-    js.push_str("traversing='install';try{");
+    // An entry with a record is one that Back or Forward went to.
+    js.push_str("traversing='install';try{if(current().router)regionArrive({navigationType:'traverse'});else ");
     js.push_str(if literal_build {
         "paint();"
     } else if redirects {
@@ -287,9 +322,9 @@ fn continuation(
     });
     // A refused view keeps the committed address. Only a failed stamp restores the source entry.
     js.push_str("if(traversing==='stamp'&&verdict==='CommitRefused')return turn.error;");
-    if covering {
+    if !covering.is_empty() {
         js.push_str("if(verdict==='Accepted'&&regionState.needsCover)");
-        js.push_str(&crate::output::covering_script_if(true, tabpanel_covering));
+        js.push_str(&covering);
     }
     js.push_str(if redirects {
         "}finally{traversing=false;}};};}"
@@ -297,16 +332,47 @@ fn continuation(
         "}finally{traversing=false;}};}"
     });
     if local {
-        local_delivery::check(&js)?;
+        crate::mutation::check_local_delivery(&js)?;
     }
     Ok(js)
 }
 
+pub(crate) fn samples<'a>(
+    plan: &Plan,
+    documents: &'a [(String, String)],
+) -> Vec<Option<(&'a str, &'a str)>> {
+    let fallback = plan.route_index().fallback();
+    let mut samples = vec![None; plan.routes.len()];
+    for (url, file) in documents {
+        if let Some(route) = plan.route_pattern(url).or(fallback) {
+            samples[route].get_or_insert((url.as_str(), file.as_str()));
+        }
+    }
+    samples
+}
+
+pub(crate) fn manifest<K: AsRef<str>>(
+    plan: &Plan,
+    templates: &BTreeMap<K, String>,
+    entries: impl serde::Serialize,
+) -> serde_json::Value {
+    let paths: BTreeMap<_, _> = templates
+        .iter()
+        .map(|(name, path)| (name.as_ref(), format!("/{path}")))
+        .collect();
+    let patterns: BTreeMap<_, _> = plan
+        .routes
+        .iter()
+        .map(|row| (plan.str(row.name), plan.str(row.pattern)))
+        .collect();
+    serde_json::json!({"templates": paths, "patterns": patterns, "entries": entries})
+}
+
 /// Stores a chunk and returns its bare specifier, which only the document's import map
 /// resolves: with no map, a held map or a refused one, its import fails before any fetch.
-fn chunk(files: &mut Files, source: &str) -> String {
+pub(crate) fn chunk(files: &mut Files, source: String) -> String {
     let path = format!("regions/{}.js", crate::chunk_api::digest(source.as_bytes()));
-    files.insert(path.clone(), source.as_bytes().to_vec());
+    files.insert(path.clone(), source.into_bytes());
     path
 }
 
@@ -319,12 +385,8 @@ fn scalar_cold_script(
 ) -> cold::ColdScript {
     let entry = cold::cold_entry(press);
     let origin = crate::admission::clock::cold_origin(plan, timers);
-    let recorder = document.cold.activation();
-    let finish = if document.cold.actions() {
-        "drain();"
-    } else {
-        ""
-    };
+    let recorder = document.cold.replay(plan);
+    let finish = pick(document.cold.actions(), "drain();");
     cold::ColdScript::inline(format!(
         "<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[]{entry}}};{origin}{recorder}{js}{finish}"
     ))
@@ -358,7 +420,11 @@ pub(crate) fn split(
     if let Some(url) = url {
         let replaced: BTreeSet<_> = outcome.scripted.iter().chain(&outcome.stripped).collect();
         for (file, document) in scripts.iter().filter(|(file, _)| !replaced.contains(file)) {
-            if let Some(edit) = document.edits.iter().find(|edit| edit.route_url) {
+            if let Some(edit) = document
+                .edits
+                .iter()
+                .find(|edit| matches!(edit.change, Change::RouteUrl))
+            {
                 let at = document.activation.start + edit.range.start;
                 files
                     .get_mut(file)
@@ -371,11 +437,12 @@ pub(crate) fn split(
 }
 
 pub(crate) fn record_policies(
-    _plan: &Plan,
+    plan: &Plan,
     census: &mut Census,
     split: &crate::native_route::SplitOutcome,
     files: &Files,
     import_map: &crate::chunk_api::ImportMap,
+    head: &crate::chunk_api::HeadSources,
 ) -> Result<(), String> {
     if let Some(regions) = &mut census.regions {
         regions["policies"] = crate::chunk_api::policies(
@@ -383,12 +450,13 @@ pub(crate) fn record_policies(
             files,
             import_map,
             split.verified_template_modules,
-            false,
-            false,
+            plan.facts.motion.links_wasm(),
+            plan.facts.modules.workers,
+            head,
         )?;
         #[cfg(test)]
         {
-            regions["publication_work"]["index_visits"] = _plan.facts.route_index_work.get().into();
+            regions["publication_work"]["index_visits"] = plan.facts.route_index_work.get().into();
         }
     }
     Ok(())
@@ -432,10 +500,11 @@ pub(crate) fn redirects(plan: &Plan) -> bool {
 
 pub(crate) fn continues(plan: &Plan, runner: &DevStyleSnapshot) -> Result<bool, String> {
     let mut selected = plan.selection();
-    selected.facts.route_arms = Some(selection(plan, runner));
+    selected.facts.route_arms = Some(selection(plan, runner)).into();
     let timers = cold_timers(&selected, runner, false);
     let stack_views = stack_views(&selected);
-    Ok(!stack_views.is_empty()
+    Ok(guarded_page(plan, runner)
+        || !stack_views.is_empty()
         || needs_router(&selected, &timers, &stack_views)
         || !scalar::script(&selected, runner, !timers.is_empty(), None, false, false)?
             .is_some_and(|js| js.is_empty()))
@@ -443,6 +512,69 @@ pub(crate) fn continues(plan: &Plan, runner: &DevStyleSnapshot) -> Result<bool, 
 
 pub(crate) fn top(runner: &DevStyleSnapshot) -> Result<Value, String> {
     runner.route_top_value().ok_or_else(|| "region top".into())
+}
+
+fn inline(value: &Value) -> String {
+    let mut json = String::new();
+    exact_data_seam::encoding::value_json(value, &mut json);
+    crate::sanitize::escape_inline_script(&json)
+}
+
+pub(crate) fn fixed_reads(plan: &Plan, runner: &DevStyleSnapshot) -> Result<String, String> {
+    let ops = active::reached(plan);
+    // A component can key a sheet by visit without reading the stack itself.
+    let sheet = crate::routes::split::has_sheet_preferences(plan)
+        && !crate::routes::split::top_only(plan)
+        && plan.view_nodes().any(|(site, node)| {
+            emitted_node(plan, &node) && crate::routes::split::owns_modal_presentation(plan, site)
+        });
+    let record = ops.record || sheet && crate::routes::expanded(plan);
+    let stack = ops.stack || sheet && !record;
+    if !(ops.tab || record || stack || ops.depth) {
+        return if ops.top {
+            fixed_entry(runner, None)
+        } else {
+            Ok(String::new())
+        };
+    }
+    let tab = crate::routes::split::selected_tab(plan, runner).ok_or("Missing route stack")?;
+    let mut js = String::new();
+    if ops.depth {
+        js.push_str(&format!("const visitCount={};", tab.stack.len()));
+    }
+    if record {
+        js.push_str(&format!("const nav={};", inline(tab.router)));
+        if stack || ops.top {
+            js.push_str(&format!("nav.stack=nav[1][{}][1];", tab.index));
+        }
+    } else if stack || ops.tab {
+        let mut fields = Vec::new();
+        if ops.tab {
+            fields.push(format!("0:{}", inline(tab.name)));
+        }
+        if stack || ops.top {
+            fields.push(format!("stack:{}", inline(&Value::List(tab.stack.clone()))));
+        }
+        js.push_str(&format!("const nav={{{}}};", fields.join(",")));
+    } else if ops.top {
+        js.push_str(&fixed_entry(runner, None)?);
+        return Ok(js);
+    } else {
+        js.push_str("let nav;");
+    }
+    js.push_if(ops.top, "const routeTop=()=>nav.stack.at(-1);");
+    Ok(js)
+}
+
+fn fixed_entry(runner: &DevStyleSnapshot, opening: Option<String>) -> Result<String, String> {
+    let entry = inline(&top(runner)?);
+    let (opening, update) = match opening {
+        Some(opening) => (opening, "routeEntry[2]=coldAddress.url;"),
+        None => (String::new(), ""),
+    };
+    Ok(format!(
+        "{opening}const routeEntry={entry};{update}const routeTop=()=>routeEntry;let nav;"
+    ))
 }
 
 fn route_name(runner: &DevStyleSnapshot) -> Result<String, String> {
@@ -468,7 +600,7 @@ pub(crate) fn evaluate(
 
 // A pattern document knows its route name even when its parameters and query
 // are supplied by the URL that opens it.
-fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
+pub(crate) fn only_route_names(plan: &Plan, code: Code, router: u64) -> bool {
     let is_top = |op: exact_plan::bytecode::Instruction| {
         op.op == Opcode::Call && op.args[0] == Stdlib::Top as u64
     };
@@ -477,7 +609,7 @@ fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
     let is_name = |op: exact_plan::bytecode::Instruction| op.op == Opcode::Field && op.args[0] == 1;
     let instructions =
         |code| exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap);
-    let mut pending = vec![gate];
+    let mut pending = vec![code];
     let mut seen = BTreeSet::new();
     while let Some(body) = pending.pop() {
         if !seen.insert((body.offset, body.len)) {
@@ -524,7 +656,8 @@ fn cold_timers(plan: &Plan, runner: &DevStyleSnapshot, dynamic_url: bool) -> Vec
                 plan,
                 runner,
                 t.gate,
-                varying_url,
+                // The publisher knows no fragment. The page can open with one.
+                varying_url || reads_entry_fragment(plan, vec![t.gate]),
                 #[cfg(test)]
                 &entry,
             );
@@ -579,6 +712,15 @@ fn false_gate_slots(
     plan.facts.publication_work.record_timer_guard(entry);
     // Keep the router evaluation-cache probe active for linear-work verification tests.
     let _ = plan.evaluation_router().ok()?;
+    false_reads(plan, runner, gate, varying_url)
+}
+
+fn false_reads(
+    plan: &Plan,
+    runner: &DevStyleSnapshot,
+    gate: Code,
+    varying_url: bool,
+) -> Option<BTreeSet<u32>> {
     let result = runner.eval_root_tracking(gate).ok()?;
     if result.value != Value::Bool(false) {
         return None;
@@ -612,62 +754,134 @@ fn false_gate_slots(
     known.then_some(reads)
 }
 
+fn pruned(plan: &Plan) -> bool {
+    plan.facts.route_arms.is_some()
+        || !plan.baked_arms().is_empty()
+        || !crate::bindings::dead_length_arms(plan).is_empty()
+}
+
+fn selected_arm(plan: &Plan, id: ArmsId, region: RegionsId) -> bool {
+    plan.baked_arm(id)
+        && plan
+            .route_arm(region.0)
+            .is_none_or(|n| plan.region(region).arms.iter().nth(n) == Some(id))
+}
+
+// A definition and each slot fill have separate root arms. Follow calls from
+// the document, then from each reached carrier, once per route selection.
+fn excluded_def_arms(plan: &Plan) -> BTreeSet<ArmsId> {
+    if plan.component_defs.is_empty() || !pruned(plan) {
+        return BTreeSet::new();
+    }
+    let bodies = plan.component_defs.iter().map(|d| d.arm);
+    let fills = plan.component_use_frames.iter().filter_map(|f| f.slot_arm);
+    let mut calls: BTreeMap<_, Vec<_>> = bodies.chain(fills).map(|arm| (arm, Vec::new())).collect();
+    let mut pending = Vec::new();
+    let dead = crate::bindings::dead_length_arms(plan);
+    let mut link = |site, target| {
+        let mut root = None;
+        for (arm, region) in plan.arm_path(plan.caller_arm(site)) {
+            if dead.contains(&arm) || !selected_arm(plan, arm, region) {
+                return;
+            }
+            root = Some(arm);
+        }
+        match root.and_then(|arm| calls.get_mut(&arm)) {
+            Some(children) => children.push(target),
+            None => pending.push(target),
+        }
+    };
+    for site in &plan.component_uses {
+        link(site, plan.component_def(site.def).arm);
+    }
+    for frame in &plan.component_use_frames {
+        if let Some(arm) = frame.slot_arm {
+            link(plan.component_use(frame.use_id), arm);
+        }
+    }
+    while let Some(arm) = pending.pop() {
+        if let Some(children) = calls.remove(&arm) {
+            pending.extend(children);
+        }
+    }
+    calls.into_keys().collect()
+}
+
 pub(crate) fn included(
     plan: &Plan,
-    mut parent: Option<exact_plan::NodesId>,
-    mut arm: Option<exact_plan::ArmsId>,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<ArmsId>,
 ) -> bool {
-    loop {
-        while let Some(id) = arm {
-            let region = plan.region(plan.arm(id).region);
-            if !plan.baked_arm(id)
-                || plan
-                    .route_arm(plan.arm(id).region.0)
-                    .is_some_and(|n| region.arms.iter().nth(n) != Some(id))
-            {
-                return false;
-            }
-            arm = region.arm;
-        }
-        let Some(id) = parent else {
-            return true;
-        };
-        let node = plan.node(id);
-        parent = node.parent;
-        arm = node.arm;
-    }
+    let included = plan.facts.route_arms.included.get_or_init(|| {
+        let excluded = plan
+            .facts
+            .excluded_def_arms
+            .get_or_init(|| excluded_def_arms(plan));
+        plan.arms_where(|id, region| !excluded.contains(&id) && selected_arm(plan, id, region))
+    });
+    let visible = |arm: Option<ArmsId>| arm.is_none_or(|arm| included[arm.0 as usize]);
+    // A component use can also inherit its caller's arm.
+    visible(arm)
+        && parent.is_none_or(|id| {
+            let outer = plan.node(id).arm;
+            outer == arm || visible(outer)
+        })
+}
+
+pub(crate) fn emitted_node(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    !pruned(plan)
+        || included(plan, node.parent, node.arm) && !crate::bindings::dead_length_site(plan, node)
+}
+
+pub(crate) fn emitted_handlers<'a>(
+    plan: &'a Plan<'_>,
+) -> impl Iterator<Item = exact_plan::HandlersId> + 'a {
+    let nodes = plan.nodes.iter().filter(|n| emitted_node(plan, n));
+    nodes.flat_map(|n| n.handlers.iter())
+}
+
+/// The handlers that the script of this plan installs.
+pub(crate) fn planned_handlers<'a>(
+    plan: &'a Plan<'_>,
+) -> impl Iterator<Item = exact_plan::HandlersId> + 'a {
+    let cold = plan.facts.cold_region.is_some();
+    emitted_handlers(plan)
+        .filter(move |&h| !cold || plan.handler(h).event != exact_plan::EventKind::Navigate)
 }
 pub(crate) fn handlers(plan: &Plan) -> Vec<exact_plan::EventKind> {
-    plan.nodes
-        .iter()
-        .filter(|n| included(plan, n.parent, n.arm))
-        .flat_map(|n| n.handlers.iter())
+    planned_handlers(plan)
         .map(|h| plan.handler(h).event)
-        .filter(|e| plan.facts.cold_region.is_none() || *e != exact_plan::EventKind::Navigate)
         .collect()
 }
 pub(crate) fn handler_count(plan: &Plan) -> usize {
-    let count = &plan.facts.route_handlers;
-    *count.get_or_init(|| handlers(plan).len())
+    if !pruned(plan) {
+        return plan.handlers.len();
+    }
+    *plan
+        .facts
+        .route_handlers
+        .get_or_init(|| planned_handlers(plan).count())
 }
 pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
     codes_for(plan, plan.facts.cold_region.is_some(), &BTreeSet::new())
 }
 
+pub(crate) fn codes_with_timer_actions(plan: &Plan) -> Vec<Code> {
+    let mut bodies = codes(plan);
+    bodies.extend(
+        plan.timers
+            .iter()
+            .map(|timer| plan.action(timer.action).body),
+    );
+    bodies
+}
+
 fn codes_for(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {
     let mut codes = node_codes(plan, cold, stack_views);
     if cold {
-        codes.extend(
-            plan.timers
-                .iter()
-                .flat_map(|timer| timer_codes(plan, timer)),
-        );
+        codes.extend(plan.all_timer_codes());
     }
     codes
-}
-
-fn timer_codes(plan: &Plan, timer: &exact_plan::TimersRow) -> [Code; 3] {
-    [timer.gate, timer.key, plan.action(timer.action).body]
 }
 
 fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {
@@ -677,15 +891,14 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
         .iter()
         .filter(|n| included(plan, n.parent, n.arm))
     {
-        codes.extend(n.bindings.iter().map(|b| plan.binding(b).expr));
+        codes.extend(crate::plan::bindings(plan, &n).map(|b| b.expr));
         for h in n
             .handlers
             .iter()
             .map(|h| plan.handler(h))
             .filter(|h| !cold || h.event != exact_plan::EventKind::Navigate)
         {
-            codes.push(plan.action(h.action).body);
-            codes.extend(h.args.iter().map(|a| plan.arg(a).expr));
+            codes.extend(active::handler_codes(plan, &h));
         }
     }
     for (id, region) in plan.regions.iter().enumerate() {
@@ -715,46 +928,25 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
     codes
 }
 
-pub(crate) fn guarded_frames_pub(plan: &Plan) -> bool {
-    guarded_frames(plan)
-}
-
 pub(crate) fn has_multi_route_guards(plan: &Plan) -> bool {
     let guards = name_guards(plan);
-    guards.by_name.len() >= 2 || guards.indexed.len() + guards.other.len() >= 2
+    guards.names.len() + guards.other.len() >= 2
 }
 
 pub(crate) fn route_guard_regions(plan: &Plan) -> Vec<u32> {
     let guards = name_guards(plan);
     guards
-        .indexed
-        .iter()
+        .names
+        .keys()
         .copied()
         .chain(guards.other.iter().copied())
         .collect()
-}
-
-pub(crate) fn sri_of(path: &str) -> String {
-    cold::sri(path)
-}
-
-pub(crate) fn import_map_markup(integrity: &BTreeMap<String, String>) -> (String, String) {
-    let map = cold::Map::new(integrity, None);
-    let inner = map
-        .markup
-        .trim_start_matches("<script type=\"importmap\">")
-        .trim_end_matches("</script>");
-    let digest = crate::chunk_api::inline_digest(inner.as_bytes());
-    (map.markup, digest)
 }
 
 #[cfg(test)]
 #[path = "regions_continuation_tests.rs"]
 mod continuation_tests;
 
-#[cfg(test)]
-#[path = "shared_document_tests.rs"]
-mod shared_document_tests;
 #[cfg(test)]
 #[path = "regions_tests.rs"]
 mod tests;

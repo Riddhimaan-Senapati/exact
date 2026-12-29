@@ -170,7 +170,7 @@ impl Writes<'_> {
                     let Some(m) = self.root.mutations.iter().find(|m| m.name == *target) else {
                         return Err(format!("unknown send `{target}` may write any slot"));
                     };
-                    if let Some((then, _)) = &m.then {
+                    for (then, _) in m.continuations() {
                         out.extend(self.action(then)?);
                     }
                 }
@@ -190,6 +190,8 @@ impl Writes<'_> {
                         out.extend(self.body(&arm.body)?);
                     }
                 }
+                // Expansion already assigned the initial value to the state.
+                Stmt::Command { name, .. } if name == contract_syntax::inline::forget::FORGET => {}
                 Stmt::Command { name, .. } => {
                     if self.root.actions.iter().any(|a| a.name == *name) {
                         out.extend(self.action(name)?);
@@ -222,7 +224,7 @@ impl Writes<'_> {
             if m.mode == contract_syntax::MutationMode::Queue && self.slots.contains(&m.name) {
                 out.insert(m.name.clone());
             }
-            if let Some((then, _)) = &m.then {
+            for (then, _) in m.continuations() {
                 out.extend(self.action(then)?);
             }
         }

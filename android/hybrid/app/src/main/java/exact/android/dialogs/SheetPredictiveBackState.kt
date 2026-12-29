@@ -1,11 +1,17 @@
 package exact.android
 
+import android.app.Activity
 import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.TextView
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import kotlin.math.min
 
 /**
  * Pure per-dialog state machine for bottom-sheet / centered-modal Predictive Back previews,
@@ -36,6 +42,9 @@ internal class SheetPredictiveBackState {
 
     val isActive: Boolean
         get() = phase != Phase.IDLE
+
+    val blocksInteraction: Boolean
+        get() = isActive || swipeActive
 
     fun onStarted(swipeEdge: Int, reducedMotion: Boolean, dismissable: Boolean): Boolean {
         if (phase == Phase.COMMITTING) {
@@ -166,6 +175,22 @@ internal class SheetPredictiveBackState {
     }
 }
 
+// Reduced motion skips the preview, but Back still takes the gesture from the canvas.
+internal fun SheetPredictiveBackState.startOnCanvas(
+    canvas: ExactCanvasView?, edge: Int, reducedMotion: Boolean, dismissable: Boolean,
+): Boolean {
+    val preview = onStarted(edge, reducedMotion, dismissable)
+    if (blocksInteraction) canvas?.cancelActiveInteractionForPredictiveBack()
+    return preview
+}
+
+// Back without a swipe also ends a wheel scroll before the sheet starts to leave.
+internal fun SheetPredictiveBackState.invokeOnCanvas(canvas: ExactCanvasView?): Long {
+    val token = onInvoked()
+    if (token != 0L) canvas?.cancelActiveInteractionForPredictiveBack()
+    return token
+}
+
 /**
  * Decode an `EXDG` dialog tail from [buf], validating every count against remaining bytes
  * rather than arbitrary hard-coded caps (`P3`). Returns `null` if [buf] does not start with
@@ -184,17 +209,41 @@ internal fun decodeDialogTail(
     }
     check(buf.remaining() >= 4) { "truncated EXDG dialog tail header" }
     val count = buf.int
-    check(count >= 0 && count <= buf.remaining() / 12) { "invalid EXDG dialog count $count" }
+    check(count >= 0 && count <= buf.remaining() / 17) { "invalid EXDG dialog count $count" }
     val rows = ArrayList<ExactDialogHost.DialogSpec>(count.coerceAtMost(256))
     for (i in 0 until count) {
-        check(buf.remaining() >= 12) { "truncated EXDG dialog row header" }
+        check(buf.remaining() >= 17) { "truncated EXDG dialog row header" }
         val node = buf.int
         val generation = buf.int
         val kind = buf.get().toInt() and 0xFF
-        val commanded = buf.get().toInt() != 0
+        val commanded = buf.get().toInt()
         val closedby = buf.get().toInt() and 0xFF
-        val open = buf.get().toInt() != 0
+        val presentation = buf.get().toInt()
+        val panel = buf.get().toInt() and 0xFF
+        val grabber = panel and 3
+        val panelDark = when (if (FULL_SIZE_SHEETS) panel ushr 2 and 3 else panel ushr 2) {
+            0 -> null
+            1 -> false
+            2 -> true
+            else -> error("invalid EXDG panel scheme")
+        }
+        check(grabber <= GRABBER_HIDDEN) { "invalid EXDG dialog grabber $grabber" }
+        val root = if (ROUTE_SHEETS) buf.int else 0
+        val stop = if (root != 0) buf.int else 0
+        val request = if (root != 0) buf.int else 0
+        val offered = if (SHEET_STOPS && root != 0) buf.int else 0
+        val place = if (POPOVER_ANCHORS && presentation == 3) {
+            check(buf.remaining() >= 12) { "truncated EXDG popover place" }
+            ExactDialogHost.PopoverPlace(buf.int, buf.int, buf.int)
+        } else {
+            null
+        }
+        val backdrop = if (DIALOG_BACKDROPS) readDialogBackdrop(buf) else null
         val title = readDialogUtf8(buf)
+        val detents = readDialogUtf8(buf)
+        if (detents.isNotEmpty()) {
+            parseSheetDetents(detents, ordered = root == 0)
+        }
         val message = readDialogUtf8(buf)
         check(buf.remaining() >= 4) { "truncated EXDG action count" }
         val actCount = buf.int
@@ -221,13 +270,27 @@ internal fun decodeDialogTail(
                 node = node,
                 generation = generation,
                 kind = kind,
-                commanded = commanded,
+                commanded = commanded != 0,
                 closedby = closedby,
-                open = open,
+                presentation = presentation,
+                grabber = grabber,
+                root = root,
                 title = title,
+                detents = detents,
                 message = message,
                 actions = actions,
-            ),
+            ).also {
+                it.panelDark = panelDark
+                it.reopened = commanded == 2
+                if (POPOVER_ANCHORS) it.place = place
+                if (DIALOG_BACKDROPS) it.backdrop = backdrop
+                if (ROUTE_SHEETS) {
+                    it.stop = stop
+                    it.request = request
+                    if (SHEET_STOPS) it.offered = offered
+                    if (FULL_SIZE_SHEETS) it.fullSize = panel and 16 != 0
+                }
+            },
         )
     }
     check(buf.remaining() >= 4) { "truncated EXDG open stack count" }
@@ -270,5 +333,141 @@ internal object Api34SheetBackCallback {
             override fun onBackCancelled() = onCancelled()
             override fun onBackInvoked() = onInvoked()
         }
+    }
+}
+
+private fun easeSheetProgress(rawProgress: Float): Float {
+    val clamped = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+    if (clamped <= 0f) return 0f
+    if (clamped >= 1f) return 1f
+    val inv = 1f - clamped
+    return 1f - inv * inv * inv
+}
+
+internal data class SheetFrame(
+    val scaleX: Float,
+    val scaleY: Float,
+    val txPx: Float,
+    val tyPx: Float,
+    val pivotXPx: Float,
+    val pivotYPx: Float,
+    val dimAmount: Float,
+)
+
+internal fun computeSheetPredictiveBackFrame(
+    rawProgress: Float,
+    swipeEdge: Int,
+    cardWidthPx: Float,
+    cardHeightPx: Float,
+    density: Float,
+    centered: Boolean,
+    popover: Boolean = false,
+    navigationInsetPx: Int = 0,
+): SheetFrame {
+    val eased = easeSheetProgress(rawProgress)
+    val w = cardWidthPx.coerceAtLeast(1f)
+    val h = (cardHeightPx - navigationInsetPx).coerceAtLeast(1f)
+    val dim = ExactDialogHost.DEFAULT_SHEET_DIM * (1f - 0.35f * eased)
+    return if (centered) {
+        val edgeSign = if (swipeEdge == 1) -1f else 1f
+        SheetFrame(
+            scaleX = 1f - 0.08f * eased,
+            scaleY = 1f - 0.08f * eased,
+            txPx = edgeSign * min(12f * density, w * 0.04f) * eased,
+            tyPx = 0f,
+            pivotXPx = w * 0.5f,
+            pivotYPx = h * 0.5f,
+            dimAmount = if (popover) 0f else dim,
+        )
+    } else {
+        SheetFrame(
+            scaleX = 1f - 0.04f * eased,
+            scaleY = 1f - 0.08f * eased,
+            txPx = 0f,
+            tyPx = min(48f * density, h * 0.12f) * eased,
+            pivotXPx = w * 0.5f,
+            pivotYPx = h,
+            dimAmount = dim,
+        )
+    }
+}
+
+internal fun alertUsesList(spec: ExactDialogHost.DialogSpec): Boolean =
+    spec.actions.size > 3 || (spec.actions.size == 3 && spec.actions.none { it.style == 1 })
+
+internal fun sameAlertShape(a: ExactDialogHost.DialogSpec, b: ExactDialogHost.DialogSpec): Boolean {
+    if (a.kind != b.kind || a.closedby != b.closedby) return false
+    if (a.title.isNotEmpty() != b.title.isNotEmpty()) return false
+    if (a.message.isNotEmpty() != b.message.isNotEmpty()) return false
+    val aList = alertUsesList(a)
+    val bList = alertUsesList(b)
+    if (aList != bList) return false
+    if (aList) return true
+    if (a.actions.size != b.actions.size) return false
+    for (i in a.actions.indices) {
+        val x = a.actions[i]
+        val y = b.actions[i]
+        if (x.node != y.node || x.generation != y.generation || x.style != y.style ||
+            x.title != y.title || x.testId != y.testId
+        ) {
+            return false
+        }
+    }
+    return true
+}
+
+internal class AlertActionAdapter(
+    activity: Activity,
+    private val packageName: String,
+    private val onChoose: (ExactDialogHost.AlertActionSpec) -> Unit,
+) : ArrayAdapter<ExactDialogHost.AlertActionSpec>(activity, android.R.layout.simple_list_item_1, ArrayList()) {
+    private var current: List<ExactDialogHost.AlertActionSpec> = emptyList()
+    private var defaultTextColors: android.content.res.ColorStateList? = null
+
+    fun replaceAll(actions: List<ExactDialogHost.AlertActionSpec>) {
+        current = actions
+        clear()
+        addAll(actions)
+        notifyDataSetChanged()
+    }
+
+    override fun areAllItemsEnabled(): Boolean = false
+
+    override fun isEnabled(position: Int): Boolean = current.getOrNull(position)?.enabled == true
+
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+        val view = super.getView(position, convertView, parent) as TextView
+        if (defaultTextColors == null) {
+            defaultTextColors = view.textColors
+        }
+        val act = current.getOrNull(position)
+        if (act != null) {
+            view.text = act.title
+            view.isEnabled = act.enabled
+            view.alpha = if (act.enabled) 1f else 0.38f
+            if (act.style == 2) {
+                view.setTextColor(ExactDialogHost.destructiveButtonColorStateList())
+            } else {
+                defaultTextColors?.let { view.setTextColor(it) }
+            }
+            if (act.testId.isNotEmpty()) {
+                val tid = act.testId
+                view.accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(
+                        host: View,
+                        info: android.view.accessibility.AccessibilityNodeInfo,
+                    ) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.viewIdResourceName = "$packageName:id/$tid"
+                    }
+                }
+            } else {
+                view.accessibilityDelegate = null
+            }
+            view.setOnClickListener {
+                if (act.enabled) onChoose(act)
+            }
+        }
+        return view
     }
 }

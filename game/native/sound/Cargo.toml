@@ -5,6 +5,9 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+music = ["exact-game-audio-player/music"]
+
 [dependencies]
 exact-game-audio.workspace = true
 exact-game-audio-player.workspace = true
@@ -21,8 +24,13 @@ exact-game-native = { path = "..", default-features = false }
 exact-game-native.workspace = true
 
 [dev-dependencies]
+exact-game-music = { path = "../../music" }
 exact-game-drift.workspace = true
 exact-game-input.workspace = true
+# The held tests and the Sounding example use the default host entry.
+exact-game-native.workspace = true
 exact-game-web = { path = "../../web" }
 exact-game-web-sound = { path = "../../web/sound" }
 exact-game-web-sounding = { path = "../../web/sounding" }
+exact-gpu-device.workspace = true
+exact-gpu-wgpu.workspace = true

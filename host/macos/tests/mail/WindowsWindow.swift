@@ -1,3 +1,18 @@
+class PageApplication: NSApplication {
+  var hiddenForTest = false
+  override var isHidden: Bool { hiddenForTest }
+}
+
+class PageWindow: NSWindow {
+  var covered = true
+  var minimized = false
+  var main = false
+  override var isMainWindow: Bool { main }
+  override var isVisible: Bool { !minimized }
+  override var isMiniaturized: Bool { minimized }
+  override var occlusionState: NSWindow.OcclusionState { covered ? [] : [.visible] }
+}
+
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -49,13 +64,21 @@ extension ExactMacAppDelegate {
     guard findAppWindowByTarget(appHandle, target) == 2 else { fatalError("unregistered note") }
     press("star", in: detail)
     until("local edit") { label("title", in: detail) == "Starred" }
+    let inboxSize = host.frame.size
     press("again", in: host)
     until("reuse request") { label("requests", in: host) == "Reuse 1" }
     guard windows.liveCount == 2, label("title", in: detail) == "Starred" else {
       fatalError("reopening the same destination lost its state")
     }
+    guard host.frame.size == inboxSize, abs(host.bounds.width * 1.25 - inboxSize.width) < 0.01,
+      abs(host.bounds.height * 1.25 - inboxSize.height) < 0.01,
+      detail.bounds.size == detail.frame.size
+    else { fatalError("page zoom must follow the issuing window across reuse") }
     press("fresh", in: host)
     let copy = message(3)
+    guard copy.frame.size == inboxSize, copy.bounds.size == inboxSize else {
+      fatalError("new window inherited the inbox zoom")
+    }
     guard windows.liveCount == 3, copy !== detail, label("title", in: detail) == "Starred",
       host.views[rows] === list, abs(list.mainAxis().offset - 1200) < 1
     else { fatalError("fresh window changed another window") }
@@ -66,18 +89,87 @@ extension ExactMacAppDelegate {
       }
     }
     page("visible live 0 idle")
+    let center = NotificationCenter.default
+    let occlusion = NSWindow.didChangeOcclusionStateNotification
+    // A newly ordered window can report no visible pixels until its first presentation.
+    host.isWindowKey = true
+    page("visible live 0 key")
+    // An alert takes the keyboard from its window. Only another window or app takes the focus.
+    window.main = true
+    host.isWindowKey = false
+    guard host.windowPage.sample(host).focused else { fatalError("an alert took the focus") }
+    page("visible live 0 key")
+    window.main = false
+    center.post(name: NSWindow.didResignMainNotification, object: window)
+    page("visible live 0 idle")
+    window.main = true
+    center.post(name: NSWindow.didBecomeMainNotification, object: window)
+    page("visible live 0 key")
+    host.isWindowKey = true
+    window.main = false
+    window.covered = false
+    center.post(name: occlusion, object: window)
+    window.covered = true
+    center.post(name: occlusion, object: window)
+    page("hidden live 0 idle")
+    window.covered = false
+    center.post(name: occlusion, object: window)
+    page("visible live 0 key")
+    // Neither Space shows a window while it enters or leaves full screen.
+    for (starts, ends) in [
+      (NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification),
+      (NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification),
+    ] {
+      center.post(name: starts, object: window)
+      window.covered = true
+      center.post(name: occlusion, object: window)
+      host.isWindowKey = false
+      page("visible live 0 idle")
+      window.covered = false
+      center.post(name: ends, object: window)
+      window.covered = true
+      center.post(name: occlusion, object: window)
+      page("hidden live 0 idle")
+      window.covered = false
+      host.isWindowKey = true
+      center.post(name: occlusion, object: window)
+      page("visible live 0 key")
+    }
+    window.minimized = true
+    center.post(name: NSWindow.didMiniaturizeNotification, object: window)
+    page("hidden live 0 idle")
+    host.isWindowKey = false
+    window.minimized = false
+    center.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+    page("visible live 0 idle")
+    let app = NSApp as! PageApplication
+    app.hiddenForTest = true
+    center.post(name: NSApplication.didHideNotification, object: app)
+    until("both windows hidden") {
+      [host, detail].allSatisfy { label("page", in: $0) == "hidden live 0 idle" }
+    }
+    app.hiddenForTest = false
+    center.post(name: NSApplication.didUnhideNotification, object: app)
+    until("both windows visible") {
+      [host, detail].allSatisfy { label("page", in: $0) == "visible live 0 idle" }
+    }
     let original = host.session
     press("hide", in: host)
     until("command-only hide") { keptWindow.active && window.alphaValue == 0.375 }
     page("hidden kept 0 idle")
+    guard host.bounds.size == inboxSize else { fatalError("reset left the inbox scaled") }
     guard !host.retired, host.session == original, detail.window?.alphaValue == 1,
       copy.window?.alphaValue == 1, windows.liveCount == 3
     else { fatalError("hide changed another window or lost a session") }
+    // AppKit has not presented the window yet when it becomes key.
+    window.covered = true
     press("show", in: host)
     until("window focus after revision") {
       !keptWindow.active && window.alphaValue == 1 && label("requests", in: host) == "Reuse 2"
     }
     page("visible live 1 idle")
+    window.covered = false
+    center.post(name: occlusion, object: window)
     guard NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true) == true,
       host.views[rows] === list, abs(list.mainAxis().offset - 1200) < 1
     else { fatalError("window focus left a stale reopen or lost the scrolled inbox") }

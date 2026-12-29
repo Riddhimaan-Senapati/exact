@@ -1,4 +1,7 @@
-use exact_js_ts_build::{build_with_default_tools, compile_to_ibc, BuildMode, BuildRequest};
+use exact_js_ts_build::{
+    native_product, native_product_with_map, stateless_product, stateless_product_keeping_secrets,
+    BuildMode, BuildRequest, PublicEnv, Reservations,
+};
 use serde::Deserialize;
 use std::io;
 use std::path::PathBuf;
@@ -8,9 +11,30 @@ struct Request {
     app_dir: PathBuf,
     contract_dts: String,
     sources: Vec<String>,
+    #[serde(default)]
+    settings: std::collections::BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    contract_reads: Vec<String>,
     dep_root: Option<PathBuf>,
     dev: bool,
     skip_typecheck: bool,
+    #[serde(default)]
+    source_map: bool,
+    #[serde(default)]
+    stateless_native: bool,
+    /// The sources share the retained realm of a `dataActor`.
+    #[serde(default)]
+    actor: bool,
+    /// The names that `app.json` and the plan's request headers keep, given by a caller that
+    /// links a secret store. Without them the bytecode cannot keep a secret.
+    #[serde(default)]
+    reserved: Option<Reserved>,
+}
+
+#[derive(Deserialize)]
+struct Reserved {
+    auth: Option<String>,
+    headers: Vec<String>,
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -35,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         BuildMode::Release
     };
-    let result = build_with_default_tools(&BuildRequest {
+    let req = BuildRequest {
         app_dir: &request.app_dir,
         entry_file: "app.ts",
         contract_dts: &request.contract_dts,
@@ -43,14 +67,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dep_root: request.dep_root.as_deref(),
         grants: Default::default(),
         mode,
-    })
-    .and_then(|built| {
-        let ibc = compile_to_ibc(&built)?;
-        Ok([
-            built.bundle_mjs.to_string(),
-            built.manifest_json,
-            encode_hex(&ibc),
-        ])
+    };
+    let env = PublicEnv::for_app(request.settings, request.contract_reads);
+    let result = if request.source_map {
+        native_product_with_map(&req, &env, request.actor)
+            .map(|(product, map)| (product, Some(map)))
+    } else if request.actor {
+        native_product(&req, &env, true).map(|product| (product, None))
+    } else if let (true, Some(reserved)) = (request.stateless_native, &request.reserved) {
+        let reserved = Reservations {
+            auth: reserved.auth.clone(),
+            headers: reserved.headers.iter().cloned().collect(),
+        };
+        stateless_product_keeping_secrets(&req, &env, &reserved).map(|product| (product, None))
+    } else if request.stateless_native {
+        stateless_product(&req, &env).map(|product| (product, None))
+    } else {
+        native_product(&req, &env, false).map(|product| (product, None))
+    }
+    .map(|((bundle, manifest, ibc), map)| {
+        let mut parts = vec![bundle, Some(manifest), Some(encode_hex(&ibc))];
+        parts.extend(map.map(Some));
+        parts
     });
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())

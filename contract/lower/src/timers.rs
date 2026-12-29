@@ -7,22 +7,61 @@ use contract_syntax::{Expr, Sequence, Task, TaskKind};
 use contract_types::Scope;
 use exact_plan::{SequencesRow, Value};
 
+/// Apply the same interval rule to literals and to delays resolved at build time.
+pub fn timer_interval(t: &Task, ms: f64) -> Result<u32, Vec<LowerError>> {
+    if ms.is_finite() && ms.fract() == 0.0 && ms >= 1.0 && ms <= u32::MAX as f64 {
+        return Ok(ms as u32);
+    }
+    let word = if t.kind == TaskKind::Every {
+        "every"
+    } else {
+        "after"
+    };
+    let hint = match t.kind {
+        TaskKind::After if ms < 1.0 => ": write `after(1, …)`, the soonest, which runs a commit after the one that armed it, as the web's `setTimeout(f, 0)` runs after the current task",
+        TaskKind::Every if ms < 1.0 => ": a tick each display frame is `every(frame, …)`",
+        _ if ms > u32::MAX as f64 => ". Use at most 4,294,967,295 ms",
+        _ => "",
+    };
+    Err(err_one(
+        "lower-timer-interval",
+        format!("`{word}` needs a whole number of milliseconds, at least 1; given {ms}{hint}"),
+        t.timer.2,
+    ))
+}
+
 impl Lowerer<'_> {
-    /// Every task of the root, in declaration order.
-    pub(crate) fn timers(&mut self, tasks: &[Task], scope: &Scope) -> Result<(), Vec<LowerError>> {
+    /// Root tasks in declaration order, followed by one row per child use.
+    pub(crate) fn timers(&mut self, scope: &Scope) -> Result<(), Vec<LowerError>> {
+        for t in &self.root.tasks {
+            self.task(t, scope)?;
+        }
+        Ok(())
+    }
+
+    /// A framed def's own tasks, under its name tables: one row each, run once per
+    /// mounted instance in its frame (`component_def_timers`).
+    pub(crate) fn def_timers(
+        &mut self,
+        def: exact_plan::ComponentDefsId,
+        tasks: &[Task],
+        scope: &Scope,
+    ) -> Result<(), Vec<LowerError>> {
+        let start = self.b.plan().timers.len() as u32;
         for t in tasks {
-            let action = self.actions[self
-                .root
-                .actions
-                .iter()
-                .position(|a| a.name == t.timer.1)
-                .unwrap()];
-            let word = match t.kind {
-                TaskKind::Every => "every",
-                TaskKind::After => "after",
-                TaskKind::Frame => "frame",
-                TaskKind::Change => "change",
-            };
+            self.task(t, scope)?;
+        }
+        let len = self.b.plan().timers.len() as u32 - start;
+        self.b
+            .component_def_timers(def, exact_plan::TimersRange { start, len });
+        Ok(())
+    }
+
+    /// One task's timer row, its action named in the current name tables.
+    fn task(&mut self, t: &Task, scope: &Scope) -> Result<(), Vec<LowerError>> {
+        {
+            let action = self.actions[self.action_names[t.timer.1.as_str()]];
+            let mut computed = false;
             let id = if t.kind == TaskKind::Change {
                 if t.key.is_none() || !t.options.is_empty() {
                     return Err(err_one(
@@ -34,32 +73,15 @@ impl Lowerer<'_> {
                 self.b.change_task(action)
             } else if t.kind == TaskKind::Frame {
                 self.b.frame_timer(action)
+            } else if let Expr::Number(ms, _) = &t.timer.0 {
+                let ms = timer_interval(t, *ms)?;
+                self.b.timer(ms, action, t.kind == TaskKind::After)
             } else {
-                let Expr::Number(ms, _) = &t.timer.0 else {
-                    return Err(err_one(
-                        "lower-timer-literal",
-                        format!("`{word}` needs a literal number of milliseconds (`{word}(1000, …)`). For bounded retry backoff, use one gated task per step: `task retry1 when waiting and attempt == 1` with `after(250, again)`, then steps with `after(500, again)` and `after(1000, again)` (docs/contract-for-agents.md, \"Retry backoff\"). For a wait that follows a continuous value, gate an `every(frame, check)` task and compare `performanceNow()` with the wait; a tempo follows the transport (\"Following the transport\")"),
-                        t.timer.2,
-                    ));
-                };
-                if !(ms.is_finite() && ms.fract() == 0.0 && *ms >= 1.0 && *ms <= u32::MAX as f64) {
-                    // A timer is due when the clock passes it, so 0 would be due
-                    // in the commit that armed it; the web's `setTimeout(f, 0)`
-                    // runs after the current task, as 1 does here.
-                    let soonest = match t.kind {
-                        TaskKind::After if *ms < 1.0 => ": write `after(1, …)`, the soonest, which runs a commit after the one that armed it, as the web's `setTimeout(f, 0)` runs after the current task",
-                        TaskKind::Every if *ms < 1.0 => ": a tick each display frame is `every(frame, …)`",
-                        _ => "",
-                    };
-                    return Err(err_one(
-                        "lower-timer-interval",
-                        format!(
-                            "`{word}` needs a whole number of milliseconds, at least 1; given {ms}{soonest}"
-                        ),
-                        t.timer.2,
-                    ));
-                }
-                self.b.timer(*ms as u32, action, t.kind == TaskKind::After)
+                let delay = self.expr_code(&t.timer.0, scope, 0).map_err(|e| vec![e])?;
+                self.cx.delays.push(t.clone());
+                computed = true;
+                self.b
+                    .computed_timer(delay, action, t.kind == TaskKind::After)
             };
             let mut wait = 0;
             let mut maximum = 0;
@@ -121,10 +143,10 @@ impl Lowerer<'_> {
                     .map_err(|e| vec![e])
             };
             let gate = code(self, &t.gate)?;
-            // `key=` alone is `when true key=…` (D7).
+            // `key=` alone is `when true key=…` (D7). A mount task whose delay is computed is
+            // `when true`, which arms once, so every computed delay is read at one place.
             let gate = gate.or_else(|| {
-                t.key
-                    .is_some()
+                (t.key.is_some() || computed)
                     .then(|| self.b.constant(&exact_plan::Value::Bool(true)))
             });
             let key = code(self, &t.key)?;

@@ -23,7 +23,16 @@ pub(crate) const PAGE_SHIFT: usize = 14;
 pub(crate) const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
 
 /// Maximum number of decompressed pages retained in the hot-page cache (256 KiB cap).
+#[cfg(not(exact_flat_code))]
 pub(crate) const CACHE_SLOTS: usize = 16;
+
+/// The most bytes of short bodies kept beside those pages.
+#[cfg(not(exact_flat_code))]
+const SHORT_BYTES: usize = 64 * 1024;
+
+/// The longest body kept apart from its page: a literal, a field of an item or a single load.
+#[cfg(not(exact_flat_code))]
+pub(crate) const SHORT_BODY: usize = 11;
 
 const HASH4_BITS: u32 = 11;
 const HASH4_SIZE: usize = 1 << HASH4_BITS;
@@ -207,7 +216,7 @@ impl<'a> CodeReader<'a> {
 impl Plan {
     /// Whether this plan benefits from the paged owned decoder at build time.
     pub fn needs_code_paging(&self) -> bool {
-        self.is_code_paged() || compress(&self.code).is_some()
+        self.is_code_paged() || fits_paged_budget(&self.code)
     }
 
     /// Read the entire pool without retaining a flat copy or warming the page cache.
@@ -285,8 +294,8 @@ const _: () = {
 ///
 /// For borrowed or small owned pools this holds a zero-cost slice reference.
 /// For paged compressed pools a single-page body holds a reference-counted
-/// cached page without copying, and a rare multi-page span owns its assembled
-/// bytes.
+/// cached page without copying, or a copy of its few bytes when it was kept
+/// apart from the page. A rare multi-page span owns its assembled bytes.
 #[derive(Clone)]
 pub struct CodeSlice<'a> {
     inner: SliceInner<'a>,
@@ -300,6 +309,11 @@ enum SliceInner<'a> {
         page: SharedPage,
         start: usize,
         end: usize,
+    },
+    #[cfg(not(exact_flat_code))]
+    Short {
+        len: u8,
+        bytes: [u8; SHORT_BODY],
     },
     #[cfg(not(exact_flat_code))]
     Owned(Vec<u8>),
@@ -338,6 +352,8 @@ impl<'a> CodeSlice<'a> {
             #[cfg(not(exact_flat_code))]
             SliceInner::Page { page, start, end } => &page[*start..*end],
             #[cfg(not(exact_flat_code))]
+            SliceInner::Short { len, bytes } => &bytes[..*len as usize],
+            #[cfg(not(exact_flat_code))]
             SliceInner::Owned(bytes) => bytes,
         }
     }
@@ -359,11 +375,14 @@ impl<'a> CodeSlice<'a> {
     }
 }
 
+const EMPTY_BUCKET: u32 = u32::MAX;
+
 /// Deduplicates identical bytecode bodies across a [`crate::Plan`] by content
 /// without holding decompressed pages pinned in memory.
 pub struct CodeInterner<'a, V> {
     plan: &'a Plan,
-    buckets: alloc::collections::BTreeMap<(u64, u32), Vec<(crate::Code, V)>>,
+    index: Vec<u32>,
+    entries: Vec<(u64, crate::Code, V)>,
 }
 
 impl<'a, V: Clone> CodeInterner<'a, V> {
@@ -371,8 +390,28 @@ impl<'a, V: Clone> CodeInterner<'a, V> {
     pub fn new(plan: &'a Plan) -> Self {
         Self {
             plan,
-            buckets: alloc::collections::BTreeMap::new(),
+            index: Vec::new(),
+            entries: Vec::new(),
         }
+    }
+
+    fn vacant(index: &[u32], digest: u64) -> usize {
+        let mask = index.len() - 1;
+        let mut slot = (digest as usize) & mask;
+        while index[slot] != EMPTY_BUCKET {
+            slot = (slot + 1) & mask;
+        }
+        slot
+    }
+
+    fn grow(&mut self) {
+        let cap = (self.index.len() * 2).max(16);
+        let mut index = alloc::vec![EMPTY_BUCKET; cap];
+        for (idx, &(digest, _, _)) in self.entries.iter().enumerate() {
+            let slot = Self::vacant(&index, digest);
+            index[slot] = idx as u32;
+        }
+        self.index = index;
     }
 
     /// Return the value for a previously seen identical body, or compute and store one.
@@ -382,15 +421,34 @@ impl<'a, V: Clone> CodeInterner<'a, V> {
         build: impl FnOnce(&[u8]) -> Result<V, E>,
     ) -> Result<V, E> {
         let bytes = self.plan.code_at(code);
-        let bucket = self.buckets.entry((bytes.digest(), code.len)).or_default();
-        if let Some((_, value)) = bucket
-            .iter()
-            .find(|&&(prev, _)| prev == code || self.plan.code_at(prev) == bytes)
-        {
-            return Ok(value.clone());
+        let digest = bytes.digest();
+        let mut slot = 0usize;
+        if !self.index.is_empty() {
+            let mask = self.index.len() - 1;
+            slot = (digest as usize) & mask;
+            loop {
+                let entry_idx = self.index[slot];
+                if entry_idx == EMPTY_BUCKET {
+                    break;
+                }
+                let (prev_digest, prev, ref value) = self.entries[entry_idx as usize];
+                if prev_digest == digest
+                    && prev.len == code.len
+                    && (prev == code || self.plan.code_at(prev) == bytes)
+                {
+                    return Ok(value.clone());
+                }
+                slot = (slot + 1) & mask;
+            }
         }
         let value = build(&bytes)?;
-        bucket.push((code, value.clone()));
+        if self.entries.len() >= self.index.len() / 2 {
+            self.grow();
+            slot = Self::vacant(&self.index, digest);
+        }
+        let idx = self.entries.len() as u32;
+        self.entries.push((digest, code, value.clone()));
+        self.index[slot] = idx;
         Ok(value)
     }
 }
@@ -446,71 +504,107 @@ impl Ord for CodeSlice<'_> {
     }
 }
 
-/// Compress `raw` into fixed-size pages when `raw` meets the size threshold
-/// and saves at least one eighth with a full cache and the offset table.
-fn compress(raw: &[u8]) -> Option<(Vec<u32>, Vec<u8>, usize)> {
-    if raw.len() < PAGED_CODE_THRESHOLD || raw.len() > u32::MAX as usize {
+fn paged_budget(raw_len: usize) -> Option<(usize, usize, usize)> {
+    if raw_len < PAGED_CODE_THRESHOLD || raw_len > u32::MAX as usize {
         return None;
     }
-    let page_count = raw.len().div_ceil(PAGE_SIZE);
-    let mut offsets = Vec::with_capacity(page_count + 1);
-    offsets.push(0u32);
-    let mut payload = Vec::with_capacity(raw.len() / 4);
-    let mut table4 = [[0u16; 2]; HASH4_SIZE];
-    let mut table8 = [0u16; HASH8_SIZE];
-    let mut scratch = Vec::with_capacity(PAGE_SIZE);
-    let limit = raw.len() - raw.len().div_ceil(8);
+    let page_count = raw_len.div_ceil(PAGE_SIZE);
+    let limit = raw_len - raw_len.div_ceil(8);
     let meta_bytes = (page_count + 1) * core::mem::size_of::<u32>();
     // Reserve one hot page before deciding whether the pool is worth paging.
     let budget = limit.checked_sub(meta_bytes)?;
     let max_payload = budget.checked_sub(PAGE_SIZE)?;
+    Some((page_count, budget, max_payload))
+}
 
+// Use the same block selection and stop at the same budget in the build and the decoder.
+fn encode_pages(raw: &[u8], max_payload: usize, mut emit: impl FnMut(&[u8])) -> bool {
+    let mut table4 = [[0u16; 2]; HASH4_SIZE];
+    let mut table8 = [0u16; HASH8_SIZE];
+    let mut scratch = [0u8; PAGE_SIZE];
+    let mut total = 0;
     for chunk in raw.chunks(PAGE_SIZE) {
-        if lz4_compress_block(chunk, &mut table4, &mut table8, &mut scratch)
-            && scratch.len() < chunk.len()
-        {
-            payload.extend_from_slice(&scratch);
-        } else {
-            payload.extend_from_slice(chunk);
+        let page = match lz4_compress_block(chunk, &mut table4, &mut table8, &mut scratch) {
+            Some(len) => &scratch[..len],
+            None => chunk,
+        };
+        total += page.len();
+        if total > max_payload {
+            return false;
         }
-        if payload.len() > max_payload {
-            return None;
+        emit(page);
+    }
+    true
+}
+
+fn fits_paged_budget(raw: &[u8]) -> bool {
+    paged_budget(raw.len()).is_some_and(|(_, _, limit)| encode_pages(raw, limit, |_| {}))
+}
+
+/// Store the pages only when the payload, offsets and one hot page save at least an eighth.
+#[cfg(not(exact_flat_code))]
+fn compress(raw: &[u8]) -> Option<(Vec<u32>, Vec<u8>, usize)> {
+    let (page_count, budget, max_payload) = paged_budget(raw.len())?;
+    let mut offsets = Vec::with_capacity(page_count + 1);
+    offsets.push(0);
+    const SAMPLE: usize = 4;
+    let mut payload = Vec::with_capacity(SAMPLE * (PAGE_SIZE / 2));
+    let fits = encode_pages(raw, max_payload, |page| {
+        payload.extend_from_slice(page);
+        // The budget is bounded by the input size, which fits in u32.
+        offsets.push(payload.len() as u32);
+        if offsets.len() == SAMPLE + 1 && page_count > SAMPLE {
+            // Use the first four pages to size this same buffer for the rest of the pool.
+            let projected = payload.len().saturating_mul(page_count).div_ceil(SAMPLE);
+            let target = projected
+                .saturating_add(projected / 16)
+                .saturating_add(PAGE_SIZE)
+                .min(max_payload);
+            payload.reserve_exact(target.saturating_sub(payload.len()));
         }
-        offsets.push(u32::try_from(payload.len()).ok()?);
+    });
+    if !fits {
+        return None;
     }
 
-    let capacity = ((budget - payload.len()) / PAGE_SIZE).min(CACHE_SLOTS);
-    Some((offsets, payload, capacity))
+    let hot = (budget - payload.len()).min(CACHE_SLOTS * PAGE_SIZE + SHORT_BYTES);
+    Some((offsets, payload, hot))
 }
 
 #[inline]
-fn write_len_ext(out: &mut Vec<u8>, mut extra: usize) {
+fn write_len_ext(dst: &mut [u8], wp: &mut usize, limit: usize, mut extra: usize) -> bool {
+    let bytes = extra / 255 + 1;
+    if *wp + bytes >= limit {
+        return false;
+    }
     while extra >= 255 {
-        out.push(255);
+        dst[*wp] = 255;
+        *wp += 1;
         extra -= 255;
     }
-    out.push(extra as u8);
+    dst[*wp] = extra as u8;
+    *wp += 1;
+    true
 }
 
 #[inline]
-fn hash4(src: &[u8], at: usize) -> usize {
-    let v = u32::from_le_bytes(src[at..at + 4].try_into().unwrap());
+fn hash4_u32(v: u32) -> usize {
     (v.wrapping_mul(2_654_435_761) >> (32 - HASH4_BITS)) as usize
 }
 
 #[inline]
-fn hash8(src: &[u8], at: usize) -> usize {
-    let v = u64::from_le_bytes(src[at..at + 8].try_into().unwrap());
+fn hash8_u64(v: u64) -> usize {
     (v.wrapping_mul(11_400_714_819_323_198_485) >> (64 - HASH8_BITS)) as usize
 }
 
 #[inline]
-fn match_len_at(src: &[u8], cand: usize, ip: usize, match_limit: usize) -> usize {
-    if cand >= ip || src[cand..cand + 4] != src[ip..ip + 4] {
-        return 0;
-    }
-    let mut m_src = cand + MIN_MATCH;
-    let mut m_ip = ip + MIN_MATCH;
+fn extend_match(
+    src: &[u8],
+    mut m_src: usize,
+    mut m_ip: usize,
+    ip: usize,
+    match_limit: usize,
+) -> usize {
     while m_ip + 8 <= match_limit {
         let a = u64::from_le_bytes(src[m_src..m_src + 8].try_into().unwrap());
         let b = u64::from_le_bytes(src[m_ip..m_ip + 8].try_into().unwrap());
@@ -529,6 +623,40 @@ fn match_len_at(src: &[u8], cand: usize, ip: usize, match_limit: usize) -> usize
 }
 
 #[inline]
+fn match_len_v4(src: &[u8], cand: usize, ip: usize, v4: u32, match_limit: usize) -> usize {
+    if cand >= ip {
+        return 0;
+    }
+    let c4 = u32::from_le_bytes(src[cand..cand + 4].try_into().unwrap());
+    if c4 != v4 {
+        return 0;
+    }
+    extend_match(src, cand + MIN_MATCH, ip + MIN_MATCH, ip, match_limit)
+}
+
+#[inline]
+fn match_len_v8(src: &[u8], cand: usize, ip: usize, v8: u64, match_limit: usize) -> usize {
+    if cand >= ip {
+        return 0;
+    }
+    let c8 = u64::from_le_bytes(src[cand..cand + 8].try_into().unwrap());
+    let diff = c8 ^ v8;
+    if diff == 0 {
+        return if ip + 8 <= match_limit {
+            extend_match(src, cand + 8, ip + 8, ip, match_limit)
+        } else {
+            match_limit - ip
+        };
+    }
+    let matched = (diff.trailing_zeros() >> 3) as usize;
+    if matched < MIN_MATCH {
+        0
+    } else {
+        matched.min(match_limit - ip)
+    }
+}
+
+#[inline]
 fn best_match(
     src: &[u8],
     ip: usize,
@@ -536,20 +664,22 @@ fn best_match(
     table4: &mut [[u16; 2]; HASH4_SIZE],
     table8: &mut [u16; HASH8_SIZE],
 ) -> (usize, usize) {
-    let h8 = hash8(src, ip);
+    let v8 = u64::from_le_bytes(src[ip..ip + 8].try_into().unwrap());
+    let h8 = hash8_u64(v8);
     let c8 = table8[h8] as usize;
     table8[h8] = ip as u16;
     let mut best_cand = c8;
-    let mut best_len = match_len_at(src, c8, ip, match_limit);
+    let mut best_len = match_len_v8(src, c8, ip, v8, match_limit);
 
-    let h4 = hash4(src, ip);
+    let v4 = v8 as u32;
+    let h4 = hash4_u32(v4);
     let [c4a, c4b] = table4[h4];
     table4[h4] = [ip as u16, c4a];
 
     if best_len < 32 {
         for cand in [c4a as usize, c4b as usize] {
             if cand != best_cand {
-                let len = match_len_at(src, cand, ip, match_limit);
+                let len = match_len_v4(src, cand, ip, v4, match_limit);
                 if len > best_len {
                     best_len = len;
                     best_cand = cand;
@@ -561,24 +691,25 @@ fn best_match(
 }
 
 /// Compress one `<= PAGE_SIZE` block in LZ4 block framing using a dual 8-byte + 2-way 4-byte
-/// hash with 1-step lazy evaluation. Returns `false` if output would not shrink below `src.len()`.
+/// hash with 1-step lazy evaluation. Returns `None` if output would not shrink below `src.len()`.
 pub(crate) fn lz4_compress_block(
     src: &[u8],
     table4: &mut [[u16; 2]; HASH4_SIZE],
     table8: &mut [u16; HASH8_SIZE],
-    out: &mut Vec<u8>,
-) -> bool {
-    out.clear();
-    if src.len() < MFLIMIT {
-        return false;
+    dst: &mut [u8; PAGE_SIZE],
+) -> Option<usize> {
+    let src_len = src.len();
+    if src_len < MFLIMIT {
+        return None;
     }
-    debug_assert!(src.len() <= PAGE_SIZE);
+    debug_assert!(src_len <= PAGE_SIZE);
     table4.fill([0, 0]);
     table8.fill(0);
-    let match_limit = src.len() - LAST_LITERALS;
-    let hash_limit = src.len() - MFLIMIT;
+    let match_limit = src_len - LAST_LITERALS;
+    let hash_limit = src_len - MFLIMIT;
     let mut ip = 0usize;
     let mut anchor = 0usize;
+    let mut wp = 0usize;
     let mut step_acc = 1usize << 7;
 
     while ip <= hash_limit {
@@ -596,26 +727,39 @@ pub(crate) fn lz4_compress_block(
             }
             let lit_len = ip - anchor;
             let match_extra = mlen - MIN_MATCH;
-            out.push(((lit_len.min(15) as u8) << 4) | (match_extra.min(15) as u8));
-            if lit_len >= 15 {
-                write_len_ext(out, lit_len - 15);
+            if wp + 1 >= src_len {
+                return None;
             }
-            out.extend_from_slice(&src[anchor..ip]);
+            dst[wp] = ((lit_len.min(15) as u8) << 4) | (match_extra.min(15) as u8);
+            wp += 1;
+            if lit_len >= 15 && !write_len_ext(dst, &mut wp, src_len, lit_len - 15) {
+                return None;
+            }
+            if wp + lit_len + 2 >= src_len {
+                return None;
+            }
+            if lit_len <= 16 && anchor + 16 <= src_len && wp + 16 <= PAGE_SIZE {
+                let chunk: [u8; 16] = src[anchor..anchor + 16].try_into().unwrap();
+                dst[wp..wp + 16].copy_from_slice(&chunk);
+            } else {
+                dst[wp..wp + lit_len].copy_from_slice(&src[anchor..ip]);
+            }
+            wp += lit_len;
             let dist = (ip - cand) as u16;
-            out.extend_from_slice(&dist.to_le_bytes());
-            if match_extra >= 15 {
-                write_len_ext(out, match_extra - 15);
-            }
-            if out.len() >= src.len() {
-                return false;
+            let dist_bytes = dist.to_le_bytes();
+            dst[wp] = dist_bytes[0];
+            dst[wp + 1] = dist_bytes[1];
+            wp += 2;
+            if match_extra >= 15 && !write_len_ext(dst, &mut wp, src_len, match_extra - 15) {
+                return None;
             }
             let next_ip = ip + mlen;
             // Index a few interior points so long matches stay discoverable for later instructions.
             let mut idx = ip + 2;
             let end_idx = next_ip.min(hash_limit + 1);
             while idx < end_idx {
-                let h8 = hash8(src, idx);
-                table8[h8] = idx as u16;
+                let v = u64::from_le_bytes(src[idx..idx + 8].try_into().unwrap());
+                table8[hash8_u64(v)] = idx as u16;
                 idx += 4;
             }
             ip = next_ip;
@@ -627,13 +771,21 @@ pub(crate) fn lz4_compress_block(
         }
     }
 
-    let lit_len = src.len() - anchor;
-    out.push((lit_len.min(15) as u8) << 4);
-    if lit_len >= 15 {
-        write_len_ext(out, lit_len - 15);
+    let lit_len = src_len - anchor;
+    if wp + 1 >= src_len {
+        return None;
     }
-    out.extend_from_slice(&src[anchor..]);
-    out.len() < src.len()
+    dst[wp] = (lit_len.min(15) as u8) << 4;
+    wp += 1;
+    if lit_len >= 15 && !write_len_ext(dst, &mut wp, src_len, lit_len - 15) {
+        return None;
+    }
+    if wp + lit_len >= src_len {
+        return None;
+    }
+    dst[wp..wp + lit_len].copy_from_slice(&src[anchor..]);
+    wp += lit_len;
+    Some(wp)
 }
 
 #[cfg(all(test, not(exact_flat_code)))]
@@ -641,6 +793,11 @@ mod tests {
     use super::pages::{lz4_decompress_block, Pages};
     use super::*;
     use alloc::{sync::Arc, vec};
+
+    thread_local! {
+        /// Pages decompressed on this thread.
+        pub(super) static DECOMPRESSED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
 
     fn prng(seed: u64, len: usize) -> Vec<u8> {
         let mut s = seed;
@@ -678,7 +835,7 @@ mod tests {
     fn lz4_block_round_trips_edge_patterns_and_rejects_corruption() {
         let mut table4 = [[0u16; 2]; HASH4_SIZE];
         let mut table8 = [0u16; HASH8_SIZE];
-        let mut comp = Vec::new();
+        let mut comp_buf = [0u8; PAGE_SIZE];
         let cases: Vec<Vec<u8>> = vec![
             vec![0u8; 16],
             vec![0u8; PAGE_SIZE],
@@ -686,6 +843,12 @@ mod tests {
             (0..PAGE_SIZE).map(|i| (i % 2) as u8).collect(),
             (0..PAGE_SIZE).map(|i| (i % 3) as u8).collect(),
             (0..PAGE_SIZE).map(|i| (i % 5) as u8).collect(),
+            (0..PAGE_SIZE).map(|i| (i % 7) as u8).collect(),
+            (0..PAGE_SIZE).map(|i| (i % 8) as u8).collect(),
+            (0..PAGE_SIZE).map(|i| (i % 9) as u8).collect(),
+            (0..PAGE_SIZE).map(|i| (i % 15) as u8).collect(),
+            (0..PAGE_SIZE).map(|i| (i % 16) as u8).collect(),
+            (0..PAGE_SIZE).map(|i| (i % 17) as u8).collect(),
             synthetic_bytecode(270),
             synthetic_bytecode(1024),
             synthetic_bytecode(PAGE_SIZE),
@@ -697,27 +860,110 @@ mod tests {
             },
         ];
         for raw in cases {
-            assert!(
-                lz4_compress_block(&raw, &mut table4, &mut table8, &mut comp),
-                "len {} should compress",
-                raw.len()
-            );
-            assert!(comp.len() < raw.len());
-            let mut decoded = Vec::with_capacity(raw.len());
-            assert!(lz4_decompress_block(&comp, raw.len(), &mut decoded));
+            let comp_len = lz4_compress_block(&raw, &mut table4, &mut table8, &mut comp_buf)
+                .unwrap_or_else(|| panic!("len {} should compress", raw.len()));
+            assert!(comp_len < raw.len());
+            let comp = &comp_buf[..comp_len];
+            let mut decoded = vec![0u8; raw.len()];
+            assert!(lz4_decompress_block(comp, &mut decoded));
             assert_eq!(decoded, raw);
             // Truncation and wrong expected length must fail cleanly.
-            assert!(!lz4_decompress_block(
-                &comp[..comp.len() - 1],
-                raw.len(),
-                &mut decoded
-            ));
-            assert!(!lz4_decompress_block(&comp, raw.len() - 1, &mut decoded));
+            assert!(!lz4_decompress_block(&comp[..comp.len() - 1], &mut decoded));
+            assert!(!lz4_decompress_block(comp, &mut decoded[..raw.len() - 1]));
+            let mut extra = vec![0u8; raw.len() + 1];
+            assert!(!lz4_decompress_block(comp, &mut extra));
         }
-        // Zero offset and trailing garbage fail cleanly without panicking.
-        let mut dst = Vec::new();
-        assert!(!lz4_decompress_block(&[0x00, 0x00, 0x00], 16, &mut dst));
-        assert!(!lz4_decompress_block(&[0xf0, 0xff], 16, &mut dst));
+        // Zero offset, out-of-range offset, truncated lengths, and trailing garbage fail cleanly.
+        let mut dst = [0u8; 16];
+        assert!(!lz4_decompress_block(&[0x00, 0x00, 0x00], &mut dst));
+        assert!(!lz4_decompress_block(&[0xf0, 0xff], &mut dst));
+        assert!(!lz4_decompress_block(
+            &[0x40, 1, 2, 3, 4, 0x05, 0x00],
+            &mut dst
+        ));
+        assert!(!lz4_decompress_block(
+            &[0x4f, 1, 2, 3, 4, 0x04, 0x00],
+            &mut dst
+        ));
+    }
+
+    #[test]
+    fn needs_paging_matches_compression_and_write_all_appends_cleanly() {
+        let cases = [
+            synthetic_bytecode(PAGED_CODE_THRESHOLD - 1),
+            synthetic_bytecode(PAGED_CODE_THRESHOLD),
+            prng(0x1357_9bdf, PAGED_CODE_THRESHOLD * 2),
+            synthetic_bytecode(PAGE_SIZE * 10 + 37),
+        ];
+        for raw in cases {
+            let mut plan = Plan::default();
+            plan.replace_code(raw.clone());
+            let paged = PagedCode::try_compress(&raw);
+            assert_eq!(plan.needs_code_paging(), paged.is_some());
+            if let Some(paged) = paged {
+                let mut out = vec![0xDE, 0xAD, 0xBE, 0xEF];
+                paged.write_all(&mut out);
+                assert_eq!(&out[..4], &[0xDE, 0xAD, 0xBE, 0xEF]);
+                assert_eq!(&out[4..], raw.as_slice());
+            }
+        }
+    }
+
+    #[test]
+    fn code_interner_compares_bytes_on_a_digest_collision() {
+        let mut plan = Plan::default();
+        let mut code = Vec::new();
+        let a = Code { offset: 0, len: 4 };
+        code.extend_from_slice(&[1, 2, 3, 4]);
+        let b = Code { offset: 4, len: 4 };
+        code.extend_from_slice(&[1, 2, 3, 4]);
+        let c = Code { offset: 8, len: 4 };
+        code.extend_from_slice(&[5, 6, 7, 8]);
+        plan.replace_code(code);
+
+        let mut calls = 0usize;
+        let mut interner = CodeInterner::new(&plan);
+        let err: Result<u32, &str> = interner.get_or_try_insert(a, |_| Err("boom"));
+        assert_eq!(err, Err("boom"));
+        let va = interner
+            .get_or_try_insert(a, |_| {
+                calls += 1;
+                Ok::<u32, ()>(10)
+            })
+            .unwrap();
+        let vb = interner
+            .get_or_try_insert(b, |_| {
+                calls += 1;
+                Ok::<u32, ()>(20)
+            })
+            .unwrap();
+        let vc = interner
+            .get_or_try_insert(c, |_| {
+                calls += 1;
+                Ok::<u32, ()>(30)
+            })
+            .unwrap();
+        assert_eq!((va, vb, vc), (10, 10, 30));
+        assert_eq!(calls, 2);
+        // Give a different body the same digest, then rebuild the index.
+        let mut collided = CodeInterner::new(&plan);
+        collided.entries.push((plan.code_at(a).digest(), c, 99));
+        collided.grow();
+        let va2 = collided
+            .get_or_try_insert(a, |_| {
+                calls += 1;
+                Ok::<u32, ()>(42)
+            })
+            .unwrap();
+        let vb2 = collided
+            .get_or_try_insert(b, |_| {
+                calls += 1;
+                Ok::<u32, ()>(77)
+            })
+            .unwrap();
+        assert_eq!((va2, vb2), (42, 42));
+        assert_eq!(calls, 3);
+        assert_eq!(collided.entries.len(), 2);
     }
 
     #[test]
@@ -776,6 +1022,114 @@ mod tests {
         );
     }
 
+    /// The pages decompressed to read `len` bytes at each offset.
+    fn sweep(
+        paged: &PagedCode,
+        raw: &[u8],
+        offsets: impl Iterator<Item = usize>,
+        len: usize,
+    ) -> usize {
+        let before = DECOMPRESSED.get();
+        for at in offsets {
+            assert_eq!(&*paged.get(at, len).unwrap(), &raw[at..at + len], "{at}");
+        }
+        DECOMPRESSED.get() - before
+    }
+
+    fn held(paged: &PagedCode) -> usize {
+        paged.owned_bytes() - paged.compressed_bytes()
+    }
+
+    #[test]
+    fn short_bodies_on_more_pages_than_the_cache_holds_are_read_again_without_decompressing() {
+        let raw = synthetic_bytecode(PAGE_SIZE * 64);
+        let paged = PagedCode::try_compress(&raw).unwrap();
+        // Eight literals on each of 64 pages, in the order a turn meets them.
+        let turn = || {
+            let offsets = (0..64 * 8).map(|i| i * PAGE_SIZE / 8 + 5);
+            sweep(&paged, &raw, offsets, SHORT_BODY)
+        };
+        assert_eq!(turn(), 64);
+        // The cache first evicts at the 17th page, so the pages before it are loaded once more.
+        assert_eq!(turn(), CACHE_SLOTS);
+        assert_eq!(turn(), 0);
+        assert_eq!(held(&paged), CACHE_SLOTS * PAGE_SIZE + 1024 * 16);
+    }
+
+    #[test]
+    fn short_bodies_answer_as_the_pool_beyond_what_the_table_holds() {
+        let raw = synthetic_bytecode(PAGE_SIZE * 64);
+        let paged = PagedCode::try_compress(&raw).unwrap();
+        // Lengths grow and shrink at each offset, and the offsets outnumber the slots.
+        for at in (0..raw.len() - SHORT_BODY).step_by(97) {
+            for len in [3, SHORT_BODY, 1, SHORT_BODY + 1, 10] {
+                sweep(&paged, &raw, core::iter::once(at), len);
+            }
+        }
+        assert!(paged.get(raw.len() - 2, 3).is_none());
+        assert_eq!(paged.cached_pages(), CACHE_SLOTS);
+        assert_eq!(held(&paged), CACHE_SLOTS * PAGE_SIZE + SHORT_BYTES);
+    }
+
+    #[test]
+    fn pages_that_fit_the_cache_stay_whatever_short_bodies_they_hold() {
+        let raw = synthetic_bytecode(PAGE_SIZE * 64);
+        let paged = PagedCode::try_compress(&raw).unwrap();
+        // More bodies than the table holds, on as many pages as the cache holds.
+        let turn = || sweep(&paged, &raw, (0..CACHE_SLOTS * PAGE_SIZE).step_by(64), 5);
+        assert_eq!((turn(), turn()), (CACHE_SLOTS, 0));
+        assert_eq!(held(&paged), CACHE_SLOTS * PAGE_SIZE, "no table");
+        // Another screen evicts the pages, and the table fills beside them.
+        sweep(&paged, &raw, (0..raw.len()).step_by(PAGE_SIZE), 32);
+        (turn(), turn());
+        assert_eq!(turn(), 0);
+    }
+
+    #[test]
+    fn a_small_pool_gives_short_bodies_only_what_no_page_can_use() {
+        let mut tables = 0;
+        for kib in 80..=160 {
+            let raw = synthetic_bytecode(kib * 1024);
+            let paged = PagedCode::try_compress(&raw).unwrap();
+            let room = raw.len() * 7 / 8 - paged.compressed_bytes();
+            // Each page once, then more bodies than any table holds.
+            sweep(&paged, &raw, (0..raw.len() - 32).step_by(PAGE_SIZE), 32);
+            sweep(&paged, &raw, (0..raw.len() - 5).step_by(16), 5);
+            assert_eq!(paged.cached_pages(), room / PAGE_SIZE, "{kib} KiB");
+            assert!(held(&paged) <= room, "{kib} KiB");
+            tables += usize::from(held(&paged) > paged.cached_pages() * PAGE_SIZE);
+        }
+        assert_ne!(tables, 0);
+    }
+
+    #[test]
+    fn no_order_of_reads_decompresses_more_than_whole_pages_alone_would() {
+        for seed in 0..60 {
+            let raw = synthetic_bytecode((80 + seed) * 1024);
+            let paged = PagedCode::try_compress(&raw).unwrap();
+            let slots = (raw.len() * 7 / 8 - paged.compressed_bytes()) / PAGE_SIZE;
+            let pages = raw.len() / PAGE_SIZE;
+            // The pages of a cache that holds nothing else, the one read last at the end.
+            let mut held = Vec::new();
+            let (mut alone, mut with_table) = (0, 0);
+            for read in prng(seed as u64, 8 * 4000).chunks_exact(8) {
+                let page = read[0] as usize % pages;
+                let body = page * PAGE_SIZE + read[1] as usize % 24 * 40;
+                let len = if read[2] < 16 { 32 } else { 5 };
+                with_table += sweep(&paged, &raw, core::iter::once(body), len);
+                match held.iter().position(|&held| held == page) {
+                    Some(at) => drop(held.remove(at)),
+                    None => alone += 1,
+                }
+                held.push(page);
+                if held.len() > slots {
+                    held.remove(0);
+                }
+                assert!(with_table <= alone, "seed {seed}: {with_table} > {alone}");
+            }
+        }
+    }
+
     #[test]
     fn bounded_lru_cache_eviction_and_concurrent_reads() {
         let raw = synthetic_bytecode(PAGE_SIZE * 64 + 123);
@@ -812,6 +1166,8 @@ mod tests {
                         let off = page * PAGE_SIZE + (step * 31) % (PAGE_SIZE - 16);
                         let len = if step % 9 == 0 {
                             (raw.len() - off).min(PAGE_SIZE + 97)
+                        } else if step % 5 == 0 {
+                            7
                         } else {
                             (raw.len() - off).min(97)
                         };

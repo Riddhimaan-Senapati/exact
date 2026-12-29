@@ -56,7 +56,7 @@ impl Renderer {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 for (k, (pose, out)) in poses
-                    .zip(dst.chunks_exact_mut(crate::poses::POSE_BYTES))
+                    .zip(dst.as_chunks_mut::<{ crate::poses::POSE_BYTES }>().0)
                     .enumerate()
                 {
                     if notify {
@@ -86,6 +86,8 @@ impl Renderer {
         // A restore rereads every look and breaks every replaced pose.
         let over = !same || looks.starts_over(self.serial);
         if over || sim.tick() != self.tick || self.fault(RenderFault::CountsPresents) {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.expire_spare(sim.tick());
             self.poses.turn();
         }
         if !same {

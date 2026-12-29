@@ -117,6 +117,15 @@ fn appending_a_page_keys_only_its_items_and_keeps_the_mounted_window() {
             }
             if page == 4 || page == 9 {
                 assert_eq!(s.derive(exact_plan::DerivesId(0)), Some(&numbers(0..start)));
+                #[cfg(debug_assertions)]
+                {
+                    let book = s.state.as_ref().unwrap().data.as_ref().unwrap();
+                    assert_eq!(
+                        book.page_materialized(0),
+                        Some(false),
+                        "{subject}, page {page}"
+                    );
+                }
             }
         }
         settle(&mut s, id, f64::from(start * 24));
@@ -229,6 +238,9 @@ fn a_visible_failure_read_must_match_the_failed_end_of_the_feed() {
       text headError testId="headError"
       text `${failedMore(feed)}` testId="tail"
       text tailError testId="tailError"
+      list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list":
+        for i in rows key=i:
+          view height=24
 "#;
     let p = contract::compile(&source).unwrap();
     let mut s = boot_feed(&p);
@@ -254,6 +266,14 @@ fn a_visible_failure_read_must_match_the_failed_end_of_the_feed() {
     s.action(ActionsId(0), &[]).unwrap();
     fail(&mut s, "tail failed");
     assert_eq!(observed(&s), [false, false, true, true]);
+    let list = s.target("list").unwrap();
+    let wrapper = s.core().reader().child_order(list).get(0).unwrap();
+    assert_eq!(s.core().declaration(wrapper), Some(crate::lists::VIEW));
+    assert!(!s.failure_read_target(&[wrapper], Some(0), None).unwrap());
+    let tail = s.target("tail").unwrap();
+    assert!(s
+        .failure_read_target(&[wrapper, tail], Some(0), None)
+        .unwrap());
     let (_, failed, current, _, message) = s.resource_snapshot("feed").unwrap();
     assert!(!failed && current && message.is_none());
     s.action(ActionsId(1), &[]).unwrap();

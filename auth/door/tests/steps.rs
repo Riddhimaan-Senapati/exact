@@ -9,7 +9,7 @@
 mod support;
 
 use exact_auth_door::{Phase, SignInStep, SignInWork};
-use exact_auth_oauth::{AccountState, AuthError, AuthSessionController};
+use exact_auth_oauth::{AccountState, AuthError, AuthSessionController, Grant};
 use exact_auth_oauth::{TokenResponse, TokenTransport};
 use exact_engine_api::Verdict;
 use exact_secrets::LeasedBackend;
@@ -29,6 +29,7 @@ fn attempt_code(host: &mut Host<'_>) -> Option<String> {
         "access_denied",
         "expired_token",
         "storage_busy",
+        "invalid_credentials",
     ]
     .into_iter()
     .find(|code| text.contains(code))
@@ -668,4 +669,121 @@ fn seeded_a_sign_out_never_waits_for_another_doors_token_endpoint() {
     drop(held);
     assert_eq!(refused.err(), Some(AuthError::StorageBusy));
     assert!(not_kept_waiting(waited).is_err());
+}
+
+#[test]
+fn the_second_client_retires_the_first_ticket_before_login() {
+    struct Client<'a>(&'a str);
+    impl TokenTransport for Client<'_> {
+        fn exchange(&self, _: &url::Url, _: &str) -> Result<TokenResponse, AuthError> {
+            let json = format!(
+                r#"{{"subject":"alice","issuer":"{}","token_type":"Bearer","access_token":"notes-access"}}"#,
+                self.0
+            );
+            TokenResponse::from_json(json.as_bytes())
+        }
+    }
+    let world = World::new();
+    let mut host = world.launch_client(
+        vec![SECRET.into()],
+        Duration::from_secs(2),
+        Some(("catalog".into(), "https://catalog.example/items".into())),
+    );
+    host.settle();
+    host.post("sign-in", None);
+    host.door.pump();
+    let first = host.door.take_sign_in().pop().unwrap();
+    let SignInStep::Authorize { url } = first.step() else {
+        panic!()
+    };
+    let state = url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    host.door.authorized(
+        first.ticket(),
+        Ok(format!(
+            "com.exact.notebook:/oauth?code=one-use&state={state}"
+        )),
+    );
+    let exchange = host.door.take_sign_in().pop().unwrap();
+    let response = exchange.exchange_with(&Client(&world.issuer())).unwrap();
+    host.door.exchanged(exchange.ticket(), response);
+    let second = host.door.take_sign_in().pop().unwrap();
+    assert_ne!(exchange.ticket(), second.ticket());
+    assert!(
+        matches!(second.step(), SignInStep::Authorize {url} if url.contains("client_id=catalog"))
+    );
+    assert_eq!(host.phase(), Phase::Outside);
+    let stale = exchange.exchange_with(&Refusing(503)).unwrap();
+    assert_eq!(stale.result(), Err(AuthError::StaleSignIn));
+    host.door
+        .authorized(second.ticket(), Err(AuthError::AccessDenied));
+    host.settle();
+    assert_eq!(host.account().0, "signed-out");
+}
+
+/// A password sign-in opens the same partition as a browser sign-in and refreshes the same way.
+/// A failed attempt never sends its password again: the person is asked each time.
+#[test]
+fn a_password_sign_in_opens_the_account_and_asks_again_after_a_failure() {
+    let mut world = World::new();
+    world.grant = Grant::Password;
+    let mut host = world.launch();
+    host.settle();
+    host.password = "guess";
+    host.press("sign-in");
+    assert_eq!(
+        attempt_code(&mut host).as_deref(),
+        Some("invalid_credentials")
+    );
+    host.password = exact_auth_test_idp::PASSWORD;
+    host.failing = 1;
+    host.press("sign-in");
+    assert_eq!(attempt_code(&mut host).as_deref(), Some("token_http"));
+    assert_eq!(host.phase(), Phase::Outside);
+    let before = host.steps;
+    host.press("sign-in");
+    assert_eq!(host.steps, before + 2, "the sheet, then the exchange");
+    assert_eq!(
+        (host.phase(), host.account().1),
+        (Phase::Inside, "alice".into())
+    );
+
+    // An access token the provider no longer honours is refreshed with no sheet.
+    world.idp.borrow().as_ref().unwrap().expire_access();
+    drop(host);
+    let mut host = world.launch();
+    host.settle();
+    assert_eq!((host.refreshed, host.phase()), (1, Phase::Inside));
+    assert_eq!(host.steps, 0);
+}
+
+/// Signing out while the sheet is open ends the attempt, so what is typed afterwards is not sent.
+#[test]
+fn a_password_typed_after_a_sign_out_is_never_sent() {
+    let mut world = World::new();
+    world.grant = Grant::Password;
+    let mut host = world.launch();
+    host.settle();
+    host.post("sign-in", None);
+    host.door.pump();
+    let [sheet]: [_; 1] = host.door.take_sign_in().try_into().unwrap();
+    assert!(matches!(sheet.step(), SignInStep::Password));
+    host.press("sign-out");
+    assert_eq!(host.door.attempt(), None);
+    let typed = exact_auth_oauth::Credentials {
+        username: "alice".into(),
+        password: exact_auth_test_idp::PASSWORD.into(),
+    };
+    let late = host
+        .door
+        .proved(sheet.ticket(), Ok(exact_auth_door::Proof::Password(typed)));
+    assert_eq!(late, Verdict::StaleGeneration);
+    host.settle();
+    assert_eq!(host.phase(), Phase::Outside);
+    assert_eq!(world.exchanges.load(SeqCst), 0);
 }

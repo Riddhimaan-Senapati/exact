@@ -2,7 +2,7 @@
 use crate::ShaderKey;
 use crate::{
     DecodeError,
-    wire::{Wire, record, variants},
+    wire::{Wire, record, variants, wire_newtype},
 };
 use std::marker::PhantomData;
 
@@ -80,22 +80,7 @@ impl Scalar {
         f32::from_bits(self.0)
     }
 }
-impl Wire for Scalar {
-    #[cfg(any(test, not(target_arch = "wasm32")))]
-    fn schema() -> String {
-        u32::schema()
-    }
-    fn put(&self, out: &mut Vec<u8>) {
-        self.0.put(out);
-    }
-    fn get(r: &mut crate::wire::Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self(u32::get(r)?))
-    }
-    #[cfg(any(test, not(target_arch = "wasm32")))]
-    fn examples_for(_browser: bool) -> Vec<Self> {
-        vec![Self(0), Self(0x80000000), Self(0x7fc00001), Self::new(1.0)]
-    }
-}
+wire_newtype!(Scalar(u32), examples: vec![Self(0), Self(0x80000000), Self(0x7fc00001), Self::new(1.0)]);
 macro_rules! flags {
     ($name:ident { $($flag:ident = $value:expr),* }) => {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub struct $name(pub u32);
@@ -113,52 +98,71 @@ macro_rules! flags {
     };
 }
 flags!(BufferUsage { COPY_SRC=1, COPY_DST=2, INDEX=4, VERTEX=8, UNIFORM=16, STORAGE=32, INDIRECT=64 });
-flags!(TextureUsage { COPY_SRC=1, COPY_DST=2, TEXTURE_BINDING=4, RENDER_ATTACHMENT=8, TRANSIENT=16, STORAGE_BINDING=32 });
-flags!(Capabilities { INDIRECT_FIRST_INSTANCE=1, MULTI_DRAW_INDIRECT=2, MULTI_DRAW_INDIRECT_COUNT=4, TRANSIENT_ATTACHMENTS=8, SHADER_F16=16, TEXTURE_COMPRESSION_ASTC=32, TEXTURE_COMPRESSION_BC=64, TEXTURE_COMPRESSION_ETC2=128, TIMESTAMP_QUERIES=256, FRAMEBUFFER_FETCH=512, BASE_INSTANCE=1024, SAMPLE_COUNT_TWO=2048 });
-variants!(Capability { IndirectFirstInstance=0, MultiDrawIndirect=1, MultiDrawIndirectCount=2, TransientAttachments=3, ShaderF16=4, TextureCompressionAstc=5, TextureCompressionBc=6, TextureCompressionEtc2=7, TimestampQueries=8, FramebufferFetch=9, BaseInstance=10, SampleCountTwo=11 });
+flags!(TextureUsage { COPY_SRC=1, COPY_DST=2, TEXTURE_BINDING=4, RENDER_ATTACHMENT=8, TRANSIENT=16, STORAGE_BINDING=32, VOLUME=64 });
+flags!(Capabilities { INDIRECT_FIRST_INSTANCE=1, MULTI_DRAW_INDIRECT=2, MULTI_DRAW_INDIRECT_COUNT=4, TRANSIENT_ATTACHMENTS=8, SHADER_F16=16, TEXTURE_COMPRESSION_ASTC=32, TEXTURE_COMPRESSION_BC=64, TEXTURE_COMPRESSION_ETC2=128, TIMESTAMP_QUERIES=256, FRAMEBUFFER_FETCH=512, BASE_INSTANCE=1024, SAMPLE_COUNT_TWO=2048, COMPUTE_SUBGROUPS=4096 });
+variants!(Capability { IndirectFirstInstance=0, MultiDrawIndirect=1, MultiDrawIndirectCount=2, TransientAttachments=3, ShaderF16=4, TextureCompressionAstc=5, TextureCompressionBc=6, TextureCompressionEtc2=7, TimestampQueries=8, FramebufferFetch=9, BaseInstance=10, SampleCountTwo=11, ComputeSubgroups=12 });
 impl Capabilities {
     pub fn has(self, capability: Capability) -> bool {
         self.0 & (1 << capability as u32) != 0
     }
 }
-variants!(Format { Rgba8Unorm=0, Rgba8UnormSrgb=1, Bgra8Unorm=2, Bgra8UnormSrgb=3, Depth32Float=4, R8Unorm=5, Rgba16Float=6, Rg16Float=7, R32Uint=8, R32Float=9, Astc4x4Unorm=10, Astc4x4UnormSrgb=11, Astc8x8Unorm=12, Astc8x8UnormSrgb=13, Bc7RgbaUnorm=14, Bc7RgbaUnormSrgb=15 });
+variants!(Format { Rgba8Unorm=0, Rgba8UnormSrgb=1, Bgra8Unorm=2, Bgra8UnormSrgb=3, Depth32Float=4, R8Unorm=5, Rgba16Float=6, Rg16Float=7, R32Uint=8, R32Float=9, Astc4x4Unorm=10, Astc4x4UnormSrgb=11, Astc8x8Unorm=12, Astc8x8UnormSrgb=13, Bc7RgbaUnorm=14, Bc7RgbaUnormSrgb=15, Bc4RUnorm=16, Bc5RgUnorm=17, #[native_only = "wasm32"] R64Uint=18, Depth16Unorm=19 });
 impl Format {
+    pub const fn is_depth(&self) -> bool {
+        matches!(self, Self::Depth32Float | Self::Depth16Unorm)
+    }
     pub fn bytes_per_pixel(&self) -> u32 {
         match self {
             Self::R8Unorm => 1,
+            Self::Depth16Unorm => 2,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::R64Uint => 8,
             Self::Rgba16Float => 8,
             _ => 4,
         }
     }
     /// Texel dimensions `(width, height)` of one encoded block (`(1, 1)` for uncompressed formats).
     pub const fn block_size(&self) -> (u32, u32) {
+        use Format::*;
         match self {
-            Self::Astc4x4Unorm
-            | Self::Astc4x4UnormSrgb
-            | Self::Bc7RgbaUnorm
-            | Self::Bc7RgbaUnormSrgb => (4, 4),
-            Self::Astc8x8Unorm | Self::Astc8x8UnormSrgb => (8, 8),
+            Astc4x4Unorm | Astc4x4UnormSrgb | Bc4RUnorm | Bc5RgUnorm | Bc7RgbaUnorm
+            | Bc7RgbaUnormSrgb => (4, 4),
+            Astc8x8Unorm | Astc8x8UnormSrgb => (8, 8),
             _ => (1, 1),
         }
     }
     /// Encoded bytes per block (`bytes_per_pixel()` for uncompressed formats, `16` for ASTC/BC7).
     pub fn bytes_per_block(&self) -> u32 {
-        if self.is_compressed() {
+        if *self == Self::Bc4RUnorm {
+            8
+        } else if self.is_compressed() {
             16
         } else {
             self.bytes_per_pixel()
+        }
+    }
+    pub const fn is_atomic_image(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            matches!(self, Self::R64Uint)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
         }
     }
     pub const fn is_compressed(&self) -> bool {
         self.block_size().0 > 1
     }
     pub const fn required_capability(&self) -> Option<Capability> {
+        use Format::*;
         match self {
-            Self::Astc4x4Unorm
-            | Self::Astc4x4UnormSrgb
-            | Self::Astc8x8Unorm
-            | Self::Astc8x8UnormSrgb => Some(Capability::TextureCompressionAstc),
-            Self::Bc7RgbaUnorm | Self::Bc7RgbaUnormSrgb => Some(Capability::TextureCompressionBc),
+            Astc4x4Unorm | Astc4x4UnormSrgb | Astc8x8Unorm | Astc8x8UnormSrgb => {
+                Some(Capability::TextureCompressionAstc)
+            }
+            Bc4RUnorm | Bc5RgUnorm | Bc7RgbaUnorm | Bc7RgbaUnormSrgb => {
+                Some(Capability::TextureCompressionBc)
+            }
             _ => None,
         }
     }
@@ -188,7 +192,7 @@ variants!(BlendOp { Add=0, Subtract=1, ReverseSubtract=2, Min=3, Max=4 });
 variants!(AddressMode { ClampToEdge=0, Repeat=1, MirrorRepeat=2 });
 variants!(Filter { Nearest=0, Linear=1 });
 variants!(Stages { Vertex=0, Fragment=1, VertexFragment=2, Compute=3 });
-variants!(BindingKind { Uniform=0, StorageRead=1, Texture=2, Sampler=3, DepthTexture=4, ComparisonSampler=5, TextureArray=6, StorageReadWrite=7, StorageTextureWriteRgba16Float=8, StorageTextureWriteR32Float=9, StorageTextureWriteRgba8Unorm=10, TextureUnfilterable=11, TextureUint=12 });
+variants!(BindingKind { Uniform=0, StorageRead=1, Texture=2, Sampler=3, DepthTexture=4, ComparisonSampler=5, TextureArray=6, StorageReadWrite=7, StorageTextureWriteRgba16Float=8, StorageTextureWriteR32Float=9, StorageTextureWriteRgba8Unorm=10, TextureUnfilterable=11, TextureUint=12, TextureHeap=13, StorageTextureWriteR32Uint=14, StorageTextureWriteRg16Float=15, StorageTextureWriteR8Unorm=16, Texture3d=17, Texture3dUnfilterable=18, StorageTexture3dWriteRgba16Float=19, StorageTexture3dWriteR32Float=20, StorageTexture3dWriteRgba8Unorm=21, StorageTextureArrayWriteRgba16Float=22, StorageTextureArrayWriteR32Float=23, StorageTextureArrayWriteRgba8Unorm=24, TextureArrayUnfilterable=30, #[native_only = "wasm32"] StorageTextureAtomicR64Uint=25, #[native_only = "wasm32"] StorageTextureAtomicR32Uint=26, #[native_only = "wasm32"] TextureHeap8=29 });
 variants!(ColorLoad { Load=0, Clear(value: [Scalar;4])=1 });
 variants!(DepthLoad { Load=0, Clear(value: Scalar)=1 });
 variants!(Store { Store=0, Discard=1 });
@@ -197,6 +201,14 @@ record!(Size {
     height: u32
 });
 impl Copy for Size {}
+impl Size {
+    pub(crate) fn mip(self, mip: u32) -> Self {
+        Self {
+            width: (self.width >> mip).max(1),
+            height: (self.height >> mip).max(1),
+        }
+    }
+}
 record!(ByteRange {
     offset: u32,
     length: u32
@@ -210,7 +222,8 @@ record!(BufferDesc {
     size: u64,
     usage: BufferUsage
 });
-// `layers`: zero is a plain texture; `n` an array of `n` layers, every view of it an array view.
+// With VOLUME, layers is the base mip depth. Otherwise zero selects a
+// plain texture and any positive count selects a 2D array.
 record!(TextureDesc {
     size: Size,
     format: Format,
@@ -218,6 +231,70 @@ record!(TextureDesc {
     samples: SampleCount,
     layers: u32
 });
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextureShape {
+    D2,
+    Array,
+    Volume,
+}
+
+impl TextureDesc {
+    pub fn shape(&self) -> TextureShape {
+        if self.usage.contains(TextureUsage::VOLUME) {
+            TextureShape::Volume
+        } else if self.layers > 0 {
+            TextureShape::Array
+        } else {
+            TextureShape::D2
+        }
+    }
+    pub fn array_layers(&self) -> u32 {
+        if self.shape() == TextureShape::Array {
+            self.layers
+        } else {
+            1
+        }
+    }
+    pub fn depth(&self, mip: u32) -> u32 {
+        if self.shape() == TextureShape::Volume {
+            self.layers.checked_shr(mip).unwrap_or(0).max(1)
+        } else {
+            1
+        }
+    }
+    pub fn slices(&self, mip: u32) -> u32 {
+        self.array_layers().max(self.depth(mip))
+    }
+}
+
+impl BindingKind {
+    pub fn texture_heap_width(self) -> Option<u32> {
+        match self {
+            Self::TextureHeap => Some(4),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TextureHeap8 => Some(8),
+            _ => None,
+        }
+    }
+
+    pub fn texture_shape(self) -> TextureShape {
+        use BindingKind::*;
+        match self {
+            kind if kind.texture_heap_width().is_some() => TextureShape::Array,
+            Texture3d
+            | Texture3dUnfilterable
+            | StorageTexture3dWriteRgba8Unorm
+            | StorageTexture3dWriteRgba16Float
+            | StorageTexture3dWriteR32Float => TextureShape::Volume,
+            TextureArray
+            | TextureArrayUnfilterable
+            | StorageTextureArrayWriteRgba8Unorm
+            | StorageTextureArrayWriteRgba16Float
+            | StorageTextureArrayWriteR32Float => TextureShape::Array,
+            _ => TextureShape::D2,
+        }
+    }
+}
 record!(SamplerDesc { address:AddressMode, mag:Filter, min:Filter, mipmap:Filter, compare:Option<Compare> });
 record!(VertexAttribute {
     format: VertexFormat,
@@ -238,14 +315,8 @@ record!(ColorTarget { format:Format, blend:Option<BlendState>, write_mask:u32 })
 impl BlendState {
     /// Whether a factor reads the pass's blend constant.
     pub fn reads_constant(&self) -> bool {
-        [
-            self.color.src,
-            self.color.dst,
-            self.alpha.src,
-            self.alpha.dst,
-        ]
-        .iter()
-        .any(|f| matches!(f, BlendFactor::Constant | BlendFactor::OneMinusConstant))
+        let c = |f| matches!(f, BlendFactor::Constant | BlendFactor::OneMinusConstant);
+        c(self.color.src) || c(self.color.dst) || c(self.alpha.src) || c(self.alpha.dst)
     }
 }
 // The colour a blend factor `Constant` reads: each channel finite and in 0 to 1.
@@ -276,7 +347,7 @@ impl Default for StencilState {
             pass: StencilOp::Keep,
         };
         Self {
-            front: face.clone(),
+            front: face,
             back: face,
             read_mask: 0,
             write_mask: 0,
@@ -297,7 +368,19 @@ record!(BindingLayout {
     visibility: Stages,
     kind: BindingKind
 });
-variants!(BindingResource { Buffer(handle:Handle<Buffer>, offset:u64, size:u64)=0, Texture(view:Handle<TextureView>)=1, Sampler(handle:Handle<Sampler>)=2 });
+variants!(BindingResource { Buffer(handle:Handle<Buffer>, offset:u64, size:u64)=0, Texture(view:Handle<TextureView>)=1, Sampler(handle:Handle<Sampler>)=2, TextureHeap(views:[Handle<TextureView>;4])=3, #[native_only = "wasm32"] TextureHeap8(views:[Handle<TextureView>;8])=5 });
+
+impl BindingResource {
+    pub fn sampled_views(&self) -> &[Handle<TextureView>] {
+        match self {
+            Self::Texture(view) => std::slice::from_ref(view),
+            Self::TextureHeap(views) => views,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TextureHeap8(views) => views,
+            _ => &[],
+        }
+    }
+}
 record!(Binding {
     binding: u32,
     resource: BindingResource
@@ -331,22 +414,7 @@ record!(CompletedImage { texture:Handle<Texture>, adapter:AdapterIdentity, forma
 /// Host-allocated surface identity, independent of device generations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SurfaceId(pub u32);
-impl Wire for SurfaceId {
-    #[cfg(any(test, not(target_arch = "wasm32")))]
-    fn schema() -> String {
-        u32::schema()
-    }
-    fn put(&self, out: &mut Vec<u8>) {
-        self.0.put(out);
-    }
-    fn get(r: &mut crate::wire::Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self(u32::get(r)?))
-    }
-    #[cfg(any(test, not(target_arch = "wasm32")))]
-    fn examples_for(_browser: bool) -> Vec<Self> {
-        u32::examples_for(_browser).into_iter().map(Self).collect()
-    }
-}
+wire_newtype!(SurfaceId(u32));
 variants!(
     /// One answer for a committed picture, identified by its reply's submission and generation.
     /// `Presented { at }` gives the observed display time in nanoseconds. `PresentSkipped`
@@ -404,9 +472,27 @@ variants!(
     EndComputePass=37,
     ReadBuffer {buffer:Handle<Buffer>, offset:u64, size:u64, into:ReadbackId}=38,
     CreateTextureViewMip {handle:Handle<TextureView>, texture:Handle<Texture>, base_mip:u32, mip_count:u32}=39,
-    CreateAnisotropicSampler(handle:Handle<Sampler>, desc:SamplerDesc, anisotropy:u8)=40
+    CreateAnisotropicSampler(handle:Handle<Sampler>, desc:SamplerDesc, anisotropy:u8)=40,
+    // Fills mip 0 from tightly packed blocks at the start of the buffer.
+    CopyBlocks {source:Handle<Buffer>, target:Handle<Texture>}=41,
+    // Packed 20-byte records, GPU u32 count clamped to max_count.
+    #[native_only = "wasm32"]
+    MultiDrawIndexedIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=42,
+    // Packed 16-byte records, GPU u32 count clamped to max_count.
+    #[native_only = "wasm32"]
+    MultiDrawIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=43,
+    // GPU block rows. Region coordinates are texels in the selected mip.
+    CopyBlockRegion {source:Handle<Buffer>, offset:u64, bytes_per_row:u32, target:Handle<Texture>, region:Rect, layer:u32, mip:u32}=44,
+    // Dynamic buffer bindings in strictly increasing order. Offsets follow this
+    // order in bytes. The ordinary setters supply zero for every binding.
+    #[native_only = "wasm32"]
+    CreateDynamicBindGroupLayout(handle:Handle<BindGroupLayout>, entries:Vec<BindingLayout>, bindings:Vec<u32>)=45,
+    #[native_only = "wasm32"]
+    SetBindGroupOffsets(index:u32, handle:Handle<BindGroup>, offsets:Vec<u32>)=46,
+    #[native_only = "wasm32"]
+    SetComputeBindGroupOffsets(index:u32, handle:Handle<BindGroup>, offsets:Vec<u32>)=47
 });
-record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
+record!(#[derive(Default)] Frame { commands:Vec<Command>, bytes:Vec<u8> });
 macro_rules! copies { ($($t:ty),*) => { $(impl Copy for $t {})* }; }
 copies!(
     Kind,
@@ -427,8 +513,19 @@ copies!(
     Stages,
     BindingKind,
     Store,
-    Capability
+    Capability,
+    StencilFace
 );
+
+impl PresentTarget {
+    /// The texture the consumer can retain after presentation.
+    pub fn texture(&self) -> &Handle<Texture> {
+        match self {
+            Self::Surface { texture, .. } | Self::SharedTexture(texture) => texture,
+            Self::CompletedImage(image) => &image.texture,
+        }
+    }
+}
 
 impl Frame {
     /// The last present names the picture for the submission receipt. Earlier

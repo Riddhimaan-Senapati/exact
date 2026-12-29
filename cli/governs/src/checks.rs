@@ -1,8 +1,8 @@
 //! Whether a property's check names something that runs. A `cargo` command's
 //! packages are resolved in the workspace; a `cargo test` must select at
-//! least one `#[test]` function of the targets it builds, read as the test
-//! harness reads its filters, so a check that would run nothing and exit 0 is
-//! refused. A command of another program is not resolved.
+//! least one `#[test]` function of the targets it builds, and one with each of
+//! its filters, read as the test harness reads them, so a check that would run
+//! nothing and exit 0 is refused. A command of another program is not resolved.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +19,12 @@ pub struct Workspace {
 }
 
 fn package_name(dir: &Path) -> Option<String> {
-    let m = discover::manifest(dir).ok()?;
-    discover::string(m.get("package"), "name").map(String::from)
+    #[derive(serde::Deserialize)]
+    struct P {
+        package: Option<toml::Table>,
+    }
+    let p = toml::from_str::<P>(&std::fs::read_to_string(dir.join("Cargo.toml")).ok()?).ok()?;
+    p.package?.get("name")?.as_str().map(String::from)
 }
 
 /// Which ignored tests run.
@@ -80,6 +84,34 @@ impl Workspace {
         })
     }
 
+    /// The package `name` in `root` and its path dependencies, which `-p` also selects.
+    fn reached(name: String, root: &Path) -> Result<Workspace, String> {
+        fn collect(root: &Path, table: &toml::Table, packages: &mut BTreeMap<String, PathBuf>) {
+            for (key, value) in table {
+                let Some(value) = value.as_table() else {
+                    continue;
+                };
+                if !key.ends_with("dependencies") {
+                    collect(root, value, packages);
+                    continue;
+                }
+                let paths = value.values().filter_map(|d| d.get("path")?.as_str());
+                for dir in paths.map(|path| root.join(path)) {
+                    if let Some(name) = package_name(&dir) {
+                        packages.insert(name, dir);
+                    }
+                }
+            }
+        }
+        let mut packages = BTreeMap::from([(name, root.to_path_buf())]);
+        collect(root, &discover::manifest(root)?, &mut packages);
+        Ok(Workspace {
+            root: root.to_path_buf(),
+            packages,
+            targets: RefCell::default(),
+        })
+    }
+
     pub fn package(&self, name: &str) -> Option<&Path> {
         self.packages.get(name).map(PathBuf::as_path)
     }
@@ -87,8 +119,9 @@ impl Workspace {
     /// Resolves every `cargo` command in `check` (commands joined by `&&`).
     pub fn resolve(&self, check: &str) -> Result<(), String> {
         for command in check.split("&&") {
+            // Variables and wrappers, such as `env` and `xvfb-run`, come before `cargo`.
             let mut words = command.split_whitespace();
-            if words.next() != Some("cargo") {
+            if !words.any(|word| word == "cargo") {
                 continue;
             }
             let cargo = self.read_cargo(words)?;
@@ -97,6 +130,15 @@ impl Workspace {
             }
         }
         Ok(())
+    }
+
+    fn load_package(&self, dir: &Path) -> Result<std::cell::Ref<'_, Package>, String> {
+        if !self.targets.borrow().contains_key(dir) {
+            self.targets
+                .borrow_mut()
+                .insert(dir.to_path_buf(), discover::package(dir)?);
+        }
+        Ok(std::cell::Ref::map(self.targets.borrow(), |c| &c[dir]))
     }
 
     /// A piece names one test command or a resolved binary target.
@@ -112,11 +154,10 @@ impl Workspace {
             "test" => self.resolve_test(&c),
             "run" if c.packages.len() == 1 => {
                 let (name, dir) = &c.packages[0];
-                let targets = discover::package(dir)?.targets;
-                let mut bins = targets.iter().filter(|t| t.kind == Kind::Bin);
-                let manifest = discover::manifest(dir)?;
+                let pkg = self.load_package(dir)?;
+                let mut bins = pkg.targets.iter().filter(|t| t.kind == Kind::Bin);
                 let wanted = match c.named.as_slice() {
-                    [] => discover::string(manifest.get("package"), "default-run"),
+                    [] => pkg.default_run.as_deref(),
                     [(Kind::Bin, name)] => Some(*name),
                     _ => return Err(format!("{name}: expected one binary target")),
                 };
@@ -194,7 +235,11 @@ impl Workspace {
             let path = self.root.join(path);
             let dir = path.parent().unwrap_or(&path);
             if let Some(name) = package_name(dir) {
-                c.packages.push((name, dir.to_path_buf()));
+                if packages.is_empty() {
+                    c.packages.push((name, dir.to_path_buf()));
+                } else {
+                    workspace = Some(Self::reached(name, dir)?);
+                }
             } else {
                 workspace = Some(Self::read(dir).map_err(|why| {
                     format!(
@@ -216,15 +261,18 @@ impl Workspace {
     }
 }
 
+/// Whether the harness counts `filter` as a name of `test`.
+fn matches(c: &Cargo, filter: &str, test: &Test) -> bool {
+    if c.exact {
+        test.name == filter
+    } else {
+        test.name.contains(filter)
+    }
+}
+
 /// Whether the harness runs `test` under the command's filters.
 fn runs(c: &Cargo, test: &Test) -> bool {
-    let matches = |f: &str| {
-        if c.exact {
-            test.name == f
-        } else {
-            test.name.contains(f)
-        }
-    };
+    let matches = |f: &str| matches(c, f, test);
     let ignored_ok = match c.ignored {
         Ignored::Excluded => !test.ignored,
         Ignored::Only => test.ignored,
@@ -238,15 +286,19 @@ fn runs(c: &Cargo, test: &Test) -> bool {
 /// The targets of a package the command builds and runs with the harness.
 fn selected<'t>(c: &Cargo, name: &str, package: &'t Package) -> Result<Vec<&'t Target>, String> {
     let targets = &package.targets;
-    let prefix = format!("{name}/");
-    let mut pending = c.features.clone();
-    pending.extend((!c.no_defaults).then_some("default"));
     let mut active = BTreeSet::new();
-    while let Some(flag) = pending.pop() {
-        let flag = flag.strip_prefix(&prefix).unwrap_or(flag);
-        if active.insert(flag) {
-            if let Some(more) = package.features.get(flag) {
-                pending.extend(more.iter().map(String::as_str));
+    if !c.all_features && targets.iter().any(|t| !t.required.is_empty()) {
+        let mut pending = c.features.clone();
+        pending.extend((!c.no_defaults).then_some("default"));
+        while let Some(flag) = pending.pop() {
+            let flag = flag
+                .strip_prefix(name)
+                .and_then(|r| r.strip_prefix('/'))
+                .unwrap_or(flag);
+            if active.insert(flag) {
+                if let Some(more) = package.features.get(flag) {
+                    pending.extend(more.iter().map(String::as_str));
+                }
             }
         }
     }
@@ -300,7 +352,7 @@ fn near<'a>(filter: &str, tests: &'a [Test]) -> impl Iterator<Item = &'a str> {
 }
 
 impl Workspace {
-    /// Whether a `cargo test` runs at least one test.
+    /// Whether a `cargo test` runs at least one test, and one for each of its filters.
     fn resolve_test(&self, c: &Cargo) -> Result<(), String> {
         if let Some(flag) = c.runs_nothing {
             return Err(format!(
@@ -311,33 +363,36 @@ impl Workspace {
         if c.packages.is_empty() {
             return Err("a test check names its packages with `-p`".into());
         }
-        let mut all: Vec<Test> = Vec::new();
-        let mut chosen = false;
+        let mut idle = c.filters.clone();
         for (name, dir) in &c.packages {
-            let mut cache = self.targets.borrow_mut();
-            if !cache.contains_key(dir) {
-                cache.insert(dir.clone(), discover::package(dir)?);
-            }
-            let picked = selected(c, name, &cache[dir])?;
-            let tests = picked.into_iter().flat_map(|t| &t.tests);
-            if tests.clone().any(|t| runs(c, t)) {
-                chosen = true;
-            } else if c.filters.is_empty() {
-                return Err(format!("the command runs no `#[test]` function of {name}"));
-            } else if !chosen {
-                all.extend(tests.cloned());
+            let pkg = self.load_package(dir)?;
+            let picked = selected(c, name, &pkg)?;
+            let mut run = picked.iter().flat_map(|t| &t.tests).filter(|t| runs(c, t));
+            if c.filters.is_empty() {
+                run.next()
+                    .ok_or_else(|| format!("the command runs no `#[test]` function of {name}"))?;
+            } else {
+                run.for_each(|t| idle.retain(|f| !matches(c, f, t)));
             }
         }
-        if chosen {
+        if idle.is_empty() {
             return Ok(());
         }
-        let filters = c.filters.join("`, `");
+        let cache = self.targets.borrow();
+        let all: Vec<Test> = c
+            .packages
+            .iter()
+            .filter_map(|(n, d)| selected(c, n, &cache[d]).ok())
+            .flatten()
+            .flat_map(|t| t.tests.iter().cloned())
+            .collect();
+        let filters = idle.join("`, `");
         let mut message =
             format!("no `#[test]` function the command builds is selected by `{filters}`");
         if c.exact {
             message.push_str(" under `--exact`, which compares the whole name");
         }
-        let candidates: Vec<_> = c.filters.iter().flat_map(|f| near(f, &all)).collect();
+        let candidates: Vec<_> = idle.iter().flat_map(|f| near(f, &all)).collect();
         if !candidates.is_empty() {
             message.push_str(&format!(
                 "; the harness names it `{}`",

@@ -2,13 +2,21 @@
 //! [`AgentManifest`](contract::agent_manifest::AgentManifest) and closed
 //! [`exact_operation`] rules (LLP 1213.002, LLP 1216.000, LLP 1216.001).
 //!
-//! Zero process-wide mutable state (`P12`); zero shipping app binaries link this crate (`P9`).
+//! Only apps that supply a session link the bridge (P9, P12).
 
 #![forbid(unsafe_code)]
 
 /// Offline developer workspace preflight MCP session (`LLP 1238.001`).
 pub mod dev_preflight;
+#[cfg(unix)]
+mod http;
 mod invoke;
+#[cfg(unix)]
+mod local;
+#[cfg(unix)]
+pub use http::{LocalMcpHttp, LocalMcpHttpOptions};
+#[cfg(unix)]
+pub use local::LocalMcp;
 mod query;
 mod tools;
 
@@ -133,6 +141,8 @@ pub struct VerifiedDiff {
 pub struct ApprovalRequest<'a> {
     pub delegate_id: &'a str,
     pub operation: &'a str,
+    /// The object that the call acts on, where [`McpSession::set_subject`] names its argument.
+    pub subject: Option<&'a str>,
     pub receipt: CommitReceipt,
     pub changed_rows: usize,
     pub changed_fields: usize,
@@ -205,6 +215,40 @@ pub trait OperationHost {
     fn query(&self, request: &QueryRequest<'_>) -> Result<QueryPage, String>;
 }
 
+/// What a client says about itself when it initializes. Show it when asking for consent and in a
+/// list of clients. Any program can claim any name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClientInfo {
+    /// At most 128 characters of one line, or empty.
+    pub name: String,
+    /// At most 128 characters of one line, or empty.
+    pub version: String,
+}
+
+impl ClientInfo {
+    pub(crate) fn of(params: &Value) -> Self {
+        let text = |key| {
+            let value = params.get("clientInfo").and_then(|info| info.get(key));
+            one_line(value.and_then(Value::as_str).unwrap_or_default(), 128)
+        };
+        Self {
+            name: text("name"),
+            version: text("version"),
+        }
+    }
+}
+
+/// The start of a text from a client, without characters that break its line, turn its direction or
+/// do not show. The joiners stay, because Persian and emoji need them.
+fn one_line(text: &str, max: usize) -> String {
+    let hidden = |c: &char| {
+        c.is_control()
+            || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
+                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+    };
+    text.chars().filter(|c| !hidden(c)).take(max).collect()
+}
+
 /// One registered closed operation exposed through `describe`, `probe`, `dry_run`, and `invoke`.
 #[derive(Debug)]
 pub struct RegisteredOperation {
@@ -235,6 +279,7 @@ pub enum RegisterError {
     DuplicateParamName(String),
     InvalidHandoffRoute(String),
     EmptyReadCollections,
+    UnknownName(String),
 }
 
 impl fmt::Display for RegisterError {
@@ -251,6 +296,7 @@ impl fmt::Display for RegisterError {
             Self::EmptyReadCollections => {
                 write!(f, "query must declare at least one read collection")
             }
+            Self::UnknownName(n) => write!(f, "no operation or query `{n}`"),
         }
     }
 }
@@ -294,6 +340,8 @@ pub struct AuditEntry {
     pub seq: u64,
     pub delegate_id: String,
     pub operation: String,
+    /// The object that the call acts on, where [`McpSession::set_subject`] names its argument.
+    pub subject: Option<String>,
     pub kind: String,
     pub outcome: String,
     pub committed: bool,
@@ -318,7 +366,12 @@ pub struct McpSession<H> {
     pub(crate) field_names: BTreeMap<(u16, u32), String>,
     pub(crate) redacted_fields: BTreeSet<(u16, u32)>,
     pub(crate) context: Option<ContextSnapshot>,
-    initialized: bool,
+    /// Set by `initialize`.
+    client: Option<ClientInfo>,
+    /// The argument that names the object of each operation (`false`) and query (`true`).
+    subjects: BTreeMap<(bool, String), String>,
+    /// The object of the call that is running.
+    pub(crate) subject: Option<String>,
     pub(crate) commit_epoch: u64,
     audit_seq: u64,
     audit_log: VecDeque<AuditEntry>,
@@ -345,7 +398,9 @@ impl<H: OperationHost> McpSession<H> {
             field_names: BTreeMap::new(),
             redacted_fields: BTreeSet::new(),
             context: None,
-            initialized: false,
+            client: None,
+            subjects: BTreeMap::new(),
+            subject: None,
             commit_epoch: 0,
             audit_seq: 0,
             audit_log: VecDeque::new(),
@@ -438,6 +493,48 @@ impl<H: OperationHost> McpSession<H> {
         Ok(())
     }
 
+    /// Name the argument that identifies the object that an operation or query acts on, such as `id`.
+    /// Its value goes to [`ApprovalRequest`] and [`AuditEntry`] as at most 256 characters of one line.
+    /// An operation and a query of the same name each take it when they have the argument.
+    pub fn set_subject(&mut self, name: &str, param: &str) -> Result<(), RegisterError> {
+        let operation = self.operations.get(name);
+        let query = self.queries.get(name);
+        if operation.is_none() && query.is_none() {
+            return Err(RegisterError::UnknownName(name.into()));
+        }
+        let takes = [
+            operation.is_some_and(|op| op.param_names.iter().any(|n| n == param)),
+            query.is_some_and(|query| query.params.iter().any(|(n, _)| n == param)),
+        ];
+        if takes == [false; 2] {
+            return Err(RegisterError::InvalidParamName(param.into()));
+        }
+        for (query, _) in [false, true]
+            .into_iter()
+            .zip(takes)
+            .filter(|(_, takes)| *takes)
+        {
+            self.subjects.insert((query, name.into()), param.into());
+        }
+        Ok(())
+    }
+
+    /// The object that `call` names under `key`, which is `operation` or `query`.
+    pub(crate) fn subject_of(&self, call: &Value, key: &str) -> Option<String> {
+        let name = call.get(key)?.as_str()?;
+        let param = self.subjects.get(&(key == "query", name.into()))?;
+        match call.get("args")?.get(param)? {
+            Value::String(text) => Some(one_line(text, 256)),
+            value @ (Value::Number(_) | Value::Bool(_)) => Some(one_line(&value.to_string(), 256)),
+            _ => None,
+        }
+    }
+
+    /// What the client said about itself, or `None` before it initialized.
+    pub fn client(&self) -> Option<&ClientInfo> {
+        self.client.as_ref()
+    }
+
     /// Update the active-screen `P10` context served via `exact://context` (LLP 1216.001 D3).
     pub fn set_context(&mut self, context: Option<ContextSnapshot>) -> Result<(), ContextError> {
         if let Some(ctx) = &context {
@@ -475,120 +572,25 @@ impl<H: OperationHost> McpSession<H> {
 
     /// Serve newline-delimited JSON-RPC 2.0 / MCP requests with bounded per-line memory
     /// (`MAX_FRAME_BYTES`, LLP 1213.002 D1).
-    pub fn serve_stdio<R: BufRead, W: Write>(
-        &mut self,
-        mut reader: R,
-        mut writer: W,
-    ) -> io::Result<()> {
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            let read = reader
-                .by_ref()
-                .take((MAX_FRAME_BYTES + 2) as u64)
-                .read_until(b'\n', &mut buf)?;
-            if read == 0 {
-                break;
-            }
-            let ended_with_newline = buf.last() == Some(&b'\n');
-            let content_len = if ended_with_newline {
-                let mut len = buf.len() - 1;
-                if len > 0 && buf[len - 1] == b'\r' {
-                    len -= 1;
-                }
-                len
-            } else {
-                buf.len()
-            };
-
-            if content_len > MAX_FRAME_BYTES {
-                if !ended_with_newline {
-                    drain_to_newline(&mut reader)?;
-                }
-                let err = jsonrpc_error(
-                    Value::Null,
-                    -32600,
-                    &format!("frame exceeds {MAX_FRAME_BYTES} byte limit"),
-                );
-                writeln!(writer, "{err}")?;
-                writer.flush()?;
-                continue;
-            }
-
-            let line = match core::str::from_utf8(&buf[..content_len]) {
-                Ok(s) => s,
-                Err(_) => {
-                    let err = jsonrpc_error(Value::Null, -32700, "invalid UTF-8 in JSON-RPC frame");
-                    writeln!(writer, "{err}")?;
-                    writer.flush()?;
-                    continue;
-                }
-            };
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(reply) = self.handle_line(line) {
-                writeln!(writer, "{reply}")?;
-                writer.flush()?;
-            }
-        }
-        Ok(())
+    pub fn serve_stdio<R: BufRead, W: Write>(&mut self, reader: R, writer: W) -> io::Result<()> {
+        serve_jsonl_stdio(reader, writer, |line| self.handle_line(line))
     }
 
     /// Handle a single JSON-RPC 2.0 / MCP request line. Returns `None` for notifications.
     pub fn handle_line(&mut self, line: &str) -> Option<String> {
-        if line.len() > MAX_FRAME_BYTES {
-            return Some(jsonrpc_error(
-                Value::Null,
-                -32600,
-                &format!("frame exceeds {MAX_FRAME_BYTES} byte limit"),
-            ));
-        }
-        let value: Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(err) => {
-                return Some(jsonrpc_error(
-                    Value::Null,
-                    -32700,
-                    &format!("parse error: {err}"),
-                ));
-            }
+        let (id, method, params) = match parse_rpc_frame(line, MAX_FRAME_BYTES) {
+            RpcFrame::Request(id, method, params) => (id, method, params),
+            RpcFrame::Reply(reply) => return Some(reply),
+            RpcFrame::Ignore => return None,
         };
-        let Some(obj) = value.as_object() else {
-            return Some(jsonrpc_error(
-                Value::Null,
-                -32600,
-                "JSON-RPC request must be an object",
-            ));
-        };
-        let has_id = obj.contains_key("id");
-        let id = obj.get("id").cloned().unwrap_or(Value::Null);
-        if has_id && !(id.is_number() || id.is_string() || id.is_null()) {
-            return Some(jsonrpc_error(
-                Value::Null,
-                -32600,
-                "JSON-RPC id must be a string, number, or null",
-            ));
-        }
-        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return has_id
-                .then(|| jsonrpc_error(id, -32600, "missing or invalid jsonrpc version \"2.0\""));
-        }
-        let Some(method) = obj.get("method").and_then(Value::as_str) else {
-            return has_id.then(|| jsonrpc_error(id, -32600, "missing string method"));
-        };
-        let params = obj.get("params").cloned().unwrap_or(Value::Null);
+        Some(self.handle_request(id, &method, &params))
+    }
 
-        // Notifications (absent `id`) never emit a reply.
-        // `notifications/initialized` acknowledges a prior `initialize` handshake and never
-        // initializes an un-handshaked session on its own.
-        if !has_id {
-            return None;
-        }
-
+    pub(crate) fn handle_request(&mut self, id: Value, method: &str, params: &Value) -> String {
         let response = match method {
             "initialize" => {
-                self.initialized = true;
+                // Consent was given to the name of the first message.
+                self.client.get_or_insert_with(|| ClientInfo::of(params));
                 Ok(json!({
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {
@@ -602,7 +604,7 @@ impl<H: OperationHost> McpSession<H> {
                 }))
             }
             "ping" => Ok(json!({})),
-            _ if !self.initialized => Err((-32002, "session not initialized".to_string())),
+            _ if self.client.is_none() => Err((-32002, "session not initialized".to_string())),
             "tools/list" => Ok(json!({
                 "tools": mcp_progressive_tools()
             })),
@@ -625,20 +627,15 @@ impl<H: OperationHost> McpSession<H> {
                     }
                 ]
             })),
-            "resources/read" => self.handle_resource_read(&params),
-            "tools/call" => self.handle_tool_call(&params),
+            "resources/read" => self.handle_resource_read(params),
+            "tools/call" => self.handle_tool_call(params),
             _ => Err((-32601, format!("unknown method `{method}`"))),
         };
 
-        Some(match response {
-            Ok(result) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": result
-            })
-            .to_string(),
+        match response {
+            Ok(result) => jsonrpc_result(id, result),
             Err((code, message)) => jsonrpc_error(id, code, &message),
-        })
+        }
     }
 
     pub(crate) fn charge_call(&mut self, operation: &str, kind: &str) -> Result<(), Value> {
@@ -668,12 +665,15 @@ impl<H: OperationHost> McpSession<H> {
     }
 
     fn handle_resource_read(&mut self, params: &Value) -> Result<Value, (i32, String)> {
-        let uri_label = params
+        self.subject = None;
+        let uri = params
             .as_object()
             .and_then(|o| o.get("uri"))
-            .and_then(Value::as_str)
-            .unwrap_or("<invalid>");
-        if self.charge_call(uri_label, "resources/read").is_err() {
+            .and_then(Value::as_str);
+        if self
+            .charge_call(uri.unwrap_or("<invalid>"), "resources/read")
+            .is_err()
+        {
             return Err((
                 -32002,
                 format!(
@@ -682,11 +682,7 @@ impl<H: OperationHost> McpSession<H> {
                 ),
             ));
         }
-        let Some(uri) = params
-            .as_object()
-            .and_then(|o| o.get("uri"))
-            .and_then(Value::as_str)
-        else {
+        let Some(uri) = uri else {
             return Err((-32602, "resources/read requires string `uri`".into()));
         };
         let text = match uri {
@@ -737,6 +733,7 @@ impl<H: OperationHost> McpSession<H> {
             seq: self.audit_seq,
             delegate_id: self.delegate_id.clone(),
             operation: operation.to_string(),
+            subject: self.subject.clone(),
             kind: kind.to_string(),
             outcome: outcome.to_string(),
             committed,
@@ -749,12 +746,14 @@ impl<H: OperationHost> McpSession<H> {
         if self.audit_log.len() == AUDIT_CAP {
             self.audit_log.pop_front();
         }
-        self.audit_log.push_back(entry.clone());
         if committed {
+            self.audit_log.push_back(entry.clone());
             if self.commit_audit_log.len() == COMMIT_AUDIT_CAP {
                 self.commit_audit_log.pop_front();
             }
             self.commit_audit_log.push_back(entry);
+        } else {
+            self.audit_log.push_back(entry);
         }
     }
 
@@ -867,8 +866,7 @@ fn validate_context_snapshot(
             ));
         }
     }
-    let bytes = serde_json::to_string(&context_payload(Some(ctx), commit_epoch))
-        .map_or(usize::MAX, |s| s.len());
+    let bytes = json_encoded_len(&context_payload(Some(ctx), commit_epoch));
     if bytes > MAX_CONTEXT_BYTES {
         return Err(ContextError::TooLarge {
             bytes,
@@ -882,18 +880,22 @@ fn route_matches_pattern(concrete: &str, pattern: &str) -> bool {
     if concrete == "/" && pattern == "/" {
         return true;
     }
-    let c_segs: Vec<&str> = concrete.trim_start_matches('/').split('/').collect();
-    let p_segs: Vec<&str> = pattern.trim_start_matches('/').split('/').collect();
-    if c_segs.len() != p_segs.len() {
-        return false;
-    }
-    c_segs.iter().zip(&p_segs).all(|(c, p)| {
-        if let Some(param) = p.strip_prefix(':') {
-            !param.is_empty() && !c.is_empty()
-        } else {
-            c == p
+    let mut c_segs = concrete.trim_start_matches('/').split('/');
+    let mut p_segs = pattern.trim_start_matches('/').split('/');
+    loop {
+        match (c_segs.next(), p_segs.next()) {
+            (None, None) => return true,
+            (Some(c), Some(p)) => {
+                if !p
+                    .strip_prefix(':')
+                    .map_or(c == p, |param| !param.is_empty() && !c.is_empty())
+                {
+                    return false;
+                }
+            }
+            _ => return false,
         }
-    })
+    }
 }
 
 fn validate_handoff_route(
@@ -934,8 +936,128 @@ fn validate_handoff_route(
     Ok(())
 }
 
+pub(crate) enum RpcFrame {
+    Request(Value, String, Value),
+    Reply(String),
+    Ignore,
+}
+
+pub(crate) fn parse_rpc_frame(line: &str, max_bytes: usize) -> RpcFrame {
+    if line.len() > max_bytes {
+        return RpcFrame::Reply(jsonrpc_error(
+            Value::Null,
+            -32600,
+            &format!("frame exceeds {max_bytes} byte limit"),
+        ));
+    }
+    let value: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(err) => {
+            return RpcFrame::Reply(jsonrpc_error(
+                Value::Null,
+                -32700,
+                &format!("parse error: {err}"),
+            ));
+        }
+    };
+    let Value::Object(mut obj) = value else {
+        return RpcFrame::Reply(jsonrpc_error(
+            Value::Null,
+            -32600,
+            "JSON-RPC request must be an object",
+        ));
+    };
+    let id_opt = obj.remove("id");
+    let has_id = id_opt.is_some();
+    let id = id_opt.unwrap_or(Value::Null);
+    if has_id && !(id.is_number() || id.is_string() || id.is_null()) {
+        return RpcFrame::Reply(jsonrpc_error(
+            Value::Null,
+            -32600,
+            "JSON-RPC id must be a string, number, or null",
+        ));
+    }
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return if has_id {
+            RpcFrame::Reply(jsonrpc_error(
+                id,
+                -32600,
+                "missing or invalid jsonrpc version \"2.0\"",
+            ))
+        } else {
+            RpcFrame::Ignore
+        };
+    }
+    let Some(Value::String(method)) = obj.remove("method") else {
+        return if has_id {
+            RpcFrame::Reply(jsonrpc_error(id, -32600, "missing string method"))
+        } else {
+            RpcFrame::Ignore
+        };
+    };
+    if !has_id {
+        return RpcFrame::Ignore;
+    }
+    let params = obj.remove("params").unwrap_or(Value::Null);
+    RpcFrame::Request(id, method, params)
+}
+
+pub(crate) fn serve_jsonl_stdio<R: BufRead, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    mut handle: impl FnMut(&str) -> Option<String>,
+) -> io::Result<()> {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let read = reader
+            .by_ref()
+            .take((MAX_FRAME_BYTES + 2) as u64)
+            .read_until(b'\n', &mut buf)?;
+        if read == 0 {
+            break;
+        }
+        let ended = buf.last() == Some(&b'\n');
+        let len = if ended {
+            let mut n = buf.len() - 1;
+            if n > 0 && buf[n - 1] == b'\r' {
+                n -= 1;
+            }
+            n
+        } else {
+            buf.len()
+        };
+        if len > MAX_FRAME_BYTES {
+            if !ended {
+                drain_to_newline(&mut reader)?;
+            }
+            let err = jsonrpc_error(
+                Value::Null,
+                -32600,
+                &format!("frame exceeds {MAX_FRAME_BYTES} byte limit"),
+            );
+            writeln!(writer, "{err}")?;
+            writer.flush()?;
+            continue;
+        }
+        let Ok(line) = core::str::from_utf8(&buf[..len]) else {
+            let err = jsonrpc_error(Value::Null, -32700, "invalid UTF-8 in JSON-RPC frame");
+            writeln!(writer, "{err}")?;
+            writer.flush()?;
+            continue;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = handle(line) {
+            writeln!(writer, "{reply}")?;
+            writer.flush()?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn drain_to_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
-    let mut chunk = [0u8; 4096];
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
@@ -945,29 +1067,65 @@ pub(crate) fn drain_to_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
             reader.consume(pos + 1);
             return Ok(());
         }
-        let n = available.len().min(chunk.len());
-        chunk[..n].copy_from_slice(&available[..n]);
+        let n = available.len();
         reader.consume(n);
     }
 }
 
+pub(crate) fn push_json_item_len(acc: usize, empty: bool, len: usize) -> usize {
+    if empty {
+        len
+    } else {
+        acc.saturating_add(1).saturating_add(len)
+    }
+}
+
+pub(crate) fn json_encoded_len<T: Serialize>(value: &T) -> usize {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Count(0);
+    serde_json::to_writer(&mut out, value).map_or(usize::MAX, |()| out.0)
+}
+
 pub(crate) fn jsonrpc_result(id: Value, result: Value) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result
+    #[derive(Serialize)]
+    struct Reply {
+        id: Value,
+        jsonrpc: &'static str,
+        result: Value,
+    }
+    serde_json::to_string(&Reply {
+        id,
+        jsonrpc: "2.0",
+        result,
     })
-    .to_string()
+    .expect("JSON-RPC replies contain only JSON values")
 }
 
 pub(crate) fn jsonrpc_error(id: Value, code: i32, message: &str) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": code,
-            "message": message
-        }
+    #[derive(Serialize)]
+    struct ErrBody<'a> {
+        code: i32,
+        message: &'a str,
+    }
+    #[derive(Serialize)]
+    struct Reply<'a> {
+        error: ErrBody<'a>,
+        id: Value,
+        jsonrpc: &'static str,
+    }
+    serde_json::to_string(&Reply {
+        error: ErrBody { code, message },
+        id,
+        jsonrpc: "2.0",
     })
-    .to_string()
+    .expect("JSON-RPC replies contain only JSON values")
 }

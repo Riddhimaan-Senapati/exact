@@ -48,6 +48,59 @@ pub(super) fn launchable(now_ms: f64, links: crate::Links) -> Result<(), String>
     Ok(())
 }
 
+impl crate::Links {
+    /// A request session keeps the view for validation and projection.
+    /// Products always mount their admitted scene.
+    #[inline]
+    pub fn mounts_scene(&self) -> bool {
+        cfg!(exact_core_product) || self.layout.is_some()
+    }
+}
+
+/// Launch inputs that only development and test engines supply. One pointer holds them,
+/// so an engine without them grows by no more than that.
+#[cfg(not(exact_core_product))]
+#[derive(Clone, Default)]
+pub struct DevelopmentLaunch {
+    /// A reload supplies its visits before guards and initial tasks run.
+    pub router: Option<exact_core_eval::routes::Router>,
+    /// Keep the latest arguments and send count for authored test assertions.
+    pub watch_sends: bool,
+}
+
+/// Whether an action can read from the last layout at all, and whether it can read the
+/// language around an element, the numbers of a scroller or the boxes under a point.
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Copy, Default)]
+pub struct LayoutReads {
+    pub any: bool,
+    pub langs: bool,
+    #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
+    pub scrollers: bool,
+    #[cfg(any(exact_point_reads, not(exact_core_product)))]
+    pub points: bool,
+}
+
+#[cfg(not(exact_core_no_std))]
+impl LayoutReads {
+    pub(super) fn of(used: &crate::Counts) -> Self {
+        let langs = used.contains_key("stdlib.langOf");
+        let reads = ["frame", "measure", "rangeFrame", "scrollMetrics"];
+        let points = crate::support::POINT_KEYS
+            .iter()
+            .any(|key| used.contains_key(*key));
+        let mut names = used.keys().filter_map(|key| key.strip_prefix("stdlib."));
+        Self {
+            any: langs || points || names.any(|name| reads.contains(&name)),
+            langs,
+            #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
+            scrollers: used.contains_key("stdlib.scrollMetrics"),
+            #[cfg(any(exact_point_reads, not(exact_core_product)))]
+            points,
+        }
+    }
+}
+
 /// A plan these links admitted under this selection, with the constructs admission
 /// counted. It boots that plan alone, under those links: admission is a function of the
 /// plan, the links and the selection, so a product that admitted its plan when it was
@@ -58,9 +111,8 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
     pub(super) plan: crate::PlanRef,
     pub(super) links: crate::Links,
     pub(super) used: crate::Counts,
-    /// A development reload supplies its visits before guards and initial tasks run.
     #[cfg(not(exact_core_product))]
-    pub reload_router: Option<Box<exact_core_eval::routes::Router>>,
+    pub development: Option<Box<DevelopmentLaunch>>,
     #[cfg(not(exact_core_no_std))]
     pub(super) settings: Option<alloc::sync::Arc<dyn hooks::RootSettings>>,
 }
@@ -68,15 +120,34 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
 impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
     /// Admit `p` under `links`, refusing a construct the links do not support.
     pub fn new(p: impl crate::IntoPlan, links: crate::Links) -> Result<Self, String> {
+        Self::admit::<false>(p, links)
+    }
+
+    /// A document settles its root graph without publishing a scene revision.
+    /// The caller must validate the view separately. This path skips scene
+    /// checks for nodes, bindings, regions, components and control looks.
+    #[cfg(not(exact_core_product))]
+    pub fn document_graph(
+        p: impl crate::IntoPlan,
+        mut links: crate::Links,
+    ) -> Result<Self, String> {
+        links.layout = None;
+        Self::admit::<true>(p, links)
+    }
+
+    fn admit<const DOCUMENT: bool>(
+        p: impl crate::IntoPlan,
+        links: crate::Links,
+    ) -> Result<Self, String> {
         let input = p.into_input();
-        let admission = links.inspect_input::<DATA, SELECT>(input.view())?;
+        let admission = links.inspect_input::<DATA, SELECT, DOCUMENT>(input.view())?;
         crate::require_supported::<SELECT>(&admission)?;
         Ok(Self {
             plan: crate::IntoPlan::into_plan(input),
             links,
             used: admission.used,
             #[cfg(not(exact_core_product))]
-            reload_router: None,
+            development: None,
             #[cfg(not(exact_core_no_std))]
             settings: None,
         })
@@ -88,6 +159,9 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
 
     pub fn plan(&self) -> &Plan {
         &self.plan
+    }
+    pub fn links(&self) -> &crate::Links {
+        &self.links
     }
     /// The constructs admission counted.
     pub fn used(&self) -> &crate::Counts {
@@ -116,7 +190,7 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
         host_facts: Option<exact_core_data::host_facts::HostFacts>,
     ) -> Result<Session<DATA, SELECT>, String> {
         let width_px = u32::try_from((space.width / 64).max(0)).unwrap_or(0);
-        self.boot_with_options(
+        self.boot_with_kept(
             id,
             space,
             location,
@@ -124,34 +198,12 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
             None,
             exact_core_eval::routes::ViewportGeometry::new(width_px, false),
             host_facts,
-        )
-    }
-
-    /// Boot the admitted plan with optional rooted secondary-window launcher, initial
-    /// adaptive split/foldable geometry (`LLP 1212.003` D1), and host-owned facts.
-    pub fn boot_with_options(
-        &self,
-        id: impl Into<exact_core::layout_seam::SessionInputs>,
-        space: Constraints,
-        location: &str,
-        now_ms: f64,
-        launch_rooted: Option<crate::LaunchRoute>,
-        split_geom: exact_core_eval::routes::ViewportGeometry,
-        host_facts: Option<exact_core_data::host_facts::HostFacts>,
-    ) -> Result<Session<DATA, SELECT>, String> {
-        self.boot_with_kept(
-            id,
-            space,
-            location,
-            now_ms,
-            launch_rooted,
-            split_geom,
-            host_facts,
             None,
         )
     }
 
-    /// Boot the admitted plan with optional commit-0 kept answers (`LLP 1240.002` D4).
+    /// Boot with an optional rooted secondary window, initial split geometry (LLP 1212.003 D1),
+    /// host-owned facts and optional commit-0 kept answers (LLP 1240.002 D4).
     #[allow(clippy::too_many_arguments)]
     pub fn boot_with_kept(
         &self,

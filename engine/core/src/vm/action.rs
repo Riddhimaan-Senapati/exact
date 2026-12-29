@@ -14,6 +14,9 @@ pub enum ActionFault<A, E, T> {
     Event(E),
     Trap(T),
     Core(crate::CoreVerdict),
+    MalformedStyle {
+        binding: u32,
+    },
     Arity {
         action: String,
         expected: usize,
@@ -38,6 +41,10 @@ pub enum ActionFault<A, E, T> {
     },
     NonFiniteClock,
     ClockOutOfRange,
+    /// A computed delay is not finite or is above 4294967295 ms, or an interval of `every` is
+    /// below 1 ms (LLP 1172.013 E11).
+    #[cfg(not(exact_literal_timers))]
+    TaskInterval,
     MissingRouter,
     /// The route link refuses the router the turn would commit.
     RouterRefused,

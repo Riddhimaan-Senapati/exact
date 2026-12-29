@@ -6,6 +6,7 @@ import AppKit
 final class AppViewport {
   private struct Sample: Equatable {
     let size: CGSize
+    let zoom: CGFloat
     let font = Float(NSFont.systemFontSize)
     let insets: SIMD4<Float>
     let window: WindowSample
@@ -16,12 +17,14 @@ final class AppViewport {
   private var last: Sample?
   private var fitting = false
   private(set) var opening = false
+  private(set) var cover = false
 
   func start(_ view: SessionView, _ session: UnsafeMutableRawPointer) {
     opening = false
     source = WindowSource()
     source?.followSystem(view)
-    last = Sample(size: view.bounds.size, insets: .zero, window: WindowSample())
+    last = Sample(
+      size: view.bounds.size, zoom: view.pageZoom.factor, insets: .zero, window: WindowSample())
     fit(view, cover: openingViewportCover(session))
     observation = view.observe(\.safeAreaInsets) { view, _ in
       // Sample only the settled value in layout. Changing window style can
@@ -45,31 +48,44 @@ final class AppViewport {
   }
 
   private func fit(_ view: SessionView, cover: Bool) {
-    guard let window = view.window else { return }
-    guard window.styleMask.contains(.fullSizeContentView) != cover else { return }
+    // An embedded document can change fit while the window style stays fixed.
+    if self.cover != cover {
+      self.cover = cover
+      view.routeOwners.fitChanged()
+    }
+    guard let window = view.window,
+      window.contentView === view || pageBesideSidebar(window) === view
+    else { return }
+    let full = keepsMacTitleBar(window, cover) || cover
+    guard window.styleMask.contains(.fullSizeContentView) != full else { return }
     // AppKit lays out synchronously while changing the style mask.
     fitting = true
-    if cover {
+    let before = window.frame
+    if full {
       window.styleMask.insert(.fullSizeContentView)
     } else {
       window.styleMask.remove(.fullSizeContentView)
     }
+    window.keepTop(of: before)
     // An opaque title bar takes the hit before AppKit can ask the pressed view about dragging.
-    window.titlebarAppearsTransparent = cover
+    window.titlebarAppearsTransparent = cover || window.reservesWindowButtons
     fitting = false
-    view.routeSheets.fitChanged()
     view.needsLayout = true
   }
 
   func resize(_ view: SessionView, _ session: UnsafeMutableRawPointer) -> Int32 {
     let size = view.bounds.size
     guard let source, !fitting, size.width > 0, size.height > 0 else { return 0 }
-    let safe = view.safeAreaInsets
+    let points = macSessionInsets(view) ?? view.safeAreaInsets
+    let safe = readsNativeChain ? points : view.pageZoom.insets(points)
     let edges = SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))
-    let next = Sample(size: size, insets: edges, window: source.sample(view, safe: safe))
+    let next = Sample(
+      size: size, zoom: view.pageZoom.factor, insets: edges,
+      window: source.sample(view, safe: points, view.pageZoom))
     let changed = next != last
     var result: Int32 = 0
     if changed {
+      view.updateWindowTextScale()
       let insets = ExactSafeAreaInsets(top: edges.x, right: edges.y, bottom: edges.z, left: edges.w)
       result = next.window.report(session, Float(size.width), Float(size.height), next.font, insets)
       if result >= 0 { last = next }
@@ -82,7 +98,7 @@ final class AppViewport {
       return 0
     }
     guard result >= 0 else { return result }
-    if changed && readsNativeChain { view.routeSheets.fitChanged() }
+    if changed && readsNativeChain { view.routeOwners.fitChanged() }
     if opening {
       // Opening can first reveal cover during this layout. Sample again
       // before returning because AppKit can clear needsLayout on exit.
@@ -95,3 +111,7 @@ final class AppViewport {
     return result
   }
 }
+
+// An app whose tabs can be a sidebar links the concrete overloads.
+@inline(__always) private func keepsMacTitleBar<T>(_: T, _: Bool) -> Bool { false }
+@inline(__always) private func pageBesideSidebar<T>(_: T) -> SessionView? { nil }

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "scroll_readings.rs"]
+mod readings;
+
 #[test]
 fn contained_header_moves_a_long_document_without_visiting_the_rows() {
     check_header(false, "flex=1", false);
@@ -18,8 +21,12 @@ const FULL_PORT: &str = r#"width="100%" height="100%" box-sizing="border-box""#;
 fn long_list(size: &str, padding: &str, grouped: bool) -> Plan {
     let mut rows = vec![
         r#"text "A row whose text must wrap when its available width becomes narrower." testId="row""#,
+        r#"header position="sticky" top=0
+                text "Landmarks""#,
     ];
-    rows.extend(std::iter::repeat_n("column height=44", 512));
+    rows.extend(std::iter::repeat_n("column height=44", 510));
+    // One row establishes a containing block without an offset.
+    rows.push(r#"column height=44 position="relative""#);
     rows.push(r#"column height=24 testId="last""#);
     let body = if grouped {
         format!(
@@ -37,7 +44,7 @@ component App
   view
     main width="100%" height="100%"
       for e in stack(nav) key=e.id
-        column navigationKey=`${{e.id}}` width="100%" height=180 testId="owner"
+        column navigationKey=`${{e.id}}` width="100%" height="100%" testId="owner"
           scroll {size} testId="list" {padding}
             {body}
 "#
@@ -90,18 +97,8 @@ fn side_clearance_moves_rows_without_revisiting_them() {
                 "visited {} children at {left}, {top}",
                 work.child_visits
             );
-            let revision = engine.take_revision().unwrap().unwrap();
-            assert_eq!(revision.nodes.len(), if grouped { 1 } else { 514 });
-            let header = &revision.header;
-            scene.apply(&revision).unwrap();
-            assert_eq!(
-                engine.acknowledge(Acknowledgement::new(
-                    header.session,
-                    header.revision,
-                    header.generation
-                )),
-                Verdict::Accepted
-            );
+            let changed = sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(changed, if grouped { 1 } else { 514 });
             assert_eq!(
                 node_frame(&mut engine, &scene, moving),
                 (left, y + top - 106., w, h)
@@ -195,7 +192,7 @@ fn check_header(padded: bool, size: &str, grouped: bool) {
     sync_snapshot(&mut engine, &mut scene);
     assert!(node_frame(&mut engine, &scene, "last").1 > last.1);
     assert!(
-        worst < 20,
+        worst <= 3,
         "visited {worst} children for a change in height only"
     );
 }
@@ -290,7 +287,7 @@ component App
               button press=topEdge testId="top"
                 text "Top"
               column height=1200
-            column position="absolute" inset=0 pointer-events="none" padding-top="var(--exact-safe-area-inset-top, 0px)"
+            column position="absolute" inset=0 pointer-events="none" padding-top="var(--exact-safe-area-inset-top, 0px)" CLEARANCE
               column testId="safe" flex=1 position="relative"
                 column testId="rail" position="absolute" right=15 bottom=16 width=76 max-height="calc(100% - 32px)" gap=20
                   scroll testId="badges" width="100%" min-height=0 flex-shrink=1 pointer-events="auto"
@@ -300,13 +297,23 @@ component App
         else
           column navigationKey=`${e.id}` position="absolute" inset=0
 "#;
-    for plan in controller_plans(source) {
-        check_controller_edges(plan);
+    // The window has no bottom inset. Only the controller reserves 34 points.
+    for (padding, local_padding) in [
+        ("", false),
+        (r#"padding-bottom="env(safe-area-inset-bottom)""#, false),
+        (
+            r#"padding-bottom="var(--exact-safe-area-inset-bottom, 0px)""#,
+            true,
+        ),
+    ] {
+        for plan in controller_plans(&source.replace("CLEARANCE", padding)) {
+            check_controller_edges(plan, local_padding);
+        }
     }
 }
 
 #[cfg(exact_native)]
-fn check_controller_edges(plan: Plan) {
+fn check_controller_edges(plan: Plan, local_padding: bool) {
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
     engine.open("/sheet").unwrap();
     let mut scene = Snapshot::default();
@@ -355,7 +362,17 @@ fn check_controller_edges(plan: Plan) {
         let list = mounted(&mut engine, &scene, "list");
         assert_eq!(engine.local_safe_area(list).unwrap().top, 70. - top);
         assert_eq!(node_frame(&mut engine, &scene, "bar").1, 70. - top);
-        check_badge_port(&mut engine, &scene, report, top, bottom);
+        let terms = engine
+            .scroll_terms(scene.header.revision, list.node)
+            .unwrap();
+        assert_eq!(terms.reach.bottom, bottom);
+        assert_eq!(terms.overlap.bottom, report.safe_area.bottom - bottom);
+        let badge_bottom = if local_padding {
+            report.safe_area.bottom
+        } else {
+            bottom
+        };
+        check_badge_port(&mut engine, &scene, report, top, badge_bottom);
         if action == "bar" && top > 0. {
             assert_eq!(
                 engine.update_controller(sheet, report, None, [16., 16.]),
@@ -494,6 +511,49 @@ fn check_late_binding(plan: Plan) {
     );
 }
 
+#[cfg(exact_native)]
+#[test]
+fn snap_stop_changes_without_moving_the_area() {
+    let plan = compile(
+        r#"
+component App
+  state skip = false
+  action toggle
+    skip = !skip
+  view
+    column
+      scroll width=300 height=100 scroll-snap-type="x mandatory" overflow-x="auto" overflow-y="hidden"
+        row width=600 height=100
+          column width=300 scroll-snap-align="start" testId="first"
+          column width=300 scroll-snap-align="start" scroll-snap-stop=(skip ? "normal" : "always") testId="next"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut inputs = host(sample_at(300., 640.).viewport());
+    inputs.column = exact_kernel_style::style::metrics::Column::Ios;
+    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let first = node_id(&mut engine, "first");
+    let next = node_id(&mut engine, "next");
+    let toggle = node_id(&mut engine, "toggle");
+    let area = |scene: &Snapshot, id| scene.row::<exact_scene::SnapArea>(id).unwrap().0;
+    assert_eq!(area(&scene, first).stop_always, 0);
+    let mut expected = area(&scene, next);
+    assert_eq!(
+        (expected.stop_always, expected.x_align, expected.x),
+        (1, 1, 300.)
+    );
+    for stop in [0, 1] {
+        engine.post(exact_engine_api::Event::Press { node: toggle });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        expected.stop_always = stop;
+        assert_eq!(area(&scene, next), expected);
+    }
+}
+
 #[test]
 fn horizontal_snap_reports_the_selected_page_with_or_without_explicit_overflow() {
     use exact_engine_api::{scroll_observation, Event};
@@ -623,6 +683,12 @@ fn scroll_drag_start_delivers_only_to_the_live_listener() {
           text `Day ${i}` height=40
       scroll height=120 testId="plain":
         text "Plain"
+      scroll height=120 testId="end" scroll-snap-type="y mandatory" scrollend=grab(100):
+        text "End"
+      scroll height=120 testId="snap" scroll-snap-type="y mandatory" scrollsnapchange=grab(100):
+        text "Snap"
+      scroll height=120 testId="both" scroll-snap-type="y mandatory" scrolldragend=grab(1) scrollsnapchange=grab(100):
+        text "Both"
       scroll height=120 testId="disabled" disabled=true scrolldragstart=grab(100):
         text "Disabled"
       scroll height=120 testId="blocked" inert=true scrolldragstart=grab(100):
@@ -630,9 +696,7 @@ fn scroll_drag_start_delivers_only_to_the_live_listener() {
       text `Grabs ${count}` testId="status"
 "#,
     );
-    let mut ios = host(sample_at(402., 874.).viewport());
-    ios.column = exact_core_plan::StyleColumn::Ios;
-    let mut engine = CoreEngine::new(plan, 1, ios).unwrap();
+    let mut engine = grouped::uikit(&plan, host(sample_at(402., 874.).viewport()));
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -646,6 +710,11 @@ fn scroll_drag_start_delivers_only_to_the_live_listener() {
     assert_eq!(engine.run(), Verdict::Accepted);
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(scene.row::<Text>(status).unwrap().1, "Grabs 0");
+    for (name, events) in [("end", 0), ("port", 1), ("snap", 2), ("both", 3)] {
+        let id = node_id(&mut engine, name);
+        let (extent, _) = scene.row::<exact_scene::ScrollExtent>(id).unwrap();
+        assert_eq!(extent.scroll_events, events, "{name}");
+    }
     let kind = NativeEvent::ScrollDragStart;
     for (name, stale, expected) in [
         ("plain", false, None),
@@ -658,7 +727,7 @@ fn scroll_drag_start_delivers_only_to_the_live_listener() {
         let owner = mounted(&mut engine, &scene, name);
         let extent = scene.row::<exact_scene::ScrollExtent>(owner.node);
         assert_eq!(
-            extent.is_some_and(|(e, _)| e.drag_start != 0),
+            extent.is_some_and(|(e, _)| e.scroll_events & 1 != 0),
             name != "plain"
         );
         assert_eq!(extent.map_or(0, |(e, _)| e.report_axis), 0);
@@ -951,6 +1020,29 @@ component App
 
 #[cfg(exact_native)]
 #[test]
+fn gesture_edges_reach_the_scene_as_mask_plus_one() {
+    for (edges, mask) in [
+        ("top", 1),
+        ("left", 2),
+        ("bottom", 4),
+        ("right", 8),
+        ("left right", 10),
+        ("none", 0),
+    ] {
+        let source = format!(
+            "component App:\n  view:\n    column -exact-defer-system-gestures=\"{edges}\"\n"
+        );
+        let plan = compile(&source);
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 844.).viewport())).unwrap();
+        engine.open("/").unwrap();
+        let revision = engine.take_revision().unwrap().unwrap();
+        assert_eq!(revision.system_bars.len(), 1, "{edges}");
+        assert_eq!(revision.system_bars[0].deferred_edges, mask + 1, "{edges}");
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
 fn viewport_fit_changes_only_with_the_document() {
     for (root, expected) in [
         ("", [false, false, false]),
@@ -993,5 +1085,203 @@ component App
             *value = engine.viewport_cover();
         }
         assert_eq!(observed, expected, "{root:?}");
+    }
+}
+
+#[test]
+fn document_region_padding_credits_matching_safe_edges_and_bounds_clipped_width() {
+    use exact_scene::ScrollExtent;
+    let plan = compile(
+        r#"
+component App
+  view
+    column width="100%" height="100%"
+      scroll testId="feed" width="100%" height=600 overflow-x="hidden" box-sizing="border-box" padding-top="env(-exact-layout-margins-inset-top)" padding-bottom="env(-exact-layout-margins-inset-bottom)" padding-left="env(-exact-layout-margins-corners-inset-left)" padding-right="calc(env(-exact-layout-margins-inset-right) + 4px)"
+        column testId="body" height=1200
+      scroll testId="cross" width="100%" height=40 overflow-x="hidden" box-sizing="border-box" padding-right="env(-exact-layout-margins-inset-left)"
+        column height=120
+      scroll testId="drawer" width=466 height=40 overflow-x="hidden"
+        column margin-left=-280 width=280 height=40 flex-shrink=0
+        column width=466 height=40 flex-shrink=0
+      scroll testId="wide" width=466 height=40 overflow-x="hidden"
+        column width=600 height=120 flex-shrink=0
+"#,
+    );
+    let mut env = sample_at(669., 951.);
+    env.safe_area = SafeAreaInsets {
+        top: 82.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    env.regions = LayoutRegions::some([[82., 20., 34., 20.]; 5]);
+    let mut engine = CoreEngine::new(&plan, 1, host(env.viewport())).unwrap();
+    assert_eq!(engine.resize_with_sample(env), Verdict::Accepted);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+
+    let feed = node_id(&mut engine, "feed");
+    let cross = node_id(&mut engine, "cross");
+    let drawer = node_id(&mut engine, "drawer");
+    let wide = node_id(&mut engine, "wide");
+    let extent_w = |scene: &Snapshot, id| {
+        scene
+            .row::<ScrollExtent>(id)
+            .map_or(0., |(row, _)| row.width)
+    };
+
+    // Unfolded portrait: 20 pt left and 24 pt right margins, vertical safe bands credited.
+    let body = node_frame(&mut engine, &scene, "body");
+    assert_eq!((body.0, body.2), (20., 625.));
+    assert_eq!(
+        engine.scroll_padding(scene.header.revision, feed).unwrap(),
+        SafeAreaInsets {
+            top: 82.,
+            bottom: 34.,
+            ..Default::default()
+        }
+    );
+    // Clipped x axis publishes owner width so off-canvas children cannot leak into host walks.
+    assert_eq!(extent_w(&scene, feed), 669.);
+    assert_eq!(extent_w(&scene, drawer), 466.);
+
+    // Side-rail posture: 20 pt left margin, 84 pt right safe band credited (RegionPlus +4 stays visible).
+    env.width = 466.;
+    env.height = 678.;
+    env.safe_area = SafeAreaInsets {
+        right: 84.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    env.regions = LayoutRegions::some([[0., 84., 34., 20.]; 5]);
+    assert_eq!(engine.resize_with_sample(env), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let body = node_frame(&mut engine, &scene, "body");
+    assert_eq!((body.0, body.2), (20., 358.));
+    let expected = SafeAreaInsets {
+        right: 84.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    assert_eq!(
+        engine.scroll_padding(scene.header.revision, feed).unwrap(),
+        expected
+    );
+    // AppKit navigation clearance also reports the matching physical edge mask and credit.
+    let nav = engine
+        .navigation_clearance(scene.header.revision, feed)
+        .unwrap();
+    assert_eq!(nav.credit, expected);
+    assert_eq!(nav.edges, 0b1111);
+    assert_eq!(extent_w(&scene, feed), 466.);
+    assert_eq!(extent_w(&scene, drawer), 466.);
+    // Cross-edge reading (padding-right reading left inset) must earn no right credit.
+    assert_eq!(
+        engine.scroll_padding(scene.header.revision, cross).unwrap(),
+        SafeAreaInsets::default()
+    );
+    // Clipped overflowing child stays capped at the scroll port width.
+    assert_eq!(extent_w(&scene, wide), 466.);
+
+    // Extra margin beyond the safe band stays visible (credit is capped at safe_area.right).
+    env.regions = LayoutRegions::some([[0., 100., 34., 20.]; 5]);
+    assert_eq!(engine.resize_with_sample(env), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_frame(&mut engine, &scene, "body").2, 342.);
+    assert_eq!(
+        engine.scroll_padding(scene.header.revision, feed).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn clipped_scroll_axes_omit_safe_area_overlap_unless_always() {
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  state mode = "automatic"
+  action setAlways
+    mode = "always"
+  action setUnset
+    mode = "unset"
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="owner"
+          button "Always" press=setAlways testId="always"
+          button "Unset" press=setUnset testId="unset"
+          scroll testId="hidden" position="absolute" inset=0 overflow-x="hidden"
+            column height=1200
+          scroll testId="clip" position="absolute" inset=0 overflow-x="clip"
+            column height=1200
+          scroll testId="dynamic" position="absolute" inset=0 overflow-x="hidden" -exact-scroll-inset-adjustment=mode
+            column height=1200
+          scroll testId="never" position="absolute" inset=0 overflow-x="hidden" -exact-scroll-inset-adjustment="never"
+            column height=1200
+          scroll testId="axes" position="absolute" inset=0 overflow-x="hidden" -exact-scroll-inset-adjustment="scrollable-axes"
+            column height=1200
+          scroll testId="pager" position="absolute" inset=0 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" -exact-scroll-inset-adjustment=mode
+            row width=932 height="100%"
+          scroll testId="clipped" position="absolute" inset=0 overflow-x="auto" overflow-y="clip"
+            row width=932 height="100%"
+          scroll testId="strip" position="absolute" inset=0 overflow-x="auto"
+            column width=900 height=1200
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let report = OwnerSample {
+        width: 466.,
+        height: 678.,
+        cover: 1,
+        safe_area: SafeAreaInsets {
+            top: 98.,
+            right: 84.,
+            bottom: 34.,
+            left: 20.,
+        },
+    };
+    assert!(matches!(
+        engine.update_owner(owner, Some(report)),
+        Verdict::Accepted | Verdict::Idle
+    ));
+    sync_snapshot(&mut engine, &mut scene);
+
+    let overlap = |engine: &mut CoreEngine, scene: &Snapshot, name| {
+        let id = node_id(engine, name);
+        engine
+            .scroll_terms(scene.header.revision, id)
+            .unwrap()
+            .overlap
+    };
+    let all = report.safe_area;
+    let mut vertical = all;
+    vertical.left = 0.;
+    vertical.right = 0.;
+    let mut horizontal = all;
+    horizontal.top = 0.;
+    horizontal.bottom = 0.;
+    for name in ["hidden", "clip", "dynamic", "never", "axes"] {
+        assert_eq!(overlap(&mut engine, &scene, name), vertical, "{name}");
+    }
+    assert_eq!(overlap(&mut engine, &scene, "strip"), all);
+    assert_eq!(overlap(&mut engine, &scene, "pager"), horizontal);
+    assert_eq!(overlap(&mut engine, &scene, "clipped"), horizontal);
+
+    for (button, list, pager) in [("always", all, all), ("unset", vertical, horizontal)] {
+        let node = node_id(&mut engine, button);
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(overlap(&mut engine, &scene, "dynamic"), list);
+        assert_eq!(overlap(&mut engine, &scene, "pager"), pager);
     }
 }

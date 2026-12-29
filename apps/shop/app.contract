@@ -162,8 +162,14 @@ component App:
 
   mutation itemCode as shape string then applyItemCode
   mutation created as shape CartData queue then afterCreate
+    on failed(e):
+      explain("The cart could not be created.")
   mutation added as shape CartData queue then afterAdd
+    on failed(e):
+      explain("The item could not be added.")
   mutation updated as shape CartData queue then afterUpdate
+    on failed(e):
+      explain("The quantity could not be updated.")
 
   derive home = homeView(homeRaw, homeRaw.collections.nodes.length > 0)
   derive collectionItems = collectionPages.map(page => collectionCards(page)).flat()
@@ -190,37 +196,37 @@ component App:
   derive searchFailed = failed(searchPages)
 
   provide:
-    home = home
-    homeFailed = homeFailed
-    retryHome = retryHome
-    openCollection = openCollection
-    coll = coll
-    collReady = collReady
-    collBusy = collBusy
-    collSameRowCount = collSameRowCount
-    collTailFailed = collTailFailed
-    collFailed = collFailed
-    sort = sort
-    pickSort = pickSort
-    moreCollection = moreCollection
-    retryCollection = retryCollection
-    query = query
-    typed = typed
-    enterCode = enterCode
-    found = found
-    searchReady = searchReady
+    home
+    homeFailed
+    retryHome
+    openCollection
+    coll
+    collReady
+    collBusy
+    collSameRowCount
+    collTailFailed
+    collFailed
+    sort
+    pickSort
+    moreCollection
+    retryCollection
+    query
+    typed
+    enterCode
+    found
+    searchReady
     searchEmptyAtLimit = capped(searchPages) && searchItems.length == 0
-    searchBusy = searchBusy
-    searchEmptyPage = searchEmptyPage
-    searchTailFailed = searchTailFailed
-    searchFailed = searchFailed
-    moreSearch = moreSearch
-    retrySearch = retrySearch
-    cart = cart
-    cartBusy = cartBusy
-    add = add
-    setQuantity = setQuantity
-    shop = shop
+    searchBusy
+    searchEmptyPage
+    searchTailFailed
+    searchFailed
+    moreSearch
+    retrySearch
+    cart
+    cartBusy
+    add
+    setQuantity
+    shop
 
   task debounce when query != submitted key=query:
     after(300, commitQuery)
@@ -280,6 +286,10 @@ component App:
     if !cartBusy:
       send updated = shopApi.updateLines("CartLinesUpdate", cartLinesUpdateDocument(), UpdateVariables(cartId=cart.id, lines=[UpdateLine(id=lineId, quantity=quantity)]))
 
+  action explain(problem: string):
+    alertText = problem
+    showModal("cart-alert")
+
   action replaceCart(reply: CartData):
     match first(reply.userErrors):
       some(error):
@@ -316,7 +326,7 @@ component App:
         alertText = "The quantity could not be updated."
 
   action shop:
-    nav = reset(nav, path("home"))
+    nav = open(nav, path("home"))
 
   view:
     main(

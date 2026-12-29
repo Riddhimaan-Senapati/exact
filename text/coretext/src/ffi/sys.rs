@@ -44,6 +44,7 @@ pub struct CTParagraphStyleSetting {
 }
 
 pub const kCFNumberSInt8Type: CFIndex = 1;
+pub const kCFNumberSInt32Type: CFIndex = 3;
 pub const kCFNumberFloat64Type: CFIndex = 6;
 pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 pub const kCFStringTokenizerUnitLineBreak: usize = 3;
@@ -134,6 +135,7 @@ extern "C" {
 #[link(name = "CoreText", kind = "framework")]
 extern "C" {
     pub static kCTFontTraitsAttribute: CFTypeRef;
+    pub static kCTFontVariationAttribute: CFTypeRef;
     pub static kCTFontWeightTrait: CFTypeRef;
     pub static kCTFontSymbolicTrait: CFTypeRef;
     pub fn CTFontDescriptorCreateWithAttributes(attributes: CFTypeRef) -> CFTypeRef;
@@ -169,6 +171,13 @@ extern "C" {
     pub fn CTFontGetXHeight(font: CFTypeRef) -> CGFloat;
     pub fn CTFontHasTable(font: CFTypeRef, tag: CTFontTableTag) -> bool;
     pub fn CTFontCopyAvailableTables(font: CFTypeRef, options: CTFontTableOptions) -> CFTypeRef;
+    pub fn CTFontGetGlyphsForCharacters(
+        font: CFTypeRef,
+        characters: *const u16,
+        glyphs: *mut CGGlyph,
+        count: CFIndex,
+    ) -> bool;
+    pub fn CTFontCopyFeatureSettings(font: CFTypeRef) -> CFTypeRef;
     pub fn CTFontCopyTable(
         font: CFTypeRef,
         table: CTFontTableTag,

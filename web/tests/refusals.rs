@@ -68,7 +68,12 @@ fn seeded_carrier_without_the_startup_script_refuses_the_routed_case() {
         .find(|case| case.name == "routed-press-trap")
         .unwrap();
     let mut payloads = refusals::payloads(std::slice::from_ref(case));
-    assert!(differences(&refusals::hostless(&payloads)).is_empty());
+    let frames = &payloads[0]["expected"];
+    assert_eq!(frames[2]["verdict"], "CommitRefused");
+    assert_eq!(frames[2]["texts"]["k"], "0");
+    assert_eq!(frames[3]["texts"]["k"], "1");
+    let baseline = refusals::hostless(&payloads);
+    assert!(differences(&baseline).is_empty(), "{baseline}");
 
     let launch = "<script data-exact-route-requests>";
     for build in ["html", "release"] {
@@ -106,11 +111,9 @@ fn seeded_split_carrier_without_its_parse_event_refuses_the_handoff() {
     let mut payloads = refusals::payloads(std::slice::from_ref(case));
     assert!(differences(&refusals::hostless(&payloads)).is_empty());
     let release = payloads[0]["release"].as_str().unwrap();
-    let anchor = "addEventListener('DOMContentLoaded',()=>import(";
+    let anchor = "addEventListener('DOMContentLoaded',";
     assert_eq!(release.matches(anchor).count(), 1);
-    payloads[0]["release"] = release
-        .replace(anchor, "addEventListener('load',()=>import(")
-        .into();
+    payloads[0]["release"] = release.replace(anchor, "addEventListener('load',").into();
     let record = refusals::hostless(&payloads);
     assert!(
         differences(&record).iter().any(|difference| {
@@ -141,7 +144,7 @@ fn repeated_write_snapshot_is_a_declared_compile_refusal() {
 }
 
 #[test]
-fn release_refuses_navigation_with_a_windowed_row_without_a_site() {
+fn release_reports_navigation_and_windowed_row_errors_at_their_sources() {
     let source = r#"routes nav
   home "/"
   notfound render=build
@@ -157,7 +160,7 @@ component App
             list virtualized=true height=120
               for i in [0] key=draft
                 button press=depart
-                  text "Open detail"
+                  text "Open detail" disabled=true
 "#;
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
@@ -167,41 +170,50 @@ component App
         r#"{"name":"Check","app":{"id":"dev.exact.web.check","name":"Check"}}"#,
     )
     .unwrap();
-    std::fs::write(app.join("app.contract"), source).unwrap();
     let mut request = support::options(&app, &temp.path().join("release"));
-    let release = exact_static_web::build(&request);
-    assert_eq!(release.exit_code, 1, "{:?}", release.findings);
-    assert!(
-        release.findings.iter().any(|finding| finding
-            .message
-            .contains("property navigationKey needs its structural projection")),
-        "{:?}",
-        release.findings
-    );
-    let row = release
-        .findings
-        .iter()
-        .find(|finding| {
-            finding
-                .message
-                .ends_with("A windowed list row needs its live web projection")
-        })
-        .unwrap_or_else(|| panic!("missing windowed list refusal: {:?}", release.findings));
-    assert_eq!(row.id, "web.static-required");
-    let range = row.range.as_ref().expect("the list has an authored range");
-    assert_eq!(range.file, "app/app.contract");
-    assert_eq!(range.line, 13);
-    assert!(row
-        .fixes
-        .iter()
-        .any(|fix| fix.title.contains("Remove virtualized=true")));
-    assert!(!request.out.exists(), "a refusal must leave no publication");
+    let entry = app.join("app.contract");
+    let navigation = ("property disabled is not supported on main", 8);
+    let row = ("property disabled is not supported on div", 16);
+    let check = |input: &str, expected: &[(&str, usize)]| {
+        std::fs::write(&entry, input).unwrap();
+        let release = exact_static_web::build(&request);
+        assert_eq!(release.exit_code, 1, "{:?}", release.findings);
+        assert!(!request.out.exists(), "a refusal must leave no publication");
+        assert_eq!(
+            release.findings.len(),
+            expected.len(),
+            "{:?}",
+            release.findings
+        );
+        for &(message, line) in expected {
+            let finding = release
+                .findings
+                .iter()
+                .find(|f| f.message.starts_with(message))
+                .unwrap_or_else(|| panic!("missing {message}: {:?}", release.findings));
+            assert_eq!(finding.id, "web.static-required");
+            let range = finding.range.as_ref().unwrap();
+            assert_eq!(range.file, "app/app.contract");
+            assert_eq!(range.line, line);
+            assert!(!finding.fixes.is_empty());
+        }
+    };
 
-    request.development = true;
-    request.out = temp.path().join("development");
-    let development = exact_static_web::build(&request);
-    assert_eq!(development.exit_code, 0, "{:?}", development.findings);
-    assert!(request.out.join("index.html").is_file());
+    check(
+        &source.replace("main navigationKey", "main disabled=true navigationKey"),
+        &[navigation, row],
+    );
+    check(source, &[row]);
+
+    std::fs::write(&entry, source.replace(" disabled=true", "")).unwrap();
+    for development in [false, true] {
+        request.development = development;
+        request.out = temp.path().join(development.to_string());
+        let result = exact_static_web::build(&request);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert!(html.contains(">Open detail</div>"));
+    }
 }
 
 /// A seed is refused when it adds a difference its unseeded case does not have.
@@ -362,4 +374,282 @@ component App:
         .map(show)
         .collect::<Vec<_>>();
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn routed_read_reconciles_its_dependents_after_a_refused_follow_up() {
+    use refusals::{body, press, reply, Case};
+    let case = Case {
+        name: "routed-reread".into(),
+        family: "resource",
+        refusal: "the follow-up reply makes a derive non-finite",
+        source: r#"source load(seq: number) -> bool:
+  url "https://chat.example/state"
+source read(mode: string) -> string:
+  url "https://chat.example/{mode}"
+routes nav:
+  tab home "/" render=build
+  tab chat "/chat" render=build
+  notfound render=build
+component App:
+  state seq = 0
+  resource view = load() with seq as shape bool
+  resource detail = read(failed(view) ? "error" : "normal") as shape string
+  derive ratio = 1 / (view ? 0 : 1)
+  action advance:
+    seq = seq + 1
+  view:
+    column:
+      text top(nav).name
+      text `${ratio} ${pending(view)} ${failed(view)} ${detail}` testId="status"
+      button "Event" press=advance testId="advance"
+"#
+        .into(),
+        ids: vec!["status"],
+        steps: vec![
+            press("advance"),
+            reply(0, body("false")),
+            reply(2, body("true")),
+        ],
+    };
+    let pages = refusals::payloads(&[case]);
+    let frames = &pages[0]["expected"];
+    assert_eq!(
+        frames[2]["released"][0]["url"],
+        "https://chat.example/state"
+    );
+    assert_eq!(frames[3]["verdict"], "CommitRefused");
+    assert_eq!(
+        frames[3]["released"][0]["url"],
+        "https://chat.example/error"
+    );
+    let record = refusals::hostless(&pages);
+    assert!(differences(&record).is_empty(), "{record}");
+}
+
+/// A page says why a request failed in the engine's words, whether or not it can also write.
+#[test]
+fn a_read_says_why_it_failed_with_and_without_a_mutation() {
+    use refusals::{body, press, reply, Case};
+    let source = |shape: &str, value: &str, refresh: bool| {
+        let (declaration, button, failure) = if refresh {
+            (
+                "  action again:\n    refresh found\n",
+                "      button \"Again\" press=again testId=\"again\"\n",
+                "failure(found)",
+            )
+        } else {
+            (
+                "  derive reason = failed(found) ? failure(found) : none\n",
+                "",
+                "reason",
+            )
+        };
+        format!(
+            r#"type Note = {{ title: string, stars: number }}
+type Page = {{ note: Note, seen: bool }}
+source read() -> {shape}:
+  url "https://feed.example/note"
+source keep() -> string:
+  url "https://feed.example/keep"
+  method "POST"
+component App:
+  resource found = read() as shape {shape} else empty()
+{declaration}  view:
+    column:
+{button}      text `${{failed(found)}} {value}` testId="value"
+      match {failure}:
+        some(f):
+          text `${{f.code}}|${{f.message}}|${{f.reason}}` testId="why"
+        none:
+          text "ok" testId="why"
+"#
+        )
+    };
+    let failures = [
+        serde_json::json!({"status": 503, "body": "busy"}),
+        serde_json::json!({"status": 409, "body": r#"{"reason":"taken"}"#}),
+        serde_json::json!({"kind": "Network", "message": "Failed to fetch"}),
+        body("7"),
+        body("{}"),
+        body(r#"{"title":"A","stars":"many"}"#),
+        body(r#"[{"title":"A","stars":2},{"title":4,"stars":2}]"#),
+        body(r#"{"note":{"title":"A"},"seen":true}"#),
+    ];
+    let mut cases = Vec::new();
+    for (shape, value, good) in [
+        ("Note", "${found.title}", r#"{"title":"Kept","stars":3}"#),
+        (
+            "Note[]",
+            "${found.length}",
+            r#"[{"title":"Kept","stars":3}]"#,
+        ),
+        (
+            "Page",
+            "${found.note.title}",
+            r#"{"note":{"title":"Kept","stars":3},"seen":true}"#,
+        ),
+        ("string", "${found}", r#""Kept""#),
+    ] {
+        for writes in [false, true] {
+            let write = |source: String| match writes {
+                true => source.replace("  view:\n", "  mutation kept as shape string\n  view:\n"),
+                false => source,
+            };
+            let case = |name: &str, source, steps| Case {
+                name: format!("failure-message-{shape}-{writes}-{name}").replace("[]", "s"),
+                family: "resource",
+                refusal: "an answer that the page cannot use",
+                source: write(source),
+                ids: vec!["value", "why"],
+                steps,
+            };
+            let mut steps = vec![reply(0, body(good))];
+            for (index, failure) in failures.iter().enumerate() {
+                let ticket = 2 * index + 1;
+                steps.extend([
+                    press("again"),
+                    reply(ticket, failure.clone()),
+                    press("again"),
+                    reply(ticket + 1, body(good)),
+                ]);
+            }
+            cases.push(case("again", source(shape, value, true), steps));
+            // A page that asks once has a smaller script.
+            cases.push(case(
+                "once",
+                source(shape, value, false),
+                vec![reply(0, failures[0].clone())],
+            ));
+        }
+    }
+    let pages = refusals::payloads(&cases);
+    let why = |page: usize, frame: usize| &pages[page]["expected"][frame]["texts"]["why"];
+    assert_eq!(why(0, 3), "error|read: HTTP 503 from https://feed.example|");
+    assert_eq!(why(0, 5), "ok");
+    let record = refusals::hostless(&pages);
+    let found: Vec<_> = differences(&record).into_iter().map(show).collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The message of a failure stays readable after an action takes it or a slot keeps it.
+#[test]
+fn a_kept_failure_says_why_the_read_failed() {
+    use refusals::{press, reply, Case};
+    let case = |name: &str, action: &str, why: &str, keep: &str| Case {
+        name: format!("kept-failure-{name}"),
+        family: "resource",
+        refusal: "an answer that the page cannot use",
+        source: format!(
+            r#"source read() -> string:
+  url "https://feed.example/note"
+component App:
+  resource found = read() as shape string else empty()
+  state why = ""
+  state kept: Failure? = none
+{action}  view:
+    column:
+      {why}
+      {keep}
+"#
+        ),
+        ids: vec!["why"],
+        steps: vec![
+            reply(0, serde_json::json!({"status": 503, "body": "busy"})),
+            press("keep"),
+        ],
+    };
+    let store = "  action keep:\n    kept = failure(found)\n";
+    let button = r#"button "Keep" press=keep testId="keep""#;
+    let shown = [
+        case(
+            "parameter",
+            "  action keep(f: Failure):\n    why = f.message\n",
+            r#"text why testId="why""#,
+            r#"match failure(found):
+        some(f):
+          button "Keep" press=keep(f) testId="keep""#,
+        ),
+        case(
+            "chain",
+            store,
+            r#"text (kept?.message ?? "") testId="why""#,
+            button,
+        ),
+        case(
+            "match",
+            store,
+            r#"match kept:
+        some(f):
+          text f.message testId="why""#,
+            button,
+        ),
+    ];
+    let pages = refusals::payloads(&shown);
+    for page in &pages {
+        assert_eq!(
+            page["expected"][2]["texts"]["why"],
+            "read: HTTP 503 from https://feed.example"
+        );
+    }
+    let record = refusals::hostless(&pages);
+    let found: Vec<_> = differences(&record).into_iter().map(show).collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn leaving_a_visit_drops_its_reread() {
+    use refusals::{body, press, reply, Case};
+    let case = Case {
+        name: "visit-reread".into(),
+        family: "routed",
+        refusal: "the visit leaves while a read is pending",
+        source: r#"source load(seq: string) -> number:
+  url "https://chat.example/state"
+routes nav:
+  home "/" render=build Other
+  chat "/chat" ?seq: string = "" render=build Chat
+  notfound render=build Other
+component App:
+  action enterChat:
+    nav = push(nav, "/chat")
+  action advance:
+    nav = replace(nav, "/chat?seq=1")
+  action exitChat:
+    nav = back(nav)
+  view:
+    column:
+      button "Enter" press=enterChat testId="enter"
+      button "Leave" press=exitChat testId="leave"
+      button "Event" press=advance testId="advance"
+      outlet
+component Other:
+  view:
+    text "Away"
+component Chat:
+  props:
+    seq: string
+  resource messages = load() with seq as shape number
+  view:
+    text messages.toString() testId="value"
+"#
+        .into(),
+        ids: vec!["value"],
+        steps: vec![
+            press("enter"),
+            press("advance"),
+            press("leave"),
+            press("enter"),
+            press("advance"),
+            reply(1, body("1")),
+            reply(2, body("2")),
+        ],
+    };
+    let pages = refusals::payloads(&[case]);
+    let frames = &pages[0]["expected"];
+    assert_eq!(frames[3]["cancelled"], serde_json::json!([1]));
+    assert_eq!(frames[3]["released"], serde_json::json!([]));
+    assert_eq!(frames[7]["texts"]["value"], "2");
+    let record = refusals::hostless(&pages);
+    assert!(differences(&record).is_empty(), "{record}");
 }

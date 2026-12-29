@@ -23,25 +23,16 @@ fn candidates() -> Vec<StyleValue> {
         V::CappedFont(0, 12f32.to_bits()),
         V::Em(0.875f32.to_bits()),
         V::Points(12.123f32.to_bits()),
-        // A declared column template, which the driver resolves by its ID, and a count.
-        V::GridColumns(1),
+        // A declared track template, which the driver resolves by its ID, and a count.
+        V::GridTracks(1),
         V::Integer(2),
+        // An `order` below its siblings'.
+        V::Integer(-1i32 as u32),
     ];
-    out.extend([Display::Block, Display::Flex, Display::None, Display::Grid].map(V::Display));
+    out.extend(wire::DISPLAYS.map(V::Display));
     out.extend(FlexDirection::BY_TAG.map(V::FlexDirection));
-    out.extend([Direction::Ltr, Direction::Rtl].map(V::Direction));
-    out.extend(
-        [
-            Align::Start,
-            Align::Center,
-            Align::End,
-            Align::Stretch,
-            Align::FlexStart,
-            Align::FlexEnd,
-            Align::Baseline,
-        ]
-        .map(V::Align),
-    );
+    out.extend(wire::DIRS.map(V::Direction));
+    out.extend(wire::ALIGNS.iter().copied().map(V::Align));
     out.extend((0..=10).chain([700]).map(V::Keyword));
     out.extend((0..2).filter(|&id| named::valid(id)).map(V::NamedFont));
     out

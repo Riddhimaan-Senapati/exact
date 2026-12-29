@@ -3,9 +3,9 @@
 
 pub mod dag;
 
-use contract_syntax::{BinOp, Expanded, Expr, File, Stmt, TemplatePart, TypeExpr, UnOp};
+use contract_syntax::{BinOp, Expanded, Expr, File, Stmt, TemplatePart, UnOp};
 use dag::{BodyObs, DagArena, DagNode, EffectObs, NodeId};
-use exact_plan::{bytes::Reader, Code, Opcode, Plan, Stdlib, StrId, TypeKind};
+use exact_plan::{bytes::Reader, Code, Opcode, Plan, Stdlib, StrId, TypeKind, TypesId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,58 +69,76 @@ pub fn validate_plan(file: &File, expanded: &Expanded, plan: &Plan) -> PlanValid
     validate_plan_with_mode(file, expanded, plan, true)
 }
 
-struct PlanIdx {
+/// [`validate_plan`] for a plan compiled without a host, as `target` when it names a platform.
+pub fn validate_hostless_plan(
+    file: &File,
+    expanded: &Expanded,
+    plan: &Plan,
+    target: Option<&str>,
+) -> PlanValidationReport {
+    let platform = match target.filter(|target| *target != "web") {
+        Some(target) => Platform::Target(target),
+        None => Platform::Argument(contract_lower::HOSTLESS_KEYBOARD),
+    };
+    validate(file, expanded, plan, true, platform)
+}
+
+/// The platform that lowering passes to a call that takes one.
+#[derive(Clone, Copy)]
+enum Platform<'a> {
+    Argument(&'a str),
+    /// Lowering also writes the label of a literal shortcut into the plan.
+    Target(&'a str),
+}
+
+struct PlanIdx<'a> {
+    plan: &'a Plan,
+    fns: BTreeSet<&'a str>,
     slots: BTreeMap<String, u32>,
     derives: BTreeMap<String, u32>,
     resources: BTreeMap<String, u32>,
     mutations: BTreeMap<String, u32>,
-    str_slots: BTreeSet<u32>,
+    format: Option<u32>,
+    platform: Platform<'a>,
 }
 
-impl PlanIdx {
-    fn from_plan(plan: &Plan) -> Self {
-        let idx = |it: Vec<String>| {
-            it.into_iter()
-                .enumerate()
-                .map(|(i, s)| (s, i as u32))
-                .collect()
-        };
+impl<'f> PlanIdx<'f> {
+    fn new(file: &'f File, plan: &'f Plan, platform: Platform<'f>) -> Self {
+        fn index<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<String, u32> {
+            names.map(str::to_owned).zip(0..).collect()
+        }
         Self {
-            slots: idx(plan.slots.iter().map(|s| plan.str(s.name).into()).collect()),
-            derives: idx(plan
-                .derives
-                .iter()
-                .map(|d| plan.str(d.name).into())
-                .collect()),
-            resources: idx(plan
-                .resources
-                .iter()
-                .map(|r| plan.str(r.name).into())
-                .collect()),
-            mutations: idx(plan
-                .mutations
-                .iter()
-                .map(|m| plan.str(m.name).into())
-                .collect()),
-            str_slots: plan
-                .slots
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| {
-                    matches!(plan.types[s.ty.0 as usize].kind, TypeKind::String).then_some(i as u32)
-                })
-                .collect(),
+            plan,
+            fns: file.fns.iter().map(|f| f.name.as_str()).collect(),
+            slots: index(plan.slots.iter().map(|s| plan.str(s.name))),
+            derives: index(plan.derives.iter().map(|d| plan.str(d.name))),
+            resources: index(plan.resources.iter().map(|r| plan.str(r.name))),
+            mutations: index(plan.mutations.iter().map(|m| plan.str(m.name))),
+            format: plan.format.map(|slot| slot.0),
+            platform,
         }
     }
 }
 
 pub fn validate_plan_with_mode(
-    _file: &File,
+    file: &File,
     expanded: &Expanded,
     plan: &Plan,
     hash_cons: bool,
 ) -> PlanValidationReport {
-    let (root, px, empty) = (&expanded.root, PlanIdx::from_plan(plan), BTreeSet::new());
+    let platform = Platform::Argument(exact_plan::page::HOST_PLATFORM);
+    validate(file, expanded, plan, hash_cons, platform)
+}
+
+fn validate(
+    file: &File,
+    expanded: &Expanded,
+    plan: &Plan,
+    hash_cons: bool,
+    platform: Platform<'_>,
+) -> PlanValidationReport {
+    let (root, empty) = (&expanded.root, BTreeSet::new());
+    let px = PlanIdx::new(file, plan, platform);
     let mut verdicts = Vec::new();
     for d in &root.derives {
         let Some(&did) = px.derives.get(&d.name) else {
@@ -128,7 +146,7 @@ pub fn validate_plan_with_mode(
         };
         let (mut arena, ctx) = (
             DagArena::new(hash_cons),
-            AstCtx::new(&px, BTreeMap::new(), BTreeSet::new()),
+            AstCtx::new(&px, BTreeMap::new(), Vec::new()),
         );
         let ast = eval_ast_expr(&mut arena, &ctx, &d.expr).map(|return_val| BodyObs {
             return_val,
@@ -158,17 +176,10 @@ pub fn validate_plan_with_mode(
             .enumerate()
             .map(|(i, p)| (p.name.clone(), i as u16))
             .collect();
-        let str_params = a
-            .params
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| {
-                matches!(&p.ty, Some(TypeExpr::Named(n, _)) if n == "string").then_some(i as u16)
-            })
-            .collect();
+        let param_types = row.params.iter().map(|p| plan.param(p).ty).collect();
         let (mut arena, mut ctx) = (
             DagArena::new(hash_cons),
-            AstCtx::new(&px, params, str_params),
+            AstCtx::new(&px, params, param_types),
         );
         let (cond, mut effects) = (arena.mk(DagNode::Bool(true)), Vec::new());
         let ast =
@@ -213,30 +224,49 @@ fn compare_verdict(
 }
 
 struct AstCtx<'a> {
-    px: &'a PlanIdx,
+    px: &'a PlanIdx<'a>,
     params: BTreeMap<String, u16>,
-    str_params: BTreeSet<u16>,
+    param_types: Vec<TypesId>,
     locals: BTreeMap<String, NodeId>,
     slot_vals: BTreeMap<u32, NodeId>,
 }
 
 impl<'a> AstCtx<'a> {
-    fn new(px: &'a PlanIdx, params: BTreeMap<String, u16>, str_params: BTreeSet<u16>) -> Self {
+    fn new(px: &'a PlanIdx<'a>, params: BTreeMap<String, u16>, param_types: Vec<TypesId>) -> Self {
         Self {
             px,
             params,
-            str_params,
+            param_types,
             locals: BTreeMap::new(),
             slot_vals: BTreeMap::new(),
         }
     }
     fn is_str(&self, arena: &DagArena, id: NodeId) -> bool {
+        let plan = self.px.plan;
+        let string = |ty| plan.type_(ty).kind == TypeKind::String;
         match arena.node(id) {
             DagNode::Str(_) | DagNode::Concat(_, _) => true,
-            DagNode::Param(p) => self.str_params.contains(p),
-            DagNode::Slot(s) => self.px.str_slots.contains(s),
+            DagNode::Param(p) => self
+                .param_types
+                .get(*p as usize)
+                .is_some_and(|&ty| string(ty)),
+            DagNode::Slot(s) => string(plan.slots[*s as usize].ty),
+            DagNode::Derive(d) => string(plan.derives[*d as usize].ty),
+            DagNode::Ternary(_, then, _) => self.is_str(arena, *then),
+            // The checker types calls from the same table: `slice` keeps its subject's type.
+            DagNode::StdlibCall(f, args) => match Stdlib::ALL[*f as usize].returns() {
+                "any" => self.is_str(arena, args[0]),
+                returns => returns == "string",
+            },
             _ => false,
         }
+    }
+
+    fn text(&self, arena: &mut DagArena, id: NodeId) -> NodeId {
+        if self.is_str(arena, id) {
+            return id;
+        }
+        arena.mk(DagNode::StdlibCall(Stdlib::ToString as u8, vec![id]))
     }
 }
 
@@ -278,10 +308,35 @@ fn eval_ast_stmts(
                 let else_w = ctx.slot_vals.clone();
                 ctx.slot_vals = arena.merge_writes(c, &before, &then_w, &else_w);
             }
-            Stmt::Command { name, args, .. } => {
-                let vs = eval_ast_list(arena, ctx, args)?;
-                eff.push((pc, EffectObs::Command(name.clone(), vs)));
+            Stmt::Command { name, args, span } => {
+                let none = Expr::None(*span);
+                let mut vs = contract_lower::expr::command_args(name, args)
+                    .into_iter()
+                    .map(|arg| eval_ast_expr(arena, ctx, arg.unwrap_or(&none)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let then = contract_lower::expr::command_then(args);
+                if let ("motion", Some((action, held, _))) = (name.as_str(), then) {
+                    vs.extend(eval_ast_list(arena, ctx, held)?);
+                    let command = format!("{}{action}", exact_plan::MOTION_THEN);
+                    eff.push((pc, EffectObs::Command(command, vs)));
+                    continue;
+                }
+                let effect = match contract_lower::local_effect(ctx.px.plan, name) {
+                    Some(mutation) => EffectObs::Send(mutation.0, name.clone(), vs),
+                    None => EffectObs::Command(name.clone(), vs),
+                };
+                eff.push((pc, effect));
+                if let Some((action, held, _)) = then {
+                    let held = eval_ast_list(arena, ctx, held)?;
+                    let prefix = match name.as_str() {
+                        "setSelectionRange" => exact_plan::SELECTION_THEN,
+                        _ => exact_plan::REVEAL_THEN,
+                    };
+                    let then = format!("{prefix}{action}");
+                    eff.push((pc, EffectObs::Command(then, held)));
+                }
             }
+            Stmt::Send { key: Some(_), .. } => return Err("keyed send outside Stage 2".into()),
             Stmt::Send {
                 target,
                 source,
@@ -293,6 +348,9 @@ fn eval_ast_stmts(
                     "startActivity" | "updateActivity" | "endActivity"
                 ) {
                     return Err("activity send descriptor outside Stage 2".into());
+                }
+                if source == exact_plan::SHARE_SEND {
+                    return Err("share send outside Stage 2".into());
                 }
                 let &mid = ctx
                     .px
@@ -382,32 +440,24 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
             let v = eval_ast_expr(arena, ctx, x)?;
             Ok(arena.mk(DagNode::Unary(u8::from(matches!(op, UnOp::Not)), v)))
         }
-        Expr::Binary(BinOp::And, a, b, _) => {
-            let (va, vb, f) = (
-                eval_ast_expr(arena, ctx, a)?,
-                eval_ast_expr(arena, ctx, b)?,
-                arena.mk(DagNode::Bool(false)),
-            );
-            Ok(arena.mk(DagNode::Ternary(va, vb, f)))
-        }
-        Expr::Binary(BinOp::Or, a, b, _) => {
-            let (va, vb, t) = (
-                eval_ast_expr(arena, ctx, a)?,
-                eval_ast_expr(arena, ctx, b)?,
-                arena.mk(DagNode::Bool(true)),
-            );
-            Ok(arena.mk(DagNode::Ternary(va, t, vb)))
-        }
         Expr::Binary(op, a, b, _) => {
             let (va, vb) = (eval_ast_expr(arena, ctx, a)?, eval_ast_expr(arena, ctx, b)?);
-            if *op == BinOp::Add && (ctx.is_str(arena, va) || ctx.is_str(arena, vb)) {
-                return Ok(arena.mk(DagNode::Concat(va, vb)));
-            }
-            Ok(arena.mk(DagNode::Binary(
-                bin_code(*op).ok_or("unsupported op")?,
-                va,
-                vb,
-            )))
+            // The compiler keeps the left operand when it decides the result.
+            Ok(match op {
+                BinOp::And => arena.mk_ternary(va, vb, va),
+                BinOp::Or => {
+                    let negated = arena.mk(DagNode::Unary(1, va));
+                    arena.mk_ternary(negated, vb, va)
+                }
+                BinOp::Add if ctx.is_str(arena, va) || ctx.is_str(arena, vb) => {
+                    arena.mk(DagNode::Concat(va, vb))
+                }
+                _ => arena.mk(DagNode::Binary(
+                    bin_code(*op).ok_or("unsupported op")?,
+                    va,
+                    vb,
+                )),
+            })
         }
         Expr::Ternary(c, t, e, _) => {
             let (vc, vt, ve) = (
@@ -415,7 +465,7 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
                 eval_ast_expr(arena, ctx, t)?,
                 eval_ast_expr(arena, ctx, e)?,
             );
-            Ok(arena.mk(DagNode::Ternary(vc, vt, ve)))
+            Ok(arena.mk_ternary(vc, vt, ve))
         }
         Expr::Template(parts, _) => {
             let mut acc: Option<NodeId> = None;
@@ -424,17 +474,46 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
                     TemplatePart::Text(s) => arena.mk(DagNode::Str(s.clone())),
                     TemplatePart::Expr(e) => {
                         let v = eval_ast_expr(arena, ctx, e)?;
-                        arena.mk(DagNode::StdlibCall(Stdlib::ToString as u8, vec![v]))
+                        ctx.text(arena, v)
                     }
                 };
                 acc = Some(acc.map_or(piece, |prev| arena.mk(DagNode::Concat(prev, piece))));
             }
             Ok(acc.unwrap_or_else(|| arena.mk(DagNode::Str(String::new()))))
         }
+        Expr::Call(name, args, _) if name == "t" && !ctx.px.fns.contains("t") => {
+            eval_ast_text(arena, ctx, args)
+        }
         Expr::Call(name, args, _) => {
-            let f =
-                Stdlib::from_name(name).ok_or_else(|| format!("call `{name}` outside Stage 2"))?;
-            let vs = eval_ast_list(arena, ctx, args)?;
+            let f = Stdlib::from_name(name)
+                .filter(|_| !ctx.px.fns.contains(name.as_str()))
+                .ok_or_else(|| format!("call `{name}` outside Stage 2"))?;
+            if let (Stdlib::FormatShortcut, [Expr::Str(chord, _)], Platform::Target(target)) =
+                (f, args.as_slice(), ctx.px.platform)
+            {
+                let label = exact_stdlib::shortcut::label(chord, target);
+                return Ok(arena.mk(DagNode::Str(label)));
+            }
+            let mut vs = eval_ast_list(arena, ctx, args)?;
+            for &d in f.omitted(args.len()) {
+                vs.push(arena.mk(match d {
+                    exact_plan::StdlibDefault::Number(n) => DagNode::Number(n.to_bits()),
+                    exact_plan::StdlibDefault::Str(s) => DagNode::Str(s.into()),
+                }));
+            }
+            if f.paged() {
+                return Err(format!("call `{name}` outside Stage 2"));
+            }
+            if f.platform() {
+                let (Platform::Argument(name) | Platform::Target(name)) = ctx.px.platform;
+                vs.push(arena.mk(DagNode::Str(name.into())));
+            }
+            if f.localized() {
+                vs.push(arena.mk(match ctx.px.format {
+                    Some(slot) => DagNode::Slot(slot),
+                    None => DagNode::Str(String::new()),
+                }));
+            }
             Ok(arena.mk(DagNode::StdlibCall(f as u8, vs)))
         }
         Expr::List(xs, _) => {
@@ -443,6 +522,33 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
         }
         _ => Err("expr outside Stage 2".into()),
     }
+}
+
+/// `t` reads the language's slot, its key, and each placeholder's name and text.
+fn eval_ast_text(arena: &mut DagArena, ctx: &AstCtx<'_>, args: &[Expr]) -> Result<NodeId, String> {
+    let plan = ctx.px.plan;
+    let (Some(Expr::Str(key, _)), Some(slot)) = (args.first(), plan.locale) else {
+        return Err("a text with one language outside Stage 2".into());
+    };
+    // Each text of a plural or a choice has a key of its own, after this separator.
+    let arm = format!("{key}\u{1f}");
+    if plan.texts.iter().any(|t| plan.str(t.key).starts_with(&arm)) {
+        return Err("a text that a value chooses outside Stage 2".into());
+    }
+    let mut filled = Vec::new();
+    for arg in &args[1..] {
+        if let Expr::NamedArg(name, value, _) = arg {
+            let value = eval_ast_expr(arena, ctx, value)?;
+            filled.extend([arena.mk(DagNode::Str(name.clone())), ctx.text(arena, value)]);
+        }
+    }
+    let parts = [
+        DagNode::Slot(slot.0),
+        DagNode::Str(key.clone()),
+        DagNode::List(filled),
+    ];
+    let parts = parts.map(|part| arena.mk(part)).into();
+    Ok(arena.mk(DagNode::StdlibCall(Stdlib::T as u8, parts)))
 }
 
 enum VmOp {
@@ -721,6 +827,10 @@ fn exec_range(
                 if st_t.stack.len() != st_e.stack.len() {
                     return Err("stack height mismatch".into());
                 }
+                if st_t.locals != st_e.locals {
+                    return Err("local bindings differ at branch join".into());
+                }
+                st.locals = st_t.locals;
                 st.stack = st_t
                     .stack
                     .iter()

@@ -3,19 +3,49 @@
 use exact_schema::metrics;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
+#[path = "../../plan/build/product.rs"]
+#[allow(dead_code)]
+mod product;
+
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
-    println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
-    println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
-    println!("cargo:rustc-check-cfg=cfg(exact_native)");
-    println!("cargo:rustc-check-cfg=cfg(exact_select_control)");
-    println!("cargo:rustc-check-cfg=cfg(exact_switch_control)");
-    println!("cargo:rustc-check-cfg=cfg(exact_host_appkit)");
-    println!("cargo:rustc-check-cfg=cfg(exact_typography)");
-    println!("cargo:rustc-check-cfg=cfg(exact_tier2_text)");
+    println!(
+        "cargo:rustc-env=EXACT_BUTTON_SPINNER={}",
+        exact_schema::BUTTON_SPINNER
+    );
+    let [inline_sides, _, item_order, ..] = product::style_readers();
+    product::fixed_boxes();
+    product::marked("exact_safe_alignment", product::code_links::SAFE_ALIGNMENT);
+    product::marked("exact_text_language", product::code_links::TEXT_LANGUAGE);
+    product::marked("exact_run_room", product::code_links::RUN_ROOM);
+    product::marked("exact_list_refresh", product::code_links::LIST_REFRESH);
+    product::marked("exact_moved_rows", product::code_links::MOVED_ROWS);
+    let modes = product::marked("exact_theme_modes", product::code_links::THEME_MODES);
+    product::marked("exact_dials", product::code_links::DIALS);
+    println!("cargo:rustc-check-cfg=cfg(exact_inline_atoms)");
+    let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
+    // Without typography or item order, a mode needs the last byte of the layout record.
+    println!("cargo:rustc-check-cfg=cfg(exact_packed_flow)");
+    if modes && !item_order && !enabled("TYPOGRAPHY") {
+        println!("cargo:rustc-cfg=exact_packed_flow");
+    }
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    // The rows of a bound iOS list make room for their selection marks at the inline start.
+    let selection = os == "ios" && enabled("LIST_SELECTION");
+    if selection && !inline_sides {
+        println!("cargo:rustc-cfg=exact_inline_sides");
+    }
+    let development = enabled("ANDROID_DIAGNOSTICS") || enabled("IOS_DEVELOPMENT");
+    if development || !matches!(os.as_str(), "android" | "ios") {
+        println!("cargo:rustc-cfg=exact_layout_diagnostics");
+    }
+    if enabled("APPLE_MARKDOWN")
+        || enabled("MARKDOWN_LABELS")
+        || (enabled("TIER2_TEXT") && !enabled("CORE_PRODUCT"))
+    {
+        println!("cargo:rustc-cfg=exact_markdown_runs");
+    }
     // The names are apart from the rows: a product's literals are read by name, and only
     // a product whose plan names a style links the rows.
-    println!("cargo:rustc-check-cfg=cfg(exact_material_type)");
     let bodies = exact_schema::TEXT_STYLE_BODIES;
     let mut out = String::from("const NAMES: &[(&str, &str)] = &[\n");
     for row in exact_schema::TEXT_STYLES {
@@ -45,58 +75,26 @@ fn main() {
         exact_schema::MetricValue::Text("unset") => 0,
         _ => panic!("heading weight must be numeric or unset"),
     });
-    writeln!(out, "{weights:?};").unwrap();
-    writeln!(
-        out,
-        "const IOS_COLUMN: usize = {};",
-        metrics::column_index(Ios)
-    )
-    .unwrap();
+    let [ios, mac] = [Ios, Mac].map(metrics::column_index);
     let (w, h) = metrics::BUTTON_DEFAULT_SIZE;
-    writeln!(
-        out,
-        "pub(crate) const BUTTON_SIZE: [i32; 2] = [{}, {}];",
-        (w * 64.) as i32,
-        (h * 64.) as i32
-    )
-    .unwrap();
-    let mark = metrics::length_in(exact_schema::metric::MARK_SIZE, Web, 16., 16.).unwrap_or(13.);
-    let sw_w = metrics::length_in(exact_schema::metric::SWITCH_WIDTH, Web, 16., 16.).unwrap_or(38.);
-    let sw_h =
-        metrics::length_in(exact_schema::metric::SWITCH_HEIGHT, Web, 16., 16.).unwrap_or(22.);
-    let range_h =
-        metrics::length_in(exact_schema::metric::RANGE_HEIGHT, Web, 16., 16.).unwrap_or(16.);
+    let button = [(w * 64.) as i32, (h * 64.) as i32];
     let to_u = |v: f32| (v * 64. + 0.5) as i32;
-    writeln!(
-        out,
-        "pub(crate) const CONTROL_SIZES: [[i32; 2]; 8] = [\n\
-         [{}, {}], // Checkbox/Radio\n\
-         [{}, {}], // Switch\n\
-         [{}, {}], // Select\n\
-         [{}, {}], // Range\n\
-         [{}, {}], // File\n\
-         [{}, {}], // Date\n\
-         [{}, {}], // Time\n\
-         [{}, {}], // DateTimeLocal\n\
-         ];",
-        to_u(mark),
-        to_u(mark),
-        to_u(sw_w),
-        to_u(sw_h),
-        to_u(46.0),
-        to_u(36.0),
-        to_u(129.0),
-        to_u(range_h),
-        to_u(347.0),
-        to_u(25.0),
-        to_u(164.0),
-        to_u(36.0),
-        to_u(131.796_88),
-        to_u(36.0),
-        to_u(247.0),
-        to_u(36.0),
-    )
-    .unwrap();
+    let web = |id, fallback| metrics::length_in(id, Web, 16., 16.).unwrap_or(fallback);
+    use exact_schema::metric::{MARK_SIZE, RANGE_HEIGHT, SWITCH_HEIGHT, SWITCH_WIDTH};
+    let mark = web(MARK_SIZE, 13.);
+    let controls = [
+        [mark, mark], // Checkbox and radio
+        [web(SWITCH_WIDTH, 38.), web(SWITCH_HEIGHT, 22.)],
+        [46., 36.], // Select
+        [129., web(RANGE_HEIGHT, 16.)],
+        [347., 25.],       // File
+        [164., 36.],       // Date
+        [131.796_88, 36.], // Time
+        [247., 36.],       // DateTimeLocal
+        [94., 32.],        // Stepper
+        [36., 36.],        // Color
+    ]
+    .map(|size| size.map(to_u));
     // The light and dark colour of each inset side, top first, as the kernel paints it:
     // the core writes no border colour, so an inset side is shaded from the same grey.
     let shadowed = (
@@ -105,14 +103,20 @@ fn main() {
     );
     let lit = (metrics::INSET_CURRENT_RGBA, metrics::INSET_CURRENT_RGBA);
     let shades = [shadowed, lit, lit, shadowed];
-    writeln!(
-        out,
-        "pub(crate) const INSET_SHADES: [(u32, u32); 4] = {shades:?};"
-    )
-    .unwrap();
     let ramps = exact_schema::LENGTH_RAMPS;
     assert!(ramps.len() <= 256);
-    writeln!(out, "const LENGTHS: &[[f32; BODY_COUNT]] = &[").unwrap();
+    writeln!(
+        out,
+        "{weights:?};
+const IOS_COLUMN: usize = {ios};
+#[cfg(all(target_vendor = \"apple\", not(exact_no_system_spacing)))]
+const MAC_COLUMN: usize = {mac};
+pub(crate) const BUTTON_SIZE: [i32; 2] = {button:?};
+pub(crate) const CONTROL_SIZES: [[i32; 2]; 10] = {controls:?};
+pub(crate) const INSET_SHADES: [(u32, u32); 4] = {shades:?};
+const LENGTHS: &[[f32; BODY_COUNT]] = &["
+    )
+    .unwrap();
     for (_, sizes) in ramps {
         writeln!(out, "{sizes:?},").unwrap();
     }
@@ -128,7 +132,7 @@ fn main() {
             "title3" => (22, 28),
             "headline" | "body" | "callout" => (16, 24),
             "subheadline" => (14, 20),
-            "footnote" | "caption1" => (12, 16),
+            "footnote" | "caption1" | "list-footer" => (12, 16),
             "caption2" => (11, 16),
             name => panic!("missing Material type for {name}"),
         };
@@ -139,16 +143,13 @@ fn main() {
     sp.dedup();
     let index = |n| sp.binary_search(&n).unwrap();
     let rows: Vec<_> = roles.iter().map(|&(s, h)| (index(s), index(h))).collect();
-    writeln!(out, "pub const MATERIAL_SP: [u8; {}] = {sp:?};", sp.len()).unwrap();
+    let count = sp.len();
+    let body = index(16);
     writeln!(
         out,
-        "#[cfg(any(test, exact_material_type))] const MATERIAL: &[(usize, usize)] = &{rows:?};"
-    )
-    .unwrap();
-    writeln!(
-        out,
-        "#[cfg(any(test, exact_material_type))] const BODY_SP: usize = {};",
-        index(16)
+        "pub const MATERIAL_SP: [u8; {count}] = {sp:?};
+#[cfg(any(test, exact_material_type))] const MATERIAL: &[(usize, usize)] = &{rows:?};
+#[cfg(any(test, exact_material_type))] const BODY_SP: usize = {body};"
     )
     .unwrap();
     let dest = PathBuf::from(env::var_os("OUT_DIR").unwrap());

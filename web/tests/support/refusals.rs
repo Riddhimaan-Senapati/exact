@@ -26,10 +26,10 @@ pub enum Step {
         ticket: usize,
     },
 }
-fn press(id: &str) -> Step {
+pub(super) fn press(id: &str) -> Step {
     Step::Press { id: id.into() }
 }
-fn reply(ticket: usize, reply: Json) -> Step {
+pub(super) fn reply(ticket: usize, reply: Json) -> Step {
     Step::Reply { ticket, reply }
 }
 fn rows(rows: &[(&str, &str)]) -> Json {
@@ -39,7 +39,7 @@ fn rows(rows: &[(&str, &str)]) -> Json {
         .collect();
     json!({"status":200,"body":serde_json::to_string(&rows).unwrap()})
 }
-fn body(body: &str) -> Json {
+pub(super) fn body(body: &str) -> Json {
     json!({"status":200,"body":body})
 }
 
@@ -200,8 +200,8 @@ fn routed() -> String {
             "    nav = push(nav, path(\"note\", id))\n    k = k + 1 / (formatId(id) == \"1\" ? 0 : 1)\n",
         )
         .replace(
-            "testId=\"list\"\n",
-            "testId=\"list\"\n            text `${k}` testId=\"k\"\n",
+            "      outlet\n",
+            "      text `${k}` testId=\"k\"\n      outlet\n",
         )
 }
 
@@ -256,7 +256,7 @@ fn settled(source: &str, of: &str) -> String {
     source
         .replace(
             "  action bump",
-            &format!("{state}  derive settled = (pending({of}) or divisor != 0) ? 0 : 1 / 0\n{lock}  action unlock\n    divisor = 1\n  action bump"),
+            &format!("{state}  derive settled = (pending({of}) || divisor != 0) ? 0 : 1 / 0\n{lock}  action unlock\n    divisor = 1\n  action bump"),
         )
         .replace(
             "      button press=bump testId=\"bump\"",
@@ -740,11 +740,7 @@ pub struct Difference {
     pub cases: &'static [&'static str],
     pub sentence: &'static str,
 }
-pub const DIFFERENCES: &[Difference] = &[Difference {
-    class: "shape-message",
-    cases: &["mutation-wrong-shape"],
-    sentence: "A mutation page says `expected string, got number`; the engine says `expected a string, got a number`; the wording costs 34 Brotli bytes on saves.",
-}];
+pub const DIFFERENCES: &[Difference] = &[];
 pub fn awaited(case: &str) -> Option<&'static Difference> {
     DIFFERENCES.iter().find(|d| d.cases.contains(&case))
 }
@@ -803,7 +799,7 @@ pub fn payloads(cases: &[Case]) -> Vec<Json> {
                 }
             }
             let mut chunks = BTreeMap::new();
-            if case.family == "split" {
+            if matches!(case.family, "routed" | "split") {
                 assert!(release.contains("<script type=\"importmap\">"));
                 let directory = temp.path().join(format!("{}-false/regions", case.name));
                 for file in std::fs::read_dir(directory).unwrap() {

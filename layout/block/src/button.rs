@@ -39,7 +39,7 @@ pub fn button_fits(style: &BoxStyle, parent: Option<Display>) -> bool {
     matches!(
         style.display,
         Display::Block | Display::Flex | Display::Grid
-    ) && style.size[0] == LengthValue::Auto
+    ) && style.size[0].is_auto()
         && style.float == FloatSide::None
         && !crate::positioned(style)
         && matches!(parent, Some(Display::Block | Display::InlineBlock))
@@ -60,19 +60,19 @@ fn build(make: &MakeFrame, kind: &QuestionKind) -> Box<dyn SolverFrame> {
     make(kind).unwrap_or_else(|refusal| Box::new(Refused(refusal)))
 }
 
+/// A question whose inline size is the button's fit-content size, not yet measured.
 struct Fitting {
-    kind: QuestionKind,
+    space: ConstraintSpace,
+    measure: bool,
     make: Box<MakeFrame>,
-    offer: LayoutUnit,
-    max: Option<LayoutUnit>,
 }
 
 /// A frame for a button around its own block, flex or grid frame.
 pub struct ButtonFrame {
-    inner: Box<dyn SolverFrame>,
+    inner: Option<Box<dyn SolverFrame>>,
     fitting: Option<Box<Fitting>>,
     checked: bool,
-    allow_clamped_labels: bool,
+    inline_labels: bool,
 }
 
 impl ButtonFrame {
@@ -83,44 +83,34 @@ impl ButtonFrame {
         fits: bool,
         make: impl Fn(&QuestionKind) -> Result<Box<dyn SolverFrame>, LayoutRefusal> + 'static,
     ) -> Self {
-        let offer = match kind {
+        let space = match kind {
             QuestionKind::Layout(space) | QuestionKind::Measure(space)
                 if fits && space.fragmentainer.is_none() && space.fixed[0].is_none() =>
             {
-                match space.available[0] {
-                    Available::Definite(available) => Some((space, available)),
-                    _ => None,
-                }
+                space.inline_offer().map(|_| space)
             }
             _ => None,
         };
-        let (inner, fitting) = if let Some((space, offer)) = offer {
-            let mut first = space.clone();
-            first.available[0] = Available::MaxContent;
-            let inner = build(&make, &QuestionKind::Layout(first));
-            let fit = Fitting {
-                kind: kind.clone(),
+        let inner = space.is_none().then(|| build(&make, kind));
+        let fitting = space.map(|space| {
+            Box::new(Fitting {
+                space: space.clone(),
+                measure: matches!(kind, QuestionKind::Measure(_)),
                 make: Box::new(make),
-                offer,
-                max: None,
-            };
-            (inner, Some(Box::new(fit)))
-        } else {
-            (build(&make, kind), None)
-        };
+            })
+        });
         Self {
             inner,
             fitting,
             checked: false,
-            allow_clamped_labels: false,
+            inline_labels: false,
         }
     }
 
-    /// Admit paragraph line-clamping (`paragraph_limit`) inside Tier-2 compound buttons
-    /// (such as product-card buttons holding `line-clamp` titles) while keeping the default
-    /// parity refusal unchanged (`P9`).
-    pub fn with_clamped_labels(mut self) -> Self {
-        self.allow_clamped_labels = true;
+    /// The block solver lays out this button's text, so a label may have any width, place or
+    /// line limit that a text outside a button may have.
+    pub fn with_inline_labels(mut self) -> Self {
+        self.inline_labels = true;
         self
     }
 }
@@ -128,8 +118,8 @@ impl ButtonFrame {
 impl SolverFrame for ButtonFrame {
     fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
         if !self.checked {
-            let check = if self.allow_clamped_labels {
-                crate::button_scope::check_button_contents_with_clamped_labels(ctx.tree, ctx.node)
+            let check = if self.inline_labels {
+                crate::button_scope::check_button_contents_with_inline_labels(ctx.tree, ctx.node)
             } else {
                 crate::check_button_contents(ctx.tree, ctx.node)
             };
@@ -138,29 +128,40 @@ impl SolverFrame for ButtonFrame {
             }
             self.checked = true;
         }
-        let step = self.inner.step(ctx, budget);
-        let FrameStep::Finish(FrameAnswer::Layout(id)) = step else {
-            return step;
-        };
-        if let Some(mut fit) = self.fitting.take() {
-            let width = ctx.arena.get(id).size.width;
-            ctx.arena.release(id);
-            let (QuestionKind::Layout(space) | QuestionKind::Measure(space)) = &mut fit.kind else {
-                unreachable!()
-            };
-            if fit.max.is_none() && width > fit.offer {
-                fit.max = Some(width);
-                let mut min = space.clone();
-                min.available[0] = Available::MinContent;
-                self.inner = build(&*fit.make, &QuestionKind::Layout(min));
-                self.fitting = Some(fit);
-            } else {
-                let inline = fit.max.map_or(width, |max| max.min(fit.offer).max(width));
+        let inner = self.inner.get_or_insert_with(|| {
+            let fit = self.fitting.as_ref().unwrap();
+            let input = fit
+                .space
+                .intrinsic_input(ctx.tree.epoch(ctx.node), HeightKnown::First);
+            build(&*fit.make, &QuestionKind::Intrinsic(input))
+        });
+        let id = match inner.step(ctx, budget) {
+            FrameStep::Finish(FrameAnswer::Layout(id)) => id,
+            FrameStep::Finish(FrameAnswer::Intrinsic(sizes)) if self.fitting.is_some() => {
+                let Fitting {
+                    mut space,
+                    measure,
+                    make,
+                } = *self.fitting.take().unwrap();
+                let style = ctx.tree.style(ctx.node);
+                let calc = ctx.tree.calc_table();
+                let mut fit = space;
+                fit.auto_inline = AutoInline::FitContent;
+                let inline = match crate::Metrics::fit_offer(style, fit, calc, Some(sizes)) {
+                    Ok((inline, _)) => inline,
+                    Err(error) => return error.into(),
+                };
                 space.fixed[0] = Some((inline, Definite(true)));
-                self.inner = build(&*fit.make, &fit.kind);
+                let kind = if measure {
+                    QuestionKind::Measure(space)
+                } else {
+                    QuestionKind::Layout(space)
+                };
+                self.inner = Some(build(&*make, &kind));
+                return FrameStep::Continue;
             }
-            return FrameStep::Continue;
-        }
+            step => return step,
+        };
         let fragment = ctx.arena.get(id);
         if fragment.baselines.first.is_some() || fragment.baselines.last.is_some() {
             return FrameStep::Finish(FrameAnswer::Layout(id));

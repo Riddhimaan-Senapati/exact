@@ -7,23 +7,24 @@
 //! cross-entity mixing, ordering, arithmetic, and string operations are refused
 //! with structured fixes.
 
-use crate::{err, infer, Scope, Shapes, Ty, TypeError};
-use contract_syntax::{Expr, IdCarrier, Span};
+use crate::{err, infer, Ref, Scope, Shapes, Sink, Ty, TypeError};
+use contract_syntax::{Attr, Expr, IdCarrier, Node, Span};
 
 /// Display a [`Ty`] in diagnostics.
 pub(crate) fn fmt_ty(ty: &Ty, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match ty {
         Ty::Number => write!(f, "number"),
         Ty::String => write!(f, "string"),
-        Ty::Enum(values) => write!(
-            f,
-            "enum<{}>",
-            values
-                .iter()
-                .map(|s| format!("{s:?}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Ty::Enum(values) => {
+            f.write_str("enum<")?;
+            for (i, s) in values.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{s:?}")?;
+            }
+            f.write_str(">")
+        }
         Ty::Id(entity, carrier) => write!(f, "Id<{entity}, {carrier}>"),
         Ty::TaggedEnum(name) => write!(f, "{name}"),
         Ty::Bool => write!(f, "bool"),
@@ -33,15 +34,73 @@ pub(crate) fn fmt_ty(ty: &Ty, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resu
         Ty::BoundedList(t, max) => write!(f, "{t}[{max}]"),
         Ty::Record(n) => write!(f, "{n}"),
         Ty::Action(None) => write!(f, "action"),
-        Ty::Action(Some(ps)) => write!(
-            f,
-            "action({})",
-            ps.iter()
-                .map(|p| p.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Ty::Action(Some(ps)) => {
+            f.write_str("action(")?;
+            for (i, p) in ps.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{p}")?;
+            }
+            f.write_str(")")
+        }
         Ty::Unknown => write!(f, "?"),
+    }
+}
+
+/// Whether [`unify_ty`] would succeed, without allocating a merged [`Ty`].
+pub(crate) fn can_unify_symmetric(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::String, Ty::Enum(_)) | (Ty::Enum(_), Ty::String) | (Ty::Enum(_), Ty::Enum(_)) => true,
+        (Ty::Id(x, IdCarrier::Number), Ty::Id(y, IdCarrier::String))
+        | (Ty::Id(x, IdCarrier::String), Ty::Id(y, IdCarrier::Number))
+            if x == y =>
+        {
+            true
+        }
+        (Ty::Unknown, _) | (_, Ty::Unknown) => true,
+        (Ty::Option(a), Ty::Option(b))
+        | (Ty::BoundedList(a, _), Ty::BoundedList(b, _))
+        | (Ty::List(a), Ty::List(b) | Ty::BoundedList(b, _))
+        | (Ty::BoundedList(a, _), Ty::List(b)) => can_unify_symmetric(a, b),
+        (Ty::Action(None), Ty::Action(_)) | (Ty::Action(_), Ty::Action(None)) => true,
+        (Ty::Action(Some(a)), Ty::Action(Some(b))) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| can_unify_symmetric(x, y))
+        }
+        (a, b) => a == b,
+    }
+}
+
+#[test]
+fn equality_accepts_exactly_the_pairs_that_unify() {
+    let types = [
+        Ty::Unknown,
+        Ty::Number,
+        Ty::String,
+        Ty::Bool,
+        Ty::Unit,
+        Ty::Enum(vec!["yes".into()]),
+        Ty::Enum(vec!["no".into()]),
+        Ty::Id("Item".into(), IdCarrier::Number),
+        Ty::Id("Item".into(), IdCarrier::String),
+        Ty::Id("Note".into(), IdCarrier::String),
+        Ty::TaggedEnum("Result".into()),
+        Ty::Record("Item".into()),
+        Ty::Option(Box::new(Ty::String)),
+        Ty::Option(Box::new(Ty::Unknown)),
+        Ty::List(Box::new(Ty::Number)),
+        Ty::BoundedList(Box::new(Ty::Number), 2),
+        Ty::BoundedList(Box::new(Ty::Unknown), 4),
+        Ty::BoundedList(Box::new(Ty::String), 2),
+        Ty::Action(None),
+        Ty::Action(Some(vec![])),
+        Ty::Action(Some(vec![Ty::Number])),
+        Ty::Action(Some(vec![Ty::String])),
+    ];
+    for a in &types {
+        for b in &types {
+            assert_eq!(can_unify_symmetric(a, b), a.unify(b).is_some(), "{a}, {b}");
+        }
     }
 }
 
@@ -109,11 +168,13 @@ pub(crate) fn from_roster_ty(spec: &str) -> Ty {
         "string" => Ty::String,
         "bool" => Ty::Bool,
         "Router" | "Entry" | "Geometry" | "SharedFiles" => Ty::Record(spec.into()),
+        "list<Grapheme>" => Ty::List(Box::new(Ty::Record("Grapheme".into()))),
         "list<Entry>" => Ty::List(Box::new(Ty::Record("Entry".into()))),
         "list<string>" => Ty::List(Box::new(Ty::String)),
         "list<number>" => Ty::List(Box::new(Ty::Number)),
         "option<string>" => Ty::Option(Box::new(Ty::String)),
         "option<number>" => Ty::Option(Box::new(Ty::Number)),
+        "option<ScrollMetrics>" => Ty::Option(Box::new(Ty::Record("ScrollMetrics".into()))),
         _ => Ty::Unknown,
     }
 }
@@ -234,7 +295,8 @@ pub(crate) fn check_eq(
     }
 }
 
-/// Diagnostic suffix explaining an `Id<T>` mismatch (wrong entity or string->number carrier).
+/// Diagnostic suffix explaining an `Id<T>` mismatch (wrong entity or string->number carrier),
+/// or a file where its path belongs.
 pub(crate) fn mismatch_hint(want: &Ty, have: &Ty) -> String {
     match (want, have) {
         (Ty::Id(a, IdCarrier::Number), Ty::Id(b, IdCarrier::String)) if a == b => format!(
@@ -249,7 +311,106 @@ pub(crate) fn mismatch_hint(want: &Ty, have: &Ty) -> String {
         (other, Ty::Id(..)) if other.is_string() => {
             "; format an opaque `Id<T>` explicitly with `formatId(...)`".into()
         }
+        (Ty::String, Ty::Record(name)) if name == "Picked" => {
+            "; to get the file's path, add `.path`".into()
+        }
+        (Ty::List(path), Ty::List(file))
+            if matches!((&**path, &**file), (Ty::String, Ty::Record(name)) if name == "Picked") =>
+        {
+            "; to get each file's path, add `.map(f => f.path)`".into()
+        }
         _ => String::new(),
+    }
+}
+
+/// The name an enclosing `select`'s choice type has in scope. No source can spell it.
+const CHOICE: &str = "@select";
+
+fn value(attrs: &[Attr]) -> Option<&Expr> {
+    attrs.iter().find(|a| a.name == "value").map(|a| &a.value)
+}
+
+/// What a `select` carries to its handler and expects of its options: `Id<T>` when its value is
+/// one, else a string. A host's choice is a string, so a number-carried ID is printed there.
+/// A value refused where it stands gives `?`, which refuses no option.
+pub(crate) fn choice_ty(attrs: &[Attr], scope: &Scope, shapes: &Shapes) -> Ty {
+    match value(attrs).map(|v| infer(v, scope, shapes)) {
+        Some(Ok(Ty::Id(entity, _))) => Ty::Id(entity, IdCarrier::String),
+        Some(Ok(Ty::Unknown) | Err(_)) => Ty::Unknown,
+        _ => Ty::String,
+    }
+}
+
+/// Check a `select`'s children with its choice type in scope, so an `option` inside `for`, `if`
+/// or `match` finds it.
+#[inline(never)]
+pub(crate) fn check_select(
+    attrs: &[Attr],
+    children: &[Node],
+    scope: &Scope,
+    shapes: &Shapes,
+    sink: &mut Sink,
+) {
+    let ty = if contract_syntax::select_multiple("select", attrs) {
+        Ty::List(Box::new(Ty::String))
+    } else {
+        choice_ty(attrs, scope, shapes)
+    };
+    let mut inner = scope.clone();
+    inner.push(vec![(CHOICE.into(), Ref::Local(0), ty)]);
+    crate::checks::check_view(children, &inner, shapes, sink);
+}
+
+/// Hold an `option` to the choice type of its `select`.
+#[inline(never)]
+pub(crate) fn check_option(
+    attrs: &[Attr],
+    span: Span,
+    scope: &Scope,
+    shapes: &Shapes,
+) -> Result<(), TypeError> {
+    let Some((_, want)) = scope.lookup(CHOICE) else {
+        return Ok(());
+    };
+    let Some(value) = value(attrs) else {
+        return match want {
+            Ty::Id(..) => err(
+                "type-id-raw",
+                format!("give this `option` a `value` of type `{want}`, as its `select` has: without one, its value is its text"),
+                span,
+            ),
+            _ => Ok(()),
+        };
+    };
+    let Ok(have) = infer(value, scope, shapes) else {
+        return Ok(());
+    };
+    match (want, &have) {
+        (Ty::Id(..), _) if !crate::checks::can_unify(want, &have) => err(
+            if matches!(have, Ty::Id(..)) {
+                "type-id-mismatch"
+            } else {
+                "type-id-raw"
+            },
+            format!(
+                "this `option`'s `value` is `{have}`, but its `select` chooses `{want}`{}",
+                mismatch_hint(want, &have)
+            ),
+            value.span(),
+        ),
+        (Ty::List(_), Ty::Id(..)) => err(
+            "type-id-raw",
+            format!("this `option`'s `value` is `{have}`, but a `select multiple` hands its action strings: write `formatId(...)` here"),
+            value.span(),
+        ),
+        (Ty::String, Ty::Id(entity, _)) => err(
+            "type-id-raw",
+            format!(
+                "this `option`'s `value` is `{have}`, but its `select` has no `Id<{entity}>` value: give the `select` one, or write `formatId(...)` here"
+            ),
+            value.span(),
+        ),
+        _ => Ok(()),
     }
 }
 

@@ -43,12 +43,7 @@ pageAnswer(r,r.active,{failure:['offline','tail','']});
             crate::derive::equality()
         ));
     }
-    let output = crate::tests::bun::run(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::run_js(&script);
 }
 
 #[test]
@@ -67,16 +62,16 @@ fn seeded_page_hooks_need_one_live_transaction_site() {
         }
     }
     members(&mut keyed, false).unwrap();
-    let wired = wire(keyed.clone(), true, false).unwrap();
+    let wired = wire(keyed.clone(), true, false, false).unwrap();
     assert!(wired.contains("if(pageScalarGate(row,index,forced.has(family)"));
     let anchor = "if(!f.entries)return;";
     for replacement in [String::new(), anchor.repeat(2)] {
         assert!(
-            wire(keyed.replace(anchor, &replacement), true, false).is_err(),
+            wire(keyed.replace(anchor, &replacement), true, false, false).is_err(),
             "{anchor}"
         );
     }
-    let wired = wire(template.clone(), false, true).unwrap();
+    let wired = wire(template.clone(), false, true, false).unwrap();
     assert!(wired.contains("function releasePageApp("));
     for anchor in [
         "for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){",
@@ -88,7 +83,7 @@ fn seeded_page_hooks_need_one_live_transaction_site() {
     ] {
         for replacement in [String::new(), anchor.repeat(2)] {
             let seeded = template.replace(anchor, &replacement);
-            assert!(wire(seeded, false, true).is_err(), "{anchor}");
+            assert!(wire(seeded, false, true, false).is_err(), "{anchor}");
         }
     }
 }
@@ -141,16 +136,7 @@ component App:
             ),
         crate::app_data::esm::runtime(&plan)
     );
-    check_page_script(&script);
-}
-
-fn check_page_script(script: &str) {
-    let output = crate::tests::bun::run(script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::run_js(&script);
 }
 
 #[test]
@@ -270,7 +256,7 @@ pageGate(row,0);
 pageAnswer(row,row.active,{value:row.decode({token:null,items:[{},{},{}]})});
 if(row.count!==1||row.size.nodes!==10)throw Error('refresh at exact limit');
 "#;
-    check_page_script(&format!(
+    crate::tests::run_js(&format!(
         "{}{}{runtime}const row={source};{check}",
         crate::derive::equality(),
         super::super::helpers(&plan),
@@ -369,12 +355,7 @@ appEsmSync();appEsmRelease();
 if(meta.pending||meta.failed||meta.value!==2)throw Error('retry '+JSON.stringify(meta));
 "#;
     let script = format!("{}{check}", esm::runtime(&plan));
-    let output = crate::tests::bun::run(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::run_js(&script);
 }
 
 #[test]
@@ -486,18 +467,13 @@ if(row.count!==1||row.hasMore)throw Error('new head budget');
                 "{{let cause='';try{{(()=>{{{body}{check}}})();}}catch(e){{cause=e.message;}}if(cause!=={expected})throw Error('expected '+{expected}+', got '+cause);}}"
             ));
     }
-    let output = crate::tests::bun::run(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::run_js(&script);
 }
 
 #[test]
 fn seeded_page_snapshots_keep_the_committed_prefix_on_rollback() {
     let template = crate::mutation::full_transaction();
-    let runtime = wire(template, false, false).unwrap();
+    let runtime = wire(template, false, false, false).unwrap();
     let snapshot = &runtime
         [runtime.find("function snapshot(").unwrap()..runtime.find("function basis(").unwrap()];
     let check = r#"
@@ -572,12 +548,7 @@ if(cause!=={expected})throw Error('expected '+{expected}+', got '+cause);
 }}"#
         ));
     }
-    let output = crate::tests::bun::run(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::run_js(&script);
 }
 
 #[test]
@@ -627,13 +598,22 @@ component App:
         }
         plan.facts.binding_graph.set(true);
         plan.facts.covered_regions.set(covered);
-        let template = crate::bindings::cache_turn(&plan, &template, true).unwrap();
-        let runtime =
-            super::super::spent(&plan, template, true, &Default::default(), false).unwrap();
+        plan.facts.cache_journal.set(covered);
+        let template = crate::bindings::cache_turn(&plan, &template, true, false).unwrap();
+        let runtime = super::super::spent(
+            &plan,
+            template,
+            Some("gates();"),
+            &Default::default(),
+            false,
+        )
+        .unwrap();
         let runtime = crate::bindings::rollback(&runtime, false).unwrap();
-        let runtime = crate::admission::clock::wire(&plan, runtime, true, false).unwrap();
+        let runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
+        let app = crate::app_data::esm::runtime(&plan);
+        let runtime = crate::admission::clock::wire(&plan, runtime, true, false, false).unwrap();
         let clock = "globalThis.exactClock={now:()=>0,set(){},clear(){}};";
-        let journal = include_str!("binding-journal.js");
+        let journal = crate::tests::form(include_str!("binding-journal.js"), &["journal"]);
         let transaction = &runtime[..runtime.find("addEventListener('pagehide'").unwrap()];
         let failed = &runtime[runtime.find("function failedTurn(").unwrap()..];
         let test = r#"
@@ -672,10 +652,15 @@ refuseAgain=rejectRecovery;
 log.length=0;
 settle();
 if(log.includes('commit')===rejectRecovery)throw Error('recovery commit');
+refuseAgain=false;
+if(rejectRecovery){
+  if(wakeQueue)throw Error('a refused recovery sent the next write');
+  turn(()=>{});
+}
 if(!wakeQueue||!Number.isFinite(mutations[0].next))throw Error('stranded write, refused='+rejectRecovery);
 "#;
         let cases = format!(
-            "for(const rejectRecovery of [false,true]){{{journal}{transaction}{failed}{test}}}"
+            "for(const rejectRecovery of [false,true]){{{journal}{app}{transaction}{failed}{test}}}"
         );
         let output = crate::tests::bun::run(&format!("{clock}{cases}"));
         assert!(
@@ -712,9 +697,11 @@ component App:
         .app_module
         .exports
         .extend(["batch".into(), "detail".into()]);
+    let literal = r#"const label="/*page.login*/";"#;
+    let template = crate::mutation::plan_transaction(&plan);
     let runtime = super::super::wire(
         &plan,
-        crate::mutation::plan_transaction(&plan),
+        format!("{template}{literal}"),
         &Default::default(),
         false,
         false,
@@ -724,8 +711,9 @@ component App:
     assert!(!runtime.contains("mutation.due=sample()"));
     assert!(!runtime.contains("scan("));
     let runtime = esm::wire(&plan, runtime, true).unwrap();
-    let dispatch = &runtime[runtime.find("function resourceKey(").unwrap()
-        ..runtime.find("function schedule(").unwrap()];
+    assert!(runtime.contains(literal));
+    let dispatch = &runtime
+        [runtime.find("function resourceKey(").unwrap()..runtime.find("function turn(").unwrap()];
     let deliver = &runtime
         [runtime.find("function deliver(").unwrap()..runtime.find("function complete(").unwrap()];
     let failed = &runtime[runtime.find("function failedTurn(").unwrap()..];
@@ -767,7 +755,7 @@ for(const i of prices.members){
 }
 if(prices.pending)throw Error('spent family still pending');
 "#;
-    check_page_script(&format!(
+    crate::tests::run_js(&format!(
         "{}{}{}{}{dispatch}{deliver}{failed}const resources=[{},{},{}];{check}",
         crate::derive::equality(),
         page_helpers(true),
@@ -812,7 +800,7 @@ component App:
     .unwrap();
     let runtime = esm::wire(&plan, runtime, true).unwrap();
     let dispatch = &runtime
-        [runtime.find("function gates(){").unwrap()..runtime.find("function schedule(").unwrap()];
+        [runtime.find("function gates(){").unwrap()..runtime.find("function turn(").unwrap()];
     let check = r#"
 const forced=new Set(),hidden=false,mutations=[],book=new Map(),calls=[];
 const mod={batch(){calls.push('batch');return {token:null}},read(){calls.push('read');return 1}};
@@ -876,12 +864,7 @@ if(resources[0].count!==2||resources[0].failedMore||resources[0].pendingMore)thr
         row(&plan, &plan.resource_pages[0]).unwrap(),
         esm::resource_row(&plan, &plan.resources[1]).unwrap(),
     );
-    let output = crate::tests::bun::run(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::run_js(&script);
 }
 
 #[test]
@@ -980,12 +963,7 @@ for(const deferred of [true,false]){
         super::super::helpers(&plan),
         esm::runtime(&plan)
     );
-    let output = crate::tests::bun::run(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::run_js(&script);
 }
 
 #[test]
@@ -1058,10 +1036,97 @@ for(const [expected,fn] of cases){
 if(getterRuns!==0)throw Error('code getter ran '+getterRuns+' times');
 "#;
     let script = format!("{}{app_mutation}\n{check}", esm::runtime(&plan));
-    let output = crate::tests::bun::run(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::tests::run_js(&script);
+}
+
+#[test]
+fn a_wrong_answer_has_the_engines_words_on_a_page_that_can_show_them() {
+    use crate::app_data::esm;
+    let failure = "match failure(meta) { case some(f) => f.message, case none => \"\" }";
+    let write = "  mutation saved as shape number\n";
+    let prefix = "the answer does not fit its type: ";
+    for (write, shown, words) in [
+        (write, failure, prefix),
+        (write, "meta.toString()", ""),
+        ("", failure, prefix),
+        ("", "meta.toString()", ""),
+    ] {
+        let compiled = contract::compile(&format!(
+            "component App:\n  resource meta = read() as shape number\n{write}  view:\n    text ({shown})\n"
+        ))
+        .unwrap();
+        let mut plan = crate::plan::Plan::new(&compiled);
+        plan.facts.app_module.asset_path = "app.mjs".into();
+        plan.facts.app_module.exports.insert("read".into());
+        assert_eq!(misfit(&plan), words);
+        let check = r#"
+const forced=new Set([0]),hidden=false,why="expected a number, got a string";
+const decode=()=>{throw Error(why);};
+const meta={appEsm:"read",args:()=>[],gate:()=>true,decode};
+const resources=[meta],turn=apply=>apply();
+for(const read of [()=>"private",async()=>"private"]){
+  $appMod={read};
+  appEsmSync();appEsmRelease();
+  await new Promise(setImmediate);
+  if(meta.failure?.join("|")!==`shape|read: ${words}${why}|`)throw Error(JSON.stringify(meta.failure));
+}
+"#;
+        crate::tests::run_js(&format!(
+            "{}const words={words:?};{check}",
+            esm::runtime(&plan)
+        ));
+    }
+}
+
+#[test]
+fn a_package_refusal_keeps_its_code() {
+    use crate::app_data::esm;
+    let temp = tempfile::tempdir().unwrap();
+    let entry = temp.path().join("app.contract");
+    std::fs::write(
+        &entry,
+        format!(
+            r#"use readText, ClipboardText from "{}"
+component App:
+  mutation pasted as shape ClipboardText
+  action paste:
+    send pasted = readText()
+  view:
+    button "Paste" press=paste
+"#,
+            exact_pkg_clipboard::PACKAGE_ID
+        ),
+    )
+    .unwrap();
+    let compiled = contract::compile_path(&entry).unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.facts.app_module.exports.insert("readText".into());
+    let app_mutation = include_str!("app-mutation.js");
+    let check = r#"
+let answered,completed;
+const hidden=false,$modHost={call:async()=>answered},$modReady=Promise.resolve($modHost);
+const mutations=[{active:[],decode:v=>v}];
+function complete(_cap,reply){completed=reply;}
+async function send(reply){
+  answered=reply;
+  const entry={mutation:0,capability:1,request:{appSource:"readText",args:[]}};
+  mutations[0].active=[entry];
+  await appMutationStart(entry);
+  return JSON.stringify(appMutationReply(entry,completed));
+}
+const long="A".repeat(65);
+for(const [error,code] of [
+  ["PERMISSION_DENIED","PERMISSION_DENIED"],
+  // A string that is no code stays in the message alone.
+  ["no clipboard here","error"],
+  [long,"error"],
+]){
+  const seen=await send({error}),want=JSON.stringify({failure:[code,"readText: "+error,""]});
+  if(seen!==want)throw Error("expected "+want+" got "+seen);
+}
+const text=await send({text:"hi"});
+if(text!=='{"value":{"text":"hi"}}')throw Error("answer became "+text);
+"#;
+    let script = format!("{}{app_mutation}\n{check}", esm::runtime(&plan));
+    crate::tests::run_js(&script);
 }

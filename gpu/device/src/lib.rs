@@ -1,7 +1,15 @@
 //! Session GPU commands are owned data. Validation precedes execution on every backend.
 #![forbid(unsafe_code)]
+mod atlas;
+pub use atlas::*;
 mod lifecycle;
+mod offsets;
+pub use offsets::*;
 mod pacing;
+mod placement;
+pub use placement::*;
+mod record;
+pub use record::*;
 mod shader;
 mod types;
 mod validate;
@@ -28,6 +36,15 @@ record!(Refusal {
 /// Caller identity, retained unchanged on every reply. Zero names unsolicited device events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubmissionId(pub u64);
+/// Native timing diagnostics observed before submitting a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimestampPool {
+    pub busy_slots: usize,
+    pub slot_capacity: usize,
+    /// Greatest timed submission known complete in this generation.
+    pub completed_submission: Option<u64>,
+}
+
 record!(Reply {
     submission: SubmissionId,
     generation: u32,
@@ -141,15 +158,19 @@ impl Device for Recorder {
         self.table.generation
     }
     fn submit(&mut self, submission: SubmissionId, frame: &Frame) {
+        let generation = self.generation();
+        let mut reply = |body| {
+            self.replies.push(Reply {
+                submission,
+                generation,
+                body,
+            });
+        };
         match validate(frame, &self.table) {
             Ok(table) => {
                 self.table.commit(table);
                 self.frames.push(frame.clone());
-                self.replies.push(Reply {
-                    submission,
-                    generation: self.generation(),
-                    body: ReplyBody::Committed,
-                });
+                reply(ReplyBody::Committed);
                 if let Some(target) = frame.picture() {
                     let outcome = match target {
                         PresentTarget::Surface { .. } if !self.shown => {
@@ -157,35 +178,23 @@ impl Device for Recorder {
                         }
                         _ => Presentation::NotReported,
                     };
-                    self.replies.push(Reply {
-                        submission,
-                        generation: self.generation(),
-                        body: ReplyBody::Presentation(outcome),
-                    });
+                    reply(ReplyBody::Presentation(outcome));
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if !self.shown {
-                    let mut skipped = std::collections::BTreeSet::new();
+                    let mut skipped = validate::SmallHandleSet::default();
                     for command in &frame.commands {
                         if let Command::Present {
                             target: PresentTarget::Surface { surface, .. },
                         } = command
                             && skipped.insert(*surface)
                         {
-                            self.replies.push(Reply {
-                                submission,
-                                generation: self.generation(),
-                                body: ReplyBody::PresentSkipped { surface: *surface },
-                            });
+                            reply(ReplyBody::PresentSkipped { surface: *surface });
                         }
                     }
                 }
             }
-            Err(e) => self.replies.push(Reply {
-                submission,
-                generation: self.generation(),
-                body: ReplyBody::Refused(e),
-            }),
+            Err(e) => reply(ReplyBody::Refused(e)),
         }
     }
     fn poll(&mut self) -> Vec<Reply> {

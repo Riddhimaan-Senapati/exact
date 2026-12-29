@@ -2,7 +2,8 @@
 //! `rem` or `em`, or one named length (a text style, `-exact-hairline`);
 //! `calc()`, `min()`, `max()` and `clamp()` over px and numbers fold to px,
 //! and over base names the design leaves unset to a [`Residual`] (D11,
-//! stage 12 B2). A number is a number, or such a function over numbers.
+//! stage 12 B2). A number is a number, such a function over numbers, or the
+//! ratio of two px lengths.
 
 use crate::css::Item;
 use crate::fold::{fail, FoldError, Folded, Named, Names};
@@ -92,9 +93,9 @@ impl Length {
     /// The text the plan carries.
     pub fn css(&self) -> String {
         match self {
-            Length::Px(n) => format!("{}px", num(*n)),
-            Length::Rem(n) => format!("{}rem", num(*n)),
-            Length::Em(n) => format!("{}em", num(*n)),
+            Length::Px(n) => num_with(*n, "px"),
+            Length::Rem(n) => num_with(*n, "rem"),
+            Length::Em(n) => num_with(*n, "em"),
             Length::Named(n) => n.clone(),
             Length::Base(r) => r.css(),
         }
@@ -149,7 +150,7 @@ impl Value {
             Value::Length(l) => l.css(),
             Value::Number(n) => num(*n),
             Value::Shadow(s) => s.css(),
-            Value::Duration(ms) => format!("{}ms", num(*ms)),
+            Value::Duration(ms) => num_with(*ms, "ms"),
             Value::Easing(e) => e.clone(),
             Value::Type(t) => t.css(),
             Value::Family(f) => f.clone(),
@@ -172,6 +173,18 @@ pub(crate) fn num(n: f64) -> String {
         return "0".into();
     }
     exact_num::Shortest(n).to_string()
+}
+
+fn num_with(n: f64, unit: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(16 + unit.len());
+    if n == 0.0 {
+        out.push('0');
+    } else {
+        let _ = write!(out, "{}", exact_num::Shortest(n));
+    }
+    out.push_str(unit);
+    out
 }
 
 /// The kind a value's text makes it, where the text says (§3: "a kind is
@@ -273,7 +286,7 @@ pub(crate) fn length(
         }
         Item::Func(f, _, _) if f == "var" => fail(
             "forma-var",
-            "a token is named bare (`space.row`), not through `var()` (LLP 1121 D3)",
+            "a token is named bare (`space.row`), not through `var()`",
         ),
         Item::Func(_, _, text) => fail("forma-kind", format!("`{text}` is not a length")),
         Item::Percent(n) => fail(
@@ -382,6 +395,9 @@ fn func(
         let (id, why) = crate::bound::too_deep();
         return fail(id, why);
     };
+    if let ("calc" | "", [only]) = (f, args) {
+        return bounded(sum(only, text, names)?);
+    }
     // Bounded as it is made: each argument (a sum, bounded term by term),
     // the arguments together before any pick or clamp copies them, and the
     // result. A nest of functions, a chain of tokens naming one another, or
@@ -421,7 +437,7 @@ fn too_large() -> Result<Quantity, FoldError> {
     )
 }
 
-fn func_of(f: &str, mut each: Vec<Quantity>, text: &str) -> Result<Quantity, FoldError> {
+fn func_of(f: &str, each: Vec<Quantity>, text: &str) -> Result<Quantity, FoldError> {
     if each.is_empty() {
         return fail("forma-syntax", format!("`{text}` is empty"));
     }
@@ -443,8 +459,6 @@ fn func_of(f: &str, mut each: Vec<Quantity>, text: &str) -> Result<Quantity, Fol
         with(&each[0], n)
     };
     match (f, each.len()) {
-        // `calc()`, or a group in one: `(2px + 3px)`.
-        ("calc" | "", 1) => Ok(each.pop().expect("one")),
         ("calc", _) => fail(
             "forma-syntax",
             format!("`{text}`: `calc()` takes one expression"),
@@ -483,17 +497,13 @@ fn with(q: &Quantity, n: f64) -> Quantity {
 
 /// `a + b - c …`, each term a product.
 fn sum(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity, FoldError> {
-    let mut terms = items.split(|i| matches!(i, Item::Op('+' | '-'))).peekable();
-    let ops: Vec<char> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Op(c @ ('+' | '-')) => Some(*c),
-            _ => None,
-        })
-        .collect();
-    let first = product(terms.next().unwrap_or(&[]), text, names)?;
-    let mut out = first;
-    for (op, term) in ops.into_iter().zip(terms) {
+    let mut terms = items.split(|i| matches!(i, Item::Op('+' | '-')));
+    let mut out = product(terms.next().unwrap_or_default(), text, names)?;
+    let ops = items.iter().filter_map(|i| match i {
+        Item::Op(c @ ('+' | '-')) => Some(*c),
+        _ => None,
+    });
+    for (op, term) in ops.zip(terms) {
         let t = product(term, text, names)?;
         out = match (out, t) {
             (Quantity::Px(a), Quantity::Px(b)) => {
@@ -532,7 +542,8 @@ fn finite(q: Quantity, text: &str) -> Result<Quantity, FoldError> {
     }
 }
 
-/// `a * b / c …`: at most one side of each a length.
+/// `a * b / c …`: at most one side of each a length, except that a px length
+/// over another is their ratio, a number.
 fn product(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity, FoldError> {
     let mut out: Option<Quantity> = None;
     // The operator before the next operand; none before the first, and one
@@ -569,6 +580,7 @@ fn product(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity
                 (Quantity::Px(a), Quantity::Number(b), '*')
                 | (Quantity::Number(b), Quantity::Px(a), '*') => Quantity::Px(a * b),
                 (Quantity::Px(a), Quantity::Number(b), _) => Quantity::Px(a / b),
+                (Quantity::Px(a), Quantity::Px(b), '/') => Quantity::Number(a / b),
                 (Quantity::Base(r), Quantity::Number(b), '*')
                 | (Quantity::Number(b), Quantity::Base(r), '*') => based(r.times(b)),
                 (Quantity::Base(r), Quantity::Number(b), _) => based(r.over(b)),
@@ -578,8 +590,8 @@ fn product(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity
                         format!("`{text}`: a number over a length is no length"),
                     )
                 }
-                // A base name is a length: one times or over a length, a
-                // base name's or px, is no length.
+                // A length times a length is an area. A base name is a length the
+                // host resolves, so its ratio to another is not known here.
                 _ => {
                     return fail(
                         "forma-kind",

@@ -14,9 +14,9 @@ fn plain_flow(s: &BoxStyle, space: &ConstraintSpace) -> bool {
     s.display == Display::Block
         && s.writing == Writing::default()
         && s.aspect_ratio.is_none()
-        && s.columns.is_none()
+        && s.block.is_none()
         && !content_alignment::Alignment::new(s).is_active()
-        && plain_align(s.grid_container.justify_items)
+        && plain_justify_items(s)
         && space.fragmentainer.is_none()
         && space.incoming_break.is_none()
         && space.exclusions.is_none()
@@ -41,7 +41,8 @@ pub(crate) fn container(
 }
 
 pub(crate) fn scroll_container(
-    ctx: &StepContext<'_>,
+    tree: &dyn LayoutTree,
+    node: NodeKey,
     metrics: &Metrics,
     s: &BoxStyle,
     space: &ConstraintSpace,
@@ -50,22 +51,59 @@ pub(crate) fn scroll_container(
     // trailing edge enters only at publication, once the port has a height.
     s.is_scroll_container()
         && plain_flow(s, space)
+        // In an orthogonal flow, percentage padding reads the basis of percentage heights.
+        && !space.orthogonal_flow
         && s.scrollbar_gutter == LayoutSides::default()
+        && !space.content_block_limits(s).any()
         && metrics.definite == [true; 2]
         && matches!(
             space.fixed,
             [Some((_, Definite(true))), Some((_, Definite(true)))]
         )
-        && ctx.tree.children(ctx.node).len() <= CHUNK_SIZE * 64
-        // The parent has resolved the port's own height. No row may read that basis.
-        && ctx.tree.deps(ctx.node).percentage[1] == u32::from(s.size[1].is_percentage())
-        && ctx.tree.deps(ctx.node).calc[1] == 0
+        && tree.children(node).len() <= CHUNK_SIZE * 64
+        // The parent has fixed the port's height. Check descendants at each row.
+        && (!tree.deps(node).reads_basis(1, false)
+            || s.only_height_reads_block_basis(tree.calc_table()))
+}
+
+pub(crate) fn independent_height(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    s: &BoxStyle,
+    quirks: bool,
+) -> bool {
+    if tree.hints(node).unproven_natural_height == 0 && !tree.deps(node).reads_basis(1, false) {
+        return true;
+    }
+    // A plain auto-height section offers its children an indefinite height.
+    // Quirks mode can forward the port's percentage basis through that section.
+    !quirks
+        && s.display == Display::Block
+        && s.position == Position::Static
+        && s.size == [LengthValue::Auto; 2]
+        && !s.uses_intrinsic_keyword(0)
+        && s.min_size[1].is_auto()
+        && s.max_size[1].is_auto()
+        && s.aspect_ratio.is_none()
+        && s.block.is_none()
+        && s.overflow == [Overflow::Visible; 2]
+        && s.leaf_sizing == LeafSizing::Intrinsic
+        && !tree.has_measured_leaf(node)
+        && !tree.children(node).is_empty()
 }
 
 #[inline]
 pub(crate) fn child_style_ok(s: &BoxStyle) -> bool {
+    reusable_row(s, false)
+}
+
+#[inline]
+pub(crate) fn reusable_row(s: &BoxStyle, scroll: bool) -> bool {
     matches!(s.display, Display::Block | Display::Flex | Display::Grid)
-        && s.position == Position::Static
+        && (s.position == Position::Static
+            || scroll && s.position == Position::Sticky
+            || scroll && s.position == Position::Relative && s.inset == [LengthValue::Auto; 4])
+        && !s.margin.contains(&LengthValue::Auto)
         && plain_placement(s)
 }
 
@@ -78,17 +116,26 @@ pub(crate) fn child_placed_ok(
     inner_w: U,
     left: U,
 ) -> bool {
+    f.out_of_flow.is_empty()
+        && f.provisional.is_none()
+        && f.exclusions_out.is_none()
+        && child_fits(&ChildSummary::new(f, cs), m, x, inner_w, left)
+}
+
+/// `child_placed_ok` for a child that the fast path has answered.
+#[inline]
+pub(crate) fn child_fits(f: &ChildSummary, m: LayoutSides, x: U, inner_w: U, left: U) -> bool {
     if f.self_collapsing
-        || !f.out_of_flow.is_empty()
-        || f.provisional.is_some()
         || f.proof == HeightProof::Unproved
-        || f.exclusions_out.is_some()
         || m.top < Z
         || m.bottom < Z
+        // A descendant's negative margin moves the box, or ends the content inside it.
+        || f.bfc_block_offset.is_some_and(|lead| lead < Z)
+        || f.end_margin_strut.negative != Z
     {
         return false;
     }
-    let r = f.overflow_for_parent(cs);
+    let r = f.overflow;
     r.y >= Z
         && i64::from(r.y.raw()) + i64::from(r.height.raw()) <= i64::from(f.size.height.raw())
         && i64::from(x.raw()) + i64::from(r.x.raw()) >= i64::from(left.raw())
@@ -164,6 +211,19 @@ fn has_edge_baselines(
     })
 }
 
+/// A placed child's offset without its relative inset, where that reads no percentage.
+fn y_in_flow(placed: &PlacedChild, style: &BoxStyle, calc: &CalcTable) -> Option<U> {
+    if style.position != Position::Relative || style.inset == [LengthValue::Auto; 4] {
+        return Some(placed.offset.y);
+    }
+    let [top, _, bottom, _] = style.inset;
+    if top.reads_basis(calc) || bottom.reads_basis(calc) {
+        return None;
+    }
+    let shift = relative_offset(style.inset, [None; 2], Writing::default(), calc).ok()?;
+    Some(placed.offset.y - shift.y)
+}
+
 pub(crate) fn compute_baselines(
     arena: &FragmentArena,
     tree: &dyn LayoutTree,
@@ -178,6 +238,8 @@ pub(crate) fn compute_baselines(
     if len == 0 {
         return Some(bl);
     }
+    // Vertical text gives a horizontal block no baseline.
+    let vertical = |i: usize| tree.style(children[i]).writing.mode.is_vertical();
     let front_end = if len <= BASELINE_SCAN * 2 {
         len
     } else {
@@ -185,8 +247,9 @@ pub(crate) fn compute_baselines(
     };
     for i in 0..front_end {
         let p = list.get(i)?;
-        if let Some(first) = arena.with(p.fragment, |f| f.baselines.first) {
-            bl.first = Some(p.offset.y + first);
+        let first = arena.with(p.fragment, |f| f.baselines.first);
+        if let Some(first) = first.filter(|_| !vertical(i)) {
+            bl.first = Some(y_in_flow(p, tree.style(children[i]), tree.calc_table())? + first);
             break;
         }
     }
@@ -201,9 +264,9 @@ pub(crate) fn compute_baselines(
     for i in (back_start..len).rev() {
         let p = list.get(i)?;
         let disp = tree.style(children[i]).display;
-        if let Some(last) = arena.with(p.fragment, |f| super::alignment_baseline(disp, f.baselines))
-        {
-            bl.last = Some(p.offset.y + last);
+        let last = arena.with(p.fragment, |f| super::alignment_baseline(disp, f.baselines));
+        if let Some(last) = last.filter(|_| !vertical(i)) {
+            bl.last = Some(y_in_flow(p, tree.style(children[i]), tree.calc_table())? + last);
             break;
         }
     }
@@ -211,6 +274,31 @@ pub(crate) fn compute_baselines(
         return None;
     }
     Some(bl)
+}
+
+/// The margins of a child that `resume` can place: static, with none below zero.
+pub(crate) fn flow_margins(style: &BoxStyle, inner_w: U, calc: &CalcTable) -> Option<LayoutSides> {
+    if !child_style_ok(style) {
+        return None;
+    }
+    let m = block_margins(style, Some(inner_w), calc).ok()?;
+    (m.top >= Z && m.bottom >= Z).then_some(m)
+}
+
+/// The end of a placed child, and the margins after it that the next can collapse with.
+pub(crate) fn flow_after(
+    arena: &FragmentArena,
+    placed: &PlacedChild,
+    style: &BoxStyle,
+    inner_w: U,
+    calc: &CalcTable,
+) -> Option<(LayoutSum, MarginStrut)> {
+    let m = flow_margins(style, inner_w, calc)?;
+    let (height, end, self_collapsing) = arena.with(placed.fragment, |f| {
+        (f.size.height, f.end_margin_strut, f.self_collapsing)
+    });
+    let cursor = LayoutSum::ZERO.add_unit(placed.offset.y).add_unit(height);
+    (!self_collapsing).then(|| (cursor, margin(end, m.bottom)))
 }
 
 impl Resume {
@@ -236,25 +324,8 @@ impl Resume {
         let end = if same_len { ctx.end } else { children.len() };
         let inner_w = metrics.inner(0)?;
         let (cursor, pending) = if let Some(prev_i) = ctx.first.checked_sub(1) {
-            let p = list.get(prev_i)?;
-            let prev_key = *children.get(prev_i)?;
-            let prev_style = ctx.tree.style(prev_key);
-            if !child_style_ok(prev_style) {
-                return None;
-            }
-            let prev_m = block_margins(prev_style, Some(inner_w), calc).ok()?;
-            if prev_m.top < Z || prev_m.bottom < Z {
-                return None;
-            }
-            let (prev_h, prev_end, prev_sc) = ctx.arena.with(p.fragment, |f| {
-                (f.size.height, f.end_margin_strut, f.self_collapsing)
-            });
-            if prev_sc {
-                return None;
-            }
-            let cur = LayoutSum::ZERO.add_unit(p.offset.y).add_unit(prev_h);
-            let pend = margin(prev_end, prev_m.bottom);
-            (cur, pend)
+            let prev_style = ctx.tree.style(*children.get(prev_i)?);
+            flow_after(ctx.arena, list.get(prev_i)?, prev_style, inner_w, calc)?
         } else {
             (
                 LayoutSum::ZERO.add_unit(metrics.start.y),
@@ -279,22 +350,14 @@ impl Resume {
             return ResumeStep::Abort;
         };
         let last_style = ctx.tree.style(children[len - 1]);
-        let Some(inner_w) = metrics.inner(0) else {
+        let calc = ctx.tree.calc_table();
+        let Some((cursor, pending)) = metrics
+            .inner(0)
+            .and_then(|inner_w| flow_after(ctx.arena, last, last_style, inner_w, calc))
+        else {
             return ResumeStep::Abort;
         };
-        let Ok(last_m) = block_margins(last_style, Some(inner_w), ctx.tree.calc_table()) else {
-            return ResumeStep::Abort;
-        };
-        let (last_h, last_end, last_sc) = ctx.arena.with(last.fragment, |f| {
-            (f.size.height, f.end_margin_strut, f.self_collapsing)
-        });
-        if last_sc {
-            return ResumeStep::Abort;
-        }
-        let end_cur = LayoutSum::ZERO
-            .add_unit(last.offset.y)
-            .add_unit(last_h)
-            .add_unit(sum(margin(last_end, last_m.bottom)));
+        let end_cur = cursor.add_unit(sum(pending));
         let height = metrics.used(1, end_cur.sub_unit(metrics.start.y).saturate_to_unit());
         let Some(baselines) = compute_baselines(ctx.arena, ctx.tree, children, &self.list) else {
             return ResumeStep::Abort;
@@ -540,7 +603,6 @@ impl super::MeasuredBlockFrame {
                 self.has_content = true;
                 self.adjoins = false;
                 self.independent = true;
-                self.measured = true;
                 self.phase = super::Phase::Publish;
                 FrameStep::Continue
             }
@@ -559,7 +621,6 @@ impl super::MeasuredBlockFrame {
                 self.baselines = Baselines::default();
                 self.overflow = LayoutRect::default();
                 self.independent = false;
-                self.measured = true;
                 self.phase = super::Phase::Children;
                 FrameStep::Continue
             }

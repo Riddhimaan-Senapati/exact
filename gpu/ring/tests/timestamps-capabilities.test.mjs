@@ -177,6 +177,25 @@ test('RingDevice.capabilities maps granted features and recover fails closed if 
   device.free();
 });
 
+test('recovery preserves granted storage formats even though they have no wire capability bit', async () => {
+  const first = mockGpu(['texture-formats-tier1']);
+  let next = mockGpu([]);
+  const device = new RingDevice(first.raw, { request: async () => next.raw });
+  try {
+    for (const format of ['R8Unorm', 'Rg16Float', 'R32Uint']) assert(device.supportsStorageWrite(format));
+    assert(!device.supportsStorageWrite('Bc4RUnorm'));
+    first.raw.destroy();
+    await device.lost();
+    await assert.rejects(() => device.recover(), /lacks granted capabilities/);
+    assert(next.isDestroyed());
+    assert.equal(device.generation(), 1);
+    next = mockGpu(['texture-formats-tier1']);
+    await device.recover();
+    assert(device.supportsStorageWrite('Rg16Float'));
+    assert.equal(device.generation(), 2);
+  } finally { device.free(); }
+});
+
 async function runTimestampCheck(seedDropNanos = false) {
   const g = mockGpu(['timestamp-query'], {
     ticksByPass: i => i === 0 ? [1000n, 1750n] : [5000n, 4900n], // pass 1 valid 750ns, pass 2 non-monotonic -> null
@@ -358,7 +377,7 @@ test('TimestampQueries use one query set across mid-frame flushes and resolve on
   }
 });
 
-test('resolveTimestamps defaults on in development, off in release, and honors opt-out, last-flag-wins, and dev substitution', async () => {
+test('resolveTimestamps takes the last flag, then the game setting, then the profile default', () => {
   assert.equal(resolveTimestamps({}, true, []), true);
   assert.equal(resolveTimestamps({}, false, []), false);
   assert.equal(resolveTimestamps({ timestamps: false }, true, []), false);
@@ -368,18 +387,6 @@ test('resolveTimestamps defaults on in development, off in release, and honors o
   assert.equal(resolveTimestamps({}, true, ['--no-timestamps']), false);
   assert.equal(resolveTimestamps({}, true, ['--no-timestamps', '--timestamps']), true);
   assert.equal(resolveTimestamps({}, false, ['--timestamps', '--no-timestamps']), false);
-
-  // Verify the development branch in game/web/build.mjs actually substitutes EXACT_GPU_TIMESTAMPS into ring.mjs.
-  const buildSource = await readFile('game/web/build.mjs', 'utf8');
-  const devBlock = buildSource.match(/if \(development\) \{[\s\S]*?await mkdir\(`\$\{dist\}\/ring\/shared`/)?.[0] ?? '';
-  assert(
-    devBlock.includes("baseSources['./ring/ring.mjs'] = baseSources['./ring/ring.mjs'].replaceAll('EXACT_GPU_TIMESTAMPS', String(timestamps))"),
-    'development build branch must substitute EXACT_GPU_TIMESTAMPS into ring.mjs',
-  );
-  const devRing = (await readFile('gpu/ring/ring.mjs', 'utf8')).replaceAll('EXACT_GPU_TIMESTAMPS', String(resolveTimestamps({ timestamps: false }, true, [])));
-  const decl = devRing.match(/export const gpuTimestamps=([^;]+);/)?.[1];
-  assert(decl, 'gpuTimestamps export declaration exists');
-  assert.equal(new Function(`return (${decl});`)(), false, 'development opt-out evaluates gpuTimestamps to false');
 });
 
 test('TimestampQueries do not recycle an in-flight slot after mid-frame flush fault and do not leak on resolve/alloc throw', async () => {

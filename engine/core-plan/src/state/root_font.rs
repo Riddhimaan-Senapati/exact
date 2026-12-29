@@ -1,6 +1,5 @@
 use super::{ActionError, CoreFault, CoreVerdict, MountedState, Plan, SlotId, State, Turn, Value};
-#[cfg(exact_core_no_std)]
-use crate::vocab::no_std_prelude::*;
+use alloc::{format, string::String, vec::Vec};
 use exact_core::style_ir::BodyFont;
 
 pub(super) fn readers<const SELECT: u32>(
@@ -32,12 +31,15 @@ impl Size {
     }
 
     fn resolve(self, host: BodyFont) -> Result<BodyFont, CoreFault> {
-        match self {
-            Self::Host => Ok(host),
-            Self::Fixed(size) => Ok(size),
+        let size = match self {
+            Self::Host => return Ok(host),
+            Self::Fixed(size) => size,
             Self::Share(ratio) => BodyFont::at((f64::from(host.points()) * ratio) as f32)?
-                .ok_or(CoreFault::InvalidPlan),
-        }
+                .ok_or(CoreFault::InvalidPlan)?,
+        };
+        #[cfg(exact_host_appkit)]
+        let size = size.from_app();
+        Ok(size)
     }
 }
 

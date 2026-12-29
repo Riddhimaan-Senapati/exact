@@ -3,11 +3,16 @@
 //! an envelope its schema accepts; each repaired command passes. Run with
 //! `EXACT_BLESS=1` to write the records the CLI now produces.
 
+#[path = "support/android.rs"]
+mod android;
+
 mod support;
 
 use std::collections::BTreeSet;
+use std::process::Command;
 
 use exact_diag::catalog::{Entry, ENTRIES};
+use exact_diag::Diagnostic;
 use exact_op::{Envelope, Verdict};
 use serde_json::Value;
 use support::{validate, Scratch};
@@ -15,7 +20,34 @@ use support::{validate, Scratch};
 fn run(line: &str, files: &[(&str, &[u8])]) -> Envelope {
     let scratch = Scratch::new(files);
     let args: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
-    exact_cli::run(&args, &scratch.0)
+    // Replay compiler output on hosts without that compiler. The module tests
+    // run the same bad call through the native tools.
+    if let Some((_, log)) = files.iter().find(|(file, _)| *file == "compiler-output") {
+        let (_, req) = exact_cli::parse::parse(&exact_cli::grammar(), &args, &scratch.0).unwrap();
+        let log = std::str::from_utf8(log).unwrap();
+        let finding = exact_cli::module_error(&scratch.0, log, &req.argv).unwrap();
+        let receipt = exact_op::Receipt {
+            tool: "exact".into(),
+            version: exact_cli::VERSION.into(),
+            input: req.input(),
+            argv: req.argv,
+            elapsed_ms: 0,
+        };
+        return Envelope::new(
+            Some(&args[0]),
+            exact_op::Outcome::refused(vec![finding]),
+            receipt,
+            false,
+        );
+    }
+    let mut envelope = exact_cli::run(&args, &scratch.0);
+    // A fix can name the app's folder, which differs in each run.
+    let folder = scratch.0.to_string_lossy();
+    for finding in &mut envelope.findings {
+        let record = serde_json::to_string(finding).unwrap();
+        *finding = serde_json::from_str(&record.replace(&*folder, "/app")).unwrap();
+    }
+    envelope
 }
 
 fn files(entry: &[exact_diag::catalog::FixtureFile]) -> Vec<(&'static str, &'static [u8])> {
@@ -65,6 +97,27 @@ fn schema_for(envelope: &Envelope) -> Value {
     }
 }
 
+/// The one finding of a command that needs the built binary, and where its envelope breaks its
+/// schema.
+fn built(
+    command: &mut Command,
+    verb: &str,
+    id: &str,
+    verdict: Verdict,
+) -> (Diagnostic, Vec<String>) {
+    let output = command.output().unwrap();
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(verdict.exit_code()), "{json}");
+    assert_eq!(json["verdict"], verdict.word());
+    assert_eq!(json["findings"].as_array().unwrap().len(), 1, "{json}");
+    let record: Diagnostic = serde_json::from_value(json["findings"][0].clone()).unwrap();
+    assert_eq!(record.id, id);
+    let op = exact_cli::operation(verb).unwrap();
+    assert!(op.refusals.iter().any(|listed| listed.name == id));
+    let errors = validate(&exact_cli::schema::output(op), &json);
+    (record, errors)
+}
+
 fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<String> {
     let name = entry.id.name;
     let mut failures = Vec::new();
@@ -101,27 +154,86 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
         let text = String::from_utf8_lossy(error);
         let (stream, error) = text.trim().split_once('\n').unwrap_or(("stdout", ""));
         (exact_cli::output_failed(stream, error), None)
-    } else if let Some(path) = input(entry, "missing-sdk") {
-        let scratch = Scratch::new(&[]);
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_exact"))
-            .current_dir(&scratch.0)
-            .env(
-                "ANDROID_HOME",
-                scratch.0.join(std::str::from_utf8(path).unwrap().trim()),
+    } else if input(entry, "missing-sdk").is_some() || input(entry, "android-stderr").is_some() {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_exact"));
+        build.args(["build", "android", "--json"]);
+        let (scratch, verdict) = if let Some(stderr) = input(entry, "android-stderr") {
+            let core = serde_json::json!({
+                "version": 2, "commit": "a".repeat(40), "target": exact_toolchain::TARGET,
+                "component": "core", "parts": {},
+                "files": { (format!("bin/exact{}", std::env::consts::EXE_SUFFIX)):
+                    {"sha256":"a".repeat(64), "bytes":1, "executable":true} }
+            });
+            let scratch = Scratch::new(&[
+                ("manifest.json", core.to_string().as_bytes()),
+                (
+                    "app.contract",
+                    b"component App:\n  view:\n    text \"Scan\"\n",
+                ),
+                (
+                    "app.json",
+                    br#"{"app":{"id":"dev.exact.scan","name":"Scan"}}"#,
+                ),
+                ("platforms/android-36/android.jar", b""),
+                (
+                    "android/hybrid/build.sh",
+                    b"command -v java >/dev/null || exit 1\ncat android-stderr >&2\nexit 1\n",
+                ),
+            ]);
+            let root = &scratch.0;
+            build
+                .current_dir(root)
+                .env("EXACT_TOOLCHAIN_ROOT", root)
+                .env("ANDROID_HOME", root);
+            android::install(root, root);
+            android::configure(&mut build, root);
+            #[cfg(unix)]
+            {
+                for tool in ["sh", "cat"] {
+                    std::os::unix::fs::symlink(format!("/bin/{tool}"), root.join("bin").join(tool))
+                        .unwrap();
+                }
+            }
+            let report = std::str::from_utf8(stderr)
+                .unwrap()
+                .strip_prefix("exact-android-tool: ")
+                .unwrap()
+                .repeat(10);
+            let file = root.join("android-stderr");
+            let rust = "error[E0599]: missing method\n --> modules/reader/rust/lib.rs:2:12\n";
+            std::fs::write(
+                &file,
+                format!("warning: host\n{rust}exact-android-tool: {report}"),
             )
-            .args(["build", "android", "--json"])
-            .output()
             .unwrap();
-        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(Verdict::Environment.exit_code()));
-        assert_eq!(json["verdict"], "environment");
-        assert_eq!(json["findings"].as_array().unwrap().len(), 1);
-        let record: exact_diag::Diagnostic =
-            serde_json::from_value(json["findings"][0].clone()).unwrap();
-        assert_eq!(record.id, name);
-        let op = exact_cli::operation("build").unwrap();
-        assert!(op.refusals.iter().any(|id| id.name == name));
-        failures.extend(validate(&exact_cli::schema::output(op), &json));
+            let output = build.output().unwrap();
+            let shown = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                shown.contains(rust) && !shown.contains("warning: host"),
+                "{shown}"
+            );
+            let long: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(long["findings"][0]["message"], report.trim_end());
+            let error =
+                "error[E0599]: no variant named `Image`\n  --> android/hybrid/src/lib.rs:872:15";
+            let warning = "warning: unused dependency\n".repeat(30);
+            std::fs::write(&file, format!("{warning}{error}\n\n{warning}")).unwrap();
+            let failed: Value = serde_json::from_slice(&build.output().unwrap().stdout).unwrap();
+            let message = failed["findings"][0]["message"].as_str().unwrap();
+            assert!(message.ends_with(error), "{message}");
+            std::fs::write(file, stderr).unwrap();
+            (scratch, Verdict::Findings)
+        } else {
+            let scratch = Scratch::new(&[]);
+            let path = std::str::from_utf8(input(entry, "missing-sdk").unwrap())
+                .unwrap()
+                .trim();
+            build.env("ANDROID_HOME", scratch.0.join(path));
+            (scratch, Verdict::Environment)
+        };
+        build.current_dir(&scratch.0);
+        let (record, errors) = built(&mut build, "build", name, verdict);
+        failures.extend(errors);
         emitted.insert(("build".into(), name.into()));
         (record, None)
     } else if let Some(host) = input(entry, "signing-unavailable") {
@@ -167,8 +279,52 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
             entry.record
         ));
     }
+    // These commands share the diagnostic, but require different repairs
+    // from the attribute edit in the check.finding fixture.
+    let extra = (name == "check.finding").then(|| [
+        run("exact migrate --write", &[]),
+        run("exact module inspect ios", &[
+            ("app.json", br#"{"app":{"id":"com.example.probe","name":"Probe"},"packages":["local/probe"],"grants":["notifications.push"]}"#),
+            ("app.contract", b"use probe-view from \"local/probe\"\ncomponent App:\n  view:\n    probe-view(width=350, height=140)\n"),
+            ("modules/probe/module.contract", b"module:\n  requires notifications.push\n  view probe-view:\n    prop title: string = \"APNs\"\n"),
+            ("modules/probe/ios/Probe.swift", b""),
+        ]),
+    ]);
+    // These verbs start a session, which is a process of the built binary.
+    if name == "check.finding" {
+        let app = Scratch::new(&[
+            (
+                "app.contract",
+                b"component App:\n  view:\n    text \"Hi\"\n",
+            ),
+            ("app.test.contract", b"test \"greets\":\n  tapp \"send\"\n"),
+        ]);
+        let exact = |verb: &str| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_exact"));
+            command.current_dir(&app.0).args([verb, "--json"]);
+            command
+        };
+        for verb in ["test", "verify"] {
+            failures.extend(built(&mut exact(verb), verb, name, Verdict::Findings).1);
+            emitted.insert((verb.into(), name.into()));
+        }
+        exact("close").output().unwrap();
+    }
+    // A fixture's files hold no link.
+    #[cfg(unix)]
+    let linked = (name == "fix.io-failed").then(|| {
+        let source = b"component App:\n  view:\n      text \"Hi\"\n";
+        let scratch = Scratch::new(&[("app.contract", source)]);
+        let name = |name| scratch.0.join(name);
+        std::fs::hard_link(name("app.contract"), name("other.contract")).unwrap();
+        exact_cli::run(&["fmt".into()], &scratch.0)
+    });
+    #[cfg(not(unix))]
+    let linked = None;
     for envelope in envelope
         .into_iter()
+        .chain(linked)
+        .chain(extra.into_iter().flatten())
         .chain(lines.map(|line| run(line, &files(entry.input))))
     {
         if envelope.findings.len() != 1 || envelope.findings[0].id != name {
@@ -215,16 +371,29 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
 fn every_cli_id_is_produced_by_its_fixture() {
     let mut failures = Vec::new();
     let mut emitted = BTreeSet::new();
-    for entry in ENTRIES.iter().filter(|e| e.layer == "cli") {
+    let supported = |name: &str| match name {
+        "build.android-refused" => !cfg!(windows), // Injects Unix shell builder stderr.
+        // Windows refuses an iOS build before stamping it.
+        "build.stamp-refused" => !cfg!(windows),
+        "build.entitlements-conflict" => cfg!(target_os = "macos"),
+        _ => true,
+    };
+    for entry in ENTRIES
+        .iter()
+        .filter(|e| e.layer == "cli" && supported(e.id.name))
+    {
         failures.extend(check_entry(entry, &mut emitted));
     }
     // The session's ids, `verify`'s among them, are produced through the built binary by the
     // session's tests.
     for op in exact_cli::table::OPERATIONS {
         for id in op.refusals.iter().filter(|id| {
-            !["session.", "studio.", "verify."]
-                .iter()
-                .any(|p| id.name.starts_with(p))
+            supported(id.name)
+                // Windows gives no link count, so `fmt` has no case to run there.
+                && !(cfg!(windows) && op.verb == "fmt" && id.name == "fix.io-failed")
+                && !["session.", "studio.", "verify."]
+                    .iter()
+                    .any(|p| id.name.starts_with(p))
         }) {
             if !emitted.contains(&(op.verb.to_string(), id.name.to_string())) {
                 failures.push(format!(
@@ -235,4 +404,120 @@ fn every_cli_id_is_produced_by_its_fixture() {
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+fn explain(id: &str) -> Envelope {
+    let args = ["explain", id].map(String::from);
+    exact_cli::run(&args, std::path::Path::new("."))
+}
+
+fn compiler_ids() -> impl Iterator<Item = &'static str> {
+    include_str!("../../contract/reference/DIAGNOSTICS.md")
+        .lines()
+        .filter_map(|line| line.strip_prefix("### `")?.strip_suffix('`'))
+}
+
+#[test]
+fn explain_lists_each_id_once_in_text_and_json() {
+    let list = run("exact explain", &[]);
+    let expected: BTreeSet<_> = ENTRIES
+        .iter()
+        .map(|entry| entry.id.name)
+        .chain(compiler_ids())
+        .collect();
+    let entries = list.result["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), expected.len());
+    let ids = entries.iter().map(|entry| entry["id"].as_str().unwrap());
+    assert!(ids.clone().eq(list
+        .text
+        .lines()
+        .map(|line| line.split_whitespace().next().unwrap())));
+    assert_eq!(ids.collect::<BTreeSet<_>>(), expected);
+}
+
+#[test]
+fn explain_reports_severity_only_for_examples() {
+    let warning = explain("lower-header-no-bar");
+    let entry = &warning.result["entries"][0];
+    assert_eq!(entry["severity"], "warning");
+    assert!(!warning.text.contains("Failing input"));
+    assert!(entry.get("failing").is_none());
+    assert!(entry["example"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("header"));
+    let message = explain("warn-open-window-activation");
+    let entry = &message.result["entries"][0];
+    assert!(entry.get("severity").is_none());
+    assert!(entry["messages"][0].is_string());
+}
+
+#[test]
+fn explain_shows_the_provider_version_remedy_from_preflight() {
+    let answer = explain("bake-implementation-mismatch");
+    assert_eq!(answer.verdict, Verdict::Pass);
+    assert!(answer.text.contains("write `…@<range>`"), "{}", answer.text);
+}
+
+#[test]
+fn explain_answers_every_compiler_id_within_its_schema() {
+    let schema = exact_cli::schema::output(exact_cli::operation("explain").unwrap());
+    let mut answered = 0;
+    for id in compiler_ids() {
+        let envelope = explain(id);
+        assert_eq!(envelope.verdict, Verdict::Pass, "{id}");
+        let json = serde_json::to_value(&envelope).unwrap();
+        let errors = validate(&schema, &json);
+        assert!(errors.is_empty(), "{id}: {errors:?}");
+        let shown = &json["result"]["entries"][0];
+        assert_eq!(shown["id"], id);
+        assert!(
+            shown["messages"][0].is_string() || shown["note"].is_string(),
+            "{id}"
+        );
+        let input = if shown["severity"] == "warning" {
+            "example"
+        } else {
+            "failing"
+        };
+        if let Some(source) = shown[input][0]["text"].as_str() {
+            assert!(!source.contains("```"), "{id}: {source}");
+            let report = shown["messages"][0].as_str().unwrap();
+            assert!(report.contains(&format!("[{id}]")), "{report}");
+            assert!(shown["severity"].is_string(), "{id}");
+        }
+        answered += 1;
+    }
+    assert!(answered >= 1000, "{answered} compiler ids");
+}
+
+#[test]
+fn explain_refuses_an_unknown_id_and_names_the_nearest() {
+    for (id, expected, nearest) in [
+        (
+            "type-unknown-nam",
+            "a diagnostic id",
+            Some("type-unknown-name"),
+        ),
+        (
+            "cli.unknown-verbb",
+            "a diagnostic id",
+            Some("cli.unknown-verb"),
+        ),
+        ("web.static-required", "web/REFERENCE.md#refusals", None),
+        ("type-projection-fallback", "a diagnostic id", None),
+    ] {
+        let envelope = explain(id);
+        assert_eq!(envelope.verdict, Verdict::Usage);
+        let json = serde_json::to_value(&envelope).unwrap();
+        let finding = &json["findings"][0];
+        assert_eq!(finding["id"], "explain.unknown-id");
+        let said = finding["expected"].as_str().unwrap();
+        assert!(said.contains(expected), "{id}: {said}");
+        let fixes = finding["fixes"].to_string();
+        match nearest {
+            Some(guess) => assert!(fixes.contains(guess), "{finding}"),
+            None => assert!(!fixes.contains("Did you mean"), "{finding}"),
+        }
+    }
 }

@@ -1,6 +1,6 @@
 //! Pointer-down feedback for the pressed control, including controls mounted after startup.
 
-use crate::{plan::Plan, projection::Page};
+use crate::{control::Inert, plan::Plan, projection::Page};
 use exact_core_plan::active_press_cue;
 use exact_plan::{EventKind, NodesId};
 
@@ -10,19 +10,10 @@ pub(crate) fn marker(plan: &Plan, id: NodesId, tag: &str) -> Option<&'static str
         "button" | "a" | "input" | "select" | "textarea" | "summary"
     );
     let node = plan.node(id);
-    if !native
-        && !node
-            .handlers
-            .iter()
-            .any(|h| plan.handler(h).event == EventKind::Press)
-    {
+    if !native && !plan.events(&node).any(|event| event == EventKind::Press) {
         return None;
     }
-    if node
-        .bindings
-        .iter()
-        .any(|id| active_press_cue(plan, &plan.binding(id)))
-    {
+    if crate::plan::bindings(plan, &node).any(|b| active_press_cue(plan, &b)) {
         plan.facts.emitted_press_haptic.set(true);
         return Some("data-exact-press-haptic");
     }
@@ -35,14 +26,13 @@ pub(crate) fn marker(plan: &Plan, id: NodesId, tag: &str) -> Option<&'static str
     .then_some("data-exact-press-owner")
 }
 
-pub(crate) fn install(arguments: &str) -> String {
-    format!("({})({arguments});", include_str!("press-haptic.js"))
+pub(crate) fn install(arguments: &str, fieldset: bool, inert: Inert) -> String {
+    let source = crate::control_emission::disabled_guard(include_str!("press-haptic.js"), fieldset);
+    let source = inert.guard(&source);
+    format!("({source})({arguments});")
 }
 
-pub(crate) fn publish(page: &mut Page) {
-    page.html.push_str("<script>");
-    page.html
-        .push_str(&install("document.currentScript.parentElement"));
-    page.html.push_str("</script>");
-    page.has_inline_script = true;
+pub(crate) fn publish(page: &mut Page, fieldset: bool) {
+    let root = "document.currentScript.parentElement";
+    page.run_once(&install(root, fieldset, page.cold.inert));
 }

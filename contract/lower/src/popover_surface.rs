@@ -6,7 +6,7 @@
 //! why.
 
 use crate::{err, LowerError};
-use contract_syntax::{Attr, Expr, Span};
+use contract_syntax::{state::child_of, Attr, Expr, Span};
 
 /// Whether `name` is a row that draws a box's surface: its background, a
 /// border's line or a shadow (a border's corner draws none), or a material,
@@ -20,7 +20,9 @@ fn surface(name: &str) -> bool {
 }
 
 fn authored(attrs: &[Attr]) -> bool {
-    attrs.iter().any(|a| a.written && surface(&a.name))
+    attrs
+        .iter()
+        .any(|a| a.written && child_of(&a.name).is_none() && surface(&a.name))
 }
 
 /// The mark on a popover whose author wrote no surface on it or its active
@@ -39,26 +41,27 @@ pub(crate) fn implied<'s>(
     if !popover || authored(attrs) {
         return None;
     }
-    let bare = |name: &str| !style(name).is_some_and(authored);
-    let value = match attrs.iter().find(|a| a.name == "class").map(|a| &a.value) {
-        Some(Expr::Ident(name, _)) => Expr::Bool(bare(name), span),
-        Some(Expr::Ternary(cond, yes, no, _)) => {
-            let (Expr::Ident(yes, _), Expr::Ident(no, _)) = (&**yes, &**no) else {
-                unreachable!("class rows checked before default surface")
-            };
-            let (yes, no) = (bare(yes), bare(no));
-            if yes == no {
-                Expr::Bool(yes, span)
-            } else {
-                Expr::Ternary(
-                    cond.clone(),
-                    Box::new(Expr::Bool(yes, span)),
-                    Box::new(Expr::Bool(no, span)),
-                    span,
-                )
+    fn class_bare<'s>(expr: &Expr, span: Span, style: &dyn Fn(&str) -> Option<&'s [Attr]>) -> Expr {
+        match expr {
+            Expr::Ident(name, _) => Expr::Bool(!style(name).is_some_and(authored), span),
+            Expr::None(_) => Expr::Bool(true, span),
+            Expr::Ternary(cond, yes, no, _) => {
+                if let Some(b) = contract_syntax::class::eval_const_bool(cond) {
+                    return class_bare(if b { yes } else { no }, span, style);
+                }
+                let yes = class_bare(yes, span, style);
+                let no = class_bare(no, span, style);
+                match (&yes, &no) {
+                    (Expr::Bool(a, _), Expr::Bool(b, _)) if a == b => yes,
+                    _ => Expr::Ternary(cond.clone(), Box::new(yes), Box::new(no), span),
+                }
             }
+            _ => Expr::Bool(true, span),
         }
-        _ => Expr::Bool(true, span),
+    }
+    let value = match attrs.iter().find(|a| a.name == "class").map(|a| &a.value) {
+        Some(expr) => class_bare(expr, span, style),
+        None => Expr::Bool(true, span),
     };
     (!matches!(value, Expr::Bool(false, _))).then(|| Attr {
         name: "defaultSurface".into(),

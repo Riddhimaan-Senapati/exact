@@ -1,5 +1,122 @@
 use super::*;
 
+#[test]
+fn table_baselines_come_from_the_edge_rows_even_with_captions() {
+    for budget in [1, u32::MAX] {
+        let mut style = source(vec![length(30.)], vec![]);
+        style.display = Display::Table;
+        let (mut tree, root, items) = fixture(style, 4);
+        for (item, display, height, align_self) in [
+            (items[0], Display::Block, 16., AlignSelf::Auto),
+            (items[1], Display::TableCell, 10., AlignSelf::Baseline),
+            (items[2], Display::TableCell, 12., AlignSelf::Auto),
+            (items[3], Display::Block, 14., AlignSelf::Auto),
+        ] {
+            tree.set_style(
+                item,
+                BoxStyle {
+                    display,
+                    size: [LengthValue::Auto, LengthValue::Px(height)],
+                    align_self,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut solvers = registry();
+        solvers.table = solvers.grid;
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        let layout = |job: &mut LayoutJob| {
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, spent) = finish(job, budget);
+            assert!(spent <= budget);
+            job.arena().get(id)
+        };
+        let table = layout(&mut job);
+        assert_eq!(table.size.height, px(52));
+        assert_eq!(table.baselines.first, Some(px(23)));
+        assert_eq!(table.baselines.last, Some(px(38)));
+
+        let cell = items[2];
+        for (alignment, last) in [
+            (AlignSelf::Baseline, 33),
+            (AlignSelf::Auto, 38),
+            (AlignSelf::LastBaseline, 33),
+        ] {
+            let mut updated = job.tree().style(cell).clone();
+            updated.align_self = alignment;
+            assert_eq!(
+                job.write(move |tree| tree.set_style(cell, updated)),
+                WriteDisposition::Applied
+            );
+            let edited = layout(&mut job);
+            assert_eq!(edited.size, table.size);
+            assert_eq!(edited.baselines.first, Some(px(23)));
+            assert_eq!(edited.baselines.last, Some(px(last)));
+        }
+
+        // A table with no cells or other parts exports grid baselines.
+        assert_eq!(
+            job.write(move |tree| {
+                for cell in [items[1], items[2]] {
+                    let mut style = tree.style(cell).clone();
+                    style.display = Display::Block;
+                    tree.set_style(cell, style);
+                }
+            }),
+            WriteDisposition::Applied
+        );
+        let blocks = layout(&mut job);
+        assert_eq!(blocks.size, table.size);
+        assert_eq!(blocks.baselines.first, Some(px(7)));
+        assert_eq!(blocks.baselines.last, Some(px(45)));
+    }
+}
+
+#[test]
+fn non_cell_children_do_not_supply_table_row_baselines() {
+    for budget in [1, u32::MAX] {
+        for (display, height, y) in [(Display::TableCell, 20, 0), (Display::Block, 30, 10)] {
+            let mut style = source(vec![length(30.)], vec![GridTrackSize::Auto]);
+            style.display = Display::Table;
+            style.align_items = AlignItems::Baseline;
+            style.grid_container.justify_items = GridAlignment::Standard(AlignSelf::Baseline);
+            let (mut tree, root, items) = fixture(style, 2);
+            let mut cell = BoxStyle {
+                display,
+                size: [LengthValue::Px(10.), LengthValue::Px(20.)],
+                ..Default::default()
+            };
+            cell.grid_item.placement = [[GridLine::Line(1), GridLine::Line(2)]; 2];
+            let mut block = BoxStyle {
+                size: [LengthValue::Px(10.); 2],
+                ..Default::default()
+            };
+            block.grid_item.placement = cell.grid_item.placement;
+            block.margin[0] = LengthValue::Px(10.);
+            block.margin[3] = LengthValue::Px(10.);
+            tree.set_style(items[0], cell);
+            tree.set_style(items[1], block);
+
+            let mut solvers = registry();
+            solvers.table = solvers.grid;
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, spent) = finish(&mut job, budget);
+            assert!(spent <= budget);
+            let table = job.arena().get(id);
+            assert_eq!(table.baselines.first, Some(px(y + 7)));
+            assert_eq!(table.baselines.last, Some(px(y + 7)));
+            assert_eq!(table.size.height, px(height));
+            // Both boxes share the column baseline in either kind of table.
+            let children = geometry(&job, id);
+            assert_eq!(children[0].0, point(10, y));
+            assert_eq!(children[1].0, point(10, 10));
+        }
+    }
+}
+
 fn grid_with_table(
     grid: BoxStyle,
     table: BoxStyle,
@@ -106,7 +223,7 @@ fn a_table_can_report_its_content_range_before_or_after_width_constraints() {
         let intrinsic = QuestionKind::Intrinsic(IntrinsicInput {
             ignore_preferred_inline_size,
             ignore_inline_bounds,
-            ..Default::default()
+            ..IntrinsicInput::new(HeightKnown::First)
         });
         let FrameAnswer::Intrinsic(sizes) =
             run_frame(&tree, root, intrinsic, &FragmentArena::default())
@@ -126,7 +243,7 @@ fn a_table_transfers_its_block_minimum_to_both_intrinsic_widths() {
     for budget in [1, u32::MAX] {
         let (mut tree, root, cells) = fixture(style.clone(), 1);
         tree.set_text(cells[0], "a bc".into());
-        let intrinsic = QuestionKind::Intrinsic(IntrinsicInput::default());
+        let intrinsic = QuestionKind::Intrinsic(IntrinsicInput::new(HeightKnown::First));
         let sizes = run_frame(&tree, root, intrinsic, &FragmentArena::default());
         let FrameAnswer::Intrinsic(sizes) = sizes else {
             panic!("expected a table width range");
@@ -175,7 +292,7 @@ fn an_explicit_intrinsic_table_width_uses_columns_before_the_block_minimum() {
                 let intrinsic = QuestionKind::Intrinsic(IntrinsicInput {
                     ignore_preferred_inline_size: content_only,
                     ignore_inline_bounds: content_only,
-                    ..Default::default()
+                    ..IntrinsicInput::new(HeightKnown::First)
                 });
                 let FrameAnswer::Intrinsic(sizes) =
                     run_frame(&tree, root, intrinsic, &FragmentArena::default())
@@ -325,6 +442,46 @@ fn extra_table_height_follows_the_row_minimums() {
             [1441, 3295]
         );
         assert_eq!(rows[1].0.y, px(4) + rows[0].1.height);
+    }
+}
+
+#[test]
+fn table_height_rounding_ends_at_the_last_row_with_weight() {
+    // 257 units leave a remainder both for a 1:2 split and for four equal rows.
+    for (heights, expected) in [
+        ([1., 2., 0., 0.], [(0, 85), (85, 172), (257, 0), (257, 0)]),
+        ([1., 0., 2., 0.], [(0, 85), (85, 0), (85, 172), (257, 0)]),
+        ([0.; 4], [(0, 64), (64, 64), (128, 64), (192, 65)]),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut style = source(vec![GridTrackSize::Auto], vec![]);
+            style.display = Display::Table;
+            style.size[1] = LengthValue::Px(257. / 64.);
+            let (mut tree, root, cells) = fixture(style, heights.len());
+            for (cell, height) in cells.into_iter().zip(heights) {
+                tree.set_style(
+                    cell,
+                    BoxStyle {
+                        display: Display::Grid,
+                        min_size: [LengthValue::Auto, LengthValue::Px(height)],
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut solvers = registry();
+            solvers.table = solvers.grid;
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, spent) = finish(&mut job, budget);
+            assert!(spent <= budget);
+            let rows = geometry(&job, id);
+            let actual: Vec<_> = rows
+                .iter()
+                .map(|(p, s)| (p.y.raw(), s.height.raw()))
+                .collect();
+            assert_eq!(actual, expected, "heights {heights:?}, budget {budget}");
+        }
     }
 }
 

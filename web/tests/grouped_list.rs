@@ -56,6 +56,76 @@ fn source(style: &str, cardless: bool) -> String {
     source
 }
 
+/// Rows with artwork before the title, and rows that hide one line, in both directions.
+fn titles() -> String {
+    let mut source = String::from(
+        r#"component App:
+  state wide = false
+  state open = false
+  action widen:
+    wide = !wide
+  action edit:
+    open = !open
+  view:
+    column:
+      button "Widen" press=widen testId="widen"
+      button "Edit" press=edit testId="edit"
+"#,
+    );
+    for dir in ["ltr", "rtl"] {
+        writeln!(
+            source,
+            r#"      list listStyle="inset-grouped" direction="{dir}" testId="{dir}":"#
+        )
+        .unwrap();
+        source.push_str(
+            r#"        section:
+          row testId="deck" border-bottom-width=(open ? 0 : none):
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            text "Vocabulary"
+          if open:
+            row testId="editor":
+              text "Name"
+          row testId="lines":
+            view width=(wide ? 40 : 24) height=36:
+              image "/cover.png" alt="" width=20 height=20
+            column:
+              text "Grammar"
+              text "12 cards"
+          button press=edit testId="valued":
+            view width=(wide ? 40 : 24) height=36 border-radius=18:
+              text "A"
+            text "Verbs" white-space="nowrap" overflow="hidden"
+            text "8"
+          row testId="padded" border-bottom-width=none:
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            column padding-left=20 align-items="center" flex=1 min-width=0:
+              text "Adverbs"
+          row testId="wrapped":
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            text "Adjectives that stand after their noun and need more than one line in this row, whatever the width of the page around the list" padding=12 text-align="center" overflow="hidden" flex=1 min-width=0
+          row testId="placed" position="relative":
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            text "Pronouns"
+          row testId="badged":
+            view width=(wide ? 40 : 24) height=36 position="relative" background-color="AccentColor":
+              text "1" position="absolute" top=0 right=0
+            text "Prefixes"
+          row testId="hung":
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            text "Particles"
+            text "3" position="absolute" top=0 right=0
+          row testId="above":
+            view width=36 height=36 background-color="AccentColor"
+            text "Above"
+          row testId="below" border-top-width=0:
+            text "Below"
+"#,
+        );
+    }
+    source
+}
+
 fn edges(hidden: usize) -> String {
     let mut source = String::from(
         r#"component App:
@@ -131,8 +201,24 @@ fn grouped_list_publishes_generated_shapes() {
             for cardless in [false, true] {
                 let case = format!("{style}-{cardless}-{development}");
                 let out = temp.path().join(&case);
-                let result = publish(&app, &out, &source(style, cardless), development);
+                let grouped =
+                    source(style, cardless).replacen("text \"Header\"", "strong \"Header\"", 1);
+                let result = publish(&app, &out, &grouped, development);
                 if result.exit_code == 0 && out.join("index.html").is_file() {
+                    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+                    assert_eq!(
+                        html.contains("section>header>strong"),
+                        style != "plain",
+                        "{case}"
+                    );
+                    let sections = matrix_shape();
+                    let rows = sections.iter().map(|s| s[3]).sum::<usize>();
+                    assert_eq!(html.matches(" role=\"listitem\"").count(), rows, "{case}");
+                    assert_eq!(
+                        html.matches(" role=\"list\"").count(),
+                        sections.len(),
+                        "{case}"
+                    );
                     published += 1;
                 } else {
                     let distinct = result
@@ -180,7 +266,536 @@ fn grouped_list_browser_products() {
                 }),
             );
         };
+        let window = r#"component App:
+  state listed = true
+  state groups = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+  action swap:
+    listed = false
+    groups = [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 13, 14, 15, 16, 17, 18, 19]
+  action toggle:
+    listed = !listed
+  view:
+    column:
+      button "Toggle" press=toggle
+      button "Swap" press=swap testId="swap"
+      list listStyle="inset-grouped" virtualized=true height=400 estimated-item-height=160 role=(listed ? "list" : "group"):
+        for s in groups key=s:
+          section:
+            for i in range(2) key=i:
+              row min-height=60:
+                text `Item ${s}.${i}`
+"#;
+        emit(format!("window-{development}"), window.into());
+        let design = app.join("app.forma");
+        std::fs::write(
+            &design,
+            "forma notes
+
+axes
+  density = roomy | compact
+
+theme
+  noteGap = 50px
+    when density=compact: 10px
+  edge = 50px
+    when density=compact: 0px
+",
+        )
+        .unwrap();
+        let mut margins = String::from(
+            "component App:\n  state compact = true\n  view:\n    column width=400:\n",
+        );
+        for footer in [
+            "margin-bottom=50",
+            "margin-bottom=10",
+            r#"margin-bottom=50 display="none""#,
+            r#"margin-bottom="noteGap" -exact-mode="density=compact""#,
+            r#"margin-bottom="edge" -exact-mode=(compact ? "density=compact" : "density=roomy")"#,
+            r#"margin-bottom="calc(60px - 20%)""#,
+        ] {
+            for window in ["", " virtualized=true estimated-item-height=120"] {
+                margins.push_str(&format!(
+                    r#"      list listStyle="inset-grouped"{window} height=180:
+        for day in range(2) key=day:
+          section:
+            row min-height=98:
+              text "Day"
+            footer {footer}:
+              text "Note"
+"#
+                ));
+            }
+        }
+        emit(format!("footer-margin-{development}"), margins);
+        std::fs::remove_file(design).unwrap();
+        emit(
+            format!("static-{development}"),
+            r#"routes nav:
+  home "/" render=build
+  detail "/detail" render=build
+  notfound render=build
+component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  action follow(url: string):
+    nav = replace(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      link "Details" href="/detail"
+      if top(nav).name == "home":
+        button "Toggle" press=toggle testId="toggle"
+        list listStyle="grouped" testId="static":
+          section:
+            header:
+              if shown:
+                text "Title"
+            row:
+              text "Unchanged"
+      else:
+        text "Details"
+"#
+            .into(),
+        );
+        emit(
+            format!("fixed-{development}"),
+            r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      list listStyle="grouped" testId="short" virtualized=true estimated-item-height=80 height=240:
+        for i in range(12) key=i:
+          section:
+            header height=8 padding=0:
+              if shown && i == 0:
+                text "Title"
+            row height=56:
+              text "Unchanged"
+"#
+            .into(),
+        );
+        for kind in ["whole", "window"] {
+            // Only a virtualized list scrolls to a row by key.
+            let (window, jump) = if kind == "window" {
+                (
+                    " virtualized=true estimated-item-height=120",
+                    r#"scrollIntoView("list", day, block="start")"#,
+                )
+            } else {
+                ("", "selected = day")
+            };
+            let days = |head: &str, label: &str, component: &str| {
+                format!(
+                    r#"component App:
+  state selected = 0
+  state days = 60
+  state added = 0
+  action add:
+    added = 3
+    selected = -1
+  action choose(day: number):
+    selected = day
+  action jump(day: number):
+    {jump}
+  action count(n: number):
+    days = n
+  view:
+    column width=400:
+      button "Jump" press=jump(45) testId="jump"
+      button "Fewer" press=count(20) testId="fewer"
+      button "More" press=count(70) testId="more"
+      button "Add" press=add testId="add"
+      list id="list" listStyle="inset-grouped"{window} height=500 testId="list":
+        for day in range(days) key=day:
+          section testId=`day-${{day}}`:
+{head}            row:
+              button `Day ${{day + 1}}` press=choose(day) testId=`choose-${{day}}`
+            for i in range(day == 3 ? added : 0) key=i:
+              row:
+                text `Entry ${{i}}`
+{label}            footer:
+              if selected == day:
+                text "Includes new cards"
+{component}"#
+                )
+            };
+            let header = days("            header:\n              if selected == day:\n                text `Week ${day}`\n", "", "");
+            let (header, _) = header.split_once("            footer:").unwrap();
+            emit(format!("heading-{kind}-{development}"), header.to_owned());
+            emit(format!("optional-{kind}-{development}"), days("", "", ""));
+            emit(
+                format!("optional-headed-{kind}-{development}"),
+                // A row whose component has a state is built before it comes into view.
+                days(
+                    "            header:\n              text `Week ${day}`\n",
+                    "            row:\n              Visits()\n",
+                    "component Visits:\n  state visits = 0\n  view:\n    text `${visits} visits`\n",
+                ),
+            );
+        }
+        for word in ["", " compact"] {
+            let days = r#"
+        section:
+          header testId="heading":
+            strong "This week and the weeks before it"
+          row testId="card-0":
+            text "One"
+          footer:
+            text "Note"
+        section:
+          row testId="card-1":
+            text "Two"
+        section:
+          row testId="card-2":
+            text "Three"
+        section:
+          header testId="ordinary":
+            text "Data source"
+          row testId="card-3":
+            text "Four"
+        section:
+          header testId="medium" font-weight=500:
+            strong "This week"
+          row:
+            text "Five"
+"#;
+            let looped = r#":
+        for s in range(20) key=s:
+          section:
+            row min-height=60 testId=`loop-${s}`:
+              text `Item ${s}`
+"#;
+            let name = word.trim();
+            emit(
+                format!("look-days{name}-{development}"),
+                format!("component App:\n  view:\n    column width=260:\n      list listStyle=\"inset-grouped{word}\" testId=\"list\":{days}"),
+            );
+            for window in ["", " virtualized=true estimated-item-height=84"] {
+                let kind = if window.is_empty() { "whole" } else { "window" };
+                emit(
+                    format!("look-{kind}{name}-{development}"),
+                    format!("component App:\n  view:\n    column width=400:\n      list listStyle=\"inset-grouped{word}\"{window} height=400 testId=\"list\"{looped}"),
+                );
+            }
+        }
+        emit(
+            format!("window-route-{development}"),
+            r#"routes nav:
+  home "/" render=build
+  detail "/detail" render=request
+  notfound render=build
+component App:
+  state listed = true
+  action change:
+    listed = !listed
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      link "Details" href="/detail"
+      if top(nav).name == "home":
+        button "Change" press=change
+        list listStyle="inset-grouped" virtualized=true height=400 estimated-item-height=160 role=(listed ? "list" : "group"):
+          for i in range(20) key=i:
+            section:
+              row min-height=120:
+                text `Item ${i}`
+"#
+            .into(),
+        );
+        emit(
+            format!("counts-{development}"),
+            r#"use Badge, Count from "exact:content"
+routes nav:
+  home "/"
+  notes "/notes"
+component App:
+  state unread = 128
+  state open = 0
+  action change:
+    unread = 0
+    open = 1
+  view:
+    main navigationKey=`${top(nav).id}`:
+      button "Change" press=change
+      list listStyle="inset-grouped":
+        section:
+          link href="/notes" testId="notes":
+            text "Notes about the garden and all that grows in it"
+            Count(value=unread)
+          link href="/notes" testId="tasks":
+            text "Tasks"
+            Count(value=open)
+          link href="/notes" testId="badge":
+            text "Drafts" flex=1 min-width=0
+            Badge(label="0", tint=none)
+          link href="/notes" testId="own" text-decoration-line="underline":
+            text "Own"
+          row:
+            text "See" flex=1
+            link "Guide" href="/notes" testId="guide"
+          scroll swipeContent="mail" swipeTrailing=SwipeActions(ids=["read"]):
+            link href="/notes" id="mail" width="100%" flex-shrink=0 testId="swiped":
+              text "Mail"
+              Count(value=3)
+            button "Read" id="read" width=80 flex-shrink=0 press=change
+"#
+            .into(),
+        );
+        let spacing = app.join("app.forma");
+        std::fs::write(&spacing, "forma gaps\n\ntheme\n  space = 40px\n").unwrap();
+        emit(
+            format!("window-margin-{development}"),
+            window.replace(
+                "section:",
+                r#"section margin-top="space" margin-bottom="calc(16px + 0%)":"#,
+            ),
+        );
+        std::fs::remove_file(spacing).unwrap();
+        for (name, body) in [
+            (
+                "visibility",
+                r#"      list listStyle="grouped":
+        section:
+          header:
+            text "Empty"
+        section:
+          header:
+            text "Keyed"
+          for peak in (on ? ["A"].filter(p => p == "B") : ["A"]) key=peak:
+            row:
+              text peak
+        section:
+          header:
+            text "Hidden"
+          row role="note" aria-hidden=(!on):
+            text "Map"
+          row display=(on ? "flex" : "none"):
+            text "Guide""#,
+            ),
+            (
+                "roles",
+                r#"      list listStyle="plain" role=(on ? "list" : "group"):
+        section:
+          header:
+            text "Towns"
+          row aria-hidden=(!on):
+            text "Rome"
+          row role="listitem":
+            text "Oslo"
+          button press=toggle:
+            text "Visit"
+      list listStyle="plain" role=kind:
+        section:
+          header:
+            text "Rivers"
+          row:
+            text "Nile""#,
+            ),
+            (
+                "exclusions",
+                r#"      list listStyle="plain":
+        section:
+          header:
+            text "Visibility"
+          row visibility="hidden":
+            text "Valley"
+          row visibility=(on ? "visible" : "hidden"):
+            text "Atlas"
+        section:
+          header:
+            text "Collapse"
+          row role="note" visibility="collapse":
+            text "Trail"
+          row role="note" visibility=(on ? "visible" : "collapse"):
+            text "Map"
+        section:
+          header:
+            text "Display"
+          row display="none":
+            text "Summit"
+          row display=(on ? "flex" : "none"):
+            text "Guide"
+        section:
+          header:
+            text "ARIA"
+          row role="note" aria-hidden=(!on):
+            text "Lake"
+        section:
+          header:
+            text "Inert"
+          row role="note" inert=(!on):
+            text "River""#,
+            ),
+            (
+                "nested",
+                r#"      list listStyle="plain":
+        section:
+          header:
+            text "Places"
+          list listStyle="grouped" role=(on ? "group" : "list"):
+            section:
+              row:
+                text "Atlas""#,
+            ),
+            (
+                "control",
+                r#"      list listStyle="grouped":
+        section:
+          header:
+            text "Places"
+          button press=toggle role="listitem":
+            text "Open"
+          button press=toggle role=item:
+            text "Close""#,
+            ),
+            (
+                "item",
+                r#"      list listStyle="grouped":
+        section:
+          header:
+            text "Places"
+          row role=item:
+            text "Atlas"
+          row role=(on ? "listitem" : "note"):
+            text "Map"
+          if on:
+            row:
+              text "Lake""#,
+            ),
+            (
+                "collision",
+                r#"      list listStyle="inset-grouped":
+        section:
+          header:
+            text (on ? "Summits" : "Peaks")
+          if on:
+            row:
+              text "Atlas"
+          row:
+            text "Everest""#,
+            ),
+        ] {
+            let id = if name == "collision" {
+                r#" id=(on ? "_exact_group_5" : "other")"#
+            } else {
+                ""
+            };
+            emit(
+                format!("{name}-{development}"),
+                format!(
+                    r#"component App:
+  state on = false
+  derive kind = "list"
+  derive item = "listitem"
+  action toggle:
+    on = !on
+  view:
+    main:
+      button press=toggle{id}:
+        text (on ? "Reset" : "Toggle")
+{body}
+"#
+                ),
+            );
+        }
+        // Two routes enable updates limited to the old and new selections.
+        // A repeated header would require scoped IDs and disable that path.
+        emit(
+            format!("retained-{development}"),
+            r#"type Window = { width: number }
+routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  resource viewport = exactViewport() as shape Window
+  state rows = [1]
+  state selected = 1
+  action more:
+    rows = rows.length == 1 ? [1, 2] : []
+  action toggle:
+    selected = selected == 1 ? 2 : 1
+  view:
+    column:
+      text `${viewport.width}` testId="width"
+      button "More" press=more testId="more"
+      button "Toggle" press=toggle testId="toggle"
+      list listStyle="inset-grouped" role=(selected == 1 ? "list" : "group"):
+        section:
+          header:
+            text "Selection"
+          for entry in rows key=entry:
+            row:
+              text (entry == selected ? "Selected" : "Other")
+        for prefix in ["Row"] key=prefix:
+          section:
+            for entry in rows key=entry:
+              row:
+                text `${prefix} ${entry}`
+"#
+            .into(),
+        );
+        emit(
+            format!("id-loop-{development}"),
+            r#"component App:
+  view:
+    main:
+      for item in ["_exact_group_4"] key=item:
+        text "Wrong" id=item
+      list listStyle="plain":
+        section:
+          header:
+            text:
+              text "High "
+              text "Peaks"
+          row:
+            text "Atlas"
+"#
+            .into(),
+        );
         for style in ["inset-grouped", "grouped", "plain"] {
+            emit(
+                format!("names-{style}-{development}"),
+                format!(
+                    r##"component App:
+  state updated = false
+  action update:
+    updated = true
+  view:
+    main:
+      list listStyle="{style}" aria-label="Destinations":
+        section:
+          header id="actions":
+            text (updated ? "Done" : "Actions")
+          button press=update:
+            text "Update"
+          link href="#actions":
+            text "Top"
+      list listStyle="{style}":
+        for name in ["Peaks", "Lakes"] key=name:
+          section:
+            header:
+              text name
+            row:
+              text name
+            row role="note" aria-hidden=updated:
+              text "Map"
+            if updated:
+              row role="listitem":
+                text "New"
+        for name in ["Islands", "Rivers"] key=name:
+          section:
+            header:
+              if (name == "Rivers") == updated:
+                text name
+            row:
+              text "Map"
+"##
+                ),
+            );
             for cardless in [false, true] {
                 emit(
                     format!("{style}-{cardless}-{development}"),
@@ -188,6 +803,69 @@ fn grouped_list_browser_products() {
                 );
             }
         }
+        emit(
+            format!("fixed-inset-{development}"),
+            r#"component App:
+  view:
+    row width=669 height=600:
+      list listStyle="inset-grouped" cardInset=8 flex=1 min-width=1 margin-left=16 margin-right=16:
+        section:
+          header:
+            text "Amount"
+          row:
+            text "One serving"
+          row:
+            text "Two servings"
+          footer padding-left=7:
+            text "Per person"
+      column flex=1 min-width=1
+"#
+            .into(),
+        );
+        emit(
+            format!("footer-role-{development}"),
+            r#"component App:
+  state listed = true
+  state hint = false
+  action toggle:
+    listed = !listed
+  action help:
+    hint = !hint
+  view:
+    main:
+      button "Toggle" press=toggle testId="toggle"
+      button "Help" press=help testId="help"
+      list listStyle="inset-grouped" role=(listed ? "list" : "group"):
+        section:
+          row:
+            text "Name"
+          footer:
+            if hint:
+              text "Enter a name"
+"#
+            .into(),
+        );
+        emit(
+            format!("footer-{development}"),
+            r#"component App:
+  state name = ""
+  view:
+    list listStyle="inset-grouped":
+      section:
+        header:
+          if name != "":
+            text "Deck details"
+        row testId="named":
+          input bind=name aria-label="Deck name" testId="field"
+        footer:
+          if name == "":
+            text "Enter a deck name"
+      section:
+        row testId="next":
+          text "Review settings"
+"#
+            .into(),
+        );
         emit(
             format!("symbols-{development}"),
             r#"component App:
@@ -198,19 +876,20 @@ fn grouped_list_browser_products() {
     list listStyle="inset-grouped" testId="grouped":
       section:
         button press=record testId="symbol-action":
-          image "symbol:add"
+          image "symbol:add" alt=""
           text "First" testId="symbol-title"
         button press=record gap=20 testId="spaced-action":
-          image "symbol:add"
+          image "symbol:add" alt=""
           text "Spaced" testId="spaced-title"
         row testId="sized":
-          image "symbol:add" width=12 height=12
+          image "symbol:add" alt="" width=12 height=12
           text "Sized"
         row testId="last":
           text "Last"
 "#
             .into(),
         );
+        emit(format!("titles-{development}"), titles());
         emit(
             format!("bound-gap-{development}"),
             with_resource(
@@ -226,7 +905,7 @@ fn grouped_list_browser_products() {
       list listStyle="inset-grouped":
         section:
           row gap=(wide ? 20 : 8) testId="bound-action":
-            image "symbol:add"
+            image "symbol:add" alt=""
             text "Bound title" testId="bound-title"
           row:
             text "Last"
@@ -246,7 +925,7 @@ fn grouped_list_browser_products() {
     list listStyle="inset-grouped" -exact-mode="density=roomy":
       section:
         row gap="space":
-          image "symbol:add"
+          image "symbol:add" alt=""
           text "Themed title"
         row:
           text "Last"
@@ -257,7 +936,7 @@ fn grouped_list_browser_products() {
         emit(format!("review-paint-{development}"), REVIEW_PAINT.into());
         emit(
             format!("replaced-{development}"),
-            REVIEW_PAINT.replace("        section:\n", "        section:\n          image \"/line-fixture.svg\" width=200 height=52 testId=\"replaced\"\n"),
+            REVIEW_PAINT.replace("        section:\n", "        section:\n          image \"/line-fixture.svg\" alt=\"\" width=200 height=52 testId=\"replaced\"\n"),
         );
         for state in ["live", "shown", "hidden"] {
             emit(
@@ -279,6 +958,10 @@ fn grouped_list_browser_products() {
         for hidden in 0..=3 {
             emit(format!("edges-{hidden}-{development}"), edges(hidden));
         }
+        emit(
+            format!("edges-wrapped-{development}"),
+            edges(2).replace("        row ", "        row role=\"note\" "),
+        );
         for grouped in [false, true] {
             let style = if grouped { "inset-grouped" } else { "none" };
             emit(
@@ -344,7 +1027,8 @@ fn live_source(endpoint: &str, grouped: bool, cold: Option<&[i32]>) -> String {
         ("column", "column")
     };
     let mut source = String::from("type Entry = {\n  id: number,\n  hidden: bool,\n}\n");
-    if let Some(ids) = cold {
+    // The padding selector uses the row's plan site. Keep live controls after the shared list.
+    let controls = if let Some(ids) = cold {
         let rows = ids
             .iter()
             .map(|id| format!("Entry(id={}, hidden={})", id.abs(), *id < 0))
@@ -355,11 +1039,8 @@ fn live_source(endpoint: &str, grouped: bool, cold: Option<&[i32]>) -> String {
         } else {
             format!("[{rows}]")
         };
-        writeln!(
-            source,
-            "\ncomponent App:\n  derive feed = {rows}\n  view:\n    column:"
-        )
-        .unwrap();
+        writeln!(source, "\ncomponent App:\n  derive feed = {rows}").unwrap();
+        ""
     } else {
         write!(
             source,
@@ -371,23 +1052,24 @@ component App:
   resource feed = entries() as shape Entry[] else empty()
   action refreshRows:
     refresh feed
-  view:
-    column:
-      button press=refreshRows testId="refresh":
-        text "Refresh"
-      text `${{pending(feed)}}` testId="pending"
-      text `${{failed(feed)}}` testId="failed"
 "#
         )
         .unwrap();
-    }
+        r#"      button press=refreshRows testId="refresh":
+        text "Refresh"
+      text `${pending(feed)}` testId="pending"
+      text `${failed(feed)}` testId="failed"
+"#
+    };
     format!(
-        r#"{source}      {list}:
+        r#"{source}  view:
+    column:
+      {list}:
         {card} testId="card-host":
           for entry in feed key=entry.id:
             row testId=`entry-${{entry.id}}` role="listitem" aria-label=`Item ${{entry.id}}` display=(entry.hidden ? "none" : "flex"):
               text `Entry ${{entry.id}}`
-"#
+{controls}"#
     )
 }
 
@@ -519,7 +1201,7 @@ fn conditional(state: &str) -> String {
         section:
           button press=record testId="conditional":
             if shown:
-              image "symbol:add" testId="conditional-symbol"
+              image "symbol:add" alt="" testId="conditional-symbol"
             text "Title" testId="conditional-title"
           row testId="last":
             text "Last"

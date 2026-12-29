@@ -43,6 +43,8 @@ uint64_t exact_account_origin_mount(void *origin);
 void *exact_account_origin_view(void *origin);
 // Why the origin could not begin, lent until the next call; NULL while it began.
 const uint8_t *exact_account_origin_refused(void *origin, size_t *len);
+// The login committed now: 1 signed out, 2 signed in, and 0 while that is not known.
+uint32_t exact_account_origin_login(void *origin);
 // Protected data became available: the origin reads the store again on its own thread and
 // wakes the host, whose next pump reloads the door.
 void exact_account_origin_protected_data(void *origin);
@@ -51,15 +53,18 @@ uint64_t exact_account_origin_deadline_ns(void *origin);
 // The most bytes of a response body the host buffers before it cancels the request.
 size_t exact_account_origin_body_ceiling(void);
 void exact_account_origin_free(void *origin);
-// A sheet's end: 0 with the callback URL, 1 closed by the person, 2 any other end.
+// A sheet ends with 0 for success, 1 for cancellation or 2 for failure. With an empty
+// callback, authorize takes the token endpoint and returns user name, NUL and password
+// as counted UTF-8. Otherwise it takes the authorization URL and returns the callback URL.
 void exact_account_origin_authorized(void *done, int32_t end, const uint8_t *callback,
                                      size_t len);
 // A request's answer: an HTTP status, its headers and its body, or -1 network, -2 timeout,
-// -3 refused with the carrier's text as the body.
+// -3 refused or -4 decode. A failure carries the carrier's text as the body.
 void exact_account_origin_answered(void *done, int32_t status, const uint8_t *headers,
                                    size_t headers_len, const uint8_t *body, size_t len);
 
 // The session view's entries for the shown mount; a view of a retired mount refuses each.
+bool exact_account_view_development_sites(void *view, const uint8_t *bytes, size_t len);
 bool exact_account_view_open(void *view, const uint8_t *url, size_t len);
 bool exact_account_view_resize(void *view, float width, float height, float font);
 bool exact_account_view_run(void *view);

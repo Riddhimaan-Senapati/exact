@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 //! Automated iOS Simulator regression test for modal sheet container bounds propagation
 //! (`apple/swift/Navigation.swift`, `apple/swift/ModalPresent.swift`, `apple/swift/App.swift`).
 //!
@@ -14,7 +12,7 @@
 //! 4. `.fullScreen` modals do NOT call `exact_session_set_modal_bounds`.
 //! 5. Dismissing the modal clears `modals.reportedBounds` so re-presenting reports fresh bounds.
 //! 6. Paired W1 negative controls (disabling `scheduleModalBoundsSync()` and disabling
-//!    `sceneContentDidLayoutHook(host, self)` in `SceneContent.layoutSubviews`) MUST fail.
+//!    the layout, margin and safe area callbacks on `SceneContent`) MUST fail.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,15 +32,21 @@ fn repo_root() -> PathBuf {
 }
 
 const MODAL_BOUNDS_HARNESS: &str = concat!(
+    include_str!("../../../swift/SheetMaterial.swift"),
     include_str!("../../../swift/FitSheet.swift"),
     "\n",
     include_str!("../../../swift/AutomationList.swift"),
     "\nfunc isSceneContentPublisher(_ view: UIView) -> Bool { view is SceneContent }\n",
-    include_str!("../../../swift/SplitHost.swift"),
+    include_str!("../../../panes/SplitHost.swift"),
+    "\n",
+    include_str!("../../../panes/SplitResize.swift"),
     "\n",
     include_str!("InspectorPaintHarness.swift"),
     "\n",
     include_str!("InspectorTransfer.swift"),
+    "\n",
+    include_str!("ModalStack.swift"),
+    include_str!("ModalBoundsScene.swift"),
     "\n",
     include_str!("ModalBoundsHarness.swift"),
     "\n",
@@ -364,7 +368,9 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
 ) -> exact_apple_tool::Result<()> {
     let swift_dir = repo_root().join("apple/swift");
     let applier_src = fs::read_to_string(swift_dir.join("Applier.swift")).unwrap();
-    let nav_src = fs::read_to_string(swift_dir.join("Navigation.swift")).unwrap();
+    let nav_src = fs::read_to_string(swift_dir.join("Navigation.swift")).unwrap()
+        + &fs::read_to_string(swift_dir.join("BackStack.swift")).unwrap()
+        + &fs::read_to_string(swift_dir.join("HistoryPop.swift")).unwrap();
     let modal_src = fs::read_to_string(swift_dir.join("ModalPresent.swift")).unwrap();
     let app_src = fs::read_to_string(swift_dir.join("App.swift")).unwrap();
     let anim_helpers_src = super::applier_helpers::extract_applier_animation_helpers(&applier_src);
@@ -385,14 +391,28 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     fs::write(&nav_path, &nav_src).unwrap();
     fs::write(&modal_path, &modal_src).unwrap();
     fs::write(&content_path, &scene_content_src).unwrap();
-    let identifiers = fs::read_to_string(swift_dir.join("TestIdentifiers.swift")).unwrap();
+    let identifiers =
+        fs::read_to_string(swift_dir.join("../accessibility/TestIdentifiers.swift")).unwrap();
     let start = identifiers
         .find("func accessibilityContainerView(")
         .unwrap();
     let lookup = identifiers[start..].split_once("\n}").unwrap().0;
-    let inspector = fs::read_to_string(swift_dir.join("Inspector.swift")).unwrap();
-    let paint = fs::read_to_string(swift_dir.join("InspectorPaint.swift")).unwrap();
-    let inspector = format!("@MainActor\n{lookup}\n}}\n{inspector}\n{paint}");
+    let style_src = fs::read_to_string(swift_dir.join("Style.swift")).unwrap();
+    let ground_start = style_src
+        .find("@MainActor func opaqueGroundColor(")
+        .unwrap();
+    let ground_helper = style_src[ground_start..].split_once("\n}").unwrap().0;
+    let inspector = fs::read_to_string(swift_dir.join("../panes/Inspector.swift")).unwrap();
+    let join_fallback =
+        "private func joinLayout(_: some UIView, _ change: () -> Void) { change() }";
+    assert_eq!(
+        inspector.matches(join_fallback).count(),
+        1,
+        "Inspector.swift joinLayout fallback must appear once"
+    );
+    let inspector = inspector.replacen(join_fallback, "", 1);
+    let paint = fs::read_to_string(swift_dir.join("../panes/InspectorPaint.swift")).unwrap();
+    let inspector = format!("@MainActor\n{lookup}\n}}\n{ground_helper}\n}}\n{inspector}\n{paint}");
     fs::write(
         &harness_path,
         format!("{MODAL_BOUNDS_HARNESS}\n{inspector}"),
@@ -413,10 +433,11 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     )?;
 
     let collapse_seed = |name: &str, from: &str, to: &str| {
-        let seed = inspector.replace(from, to);
-        assert_ne!(seed, inspector);
+        let source = format!("{MODAL_BOUNDS_HARNESS}\n{inspector}");
+        let seed = source.replace(from, to);
+        assert_ne!(seed, source);
         let path = tmp.path().join("CollapseSeed.swift");
-        fs::write(&path, format!("{MODAL_BOUNDS_HARNESS}\n{seed}")).unwrap();
+        fs::write(&path, seed).unwrap();
         build_probe_app(
             tmp.path(),
             name,
@@ -435,21 +456,25 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "frames[0].maxX == frames[1].minX",
         "frames[0].maxX <= frames[1].minX",
     )?;
+    let sidebar_seed = collapse_seed(
+        "sidebar-seed",
+        "sidebar = primary\n        detachStack(primary)",
+        "detachStack(primary)\n        sidebar = primary",
+    )?;
     let teardown_seed = collapse_seed(
         "teardown-seed",
         "clear()\n      releaseSidebar()",
         "releaseSidebar()",
     )?;
+    let editor_seed = collapse_seed("editor-seed", "keepEditor(current.visit, panel)", "()")?;
+    let surface_seed = collapse_seed("surface-seed", "surface.isHidden = true", "()")?;
+    let keyboard_seed = collapse_seed("keyboard-seed", "input.reloadInputViews()", "()")?;
     let fill_seed = collapse_seed(
         "fill-seed",
         "let flags = row?.implicit_backgrounds ?? 0",
         "let flags: UInt32 = 0",
     )?;
-    let band_seed = collapse_seed(
-        "band-seed",
-        "color = UIColor(cgColor: fill)",
-        "color = .systemBackground",
-    )?;
+    let band_seed = collapse_seed("band-seed", "color = fill", "color = .systemBackground")?;
     let release_seed = collapse_seed(
         "release-seed",
         "refreshInspectorPaint(host, panel, nil)",
@@ -471,6 +496,26 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "compact-seed",
         "setViewController(detail, for: .compact)",
         "setViewController(UINavigationController(), for: .compact)",
+    )?;
+    let covered_seed = collapse_seed(
+        "covered-seed",
+        "searchDetailBase(secondary?.topViewController) != nil",
+        "searchDetailBase(secondary?.topViewController) == 0",
+    )?;
+    let detached_seed = collapse_seed(
+        "detached-seed",
+        "if let split = compactPrimary(view, outlet),",
+        "if false, let split = compactPrimary(view, outlet),",
+    )?;
+    let close_seed = collapse_seed(
+        "close-seed",
+        "detachStack(column.host)",
+        "detachStack(columnContainer(column.nav))",
+    )?;
+    let search_seed = collapse_seed(
+        "search-seed",
+        "frames.isEmpty || (adjacent",
+        "false || (adjacent",
     )?;
     let back_seed = collapse_seed(
         "back-seed",
@@ -505,10 +550,9 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         ],
     )?;
 
-    // W1 seed 2: disabling `sceneContentDidLayoutHook(host, self)` in `SceneContent.layoutSubviews`
-    // MUST fail live detent/container resize check.
-    let layout_seed_src = scene_content_src.replace("sceneContentDidLayoutHook(host, self)", "()");
-    assert_ne!(layout_seed_src, scene_content_src);
+    let layout_hook = "sceneContentDidLayoutHook(host, self)";
+    assert_eq!(scene_content_src.matches(layout_hook).count(), 1);
+    let layout_seed_src = scene_content_src.replace(layout_hook, "()");
     let layout_seed_path = tmp.path().join("SceneContentSeed.swift");
     fs::write(&layout_seed_path, &layout_seed_src).unwrap();
     let layout_seed = build_probe_app(
@@ -547,7 +591,7 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
 
     // W1 seed: forcing unanimated pop MUST fail main and modal pop animation checks.
     let pop_seed_src = nav_src.replace(
-        "nav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)",
+        "nav.popViewController(animated: animated)",
         "nav.popViewController(animated: false)",
     );
     assert_ne!(pop_seed_src, nav_src);
@@ -621,14 +665,25 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         modal_anim_step1, modal_src,
         "modal_anim_seed present anchor must match ModalPresent.swift"
     );
-    let modal_anim_seed_src = modal_anim_step1.replacen(
-        "    if !animate { beforeSyncDismiss?() }\n    // Its presenter dismisses the group with every controller above it. Asked of the group\n    // while it presents another, UIKit would dismiss only that one and leave the group.\n    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }",
-        "    beforeSyncDismiss?()\n    presenter.dismiss(animated: false) { finishOnce() }",
+    let modal_anim_step2 = modal_anim_step1.replacen(
+        "let animate = shouldAnimateTransition(animated, in: visibleView)",
+        "let animate = shouldAnimateTransition(false, in: visibleView)",
         1,
     );
     assert_ne!(
-        modal_anim_seed_src, modal_anim_step1,
+        modal_anim_step2, modal_anim_step1,
         "modal_anim_seed dismiss anchor must match ModalPresent.swift"
+    );
+    let dismissal =
+        "    // Dismissing through the presenter removes the group as well as its children.\n";
+    let modal_anim_seed_src = modal_anim_step2.replacen(
+        dismissal,
+        &format!("    nav.setViewControllers([], animated: false)\n{dismissal}"),
+        1,
+    );
+    assert_ne!(
+        modal_anim_seed_src, modal_anim_step2,
+        "modal_anim_seed retention anchor must match ModalPresent.swift"
     );
     let modal_anim_path = tmp.path().join("ModalAnimSeed.swift");
     fs::write(&modal_anim_path, &modal_anim_seed_src).unwrap();
@@ -647,8 +702,8 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
 
     // W1 seed: reverting isInteractiveTransition to coordinator.isInteractive MUST fail post-lift checks.
     let post_lift_seed_src = nav_src.replacen(
-        "return coordinator.isInteractive || coordinator.initiallyInteractive",
-        "return coordinator.isInteractive",
+        "coordinator.map { $0.isInteractive || $0.initiallyInteractive } ?? false",
+        "coordinator.map { $0.isInteractive } ?? false",
         1,
     );
     assert_ne!(post_lift_seed_src, nav_src);
@@ -690,7 +745,9 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     };
     let bars_view_seed = bar_seed(
         "bars-view-seed",
-        &["isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true"],
+        &[
+            "isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true",
+        ],
     )?;
     let bars_repeat_seed = bar_seed(
         "bars-repeat-seed",
@@ -698,6 +755,10 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             "$0.repeatCount >= .greatestFiniteMagnitude",
             "$0.repeatDuration >= .greatestFiniteMagnitude",
         ],
+    )?;
+    let bars_motion_seed = bar_seed(
+        "bars-motion-seed",
+        &["!ignoringPushes || nav.transitionCoordinator != nil"],
     )?;
     let bars_push_seed = bar_seed(
         "bars-push-seed",
@@ -765,12 +826,38 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
                     && gap.iter().any(|f| f == "empty detail crossed hinge"),
                 "split across a physical gap escaped the inspector check: {gap:?}"
             );
+            let sidebar = run_probe(&mut device, &sidebar_seed, &["--only=collapse"])?;
+            assert!(
+                sidebar
+                    .iter()
+                    .any(|f| f == "sidebar lost its parent during nested layout"),
+                "{sidebar:?}"
+            );
             let teardown = run_probe(&mut device, &teardown_seed, &["--only=collapse"])?;
             assert!(
                 teardown
                     .iter()
                     .any(|f| f == "teardown retained the inspector"),
                 "{teardown:?}"
+            );
+            let editor = run_probe(&mut device, &editor_seed, &["--only=collapse"])?;
+            assert!(
+                editor.iter().any(|f| f == "inspector transfer lost focus"),
+                "detaching the focused inspector escaped the edit check: {editor:?}"
+            );
+            let surface = run_probe(&mut device, &surface_seed, &["--only=collapse"])?;
+            assert!(
+                surface
+                    .iter()
+                    .any(|f| f == "empty sheet covered the expanded inspector"),
+                "{surface:?}"
+            );
+            let keyboard = run_probe(&mut device, &keyboard_seed, &["--only=collapse"])?;
+            assert!(
+                keyboard
+                    .iter()
+                    .any(|f| f == "inspector keyboard stayed suspended"),
+                "suspended sheet keyboard escaped the edit check: {keyboard:?}"
             );
             let fill = run_probe(&mut device, &fill_seed, &["--only=collapse"])?;
             assert!(
@@ -813,6 +900,34 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             assert!(
                 compact.iter().any(|f| f == "lost compact detail"),
                 "unrelated compact stack escaped the handoff check: {compact:?}"
+            );
+            let covered = run_probe(&mut device, &covered_seed, &["--only=collapse"])?;
+            assert!(
+                covered
+                    .iter()
+                    .any(|f| f == "covered selection displaced search"),
+                "{covered:?}"
+            );
+            let detached = run_probe(&mut device, &detached_seed, &["--only=collapse"])?;
+            assert!(
+                detached
+                    .iter()
+                    .any(|f| f == "collapse discarded the secondary owned by the split"),
+                "{detached:?}"
+            );
+            let close = run_probe(&mut device, &close_seed, &["--only=collapse"])?;
+            assert!(
+                close
+                    .iter()
+                    .any(|f| f == "compact dismissal left a split over the selection"),
+                "{close:?}"
+            );
+            let search = run_probe(&mut device, &search_seed, &["--only=collapse"])?;
+            assert!(
+                search
+                    .iter()
+                    .any(|f| f == "fold replaced the active search split"),
+                "search split loss escaped the fold check: {search:?}"
             );
             let back = run_probe(&mut device, &back_seed, &["--only=collapse"])?;
             assert!(
@@ -940,6 +1055,10 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             (&bars_view_seed, spinner),
             (&bars_repeat_seed, spinner),
             (&bars_push_seed, "push held the next scene for the bar"),
+            (
+                &bars_motion_seed,
+                "the visible bar still has the previous frame",
+            ),
         ] {
             let failures = run_probe(&mut device, seed_app, &["--only=bar_refresh"])?;
             assert!(
@@ -970,4 +1089,44 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     let deleted = device.delete();
     outcome?;
     deleted
+}
+
+#[test]
+#[ignore = "moves a UIKit sheet between the stops that its page leaves available"]
+fn a_sheet_follows_the_stops_that_are_left() -> exact_apple_tool::Result<()> {
+    let source =
+        fs::read_to_string(repo_root().join("apple/sheet-stops/SheetStops.swift")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut device = ModalBoundsSim::acquire(&format!("sheet-stops-{}", std::process::id()))?;
+    let mut run = |tag: &str, from: &str, to: &str| {
+        assert_eq!(source.matches(from).count(), 1, "{tag}");
+        let file = tmp.path().join(format!("{tag}.swift"));
+        let probe = concat!(
+            include_str!("SheetStopsProbe.swift"),
+            include_str!("../../../swift/LoadedRoutes.swift")
+        );
+        fs::write(&file, probe.to_owned() + &source.replace(from, to)).unwrap();
+        let product = build_probe_app(tmp.path(), tag, &[&file])?;
+        run_probe(&mut device, &product, &[])
+    };
+    let outcome = (|| -> exact_apple_tool::Result<()> {
+        assert_eq!(run("control", "Offers", "Offers")?, Vec::<String>::new());
+        let selection = run(
+            "selection",
+            "  sheet.selectedDetentIdentifier =\n",
+            "  _ =\n",
+        )?;
+        let left = "the sheet left its stop when another came back";
+        assert!(selection.iter().any(|f| f == left), "{selection:?}");
+        let limit = run(
+            "limit",
+            "sheet.largestUndimmedDetentIdentifier = nil",
+            "_ = limit",
+        )?;
+        let stays = "a removed stop stays the undimmed limit";
+        assert!(limit.iter().any(|f| f == stays), "{limit:?}");
+        Ok(())
+    })();
+    device.delete()?;
+    outcome
 }

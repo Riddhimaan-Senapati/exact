@@ -1,8 +1,8 @@
 mod support;
 
 use exact_core_engine::{CoreEngine, HostInputs};
-use exact_engine_api::*;
 use exact_core_route::canonical_url;
+use exact_engine_api::*;
 use exact_location::*;
 use exact_plan::{builder::PlanBuilder, Plan, SourcesId};
 use std::path::Path;
@@ -355,6 +355,14 @@ fn location_definition_cases() -> Vec<(Plan, String, String)> {
             format!("/?{canonical}=text"),
         ));
     }
+    let plan = contract::compile("routes nav\n  home \"/\"\n  escaped \"/a b/:id\"\n  literal \"/%2B/Sign_In.html\"\n  redirect \"/old%20page/:id\" -> escaped\ncomponent App\n  view\n    text top(nav).name\n").unwrap();
+    for (raw, expected) in [
+        ("/%61%20b/%31", "/a%20b/1"),
+        ("/+/Sign_In.html", "/%2B/Sign_In.html"),
+        ("/old%20page/x%20y", "/a%20b/x%20y"),
+    ] {
+        cases.push((plan.clone(), raw.into(), expected.into()));
+    }
     let plan = contract::compile("routes nav\n  home \"/\"\n  item \"/item/:id\"\n  notfound\ncomponent App\n  derive q = searchParam(top(nav), \"q\")\n  view\n    text top(nav).name testId=\"route\"\n").unwrap();
     for (raw, expected) in [
         ("/missing/%61?%71=hello", "/missing/a?q=hello"),
@@ -371,6 +379,10 @@ fn location_definition_cases() -> Vec<(Plan, String, String)> {
         .chain(["x".repeat(257), "x".repeat(65536)])
     {
         for prefix in ["/item/", "/?q=", "/unknown?q="] {
+            // A path parameter excludes NUL; a query value keeps it.
+            if (prefix, value.as_str()) == ("/item/", "%00") {
+                continue;
+            }
             cases.push((
                 plan.clone(),
                 format!("{prefix}{value}"),
@@ -483,23 +495,29 @@ fn notfound_is_selected_and_absent_fallback_refuses_without_a_turn() {
         assert_eq!(url, "/missing/a?q=text");
         selected(&mut interim, &url);
     }
+    let mut failures = vec![];
+    let mut refused = |engine: &mut CoreEngine, plan: &Plan, url: &str, reason| {
+        let mut turns = engine.turns(0).len() as u64;
+        for entry in [Entry::Strict, Entry::Web] {
+            let expected = entry.open(plan, url);
+            assert_eq!(expected.as_ref().unwrap_err().reason, reason, "{url}");
+            check(
+                engine,
+                plan,
+                entry,
+                url,
+                &expected,
+                &mut turns,
+                &mut failures,
+            );
+        }
+    };
+    // The fallback takes an unmatched path, not a matched route's refused parameter.
+    refused(&mut interim, &plan, "/item/%00", Reason::Type);
     let mut no_fallback = plan;
     no_fallback.routes.retain(|r| !r.notfound);
     let mut interim = engine(&no_fallback);
-    let mut interim_turns = interim.turns(0).len() as u64;
-    let mut failures = vec![];
-    for entry in [Entry::Strict, Entry::Web] {
-        let expected = entry.open(&no_fallback, "/unknown");
-        assert_eq!(expected.as_ref().unwrap_err().reason, Reason::UnknownRoute);
-        check(
-            &mut interim,
-            &no_fallback,
-            entry,
-            "/unknown",
-            &expected,
-            &mut interim_turns,
-            &mut failures,
-        );
-    }
+    refused(&mut interim, &no_fallback, "/unknown", Reason::UnknownRoute);
+    refused(&mut interim, &no_fallback, "/item/%00", Reason::Type);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -7,14 +7,23 @@ use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+impl BufferDesc {
+    /// Shared descriptor checks before applying a backend's size limits.
+    pub fn is_valid(&self) -> bool {
+        self.size > 0 && self.usage.0 != 0 && self.usage.0 & !127 == 0
+    }
+}
+
 /// Resolves a byte arena slice without overflow; invalid ranges name their repair.
 pub fn arena(frame: &Frame, range: ByteRange) -> Result<&[u8], String> {
+    arena_slice(&frame.bytes, range)
+}
+pub(crate) fn arena_slice(bytes: &[u8], range: ByteRange) -> Result<&[u8], String> {
     let start = range.offset as usize;
     let end = start
         .checked_add(range.length as usize)
         .ok_or("byte range overflow; fix: shorten the range")?;
-    frame
-        .bytes
+    bytes
         .get(start..end)
         .ok_or_else(|| "byte range outside arena; fix: append bytes before naming them".into())
 }
@@ -38,6 +47,8 @@ pub fn create_key(c: &Command) -> Option<(Kind, u32)> {
         CreateShaderModule(h, _, _) => (Kind::ShaderModule, h.index),
         #[cfg(not(target_arch = "wasm32"))]
         CreateBakedShaderModule(h, _, _) => (Kind::ShaderModule, h.index),
+        #[cfg(not(target_arch = "wasm32"))]
+        CreateDynamicBindGroupLayout(h, ..) => (Kind::BindGroupLayout, h.index),
         CreateBindGroupLayout(h, _) => (Kind::BindGroupLayout, h.index),
         CreateBindGroup(h, _, _) => (Kind::BindGroup, h.index),
         CreatePipelineLayout(h, _) => (Kind::PipelineLayout, h.index),
@@ -60,29 +71,35 @@ pub(crate) fn check_sampler(d: &SamplerDesc, anisotropy: u8) -> Result<(), Strin
 /// Pure and transactional: returns only this frame's changes, or its first indexed refusal.
 /// A rejected frame changes no resources. Pass reads include textures reached through bind groups.
 pub fn validate(frame: &Frame, table: &ResourceTable) -> Result<ResourceChanges, Refusal> {
-    let answer = validate_inner(
-        frame,
-        table,
-        #[cfg(test)]
-        false,
-        #[cfg(test)]
-        false,
-    );
+    let answer = run_validation(frame, table, &mut Portable);
     #[cfg(test)]
     kept::held_to_the_whole_check(frame, table, &answer);
     answer
 }
+fn run_validation<V: Validation>(
+    frame: &Frame,
+    table: &ResourceTable,
+    extension: &mut V,
+) -> Result<ResourceChanges, Refusal> {
+    validate_with(
+        frame,
+        table,
+        extension,
+        #[cfg(test)]
+        Seeds::default(),
+    )
+}
+#[cfg(test)]
 fn validate_inner(
     frame: &Frame,
     table: &ResourceTable,
-    #[cfg(test)] clone_retained: bool,
-    #[cfg(test)] skip_bounds: bool,
+    clone_retained: bool,
+    skip_bounds: bool,
 ) -> Result<ResourceChanges, Refusal> {
     validate_with(
         frame,
         table,
         &mut Portable,
-        #[cfg(test)]
         Seeds {
             clone_retained,
             skip_bounds,
@@ -108,13 +125,7 @@ pub fn validate_native(
     table: &ResourceTable,
     check: impl FnMut(&Command, ValidationView<'_, '_>) -> Result<(), String>,
 ) -> Result<ResourceChanges, Refusal> {
-    validate_with(
-        frame,
-        table,
-        &mut Native(check),
-        #[cfg(test)]
-        Seeds::default(),
-    )
+    run_validation(frame, table, &mut Native(check))
 }
 
 /// `validate_native` with every draw and every bind checked whole, as if no run had answered
@@ -125,26 +136,14 @@ pub fn validate_native_whole(
     table: &ResourceTable,
     check: impl FnMut(&Command, ValidationView<'_, '_>) -> Result<(), String>,
 ) -> Result<ResourceChanges, Refusal> {
-    validate_with(
-        frame,
-        table,
-        &mut Whole(Native(check)),
-        #[cfg(test)]
-        Seeds::default(),
-    )
+    run_validation(frame, table, &mut Whole(Native(check)))
 }
 
 /// `validate` with every draw and every bind checked whole, as if no run had answered one.
 /// Tests hold each frame's answer to it; a product has no use for it.
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub fn validate_whole(frame: &Frame, table: &ResourceTable) -> Result<ResourceChanges, Refusal> {
-    validate_with(
-        frame,
-        table,
-        &mut Whole(Portable),
-        #[cfg(test)]
-        Seeds::default(),
-    )
+    run_validation(frame, table, &mut Whole(Portable))
 }
 
 trait Validation {
@@ -189,14 +188,7 @@ fn validate_with<V: Validation>(
 ) -> Result<ResourceChanges, Refusal> {
     let view = TableView {
         base: table,
-        changes: ResourceChanges {
-            generation: table.generation,
-            entries: BTreeMap::new(),
-            #[cfg(debug_assertions)]
-            visited: std::cell::Cell::new(0),
-            #[cfg(debug_assertions)]
-            kept: std::cell::Cell::new(0),
-        },
+        changes: table.unchanged(),
         #[cfg(test)]
         skip_bounds: seeds.skip_bounds,
     };
@@ -215,10 +207,12 @@ fn validate_with<V: Validation>(
         frame,
         pass: None,
         pass_extent: None,
-        pass_reads: BTreeSet::new(),
+        pass_reads: SmallHandleSet::default(),
         pipeline: None,
-        groups: BTreeMap::new(),
-        vertices: BTreeSet::new(),
+        groups: [None; 8],
+        groups_extra: BTreeMap::new(),
+        vertex_mask: 0,
+        vertices_extra: BTreeSet::new(),
         indexed: None,
         constant: false,
         run: [None; 2],
@@ -255,29 +249,87 @@ fn validate_with<V: Validation>(
             });
         }
     }
-    if v.pass.is_some() {
+    if let Some(reason) = v
+        .pass
+        .map(|_| "unclosed pass; fix: append EndRenderPass")
+        .or_else(|| {
+            v.compute_pass
+                .map(|_| "unclosed compute pass; fix: append EndComputePass")
+        })
+    {
         return Err(Refusal {
             command_index: frame.commands.len() as u32,
-            reason: "unclosed pass; fix: append EndRenderPass".into(),
-        });
-    }
-    if v.compute_pass.is_some() {
-        return Err(Refusal {
-            command_index: frame.commands.len() as u32,
-            reason: "unclosed compute pass; fix: append EndComputePass".into(),
+            reason: reason.into(),
         });
     }
     Ok(v.table.changes)
 }
+pub(crate) struct SmallHandleSet<T: Copy + Ord> {
+    inline: [Option<T>; 8],
+    len: usize,
+    extra: BTreeSet<T>,
+}
+
+impl<T: Copy + Ord> Default for SmallHandleSet<T> {
+    fn default() -> Self {
+        Self {
+            inline: [None; 8],
+            len: 0,
+            extra: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T: Copy + Ord> SmallHandleSet<T> {
+    pub(crate) fn insert(&mut self, value: T) -> bool {
+        if self.inline[..self.len].contains(&Some(value)) {
+            return false;
+        }
+        if self.len < self.inline.len() {
+            self.inline[self.len] = Some(value);
+            self.len += 1;
+            true
+        } else {
+            self.extra.insert(value)
+        }
+    }
+
+    pub(crate) fn contains(&self, value: &T) -> bool {
+        self.inline[..self.len].contains(&Some(*value))
+            || (self.len == self.inline.len() && self.extra.contains(value))
+    }
+    pub(crate) fn any(&self, mut pred: impl FnMut(&T) -> bool) -> bool {
+        self.inline[..self.len].iter().flatten().any(&mut pred)
+            || (self.len == self.inline.len() && self.extra.iter().any(pred))
+    }
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+        if !self.extra.is_empty() {
+            self.extra.clear();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BoundGroup<'a> {
+    handle: &'a Handle<BindGroup>,
+    #[cfg(not(target_arch = "wasm32"))]
+    offsets: Option<&'a [u32]>,
+    #[cfg(debug_assertions)]
+    visits: u64,
+}
+
 pub(crate) struct Validator<'a> {
     pub(crate) table: TableView<'a>,
     pub(crate) frame: &'a Frame,
     pass: Option<&'a PassDesc>,
     pub(crate) pass_extent: Option<Size>,
-    pass_reads: BTreeSet<Handle<Texture>>,
+    pub(crate) pass_reads: SmallHandleSet<Handle<Texture>>,
     pipeline: Option<(Handle<RenderPipeline>, Arc<PipelineDesc>)>,
-    groups: BTreeMap<u32, Handle<BindGroup>>,
-    vertices: BTreeSet<u32>,
+    groups: [Option<BoundGroup<'a>>; 8],
+    groups_extra: BTreeMap<u32, BoundGroup<'a>>,
+    vertex_mask: u64,
+    vertices_extra: BTreeSet<u32>,
     indexed: Option<IndexFormat>,
     /// Whether this pass has set its blend constant; a pass begins with none.
     constant: bool,
@@ -307,46 +359,59 @@ impl<'a> ValidationView<'a, '_> {
         self.0.table.texture(h)
     }
     pub fn attachment(&self, view: &Handle<TextureView>) -> Result<&'a TextureDesc, String> {
-        self.texture(&self.0.table.view(view)?)
+        self.0.table.view_info(view).map(|(.., d)| d)
     }
     pub fn attachment_size(&self, view: &Handle<TextureView>) -> Result<Size, String> {
-        let (tex, base_mip, _) = self.0.table.view_mip(view)?;
-        let d = self.texture(&tex)?;
-        Ok(Size {
-            width: (d.size.width >> base_mip).max(1),
-            height: (d.size.height >> base_mip).max(1),
-        })
+        let (_, base_mip, _, _, d) = self.0.table.view_info(view)?;
+        Ok(d.size.mip(base_mip))
     }
     pub fn layout(
         &self,
         h: &Handle<PipelineLayout>,
     ) -> Result<&'a [Handle<BindGroupLayout>], String> {
-        match self.0.table.get(Kind::PipelineLayout, h)? {
-            Live::PipelineLayout(groups) => Ok(groups),
-            _ => unreachable!(),
-        }
+        let Live::PipelineLayout(g) = self.0.table.get(Kind::PipelineLayout, h)? else {
+            unreachable!()
+        };
+        Ok(g)
     }
     pub fn bindings(&self, h: &Handle<BindGroupLayout>) -> Result<&'a [BindingLayout], String> {
-        match self.0.table.get(Kind::BindGroupLayout, h)? {
-            Live::Layout(_, declared) => Ok(declared),
-            _ => unreachable!(),
-        }
+        Ok(&self.0.table.binding_layout(h)?.declared)
     }
     pub fn group(&self, slot: u32) -> Result<&'a [Binding], String> {
-        match self.0.table.get(Kind::BindGroup, &self.0.groups[&slot])? {
-            Live::Group(_, entries) => Ok(entries),
-            _ => unreachable!(),
-        }
+        let group = self.0.bound_group(slot).expect("validated bind group");
+        let Live::Group(_, entries, ..) = self.0.table.get(Kind::BindGroup, group.handle)? else {
+            unreachable!()
+        };
+        Ok(entries)
+    }
+    pub fn dispatching(&self) -> &'a ComputePipelineDesc {
+        self.0
+            .compute_pipeline
+            .as_deref()
+            .expect("shared dispatch check")
+    }
+    pub fn binding_kind(
+        &self,
+        layout: &Handle<BindGroupLayout>,
+        binding: u32,
+    ) -> Result<BindingKind, String> {
+        self.0
+            .table
+            .binding_layout(layout)?
+            .kinds
+            .get(&binding)
+            .copied()
+            .ok_or_else(|| "undeclared binding".into())
     }
     pub fn compute_group(&self, slot: u32) -> Result<&'a [Binding], String> {
-        match self
+        let Live::Group(_, entries, ..) = self
             .0
             .table
             .get(Kind::BindGroup, &self.0.compute_groups[&slot])?
-        {
-            Live::Group(_, entries) => Ok(entries),
-            _ => unreachable!(),
-        }
+        else {
+            unreachable!()
+        };
+        Ok(entries)
     }
     pub fn view_mip(
         &self,
@@ -364,6 +429,21 @@ impl<'a> ValidationView<'a, '_> {
 }
 
 impl<'a> Validator<'a> {
+    #[inline]
+    fn bound_group(&self, slot: u32) -> Option<&BoundGroup<'a>> {
+        self.groups
+            .get(slot as usize)
+            .map_or_else(|| self.groups_extra.get(&slot), Option::as_ref)
+    }
+
+    #[inline]
+    pub(crate) fn clear_pass_bindings(&mut self) {
+        self.groups = [None; 8];
+        self.groups_extra.clear();
+        self.vertex_mask = 0;
+        self.vertices_extra.clear();
+    }
+
     fn command<V: Validation>(&mut self, c: &'a Command) -> Result<(), String> {
         use Command::*;
         let in_pass = matches!(
@@ -381,6 +461,14 @@ impl<'a> Validator<'a> {
                 | DrawIndexedIndirect(..)
                 | EndRenderPass
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        let in_pass = in_pass
+            || matches!(
+                c,
+                MultiDrawIndexedIndirectCount(..)
+                    | MultiDrawIndirectCount(..)
+                    | SetBindGroupOffsets(..)
+            );
         require(
             in_pass == self.pass.is_some(),
             "pass ordering; fix: place pass commands between BeginRenderPass and EndRenderPass",
@@ -389,7 +477,7 @@ impl<'a> Validator<'a> {
         match c {
             CreateBuffer(h, d) => {
                 require(
-                    d.size > 0 && d.usage.0 != 0 && d.usage.0 & !127 == 0,
+                    d.is_valid(),
                     "invalid buffer descriptor; fix: supply size and supported usages",
                 )?;
                 self.table.add(Kind::Buffer, h, Live::Buffer(d.clone()))?;
@@ -401,44 +489,34 @@ impl<'a> Validator<'a> {
                 self.table
                     .add(Kind::TextureView, h, Live::View(*t, 0, levels, false))?;
             }
-            CreateSampler(h, _) => {
-                self.table.add(Kind::Sampler, h, Live::Sampler)?;
-            }
-            CreateAnisotropicSampler(h, d, anisotropy) => {
-                check_sampler(d, *anisotropy)?;
-                self.table.add(Kind::Sampler, h, Live::Sampler)?;
+            CreateSampler(h, d) | CreateAnisotropicSampler(h, d, _) => {
+                if let CreateAnisotropicSampler(_, _, anisotropy) = c {
+                    check_sampler(d, *anisotropy)?;
+                }
+                self.table.add(
+                    Kind::Sampler,
+                    h,
+                    Live::Sampler {
+                        comparison: d.compare.is_some(),
+                    },
+                )?;
             }
             CreateShaderModule(h, source, requires) => {
-                require(
-                    self.table.capabilities.contains(*requires),
-                    "ungranted shader capability; fix: request required capabilities",
-                )?;
-                text(self.frame, *source)?;
-                self.table.add(Kind::ShaderModule, h, Live::Shader)?;
+                self.add_shader(h, Some(*source), *requires)?
             }
             #[cfg(not(target_arch = "wasm32"))]
             CreateBakedShaderModule(h, _, requires) => {
                 require(V::NATIVE, "baked shader module requires a native executor")?;
-                require(
-                    self.table.capabilities.contains(*requires),
-                    "ungranted shader capability; fix: request required capabilities",
-                )?;
-                self.table.add(Kind::ShaderModule, h, Live::Shader)?;
+                self.add_shader(h, None, *requires)?;
             }
-            CreateBindGroupLayout(h, entries) => {
-                let mut layout = BTreeMap::new();
-                for e in entries {
-                    crate::validate_compute::validate_binding_layout_entry(e)?;
-                    require(
-                        layout.insert(e.binding, e.kind).is_none(),
-                        "duplicate binding; fix: use distinct binding numbers",
-                    )?;
-                }
-                self.table.add(
-                    Kind::BindGroupLayout,
-                    h,
-                    Live::Layout(layout, entries.clone()),
+            CreateBindGroupLayout(h, entries) => self.create_layout(h, entries, &[])?,
+            #[cfg(not(target_arch = "wasm32"))]
+            CreateDynamicBindGroupLayout(h, entries, bindings) => {
+                require(
+                    !bindings.is_empty() && bindings.windows(2).all(|w| w[0] < w[1]),
+                    "dynamic bindings; fix: list at least one binding in strictly increasing order",
                 )?;
+                self.create_layout(h, entries, bindings)?;
             }
             CreateBindGroup(h, layout, entries) => self.create_bind_group(h, layout, entries)?,
             CreatePipelineLayout(h, groups) => {
@@ -448,7 +526,7 @@ impl<'a> Validator<'a> {
                 self.table.add(
                     Kind::PipelineLayout,
                     h,
-                    Live::PipelineLayout(groups.clone()),
+                    Live::PipelineLayout(Box::from(groups.as_slice())),
                 )?;
             }
             CreateRenderPipeline(h, d) => self.create_render_pipeline::<V>(h, d)?,
@@ -488,14 +566,14 @@ impl<'a> Validator<'a> {
                     self.forget(Changed::Pipeline);
                 }
             }
-            SetBindGroup(slot, h) => {
-                if V::RUNS && self.groups.get(slot) == Some(h) {
-                    self.table.keep(1);
-                } else {
-                    self.table.get(Kind::BindGroup, h)?;
-                    self.groups.insert(*slot, *h);
-                    self.forget(Changed::Group);
-                }
+            SetBindGroup(slot, h) => self.set_group::<V>(*slot, h, None)?,
+            #[cfg(not(target_arch = "wasm32"))]
+            SetBindGroupOffsets(slot, h, offsets) => {
+                self.set_group::<V>(*slot, h, Some(offsets))?
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SetComputeBindGroupOffsets(slot, h, offsets) => {
+                self.set_compute_group(*slot, h, Some(offsets))?
             }
             SetVertexBuffer(slot, h, o, s) => {
                 self.table.buffer(h, BufferUsage::VERTEX, *o, *s)?;
@@ -503,7 +581,11 @@ impl<'a> Validator<'a> {
                     *s > 0 && o % 4 == 0,
                     "vertex buffer range; fix: supply aligned nonempty range",
                 )?;
-                self.vertices.insert(*slot);
+                if *slot < 64 {
+                    self.vertex_mask |= 1u64 << *slot;
+                } else {
+                    self.vertices_extra.insert(*slot);
+                }
             }
             SetIndexBuffer(h, f, o, s) => {
                 self.table.buffer(h, BufferUsage::INDEX, *o, *s)?;
@@ -517,14 +599,15 @@ impl<'a> Validator<'a> {
                 }
             }
             SetViewport(v) => {
+                let depth = v.min_depth.value();
                 require(
-                    [v.x, v.y, v.width, v.height, v.min_depth, v.max_depth]
+                    [v.x, v.y, v.width, v.height]
                         .iter()
                         .all(|x| x.value().is_finite())
                         && v.width.value() > 0.
                         && v.height.value() > 0.
-                        && (0.0..=1.0).contains(&v.min_depth.value())
-                        && (v.min_depth.value()..=1.0).contains(&v.max_depth.value()),
+                        && (0.0..=1.0).contains(&depth)
+                        && (depth..=1.0).contains(&v.max_depth.value()),
                     "invalid viewport; fix: supply finite positive bounds and ordered depth",
                 )?;
             }
@@ -535,8 +618,7 @@ impl<'a> Validator<'a> {
                 )?;
                 if let Some(size) = self.pass_extent {
                     require(
-                        r.x.checked_add(r.width).is_some_and(|e| e <= size.width)
-                            && r.y.checked_add(r.height).is_some_and(|e| e <= size.height),
+                        commands::rect_fits(r.x, r.y, r.width, r.height, size),
                         "scissor exceeds attachment bounds; fix: clip scissor to attachment mip extent",
                     )?;
                 }
@@ -556,6 +638,27 @@ impl<'a> Validator<'a> {
                     a.start <= a.end && b.start <= b.end,
                     "draw range reversed; fix: order each span",
                 )?;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            MultiDrawIndexedIndirectCount(h, o, count, co, max)
+            | MultiDrawIndirectCount(h, o, count, co, max) => {
+                let indexed = matches!(c, MultiDrawIndexedIndirectCount(..));
+                self.drawable::<V>(indexed)?;
+                let stride = if indexed { 20 } else { 16 };
+                require(
+                    self.table.capabilities.contains(
+                        Capabilities::INDIRECT_FIRST_INSTANCE
+                            | Capabilities::MULTI_DRAW_INDIRECT_COUNT,
+                    ),
+                    "counted draws require MultiDrawIndirectCount and IndirectFirstInstance; fix: issue individual draws",
+                )?;
+                require(
+                    *max > 0 && o % 4 == 0 && co % 4 == 0,
+                    "invalid counted draw; fix: use positive capacity and four-byte aligned offsets",
+                )?;
+                self.table
+                    .buffer(h, BufferUsage::INDIRECT, *o, stride * u64::from(*max))?;
+                self.table.buffer(count, BufferUsage::INDIRECT, *co, 4)?;
             }
             DrawIndirect(h, o) | DrawIndexedIndirect(h, o) => {
                 let indexed = matches!(c, DrawIndexedIndirect(..));
@@ -578,6 +681,47 @@ impl<'a> Validator<'a> {
                 self.pass_extent = None;
                 self.pass_reads.clear();
             }
+            CopyBlockRegion {
+                source,
+                offset,
+                bytes_per_row,
+                target,
+                region,
+                layer,
+                mip,
+            } => {
+                let format = self.write_region(target, region, *layer, *mip)?.format;
+                let row = format.row_bytes(region.width);
+                require(
+                    format.is_compressed()
+                        && offset.is_multiple_of(u64::from(format.bytes_per_block()))
+                        && bytes_per_row.is_multiple_of(256)
+                        && u64::from(*bytes_per_row) >= row,
+                    "compressed block copy requires a block-aligned offset and complete 256-byte aligned rows",
+                )?;
+                let len = u64::from(format.block_rows(region.height) - 1)
+                    * u64::from(*bytes_per_row)
+                    + row;
+                self.table
+                    .buffer(source, BufferUsage::COPY_SRC, *offset, len)?;
+            }
+            CopyBlocks { source, target } => {
+                let d = self.table.texture(target)?;
+                let row = d.format.row_bytes(d.size.width);
+                require(
+                    d.usage.contains(TextureUsage::COPY_DST)
+                        && d.format.is_compressed()
+                        && d.shape() != TextureShape::Volume
+                        && d.array_layers() == 1
+                        && d.samples == SampleCount::One
+                        && row.is_multiple_of(256),
+                    "invalid block copy; fix: copy to a COPY_DST compressed array of one layer whose rows are multiples of 256 bytes",
+                )?;
+                let len = row
+                    .checked_mul(u64::from(d.format.block_rows(d.size.height)))
+                    .ok_or("block copy overflow; fix: reduce the texture size")?;
+                self.table.buffer(source, BufferUsage::COPY_SRC, 0, len)?;
+            }
             CopyTexture {
                 source,
                 region: r,
@@ -585,10 +729,7 @@ impl<'a> Validator<'a> {
                 x,
                 y,
             } => self.copy_texture(source, r, target, *x, *y)?,
-            ReadTexture {
-                texture: h,
-                into: _,
-            } => {
+            ReadTexture { texture: h, .. } => {
                 let d = self.table.texture(h)?;
                 require(
                     d.usage.contains(TextureUsage::COPY_SRC)
@@ -610,6 +751,97 @@ impl<'a> Validator<'a> {
             | ReadBuffer { .. } => self.compute_command(c)?,
         }
         Ok(())
+    }
+    fn create_layout(
+        &mut self,
+        h: &Handle<BindGroupLayout>,
+        entries: &[BindingLayout],
+        dynamic: &[u32],
+    ) -> Result<(), String> {
+        let mut layout = BTreeMap::new();
+        for e in entries {
+            crate::validate_compute::validate_binding_layout_entry(e)?;
+            require(
+                layout.insert(e.binding, e.kind).is_none(),
+                "duplicate binding; fix: use distinct binding numbers",
+            )?;
+        }
+        for binding in dynamic {
+            require(
+                matches!(
+                    layout.get(binding),
+                    Some(
+                        BindingKind::Uniform
+                            | BindingKind::StorageRead
+                            | BindingKind::StorageReadWrite
+                    )
+                ),
+                "dynamic binding type; fix: select a declared buffer binding",
+            )?;
+        }
+        self.table.add(
+            Kind::BindGroupLayout,
+            h,
+            Live::Layout(Box::new(table::IndexedLayout {
+                kinds: layout,
+                declared: entries.into(),
+                #[cfg(not(target_arch = "wasm32"))]
+                dynamic: dynamic.into(),
+            })),
+        )
+    }
+    fn set_group<V: Validation>(
+        &mut self,
+        slot: u32,
+        h: &'a Handle<BindGroup>,
+        offsets: Option<&'a [u32]>,
+    ) -> Result<(), String> {
+        if V::RUNS
+            && let Some(bound) = self.bound_group(slot)
+            && bound.handle == h
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            let same = bound.offsets == offsets;
+            #[cfg(target_arch = "wasm32")]
+            let same = true;
+            if same {
+                #[cfg(debug_assertions)]
+                self.table.keep(bound.visits);
+                return Ok(());
+            }
+        }
+        #[cfg(debug_assertions)]
+        let before = self.table.visited();
+        self.table.checked_group(h, offsets)?;
+        let bound = BoundGroup {
+            handle: h,
+            #[cfg(not(target_arch = "wasm32"))]
+            offsets,
+            #[cfg(debug_assertions)]
+            visits: self.table.visited() - before,
+        };
+        if let Some(entry) = self.groups.get_mut(slot as usize) {
+            *entry = Some(bound);
+        } else {
+            self.groups_extra.insert(slot, bound);
+        }
+        self.forget(Changed::Group);
+        Ok(())
+    }
+    fn add_shader(
+        &mut self,
+        h: &Handle<ShaderModule>,
+        source: Option<ByteRange>,
+        requires: Capabilities,
+    ) -> Result<(), String> {
+        require(
+            self.table.capabilities.contains(requires),
+            "ungranted shader capability; fix: request required capabilities",
+        )?;
+        if let Some(s) = source {
+            text(self.frame, s)?;
+        }
+        self.table.add(Kind::ShaderModule, h, Live::Shader)
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn samples<V: Validation>(&self, samples: SampleCount) -> Result<(), String> {
@@ -674,22 +906,27 @@ impl<'a> Validator<'a> {
             indexed || d.strip_index.is_none(),
             "strip index on nonindexed draw; fix: omit strip_index or use DrawIndexed",
         )?;
-        for slot in 0..d.vertices.len() {
-            require(
-                self.vertices.contains(&(slot as u32)),
-                "draw with missing vertex buffer; fix: bind every vertex layout",
-            )?;
-        }
+        let slots = d.vertices.len();
+        let mask = if slots < 64 {
+            (1u64 << slots) - 1
+        } else {
+            u64::MAX
+        };
+        require(
+            self.vertex_mask & mask == mask
+                && (64..slots).all(|s| self.vertices_extra.contains(&(s as u32))),
+            "draw with missing vertex buffer; fix: bind every vertex layout",
+        )?;
         let Live::PipelineLayout(layouts) = self.table.get(Kind::PipelineLayout, &d.layout)? else {
             unreachable!()
         };
         let pass = self.pass.ok_or("draw outside pass; fix: begin pass")?;
         for (slot, expected) in layouts.iter().enumerate() {
             let group = self
-                .groups
-                .get(&(slot as u32))
+                .bound_group(slot as u32)
                 .ok_or("missing bind group; fix: bind every pipeline group")?;
-            let Live::Group(layout, entries) = self.table.get(Kind::BindGroup, group)? else {
+            let Live::Group(layout, entries, ..) = self.table.get(Kind::BindGroup, group.handle)?
+            else {
                 unreachable!()
             };
             require(
@@ -704,12 +941,14 @@ impl<'a> Validator<'a> {
                     BindingResource::Sampler(h) => {
                         self.table.get(Kind::Sampler, h)?;
                     }
-                    BindingResource::Texture(v) => {
-                        let t = self.table.view(v)?;
-                        require(
-                            self.pass_reads.contains(&t),
-                            "undeclared sampled texture; fix: add texture to pass reads",
-                        )?;
+                    resource => {
+                        for v in resource.sampled_views() {
+                            let t = self.table.view(v)?;
+                            require(
+                                self.pass_reads.contains(&t),
+                                "undeclared sampled texture; fix: add texture to pass reads",
+                            )?;
+                        }
                     }
                 }
             }
@@ -719,8 +958,7 @@ impl<'a> Validator<'a> {
             "pipeline target count; fix: match attachments",
         )?;
         for (a, t) in pass.colors.iter().zip(&d.targets) {
-            let h = self.table.view(&a.view)?;
-            let texture = self.table.texture(&h)?;
+            let (.., texture) = self.table.view_info(&a.view)?;
             require(
                 texture.format == t.format && texture.samples == d.samples,
                 "pipeline attachment mismatch; fix: match formats and samples",
@@ -730,6 +968,13 @@ impl<'a> Validator<'a> {
             pass.depth.is_some() == d.depth.is_some(),
             "pipeline depth mismatch; fix: match depth attachment",
         )?;
+        if let (Some(attachment), Some(depth)) = (&pass.depth, &d.depth) {
+            let (.., texture) = self.table.view_info(&attachment.view)?;
+            require(
+                texture.format == depth.format && texture.samples == d.samples,
+                "pipeline depth attachment mismatch; fix: match depth format and samples",
+            )?;
+        }
         Ok(())
     }
 }

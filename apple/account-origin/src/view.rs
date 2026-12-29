@@ -6,25 +6,61 @@
 //! shows another engine, every entry of the old view is refused and changes nothing, so a
 //! draft typed under one login never reaches another's engine. An entry that runs the engine
 //! asks the host to pump, which carries what it released, and forgets the turns it recorded.
-use crate::host::AccountOrigin;
+use crate::{host::AccountOrigin, windows::Shows};
 use exact_apple_session::identifiers::{self, Cursor, Receive};
-use exact_auth_door::AccountEngine;
+#[cfg(any(exact_range_frames, not(exact_core_product)))]
+use exact_apple_session::{range_reader, ReadRange};
+use exact_auth_door::{AccountEngine as ViewEngine, Many};
+#[cfg(exact_native)]
+use exact_engine_api::ShownInputs;
 use exact_engine_api::{Engine, Event, Verdict, Viewport};
 use exact_scene::{Acknowledgement, Target};
 use exact_secrets::LeasedBackend;
 use exact_store_api::StoreDirectory;
-use std::{ffi::c_void, ptr::NonNull, slice};
+use std::{
+    ffi::c_void,
+    ptr::{self, NonNull},
+    slice,
+};
 
 /// What a view reaches of its origin.
 pub(crate) trait Shown {
-    fn engine_for(&mut self, mount: u64) -> Result<&mut AccountEngine, String>;
+    #[cfg(feature = "account-streams")]
+    fn connect(
+        &mut self,
+        mount: u64,
+        request: &streams::Request,
+        stop: std::rc::Weak<dyn Fn()>,
+        open: &mut dyn FnMut(Vec<(String, String)>),
+    ) -> Result<(), exact_auth_door::Unopened>;
+    #[cfg(feature = "account-streams")]
+    fn inside(&self) -> bool;
+    fn engine_for(&mut self, mount: u64) -> Result<&mut ViewEngine, String>;
     /// Ask the host to pump.
     fn woke(&self);
 }
 
-impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> Shown for AccountOrigin<B, D> {
-    fn engine_for(&mut self, mount: u64) -> Result<&mut AccountEngine, String> {
+impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> Shown
+    for AccountOrigin<B, D, W>
+{
+    fn engine_for(&mut self, mount: u64) -> Result<&mut ViewEngine, String> {
         AccountOrigin::engine_for(self, mount)
+    }
+
+    #[cfg(feature = "account-streams")]
+    fn inside(&self) -> bool {
+        AccountOrigin::inside(self)
+    }
+
+    #[cfg(feature = "account-streams")]
+    fn connect(
+        &mut self,
+        mount: u64,
+        request: &streams::Request,
+        stop: std::rc::Weak<dyn Fn()>,
+        open: &mut dyn FnMut(Vec<(String, String)>),
+    ) -> Result<(), exact_auth_door::Unopened> {
+        self.connect_stream(mount, request, stop, open)
     }
 
     fn woke(&self) {
@@ -40,8 +76,12 @@ pub(crate) struct View {
     mount: u64,
     error: String,
     output: String,
+    #[cfg(feature = "windows")]
+    window: exact_apple_session::window::WindowIo,
     /// The host's clock reading where the engine's session clock reads zero.
     base: f64,
+    #[cfg(feature = "account-streams")]
+    streams: streams::Streams,
 }
 
 impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D> {
@@ -51,64 +91,65 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
     /// # Safety
     /// `origin` is live, and outlives every view made from it.
     pub unsafe fn view(origin: NonNull<Self>) -> *mut c_void {
-        let mount = origin.as_ref().mount();
-        let view = View {
-            origin,
-            mount,
-            error: String::new(),
-            output: String::new(),
-            base: 0.,
-        };
-        Box::into_raw(Box::new(view)).cast()
+        View::of(origin, origin.as_ref().mount())
+    }
+}
+
+impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D, Many> {
+    /// [`AccountOrigin::view`] of the engine that window `id` shows now.
+    ///
+    /// # Safety
+    /// `origin` is live, and outlives every view made from it.
+    pub unsafe fn view_in(origin: NonNull<Self>, id: u64) -> *mut c_void {
+        View::of(origin, origin.as_ref().mount_in(id))
     }
 }
 
 impl View {
+    fn of(origin: NonNull<dyn Shown>, mount: u64) -> *mut c_void {
+        let view = Self {
+            origin,
+            mount,
+            error: String::new(),
+            output: String::new(),
+            #[cfg(feature = "windows")]
+            window: Default::default(),
+            base: 0.,
+            #[cfg(feature = "account-streams")]
+            streams: Default::default(),
+        };
+        Box::into_raw(Box::new(view)).cast()
+    }
+
     fn origin(&mut self) -> &mut dyn Shown {
         // SAFETY: the host frees every view before its origin, and calls each entry on the
         // pumping thread, so no other borrow of the origin is live during one.
         unsafe { self.origin.as_mut() }
     }
 
-    /// Run `f` on the view's engine, keeping its refusal for `exact_account_view_error`.
-    fn call<T>(&mut self, f: impl FnOnce(&mut AccountEngine) -> Result<T, String>) -> Option<T> {
+    fn shown(&mut self) -> Result<&mut ViewEngine, String> {
         let mount = self.mount;
-        let result = self.origin().engine_for(mount).and_then(f);
-        match result {
-            Ok(value) => Some(value),
-            Err(error) => {
-                self.error = error;
-                None
-            }
-        }
+        self.origin().engine_for(mount)
     }
 
-    fn verdict(
-        &mut self,
-        remedy: &str,
-        f: impl FnOnce(&mut AccountEngine) -> Verdict,
-        accepted: &[Verdict],
-    ) -> bool {
-        self.call(|engine| {
-            let verdict = f(engine);
-            accepted
-                .contains(&verdict)
-                .then_some(())
-                .ok_or_else(|| format!("{verdict:?}; {remedy}"))
-        })
-        .is_some()
+    /// Run `f` on the view's engine, keeping its refusal for `exact_account_view_error`.
+    fn call<T>(&mut self, f: impl FnOnce(&mut ViewEngine) -> Result<T, String>) -> Option<T> {
+        let result = self.shown().and_then(f);
+        self.remember(result)
     }
 
     /// Run the engine, forget the turns it recorded, and ask the host to pump what it
     /// released.
     fn run(&mut self) -> bool {
-        let accepted = [Verdict::Accepted, Verdict::Idle, Verdict::Dropped];
-        let ran = self.verdict("inspect the engine record", Engine::run, &accepted);
-        self.prune();
+        let ran = self.run_engine();
         if ran {
-            self.origin().woke();
+            self.post_released();
         }
         ran
+    }
+
+    fn post_released(&mut self) {
+        self.origin().woke();
     }
 
     /// Forget every turn the engine recorded: the host reads none back.
@@ -120,26 +161,36 @@ impl View {
     }
 
     fn input(&mut self, target: Target, input: Event) -> bool {
-        let shown = Event::Shown {
-            revision: target.revision,
-            generation: target.generation,
-            input: Box::new(input),
-        };
-        let remedy = "post input against its displayed target";
-        self.verdict(remedy, |engine| engine.post(shown), &[Verdict::Queued])
+        let Target {
+            revision,
+            generation,
+            ..
+        } = target;
+        self.verdict(
+            "post input against its displayed target",
+            |engine| {
+                // The engine takes a control's event only with the identity of its session.
+                #[cfg(exact_native)]
+                return {
+                    let identity = engine.shown_identity();
+                    engine.post_shown(identity, revision, generation, input)
+                };
+                #[cfg(not(exact_native))]
+                engine.post(Event::Shown {
+                    revision,
+                    generation,
+                    input: Box::new(input),
+                })
+            },
+            &[Verdict::Queued],
+        )
     }
 }
 
-fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
-    let bytes = match len {
-        0 => &[],
-        // SAFETY: the applier lends this buffer for the duration of the entry.
-        _ => unsafe { slice::from_raw_parts(bytes, len) },
-    };
-    std::str::from_utf8(bytes).map_err(|e| format!("{e}; supply UTF-8"))
-}
-
 macro_rules! entry {
+    ($origin:ident | $account:ident $args:tt -> $out:ty $body:block) => {
+        entry!($account $args -> $out $body);
+    };
     ($name:ident($view:ident $(, $argument:ident : $type:ty)*) -> $out:ty $body:block) => {
         /// # Safety
         /// The applier calls on main with a live, exclusive view and readable inputs.
@@ -151,15 +202,40 @@ macro_rules! entry {
     };
 }
 
+#[cfg(feature = "account-streams")]
+pub(crate) mod streams;
+#[cfg(feature = "account-streams")]
+pub use streams::*;
+
+include!("../../src/origin_view.rs");
+
+measured_entries!("exact_account_view_");
+
+#[cfg(exact_canvas_images)]
+entry!(exact_account_view_image_sizes(v, records: *const exact_scene::NaturalImageSize, n: usize, arena: *const u8, len: usize) -> bool {
+    let result = exact_apple_session::decode_image_sizes(records, n, arena, len);
+    let Some(sizes) = v.remember(result) else {
+        return false;
+    };
+    let ok = v.verdict("report sizes for the shown image", |engine| engine.image_sizes(&sizes),
+        &[Verdict::Accepted, Verdict::Idle, Verdict::Dropped]);
+    v.prune();
+    if ok {
+        v.origin().woke();
+    }
+    ok
+});
+
 entry!(exact_account_view_open(v, url: *const u8, len: usize) -> bool {
-    v.call(|engine| {
-        let url = read(url, len)?;
-        let url = exact_apple_session::strip_app_scheme(url);
+    let opened = v.call(|engine| {
+        let url = location(url, len)?;
         engine
             .open(&url)
             .map_err(|e| format!("unknown location {url}: {e:?}; open exact3:///"))
-    })
-    .is_some()
+    });
+    // A route may ask for something as it opens.
+    v.origin().woke();
+    opened.is_some()
 });
 
 entry!(exact_account_view_live_clock(v, now: extern "C" fn() -> f64) -> bool {
@@ -209,20 +285,20 @@ entry!(exact_account_view_wake(v, now: f64) -> bool {
     ran
 });
 
-entry!(exact_account_view_resize(v, width: f32, height: f32, font: f32) -> bool {
-    v.verdict(
-        "supply positive finite viewport and body font",
-        |engine| engine.resize(Viewport { width, height, font }),
-        &[Verdict::Accepted],
-    )
+#[cfg(exact_page)]
+entry!(exact_account_view_window_visibility(v, focused: bool, hidden: bool) -> i32 {
+    match v.call(|engine| engine.set_window_visibility(focused, hidden)) {
+        Some(false) => 0,
+        Some(true) if v.run() => 1,
+        _ => -1,
+    }
 });
 
 entry!(exact_account_view_run(v) -> bool { v.run() });
 
-entry!(exact_account_view_take(v) -> *mut c_void {
-    v.call(Engine::take_revision)
-        .flatten()
-        .map_or(std::ptr::null_mut(), |revision| Box::into_raw(Box::new(revision)).cast())
+entry!(exact_account_view_take_delivery_check(v) -> bool {
+    let mount = v.mount;
+    v.origin().engine_for(mount).is_ok_and(|engine| engine.take_delivery_check())
 });
 
 entry!(exact_account_view_take_haptics(v, context: *mut c_void, emit: exact_apple_session::HapticEmit) -> () {
@@ -235,20 +311,9 @@ entry!(exact_account_view_take_haptics(v, context: *mut c_void, emit: exact_appl
 entry!(exact_account_view_identifiers(v, cursor: *mut Cursor, context: *mut c_void, receive: Receive) -> *mut Cursor {
     let mount = v.mount;
     match v.origin().engine_for(mount).ok().filter(|engine| engine.is_open()) {
-        Some(engine) => identifiers::read_test_identifiers(
-            |since, emit| engine.engine().test_identifiers(since, |s, i, n| emit(s, i, n)),
-            cursor,
-            context,
-            receive,
-        ),
+        Some(engine) => identifiers::read(engine.engine(), cursor, context, receive),
         None => cursor,
     }
-});
-
-entry!(exact_account_view_error(v, len: *mut usize) -> *const u8 {
-    v.output = std::mem::take(&mut v.error);
-    *len = v.output.len();
-    v.output.as_ptr()
 });
 
 entry!(exact_account_view_acknowledge(v, ack: *const Acknowledgement) -> bool {
@@ -269,18 +334,109 @@ entry!(exact_account_view_scrolled(v, session: u64, generation: u32, target: *co
     posted && v.run()
 });
 
-entry!(exact_account_view_press(v, target: *const Target) -> bool {
-    let target = *target;
-    v.input(target, Event::Press { node: target.node })
+#[cfg(exact_native)]
+entry!(exact_account_view_native_decision(s, out: *mut exact_scene::NativeDecision) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Some(decision) = s.call(|engine| Ok(engine.native_decision())) else {
+        return false;
+    };
+    *out = decision;
+    true
 });
 
-entry!(exact_account_view_text(v, target: *const Target, bytes: *const u8, len: usize) -> bool {
-    let target = *target;
-    match read(bytes, len) {
-        Ok(text) => v.input(target, Event::Text { node: target.node, text: text.into() }),
-        Err(error) => {
-            v.error = error;
-            false
+#[cfg(exact_native)]
+entry!(exact_account_view_set_presented_dialogs(s, nodes: *const u32, count: usize, snapshot: *const c_void) -> () {
+    let open = if count == 0 || nodes.is_null() {
+        &[]
+    } else {
+        slice::from_raw_parts(nodes, count)
+    };
+    s.call(|engine| {
+        engine.report_modal_panels(exact_apple_session::modal_panels(snapshot));
+        engine.set_presented_dialogs(open);
+        Ok(())
+    });
+});
+
+entry!(exact_account_view_take_clipboard(v, context: *mut c_void, emit: exact_apple_session::ClipboardEmit) -> () {
+    let Some(emit) = emit else { return };
+    v.call(|engine| {
+        engine.take_clipboard_writes(|text| emit(context, text.as_ptr(), text.len(), 0, 0));
+        Ok(())
+    });
+});
+
+type CommandReceiver = unsafe extern "C" fn(*mut c_void, u32, u32);
+
+impl View {
+    unsafe fn commands(
+        &mut self,
+        ack: Option<Acknowledgement>,
+        context: *mut c_void,
+        emit: CommandReceiver,
+    ) -> u32 {
+        let Some(commands) = self.call(|engine| Ok(engine.take_host_commands(ack))) else {
+            return 0;
+        };
+        let count = commands.len() as u32;
+        for (kind, arg) in commands
+            .into_iter()
+            .flat_map(exact_apple_session::window::host_command_wire)
+        {
+            emit(context, kind, arg);
+        }
+        count
+    }
+}
+
+entry!(exact_account_view_take_host_commands(v, context: *mut c_void, emit: CommandReceiver) -> u32 {
+    v.commands(None, context, emit)
+});
+
+entry!(exact_account_view_acknowledge_host_commands(v, ack: *const Acknowledgement, context: *mut c_void, emit: CommandReceiver) -> u32 {
+    v.commands(Some(*ack), context, emit)
+});
+
+entry!(exact_account_view_url(v, len: *mut usize) -> *const u8 {
+    v.output = v.call(|engine| Ok(engine.url())).unwrap_or_default();
+    *len = v.output.len();
+    v.output.as_ptr()
+});
+
+// What the app asked of its windows next: 1 opens one, 2 closes this one, and 0 is nothing. What
+// it lends lasts until the next call.
+#[cfg(feature = "windows")]
+entry!(exact_account_view_take_window_intent(v, url: *mut *const u8, url_len: *mut usize, target: *mut *const u8, target_len: *mut usize, reuse: *mut bool, epoch: *mut u64) -> u32 {
+    let intent = v.call(|engine| Ok(engine.pop_window_intent())).flatten();
+    let io = &mut v.window;
+    exact_apple_session::window::write_window_intent_out(io, intent, url, url_len, target, target_len, reuse, epoch)
+});
+
+entry!(exact_account_view_back(v) -> bool {
+    v.verdict("go back in the active account", |engine| engine.post(Event::Back), &[Verdict::Queued])
+});
+
+#[cfg(any(exact_native, target_os = "ios"))]
+entry!(exact_account_view_traverse(v, shown: Acknowledgement, outlet: u32, source: u64, destination: u64) -> bool {
+    let event = Event::Traverse { shown, outlet, source, destination };
+    v.verdict("return to a visit in the active account", |engine| engine.post(event), &[Verdict::Queued])
+});
+
+entry!(exact_account_view_dismiss_modal(v, modal_root_visit: u64, _count: u32) -> bool {
+    v.verdict("dismiss the current modal", |engine| {
+        engine.post(Event::DismissModal { modal_root_visit })
+    }, &[Verdict::Queued])
+});
+
+entry!(exact_account_view_set_modal_bounds(v, group: u32, width: f32, height: f32) -> i32 {
+    match v.call(|engine| Ok(engine.set_modal_bounds(group, width, height))) {
+        Some(Verdict::Accepted) => 1,
+        Some(Verdict::Idle | Verdict::Dropped) => 0,
+        _ => {
+            v.error = "Report valid bounds for a current modal".into();
+            -1
         }
     }
 });
@@ -299,16 +455,13 @@ entry!(exact_account_view_scroll_quiet(v, node: u32, min: *mut f64, max: *mut f6
     true
 });
 
-// The door's engine reads its scroll reports at rest, so whether a scroll is a person's own
-// changes nothing it does.
-entry!(exact_account_view_scroll_interactive(v, active: bool) -> () {
-    let _ = (v, active);
-});
-
-// The door's engine never rebinds a row to another key, so no image or scroll view of a
-// row is ever renewed for the host to reset.
-entry!(exact_account_view_take_renewed(v, context: *mut c_void, emit: extern "C" fn(*mut c_void, u32)) -> () {
-    let _ = (v, context, emit);
+#[cfg(any(exact_range_frames, not(exact_core_product)))]
+entry!(exact_account_view_read_ranges(v, host: *mut c_void, read: ReadRange, release: unsafe extern "C" fn(*mut c_void)) -> () {
+    let reader = range_reader(host, read, release);
+    let _ = v.call(|engine| {
+        engine.read_ranges(reader);
+        Ok(())
+    });
 });
 
 /// # Safety

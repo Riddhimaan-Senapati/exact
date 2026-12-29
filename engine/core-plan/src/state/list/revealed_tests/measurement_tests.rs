@@ -2,6 +2,226 @@ use super::*;
 use crate::lists::index::work::entries;
 use crate::state::work_tests::allocation_work;
 
+#[cfg(not(any(exact_host_appkit, exact_core_no_std)))]
+#[test]
+fn quiet_steps_keep_the_reader_and_refill_from_the_last_report() {
+    let source = r#"component App:
+  view:
+    list virtualized=true listStyle="none" height=200 width=120 estimated-item-height=40 testId="window":
+      for i in range(80) key=i:
+        view height=40
+"#;
+    for direction in [1., -1.] {
+        let start = 1400.;
+        let mut quiet = boot(source);
+        let mut every = boot(source);
+        let id = quiet.target("window").unwrap();
+        let other = every.target("window").unwrap();
+        for (s, list) in [(&mut quiet, id), (&mut every, other)] {
+            settle(s, list, start - direction * 200.);
+            settle(s, list, start);
+        }
+        // A 200-point report leaves 190 points of measured travel in front.
+        for i in 1..=16 {
+            let at = start + direction * f64::from(i) * 12.5;
+            settle(&mut every, other, at);
+            assert_eq!(quiet.move_quiet_window(id, at), i < 16);
+            if i == 16 {
+                settle(&mut quiet, id, at);
+                assert_eq!(
+                    quiet.window_quiet_interval(id),
+                    crate::lists::fixed_row_interval(start, at, 200., 3200., 40.)
+                );
+            }
+            assert_eq!(quiet.window_position(id), every.window_position(other));
+            assert_eq!(
+                quiet.observed_window_position(id),
+                every.observed_window_position(other)
+            );
+            let visible = |s: &Session, list| {
+                mounted_rows(s, list)
+                    .into_iter()
+                    .filter(|&i| {
+                        let top = i as f64 * 40.;
+                        top < at + 200. && top + 40. > at
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(visible(&quiet, id), visible(&every, other));
+        }
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_core_no_std)))]
+#[test]
+fn resizing_after_quiet_travel_matches_reporting_every_step() {
+    let source = r#"component App:
+  view:
+    list virtualized=true listStyle="none" height="100%" width=120 estimated-item-height=40 testId="window":
+      for i in range(80) key=i:
+        view height=40
+"#;
+    let plan = contract::compile(source).unwrap();
+    for height in [200, 320, 40] {
+        let resize = |quiet| {
+            let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 250 * 64)).unwrap();
+            drain(&mut s);
+            let id = s.target("window").unwrap();
+            settle(&mut s, id, 1200.);
+            settle(&mut s, id, 1400.);
+            // The final resize makes the 150 points of travel exceed three viewports.
+            for at in [1450., 1500., 1550.] {
+                if quiet {
+                    assert!(s.move_quiet_window(id, at));
+                } else {
+                    settle(&mut s, id, at);
+                }
+            }
+            s.resize_roots(&[id], Constraints::new(120 * 64, height * 64))
+                .unwrap();
+            let (at, target) = s.window_preparation(id).unwrap();
+            assert_eq!(at, 1550.);
+            let frame = s.measure_window(id, at, target).unwrap();
+            assert_eq!(s.list(id).unwrap().quiet_origin, None);
+            if !frame.measured {
+                assert!(s.measure_window(id, at, target).unwrap().measured);
+            }
+            (mounted_rows(&s, id), s.window_quiet_interval(id))
+        };
+        assert_eq!(resize(true), resize(false), "height {height}");
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_nearest_reveal_keeps_the_clip_covered_when_selection_reverses() {
+    let mut s = boot(
+        r#"component App:
+  state selected = 0
+  action select(i: number):
+    selected = i
+  view:
+    list id="threads" testId="threads" listStyle="none" virtualized=true estimated-item-height=20 height=196 width=120:
+      for i in range(80) key=i:
+        view height=20 background-color=(i == selected ? "blue" : "white")
+"#,
+    );
+    let id = s.target("threads").unwrap();
+    settle(&mut s, id, 0.);
+    // Repainting each selection invalidates row measurements. AppKit can
+    // move down inside the quiet interval without reporting its position.
+    for row in (1..=30).chain((22..30).rev()) {
+        let key = Value::Number(f64::from(row));
+        s.action(ActionsId(0), core::slice::from_ref(&key)).unwrap();
+        s.reveal_row("threads", &key, "nearest", None, None, false)
+            .unwrap()
+            .unwrap();
+        drain(&mut s);
+    }
+    // Row 30 leaves the clip at 424..620. Moving back to row 22 keeps
+    // that clip in place, including the bottom of row 21.
+    let mounted = mounted_rows(&s, id);
+    assert!((21..=30).all(|i| mounted.contains(&i)), "{mounted:?}");
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_nearest_reveal_preserves_the_reader_across_inbox_edits() {
+    let mut s = boot(
+        r#"component App:
+  state selected = 0
+  state inset = 120
+  state delivered = 0
+  derive rows = range(80).map(i => i - delivered)
+  action select(i: number, top: number, count: number):
+    selected = i
+    inset = top
+    delivered = count
+  view:
+    list id="threads" testId="threads" listStyle="none" virtualized=true estimated-item-height=20 height=196 width=120 box-sizing="border-box" padding-top=inset:
+      for i in rows key=i:
+        view height=20 background-color=(i == selected ? "blue" : "white")
+"#,
+    );
+    let id = s.target("threads").unwrap();
+    let select = |s: &mut Session, key, padding, delivered| {
+        let args = [key, padding, delivered].map(Value::Number);
+        s.action(ActionsId(0), &args).unwrap();
+        s.reveal_row("threads", &args[0], "nearest", None, None, false)
+            .unwrap()
+            .unwrap();
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        drain(s);
+        let mounted = mounted_rows(s, id);
+        assert!((17..=27).all(|i| mounted.contains(&i)), "{mounted:?}");
+    };
+    settle(&mut s, id, 544.);
+    s.publish_list(id, PLACEMENT_PIXEL, false);
+    // AppKit can move to 470 without a report. Its clip spans 350..546
+    // in row coordinates, including part of rows 17 and 27.
+    let (lo, hi) = s.window_quiet_interval(id).unwrap();
+    assert!((lo..=hi).contains(&470.));
+    select(&mut s, 22., 120., 0.);
+    let at = s.report_list(id, 470., 1524., false, PLACEMENT_PIXEL);
+    settle(&mut s, id, at);
+    // Reducing the padding preserves the reading row. An explicit reveal
+    // then cancels the anchor movement from ten new rows above it.
+    select(&mut s, 20., 40., 0.);
+    assert_eq!(s.window_position(id).unwrap().0, 390.);
+    select(&mut s, 16., 40., 10.);
+    assert_eq!(s.list_request(id), None);
+    assert_eq!(s.window_position(id).unwrap().0, 390.);
+}
+
+#[test]
+fn a_keyed_reveal_counts_prepended_heights_once() {
+    let source = r#"component App:
+  state start = 10
+  state height = 60
+  action prepend(count: number):
+    start = start - count
+  action grow:
+    height = 70
+  view:
+    list id="chat" testId="chat" listStyle="none" virtualized=true estimated-item-height=40 height=160 width=120:
+      for i in range(20).slice(start, 20) key=i:
+        view height=(i == 9 ? height : 40)
+"#;
+    // Two new rows leave the target mounted. Ten require a new window.
+    for (count, top) in [(2., 100.), (10., 420.)] {
+        let mut s = boot(source);
+        let id = s.target("chat").unwrap();
+        settle(&mut s, id, 0.);
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        s.action(ActionsId(0), &[Value::Number(count)]).unwrap();
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        let (row, _) = s
+            .reveal_row("chat", &Value::Number(10.), ["start"; 2], None, None, false)
+            .unwrap()
+            .unwrap();
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        assert_eq!(f64::from(s.core().reader_frame(row).unwrap()[1]), top);
+        let maximum = top + 10. * 40. - 160.;
+        let at = s.report_list(id, top, maximum, false, PLACEMENT_PIXEL);
+        settle(&mut s, id, at);
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        assert_eq!(s.list_request(id), None, "prepended {count} rows");
+        assert_eq!(s.window_position(id), Some((top, maximum)));
+
+        // A later change above the reader still needs an anchor correction.
+        s.action(ActionsId(1), &[]).unwrap();
+        settle(&mut s, id, top);
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        assert_eq!(s.window_position(id), Some((top + 10., maximum + 10.)));
+        if PLACES {
+            assert_eq!(
+                s.list_request(id).unwrap().payload,
+                crate::PlacementPayload::Delta { run: 1, total: 10. }
+            );
+        }
+    }
+}
+
 #[test]
 fn matching_measurements_leave_mounted_keys_alone() {
     let measure = |len| {
@@ -62,6 +282,29 @@ fn matching_measurements_leave_mounted_keys_alone() {
 }
 
 #[test]
+fn a_short_list_retries_only_the_refused_edge() {
+    use EventKind::{Reachend, Reachstart};
+    let mut s = boot(
+        r#"component App
+  state seen = false
+  action reached
+    seen = true
+  view
+    list listStyle="none" virtualized=true estimated-item-height=20 height=96 width=120 reachstart=reached reachend=reached testId="window"
+      for i in range(3) key=i
+        view height=20
+"#,
+    );
+    let id = s.target("window").unwrap();
+    for edge in [Reachstart, Reachend] {
+        assert_eq!(s.report_window(id, 0.).unwrap().edge, Some(edge));
+        s.rearm_window(id, edge);
+        assert_eq!(s.report_window(id, 0.).unwrap().edge, Some(edge));
+    }
+    assert_eq!(s.report_window(id, 0.).unwrap().edge, None);
+}
+
+#[test]
 fn a_small_step_can_cross_a_reach_margin_without_changing_rows() {
     let mut s = boot(
         r#"component App
@@ -77,13 +320,20 @@ fn a_small_step_can_cross_a_reach_margin_without_changing_rows() {
     let id = s.target("window").unwrap();
     settle(&mut s, id, 22.25);
     let held = mounted_rows(&s, id);
-    assert!(s.report_window(id, 21.75).unwrap().reached_start);
-    assert!(!s.report_window(id, 21.75).unwrap().reached_start);
-    assert!(!s.measure_window(id, 21.75, false).unwrap().reached_start);
-    assert!(!s.report_window(id, 21.75).unwrap().reached_start);
-    assert!(!s.measure_window(id, 22.25, false).unwrap().reached_start);
-    assert!(!s.measure_window(id, 21.75, false).unwrap().reached_start);
-    assert!(s.report_window(id, 21.75).unwrap().reached_start);
+    let prepare = crate::lists::WindowTarget::Prepare(None);
+    assert_eq!(
+        s.report_window(id, 21.75).unwrap().edge,
+        Some(EventKind::Reachstart)
+    );
+    assert_eq!(s.report_window(id, 21.75).unwrap().edge, None);
+    assert_eq!(s.measure_window(id, 21.75, prepare).unwrap().edge, None);
+    assert_eq!(s.report_window(id, 21.75).unwrap().edge, None);
+    assert_eq!(s.measure_window(id, 22.25, prepare).unwrap().edge, None);
+    assert_eq!(s.measure_window(id, 21.75, prepare).unwrap().edge, None);
+    assert_eq!(
+        s.report_window(id, 21.75).unwrap().edge,
+        Some(EventKind::Reachstart)
+    );
     assert_eq!(mounted_rows(&s, id), held);
     assert!(s.take_revision().is_none());
 }
@@ -167,7 +417,7 @@ component Row
 }
 
 #[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
-fn uikit_list(source: &str, height: i32) -> (Session, SlotId) {
+pub(super) fn uikit_list(source: &str, height: i32) -> (Session, SlotId) {
     let plan = contract::compile(source).unwrap();
     let s = crate::boot_selected(
         &plan,
@@ -180,6 +430,161 @@ fn uikit_list(source: &str, height: i32) -> (Session, SlotId) {
     .unwrap();
     let id = s.target("window").unwrap();
     (s, id)
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_prepares_rows_exposed_by_a_shorter_header_without_scrolling() {
+    for count in [1, 30] {
+        let (mut s, id) = uikit_list(
+            &format!(
+                r#"component App:
+  state count = {count}
+  state header = 1500
+  state selected = false
+  action select:
+    selected = !selected
+  action load:
+    header = 40
+    count = 30
+  view:
+    list virtualized=true listStyle="none" height=640 width=120 estimated-item-height=120 testId="window":
+      for i in range(count) key=i:
+        view height=(i == 0 ? header : 120) background-color=(selected ? "blue" : "white")
+"#
+            ),
+            640,
+        );
+        settle(&mut s, id, 0.);
+        assert!(!mounted_rows(&s, id).contains(&5));
+        s.action(ActionsId(1), &[]).unwrap();
+        if count == 30 {
+            // A repaint in the same revision must preserve the height change.
+            s.action(ActionsId(0), &[]).unwrap();
+        }
+        if let Some((at, target)) = s.window_preparation(id) {
+            s.measure_window(id, at, target).unwrap();
+        }
+        // The header and five rows now fill the 640-point viewport.
+        let rows = mounted_rows(&s, id);
+        assert!(
+            rows.starts_with(&[0, 1, 2, 3, 4, 5]),
+            "initial count {count}, mounted after load {rows:?}"
+        );
+        assert!(!rows.contains(&29));
+        assert!(s.window_preparation(id).is_none());
+        drain(&mut s);
+        s.action(ActionsId(0), &[]).unwrap();
+        assert!(s.window_remeasures(id));
+        assert!(
+            s.window_preparation(id).is_none(),
+            "only the colour changed"
+        );
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_skips_measurement_when_a_zero_height_row_keeps_its_height() {
+    let (mut s, id) = uikit_list(
+        r#"component App:
+  state selected = false
+  state label = "old"
+  action repaint:
+    selected = !selected
+  action rename:
+    label = "new"
+  view:
+    list virtualized=true listStyle="none" height=640 width=120 estimated-item-height=88 testId="window":
+      for i in range(50) key=i:
+        view height=(i == 2 ? 0 : 88) background-color=(selected ? "blue" : "white"):
+          text label
+"#,
+        640,
+    );
+    settle(&mut s, id, 0.);
+    assert_eq!(s.list(id).unwrap().index.borrow().height(2), Some(0.));
+    for action in [0, 0, 0, 0, 0, 1] {
+        s.action(ActionsId(action), &[]).unwrap();
+        assert!(s.core().has_revision());
+        assert!(s.window_preparation(id).is_none());
+        drain(&mut s);
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_skips_measurement_when_repainting_appended_rows_with_estimates() {
+    let (mut s, id) = uikit_list(
+        r#"component App:
+  state count = 4
+  state selected = false
+  action append:
+    count = 50
+  action repaint:
+    selected = true
+  view:
+    list virtualized=true listStyle="none" height=640 width=120 estimated-item-height=120 testId="window":
+      for i in range(count) key=i:
+        view height=88 background-color=(selected ? "blue" : "white")
+"#,
+        640,
+    );
+    settle(&mut s, id, 0.);
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.window_preparation(id).is_none());
+    drain(&mut s);
+    assert!(mounted_rows(&s, id).contains(&4));
+    assert_eq!(s.list(id).unwrap().index.borrow().height(4), Some(120.));
+    s.action(ActionsId(1), &[]).unwrap();
+    assert!(s.window_remeasures(id));
+    assert!(s.window_preparation(id).is_none());
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn a_loaded_picture_is_measured_before_publication_only_above_the_reader() {
+    let source = r#"component App:
+  view:
+    list virtualized=true listStyle="none" height=200 width=120 estimated-item-height=40 testId="window":
+      for i in range(80) key=i:
+        column min-height=40 align-items="flex-start":
+          image `https://door.example/${i}.png` testId=`picture-${i}`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut links = crate::DYNAMIC.in_column(crate::StyleColumn::Ios);
+    links.property_mask |= crate::IMAGES;
+    // Rows 10 to 14 are visible at 400 points.
+    for (at, row, height, measures) in [
+        (400., 8, 100., true),
+        (400., 9, 100., true),
+        (400., 8, 30., false),
+        (400., 10, 100., false),
+        (400., 12, 100., false),
+        (400., 16, 100., false),
+        (0., 0, 100., false),
+        (0., 2, 100., false),
+    ] {
+        let mut s = crate::boot_selected(
+            &plan,
+            1,
+            Constraints::new(120 * 64, 200 * 64),
+            "/",
+            0.,
+            links,
+        )
+        .unwrap();
+        let id = s.target("window").unwrap();
+        settle(&mut s, id, at);
+        let picture = s.target(&format!("picture-{row}")).unwrap();
+        s.set_intrinsic_sizes([(picture, Some((60., height)))].into_iter())
+            .unwrap();
+        assert_eq!(
+            s.window_preparation(id).is_some(),
+            measures,
+            "a picture of {height} points in row {row} at {at}"
+        );
+    }
 }
 
 #[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
@@ -201,6 +606,8 @@ fn uikit_keeps_mounted_cards_for_the_return_from_either_edge() {
         "reachend=replace",
         "scrollFollowEnd=true",
     ] {
+        // A taller card would wait for the next one to enter.
+        let source = source.replace("height=72", "height=30");
         let (mut s, id) = uikit_list(
             &source.replace("listStyle", &format!("{option} listStyle")),
             96,
@@ -208,14 +615,14 @@ fn uikit_keeps_mounted_cards_for_the_return_from_either_edge() {
         for at in [0., 36., 0.] {
             settle(&mut s, id, at);
         }
-        assert_eq!(mounted_rows(&s, id), [0, 1, 2], "{option}");
+        assert_eq!(mounted_rows(&s, id), [0, 1, 2, 3, 4, 5, 6], "{option}");
     }
     for (edge, direction, first) in [(0., 1., 0), (768., -1., 8)] {
         let (mut s, id) = uikit_list(source, 96);
         settle(&mut s, id, edge);
         assert_eq!(mounted_rows(&s, id).len(), 3, "no extra cards on opening");
         let quiet = s.window_quiet_interval(id).unwrap();
-        let back = edge + direction * 36.;
+        let back = edge + direction * 30.;
         settle(&mut s, id, back);
         assert_eq!(mounted_rows(&s, id), (first..first + 4).collect::<Vec<_>>());
         let slots = |s: &Session| {
@@ -235,6 +642,9 @@ fn uikit_keeps_mounted_cards_for_the_return_from_either_edge() {
             }
             assert_eq!(s.window_position(id), Some((at, 768.)));
         }
+        assert!(s.move_quiet_window(id, back));
+        assert_eq!(s.window_quiet_interval(id), Some(quiet));
+        assert!(s.move_quiet_window(id, edge));
         s.action(exact_plan::ActionsId(0), &[]).unwrap();
         drain(&mut s);
         assert_eq!(
@@ -260,8 +670,8 @@ fn uikit_crossing_a_tall_card_keeps_the_previous_card_for_the_next_report() {
     }
     assert_eq!(mounted_rows(&s, id), [0, 1, 2, 3]);
     let card = s.target("card-2").unwrap();
-    // A series of 80-point steps can stay quiet for more than three viewports.
-    assert!(s.window_quiet_interval(id).unwrap().1 >= 5520.);
+    // The rest of the last card is no quiet distance.
+    assert_eq!(s.window_quiet_interval(id).unwrap().1, 2360.);
     settle(&mut s, id, 5600.);
     assert_eq!(mounted_rows(&s, id), [2, 3]);
     assert!(s.window_quiet_interval(id).is_none());
@@ -270,4 +680,351 @@ fn uikit_crossing_a_tall_card_keeps_the_previous_card_for_the_next_report() {
     assert_eq!(s.target("card-2"), Some(card));
     settle(&mut s, id, 16000.);
     assert_eq!(mounted_rows(&s, id), [8, 9]);
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_quiet_steps_gradually_reduce_the_fling_buffer() {
+    let source = r#"component App:
+  view:
+    list virtualized=true listStyle="none" height=800 width=120 estimated-item-height=65 testId="window":
+      for i in range(82) key=i:
+        view height=65
+"#;
+    for (start, direction, step, buffer) in [
+        (0., 1., 800., 1200.),
+        (4530., -1., 800., 1200.),
+        (0., 1., 1440., 1944.),
+        (4530., -1., 1440., 1944.),
+        (0., 1., 1600., 2160.),
+        (4530., -1., 1600., 2160.),
+    ] {
+        let (mut s, id) = uikit_list(source, 800);
+        settle(&mut s, id, start);
+        settle(&mut s, id, start + direction * step);
+        // Count rows from the starting edge so the same bounds apply both ways.
+        let front = |s: &Session| {
+            let rows = mounted_rows(s, id);
+            if direction > 0. {
+                rows.last().unwrap() + 1
+            } else {
+                82 - rows[0]
+            }
+        };
+        let mut edge = front(&s);
+        let mut travel = step;
+        let lead = |edge: usize, travel| (edge * 65) as f64 - travel - 800.;
+        assert!((buffer..buffer + 65.).contains(&lead(edge, travel)));
+
+        // UIKit skips small steps inside the quiet interval.
+        let mut reports = 0;
+        let interval = |s: &Session| {
+            let (lo, hi) = s.window_quiet_interval(id).unwrap();
+            s.window_coast_interval(id)
+                .map_or((lo, hi), |(a, b)| (lo.max(a), hi.min(b)))
+        };
+        let mut quiet = interval(&s);
+        for _ in 0..64 {
+            travel += 32.;
+            let at = start + direction * travel;
+            if !(quiet.0..=quiet.1).contains(&at) {
+                settle(&mut s, id, at);
+                reports += 1;
+                quiet = interval(&s);
+                let next = front(&s);
+                assert!(
+                    (edge..=edge + 6).contains(&next),
+                    "at {at}, edge {edge} to {next}"
+                );
+                edge = next;
+            }
+            assert!(lead(edge, travel) >= 520., "lost the refill guard at {at}");
+        }
+        assert!(lead(edge, travel) < 865., "still carrying the fling buffer");
+        assert!(reports <= 7, "{reports} reports for 64 steps");
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_only_shortens_quiet_travel_for_small_rows_without_a_scroll_handler() {
+    let source = r#"component App
+  state position = 0
+  action moved(x: number, y: number)
+    position = y
+  view
+    list virtualized=true listStyle="none" height=800 width=120 estimated-item-height=280 testId="window"
+      for i in range(82) key=i
+        view height=280
+"#;
+    // At 280 points a row just fits the ordinary quiet distance.
+    for (height, limit) in [("280", Some(1220.)), ("281", None)] {
+        let (mut s, id) = uikit_list(&source.replace("280", height), 800);
+        settle(&mut s, id, 0.);
+        settle(&mut s, id, 800.);
+        assert_eq!(s.window_coast_interval(id).map(|q| q.1), limit, "{height}");
+    }
+    let source = source
+        .replace("280", "65")
+        .replace("listStyle", "scroll=moved listStyle");
+    let (mut s, id) = uikit_list(&source, 800);
+    settle(&mut s, id, 0.);
+    settle(&mut s, id, 1600.);
+    assert_eq!(s.window_quiet_interval(id), None);
+    assert_eq!(mounted_rows(&s, id).last(), Some(&70));
+    settle(&mut s, id, 1632.);
+    assert_eq!(mounted_rows(&s, id).last(), Some(&49));
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_does_not_refill_a_retained_end_early() {
+    let source = r#"component App
+  view
+    list virtualized=true listStyle="none" height=800 width=120 estimated-item-height=65 testId="window"
+      for i in range(36) key=i
+        view height=65
+"#;
+    for (start, at, expected) in [
+        (0., 400., (f64::NEG_INFINITY, 825.)),
+        (1540., 1140., (715., f64::INFINITY)),
+    ] {
+        let (mut s, id) = uikit_list(source, 800);
+        for offset in [0., 800., start, at] {
+            settle(&mut s, id, offset);
+        }
+        assert_eq!(mounted_rows(&s, id).len(), 36);
+        assert_eq!(s.window_coast_interval(id), None);
+        assert_eq!(s.window_quiet_interval(id), Some(expected));
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn a_row_that_returns_before_publication_uses_its_new_height() {
+    let (mut s, id) = uikit_list(
+        r#"component App:
+  state away = false
+  state header = 1500
+  action move:
+    away = !away
+    header = 40
+  view:
+    list virtualized=true listStyle="none" height=640 width=120 estimated-item-height=40 testId="window":
+      for i in range(100) key=(away ? 99 - i : i):
+        view height=((away ? 99 - i : i) == 0 ? header : 40) testId=`item-${away ? 99 - i : i}`
+"#,
+        640,
+    );
+    settle(&mut s, id, 0.);
+    let height = |s: &Session| s.list(id).unwrap().index.borrow().total_height();
+    assert_eq!(height(&s), 5460.);
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.target("item-0").is_none());
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.target("item-0").is_some());
+    if let Some((at, target)) = s.window_preparation(id) {
+        s.measure_window(id, at, target).unwrap();
+    }
+    assert_eq!(height(&s), 4000.);
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn a_returning_row_measured_at_the_estimate_uses_its_new_height() {
+    // Each item is its key plus its height, so only the changed row is invalidated.
+    let (mut s, id) = uikit_list(
+        r#"component App:
+  state away = false
+  state first = 40
+  derive rows = range(100).map(i => away ? 99 - i : i).map(i => i * 1000 + (i == 0 ? first : 40))
+  action move:
+    away = !away
+    first = 100
+  view:
+    list virtualized=true listStyle="none" height=640 width=120 estimated-item-height=40 testId="window":
+      for row in rows key=(row - row % 1000):
+        view height=(row % 1000) testId=`item-${row - row % 1000}`
+"#,
+        640,
+    );
+    settle(&mut s, id, 0.);
+    let height = |s: &Session| s.list(id).unwrap().index.borrow().total_height();
+    assert_eq!(height(&s), 4000.);
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.target("item-0").is_none());
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.target("item-0").is_some());
+    if let Some((at, target)) = s.window_preparation(id) {
+        s.measure_window(id, at, target).unwrap();
+    }
+    assert_eq!(height(&s), 4060.);
+}
+
+#[test]
+fn a_page_at_the_start_goes_in_front_of_the_reader_and_behind_a_leading_row() {
+    let source = r#"component App
+  state first = 100
+  state leads = true
+  state asked = 0
+  action page
+    first = first - 20
+  action last
+    first = first - 20
+    leads = false
+  action drop
+    first = first + 1
+  action ask
+    asked = asked + 1
+  view
+    list listStyle="none" virtualized=true estimated-item-height=20 height=100 width=120 testId="list"
+      for i in range(50) key=(leads && i == 0 ? "status" : `${first + i - (leads ? 1 : 0)}`)
+        view height=TALL
+"#;
+    // Rows taller than their estimate are measured in a second pass.
+    for (option, height) in [("", 20.), ("reachstart=ask", 20.), ("reachstart=ask", 45.)] {
+        let source = source.replace("listStyle", &format!("{option} listStyle"));
+        let source = source.replace("TALL", &height.to_string());
+        // The leading row stays, goes with the last page, or stays while the row after it goes.
+        for (action, row) in [Some(21), Some(20), None].into_iter().enumerate() {
+            let mut s = boot(&source);
+            let id = s.target("list").unwrap();
+            settle(&mut s, id, 0.);
+            let (_, end) = s.window_position(id).unwrap();
+            s.report_list(id, 0., end, false, crate::PLACEMENT_PIXEL);
+            s.publish_list(id, crate::PLACEMENT_PIXEL, false);
+            s.action(exact_plan::ActionsId(action as u32), &[]).unwrap();
+            while let Some((at, target)) = s.list_preparation(id) {
+                s.measure_window(id, at, target).unwrap();
+            }
+            drain(&mut s);
+            let row = row.filter(|_| !option.is_empty());
+            // The reader's first row after the leading one stays where it was.
+            let index = s.list(id).unwrap().index.borrow();
+            let expected = row.map_or(0., |row| index.prefix(row).unwrap() - height);
+            let (offset, _) = s.window_position(id).unwrap();
+            assert_eq!(offset, expected, "{option} {height} action {action}");
+        }
+    }
+}
+
+const HALF_ROWS: &str = r#"component App:
+  view:
+    list virtualized=true listStyle="none" height="100%" width=120 estimated-item-height=40 testId="window":
+      for i in range(80) key=i:
+        view height="50%" testId=`item-${i}`
+"#;
+
+#[test]
+fn resizing_percentage_rows_invalidates_offscreen_measurements() {
+    let mut s = boot(HALF_ROWS);
+    let id = s.target("window").unwrap();
+    let first_measured = |s: &Session| s.list(id).unwrap().index.borrow().range_measured(0..1);
+    settle(&mut s, id, 0.);
+    settle(&mut s, id, 1600.);
+    assert!(!mounted_rows(&s, id).contains(&0));
+    assert!(first_measured(&s));
+    s.resize_roots(&[id], Constraints::new(120 * 64, 300 * 64))
+        .unwrap();
+    settle(&mut s, id, 1600.);
+    assert!(!first_measured(&s));
+    settle(&mut s, id, 0.);
+    assert_eq!(s.list(id).unwrap().index.borrow().height(0), Some(150.));
+}
+
+#[cfg(not(exact_core_no_std))]
+#[test]
+fn a_half_point_resize_ends_quiet_travel_for_percentage_rows() {
+    let mut s = boot(HALF_ROWS);
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    assert!(s.move_quiet_window(id, 1.));
+    s.resize_roots(&[id], Constraints::new(120 * 64, 250 * 64 + 32))
+        .unwrap();
+    assert!(!s.move_quiet_window(id, 2.));
+    settle(&mut s, id, 2.);
+    assert_eq!(s.list(id).unwrap().index.borrow().height(0), Some(125.25));
+    assert!(s.move_quiet_window(id, 3.));
+}
+
+#[test]
+fn percentage_rows_measure_the_margin_box_after_clamping() {
+    for (style, top, height, extent) in [
+        ("margin-bottom=8", 0, 150, 632.),
+        ("padding=12", 0, 174, 696.),
+        (r#"border-width=4 border-style="solid""#, 0, 158, 632.),
+        ("padding=12 max-height=80", 0, 104, 416.),
+        (
+            r#"padding=12 box-sizing="border-box" max-height=80"#,
+            0,
+            80,
+            320.,
+        ),
+        (
+            r#"padding=12 box-sizing="border-box" max-height=12"#,
+            0,
+            24,
+            96.,
+        ),
+        ("max-height=80", 0, 80, 320.),
+        ("min-height=160 margin-top=4", 4, 160, 656.),
+    ] {
+        let source = HALF_ROWS
+            .replace("range(80)", "range(4)")
+            .replace("view height", &format!("view {style} height"));
+        let mut s = boot(&source);
+        let id = s.target("window").unwrap();
+        s.resize_roots(&[id], Constraints::new(120 * 64, 300 * 64))
+            .unwrap();
+        settle(&mut s, id, 0.);
+        let reader = s.reader();
+        let row = reader
+            .get(s.target("item-0").unwrap())
+            .unwrap()
+            .layout
+            .unwrap()
+            .rect;
+        assert_eq!(
+            (row.y, row.height, row.width),
+            (top * 64, height * 64, 120 * 64),
+            "{style}"
+        );
+        assert_eq!(s.window_extent(id), Some(extent), "{style}");
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn percentage_rows_use_the_current_content_height_after_padding_changes() {
+    let source = HALF_ROWS
+        .replace(
+            "  view:",
+            "  state inset = 0\n  action pad:\n    inset = 50\n  view:",
+        )
+        .replace(
+            "list virtualized",
+            r#"list box-sizing="border-box" padding-bottom=inset virtualized"#,
+        );
+    let (mut s, id) = uikit_list(&source, 250);
+    settle(&mut s, id, 0.);
+    settle(&mut s, id, 1600.);
+    assert!(!mounted_rows(&s, id).contains(&0));
+    assert_eq!(s.list(id).unwrap().index.borrow().height(0), Some(125.));
+    s.action(ActionsId(0), &[]).unwrap();
+    drain(&mut s);
+    settle(&mut s, id, 1600.);
+    assert!(!s.list(id).unwrap().index.borrow().range_measured(0..1));
+    settle(&mut s, id, 0.);
+    assert_eq!(s.list(id).unwrap().index.borrow().height(0), Some(100.));
+}
+
+#[test]
+fn hidden_percentage_rows_leave_no_gap() {
+    let source = HALF_ROWS
+        .replace("range(80)", "range(4)")
+        .replace("view height", r#"view display="none" height"#);
+    let mut s = boot(&source);
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    assert_eq!(s.window_extent(id), Some(0.));
 }

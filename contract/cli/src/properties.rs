@@ -41,18 +41,26 @@ pub fn check_suggestions_path(
 pub fn load_program(
     path: &Path,
 ) -> Result<(contract_syntax::File, contract_syntax::Expanded), Vec<CompileError>> {
-    property_program(path, contract_syntax::expand)
+    let mut session = crate::CompileSession::new();
+    session.with_cx(|cx| property_program(cx, path, false, contract_syntax::expand))
 }
 
-/// Load a verification program without retaining expanded callers.
+/// Load a verification program without retaining expanded callers. It is the program that
+/// `session` compiled: the files of its target, without the arms of other platforms unless that
+/// compile took the whole program.
 pub fn load_program_for_verification(
+    session: &mut crate::CompileSession,
     path: &Path,
 ) -> Result<(contract_syntax::File, contract_syntax::Expanded), Vec<CompileError>> {
-    property_program(path, contract_syntax::inline::expand_for_verification)
+    let expand = contract_syntax::inline::expand_for_verification;
+    let whole = session.took_whole;
+    session.with_cx(|cx| property_program(cx, path, whole, expand))
 }
 
 fn property_program(
+    cx: &mut crate::cx::CompileCx<'_>,
     path: &Path,
+    whole: bool,
     expand: fn(
         &contract_syntax::File,
     ) -> Result<contract_syntax::Expanded, contract_syntax::SyntaxError>,
@@ -62,10 +70,15 @@ fn property_program(
     // (`docs/agent-pitfalls.md`); the device runner passes the test file as typed.
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = canonical.as_path();
-    let src = crate::read_source(path)?;
+    let src = crate::read_source_in(cx, path)?;
     let root = path.parent().unwrap_or_else(|| Path::new("."));
-    let (file, sources) = crate::sources::load(path, &src, root)?;
+    let (mut file, mut sources) = crate::sources::load_in(cx, path, &src, root)?;
     contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
+    if let Some(mut selected) = sources.selected.take().filter(|_| !whole) {
+        let strings = crate::strings::load_in(root, path, cx.policy.as_mut())?;
+        crate::lowered::infer_selected_types(&mut selected, &file, strings);
+        file = *selected;
+    }
     let expanded = expand(&file).map_err(|e| sources.resolve(e.into()))?;
     Ok((file, expanded))
 }
@@ -77,7 +90,19 @@ fn property_program(
 /// The file's top-level launch lines lead each test's steps, unless the test
 /// names the same fact itself.
 pub fn tests(src: &str) -> Result<Vec<TestDecl>, CompileError> {
-    let file = contract_syntax::parse(src)?;
+    launched(contract_syntax::parse(src)?)
+}
+
+/// [`tests`] to run against the app whose entry is `entry`: `{env:NAME}` in a request
+/// address is the API base that the app's own `url` would read.
+pub fn app_tests(src: &str, entry: &Path) -> Result<Vec<TestDecl>, CompileError> {
+    let mut file = contract_syntax::parse(src)?;
+    let root = crate::app_root(entry).map_err(|mut errors| errors.remove(0))?;
+    crate::sources::resolve_test_addresses(&mut file, &root)?;
+    launched(file)
+}
+
+fn launched(file: contract_syntax::File) -> Result<Vec<TestDecl>, CompileError> {
     contract_lower::check_collection_port(&file)?;
     Ok(file
         .tests
@@ -107,10 +132,10 @@ pub fn standalone_root(src: &str) -> Result<Option<String>, CompileError> {
     let Some(root) = file.components.first() else {
         return Ok(None);
     };
-    let Some(first) = root.props.first() else {
+    let props: Vec<String> = file.prop_names(root).map(|p| format!("`{p}`")).collect();
+    if props.is_empty() {
         return Ok(Some(root.name.clone()));
-    };
-    let props: Vec<String> = root.props.iter().map(|p| format!("`{}`", p.name)).collect();
+    }
     Err(CompileError {
         pass: "analyze",
         id: "analyze-root-props".into(),
@@ -119,7 +144,7 @@ pub fn standalone_root(src: &str) -> Result<Option<String>, CompileError> {
             root.name,
             props.join(", ")
         ),
-        span: first.span,
+        span: root.props.first().map_or(root.span, |p| p.span),
         file: None,
         related: Box::new([]),
     })

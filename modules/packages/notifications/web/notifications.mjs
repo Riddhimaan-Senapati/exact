@@ -234,7 +234,7 @@ export function createNotificationsSession({
     timers.set(reminder.id, { handle, repeating: false });
   };
 
-  const scheduleLocal = async (reminder) => {
+  const scheduleLocal = async (reminder, signal) => {
     ensureAlive();
     if (!reminder || typeof reminder.id !== "string" || reminder.id.length === 0 || reminder.id.length > 128) {
       throw new Error("invalid id: reminder id must be 1..=128 chars");
@@ -252,8 +252,19 @@ export function createNotificationsSession({
       reminder.tapUrl != null
         ? validateTapUrl(reminder.tapUrl, { allowedSchemes, allowedOrigins })
         : null;
+    if (reminder.body != null &&
+        (typeof reminder.body !== "string" || new TextEncoder().encode(reminder.body).length > 4096)) {
+      throw new Error("invalid body: expected at most 4096 UTF-8 bytes");
+    }
     const normalized = { ...reminder, tapUrl };
     requireShowable();
+    if (normalized.requestPermission === true && notificationCtor?.permission === "default" &&
+        typeof notificationCtor.requestPermission === "function" &&
+        globalThis.navigator?.userActivation?.isActive !== false && !globalThis.document?.hidden) {
+      await notificationCtor.requestPermission();
+      ensureAlive();
+      signal?.throwIfAborted();
+    }
     requireGranted();
     clearTimer(reminder.id);
     const prev = active.get(reminder.id);
@@ -397,7 +408,7 @@ export function implementation(context = {}) {
     },
   });
   return {
-    scheduleLocal: (args) => session.scheduleLocal(args),
+    scheduleLocal: (args, signal) => session.scheduleLocal(args, signal),
     cancelLocal: ({ id } = {}) => session.cancelLocal(id),
     // Routes a tap the page's service worker forwarded from `notificationclick`.
     dispatchTap: ({ id, actionId = "default" } = {}) => session.dispatchTap(id, actionId),

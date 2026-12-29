@@ -5,9 +5,9 @@ mod common;
 
 use common::*;
 use exact_game_core::{data, Sim};
-use exact_game_native::{held, Command, Event, Note, Options};
+use exact_game_native::{held, Command, Event, Note, Options, Run};
 use exact_game_native_sound::{
-    consumer, Count, Counts, Event as Counted, Format, Recorder, Seed, Sound, SLOTS,
+    consumer, Count, Counts, Event as Counted, Format, Heard, Recorder, Seed, Sound, HELD, SLOTS,
 };
 use exact_game_session::Unread;
 use exact_game_web::Session as Shell;
@@ -26,19 +26,21 @@ fn refused(check: Check, why: &str) {
 
 // 1. The same samples as the browser's player and the offline mixer.
 
+fn sounding() -> Options<Sounding> {
+    Options {
+        title: "Sounding",
+        start: start().consumer(|run, reader| consumer(&sounds(), run, reader)),
+        bindings: None,
+        size: [160.0, 120.0],
+    }
+}
+
 /// A held run of the sounding game's 600 ticks writes the digest the browser's
 /// held check pins, which the offline mixer renders.
 #[test]
 fn one_a_held_run_writes_the_digest_the_browser_pins() -> Check {
-    let start = start().consumer(|run, reader| consumer(&sounds(), run, reader));
-    let options = Options {
-        title: "Sounding",
-        start,
-        bindings: None,
-        size: [160.0, 120.0],
-    };
     let command = Command::parse(["--held", "--ticks", "600", "--hash"].map(String::from))?;
-    let (mut world, drawn) = held::run(&options, &command)?;
+    let (mut world, drawn) = held::run(&sounding(), &command)?;
     let out = held::write(&command, &mut world, &drawn)?;
     let pinned = include_str!("../../../web/sounding/tests/pin.txt").trim();
     let line = format!("sound {pinned} 480000 frames at 48000 Hz");
@@ -46,6 +48,69 @@ fn one_a_held_run_writes_the_digest_the_browser_pins() -> Check {
         out.lines().nth(1) == Some(&line[..]),
         "the held run wrote {out:?}, not {line:?}"
     );
+    Ok(())
+}
+
+/// `--hash` counts the frames of the tick a run from a save repeats.
+#[test]
+fn one_a_held_run_from_a_save_reports_the_repeated_tick_in_its_frames() -> Check {
+    let mut world = world()?;
+    world.session.advance(20)?;
+    let save = world.session.save()?;
+    let path = std::env::temp_dir().join(format!("exact-heard-{}.save", std::process::id()));
+    std::fs::write(&path, save).map_err(|e| e.to_string())?;
+    let command = Command {
+        held: true,
+        hash: true,
+        ticks: 2,
+        load: Some(path.clone()),
+        ..Command::default()
+    };
+    let ran = held::run(&sounding(), &command);
+    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    let (mut world, drawn) = ran?;
+    let out = held::write(&command, &mut world, &drawn)?;
+    ensure!(
+        world.sim().tick().0 == 22 && out.ends_with(" 2400 frames at 48000 Hz\n"),
+        "two ticks from tick 20 wrote {out:?}"
+    );
+    Ok(())
+}
+
+/// Each cloned start makes one held consumer on its own recorder.
+#[test]
+fn one_each_held_run_is_heard_on_the_recorder_its_start_captured() -> Check {
+    let runs = [3, 5].map(|ticks| {
+        let recorder = Recorder::new(Some(HELD));
+        recorder.tape().keep = true;
+        let (made, calls) = mpsc::channel();
+        let captured = recorder.clone();
+        let mut options = sounding();
+        let start = options.start.consumer(move |run, reader| {
+            made.send(run).unwrap();
+            Box::new(Heard::held(&sounds(), reader, captured.clone()))
+        });
+        options.start = start.clone();
+        (ticks, recorder, calls, options)
+    });
+    for (ticks, _, _, options) in &runs {
+        let command = Command {
+            held: true,
+            ticks: *ticks,
+            ..Command::default()
+        };
+        held::run(options, &command)?;
+    }
+    for (ticks, recorder, calls, options) in runs {
+        drop(options);
+        assert_eq!(calls.try_recv(), Ok(Run::Held));
+        assert_eq!(calls.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        let samples = recorder.tape().kept.len() as u64;
+        ensure!(
+            samples == ticks * 800 * u64::from(HELD.channels),
+            "a run of {ticks} ticks recorded {samples} samples"
+        );
+    }
     Ok(())
 }
 
@@ -93,7 +158,7 @@ fn same(format: Format, seed: Option<Seed>) -> Check {
     let mut differ = 0;
     for (device, lr) in handed
         .chunks_exact(channels)
-        .zip(expected.samples.chunks_exact(2))
+        .zip(expected.samples.as_chunks::<2>().0)
     {
         let (l, r) = (lr[0], lr[1]);
         let same = match device {
@@ -636,4 +701,55 @@ fn master_volume_follows_one_session_across_suspend_and_reopen() -> Check {
 #[test]
 fn seeded_stale_master_on_resume_is_refused() {
     refused(master_output(true), "resume sample");
+}
+
+#[cfg(feature = "music")]
+#[test]
+fn music_keeps_its_cursor_across_a_route_change() -> Check {
+    let mut world = world()?;
+    let reader = world.reader();
+    let recorder = Recorder::new(Some(stereo(96_000)));
+    let heard = heard_by(reader.clone(), &recorder, false).with_music(track());
+    world.consume(reader, Box::new(heard));
+    world.turn(PERIOD)?;
+    assert!(recorder.call(65, &mut |out| {
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[2], out[4] * 0.5);
+        assert!(out[62] > 0.05);
+    }));
+    recorder.lose(Some(stereo(44_100)));
+    world.turn(PERIOD * 2)?;
+    assert!(recorder.call(32, &mut |out| {
+        let mut reference = exact_game_audio_player::Player::new(48_000, 60, 2, false);
+        track().render(&mut reference, 34);
+        let [a, b] = [reference.output[32], reference.output[33]];
+        assert_ne!(a, b);
+        assert_eq!(out[0], a + (b - a) * 0.5);
+        assert_eq!(out[0], out[1]);
+    }));
+    Ok(())
+}
+
+#[cfg(feature = "music")]
+#[test]
+fn music_opens_silently_in_a_paused_world() -> Check {
+    use exact_game_core::{InputEvent, InputKind, Player, Tick};
+    let mut world = world()?;
+    let reader = world.reader();
+    let recorder = Recorder::new(Some(stereo(48_000)));
+    let heard = heard_by(reader.clone(), &recorder, false).with_music(track());
+    world.consume(reader, Box::new(heard));
+    world.session.input(InputEvent {
+        at: Tick(0),
+        player: Player(0),
+        kind: InputKind::Arguments(data::encode(&Args {
+            paused: true,
+            ..Args::default()
+        })),
+    })?;
+    world.session.advance(1)?;
+    world.turn(PERIOD)?;
+    assert!(world.sim().is_paused());
+    assert!(recorder.call(64, &mut |out| assert!(out.iter().all(|&x| x == 0.0))));
+    Ok(())
 }

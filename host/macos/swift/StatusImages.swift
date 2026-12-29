@@ -14,10 +14,8 @@ func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> 
     let source: ExactSceneImageSource? = snapshot.row(child, .imagesource)
     let image: NSImage?
     if source?.kind == 2 {
-      let name = stringBytes {
-        exact_snapshot_side_text(snapshot.raw, SceneTable.imagesource.rawValue, UInt64(child), $0)
-      }
-      image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.copy() as? NSImage
+      let name = snapshot.sideText(child, .imagesource)
+      image = macMenuSymbol(name)
     } else if let view = host.views[child] as? SceneImageView, let bitmap = view.currentImage {
       let scale = 18 / CGFloat(max(bitmap.width, bitmap.height))
       image = NSImage(
@@ -39,17 +37,17 @@ func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> 
 private func statusVector(_ view: NSView) -> NSImage? {
   let size = view.bounds.size
   guard size.width > 0, size.height > 0, let layer = view.layer,
-    let context = CGContext(
-      data: nil, width: 36, height: 36, bitsPerComponent: 8,
-      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    let context = macBitmapContext(36, 36)
   else { return nil }
   view.layoutSubtreeIfNeeded()
+  drawMacVector(view)
   let scale = 36 / max(size.width, size.height)
   context.translateBy(x: 18, y: 18)
   context.scaleBy(x: scale, y: -scale)
   context.translateBy(x: -size.width / 2, y: -size.height / 2)
   layer.render(in: context)
+  // The source button is hidden, so its image keeps no layers.
+  if view.isHiddenOrHasHiddenAncestor { (view as? SceneDrawingView)?.clearDisplay() }
   guard let bitmap = context.makeImage() else { return nil }
   return NSImage(cgImage: bitmap, size: NSSize(width: 18, height: 18))
 }

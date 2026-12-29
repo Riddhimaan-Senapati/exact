@@ -182,7 +182,8 @@ class ImageDiskCache(
         // Sweep on the first write of each instance so short launches enforce the disk budget,
         // then every 32nd write thereafter.
         if (writeCount == 1 || writeCount % 32 == 0) {
-            evictIfNeeded()
+            val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".exic") } ?: return
+            evictIfNeeded(files, maxBytes)
         }
     }
 
@@ -206,30 +207,30 @@ class ImageDiskCache(
         }
     }
 
-    private fun evictIfNeeded() {
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".exic") } ?: return
-        var total = 0L
-        for (f in files) {
-            total = saturatingAdd(total, f.length().coerceAtLeast(0L))
-        }
-        if (total <= maxBytes) return
-        val target = (maxBytes / 5L) * 4L + ((maxBytes % 5L) * 4L) / 5L
-        files.sortWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
-        for (f in files) {
-            if (total <= target) break
-            val len = f.length().coerceAtLeast(0L)
-            if (f.delete()) {
-                total = (total - len).coerceAtLeast(0L)
-            }
-        }
-    }
-
     private fun entryFile(url: String): File = File(dir, "${sha256Hex(url)}.exic")
 
     companion object {
         private const val MAGIC = 0x43495845 // EXIC, little endian
         private const val VERSION: Short = 1
         private const val MAX_DELTA_SECONDS = Long.MAX_VALUE / 1000L
+
+        internal fun evictIfNeeded(files: Array<File>, maxBytes: Long) {
+            var total = 0L
+            for (f in files) {
+                total = saturatingAdd(total, f.length().coerceAtLeast(0L))
+            }
+            if (total <= maxBytes) return
+            val target = (maxBytes / 5L) * 4L + ((maxBytes % 5L) * 4L) / 5L
+            val dated = Array(files.size) { i -> files[i] to files[i].lastModified() }
+            dated.sortWith(compareBy({ it.second }, { it.first.name }))
+            for ((f, _) in dated) {
+                if (total <= target) break
+                val len = f.length().coerceAtLeast(0L)
+                if (f.delete()) {
+                    total = (total - len).coerceAtLeast(0L)
+                }
+            }
+        }
 
         fun sanitizePartition(raw: String): String {
             val clean = raw.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }.take(64)
@@ -255,6 +256,11 @@ class ImageDiskCache(
             return true
         }
 
+        internal fun noStore(headers: List<Pair<String, String>>): Boolean =
+            headers.any { (name, value) ->
+                name.equals("Cache-Control", true) && value.split(',').any { it.trim().equals("no-store", true) }
+            }
+
         fun parseMeta(
             url: String,
             headers: List<Pair<String, String>>,
@@ -262,9 +268,8 @@ class ImageDiskCache(
             nowWallMs: Long,
             prior: EntryMeta? = null,
         ): EntryMeta? {
-            if (url.isEmpty() || !isSafeExicField(url)) return null
+            if (url.isEmpty() || !isSafeExicField(url) || noStore(headers)) return null
             var hasCacheControl = false
-            var noStore = false
             var ccNoCache = false
             var ccMustRevalidate = false
             var ccImmutable = false
@@ -287,7 +292,6 @@ class ImageDiskCache(
                     for (part in v.split(',')) {
                         val d = part.trim()
                         when {
-                            d.equals("no-store", true) -> noStore = true
                             d.equals("no-cache", true) -> ccNoCache = true
                             d.equals("must-revalidate", true) -> ccMustRevalidate = true
                             d.equals("immutable", true) -> ccImmutable = true
@@ -323,7 +327,6 @@ class ImageDiskCache(
                     }
                 }
             }
-            if (noStore) return null
             // RFC 9111 §4.3.4: a 304 response replaces supplied header fields and preserves omitted ones.
             val useSupplied = hasCacheControl || prior == null
             val noCache = if (useSupplied) ccNoCache else prior!!.noCache

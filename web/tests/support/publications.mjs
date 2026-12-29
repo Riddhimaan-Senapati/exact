@@ -1,8 +1,273 @@
 import { test, expect } from 'bun:test';
+import { sharedSetting } from './component-values.mjs';
+import { decodePng } from '../../../tools/browser/png.mjs';
+import { registerMaterials } from './materials.mjs';
+import { registerRoutedForms } from './routed-forms.mjs';
+import { duoGuest } from './duo-guest.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { suiteBrowser } from '../../../tools/browser/launch.mjs';
+
+// Hold the parser before activation. Clearing the field is an edit even
+// when it leaves the same text as the original HTML.
+async function clearDuringReload(page, url, html) {
+  const held = Promise.withResolvers();
+  const at = html.lastIndexOf('<script>');
+  expect(at).toBeGreaterThan(0);
+  const body = html.slice(0, at) + '<script src="/pause.js"></script>' + html.slice(at);
+  await page.route(url.href, route => route.fulfill({ contentType: 'text/html', body }));
+  await page.route('**/pause.js', async route => {
+    await held.promise;
+    await route.fulfill({ contentType: 'text/javascript', body: 'document.currentScript.remove()' });
+  });
+  try {
+    await page.reload({ waitUntil: 'commit' });
+    const draft = page.getByLabel('Draft');
+    await draft.fill('Early edit');
+    await draft.clear();
+    expect(await page.evaluate(() => document.readyState)).toBe('loading');
+  } finally {
+    held.resolve();
+  }
+  await page.waitForLoadState();
+}
+
+async function storageChange(page, change) {
+  await page.evaluate(() => {
+    window.changed = new Promise(resolve => addEventListener('storage', () => resolve(), {once: true}));
+  });
+  await change();
+  await page.evaluate(() => window.changed);
+}
 
 export function registerPublications(build, visit, read, cli) {
+  registerRoutedForms(build, visit);
+  function traceBoot(out) {
+    return readFileSync(join(out, 'index.html'), 'utf8')
+      .replace('api=_boot(1,iu)', 'window.booted=true;$&');
+  }
+
+  function splitPage(fields, home = '') {
+    // The paragraphs split the publication. The item links make the home page start lazily.
+    const fill = name => Array.from({length: 45}, (_, i) =>
+      `        text "${name} paragraph ${i}, long enough for a separate document."`).join('\n');
+    return `routes nav:
+  home "/"
+  item "/item/:id"
+  search "/search"
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=top(nav).id.toString() navigate=follow:
+      if top(nav).name == "home":
+        link "Search" href="/search?q=shoes#results"
+${home}
+${Array.from({length: 12}, (_, i) => `        link "Item ${i}" href="/item/${i}"`).join('\n')}
+${fill('Home')}
+      if top(nav).name == "item":
+        text top(nav).params.id testId="item"
+${fill('Item')}
+      if top(nav).name == "search":
+${fields}
+${fill('Search')}
+component Field(name: string):
+  view:
+    column:
+      text name
+      input aria-label=name
+`;
+  }
+
+  test('a split page opens with the rows and values selected by its address', async () => {
+    const source = splitPage(`        if searchParam(top(nav), "q") == "shoes":
+          link "Shoes" href="/item/7"
+        else:
+          text "No results"
+        text fragment(top(nav)) testId="section"
+        Field(name="First")
+        Field(name="Last")`, '        input type="email" aria-label="Email"');
+    const {result, out} = build('split-address', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    expect(JSON.parse(result.stdout).result.regions.single_session).toBe(true);
+    const search = '/search?q=shoes#results';
+    await visit(traceBoot(out), async (page, url) => {
+      await page.goto(new URL('/item/7', url).href);
+      expect(await read(page, 'item')).toBe('7');
+      const checkSearch = async () => {
+        expect(page.url()).toBe(new URL(search, url).href);
+        expect(await read(page, 'section')).toBe('results');
+        expect(await page.locator('a[href="/item/7"]').allTextContents()).toEqual(['Shoes']);
+        expect(await page.locator('body').innerText()).not.toContain('No results');
+      };
+      // A browser can fill a field before the page's script runs.
+      await page.addInitScript(() => new MutationObserver((_, seen) => {
+        const field = document.querySelector('input');
+        if (!field) return;
+        seen.disconnect();
+        field.value = 'filled';
+      }).observe(document, {childList: true, subtree: true}));
+      await page.goto(new URL(search, url).href);
+      await checkSearch();
+      expect(await page.getByRole('textbox', {name: 'First'}).inputValue()).toBe('filled');
+      await page.reload();
+      await checkSearch();
+      await page.goto(url.href);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.evaluate(() => {
+        window.openingDocument = document;
+        document.querySelector('input').dispatchEvent(new Event('keydown', {bubbles: true}));
+      });
+      expect(await page.evaluate(() => window.booted)).toBeUndefined();
+      await page.getByRole('link', {name: 'Search'}).click();
+      expect(await page.evaluate(() => window.booted)).toBe(true);
+      await page.waitForFunction(() => !navigation.transition);
+      expect(await page.evaluate(() => window.openingDocument === document)).toBe(true);
+      await checkSearch();
+      expect(errors).toEqual([]);
+    }, path => {
+      if (path === '/item/7') return new Response(Bun.file(join(out, 'routes/1.html')));
+      if (path === '/search') return new Response(Bun.file(join(out, 'search/index.html')));
+      if (path.startsWith('/regions/')) return new Response(Bun.file(join(out, path)));
+    });
+  });
+
+  registerMaterials(build, visit, splitPage);
+
+  test('a split page reads a query passed only to a shared component', async () => {
+    const source = splitPage(`        Field(name=searchParam(top(nav), "q"))
+        Field(name="Last")`);
+    const {result, out} = build('split-arguments', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    expect(JSON.parse(result.stdout).result.regions.single_session).toBe(true);
+    await visit(readFileSync(join(out, 'search/index.html'), 'utf8'), async (page, url) => {
+      await page.goto(new URL('/search?q=First', url).href);
+      expect(await page.getByRole('textbox', {name: 'First'}).count()).toBe(1);
+    });
+  });
+
+  test('a split page keeps early edits with their keys when the query reorders fields', async () => {
+    const source = splitPage(`        for name in (searchParam(top(nav), "q") == "shoes" ? ["B", "A", "New", "A"] : ["A", "B", "A", "Old"]) key=name:
+          Field(name=name)
+        for key, i in ["a\\u000c", "a\\u000c"] key=key:
+          Field(name=\`control\${i}\`)
+        for n in [0.0000001] key=n:
+          Field(name="small")`);
+    const {result, out} = build('split-keys', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    expect(JSON.parse(result.stdout).result.regions.single_session).toBe(true);
+    await visit(readFileSync(join(out, 'search/index.html'), 'utf8'), async (page, url) => {
+      await page.addInitScript(() => new MutationObserver((_, seen) => {
+        if (!document.querySelector('input[aria-label="small"]')) return;
+        seen.disconnect();
+        document.querySelectorAll('input').forEach((field, i) => {
+          field.value = 'draft ' + i;
+        });
+        const b = document.querySelector('input[aria-label="B"]');
+        b.focus();
+        b.setSelectionRange(1, 4, 'backward');
+      }).observe(document, {childList: true, subtree: true}));
+      await page.goto(new URL('/search?q=shoes', url).href);
+      expect(await page.locator('input').evaluateAll(fields =>
+        fields.map(f => [f.ariaLabel, f.value]))).toEqual([
+          ['B', 'draft 1'], ['A', 'draft 0'], ['New', ''], ['A', 'draft 2'],
+          ['control0', 'draft 4'], ['control1', 'draft 5'], ['small', 'draft 6'],
+        ]);
+      expect(await page.getByLabel('B', {exact: true}).evaluate(f =>
+        [document.activeElement === f, f.selectionStart, f.selectionEnd, f.selectionDirection]))
+        .toEqual([true, 1, 4, 'backward']);
+    });
+  });
+
+  test('an auto popover dismisses visible and pending tooltips and receives Escape', async () => {
+    const source = `component App:
+  view:
+    column:
+      button "Help" aria-describedby="hint"
+      text "Learn more" id="hint" role="tooltip" popover="manual"
+      text "Saved" id="toast" popover="manual"
+      text "Choices" id="menu" popover="auto"
+`;
+    const {result, out} = build('tooltip-popovers', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+      await page.goto(url.href);
+      // The pointer starts at 0,0, over the first button; its hover must end before the clock stops.
+      await page.mouse.move(700, 500);
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 1000));
+      const open = () => page.locator(':popover-open').allTextContents();
+      const showMenu = () => page.locator('#menu').evaluate(menu => {
+        menu.showPopover();
+        return document.getElementById('hint').matches(':popover-open');
+      });
+      const help = page.getByRole('button', {name:'Help'});
+      await help.hover();
+      await page.clock.runFor(380);
+      const toast = page.locator('#toast');
+      await toast.evaluate(node => node.showPopover());
+      expect(await open()).toEqual(['Learn more', 'Saved']);
+      expect(await showMenu()).toBe(false);
+      expect(await open()).toEqual(['Saved', 'Choices']);
+      await page.keyboard.press('Escape');
+      expect(await open()).toEqual(['Saved']);
+
+      await toast.hover();
+      await help.hover();
+      await showMenu();
+      await page.clock.runFor(380);
+      expect(await open()).toEqual(['Saved', 'Choices']);
+    });
+  });
+  test('a draggable column preserves clicks on its button and link', async () => {
+    const source = `routes nav:
+  home "/" render=build
+  details "/details" render=build
+  notfound render=build
+component App:
+  state clicks = 0
+  state ends = 0
+  state dx = 0
+  action down:
+    dx = 0
+  action move(e: PointerEvent):
+    dx = e.offsetX
+  action up:
+    ends = ends + 1
+  action select:
+    clicks = clicks + 1
+  view:
+    column width=160 margin-left=32 pointerdown=down pointermove=move pointerup=up testId="row":
+      button "Select" press=select
+      link href="/details":
+        text "Open details"
+      text (clicks.toString() + "/" + ends.toString() + "/" + dx.toString()) testId="counts"
+`;
+    const {result, out} = build('pointer-links', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+      await page.goto(url.href);
+      const {x, y} = await page.getByTestId('row').boundingBox();
+      await page.mouse.move(x + 20, y + 10);
+      await page.mouse.down();
+      await page.mouse.move(x + 24, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/1/24');
+      await page.mouse.down();
+      await page.mouse.move(x + 180, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/2/180');
+      await page.mouse.move(x + 159, y + 10);
+      await page.mouse.down();
+      await page.mouse.move(x + 161, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/3/161');
+      await page.getByText('Open details').click();
+      expect(new URL(page.url()).pathname).toBe('/details');
+    });
+  });
+
   test('a client shell needs a router before startup can adopt form controls', () => {
     const source = `component App:
   state name = ""
@@ -17,10 +282,10 @@ export function registerPublications(build, visit, read, cli) {
     expect(result.stdout.toString()).toContain('web_routes.client_shell');
   });
   test('a reserved literal cannot be generated for another named route', () => {
-    const manifest = {app:{id:'dev.exact.path',name:'Path'},web_routes:{reserved_literals:true,client_shell:true}};
+    const manifest = {app:{id:'dev.exact.path',name:'Path'},web_routes:{client_shell:true}};
     for (const [name, pattern, arg, valid] of [
       ['literal','/items/:id','"new"',false],
-      ['dynamic','/items/:id','code',false],
+      ['dynamic','/items/:id','code',true],
       ['other','/items/:id','"newer"',true],
       ['disjoint','/items/by-id/:id','code',true],
     ]) {
@@ -49,41 +314,166 @@ component App:
     }
   });
   for (const dev of [false,true]) {
-    test(`changing zoom in a stale tab preserves another tab's draft (dev=${dev})`, async () => {
-      const source = `component App:
+    test(`two bound switches keep a root setting across publications (dev=${dev})`, () => sharedSetting(build, visit, dev));
+    for (const [name, slots] of [['plain'], ['mixed', { large: {} }], ['named', { draft: {} }]]) {
+      test(`changing zoom and reloading a stale tab preserves another tab's ${name} draft (dev=${dev})`, async () => {
+        const source = `component App:
   state draft = "" persist
   state large = false persist
+  state edits = 0
   action edit(value: string):
     draft = value
+    edits = edits + 1
   action zoom:
     large = !large
   view:
     column:
       input value=draft input=edit aria-label="Draft" font-size=(large ? 20 : 16)
+      text edits.toString() testId="edits"
       button (large ? "Shrink" : "Enlarge") press=zoom
 `;
-      for (const web_settings of [undefined, { version: 1, slots: { large: {} } }]) {
+        const web_settings = slots && { version: 1, slots };
         const manifest = { app: { id: 'dev.exact.notes', name: 'Notes' }, web_settings };
-        const { result, out } = build(`draft-${dev}-${web_settings ? 'mixed' : 'plain'}`, source, dev, {
+        const { result, out } = build(`draft-${dev}-${name}`, source, dev, {
           'app.json': JSON.stringify(manifest),
         });
         expect(result.exitCode, result.stdout.toString()).toBe(0);
-        await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+        const html = readFileSync(join(out, 'index.html'), 'utf8');
+        for (const engine of ['firefox', 'chromium']) await visit(html, async (page, url) => {
           await page.goto(url.href);
           const draft = page.getByLabel('Draft');
           await draft.fill('First draft');
           const stale = await page.context().newPage();
+          // Miss one notification so reload still has to displace a stale form value.
+          await stale.addInitScript(() => addEventListener('storage', event => {
+            if (event.newValue === '"New revision"') event.stopImmediatePropagation();
+          }));
           await stale.goto(url.href);
           expect(await stale.getByLabel('Draft').inputValue()).toBe('First draft');
+          await storageChange(stale, () => draft.fill('Live revision'));
+          expect(await stale.getByLabel('Draft').inputValue(), engine).toBe('Live revision');
+          expect(await read(stale, 'edits'), engine).toBe('0');
+
           await draft.fill('New revision');
           await page.reload();
+          expect(await stale.getByLabel('Draft').inputValue()).toBe('Live revision');
           expect(await draft.inputValue()).toBe('New revision');
           await stale.getByRole('button', { name: 'Enlarge' }).click();
-          await page.reload();
-          expect(await draft.inputValue()).toBe('New revision');
+          await stale.reload();
+          expect(await stale.getByLabel('Draft').inputValue(), engine).toBe('New revision');
+          expect(await read(stale, 'edits'), engine).toBe('0');
+          await page.goto(url.href);
+          expect(await draft.inputValue(), engine).toBe('New revision');
           expect(await page.getByRole('button', { name: 'Shrink' }).count()).toBe(1);
+
+          if (name === 'named') {
+            await clearDuringReload(stale, url, html);
+            expect(await read(stale, 'edits'), engine).toBe('1');
+            await page.goto(url.href);
+            expect(await draft.inputValue(), engine).toBe('');
+          }
+
+          const fits = slots?.draft ? 'a'.repeat(16384 - 2) : 'é'.repeat(65536 - 2);
+          await draft.fill(fits);
+          await draft.fill(fits + 'b');
+          const encodings = await draft.evaluate(field => {
+            const stringify = JSON.stringify;
+            let calls = 0;
+            JSON.stringify = (value, ...args) => {
+              if (value === field.value) calls++;
+              return stringify(value, ...args);
+            };
+            try { document.querySelector('button').click(); }
+            finally { JSON.stringify = stringify; }
+            return calls;
+          });
+          expect(encodings).toBe(0);
+          await draft.fill('"' + fits.slice(1));
+          if (slots?.draft) await draft.fill('é' + fits.slice(1));
+          await page.goto(url.href);
+          expect(await draft.inputValue()).toBe(fits);
+          expect(await page.getByRole('button', { name: 'Enlarge' }).count()).toBe(1);
+        }, undefined, await suiteBrowser(engine));
+      }, 30000);
+    }
+    test(`storage events commit changed origin settings once (dev=${dev})`, async () => {
+      const source = `component App:
+  state theme = "light" persist
+  state tags: string[] = ["none"] persist
+  state note = "empty" persist
+  action edit:
+    note = "mine"
+  view:
+    column:
+      text theme testId="theme"
+      text tags.join(",") testId="tags"
+      text note testId="note"
+      button "Edit" press=edit
+`;
+      const slots = {theme: {}, tags: {}, note: {scope: 'window'}};
+      const manifest = {app: {id: 'dev.exact.notes', name: 'Notes'}, web_settings: {version: 1, slots}};
+      const {result, out} = build('storage-' + dev, source, dev, {'app.json': JSON.stringify(manifest)});
+      expect(result.exitCode, result.stdout.toString()).toBe(0);
+      const prefix = 'exact:settings:dev.exact.notes:1:';
+      await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+        const peer = await page.context().newPage();
+        await peer.goto(url.href);
+        await peer.evaluate(key => localStorage.setItem(key, '"dark"'), prefix + 'theme');
+        await page.goto(url.href);
+        expect(await read(page, 'theme')).toBe('dark');
+
+        // A refused window save retries once per accepted turn. It also exposes any echo write.
+        await page.evaluate(() => {
+          window.writes = [];
+          Storage.prototype.setItem = key => {
+            writes.push(key);
+            throw new DOMException('Full', 'QuotaExceededError');
+          };
         });
-      }
+        await page.getByRole('button', {name: 'Edit'}).click();
+        const check = async (theme, tags, turns) => {
+          expect(await read(page, 'theme')).toBe(theme);
+          expect(await read(page, 'tags')).toBe(tags);
+          expect(await read(page, 'note')).toBe('mine');
+          expect(await page.evaluate(() => writes)).toEqual(Array(turns).fill(prefix + 'note'));
+        };
+        const set = (name, raw) => storageChange(page, () =>
+          peer.evaluate(([key, raw]) => localStorage.setItem(key, raw), [prefix + name, raw]));
+        await set('tags', '["one","two"]');
+        await check('dark', 'one,two', 2);
+        await set('tags', '[ "one", "two" ]');
+        await set('tags', '[123]');
+        await set('theme', '{');
+        await set('theme', JSON.stringify('é'.repeat(8192)));
+        await set('note', '"other"');
+        await set('theme:import', '"import"');
+        await check('dark', 'one,two', 2);
+        await storageChange(page, () => peer.evaluate(key => localStorage.removeItem(key), prefix + 'theme'));
+        await check('light', 'one,two', 3);
+        // Refuse one render. A retry with the same value must still reach the view.
+        await page.getByTestId('theme').evaluate(node => {
+          Object.defineProperty(node, 'textContent', {
+            configurable: true,
+            set() {
+              delete this.textContent;
+              throw Error('refuse theme');
+            },
+          });
+        });
+        await set('theme', '"blue"');
+        await check('light', 'one,two', 3);
+        await set('theme', ' "blue"');
+        await check('blue', 'one,two', 4);
+        await page.evaluate(key => {
+          sessionStorage[key] = '"tab"';
+          dispatchEvent(new StorageEvent('storage', {storageArea: sessionStorage, key, newValue: '"tab"'}));
+          dispatchEvent(new StorageEvent('storage', {storageArea: localStorage, key, newValue: '"late"'}));
+          dispatchEvent(new StorageEvent('storage', {storageArea: localStorage}));
+        }, prefix + 'theme');
+        await check('blue', 'one,two', 4);
+        await storageChange(page, () => peer.evaluate(() => localStorage.clear()));
+        await check('light', 'none', 5);
+      });
     });
     test(`declared settings survive publication and import each typed value once (${dev ? 'development' : 'release'})`, async () => {
       const source = `component App:
@@ -118,6 +508,11 @@ component App:
       const rebuilt=buildPage('rebuild','dev.exact.studio',settings,'      text "Help"\n');
       const peer=buildPage('peer','dev.exact.game',{...settings,slots:{maximum:{},factor:{}}});
       expect(peer).not.toContain('Object.hasOwn(item');
+      const tab = {scope: 'window'};
+      const windows = buildPage('windows', 'dev.exact.editor', {
+        version: 1, slots: {maximum: tab, factor: tab, selected: tab},
+      });
+      expect(windows).not.toContain("addEventListener('storage'");
       const unrelated=buildPage('other','dev.exact.other',{version:1,slots:{factor:{}}});
       const pages=new Map([['/other',unrelated],['/game',peer],['/rebuild',rebuilt]]);
       await visit(first, async (page, url) => {
@@ -220,25 +615,84 @@ component App:
         expect([changed,cleared,offset]).toEqual([[id,'second','#second'],[id,'',''],[400,400]]);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
-    test(`an unfocused client shell sends keys to its route host (dev=${dev})`, async () => {
+    test(`root key capture handles document keys and marks IME confirmation (dev=${dev})`, async () => {
+      const source = `component App:
+  state keys = ""
+  action capture(k: string, event: KeyboardEvent):
+    keys = keys + (event.isComposing ? "IME" : k)
+    if k == "/":
+      preventDefault()
+      stopPropagation()
+  action field(k: string, event: KeyboardEvent):
+    keys = keys + "!"
+  view:
+    column keycapture=capture:
+      input aria-label="Edit" keycapture=field
+      text keys testId="keys"
+`;
+      // Exercise the first key before a large release page has activated.
+      const rows = dev ? '' : `      text ("${'x'.repeat(512)}" + keys)\n`.repeat(48);
+      const {result,out} = build(`root-keys-${dev}`, source + rows, dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      await visit(traceBoot(out), async (page,url) => {
+        await page.goto(url.href);
+        expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+        const field = page.getByRole('textbox');
+        await field.evaluate(n => n.dispatchEvent(new Event('keydown', {bubbles:true})));
+        if (!dev) expect(await page.evaluate(() => window.booted)).toBeUndefined();
+        expect(await read(page,'keys')).toBe('');
+        await page.keyboard.press('/');
+        if (!dev) expect(await page.evaluate(() => window.booted)).toBe(true);
+        expect(await read(page,'keys')).toBe('/');
+        const slash = () => page.evaluate(() => document.documentElement.dispatchEvent(
+          new KeyboardEvent('keydown', {key:'/',bubbles:true,cancelable:true})));
+        expect(await slash()).toBe(false);
+        expect(await read(page,'keys')).toBe('//');
+        await field.press('a');
+        await field.evaluate(n => {
+          for (const flags of [{keyCode:229}, {isComposing:true}, {keyCode:13}]) {
+            n.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,...flags}));
+          }
+        });
+        expect(await read(page,'keys')).toBe('//a!IME!IME!Enter!');
+        await page.evaluate(() => document.body.appendChild(document.createElement('dialog')).showModal());
+        expect(await slash()).toBe(true);
+        await page.evaluate(() => document.body.remove());
+        expect(await slash()).toBe(true);
+      });
+    });
+    test(`a client shell sends keys to its route host outside modal dialogs (dev=${dev})`, async () => {
       const source = `routes nav:
   home "/"
     item "/items/:id"
 component App:
   state last = ""
+  state releases = 0
+  action release(k: string):
+    releases = releases + 1
   action follow(url: string):
     nav = go(nav, url)
   action capture(k: string, event: KeyboardEvent):
+    last = last + "!"
     if k == "Escape":
       stopPropagation()
   action write(k: string, event: KeyboardEvent):
     last = last + k
+    if k == "q":
+      close("options")
+  action mark(k: string, event: KeyboardEvent):
+    if k == "b":
+      last = last + "."
   action choose:
     last = "selected"
   view:
-    main navigationKey=top(nav).id.toString() navigate=follow keycapture=capture keydown=write:
+    main navigationKey=top(nav).id.toString() navigate=follow keycapture=capture keydown=write keyup=release:
       text last testId="keys"
+      text releases.toString() testId="releases"
       button "Focus"
+      column keyup=write:
+        dialog id="options" aria-label="Options" keycapture=mark keydown=write:
+          button "Apply" keyup=mark
       link href="/items/1" press=choose:
         text "Select"
 `;
@@ -247,15 +701,148 @@ component App:
       expect(result.exitCode,result.stdout.toString()).toBe(0);
       await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
         await page.goto(url.href);
+        await page.evaluate(() => {
+          for (const type of ['keydown','keyup']) document.body.dispatchEvent(new Event(type, {bubbles:true}));
+        });
+        expect(await read(page,'keys')).toBe('');
+        expect(await read(page,'releases')).toBe('0');
         await page.keyboard.press('w');
+        expect(await read(page,'releases')).toBe('1');
         await page.keyboard.press('Escape');
         await page.getByRole('button').focus();
         await page.keyboard.press('z');
-        expect(await read(page,'keys')).toBe('wz');
+        expect(await read(page,'keys')).toBe('!w!!z');
+        const dialog = page.getByRole('dialog', {includeHidden:true});
+        await dialog.evaluate(node => node.showModal());
+        await page.keyboard.press('b');
+        expect(await read(page,'keys')).toBe('!w!!z.b.');
+        await page.keyboard.press('q');
+        expect(await read(page,'keys')).toBe('!w!!z.b.q');
+        // WebKit can send the release to the button after the dialog closes.
+        await dialog.locator('button').dispatchEvent('keyup', {key:'q'});
+        expect(await read(page,'keys')).toBe('!w!!z.b.q');
+        await dialog.evaluate(node => node.show());
+        await dialog.getByRole('button').press('c');
+        expect(await read(page,'keys')).toBe('!w!!z.b.q!ccc');
+        await dialog.evaluate(node => node.close());
         await page.getByRole('link', {name:'Select'}).click();
         expect(await read(page,'keys')).toBe('selected');
         expect(page.url()).toBe(url.href);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
+    });
+    test(`a submit handler keeps the input's flex width (dev=${dev})`, async () => {
+      const source = `component App:
+  state draft = ""
+  state saved = ""
+  state count = 0
+  state shown = true
+  action edit(value: string):
+    draft = value
+  action save:
+    saved = draft
+    count = count + 1
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      row width=500 gap=10:
+        if shown:
+          input value=draft input=edit submit=save flex=1 min-width=0 aria-label="Draft"
+        button "Toggle" press=toggle width=50
+      text saved testId="saved"
+      text count.toString() testId="count"
+`;
+      const { result, out } = build(`submit-width-${dev}`, source, dev);
+      expect(result.exitCode, result.stdout.toString()).toBe(0);
+      const html = readFileSync(join(out, 'index.html'), 'utf8');
+      await visit(html, async (page, url) => {
+        const field = page.getByRole('textbox', { name: 'Draft' });
+        // Activation can repair a missing style before the first measurement.
+        await page.goto(new URL('/cold', url).href);
+        expect((await field.boundingBox()).width).toBe(440);
+        await page.goto(url.href);
+        const toggle = page.getByRole('button', { name: 'Toggle' });
+        for (const [index, value] of ['first', 'second'].entries()) {
+          if (index) {
+            await toggle.click();
+            await field.waitFor({ state: 'detached' });
+            await toggle.click();
+          }
+          await field.waitFor();
+          expect((await field.boundingBox()).width).toBe(440);
+          await field.fill(value);
+          await field.press('Enter');
+          await page.getByTestId('saved').filter({ hasText: value }).waitFor();
+          expect(await page.getByTestId('count').textContent()).toBe(String(index + 1));
+        }
+      }, path => path === '/cold' ? new Response(html, {
+        headers: { 'content-type': 'text/html', 'content-security-policy': "script-src 'none'" },
+      }) : undefined);
+    });
+    test(`grouped reorder keeps fixed rows and sections beside a tile grid (dev=${dev})`, async () => {
+      const source = readFileSync(join(import.meta.dir,
+        '../../../contract/tests/fixtures/section-reorder.contract'), 'utf8')
+        .replace('          for name', `          button "All" press=add
+          for name`)
+        .replace('              text name\n', `              text name
+          button "Add" press=add
+`)
+        .replace('  view:', `  action add:
+    rows = rows.concat(["Delta"])
+  action move(item: string, before: string?):
+    result = item + " moved"
+  view:`) + `      list id="tiles" width=208 display="flex" flex-wrap="wrap" gap=8 reorderdrop=move:
+        for tile in ["x", "y"] key=tile:
+          column width=100 height=44:
+            button "Move" reorderFor="tiles" touch-action="none" aria-label=tile
+`;
+      const {result,out} = build(`grouped-order-${dev}`,source,dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+        await page.goto(url.href);
+        const grip = name => page.getByRole('button',{name:'Reorder '+name,exact:true});
+        const alpha = grip('Alpha');
+        await page.locator('[data-reorderfor][tabindex="0"]').first().waitFor();
+        const check = async (before,order) => {
+          const value = 'Alpha/'+before+'/items/items';
+          await page.getByTestId('result').filter({hasText:value}).waitFor();
+          expect(await page.locator('section').allTextContents()).toEqual(['Profile','AgentsAll'+order+'Add','About']);
+        };
+        const drag = async target => {
+          await alpha.hover();
+          const box = await target.boundingBox();
+          await page.mouse.down();
+          await page.mouse.move(box.x+10,box.y+2,{steps:10});
+          await page.mouse.up();
+        };
+        await drag(page.getByText('About',{exact:true}));
+        await check('end','BetaGammaAlpha');
+        await drag(page.getByRole('button',{name:'All',exact:true}));
+        await check('Beta','AlphaBetaGamma');
+        await drag(page.getByRole('button',{name:'Add',exact:true}));
+        await check('end','BetaGammaAlpha');
+        await drag(grip('Gamma'));
+        await check('Gamma','BetaAlphaGamma');
+        await alpha.focus();
+        const center = () => alpha.evaluate(grip => {
+          const row = grip.parentElement.getBoundingClientRect();
+          return row.x + row.width / 2;
+        });
+        const resting = await center();
+        await page.keyboard.press('Space');
+        expect(await center()).toBeCloseTo(resting, 1);
+        for (const key of ['ArrowUp','Enter']) await page.keyboard.press(key);
+        await check('Beta','AlphaBetaGamma');
+        await alpha.focus();
+        for (const key of ['Space','ArrowDown']) await page.keyboard.press(key);
+        expect(await alpha.getAttribute('aria-pressed')).toBe('true');
+        await alpha.evaluate(n => n.setAttribute('aria-disabled','true'));
+        await page.keyboard.press('Enter');
+        await check('Beta','AlphaBetaGamma');
+        await page.getByRole('button',{name:'x',exact:true}).focus();
+        for (const key of ['Space','ArrowRight','Enter']) await page.keyboard.press(key);
+        await page.getByTestId('result').filter({hasText:'x moved'}).waitFor();
+      }, path => /^\/(motion|exact-motion)\.[0-9a-f]{12}\.(wasm|mjs)$/.test(path) ? new Response(Bun.file(join(out,path))) : undefined);
     });
     test(`a keyed list can reorder without a virtual rail (dev=${dev})`, async () => {
       const source = `component App:
@@ -282,7 +869,7 @@ component App:
         await page.mouse.move(first.x+4, first.y+2, {steps:12});
         await page.mouse.up();
         await page.getByText('c/a',{exact:true}).waitFor();
-      }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
+      }, path => /^\/(motion|exact-motion)\.[0-9a-f]{12}\.(wasm|mjs)$/.test(path) ? new Response(Bun.file(join(out,path))) : undefined);
     });
     test(`a bound split follows the viewport and resized width (dev=${dev})`, async () => {
       const source = `routes nav:
@@ -305,7 +892,7 @@ component App:
         if entry.name == "home":
           column testId="list" navigationKey=entry.id.toString() navigationSplit=(viewport.width >= 769 ? size.toString() : "none"):
             button "Show" press=show
-            button "Resize" visibility="visible" testId="resize" press=resize
+            button "Resize" visibility="visible" background-color="#ff00ff" testId="resize" press=resize
             column navigationSplit="placeholder" testId="empty":
               text "Select an item"
         if entry.name == "item":
@@ -340,9 +927,24 @@ component App:
         await page.evaluate(() => new Promise(requestAnimationFrame));
         expect(await notes.evaluate(el => el.scrollTop)).toBe(80);
         expect((await detail.boundingBox()).x).toBe(360);
+        // The child keeps its layout box even when the pane suppresses paint and input.
+        // Count the solid background only. Smoothed text can have fringes of a similar color.
+        const painted = async () => {
+          const {data} = decodePng(await page.screenshot());
+          let pixels = 0;
+          for (let i = 0; i < data.length; i += 4) if (data[i] === 255 && data[i + 1] === 0 && data[i + 2] === 255) pixels++;
+          return pixels;
+        };
+        expect(await painted()).toBeGreaterThan(100);
         await page.setViewportSize({width:480,height:640});
         await list.waitFor({state:'hidden'});
-        expect(await page.getByTestId('resize').isVisible()).toBe(false);
+        expect(await painted()).toBe(0);
+        expect(await page.getByTestId('resize').evaluate(button => {
+          const {x, y, width, height} = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+          button.focus();
+          return {pointer:button.contains(hit), focus:button.matches(':focus')};
+        })).toEqual({pointer:false, focus:false});
         expect(new URL(page.url()).pathname).toBe('/items/123');
         expect(await detail.isVisible()).toBe(true);
         await page.setViewportSize({width:1200,height:640});
@@ -436,6 +1038,107 @@ component App:
         expect(await probes.count()).toBe(0);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
+    test(`Duo Lab keeps guest document edges separate from sheet padding (dev=${dev})`, () =>
+      duoGuest(build, visit, dev));
+
+    test(`Web Owners keeps the composer above the tab bar and the sheet independent (dev=${dev})`, async () => {
+      const edges = 'padding-top="var(--exact-safe-area-inset-top, 1px)" padding-right="var(--exact-safe-area-inset-right, 1px)" padding-bottom="var(--exact-safe-area-inset-bottom, 1px)" padding-left="var(--exact-safe-area-inset-left, 1px)"';
+      const source = `routes nav:
+  home "/"
+  sheet "/sheet"
+component App:
+  state note = ""
+  action write(value: string):
+    note = value
+  action follow(url: string):
+    nav = go(nav, url)
+  action show:
+    nav = push(nav, "/sheet")
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow viewport-fit="cover" height="100dvh" display="flex" flex-direction="column":
+      for entry in stack(nav) key=entry.id:
+        if entry.name == "home":
+          column navigationKey=entry.id.toString() testId="route" role="tabpanel" id="messages" --exact-safe-area-inset-bottom="0px" flex=1 min-height=0 display="flex" flex-direction="column":
+            scroll flex=1 min-height=0:
+              box testId="edges" ${edges}
+              button "Show sheet" press=show
+            row testId="composer" padding=8 padding-bottom="calc(8px + var(--exact-keyboard-inset-bottom, 0px))":
+              input aria-label="Message" value=note input=write
+        if entry.name == "sheet":
+          column navigationKey=entry.id.toString() navigationPresentation="modal" navigationDetent="large":
+            column testId="sheet" ${edges}:
+              text "Sheet edges"
+      row role="tablist" testId="bar" padding-bottom="var(--exact-safe-area-inset-bottom, 1px)":
+        button "Messages" role="tab" aria-controls="messages" aria-selected=true
+`;
+      const config = {name:'Owners',app:{id:'dev.exact.owners',name:'Owners'},web_mounted_references:true,web_routes:{client_shell:true}};
+      const {result,out} = build(`owners-${dev}`,source,dev,{'app.json':JSON.stringify(config)});
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      for (const engine of ['webkit','chromium']) {
+        const host = await suiteBrowser(engine);
+        try {
+          await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+            const [top,right,bottom,left] = engine === 'chromium' ? [47,13,34,19] : [0,0,0,0];
+            if (engine === 'chromium') {
+              const cdp = await page.context().newCDPSession(page);
+              await cdp.send('Emulation.setSafeAreaInsetsOverride',{insets:{top,right,bottom,left}});
+            }
+            await page.setViewportSize({width:390,height:800});
+            await page.goto(url.href);
+            const padding = id => page.getByTestId(id).evaluate(node => {
+              const s = getComputedStyle(node);
+              return [s.paddingTop,s.paddingRight,s.paddingBottom,s.paddingLeft].map(parseFloat);
+            });
+            const field = page.getByLabel('Message');
+            await field.fill('Keep this draft');
+            const checkComposer = async extra => {
+              expect(await padding('edges')).toEqual([top,right,0,left]);
+              expect((await padding('bar'))[2]).toBe(bottom);
+              expect((await padding('composer'))[2]).toBe(8+extra);
+              const bar = await page.getByTestId('bar').boundingBox();
+              for (const id of ['composer','route']) {
+                const rect = await page.getByTestId(id).boundingBox();
+                expect(rect.y+rect.height).toBeCloseTo(bar.y,1);
+              }
+              expect(bar.y+bar.height).toBeCloseTo(page.viewportSize().height,1);
+              expect(await field.inputValue()).toBe('Keep this draft');
+            };
+            await checkComposer(0);
+            await page.setViewportSize({width:390,height:520});
+            await checkComposer(0);
+            // A desktop browser has no overlay keyboard. Change the CSS input only.
+            const route = page.getByTestId('route');
+            await route.evaluate(node => node.style.setProperty('--exact-keyboard-inset-bottom','216px'));
+            await checkComposer(216);
+            expect(await field.evaluate(node => node === document.activeElement)).toBe(true);
+            await route.evaluate(node => node.style.removeProperty('--exact-keyboard-inset-bottom'));
+            expect(await field.evaluate(node => node === document.activeElement)).toBe(true);
+            await checkComposer(0);
+            await page.getByRole('button',{name:'Show sheet'}).click();
+            const dialog = page.getByRole('dialog');
+            await dialog.waitFor();
+            for (const [width,height] of [[390,520],[951,800],[390,800]]) {
+              await page.setViewportSize({width,height});
+              const rect = await dialog.boundingBox();
+              expect(rect.y).toBeGreaterThanOrEqual(top);
+              if (width === 390) {
+                expect(rect.y+rect.height).toBeCloseTo(height,1);
+                expect(await padding('sheet')).toEqual([0,right,bottom,left]);
+              } else {
+                expect(rect.y+rect.height).toBeLessThan(height-bottom);
+                expect(await padding('sheet')).toEqual([0,0,0,0]);
+              }
+            }
+            await page.keyboard.press('Escape');
+            await page.getByTestId('sheet').waitFor({state:'detached'});
+            await checkComposer(0);
+          }, path => path.startsWith('/assets/') ? new Response(Bun.file(join(out,path))) : undefined, host);
+        } finally {
+          await host.close();
+        }
+      }
+    });
+
     test(`a bound split yields to modal sheets (dev=${dev})`, async () => {
       const source = `routes nav:
   home "/"
@@ -454,15 +1157,20 @@ component App:
     if k == "Enter":
       preventDefault()
       nav = open(nav, "/?saved=yes")
+  action dismiss(k: string, event: KeyboardEvent):
+    if k == "Escape":
+      close("notice")
   view:
     main navigationKey=top(nav).id.toString() navigationBack="back" navigate=follow keydown=enter:
+      dialog id="notice" aria-label="Notice" keydown=dismiss:
+        button "OK"
       for entry in stack(nav) key=entry.id:
         if entry.name == "home":
           column testId="list" navigationKey=entry.id.toString() navigationSplit=(viewport.width >= 800 ? "330" : "none"):
             text searchParam(entry, "saved")
             button "Show" press=show
         if entry.name == "add":
-          column navigationKey=entry.id.toString() navigationPresentation=(entry.name == "add" ? "modal" : "") navigationDetent=(viewport.width >= 1000 ? "fit-content large" : viewport.width == 700 ? "medium large" : "large"):
+          column backgroundMaterial="sidebar" navigationKey=entry.id.toString() navigationPresentation=(entry.name == "add" ? "modal" : "") navigationDetent=(viewport.width >= 1000 ? "fit-content large" : viewport.width == 700 ? "medium large" : "large"):
             box testId="edges" padding-top="var(--exact-safe-area-inset-top)" padding-right="var(--exact-layout-margins-inset-right)" padding-bottom="var(--exact-safe-area-inset-bottom)" padding-left="var(--exact-safe-area-inset-left)"
             box testId="override" --exact-safe-area-inset-top="7px" padding-top="var(--exact-safe-area-inset-top)"
             input aria-label="Name" autofocus=true keydown=save testId="entry"
@@ -477,6 +1185,8 @@ component App:
         const dialog = page.getByRole('dialog');
         expect(await dialog.getAttribute('aria-modal')).toBe('true');
         expect((await dialog.boundingBox()).height).toBeLessThan(100);
+        // A sheet keeps its opaque ground under a material.
+        expect(await dialog.evaluate(node => getComputedStyle(node).backgroundColor)).toBe('rgb(255, 255, 255)');
         expect(await page.getByTestId('list').getAttribute('inert')).toBe('');
         await page.setViewportSize({width:480,height:640});
         await page.waitForSelector('[navigationdetent=large]');
@@ -515,6 +1225,11 @@ component App:
         await page.setViewportSize({width:480,height:640});
         await page.waitForSelector('[navigationdetent=large]');
         expect(await edges()).toEqual([0,13,34,19]);
+        const notice = page.locator('#notice');
+        await notice.evaluate(node => node.showModal());
+        await page.keyboard.press('Escape');
+        expect(await notice.isVisible()).toBe(false);
+        expect(new URL(page.url()).pathname).toBe('/add');
         await page.keyboard.press('Escape');
         await dialog.waitFor({state:'hidden'});
         expect(new URL(page.url()).pathname).toBe('/');

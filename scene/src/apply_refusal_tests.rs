@@ -245,6 +245,13 @@ fn every_refusal_after_decoding_leaves_snapshot_untouched() {
             r.texts[0].text_count = 2;
             r
         }),
+        ("E11b_split_utf8_scalar", "not UTF-8", {
+            let mut r = valid_mutating_delta();
+            r.texts[0].text_offset = r.utf8.len() as u32;
+            r.texts[0].text_count = 1;
+            r.utf8.extend_from_slice("é".as_bytes());
+            r
+        }),
         ("E12_duplicate_side_key", "Text 6 has two rows", {
             let mut r = valid_mutating_delta();
             let dup = r.texts[0];
@@ -262,6 +269,13 @@ fn every_refusal_after_decoding_leaves_snapshot_untouched() {
             let rem = Removal::new(5 | (1u64 << 32), Table::Node as u32);
             r.removals.push(rem);
             r.removals.push(rem);
+            r
+        }),
+        ("E13c_out_of_order_removals", "removes node 5 generation 1", {
+            let mut r = valid_mutating_delta();
+            for node in [5, 2, 5, 999] {
+                r.removals.push(Removal::new((1 << 32) | node, Table::Node as u32));
+            }
             r
         }),
         // After decoding: generations (E14-E15)
@@ -654,7 +668,7 @@ fn random_valid_and_refused_sequence_matches_clone_reference() {
     assert_entry_refs_consistent(&actual, "step 0 init");
 
     let (mut valid_steps, mut refused_steps, mut cycles) = (0usize, 0usize, 0usize);
-    for step in 1..=500usize {
+    for step in 1..=1_000usize {
         let base_rev = actual.header.revision;
         let kind = rng.range(100);
         let candidate: Revision = if kind < 5 {
@@ -848,30 +862,17 @@ fn random_valid_and_refused_sequence_matches_clone_reference() {
                         let visits: Vec<u64> = next_tables.sides.entries.keys().copied().collect();
                         let v = visits[rng.range(visits.len())];
                         let entry = &mut next_tables.sides.entries.get_mut(&v).unwrap().0;
-                        #[cfg(exact_native)]
-                        {
-                            entry.presented_stack = if entry.presented_stack == 0 {
-                                1 + rng.range(2) as u32
-                            } else {
-                                0
-                            };
-                        }
-                        #[cfg(not(exact_native))]
-                        {
-                            entry.order = (step as u32) & 0x7fff_ffff;
-                        }
+                        entry.presented_stack =
+                            if entry.presented_stack == 0 { 1 + rng.range(2) as u32 } else { 0 };
                     } else if sub == 5 {
                         // A selected top that waits for its outlet, or an entry not yet placed.
                         let visits: Vec<u64> = next_tables.sides.entries.keys().copied().collect();
                         let v = visits[rng.range(visits.len())];
                         let entry = &mut next_tables.sides.entries.get_mut(&v).unwrap().0;
                         entry.order = (step as u32) & 0x7fff_ffff;
-                        #[cfg(exact_native)]
-                        {
+                        if cfg!(exact_native) || rng.range(2) == 0 {
                             (entry.presented_stack, entry.outlet) = (1, 0);
-                        }
-                        #[cfg(not(exact_native))]
-                        {
+                        } else {
                             (entry.node, entry.outlet) = (0, 0);
                         }
                     } else {
@@ -1003,7 +1004,6 @@ fn random_valid_and_refused_sequence_matches_clone_reference() {
                         .parents
                         .iter()
                         .filter(|(_, p)| actual.parents.contains_key(p))
-                        .map(|(&x, &p)| (x, p))
                         .collect();
                     if pairs.is_empty() {
                         r.labels.push(Label { node: 999_999, ..Label::default() });

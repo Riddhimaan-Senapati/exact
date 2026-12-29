@@ -1,154 +1,177 @@
 use super::*;
+use std::fmt::Write as _;
 
-#[test]
-fn seeded_scroller_mount_template_rejects_an_absent_or_duplicate_part() {
-    let source = include_str!("mutation-dom.js");
-    let part = "/*control.mount*/";
-    let values = [("mount", "routeScrollAdd(node);")];
-    assert!(crate::control_emission::parts(source, &values).is_ok());
-    for seed in ["".into(), part.repeat(2)] {
-        let changed = source.replace(part, &seed);
-        let refusal = crate::control_emission::parts(&changed, &values).unwrap_err();
-        assert!(refusal.contains(part), "{refusal}");
-    }
-}
+#[allow(dead_code)]
+#[path = "../tests/support/activation.rs"]
+mod activation;
 
 #[test]
 fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
     let source = include_str!("../tests/workloads/routes.contract");
-    let scroll = "      scroll height=80\n        text \"Title\"\n";
+    let clipped = r#"      box overflow="hidden"
+      box overflow-x="clip" overflow-y="visible"
+"#;
     for (extra, single) in [
-        (scroll.to_owned(), true),
-        (scroll.repeat(2), false),
-        (
-            "      for n in range(8) key=n\n        scroll height=80\n          text `${n}`\n"
-                .into(),
-            false,
-        ),
-        (
-            "      if count == 0\n        scroll height=80\n          text \"Child\"\n".into(),
-            false,
-        ),
+        ("scroll height=80", true),
+        ("scroll height=80\n      scroll height=80", false),
+        ("for n in range(8) key=n\n        scroll height=80", false),
+        ("if count == 0\n        scroll height=80", false),
     ] {
-        let page = crate::expr_tests::build(&format!("{source}{extra}")).unwrap();
-        assert_eq!(page.contains("recentPush?.visit===id"), single, "{extra}");
-        assert!(
-            !page.contains("old.focusVisit===fields.focusVisit"),
-            "{extra}"
-        );
-        assert_eq!(
-            page.contains("routeScrollRestore(true,true);"),
-            single,
-            "{extra}"
-        );
+        let app = format!("{source}{clipped}      {extra}\n");
+        let page = crate::expr_tests::build(&app).unwrap();
+        let check =
+            |step: &str, expected| assert_eq!(page.contains(step), expected, "{extra}: {step}");
+        check("old.focusVisit===fields.focusVisit", false);
+        check("r.querySelectorAll(routeScrollQuery)", !single);
         if single {
-            assert!(!page.contains("node.scrollLeft=0;node.scrollTop=0;"));
+            check("node.scrollLeft=0;node.scrollTop=0;", false);
         }
-        // A recorded visible owner receives its saved pair without first
-        // scrolling to the origin. Missing records still reset the sole owner.
+        // Restore the saved pair directly. Reset only an owner without a record.
         for step in [
+            "recentPush?.visit===id",
+            "routeScrollRestore(true,true);",
+            "r.querySelector(routeScrollQuery)",
             "nodes:routeScrollers().map(n=>",
             "let [owner]=routeScrollers();",
-            "if(routeShown(node)){if(owner===node)owner=null;node.scrollLeft=x;",
-            "if(owner)owner.scrollTop=owner.scrollLeft=0;",
+            "if(routeShown(node)){if(owner===node)owner=null;place(node,x,y);",
+            "if(owner)place(owner,0,0);",
         ] {
-            assert_eq!(page.contains(step), single, "{extra}: {step}");
+            check(step, single);
         }
-        assert_eq!(
-            page.contains("r.querySelector(routeScrollQuery)"),
-            single,
-            "{extra}"
-        );
-        assert_eq!(
-            page.contains("r.querySelectorAll(routeScrollQuery)"),
-            !single,
-            "{extra}"
-        );
     }
 }
 
 #[test]
 fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
-    let original = include_str!("route-links.js");
-    for anchor in [
-        "/*action*/",
+    type Fill = fn(&str, &str) -> Result<String, String>;
+    let check = |fill: Fill, source: &str, anchors: &[&str]| {
+        assert!(!source.contains('\r'));
+        for anchor in anchors {
+            assert!(fill(source, anchor).is_ok(), "{anchor}");
+            for seed in [String::new(), anchor.repeat(2)] {
+                let refusal = fill(&source.replace(anchor, &seed), anchor).unwrap_err();
+                assert!(refusal.contains(anchor), "{refusal}");
+            }
+        }
+    };
+    let hook: Fill = |source, anchor| crate::bindings::hooks(source, &[(anchor, "")]);
+    let links = [
         "/*owner*/",
-        "/*listener*/",
-        "/*startup*/",
-        "/*fragment*/\n",
-    ] {
-        assert_route_hook_seeds(original, anchor, &[(anchor, "")]);
-    }
-}
-
-fn assert_route_hook_seeds(source: &str, anchor: &str, hooks: &[(&str, &str)]) {
-    assert!(checked_route_hooks(source.into(), hooks).is_ok());
-    for replacement in [String::new(), anchor.repeat(2)] {
-        let changed = source.replace(anchor, &replacement);
-        let refusal = checked_route_hooks(changed, hooks).unwrap_err();
-        assert!(refusal.contains(&format!("{anchor:?}")), "{refusal}");
-        eprintln!("{refusal}");
-    }
-}
-#[test]
-fn seeded_shared_route_hooks_refuse_missing_and_duplicate_anchors() {
+        "/*native-link*/",
+        "/*external*/",
+        "/*undrawn*/",
+    ];
+    check(hook, include_str!("route-links.js"), &links);
     let session = include_str!("route-session.js");
-    for anchor in ["/*route.path*/", "/*route.valid*/", "/*route.ancestor*/"] {
-        assert_route_hook_seeds(session, anchor, &[(anchor, "")]);
+    let shared = ["/*route.path*/", "/*route.valid*/", "/*route.ancestor*/"];
+    check(hook, session, &shared);
+    check(hook, include_str!("region-capture.js"), &shared[1..2]);
+    let instances = include_str!("route-instances.js");
+    let locals = ["function routeLocal(slot,key){", "{value:read()[slot]}"];
+    for on in [false, true] {
+        let kept = select(instances, &[("mixed-kept", on), ("owner-kept", on)]);
+        check(hook, &kept, &locals);
+        let root = select(session, &[("fallback", true), ("tabs", on)]);
+        check(hook, &root, &["/*fallback.root*/"]);
     }
-    let valid = "/*route.valid*/";
-    assert_route_hook_seeds(include_str!("region-capture.js"), valid, &[(valid, "")]);
+    let mount: Fill = |source, _| crate::control_emission::parts(source, &[("mount", "")]);
+    check(
+        mount,
+        include_str!("mutation-dom.js"),
+        &["/*control.mount*/"],
+    );
+    let href: Fill = |source, _| fragment_href(source);
+    check(
+        href,
+        include_str!("route-href.js"),
+        &["function routeHref("],
+    );
+    let commit: Fill = |source, anchor| kept::wire(source.into(), anchor, true);
+    let (turn, patch) = (include_str!("mutation.js"), "patch(r,prepared);");
+    check(commit, turn, &[patch]);
+    let wired = commit(turn, patch).unwrap();
+    assert!(wired.contains("patch(r,prepared);keptFinish();"));
 }
 
 #[test]
-fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
-    let plan =
-        contract::compile(include_str!("../../apps/web-fixture/routes/app.contract")).unwrap();
+fn a_box_in_the_slot_of_a_shared_component_is_found_by_its_use() {
+    let lines = "      text \"Line\"\n".repeat(80);
+    let source = format!(
+        r#"routes nav:
+  home "/"
+component App:
+  view:
+    column:
+      Pane()
+      Pane()
+component Pane:
+  view:
+    column:
+      Card():
+        column overflow-y="auto":
+          text "Top"
+{lines}component Card:
+  slot
+  view:
+    column:
+      children
+"#
+    );
+    let plan = contract::compile(&source).unwrap();
     let plan = Plan::new(&plan);
-    let retained = crate::route_scroll::enabled(&plan);
-    let kinds = scroll_kinds(&plan);
-    let source =
-        scroll_session(&plan, &kinds, retained, true, false, false, (false, false)).unwrap();
-    let emitted = session(&plan, false, false, false, (false, false)).unwrap();
-    assert!(emitted.contains("function routeHeading(node)"));
-    for &(anchor, _) in PLAIN_HEADING {
-        assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
-    }
-    assert_route_hook_seeds(&source, HEADING_CHILD, &[(HEADING_CHILD, "")]);
+    let boxes = scroll_kinds(&plan);
+    assert!(boxes[0] * 10 < plan.nodes.len(), "{boxes:?}");
+    let selector = crate::route_scroll::scroll_selector(&plan, &boxes, false);
+    let uses = format!(r#"[data-k^="n{}:"]"#, boxes[0]);
+    assert!(selector.contains(&uses), "{selector}");
 }
+
+#[test]
+fn route_source_stays_within_its_ceiling() {
+    crate::recorded::assert_route_source(&crate::recorded::ratchets());
+}
+
 #[test]
 fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
     use std::io::Write;
-    let links = contract::compile(include_str!(
-        "../../apps/web-fixture/routes/links/app.contract"
-    ))
-    .unwrap();
+    let source = include_str!("../../apps/web-fixture/routes/links/app.contract");
+    let links = contract::compile(source).unwrap();
     let navigate = contract::compile(include_str!(
         "../../apps/web-fixture/routes/navigate/app.contract"
     ))
     .unwrap();
     let (links, navigate) = (Plan::new(&links), Plan::new(&navigate));
-    let view = crate::resource::children(&links, None, None, &mut Census::default()).unwrap();
-    let ink = view
-        .split_once("((v)=>{if(v==='inherit')")
-        .map(|(_, tail)| {
-            [
-                "((v)=>{if(v==='inherit')",
-                tail.split_once("})(").unwrap().0,
-                "})",
-            ]
-            .concat()
-        })
-        .unwrap_or_default();
+    // A path() is never empty. Exercise the default tint with a removable destination.
+    let dynamic = contract::compile(&source.replace(
+        r#"href="/about""#,
+        r#"href=(choice == "a" ? "/about" : "")"#,
+    ))
+    .unwrap();
+    let view = crate::resource::children(&Plan::new(&dynamic), None, None, &mut Census::default())
+        .unwrap();
+    let start = view
+        .find("((v)=>{if(v==='inherit')")
+        .expect("live default link tint");
+    let ink = &view[start..];
+    let end = ink.find("})(").unwrap() + 2;
     let links_script = navigation_helpers(&links, false, false, false, false, false).unwrap();
     let navigate_script = navigation_helpers(&navigate, false, false, false, false, false).unwrap();
     let helpers = [
-        ("routed_link_ink", ink),
+        ("routed_link_ink", ink[..end].to_owned()),
         ("routed_link_input", links_script),
         ("navigate_input", navigate_script),
         (
             "navigate_attachment",
-            crate::active::events::runtime(&navigate, false),
+            crate::active::events::runtime_for_plan(
+                &navigate,
+                navigate.multiple_handlers(),
+                false,
+                String::new(),
+                crate::press_keys::selected(&navigate),
+                false,
+                false,
+                Default::default(),
+            ),
         ),
         ("routed_href", include_str!("route-href.js").into()),
         (
@@ -183,46 +206,6 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
 }
 
 #[test]
-fn seeded_instance_commit_requires_one_patch() {
-    let commit = "patch(r,prepared);";
-    let wire = |tail| kept::wire(tail, commit, true);
-    let runtime = include_str!("mutation.js");
-    let wired = wire(runtime.into()).unwrap();
-    assert!(wired.contains("patch(r,prepared);keptFinish();"));
-    for seed in [String::new(), commit.repeat(2)] {
-        let error = wire(runtime.replace(commit, &seed)).unwrap_err();
-        assert!(error.contains(commit), "{error}");
-    }
-}
-
-#[test]
-fn seeded_initializer_hooks_refuse_missing_and_duplicate_anchors() {
-    for own in [false, true] {
-        let runtime = select_template(include_str!("route-instances.js"), "mixed-kept", own);
-        let runtime = select_template(&runtime, "owner-kept", own);
-        for (from, to) in [
-            (
-                "function routeLocal(slot,key){",
-                "function routeLocal(slot,key,init){",
-            ),
-            ("{value:read()[slot]}", "{value:init?init():read()[slot]}"),
-        ] {
-            assert_route_hook_seeds(&runtime, from, &[(from, to)]);
-        }
-    }
-}
-
-#[test]
-fn seeded_fallback_root_hook_refuses_missing_and_duplicate_anchors() {
-    let anchor = "/*fallback.root*/";
-    for expanded in [false, true] {
-        let source = select_template(include_str!("route-session.js"), "fallback", true);
-        let source = select_template(&source, "tabs", expanded);
-        assert_route_hook_seeds(&source, anchor, &[(anchor, "routeRows[0]")]);
-    }
-}
-
-#[test]
 fn fragment_link_tracks_page_failure_messages() {
     let compiled = contract::compile(
         r#"component App:
@@ -244,25 +227,107 @@ fn fragment_link_tracks_page_failure_messages() {
 }
 
 #[test]
-fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
-    let source = include_str!("route-href.js");
-    let anchor = "function routeHref(";
-    assert!(fragment_href(source).is_ok());
-    for replacement in [String::new(), anchor.repeat(2)] {
-        assert!(fragment_href(&source.replace(anchor, &replacement)).is_err());
+fn only_a_link_that_can_miss_every_route_selects_the_mark_for_the_browser() {
+    let opens = |more: &str, link: &str| {
+        let app = format!(
+            r#"routes nav:
+  home "/"
+  item "/items/:id: uint"
+  zero "/files/0"
+  search "/search" ?q: string
+  doc "/docs/:slug" render=build pages=["a", "b"]
+  {more}
+component App:
+  state to = "/"
+  state id = 3
+  state shown = "/items/3"
+  state listed = "/docs/a"
+  action choose(address: string):
+    to = address
+    listed = "/docs/c?page=2"
+    id = id + 1
+    shown = "/items/4#top"
+  view:
+    column:
+      Go(address="/items/3")
+      Go(address="/")
+      link "Open" href={link}
+component Go(address: string):
+  view:
+    link "Go" href=address
+"#
+        );
+        let compiled = contract::compile(&app).unwrap_or_else(|e| panic!("{link}: {e:?}"));
+        opens_unmatched(&Plan::new(&compiled))
+    };
+    let missing = [
+        "to",
+        "listed",
+        "\"/\"\n      Go(address=to)",
+        r#"(id == 3 ? "/" : `/files/${encodeRouteSegment(to)}`)"#,
+        r#"(id == 3 ? "/" : `${shown}/report.pdf`)"#,
+        r#"(id == 3 ? "/" : shown.replaceAll("items", "files"))"#,
+    ];
+    assert_eq!(missing.map(|link| opens("", link)), [true; 6]);
+    let known = [
+        r#"path("item", id)"#,
+        r#"`mailto:${to}`"#,
+        r#"path("doc", id == 3 ? "a" : "b")"#,
+        r#"path("search", q=to)"#,
+        "shown",
+        r##"(id == 3 ? "/" : (shown + "#top"))"##,
+    ];
+    assert_eq!(known.map(|link| opens("", link)), [false; 6]);
+    assert!(!opens("notfound render=build", "to"));
+}
+
+#[test]
+fn visit_mount_emits_one_route_frame() {
+    let source = include_str!("../tests/routes/history.contract");
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    let html = activation::expand(html, |f| String::from_utf8(site.files[f].clone()).unwrap());
+    assert_eq!(html.matches("'data-route-frame':k").count(), 1);
+}
+
+#[test]
+fn a_pane_mark_stands_for_the_frame_of_its_visit() {
+    let stack = r#"routes nav
+  home "/"
+    detail "/detail"
+component App
+  action open
+    nav = push(nav, "/detail")
+  view
+    column navigationKey=`${top(nav).id}` navigationBack="open"
+      for visit in stack(nav) key=visit.id
+        column navigationKey=`${visit.id}`
+          h1 "Page"
+          button "Open" press=open
+"#;
+    // A document marks no page that takes no room.
+    let page = "column navigationKey=`${visit.id}`";
+    let absolute = stack.replace(page, &format!("{page} position=\"absolute\" inset=0"));
+    let tabs = include_str!("../tests/routes/tab-outlet.contract");
+    for (source, marked) in [(stack, true), (&absolute, false), (tabs, false)] {
+        let plan = contract::compile(source).unwrap();
+        let plan = Plan::new(&plan);
+        assert!(plan.nodes.iter().any(|node| entry_frame(&plan, &node)));
+        assert_eq!(pane_frames(&plan), marked, "{source}");
+        let script = session(&plan, Default::default()).unwrap();
+        let [pane, frame] = ["pane", "frame"].map(|mark| {
+            script.contains(&format!(
+                "routeHeading('[data-route-{mark}]')||routeHeading('')"
+            ))
+        });
+        assert_eq!([pane, frame], [marked, !marked]);
+        assert_eq!(script.contains("getAttribute('data-route-frame')"), !marked);
     }
 }
 
 #[test]
-fn seeded_route_frame_requires_one_node() {
-    let source = "key:'n7'+k,attrs:{";
-    assert!(route_frame(source.into(), 7).is_ok());
-    assert!(route_frame(String::new(), 7).is_err());
-    assert!(route_frame(source.repeat(2), 7).is_err());
-}
-
-#[test]
-fn a_key_reading_only_an_outer_item_does_not_select_the_framed_heading_walk() {
+fn a_key_reading_only_an_outer_item_does_not_select_the_framed_heading_search() {
     let plan = contract::compile(
         r#"routes nav
   home "/"
@@ -286,10 +351,10 @@ component App
     .unwrap();
     let plan = Plan::new(&plan);
     assert!(!plan.nodes.iter().any(|node| entry_frame(&plan, &node)));
-    let script = session(&plan, false, false, false, (false, false)).unwrap();
+    let script = session(&plan, Default::default()).unwrap();
     assert!(
-        script.contains("function routeHeading(node)"),
-        "plain heading walk"
+        !script.contains("function routeHeading("),
+        "one heading search"
     );
     assert!(
         script.contains("r.querySelector(`[data-k$="),
@@ -304,9 +369,16 @@ fn visit_params_follow_the_published_continuation() {
     let mut plan = Plan::new(&compiled);
     assert!(crate::regions::eligible(&plan) && crate::regions::can_defer(&plan));
     fn emits_params(plan: &Plan<'_>, deferred: bool, continuation: bool) -> bool {
-        session(plan, deferred, continuation, false, (false, false))
-            .unwrap()
-            .contains("const mint=(row,url,params")
+        session(
+            plan,
+            Session {
+                deferred_local: deferred,
+                has_continuation: continuation,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .contains("const mint=(row,url,params")
     }
     assert!(!emits_params(&plan, false, false), "full entry");
     assert!(emits_params(&plan, true, true), "published continuation");
@@ -335,90 +407,131 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
     ))
     .unwrap();
     let mut plan = Plan::new(&compiled);
-    let guard = "op==='open'||!stack.length";
-    assert!(!session(&plan, false, false, false, (false, false))
-        .unwrap()
-        .contains(guard));
-    plan.facts.development = true;
-    assert!(session(&plan, false, false, false, (false, false))
-        .unwrap()
-        .contains(guard));
+    for development in [false, true, false] {
+        plan.facts.development = development;
+        let source = session(&plan, Default::default()).unwrap();
+        assert_eq!(source.contains("op==='open'||!stack.length"), development);
+        assert_eq!(source.contains("op==='reset'"), development);
+    }
 }
 
-fn sized_routes_contract(count: usize) -> String {
-    assert!(count >= 4);
-    let mut routes = String::from(
-        "routes nav\n  home \"/\" render=build\n  item \"/items/:id\" render=request\n  about \"/about\" render=build\n",
-    );
-    for i in 0..(count - 3) {
-        routes.push_str(&format!("  extra{i} \"/extra/{i}\" render=build\n"));
-    }
-    let mut arms = String::from(
-        r#"component App
-  state count = 0
-  action increment
-    count = count + 1
-  view
-    column
-      if top(nav).name == "home"
-        link href=path("item", "one") testId="open"
-          text "Open item"
-      if top(nav).name == "item"
-        text "Item" testId="item"
-        link href=path("about") testId="about-link"
-          text "About"
-      if top(nav).name == "about"
-        text "About" testId="about"
-        link href=path("item", "one") testId="item-link"
-          text "Item"
-        link href=path("extra0") testId="extra-link"
-          text "Extra"
-      if top(nav).name == "extra0"
-        text "Extra 0" testId="extra"
-        link href=path("item", "one") testId="extra-item"
-          text "Item"
+fn project_viewport_on_workers(derives: &str, view: &str) -> String {
+    let mut source = String::from(
+        r#"type View = { width: number }
+routes nav:
+  home "/":
 "#,
     );
-    for i in 1..(count - 3) {
-        arms.push_str(&format!(
-            "      if top(nav).name == \"extra{i}\"\n        text \"Extra {i}\"\n"
-        ));
+    for n in 0..16 {
+        writeln!(source, "    item{n} \"/p{n}\"").unwrap();
     }
-    arms.push_str(
-        "      button press=increment testId=\"increment\"\n        text count.toString() testId=\"count\"\n",
+    source.push_str(
+        "  notfound render=build
+component App:
+  resource screen = exactViewport() as shape View
+  state d0 = 0
+",
     );
-    format!("{routes}\n{arms}")
+    source.push_str(derives);
+    source.push_str(
+        r#"  action follow(url: string):
+    nav = go(nav, url)
+  action inc:
+    d0 = d0 + 1
+  view:
+    main(navigationKey=`${top(nav).id}`, navigate=follow):
+      for e in stack(nav) key=e.id:
+        column(navigationKey=`${e.id}`):
+          button("Add", press=inc)
+"#,
+    );
+    source.push_str(view);
+    let publish = || {
+        let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let mut census = Census::default();
+        std::rc::Rc::get_mut(&mut census.publication_work)
+            .unwrap()
+            .available_threads = Some(4);
+        let mut site = crate::prepare_recorded(&request, &mut census).unwrap();
+        assert_eq!(census.publication_work.projection_threads.borrow().len(), 4);
+        String::from_utf8(site.files.remove("p15/index.html").unwrap()).unwrap()
+    };
+    // Publish on Rust's default 2 MiB thread stack, which a session worker has,
+    // whatever `RUST_MIN_STACK` gives the test's own thread.
+    let caller = std::thread::Builder::new().stack_size(2 << 20);
+    std::thread::scope(|scope| caller.spawn_scoped(scope, publish).unwrap().join().unwrap())
 }
 
-/// Verifies per-press router tab lookup is O(1) in route count across 8, 64, and 512 routes
-/// with zero linear `Array.prototype.find` scans, and multi-route publishing splits cleanly.
+#[test]
+fn route_projection_lowers_a_viewport_derive_chain_on_workers() {
+    let mut derives = String::new();
+    for n in 1..=32 {
+        writeln!(derives, "  derive d{n} = d{} + screen.width", n - 1).unwrap();
+    }
+    let page = project_viewport_on_workers(&derives, "          text(`${d32}`)\n");
+    for id in 0..32 {
+        let declaration = format!("function d{id}(");
+        assert_eq!(page.matches(&declaration).count(), 1, "{declaration}");
+    }
+}
+
+fn check_conditional_columns(depth: usize, leaf: &str) {
+    let mut view = String::new();
+    let mut indent = "          ".to_owned();
+    for n in 1..=depth {
+        writeln!(view, "{indent}if d0 < {n}:\n{indent}  column:").unwrap();
+        indent.push_str("    ");
+    }
+    writeln!(view, "{indent}{leaf}").unwrap();
+    let page = project_viewport_on_workers("", &view);
+    let (markup, script) = page.split_once("</main>").unwrap();
+    assert!(markup.contains(">390</div>"));
+    assert!(script.contains(&format!("s0<{depth}")));
+    assert!(script.contains("s0+resources[0].value[0]"));
+}
+
+/// The longest chain a view may inline: 32 components that each pass `value` on.
+fn forwarding_components() -> String {
+    let mut view = String::from("C0(value=d0 + screen.width)\n");
+    for n in 0..32 {
+        writeln!(view, "component C{n}(value: number):").unwrap();
+        writeln!(view, "  view:\n    if value > {n}:").unwrap();
+        if n == 31 {
+            view.push_str("      text(`${value}`)\n");
+        } else {
+            writeln!(view, "      C{}(value=value)", n + 1).unwrap();
+        }
+    }
+    view
+}
+
+#[test]
+fn route_projection_lowers_conditional_columns_on_workers() {
+    check_conditional_columns(80, "text(`${d0 + screen.width}`)");
+}
+
+#[test]
+fn route_projection_forwards_props_on_workers() {
+    check_conditional_columns(1, &forwarding_components());
+}
+
+#[test]
+#[ignore = "hourly: 126 conditional columns publish on workers"]
+fn route_projection_lowers_nested_conditionals_on_workers() {
+    check_conditional_columns(126, "text(`${d0 + screen.width}`)");
+}
+
+#[test]
+#[ignore = "hourly: the forwarding components publish under 110 conditional columns"]
+fn route_projection_forwards_props_through_conditional_components() {
+    check_conditional_columns(110, &forwarding_components());
+}
+
 #[test]
 fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
-    let manifest = r#"{"name":"Scale","app":{"id":"dev.exact.fixture.scale","name":"Scale"}}"#;
-    let count = 8usize;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
-    std::fs::write(
-        dir.path().join("app.contract"),
-        sized_routes_contract(count),
-    )
-    .unwrap();
-    let out = dir.path().join("site");
-    let built = crate::build_with_cold_entries(
-        &crate::Build {
-            app: dir.path().into(),
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        },
-        crate::ColdEntries::CompareDeferred,
-    );
-    assert_eq!(built.exit_code, 0, "count={count}: {:?}", built.findings);
-    let templates = built.result["regions"]["templates"]
-        .as_object()
-        .expect("split templates");
-    assert_eq!(templates.len(), count);
-
+    let count = 8;
+    let loader = include_str!("../tests/route-loading/loader-law.mjs");
     // Verify O(1) tab lookup across 8, 64, and 512 routes using the actual route-session.js source.
     let session_src = include_str!("route-session.js");
     let tab_block = session_src
@@ -436,6 +549,7 @@ fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
     );
     let probe = format!(
         r#"
+{loader}
 const origFind = Array.prototype.find;
 let findCalls = 0;
 Array.prototype.find = function(...args) {{ findCalls++; return origFind.apply(this, args); }};
@@ -456,105 +570,93 @@ function testSize(n) {{
   return findCalls;
 }}
 const counts = [8, 64, 512].map(testSize);
-console.log(JSON.stringify(counts));
-if (counts.some(c => c !== 0)) process.exit(1);
+if (counts.some(c => c !== 0)) throw Error('linear tab lookup: ' + counts);
+Array.prototype.find = origFind;
+process.stdout.write(sized(contract, {count}));
 "#
     );
-    let output = std::process::Command::new("bun")
-        .args(["-e", &probe])
-        .output()
-        .expect("run bun O(1) tab lookup check");
-    assert!(
-        output.status.success(),
-        "O(1) tab lookup failed: {}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = crate::tests::run_js(&probe);
+    let source = std::str::from_utf8(&output).unwrap();
+    let (_dir, mut request) = crate::regressions_tests::fixture(source);
+    request.development = false;
+    let built = crate::build_with_cold_entries(&request, crate::ColdEntries::CompareDeferred);
+    assert_eq!(built.exit_code, 0, "count={count}: {:?}", built.findings);
+    let templates = built.result["regions"]["templates"]
+        .as_object()
+        .expect("split templates");
+    assert_eq!(templates.len(), count);
 }
 
-fn check_route_source_contract(
-    src_root: &std::path::Path,
-    repo_root: &std::path::Path,
-    extra_text: Option<&str>,
-) -> Vec<String> {
-    let mut violations = Vec::new();
-    let forbidden_tokens = ["precommitHandler", "NavigationPrecommitController"];
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+#[test]
+fn seeded_route_source_contract_forbids_precommit_and_legacy_routers() {
+    fn forbidden(source: &str) -> Option<&'static str> {
+        ["precommitHandler", "NavigationPrecommitController"]
+            .into_iter()
+            .find(|token| source.contains(token))
+    }
+    for seed in [
+        "event.intercept({async precommitHandler(c){}})",
+        "typeof NavigationPrecommitController==='function'",
+    ] {
+        assert!(forbidden(seed).is_some(), "accepted {seed}");
+    }
+
+    let root = crate::recorded::root();
+    let mut pending = vec![root.join("web/src")];
+    while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                walk(&path, out);
-            } else if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e, "rs" | "js" | "mjs"))
+                pending.push(path);
+            } else if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("rs" | "js" | "mjs")
+            ) && !path.ends_with("routes_tests.rs")
             {
-                out.push(path);
+                let source = std::fs::read_to_string(&path).unwrap();
+                if let Some(token) = forbidden(&source) {
+                    panic!("{} contains {token}", path.display());
+                }
             }
         }
     }
-    let mut files = Vec::new();
-    walk(src_root, &mut files);
-    for file in files {
-        if file.file_name().and_then(|n| n.to_str()) == Some("routes_tests.rs") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&file).unwrap();
-        for token in forbidden_tokens {
-            if text.contains(token) {
-                violations.push(format!("{}: contains forbidden `{token}`", file.display()));
-            }
-        }
-    }
-    if let Some(extra) = extra_text {
-        for token in forbidden_tokens {
-            if extra.contains(token) {
-                violations.push(format!("seeded: contains forbidden `{token}`"));
-            }
-        }
-    }
-    let routes_rs = std::fs::read_to_string(src_root.join("routes.rs")).unwrap();
-    if routes_rs.contains("exact_route::canonical") {
-        violations.push("web/src/routes.rs: still uses exact_route::canonical".into());
-    }
+    assert!(!include_str!("routes.rs").contains("exact_route::canonical"));
     for retired in [
         "web/src/route-url.js",
         "host/web-js/router.js",
         "host/web/navigation/routes.js",
     ] {
-        if repo_root.join(retired).exists() {
-            violations.push(format!("retired legacy file still exists: {retired}"));
-        }
+        assert!(!root.join(retired).exists(), "retired router {retired}");
     }
-    violations
 }
 
-/// Source-contract test (LLP 1212 D4):
-/// - zero `precommitHandler` / `NavigationPrecommitController` references in `web/src/`
-/// - zero `exact_route::canonical` in `web/src/routes.rs`
-/// - `web/src/route-url.js`, `host/web-js/router.js`, and `host/web/navigation/routes.js` deleted
 #[test]
-fn seeded_route_source_contract_forbids_precommit_and_legacy_routers() {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_root = manifest_dir.join("src");
-    let repo_root = manifest_dir.parent().unwrap();
-    let violations = check_route_source_contract(&src_root, repo_root, None);
-    assert!(
-        violations.is_empty(),
-        "route source contract violated:\n{}",
-        violations.join("\n")
-    );
-    // Seeded failures: injecting precommitHandler or NavigationPrecommitController must be caught.
-    for seed in [
-        "event.intercept({async precommitHandler(c){}})",
-        "typeof NavigationPrecommitController==='function'",
+fn a_path_capture_supersedes_a_shared_query_only_on_its_route() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/"
+  extension "/extensions/:tld"
+component App:
+  view:
+    column:
+      text searchParam(top(nav), "tld")
+      text searchParam(top(nav), "sort")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    for url in [
+        "/",
+        "/?tld=org",
+        "/extensions/com",
+        "/extensions/com?sort=name",
     ] {
-        let seeded = check_route_source_contract(&src_root, repo_root, Some(seed));
-        assert!(
-            !seeded.is_empty(),
-            "contract check must refuse seeded `{seed}`"
-        );
+        assert_eq!(address(&plan, url).unwrap(), url);
     }
+    let duplicate = "/extensions/com?tld=org";
+    let refusal = exact_core_route::canonical_url(&compiled, Some(duplicate)).unwrap_err();
+    assert_eq!(refusal.reason, exact_location::Reason::Duplicate);
+    assert_eq!(address(&plan, duplicate).unwrap_err(), refusal.to_string());
 }
 
 #[test]
@@ -567,7 +669,7 @@ fn search_param_lowering_preserves_embedded_question_and_equals() {
     let probe = format!(
         "const routeTop=()=>[0,0,'/new?next=a+b%2Bc?d=e&next=later#end'];if({emitted}!=='a b+c?d=e')throw Error('query');"
     );
-    assert!(crate::tests::bun::run(&probe).status.success());
+    crate::tests::run_js(&probe);
     let session_js = include_str!("route-session.js");
     assert!(
         session_js.contains("const routeQ=(u,k)=>{const q=u.indexOf('?');"),
@@ -593,8 +695,10 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
     );
     let modules_rs = include_str!("modules.rs");
     assert!(
-        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{{}})"),
-        "moduleCommand must attach a rejection handler to $modReady"
+        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args)).catch(")
+            && modules_rs
+                .contains("$modReady.then(h=>gen===accountGen&&h?.command(ext,op,args)).catch("),
+        "both moduleCommand paths must handle a rejected $modReady"
     );
     let routes_rs = include_str!("routes.rs");
     assert!(
@@ -602,3 +706,17 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
         "embedded routeArrive must check host top-layer dialog:modal before focusing background pane"
     );
 }
+
+#[test]
+fn seeded_workspace_tables_agree_on_canonical_paths() {
+    codec::tests::check_workspace_tables(false);
+}
+
+#[path = "publication_work_tests.rs"]
+mod publication_work;
+
+#[path = "router_read_tests.rs"]
+mod router_reads;
+
+#[path = "shared_document_tests.rs"]
+mod shared_documents;

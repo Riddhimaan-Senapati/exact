@@ -1,21 +1,15 @@
 import {afterAll, beforeAll, describe, expect, test} from 'bun:test';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
-import {publications, site} from './sites.mjs';
+import {activationScript, publications, site} from './sites.mjs';
 import {shapes, shapeActs, shapeName, contract} from './shapes.mjs';
 
 const documents = ['request','split'];
-const published = new Map();
+const groups = new Map();
 function documentCases(shape, doc, register) {
   const name = doc+'-'+shapeName(shape);
-  // An unnamed group keeps full test names stable for exact filters.
-  describe(() => {
-    beforeAll(() => {
-      if (!published.has(name)) published.set(name, publications({[name]:contract(shape,doc)}));
-    }, 120000);
-    register(mode => published.get(name).dirs.get(name+'/'+mode));
-  });
+  if (!groups.has(name)) groups.set(name, {shape, doc, cases:[]});
+  groups.get(name).cases.push(register);
 }
-afterAll(() => { for (const publication of published.values()) publication.close(); });
 
 // Supply a first-turn write or a refusal through the emitted transaction.
 // The first slot is the fixture's "started" binding. Its echo verifies the verdict.
@@ -89,27 +83,42 @@ function expected(shape, act, refused, before) {
     started:String(!refused), attempted:true};
 }
 
-async function readRow(engine, dir, shape, act, refused, mutate=s=>s, inspectHold=false) {
+// Each case navigates to a fresh origin. Reuse the Firefox tab within one
+// document group except for traversals, which need their own history.
+async function openPage(engine, act, group) {
+  if (engine === 'firefox' && act !== 'back') {
+    const page = group.idle;
+    group.idle = undefined;
+    if (page && !page.isClosed()) return page;
+  }
+  const browser = await suiteBrowser(engine, engine === 'firefox'
+    ? {firefoxUserPrefs:{'browser.sessionhistory.max_total_viewers':0,'fission.bfcacheInParent':false}} : {});
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  await page.addInitScript(() => {
+    window.violations = [];
+    addEventListener('securitypolicyviolation', e => violations.push(e.effectiveDirective));
+  });
+  return page;
+}
+
+async function readRow(group, engine, dir, shape, act, refused, mutate=s=>s, inspectHold=false) {
   let visits=0;
   const origin=site(dir, act==='back'?'back':'script',
     html=>{
       if (act==='back' && html.startsWith('<!doctype') && visits++===0) {
         // The earlier entry has an available editor. Its replacement can close or disable it.
-        const at=html.lastIndexOf('<script>');
-        return html.slice(0,at).replace(/<input\b[^>]*data-testid="field"[^>]*>/,tag=>tag.replace(/ disabled(?:="[^"]*")?/,''))
+        const {start}=activationScript(html);
+        return html.slice(0,start).replace(/<input\b[^>]*data-testid="field"[^>]*>/,tag=>tag.replace(/ disabled(?:="[^"]*")?/,''))
           .replace('<dialog ', '<dialog open ')+'<script>document.currentScript.remove()</script></body></html>';
       }
       return mutate(firstTurn(html,refused,act));
     }, act==='policy');
-  const browser=await suiteBrowser(engine,engine==='firefox' ? {firefoxUserPrefs:{'browser.sessionhistory.max_total_viewers':0,'fission.bfcacheInParent':false}} : {});
-  const page=await browser.newPage(), errors=[];
-  page.setDefaultTimeout(6000);
-  page.on('pageerror',e=>errors.push(e.message));
+  const errors = [], record = error => errors.push(error.message);
+  let page, completed = false;
   try {
-    await page.addInitScript(()=>{
-      window.violations=[];
-      addEventListener('securitypolicyviolation',e=>violations.push(e.effectiveDirective));
-    });
+    page = await openPage(engine, act, group);
+    page.on('pageerror', record);
     await page.goto(origin.url,{waitUntil:'commit'});
     if (act==='back') {
       await page.waitForLoadState();
@@ -142,23 +151,28 @@ async function readRow(engine, dir, shape, act, refused, mutate=s=>s, inspectHol
     const want={...expected(shape,act,refused,before),errors:[],violations:[],loads:act==='back'||act==='enter'&&shape.next==='clear'?2:1};
     if(inspectHold){seen.hold=await page.getByTestId('field').evaluate(n=>!!n._hold);want.hold=false;}
     const differences=Object.fromEntries(Object.keys(want).filter(k=>JSON.stringify(want[k])!==JSON.stringify(seen[k])).map(k=>[k,[seen[k],want[k]]]));
+    completed = true;
     return differences;
   } finally {
-    await page.context().close().finally(origin.close).finally(() => browser.close());
+    origin.close();
+    page?.off('pageerror', record);
+    if (completed && engine === 'firefox' && act !== 'back' && !group.idle && !group.closed) {
+      group.idle = page;
+    } else await page?.context().close();
   }
 }
 
 test.skip('Firefox driver cannot start and confirm a native composition across script delivery', () => {});
 
 for (const shape of shapes()) for (const doc of documents) {
-  documentCases(shape, doc, directory => {
+  documentCases(shape, doc, (directory, read) => {
     for (const act of shapeActs(shape)) for (const engine of ['chromium','firefox']) {
       // This driver exposes native composition through the Chromium protocol alone.
       if (act==='compose' && engine==='firefox') continue;
       for (const mode of ['release','development']) for (const refused of [false,true]) {
         const id=[engine, mode, doc, shapeName(shape), act, refused?'refused':'accepted'].join('/');
         test(id, async () => {
-          const differences=await readRow(engine, directory(mode), shape, act, refused);
+          const differences=await read(engine, directory(mode), shape, act, refused);
           if (Object.keys(differences).length) console.info('SHAPE '+id+' '+JSON.stringify(differences));
           expect(differences).toEqual({});
         },15000);
@@ -178,7 +192,7 @@ const removals = [
 ];
 for (const [name,field,next,transition,act,refused,needle,replacement,reading] of removals) {
   const shape = {field,next,transition};
-  documentCases(shape, 'request', directory => {
+  documentCases(shape, 'request', (directory, read) => {
     for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
       if (act==='compose' && engine==='firefox') continue;
       test([engine,mode,'seed',name].join('/'),async()=>{
@@ -187,9 +201,29 @@ for (const [name,field,next,transition,act,refused,needle,replacement,reading] o
           expect(html.split(needle).length,needle).toBe(2);
           return html.replace(needle,replacement);
         };
-        const differences=await readRow(engine,directory(mode),shape,act,refused,mutate,reading==='hold');
+        const differences=await read(engine,directory(mode),shape,act,refused,mutate,reading==='hold');
         expect(differences[reading],name).toBeDefined();
       },15000);
     }
+  });
+}
+
+// Keep each document with its seeds so one hook never has to remove the whole matrix.
+// An unnamed group keeps full test names stable for exact filters.
+for (const [name, {shape, doc, cases}] of groups) {
+  describe(() => {
+    const group = {};
+    let publication;
+    beforeAll(() => {
+      publication = publications({[name]:contract(shape,doc)});
+    }, 120000);
+    afterAll(async () => {
+      publication?.close();
+      group.closed = true;
+      const page = group.idle;
+      group.idle = undefined;
+      await page?.context().close();
+    });
+    for (const register of cases) register(mode => publication.dirs.get(name+'/'+mode), readRow.bind(null, group));
   });
 }

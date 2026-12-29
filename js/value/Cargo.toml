@@ -4,8 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+build = "../../plan/build/field_defaults.rs"
 
 [dependencies]
+exact-sort = { path = "../../kernel/sort" }
 exact-num = { path = "../../num" }
 exact-plan = { path = "../../plan" }
 # The native adapters (to_json, from_json, Reply) hold serde_json's values;

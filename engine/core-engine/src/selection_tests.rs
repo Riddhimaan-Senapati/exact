@@ -4,19 +4,25 @@ fn selection_host(
 ) -> Option<crate::failure_tests::Host> {
     use super::*;
     use crate::failure_tests::{test_host, Host};
-    use exact_core_plan::AdmissionHost;
+    use exact_core_plan::{AdmissionHost, BindingKey};
 
     let mut inputs = test_host(DEFAULT_VIEWPORT);
     inputs.column = exact_core_plan::StyleColumn::Ios;
+    let pressable_exclusion = plan.nodes.iter().any(|node| {
+        node.node_type == exact_core_plan::vocab::NodeType::Pressable as u8
+            && node.bindings.iter().any(|id| {
+                plan.binding(id)
+                    .is_style(exact_kernel_style::StyleId::UserSelect)
+            })
+    });
     let engine = match links {
         Some(links) => CoreEngine::selected(plan, 7, inputs, links),
         None => CoreEngine::new(plan, 7, inputs),
     };
-    if matches!(
-        AdmissionHost::CURRENT,
-        AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
-    ) {
-        let error = engine.err().expect("selection groups require UIKit");
+    if AdmissionHost::CURRENT == AdmissionHost::AppKit
+        || AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas && pressable_exclusion
+    {
+        let error = engine.err().expect("unsupported selection boundary");
         assert!(error.contains("value.style.user_select"), "{error}");
         return None;
     }
@@ -79,18 +85,24 @@ fn explicit_boundaries_keep_their_value_and_only_owners_raise_a_box() {
 #[test]
 fn selection_exclusions_survive_changes_to_interactive_ancestors() {
     use crate::failure_tests::Op;
+    use exact_engine_api::{Engine, Event, Verdict};
     use exact_scene::flag::{AUTHOREDINERT, DISABLED, PRESSABLE};
     use exact_scene::TextSelection;
 
     let plan = contract::compile(
-        r#"component App:
+        r#"routes nav:
+  home "/"
+  read "/read"
+component App:
   state active = true
   action toggle:
     active = !active
   view:
     column:
-      button "Toggle" press=toggle testId="toggle"
       column user-select="text":
+        button "Toggle" press=toggle user-select="none" testId="toggle"
+        link href=(active ? "/read" : "") user-select="none" testId="jump":
+          text "Read more"
         column href=(active ? "/read" : "") testId="link":
           row user-select="none":
             text "Caption"
@@ -123,7 +135,13 @@ fn selection_exclusions_survive_changes_to_interactive_ancestors() {
             let exclusion = host.scene.row::<TextSelection>(parent.children[0]);
             assert_eq!(exclusion.map(|(s, _)| s.enabled), Some(0), "{name}");
         }
-        for name in ["disabledBox", "inertLabel"] {
+        let jump = host.node("jump");
+        let destination = host.scene.row::<exact_scene::Href>(jump);
+        assert_eq!(
+            destination.map(|(_, url)| url.as_str()),
+            (turn != 1).then_some("/read")
+        );
+        for name in ["toggle", "jump", "disabledBox", "inertLabel"] {
             let id = host.node(name);
             assert_eq!(
                 host.scene.row::<TextSelection>(id).map(|(s, _)| s.enabled),
@@ -132,6 +150,10 @@ fn selection_exclusions_survive_changes_to_interactive_ancestors() {
             );
         }
     }
+    let node = host.node("jump");
+    assert_eq!(host.engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(host.engine.run(), Verdict::Accepted);
+    assert_eq!(host.engine.url(), "/read");
 }
 
 #[test]
@@ -489,4 +511,36 @@ fn passive_text_publication_never_looks_up_a_selection_binding() {
         let row = text_record(&sites, site, Default::default());
         assert_eq!(row.selectable, u32::from(selectable));
     }
+}
+
+#[cfg(not(exact_android_canvas))]
+#[test]
+fn selectable_articles_publish_the_reading_scope() {
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    article user-select="text" testId="story":
+      text "First"
+      text "Last"
+"#,
+    )
+    .unwrap();
+    let mut inputs = crate::failure_tests::test_host(crate::DEFAULT_VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut host = Host {
+        engine: crate::CoreEngine::new(plan, 7, inputs).unwrap(),
+        scene: Default::default(),
+        last: None,
+    };
+    host.apply(&Op::Open("/"));
+    host.apply(&Op::Present);
+    let story = host.node("story");
+    assert_eq!(
+        host.scene
+            .row::<exact_scene::TextSelection>(story)
+            .map(|(row, _)| row.enabled),
+        Some(2)
+    );
+    assert_ne!(host.scene.role(story), Some(exact_scene::Role::Article));
 }

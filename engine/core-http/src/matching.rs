@@ -5,6 +5,7 @@ use alloc::{
     vec::Vec,
 };
 use core::iter::{Enumerate, Peekable};
+use exact_core::SmallSort;
 use exact_core::{
     codec::KeyedIndex,
     keyed::{KeyedCollection, KeyedEdit, Scalar},
@@ -93,9 +94,6 @@ impl<'a> Matcher<'a> {
             #[cfg(debug_assertions)]
             {
                 self.counts.old_rows += 1;
-            }
-            #[cfg(debug_assertions)]
-            {
                 self.counts.comparisons += 1;
             }
             if old_key == key {
@@ -135,7 +133,7 @@ impl<'a> Matcher<'a> {
         // the longest subsequence minimizes moves even for a rotation by one.
         let n = self.runs.len();
         let mut starts: Vec<_> = self.runs.iter().map(|r| r.start).collect();
-        starts.sort_unstable();
+        starts.small_sort();
         let mut sums = vec![(0, 0); n + 1];
         let mut prev = Vec::with_capacity(n);
         let mut best = (0, 0);
@@ -183,9 +181,8 @@ impl<'a> Matcher<'a> {
         #[cfg(debug_assertions)]
         {
             self.counts.key_operations = self.keys.operations();
+            Ok(self.counts)
         }
-        #[cfg(debug_assertions)]
-        return Ok(self.counts);
         #[cfg(not(debug_assertions))]
         Ok(IngestionCounters::default())
     }

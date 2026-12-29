@@ -8,7 +8,7 @@
 use crate::grid::Grid;
 use crate::host::{CallHandler, Host, HttpHandler, Mode};
 use crate::inline::Inline;
-use exact_core_engine::{CoreEngine, DataPath};
+use exact_core_engine::CoreEngine;
 
 const SCROLLBACK: usize = usize::MAX;
 
@@ -33,10 +33,7 @@ impl Vt {
         const SELECT: u32,
     >(
         host: &Host<C, H, DATA, EDITS, ROUTES, SELECT>,
-    ) -> Self
-    where
-        CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
-    {
+    ) -> Self {
         let (cols, rows) = host.size();
         Self {
             parser: vt100::Parser::new(
@@ -68,9 +65,7 @@ impl Vt {
     >(
         &mut self,
         host: &Host<C, H, DATA, EDITS, ROUTES, SELECT>,
-    ) where
-        CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
-    {
+    ) {
         if let Some(inline) = self.inline.as_mut() {
             inline.rebind_after_reload(host);
         }
@@ -89,10 +84,7 @@ impl Vt {
     >(
         &mut self,
         host: &mut Host<C, H, DATA, EDITS, ROUTES, SELECT>,
-    ) -> String
-    where
-        CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
-    {
+    ) -> String {
         let (cols, rows) = host.size();
         let size = (
             (rows.max(1) as u16).try_into().unwrap(),
@@ -109,7 +101,7 @@ impl Vt {
                     let staged = host.stage_frame();
                     let chunk = if self.shown.as_ref() != Some(&staged.grid) {
                         let bytes = staged.grid.diff(self.shown.as_ref());
-                        self.shown = Some(staged.grid.clone());
+                        Grid::store_into(&mut self.shown, &staged.grid);
                         bytes
                     } else {
                         String::new()

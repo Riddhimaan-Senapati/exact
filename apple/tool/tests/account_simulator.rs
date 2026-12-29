@@ -15,8 +15,18 @@
 //! their seeds run in the blocking tier, with the build's selection of the app: Notebook signed
 //! in is an account product, its link takes the account-origin archive alone, and Hello, Notes
 //! and Notebook select none of it (P9).
+#[path = "account_simulator/cover.rs"]
+mod cover;
 #[path = "account_origin/link.rs"]
 mod link;
+#[path = "account_simulator/password.rs"]
+mod password;
+#[path = "account_simulator/scenes.rs"]
+mod scenes;
+#[path = "account_simulator/scroller.rs"]
+mod scroller;
+#[path = "account_simulator/window_close.rs"]
+mod window_close;
 
 use exact_apple_tool::build::{self, account_origin};
 use exact_apple_tool::{root, simulator};
@@ -591,6 +601,84 @@ fn notebook_signed_in_is_an_account_product_and_hello_notes_and_notebook_are_not
     assert!(why.contains("a field's `submit` handler"), "{why}");
 }
 
+#[test]
+fn seeded_missing_account_app_sources_are_refused_before_linking() {
+    let dir = notebook_auth(str::to_owned);
+    let entry = dir.path().join("app.contract");
+    let notes = std::fs::read_to_string(&entry).unwrap();
+    let check = |overlay: &str| {
+        let mut session = contract::CompileSession::new();
+        session.set_contract_overlay(&entry, overlay);
+        let contract::PortCompiled::Collection(app) = session
+            .compile_path_ported_for_target(&entry, "ios")
+            .unwrap()
+        else {
+            panic!("expected an account collection");
+        };
+        build::admit_ios_collection(&entry, app)
+    };
+    let module = dir.path().join("app.ts");
+    std::fs::write(
+        &module,
+        "export function heading() { return 'Notes' }
+         export function authenticate() { return { ok: true, code: '', message: '', retryable: false } }
+         export function emptyProfile() { return { subject: '' } }",
+    )
+    .unwrap();
+    check(&notes).unwrap();
+    let script = std::fs::read(&module).unwrap();
+    for (source, name) in [
+        (
+            notes.replace(
+                "  resource wall",
+                "  resource label = heading() as shape string else empty()\n  resource wall",
+            ),
+            "heading",
+        ),
+        (
+            notes.replace("exactSignIn()", "authenticate()"),
+            "authenticate",
+        ),
+        (
+            notes.replace("else empty(subject=\"\")", "else emptyProfile()"),
+            "emptyProfile",
+        ),
+    ] {
+        std::fs::write(&module, &script).unwrap();
+        if name == "emptyProfile" {
+            // A computed placeholder still needs a synchronous value.
+            let error = check(&source).err().expect(name);
+            assert!(error.to_string().contains("resources.placeholder"));
+        } else {
+            check(&source).unwrap();
+        }
+        std::fs::remove_file(&module).unwrap();
+        let refusal = check(&source).err().expect(name).outcome();
+        let [finding] = refusal.findings.as_slice() else {
+            panic!("{:?}", refusal.findings);
+        };
+        assert!(finding.message.contains("app.ibc") && finding.message.contains(name));
+        let remedy = format!("export `{name}` from `app.ts`");
+        assert!(finding.message.contains(&remedy));
+        assert!(finding.fixes[0].title.contains(&remedy));
+        let range = finding.range.as_ref().unwrap();
+        assert_eq!(&source[range.start..range.end], name);
+        std::fs::write(&entry, &source).unwrap();
+        for development in [false, true] {
+            let options = build::Options {
+                simulator: true,
+                development,
+                reference: false,
+            };
+            let failure = build::build_app_from(options, "notes", &entry)
+                .unwrap_err()
+                .outcome();
+            assert_eq!(failure.findings[0].message, finding.message);
+            assert_eq!(failure.findings[0].range, finding.range);
+        }
+    }
+}
+
 /// The loopback provider, on `port` (any when 0), signing in `account` without asking.
 fn provider(port: u16, account: &str) -> TestIdp {
     TestIdp::listen(
@@ -623,18 +711,27 @@ const OPTIONS: build::Options = build::Options {
     reference: false,
 };
 
-/// Builds Notebook signed in for the Simulator against the provider on `port`.
-fn product(port: u16) -> build::Product {
+/// Notebook signed in for the Simulator against the provider on `port`: the release product, or
+/// the development one that `exact build ios --sdk simulator` links.
+fn product(port: u16, options: build::Options) -> build::Product {
+    product_of(port, options, str::to_owned)
+}
+
+fn product_of(port: u16, options: build::Options, edit: impl Fn(&str) -> String) -> build::Product {
     let live = format!("127.0.0.1:{port}");
-    let app = notebook_auth(|text| text.replace(AUTHORED, &live));
+    let app = notebook_auth(|text| edit(text).replace(AUTHORED, &live));
     let manifest = std::fs::read_to_string(app.path().join("app.json")).unwrap();
     std::fs::write(
         app.path().join("app.json"),
         manifest.replace(AUTHORED, &live),
     )
     .unwrap();
-    build::build_app_from(OPTIONS, "notebook-auth", &app.path().join("app.contract"))
-        .unwrap_or_else(|e| panic!("notebook-auth: {e}"))
+    let (name, source) = ("notebook-auth", app.path().join("app.contract"));
+    match options.development {
+        true => build::build_path(options, name, &source, true),
+        false => build::build_app_from(options, name, &source),
+    }
+    .unwrap_or_else(|e| panic!("notebook-auth: {e}"))
 }
 
 /// What xcodebuild says when the Simulator refused to launch the XCTest runner.
@@ -648,7 +745,10 @@ struct Driver {
 
 impl Driver {
     fn build() -> Driver {
-        let out = build::product_directory("account-simulator-xctest");
+        Self::build_in(build::product_directory("account-simulator-xctest"))
+    }
+
+    fn build_in(out: PathBuf) -> Driver {
         let project = out.join("Observe.xcodeproj");
         let scheme = "xcshareddata/xcschemes/Observe.xcscheme";
         let reference = root().join("apple/tool/tests/dialog_access/Observe.xcodeproj");
@@ -940,13 +1040,23 @@ fn notebook_signed_in_keeps_each_account_apart_on_the_simulator() {
     let mut idp = provider(0, "acct-a");
     let port = port(&idp);
     stage(&format!("provider at {}", idp.issuer()));
-    let app = product(port);
-    stage(&format!("built {}", app.identifier));
-    // P9: the account app's origin is the account-origin archive alone, and Hello has none.
-    let held = link::account_link(&link::link_map(&app)).unwrap_or_else(|e| panic!("{e}"));
-    assert!(held
-        .iter()
-        .any(|s| s.ends_with("exact_account_origin_begin")));
+    let app = product(port, OPTIONS);
+    let development = build::Options {
+        development: true,
+        ..OPTIONS
+    };
+    let built = product(port, development);
+    stage(&format!(
+        "built {} and {}",
+        app.identifier, built.identifier
+    ));
+    // P9: an account app's origin is the account-origin archive alone, and Hello has none.
+    for app in [&app, &built] {
+        let held = link::account_link(&link::link_map(app)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(held
+            .iter()
+            .any(|s| s.ends_with("exact_account_origin_begin")));
+    }
     let hello = build::build_app(OPTIONS, "hello").unwrap_or_else(|e| panic!("hello: {e}"));
     link::no_account_code(&link::link_map(&hello)).unwrap_or_else(|e| panic!("Hello: {e}"));
     stage("link maps: the account-origin archive alone; Hello holds none of it");
@@ -1040,6 +1150,34 @@ fn notebook_signed_in_keeps_each_account_apart_on_the_simulator() {
         "see returned",
     ]);
     console.extend(running.stop(&device, id));
+
+    stage("5. the app of `exact build ios`: sign in, add a note, cold launch");
+    device.install(&built).unwrap();
+    let id = built.identifier.as_str();
+    let at = |script: &[&str]| checkpoint(&driver, &device, id, script).1;
+    let running = launch(&device, id);
+    let added = at(&[
+        "activate",
+        "tap Sign in",
+        "sheet",
+        "wait Signed in as acct-a",
+        "type New note=alpha-note",
+        "tap Add note",
+        "wait alpha-note",
+        "see added",
+    ]);
+    console.extend(running.stop(&device, id));
+    let running = launch(&device, id);
+    let again = at(&["activate", "wait alpha-note", "see again"]);
+    console.extend(running.stop(&device, id));
+    assert!(
+        added.logged_in() && again.logged_in(),
+        "{added:?} {again:?}"
+    );
+    assert_eq!(
+        (added.accounts.len(), &again.accounts),
+        (1, &added.accounts)
+    );
     stage(&format!("provider answered {}", answered(&idp, 0)));
     drop(idp);
 

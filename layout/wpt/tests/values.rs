@@ -17,11 +17,19 @@ fn number(value: &str) -> Option<f32> {
     static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^[+-]?(?:[0-9]*\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?$").unwrap()
     });
-    NUMBER
-        .is_match(value)
-        .then(|| value.parse::<f32>().ok())
-        .flatten()
-        .filter(|n| n.is_finite() && n.abs() <= 1_000_000.)
+    if !NUMBER.is_match(value) {
+        return None;
+    }
+    let n = value.parse::<f32>().ok()?;
+    // A nonzero length that rounds to zero can pass both the unitless
+    // zero check and the nonnegative height check.
+    if n == 0. {
+        let significand = value.split(['e', 'E']).next()?;
+        if significand.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
+        }
+    }
+    (n.abs() <= 1_000_000.).then_some(n)
 }
 
 pub fn dimension(value: &str) -> Option<(f32, &'static str)> {
@@ -251,6 +259,8 @@ pub fn physical(name: &str, writing: exact_layout::Writing) -> Option<String> {
         ("width", "height")
     };
     let (prefix, physical) = match name {
+        "contain-intrinsic-inline-size" => ("contain-intrinsic-", inline_dim),
+        "contain-intrinsic-block-size" => ("contain-intrinsic-", block_dim),
         "inline-size" => ("", inline_dim),
         "min-inline-size" => ("min-", inline_dim),
         "max-inline-size" => ("max-", inline_dim),
@@ -260,6 +270,19 @@ pub fn physical(name: &str, writing: exact_layout::Writing) -> Option<String> {
         _ => return None,
     };
     Some(format!("{prefix}{physical}"))
+}
+
+fn grid_placement(name: &str) -> bool {
+    matches!(
+        name,
+        "grid-area"
+            | "grid-column"
+            | "grid-row"
+            | "grid-column-start"
+            | "grid-column-end"
+            | "grid-row-start"
+            | "grid-row-end"
+    )
 }
 
 fn grid_line(value: &str) -> bool {
@@ -370,8 +393,7 @@ fn canonical_value(name: &str, value: &str) -> String {
                 })
                 .collect()
         }
-        "grid-area" | "grid-column" | "grid-row" | "grid-column-start" | "grid-column-end"
-        | "grid-row-start" | "grid-row-end" => value
+        _ if grid_placement(name) => value
             .split('/')
             .map(|edge| {
                 edge.split_ascii_whitespace()
@@ -393,22 +415,90 @@ fn canonical_value(name: &str, value: &str) -> String {
     }
 }
 
-pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+fn size_property(name: &str) -> bool {
     let dimension = name
         .strip_prefix("min-")
         .or_else(|| name.strip_prefix("max-"))
         .unwrap_or(name);
-    if matches!(dimension, "width" | "height" | "inline-size" | "block-size") {
-        // Chromium drops the unsupported fallback before the cascade, even
-        // when it is important. Scripted assignments have separate validation.
-        if value.eq_ignore_ascii_case("-moz-available") {
+    matches!(dimension, "width" | "height" | "inline-size" | "block-size")
+}
+
+const SIZE_KEYWORDS: &str = "min-content max-content fit-content stretch";
+
+// CSS Sizing 4 §7.1 substitutes the used size of the basis for `size`.
+// Keep the keyword so the solver still sees it during intrinsic sizing.
+fn identity_basis(value: &str) -> Option<&str> {
+    let (basis, calculation) = value
+        .strip_prefix("calc-size(")?
+        .strip_suffix(')')?
+        .split_once(',')?;
+    let basis = basis.trim_matches(space);
+    (calculation.trim_matches(space) == "size" && (basis == "auto" || one_of(basis, SIZE_KEYWORDS)))
+        .then_some(basis)
+}
+
+// A unitless zero can be a factor. A calculation can also produce a number.
+fn basis_only(word: &str) -> bool {
+    number(word).is_none() && !word.contains('(') && validate("flex-basis", word).is_ok()
+}
+
+pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+    if matches!(name, "flex" | "-webkit-flex") {
+        // Flexbox §7.1 groups the factors. A basis between them invalidates
+        // all three longhands before the cascade compares priorities.
+        if let [grow, basis, shrink] = words(&value.to_ascii_lowercase()).as_slice() {
+            if number(grow).is_some() && basis_only(basis) && number(shrink).is_some() {
+                return Ok(Vec::new());
+            }
+        }
+    }
+    if grid_placement(name) {
+        // A bare span invalidates the entire declaration before the cascade.
+        // An unresolved substitution on another edge still needs validation.
+        let mut edges = value.split('/').map(|edge| edge.trim_matches(space));
+        let bare = |edge: &str| edge.eq_ignore_ascii_case("span");
+        if edges.clone().any(bare)
+            && edges.all(|edge| bare(edge) || grid_line(&edge.to_ascii_lowercase()))
+        {
             return Ok(Vec::new());
         }
-        if value.eq_ignore_ascii_case("-webkit-fill-available") {
+    }
+    if size_property(name) {
+        let value = value.to_ascii_lowercase();
+        // Property names such as max-width are not sizing keywords.
+        // Drop invalid declarations before comparing priorities.
+        if size_property(&value) || value == "-moz-available" {
+            return Ok(Vec::new());
+        }
+        if value == "-webkit-fill-available" {
             return expand(name, "stretch");
+        }
+        if let Some(basis) = identity_basis(&value) {
+            return expand(name, basis);
         }
     }
     expand(name, value)
+}
+
+fn column_width(value: &str) -> bool {
+    matches!(dimension(value), Some((n, "px")) if n >= 1.)
+}
+
+fn column_count(value: &str) -> bool {
+    value.parse::<std::num::NonZeroU16>().is_ok()
+}
+
+const FLEX_DIRECTIONS: &str = "row row-reverse column column-reverse";
+
+fn flex_wrap(words: &[&str]) -> Option<&'static str> {
+    match words {
+        ["nowrap"] => Some("nowrap"),
+        ["wrap"] => Some("wrap"),
+        ["wrap-reverse"] => Some("wrap-reverse"),
+        ["balance"] | ["wrap", "balance"] | ["balance", "wrap"] => Some("balance"),
+        ["wrap-reverse", "balance"] | ["balance", "wrap-reverse"] => Some("wrap-reverse balance"),
+        _ => None,
+    }
 }
 
 pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
@@ -482,23 +572,31 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
             }
         }
         "font" => out = font_parts(value).ok_or_else(bad)?,
+        "columns" => {
+            let (width, count) = match seq.as_slice() {
+                [a, b] if column_width(a) && column_count(b) => (*a, *b),
+                [a, b] if column_count(a) && column_width(b) => (*b, *a),
+                _ => return Err(bad()),
+            };
+            put("column-width", width);
+            put("column-count", count);
+        }
+        "contain-intrinsic-size" => {
+            let (width, height) = pair(&seq).ok_or_else(bad)?;
+            put("contain-intrinsic-width", width);
+            put("contain-intrinsic-height", height);
+        }
+        "flex-wrap" => put(name, flex_wrap(&seq).ok_or_else(bad)?),
         "flex-flow" => {
-            let mut direction = None;
-            let mut wrap = None;
-            for word in seq {
-                if one_of(word, "row row-reverse column column-reverse") && direction.is_none() {
-                    direction = Some(word);
-                } else if one_of(word, "wrap nowrap wrap-reverse") && wrap.is_none() {
-                    wrap = Some(word);
-                } else {
-                    return Err(bad());
+            let (direction, wrap) = match seq.as_slice() {
+                [d] if one_of(d, FLEX_DIRECTIONS) => (*d, "nowrap"),
+                [d, rest @ ..] | [rest @ .., d] if one_of(d, FLEX_DIRECTIONS) => {
+                    (*d, flex_wrap(rest).ok_or_else(bad)?)
                 }
-            }
-            if direction.is_none() && wrap.is_none() {
-                return Err(bad());
-            }
-            put("flex-direction", direction.unwrap_or("row"));
-            put("flex-wrap", wrap.unwrap_or("nowrap"));
+                _ => ("row", flex_wrap(&seq).ok_or_else(bad)?),
+            };
+            put("flex-direction", direction);
+            put("flex-wrap", wrap);
         }
         "flex" => {
             let (grow, shrink, basis) = match seq.as_slice() {
@@ -507,6 +605,8 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
                 ["initial"] => ("0", "1", "auto"),
                 [g] if number(g).is_some() => (*g, "1", "0%"),
                 [b] => ("1", "1", *b),
+                [b, g] if basis_only(b) => (*g, "1", *b),
+                [b, g, s] if basis_only(b) => (*g, *s, *b),
                 [g, s] if number(s).is_some() => (*g, *s, "0%"),
                 [g, b] => (*g, "1", *b),
                 [g, s, b] => (*g, *s, *b),
@@ -643,10 +743,81 @@ fn pair<'a>(words: &[&'a str]) -> Option<(&'a str, &'a str)> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum TextAlign {
+    Start,
+    End,
+    Left,
+    Right,
+    Center,
+    Justify,
+    LegacyLeft,
+    LegacyRight,
+    LegacyCenter,
+}
+
+impl TextAlign {
+    pub fn parse(value: &str) -> Option<Self> {
+        use TextAlign::*;
+        [
+            Start,
+            End,
+            Left,
+            Right,
+            Center,
+            Justify,
+            LegacyLeft,
+            LegacyRight,
+            LegacyCenter,
+        ]
+        .into_iter()
+        .find(|align| align.name() == value)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Center => "center",
+            Self::Justify => "justify",
+            Self::LegacyLeft => "-webkit-left",
+            Self::LegacyRight => "-webkit-right",
+            Self::LegacyCenter => "-webkit-center",
+        }
+    }
+
+    pub fn legacy(self) -> bool {
+        matches!(
+            self,
+            Self::LegacyLeft | Self::LegacyRight | Self::LegacyCenter
+        )
+    }
+
+    pub fn line(self) -> exact_layout::TextAlign {
+        use exact_layout::TextAlign::*;
+        match self {
+            Self::Start => Start,
+            Self::End => End,
+            Self::Left | Self::LegacyLeft => Left,
+            Self::Right | Self::LegacyRight => Right,
+            Self::Center | Self::LegacyCenter => Center,
+            Self::Justify => Justify,
+        }
+    }
+}
+
 const ALIGN: &str = "start end center flex-start flex-end";
+pub fn alignment_keyword(value: &str) -> &str {
+    match value {
+        "first baseline" => "baseline",
+        _ => value,
+    }
+}
+
 fn alignment(value: &str, position: &str, keywords: &str) -> bool {
-    let normalized = value.strip_prefix("first ").filter(|v| *v == "baseline");
-    let value = normalized.unwrap_or(value);
+    let value = alignment_keyword(value);
     if value == "last baseline" {
         return one_of("baseline", keywords);
     }
@@ -696,6 +867,21 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
             true
         }
         "margin-trim" => margin_trim(value).is_ok(),
+        "column-width" => column_width(value),
+        "column-count" => column_count(value),
+        "contain" => matches!(value, "none" | "size" | "strict"),
+        "content-visibility" => value == "hidden",
+        "contain-intrinsic-width" | "contain-intrinsic-height" => {
+            value == "none" || matches!(dimension(value), Some((n, "px")) if n >= 0.)
+        }
+        "zoom" => {
+            value == "normal"
+                || number(value).is_some_and(|n| n >= 0.)
+                || value
+                    .strip_suffix('%')
+                    .and_then(number)
+                    .is_some_and(|n| n >= 0.)
+        }
         "box-sizing" => one_of(value, "border-box content-box"),
         "border-spacing" => {
             (1..=2).contains(&words.len())
@@ -704,17 +890,12 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "direction" => one_of(value, "ltr rtl"),
         "float" => one_of(value, "none left right inline-start inline-end"),
         "clear" => one_of(value, "none left right both inline-start inline-end"),
-        "width" | "height" | "min-width" | "min-height" => {
-            length(value, true, false)
-                || one_of(value, "min-content max-content fit-content stretch")
-        }
-        "flex-basis" => {
-            length(value, true, false) || one_of(value, "min-content max-content fit-content")
+        "flex-basis" if value == "content" => true,
+        "width" | "height" | "min-width" | "min-height" | "flex-basis" => {
+            length(value, true, false) || one_of(value, SIZE_KEYWORDS)
         }
         "max-width" | "max-height" => {
-            value == "none"
-                || length(value, false, false)
-                || one_of(value, "min-content max-content fit-content stretch")
+            value == "none" || length(value, false, false) || one_of(value, SIZE_KEYWORDS)
         }
         "top" | "right" | "bottom" | "left" => length(value, true, true),
         "aspect-ratio" => {
@@ -730,8 +911,8 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
                     },
                 )
         }
-        "flex-direction" => one_of(value, "row row-reverse column column-reverse"),
-        "flex-wrap" => one_of(value, "nowrap wrap wrap-reverse"),
+        "flex-direction" => one_of(value, FLEX_DIRECTIONS),
+        "flex-wrap" => flex_wrap(&words) == Some(value),
         "flex-grow" | "flex-shrink" => number(value).is_some_and(|n| n >= 0.),
         "order" => value.parse::<i32>().is_ok(),
         "justify-content" => alignment(value, "left right", DISTRIBUTE),
@@ -744,7 +925,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "align-self" => alignment(value, "self-start self-end", "auto baseline"),
         "justify-items" => alignment(value, "self-start self-end left right", "baseline"),
         "justify-self" => alignment(value, "self-start self-end left right", "auto baseline"),
-        "grid-template-rows" | "grid-template-columns" => tracks(value, true),
+        "grid-template-rows" | "grid-template-columns" => value == "subgrid" || tracks(value, true),
         "grid-template-areas" => parse_grid_template_areas(value).is_some(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(value)
@@ -762,6 +943,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "grid-auto-rows" | "grid-auto-columns" => words.iter().all(|track| single_track(track)),
         "row-gap" | "column-gap" => value == "normal" || length(value, false, false),
         "overflow-x" | "overflow-y" => one_of(value, "visible hidden clip auto scroll"),
+        "visibility" => one_of(value, "visible hidden"),
         "scrollbar-gutter" => matches!(
             words.as_slice(),
             ["auto" | "stable"] | ["stable", "both-edges"] | ["both-edges", "stable"]
@@ -780,8 +962,9 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
             "normal embed isolate bidi-override isolate-override plaintext",
         ),
         "overflow-wrap" => one_of(value, "normal anywhere break-word"),
-        "text-align" => one_of(value, "start end left right center justify"),
+        "text-align" => TextAlign::parse(value).is_some(),
         "text-orientation" => one_of(value, "mixed sideways"),
+        "caption-side" => one_of(value, "top bottom"),
         "vertical-align" => one_of(value, "baseline top bottom"),
         "background" | "background-color" | "color" => color(value),
         "content" => matches!(value, "''" | "\"\"" | "none" | "normal"),
@@ -914,9 +1097,22 @@ fn tracks(value: &str, explicit: bool) -> bool {
 
 #[derive(Clone, Copy)]
 pub struct Units {
-    pub em: f32,
+    /// Native controls keep the browser's font, whose size is unknown here.
+    pub em: Option<f32>,
     pub rem: f32,
     pub ahem: bool,
+}
+
+pub fn viewport_unit_px(unit: &str) -> Option<f32> {
+    let [width, height] = crate::VIEWPORT;
+    Some(match unit {
+        "px" => 1.,
+        "vw" => width / 100.,
+        "vh" => height / 100.,
+        "vmin" => width.min(height) / 100.,
+        "vmax" => width.max(height) / 100.,
+        _ => return None,
+    })
 }
 
 impl Units {
@@ -941,17 +1137,21 @@ impl Units {
 
     fn scale(self, unit: &str) -> Result<f32, String> {
         Ok(match unit {
-            "px" => 1.,
-            "em" => self.em,
+            "em" => self.em.ok_or("font")?,
             "rem" => self.rem,
-            "ch" if self.ahem => self.em,
-            "ex" if self.ahem => self.em * 0.8,
+            "ch" if self.ahem => crate::ahem::face_size(self.em.ok_or("font")?),
+            "ex" if self.ahem => {
+                let em = self.em.ok_or("font")?;
+                let face = crate::ahem::face_size(em);
+                // CSS Values 4 §6.1.1 supplies half an em without a usable x-height.
+                if face == 0. {
+                    em * 0.5
+                } else {
+                    face * 0.8
+                }
+            }
             "ch" | "ex" => return Err("font".into()),
-            "vw" => crate::VIEWPORT[0] / 100.,
-            "vh" => crate::VIEWPORT[1] / 100.,
-            "vmin" => crate::VIEWPORT[0].min(crate::VIEWPORT[1]) / 100.,
-            "vmax" => crate::VIEWPORT[0].max(crate::VIEWPORT[1]) / 100.,
-            _ => return Err(format!("unit {unit}")),
+            _ => viewport_unit_px(unit).ok_or_else(|| format!("unit {unit}"))?,
         })
     }
 
@@ -1075,7 +1275,7 @@ fn bounded(pixels: f32) -> Result<f32, String> {
 pub fn font_size(value: &str, units: Units) -> Result<f32, String> {
     let (n, unit) = dimension(value).unwrap();
     if unit == "%" {
-        bounded(units.em * (n / 100.))
+        bounded(units.em.ok_or("font")? * (n / 100.))
     } else {
         units.px(n, unit)
     }
@@ -1108,37 +1308,6 @@ impl LineHeight {
             Self::Px(n) => Ok(format!("{}px", bounded(n)?)),
         }
     }
-}
-
-pub fn parse_grid_alignment(value: &str) -> Result<exact_layout::GridAlignment, String> {
-    use exact_layout::{AlignSelf, GridAlignment};
-    let safe = value.starts_with("safe ");
-    let value = value
-        .strip_prefix("safe ")
-        .or_else(|| value.strip_prefix("unsafe "))
-        .unwrap_or(value);
-    let align = match value {
-        "self-start" => return Ok(GridAlignment::SelfStart { safe }),
-        "self-end" => return Ok(GridAlignment::SelfEnd { safe }),
-        "left" => return Ok(GridAlignment::Left { safe }),
-        "right" => return Ok(GridAlignment::Right { safe }),
-        "auto" => AlignSelf::Auto,
-        "normal" => AlignSelf::Normal,
-        "stretch" => AlignSelf::Stretch,
-        "start" => AlignSelf::Start,
-        "end" => AlignSelf::End,
-        "flex-start" => AlignSelf::FlexStart,
-        "flex-end" => AlignSelf::FlexEnd,
-        "center" => AlignSelf::Center,
-        "baseline" | "first baseline" => AlignSelf::Baseline,
-        "last baseline" => AlignSelf::LastBaseline,
-        _ => return Err("style adapter alignment-keyword".into()),
-    };
-    Ok(if safe {
-        GridAlignment::Safe(align)
-    } else {
-        GridAlignment::Standard(align)
-    })
 }
 
 pub fn parse_track_list(

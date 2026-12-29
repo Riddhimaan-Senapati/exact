@@ -1,0 +1,103 @@
+use super::*;
+
+#[test]
+fn seeded_sdk_replacement_cannot_reuse_the_previous_presenter_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sdk = root.join("linux-sdk");
+    fs::create_dir(&sdk).unwrap();
+    let source = sdk.join("lib.rs");
+    let write = |bytes: &[u8]| {
+        fs::write(&source, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        exact_native_cache::workspace(&root.join("builds"), sdk_identity(&sdk).unwrap(), 4)
+            .unwrap()
+            .0
+    };
+    let first = write(b"pub const REVISION: u8 = 1;");
+    assert_ne!(write(b"pub const REVISION: u8 = 2;"), first);
+    assert_eq!(write(b"pub const REVISION: u8 = 1;"), first);
+}
+
+#[test]
+fn seeded_a_provider_that_reads_another_file_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let record = temp.path().join("inputs.d");
+    let files = ["src/main.rs", "src/provider0/implementation.rs"];
+    let stage = Stage {
+        files: files.map(|name| (name.into(), Vec::new())).into(),
+        ..Stage::default()
+    };
+    let read = |inputs: &str| {
+        fs::write(&record, format!("inputs.d: {inputs}\n\n{inputs}:\n")).unwrap();
+        stage.verify_inputs(&record)
+    };
+    read("src/main.rs src/provider0/implementation.rs").unwrap();
+    // The compiler on Windows writes its own separators.
+    let windows = r"src\main.rs src\provider0\implementation.rs";
+    read(windows).unwrap();
+    for other in [
+        r"C:\Users\ada\notes.txt",
+        r"src\provider0\other.rs",
+        "/etc/hosts",
+    ] {
+        let error = read(&format!("{windows} {other}")).unwrap_err();
+        assert!(error.contains("self-contained"), "{error}");
+    }
+    assert!(read("src/main.rs").unwrap_err().contains("omitted"));
+}
+
+#[test]
+fn desktop_errors_name_the_source_of_the_staged_provider() {
+    for target in [Target::Linux, Target::Windows] {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path();
+        fs::write(app.join("app.json"), r#"{"packages":["local/reader"]}"#).unwrap();
+        let dir = app.join("modules/reader");
+        let host = target.as_str();
+        let file = format!("modules/reader/{host}/lib.rs");
+        fs::create_dir_all(dir.join(host)).unwrap();
+        fs::write(
+            dir.join("module.contract"),
+            "module:\n  async read() -> string\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join(&file),
+            "pub fn call() {\n    \"name\".missing_method();\n}\n",
+        )
+        .unwrap();
+        let schema = local::load(app, "local/reader", target).unwrap();
+        let mut stage = Stage::default();
+        stage.packages.push("provider0".into());
+        stage
+            .add(app, &schema, target, ("", String::new()))
+            .unwrap();
+        let copied = if target == Target::Windows {
+            r"src\provider1\implementation.rs"
+        } else {
+            "src/provider1/implementation.rs"
+        };
+        let stdout = serde_json::json!({"reason":"compiler-message", "message":{
+            "level":"error", "message":"no method named `missing_method` found",
+            "spans":[{"is_primary":true, "file_name":copied, "line_start":2, "column_start":12}]
+        }});
+        let stderr =
+            format!("error[E0599]: no method named `missing_method` found\n --> {copied}:2:12");
+        let error = stage.failure(&stdout.to_string(), &stderr);
+        let log = format!("out: {host} module compilation failed: {error}");
+        let d = crate::module_error(app, &log, ["exact", "build", host]).unwrap();
+        assert_eq!(d.id, "build.module-error");
+        assert_eq!(
+            exact_op::Verdict::of(std::slice::from_ref(&d), false).exit_code(),
+            1
+        );
+        let at = d.range.unwrap();
+        assert_eq!((at.file, at.line, at.column), (file, 2, 12));
+    }
+}

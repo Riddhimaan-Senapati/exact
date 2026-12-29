@@ -221,6 +221,12 @@ mod out_of_order {
                     .set_intrinsic_size(stage.texts[0], Some((1., 2.)));
             },
         );
+        refused(
+            "`set_native_baseline` before the unmount is finished",
+            || {
+                let _ = stage.driver.set_native_baseline(stage.texts[0], Some(1.));
+            },
+        );
         refused("`set_table_span` before the unmount is finished", || {
             let _ = stage.driver.set_table_span(stage.texts[0], false, Some(2));
         });
@@ -582,7 +588,34 @@ fn the_driver_restores_wide_child_order() {
 }
 
 #[test]
-fn a_long_ascii_run_keeps_one_grapheme_table() {
+fn boxes_beside_the_parts_of_a_table_move_among_themselves() {
+    use exact_core::layout_seam::{LayoutDriver, LayoutKind::*};
+    use exact_core::SlotId;
+
+    for in_row in [false, true] {
+        let mut stage = Stage::new();
+        stage.driver.begin();
+        let mut mount = |parent, kind| stage.mount(Some(parent), kind, &Default::default(), "");
+        let table = mount(SlotId::initial(1), Table);
+        let row = mount(table, TableRow);
+        let parent = if in_row { row } else { table };
+        let [first, second] = [(); 2].map(|()| mount(parent, Container));
+        for moved in [false, true] {
+            if moved {
+                stage.driver.place_before(first, parent, None).unwrap();
+            }
+            stage.flush(1);
+            let index = |slot| {
+                let (job, key) = stage.driver.solver_box(slot).unwrap();
+                job.tree().child_index(key)
+            };
+            assert_eq!(index(first) > index(second), moved, "in a row: {in_row}");
+        }
+    }
+}
+
+#[test]
+fn a_long_ascii_run_uses_byte_offsets_for_graphemes() {
     for scalars in [8192, 65_536] {
         let world = worlds::shifted(scalars);
         let mut job = LayoutReleases::default().into_job(1, 1, world.tree, page::solvers());
@@ -599,10 +632,9 @@ fn a_long_ascii_run_keeps_one_grapheme_table() {
                 .sum::<usize>(),
             scalars
         );
-        // Plain ASCII needs one grapheme table and no line-break projection.
-        // The advance prefix (f64) matches its size on 64-bit hosts. Both
-        // trim tables (u32) match it on 32-bit hosts.
-        let expected = if usize::BITS == 64 { 2 } else { 3 };
+        // Every byte is a boundary here. Only the f64 advance prefix on
+        // 64-bit hosts or the two u32 trim tables on 32-bit hosts match.
+        let expected = if usize::BITS == 64 { 1 } else { 2 };
         assert_eq!(tables, expected, "{bytes}-byte allocations");
         println!(
             "{scalars} scalars, {tables} allocations of {bytes} bytes, {} ns",
@@ -696,8 +728,8 @@ fn isolated_rows_reuse_question_storage_after_rollback() {
         // Each attempt mints fresh fragment ids for the same geometry.
         let changes: Vec<_> = result
             .receipts
-            .into_iter()
-            .map(|(node, root, r)| (node, root, r.base_root, r.ops))
+            .iter()
+            .map(|(node, root, r)| (*node, *root, r.base_root, r.ops.clone()))
             .collect();
         assert_eq!(changes.len(), rows);
         if let Some(prior) = &previous {

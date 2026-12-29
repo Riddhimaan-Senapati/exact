@@ -14,7 +14,7 @@ use crate::raster::PixelRasterOverride;
 use crate::surface::SurfaceStore;
 use crate::{COLUMN, ROW};
 use exact_core_engine::{TerminalCompanion, TerminalNodeMeta};
-use exact_scene::{Kind, Paint, Snapshot, Text, TextColour, TextStyle};
+use exact_scene::{ClipRect, Kind, Paint, Snapshot, Text, TextColour, TextStyle};
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -26,7 +26,8 @@ pub struct Painted {
     pub hits: Vec<(u32, CellRect)>,
     /// Editable field caret stops in the same frame as the hit boxes.
     pub fields: Vec<FieldHits>,
-    /// Scrollable containers: `(node, visible_rect, content_height_px)`.
+    /// Each scroller stores `(node, visible_hit_rect, maximum_offset_px)`.
+    /// Clipping the hit area leaves the scroll range unchanged.
     pub scrollers: Vec<(u32, CellRect, f32)>,
     /// Image nodes and their cell rects for kitty/iTerm2 emission.
     pub images: Vec<(u32, CellRect)>,
@@ -80,6 +81,23 @@ pub(crate) fn inner_content_rect(rect: CellRect, paint_row: Option<Paint>) -> Ce
             h: (rect.h - border_inset.0 - border_inset.2).max(0),
         }
     }
+}
+
+/// Whether an inert ancestor or a covering page keeps `node` from input. An open dialog
+/// does not inherit the inertness of the page around it.
+pub(crate) fn inert(snapshot: &Snapshot, companion: &TerminalCompanion, node: u32) -> bool {
+    snapshot.navigation_covered(node) || companion.authored_inert(snapshot, node)
+}
+
+/// Layout measures the content bottom from the inner edge of the border.
+pub(crate) fn scroll_port(
+    snapshot: &Snapshot,
+    node: u32,
+    meta: Option<&TerminalNodeMeta>,
+) -> Option<(ClipRect, f32)> {
+    let bottom = meta?.content_bottom?;
+    let (port, _) = snapshot.row::<ClipRect>(node)?;
+    Some((*port, (bottom - port.height).max(0.0)))
 }
 
 fn rgba_to_rgb(rgba: u32) -> Option<Rgb> {
@@ -243,7 +261,7 @@ fn paint_node(
     if ctx.snapshot.navigation_covered(node_id) {
         return;
     }
-    let meta = ctx.companion.nodes.get(&node_id);
+    let meta = ctx.companion.node(node_id);
     if !in_modal {
         let is_dialog = meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"));
         if is_dialog || skip_modals.contains(&node_id) {
@@ -356,7 +374,7 @@ fn paint_node(
             | exact_scene::flag::FOCUSABLE)
         != 0
         || meta.is_some_and(|m| m.has_press || m.href.is_some());
-    if is_interactive && !disabled && !ctx.snapshot.inert(node_id) {
+    if is_interactive && !disabled && !inert(ctx.snapshot, ctx.companion, node_id) {
         out.hits.push((node_id, visible));
     }
 
@@ -408,49 +426,36 @@ fn paint_node(
         _ => {}
     }
 
-    // Scroller clip & offset for children (defense-in-depth clamp to content bounds).
-    let is_scroll = flags & exact_scene::flag::SCROLLS != 0;
-    let (child_clip, child_dy) = if is_scroll {
-        let content_h = meta.and_then(|m| m.content_bottom).unwrap_or(wh);
-        out.scrollers.push((node_id, visible, content_h));
-        let max_off = (content_h - wh).max(0.0);
+    let child_dy = if flags & exact_scene::flag::SCROLLS != 0 {
+        let max_off = scroll_port(ctx.snapshot, node_id, meta).map_or(0.0, |(_, max)| max);
+        out.scrollers.push((node_id, visible, max_off));
         let scroll_off = ctx
             .scroll
             .get(&node_id)
             .copied()
             .unwrap_or(0.0)
             .clamp(0.0, max_off);
-        (visible, dy + scroll_off)
+        dy + scroll_off
     } else {
-        let border_inset = paint_row.map_or((0, 0, 0, 0), |p| {
-            (
-                i32::from(p.top > 0.0),
-                i32::from(p.right > 0.0),
-                i32::from(p.bottom > 0.0),
-                i32::from(p.left > 0.0),
-            )
-        });
-        let inner = if border_inset != (0, 0, 0, 0) {
-            CellRect {
-                x: rect.x + border_inset.3,
-                y: rect.y + border_inset.0,
-                w: (rect.w - border_inset.3 - border_inset.1).max(0),
-                h: (rect.h - border_inset.0 - border_inset.2).max(0),
-            }
-            .intersect(visible)
-        } else {
-            visible
-        };
-        (inner, dy)
+        dy
     };
+    // The terminal does not scroll sideways. Content that continues to the left starts at its
+    // right edge.
+    let leftward =
+        flags & exact_scene::flag::SCROLLS != 0 && flags & exact_scene::flag::LAYOUTRTL != 0;
+    let extent = ctx.snapshot.row::<exact_scene::ScrollExtent>(node_id);
+    let child_dx = dx
+        + extent
+            .filter(|_| leftward)
+            .map_or(0., |(extent, _)| (extent.width - item.node.width).max(0.));
 
     for &child in &item.children {
         paint_node(
             ctx,
             out,
             child,
-            child_clip,
-            dx,
+            inner_visible,
+            child_dx,
             child_dy,
             in_modal,
             highlight,
@@ -585,10 +590,11 @@ fn paint_text(
         link: link_id,
     };
 
-    // If `markup="markdown"`, style via exact3/markdown::pieces (LLP 1211 D4).
+    // The engine read the Markdown source. `text` is what it shows (LLP 1211 D4).
     #[cfg(feature = "markdown")]
-    if meta.is_some_and(|m| m.markup_markdown) {
-        paint_markdown_text(ctx, out, node_id, text, rect, clip, base_style, no_wrap);
+    if let Some(markdown) = ctx.companion.markdown.get(&node_id) {
+        let pieces = markdown.pieces();
+        paint_markdown_text(ctx, out, node_id, &pieces, rect, clip, base_style, no_wrap);
         return;
     }
 
@@ -611,11 +617,8 @@ fn paint_text(
         let mut cx = rect.x + x_off;
         let mut glyphs = glyphs(start, row).peekable();
         while let Some(glyph) = glyphs.next() {
-            if ellipsis
-                && no_wrap
-                && cx + glyph.cols as i32 >= rect.x + rect.w
-                && glyphs.peek().is_some()
-            {
+            let over = cx + glyph.cols as i32 - (rect.x + rect.w);
+            if ellipsis && no_wrap && (over > 0 || over == 0 && glyphs.peek().is_some()) {
                 out.grid.put(cx, cy, "…", 1, base_style, clip);
                 break;
             }
@@ -635,7 +638,7 @@ fn paint_markdown_text(
     ctx: &PaintContext<'_>,
     out: &mut Painted,
     node_id: u32,
-    source: &str,
+    pieces: &[exact_markdown::Piece],
     rect: CellRect,
     clip: CellRect,
     base: Style,
@@ -651,11 +654,9 @@ fn paint_markdown_text(
     } else {
         Rgb(0, 95, 175)
     };
-    // Use exact3/markdown's read-only `pieces(source)` (one parser, P11).
-    let pieces = exact_markdown::pieces(source);
     // Flatten visible text and per-byte style table.
     let mut flat = String::new();
-    let mut byte_styles: Vec<(usize, usize, Style, Option<String>)> = Vec::new();
+    let mut byte_styles: Vec<(usize, usize, Style, Option<&str>)> = Vec::new();
     for piece in pieces {
         let start = flat.len();
         flat.push_str(&piece.text);
@@ -686,8 +687,8 @@ fn paint_markdown_text(
             }
             exact_markdown::Role::Ink => {}
         }
-        let href = (!piece.href.is_empty()).then_some(piece.href);
-        if let Some(url) = href.as_deref() {
+        let href = (!piece.href.is_empty()).then_some(piece.href.as_str());
+        if let Some(url) = href {
             st.fg = Some(link_rgb);
             st.underline = true;
             st.link = out.grid.link(url);
@@ -718,7 +719,7 @@ fn paint_markdown_text(
             let (st, href) = byte_styles
                 .get(style_idx)
                 .filter(|(s, e, _, _)| glyph.byte_start >= *s && glyph.byte_start < *e)
-                .map(|(_, _, st, href)| (*st, href.as_deref()))
+                .map(|(_, _, st, href)| (*st, *href))
                 .unwrap_or((base, None));
             out.grid.put(cx, cy, &glyph.text, glyph.cols, st, clip);
             match (&mut active_link, href) {
@@ -876,10 +877,15 @@ fn paint_field(
     } else {
         raw_val
     };
+    // Without a colour that the terminal can show, only faint text tells the hint from a value.
+    let hint = meta
+        .filter(|_| showing_placeholder && ctx.colors != ColorDepth::Monochrome)
+        .and_then(|m| m.preferences.as_ref()?.placeholder_colour)
+        .and_then(|[light, dark]| pick_color(light, dark, ctx.dark));
     let style = Style {
-        fg,
+        fg: hint.or(fg),
         bg,
-        faint: faint || showing_placeholder,
+        faint: faint || showing_placeholder && hint.is_none(),
         ..Style::default()
     };
 

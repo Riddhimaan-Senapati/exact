@@ -37,12 +37,15 @@ fn offset_edits_keep_the_solver_style_and_rollback() {
         .flush_sync(&TextSource::default(), &mut |_| Ok(()))
         .unwrap();
     while !driver.commit() {}
+    driver.settle();
     let before = driver.state_text();
 
-    for mixed in [false, true] {
+    let whole = [103, -129].map(StyleValue::Length);
+    let fractional = [1.609_375_1, -2.1].map(|n: f32| StyleValue::Points(n.to_bits()));
+    for (mixed, [top, left]) in [(false, whole), (true, whole), (false, fractional)] {
         let mut changed = style.clone();
-        changed.insets[0] = StyleValue::Length(103);
-        changed.insets[3] = StyleValue::Length(-129);
+        changed.insets[0] = top;
+        changed.insets[3] = left;
         if mixed {
             changed.width = StyleValue::Length(14 * 64);
         }
@@ -161,9 +164,8 @@ fn a_zero_inset_caption_replaces_and_restores_the_default() {
         let driver = driver.downcast_ref::<CoreLayoutDriver>().unwrap();
         let held = &driver.nodes.find(&crate::slot_key(button)).unwrap().style;
         assert_eq!(held.written(padding), authored);
-        if !cfg!(target_os = "ios") || !authored {
-            assert_eq!(session.layout_output(button).unwrap().rect, initial);
-        }
+        let rect = session.layout_output(button).unwrap().rect;
+        assert_eq!(rect != initial, crate::flush::UIKIT && authored);
     }
 }
 
@@ -171,6 +173,7 @@ fn a_zero_inset_caption_replaces_and_restores_the_default() {
 fn repeated_rows_share_computed_and_solver_styles() {
     use exact_core::{layout_seam::LayoutDriver, SlotId};
 
+    const STYLES: u32 = 48;
     let mut driver = crate::inspectable_driver();
     let slot = SlotId::initial;
     let kind = LayoutKind::Container;
@@ -178,13 +181,14 @@ fn repeated_rows_share_computed_and_solver_styles() {
     driver.begin();
     assert!(driver.mount(slot(0), None, kind, &style, "", None).unwrap());
     while !driver.commit() {}
+    driver.settle();
     let before = driver.state_text();
 
     let mount_rows = |driver: &mut CoreLayoutDriver| {
         driver.begin();
-        for i in 1..=24 {
+        for i in 1..=2 * STYLES {
             let mut style = ComputedStyle::default();
-            style.padding[0] = StyleValue::Length((i as i32 - 1) % 12 * 64);
+            style.padding[0] = StyleValue::Length(((i - 1) % STYLES) as i32 * 64);
             assert!(driver
                 .mount(slot(i), Some(slot(0)), kind, &style, "", None)
                 .unwrap());
@@ -197,18 +201,25 @@ fn repeated_rows_share_computed_and_solver_styles() {
     mount_rows(&mut driver);
     while !driver.commit() {}
     assert_eq!(driver.styled.len(), 8);
+    let kept = driver.styled[0].1.clone();
+    driver.begin();
+    let (hit, _) = driver.styled_cached(kind, &kept, None).unwrap();
+    assert!(Rc::ptr_eq(&hit, &kept));
+    assert!(driver.styled_before.is_none());
+    while !driver.commit() {}
+
     let computed = |i| &driver.nodes.find(&crate::slot_key(slot(i))).unwrap().style;
     let solved = |i| {
         let (job, key) = driver.solver_box(slot(i)).unwrap();
         job.tree().style(key)
     };
-    for i in 1..=12 {
+    for i in 1..=STYLES {
         assert_eq!(
             computed(i).padding[0],
             StyleValue::Length((i as i32 - 1) * 64)
         );
-        assert!(Rc::ptr_eq(computed(i), computed(i + 12)));
-        assert!(core::ptr::eq(solved(i), solved(i + 12)));
+        assert!(Rc::ptr_eq(computed(i), computed(i + STYLES)));
+        assert!(core::ptr::eq(solved(i), solved(i + STYLES)));
     }
 }
 
@@ -274,6 +285,7 @@ fn compact_driver_records_preserve_deltas_and_rollback_equivalence() {
         })
         .unwrap();
     while !driver.commit() {}
+    driver.settle();
     assert_eq!(initial.len(), 17);
     let settled = driver.state_text();
 
@@ -295,4 +307,76 @@ fn compact_driver_records_preserve_deltas_and_rollback_equivalence() {
         .unwrap();
     while !driver.commit() {}
     assert_eq!(reemitted, 0);
+}
+
+#[test]
+fn absolute_offset_misses_reject_vertical_origins_first() {
+    use exact_core::{layout_seam::LayoutDriver, SlotId};
+
+    let mut style = ComputedStyle::default();
+    style.position = 2;
+    style.insets = [StyleValue::Length(0); 4];
+    assert!(crate::style_candidate(&style, &style));
+    for side in 0..4 {
+        let mut moved = style.clone();
+        moved.insets[side] = StyleValue::Length(-37);
+        assert_eq!(crate::style_candidate(&style, &moved), side != 0);
+    }
+    let mut other = style.clone();
+    other.width = StyleValue::Length(64);
+    assert!(!crate::style_candidate(&style, &other));
+
+    let mut driver = crate::inspectable_driver();
+    let mut padded = style.clone();
+    padded.padding[0] = StyleValue::Length(64);
+    assert!(crate::style_candidate(&style, &padded));
+    driver.begin();
+    let mut shifted = style.clone();
+    shifted.insets[3] = StyleValue::Length(128);
+    for (i, value) in [&style, &padded, &style, &shifted].into_iter().enumerate() {
+        driver
+            .mount(
+                SlotId::initial(i as u32),
+                None,
+                LayoutKind::Container,
+                value,
+                "",
+                None,
+            )
+            .unwrap();
+    }
+    let computed = |i| {
+        &driver
+            .nodes
+            .find(&crate::slot_key(SlotId::initial(i)))
+            .unwrap()
+            .style
+    };
+    assert!(Rc::ptr_eq(computed(0), computed(2)));
+    assert_eq!(**computed(1), padded);
+    assert_eq!(**computed(3), shifted);
+    assert_ne!(computed(0), computed(1));
+}
+
+#[test]
+fn dirty_slots_keep_order_and_generation_across_the_index_threshold() {
+    use crate::FlushMarks;
+    use exact_core::SlotId;
+
+    let mut marks = FlushMarks(NodeMarks::default(), FragmentArena::default());
+    let mut slots = alloc::vec::Vec::new();
+    for i in 0..FlushMarks::LIMIT {
+        let slot = SlotId::initial(i as u32);
+        marks.push(&mut slots, slot);
+        marks.push(&mut slots, slot);
+        assert_eq!(slots[i], slot);
+    }
+    assert!(marks.0.is_empty());
+    let mut next = slots[0];
+    next.generation += 1;
+    for slot in [next, slots[0], next] {
+        marks.push(&mut slots, slot);
+    }
+    assert_eq!(slots.len(), FlushMarks::LIMIT + 1);
+    assert_eq!(slots.last(), Some(&next));
 }

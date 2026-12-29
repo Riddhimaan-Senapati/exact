@@ -15,7 +15,8 @@ const marker = '/*control*/';
 const seed = process.argv.find(word => word.startsWith('--seed='))?.slice('--seed='.length);
 const properties = new Set(['value', 'checked', 'selectedIndex']);
 const plainValues = new Set([
-  'f@gather', 'link@leafReplace', 'local@routeWrite', 'routeLocal(slot,key)@routeWrite',
+  'f@gates', 'link@leafReplace', 'local@routeWrite', 'routeLocal(slot,key)@routeWrite',
+  'this@resourceGate', 'resources[i]@resourceGate',
   'mutation@deliver', 'resource@deliver', 'row@deliver', 'row@platformGate', 'row@platformReplay',
 ]);
 const failures = [];
@@ -25,7 +26,11 @@ function inspect(source, label, seedHere = false) {
   let mutation;
   function visit(node, parent, owner) {
     if (!node || typeof node !== 'object') return;
-    if (node.type === 'FunctionDeclaration') owner = node.id.name;
+    if (node.type === 'FunctionDeclaration') owner = node.id?.name ?? '';
+    // Closing a resource gate restores the row or its keyed members to their initial values.
+    if (node.type === 'FunctionExpression') {
+      owner = parent?.type === 'Property' && parent.key.name === 'gate' ? 'resourceGate' : '';
+    }
     if (node.type === 'MemberExpression') {
       const property = node.computed ? node.property.value : node.property.name;
       if (properties.has(property)) {
@@ -80,6 +85,8 @@ function modelPlan(q, beside) {
   const controls = Object.values(q.world.controls).map(c => ({
     kind: c.kind,
     bound: c.literal === undefined && !c.unbound,
+    constant: c.literal !== undefined,
+    moves: c.moves,
     editable: c.editable,
     on: Object.keys(c.on ?? {}),
     // The driver associates reset controls with a form after publication.

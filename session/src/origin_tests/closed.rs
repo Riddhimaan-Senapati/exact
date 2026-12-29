@@ -19,6 +19,7 @@ use exact_collection_api::origin::StoreWhy;
 use exact_collection_door::{OriginRefusal, ReplaceRefusal};
 use exact_partition_writer::Report;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, Weak};
 
 mod dropped;
@@ -59,7 +60,11 @@ fn unsaved(answer: &Answer) -> Option<u64> {
 
 /// The door's hold: while `Some`, a post waits here instead of reaching the writer.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
+    posts: AtomicU64,
+    pumps: AtomicU64,
+    /// Seed the cost check by pumping after every post sent to the writer.
+    excess: bool,
     held: Mutex<Option<Vec<Posted<CollectionCapability>>>>,
     worker: Mutex<Weak<Worker<CollectionCapability>>>,
     closing: Mutex<Closing>,
@@ -75,7 +80,7 @@ struct Gate {
 
 /// What the door sees of a close. Once armed, the next pump is the end's first: nothing
 /// else reaches the writer while the door holds.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Closing {
     armed: bool,
     /// Give the writer the oldest held post at the end's first pump.
@@ -111,6 +116,10 @@ struct Waited {
 }
 
 impl Gate {
+    pub(super) fn read(&self) -> [u64; 2] {
+        [self.posts.load(SeqCst), self.pumps.load(SeqCst)]
+    }
+
     /// The close is about to be asked; `at_end` says what the end's first pump does.
     fn arm(&self, at_end: impl FnOnce(&mut Closing)) {
         let mut closing = self.closing.lock().unwrap();
@@ -129,23 +138,26 @@ impl Gate {
         })
     }
 
-    fn hold(&self) {
+    pub(super) fn hold(&self) {
         *self.held.lock().unwrap() = Some(Vec::new());
     }
 
-    fn holding(&self) -> usize {
+    /// How many posts wait at the held door.
+    pub(super) fn holding(&self) -> usize {
         self.held.lock().unwrap().as_ref().map_or(0, Vec::len)
     }
 
     /// Hold nothing more: what was held, and every later post, reaches the writer while it
     /// runs.
-    fn release_all(&self) {
+    pub(super) fn release_all(&self) -> bool {
         let held = self.held.lock().unwrap().take().unwrap_or_default();
-        if let Some(worker) = self.worker.lock().unwrap().upgrade() {
-            for work in held {
-                Door::post(&*worker, work).expect("the writer takes what was held");
-            }
+        let Some(worker) = self.worker.lock().unwrap().upgrade() else {
+            return false;
+        };
+        for work in held {
+            Door::post(&*worker, work).expect("the writer takes what was held");
         }
+        true
     }
 
     /// Give the writer the oldest held post; later posts are still held.
@@ -222,6 +234,7 @@ impl Door for Gated {
         &self,
         work: Posted<CollectionCapability>,
     ) -> Result<(), Box<NotPosted<CollectionCapability>>> {
+        self.gate.posts.fetch_add(1, SeqCst);
         if *self.gate.give_back.lock().unwrap() {
             let why = exact_partition_writer::Refused::Ended;
             return Err(Box::new(NotPosted { why, work }));
@@ -230,9 +243,14 @@ impl Door for Gated {
             held.push(work);
             return Ok(());
         }
-        Door::post(&*self.worker, work)
+        let posted = Door::post(&*self.worker, work);
+        if self.gate.excess {
+            self.pumped();
+        }
+        posted
     }
     fn pumped(&self) {
+        self.gate.pumps.fetch_add(1, SeqCst);
         let first = {
             let mut closing = self.gate.closing.lock().unwrap();
             let first = std::mem::take(&mut closing.armed);
@@ -240,27 +258,19 @@ impl Door for Gated {
                 closing.began = Some(Instant::now());
             }
             closing.pumps += usize::from(closing.began.is_some());
-            let Closing {
-                pass,
-                refuse,
-                reconcile,
-                release,
-                give_back,
-                ..
-            } = *closing;
-            first.then_some((pass, refuse, reconcile, release, give_back))
+            first.then_some(*closing)
         };
-        if let Some((pass, refuse, reconcile, release, give_back)) = first {
-            if pass {
+        if let Some(step) = first {
+            if step.pass {
                 self.gate.pass_first();
             }
-            if refuse || reconcile {
-                self.gate.refuse_first(reconcile);
+            if step.refuse || step.reconcile {
+                self.gate.refuse_first(step.reconcile);
             }
-            if release {
+            if step.release {
                 *self.gate.held.lock().unwrap() = None;
             }
-            *self.gate.give_back.lock().unwrap() |= give_back;
+            *self.gate.give_back.lock().unwrap() |= step.give_back;
         }
         self.worker.pumped()
     }
@@ -298,17 +308,20 @@ impl Drop for Gated {
 }
 
 /// A session served over `data`, its writer behind the gate, opened and showing "Ready".
-struct Served {
-    client: Client,
-    gate: Arc<Gate>,
+pub(super) struct Served {
+    pub(super) client: Client,
+    pub(super) gate: Arc<Gate>,
     _scratch: tempfile::TempDir,
 }
 
-/// A session whose end waits [`WAIT`].
-fn served(data: &Path) -> Served {
+pub(super) fn served(data: &Path, wait: Duration, excess: bool) -> Served {
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path().join("s");
-    served_at(&app(), &dir, data, scratch, WAIT)
+    let gate = Gate {
+        excess,
+        ..Gate::default()
+    };
+    served_with(&app(), &dir, data, scratch, wait, None, gate)
 }
 
 /// [`served`] of the app at `app`, at the session directory `dir`, its end waiting `wait`.
@@ -319,7 +332,7 @@ fn served_at(
     scratch: tempfile::TempDir,
     wait: Duration,
 ) -> Served {
-    served_with(app, dir, data, scratch, wait, None)
+    served_with(app, dir, data, scratch, wait, None, Gate::default())
 }
 
 /// [`served_at`], serving `verify` with `verifier`.
@@ -330,8 +343,9 @@ fn served_with(
     scratch: tempfile::TempDir,
     wait: Duration,
     verifier: Option<crate::Verifier>,
+    gate: Gate,
 ) -> Served {
-    let gate = Arc::new(Gate::default());
+    let gate = Arc::new(gate);
     let gated = gate.clone();
     let data = data.to_path_buf();
     let started = crate::begin(Some(app), dir, Hosts::default(), move |mut begun, ready| {
@@ -370,30 +384,43 @@ fn served_with(
 
 impl Served {
     /// Type `title` and press add, in one accepted run.
-    fn add(&self, title: &str) {
+    pub(super) fn add(&self, title: &str) {
+        self.typed(title);
+        self.press("add");
+    }
+
+    pub(super) fn typed(&self, title: &str) {
         let typed = self.client.call(Op::Type {
             test_id: "draft".into(),
             text: title.into(),
         });
         assert!(typed.is_ok(), "{typed:?}");
-        self.press("add");
     }
 
     /// Press `test_id`, in one accepted run.
-    fn press(&self, test_id: &str) {
+    pub(super) fn press(&self, test_id: &str) {
+        self.queue_press(self.found(test_id));
+        let ran = self.client.call(Op::Run);
+        assert!(
+            matches!(ran, Ok(Answer::Verdict(Verdict::Accepted))),
+            "{ran:?}"
+        );
+    }
+
+    /// A synchronous question drains every queued event first.
+    pub(super) fn found(&self, test_id: &str) -> Node {
         let find = Op::Sync(Question::Find {
             test_id: test_id.into(),
         });
         let Ok(Answer::Answered(Answered::Node(Some(node)))) = self.client.call(find) else {
             panic!("find {test_id}");
         };
+        node
+    }
+
+    pub(super) fn queue_press(&self, node: Node) {
         let posted = self.client.call(Op::Post(Event::Press { node }));
         assert!(matches!(posted, Ok(Answer::Verdict(Verdict::Queued))));
-        let ran = self.client.call(Op::Run);
-        assert!(
-            matches!(ran, Ok(Answer::Verdict(Verdict::Accepted))),
-            "{ran:?}"
-        );
     }
 
     /// How many of the writer's answers the turn record holds.
@@ -411,7 +438,7 @@ impl Served {
     }
 
     /// The texts the screen shows.
-    fn screen(&self) -> Vec<String> {
+    pub(super) fn screen(&self) -> Vec<String> {
         let Ok(Answer::Screen(Ok(screen))) = self.client.call(Op::Screen) else {
             panic!("the screen");
         };
@@ -420,12 +447,7 @@ impl Served {
 
     /// How many rows of the list show `text`: the draft's field is not among them.
     fn listed(&self, text: &str) -> usize {
-        let find = Op::Sync(Question::Find {
-            test_id: "notes".into(),
-        });
-        let Ok(Answer::Answered(Answered::Node(Some(node)))) = self.client.call(find) else {
-            panic!("find the list");
-        };
+        let node = self.found("notes");
         let texts = self.client.call(Op::Sync(Question::Text { node }));
         let Ok(Answer::Answered(Answered::Texts(texts))) = texts else {
             panic!("the list's texts: {texts:?}");
@@ -433,12 +455,31 @@ impl Served {
         texts.iter().filter(|t| *t == text).count()
     }
 
+    fn hold_add(&self, title: &str) {
+        self.gate.hold();
+        self.add(title);
+    }
+
+    fn queue_two(&self) {
+        self.hold_add("first");
+        self.add("second");
+        assert_eq!(self.gate.holding(), 1, "the second waits behind the first");
+    }
+
+    fn hold_commit_read(&self, title: &str) {
+        self.hold_add(title);
+        self.gate.pass_first();
+        let began = Instant::now();
+        while self.gate.holding() == 0 {
+            assert!(began.elapsed() < BOUND, "the commit's read is posted");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Hold the door, add "first" and "second", and pass the first as the end of the close
     /// that follows begins: sequence A up to its close.
     fn sequence_a(&self) {
-        self.gate.hold();
-        self.add("first");
-        self.add("second");
+        self.queue_two();
         let shown = (self.shown("first"), self.shown("second"));
         let held = self.gate.holding();
         assert_eq!((held, shown), (1, (1, 2)), "the rows, and the draft");
@@ -460,22 +501,16 @@ impl Served {
     }
 }
 
+fn fresh() -> (Served, PathBuf, tempfile::TempDir) {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().canonicalize().unwrap();
+    (served(&path, WAIT, false), path, data)
+}
+
 /// The titles a relaunch on `data` shows.
 fn relaunched(data: &Path) -> Vec<String> {
     let second = launched(data, Counting).unwrap();
-    second.window().into_iter().map(|(_, t)| t).collect()
-}
-
-/// Sequence A: two adds admitted and shown while the first edit waits at the door. The close
-/// begins; as its wait begins the first reaches the writer and commits, which posts the
-/// second, and the door holds that past the end. One edit is unsaved: the second.
-fn sequence_a() -> (Option<u64>, Duration, Option<Waited>, Vec<String>) {
-    let data = tempfile::tempdir().unwrap();
-    let path = data.path().canonicalize().unwrap();
-    let session = served(&path);
-    session.sequence_a();
-    let (count, took, waited) = session.close();
-    (count, took, waited, relaunched(&path))
+    second.titles()
 }
 
 /// One wait, whole, not two: the close, timed from before it was sent, took the wait and
@@ -493,134 +528,81 @@ fn waited_once(took: Duration, waited: Option<Waited>, pumps: usize) {
 
 #[test]
 fn sequence_a_counts_the_second_edit_unsaved() {
-    let (count, took, waited, rows) = sequence_a();
-    println!("sequence A: unsaved {count:?}, close took {took:?}, end waited {waited:?}, relaunch shows {rows:?}");
-    assert_eq!(count, Some(1), "the close counts the second edit unsaved");
-    waited_once(took, waited, 2);
-    assert_eq!(rows, ["first"], "the first is saved and the second is not");
-}
-
-/// The close's reply carries the checkpoint of the record's last turn: the end delivers the
-/// first edit's commit to the engine without recording a turn, so it is the one the close
-/// found.
-#[test]
-fn the_close_carries_the_records_last_checkpoint() {
-    let data = tempfile::tempdir().unwrap();
-    let path = data.path().canonicalize().unwrap();
-    let session = served(&path);
+    let (session, path, _data) = fresh();
     session.sequence_a();
-    let found = session.client.checkpoint();
-    session.gate.arm(|_| {});
-    let closed = session.client.call(Op::Close);
-    assert!(matches!(closed, Ok(Answer::Unsaved { .. })), "{closed:?}");
-    let after = session.client.checkpoint();
-    println!("checkpoint: found {found}, after the end {after}");
-    assert_eq!(after, found, "the end records no turn");
-}
-
-/// Two adds while the door holds the first edit through the whole end: the second was
-/// admitted and never posted, and both are unsaved.
-#[test]
-fn an_edit_admitted_and_never_posted_is_counted() {
-    let data = tempfile::tempdir().unwrap();
-    let path = data.path().canonicalize().unwrap();
-    let session = served(&path);
-    session.gate.hold();
-    session.add("first");
-    session.add("second");
-    assert_eq!(
-        session.gate.holding(),
-        1,
-        "the second waits behind the first"
-    );
+    let checkpoint = session.client.checkpoint();
     let (count, took, waited) = session.close();
-    println!("both held: unsaved {count:?}, close took {took:?}, end waited {waited:?}");
-    assert_eq!(count, Some(2));
-    waited_once(took, waited, 1);
-    assert_eq!(relaunched(&path), Vec::<String>::new());
-}
-
-/// Sequence B: one add, shown, its edit posted and unanswered through the end.
-#[test]
-fn sequence_b_counts_the_unanswered_edit() {
-    let data = tempfile::tempdir().unwrap();
-    let path = data.path().canonicalize().unwrap();
-    let session = served(&path);
-    session.gate.hold();
-    session.add("only");
-    let shown = session.shown("only");
+    assert_eq!(count, Some(1), "the close counts the second edit unsaved");
     assert_eq!(
-        (session.gate.holding(), shown),
-        (1, 2),
-        "the row, and the draft"
+        session.client.checkpoint(),
+        checkpoint,
+        "the end records no turn"
     );
-    let (count, took, waited) = session.close();
-    println!("sequence B: unsaved {count:?}, close took {took:?}, end waited {waited:?}");
-    assert_eq!(count, Some(1));
-    waited_once(took, waited, 1);
-    assert_eq!(relaunched(&path), Vec::<String>::new());
+    waited_once(took, waited, 2);
+    assert_eq!(relaunched(&path), ["first"]);
 }
 
-/// Hold the door and add `titles`, each shown; the end's first pump does `at_end`. The
-/// close's count, and the titles a relaunch shows.
-fn closed_after(titles: &[&str], at_end: impl FnOnce(&mut Closing)) -> (Option<u64>, Vec<String>) {
-    let data = tempfile::tempdir().unwrap();
-    let path = data.path().canonicalize().unwrap();
-    let session = served(&path);
-    session.gate.hold();
-    for title in titles {
-        session.add(title);
-        assert_eq!(session.listed(title), 1, "{title}'s row is shown");
+#[test]
+fn a_close_counts_held_edits_but_not_a_committed_edits_read() {
+    let cases: [(fn(&Served), u64, &[&str]); 3] = [
+        (
+            |session| {
+                session.hold_add("only");
+                assert_eq!(session.gate.holding(), 1);
+                assert_eq!(session.shown("only"), 2, "the row and the draft");
+            },
+            1,
+            &[],
+        ),
+        (Served::queue_two, 2, &[]),
+        (|session| session.hold_commit_read("saved"), 0, &["saved"]),
+    ];
+    for (arrange, unsaved, rows) in cases {
+        let (session, path, _data) = fresh();
+        arrange(&session);
+        let (count, took, waited) = session.close();
+        assert_eq!(count, Some(unsaved), "saved {rows:?}");
+        waited_once(took, waited, 1);
+        assert_eq!(relaunched(&path), rows);
     }
-    session.gate.arm(at_end);
-    let (count, took, waited) = session.close();
-    println!("{titles:?}: unsaved {count:?}, close took {took:?}, end waited {waited:?}");
-    (count, relaunched(&path))
 }
 
-/// The writer refuses the first of two shown adds as the end begins, which releases the
-/// second, and the writer commits it: the refused one is counted, the second is saved.
 #[test]
-fn a_refusal_during_the_end_is_counted_beside_a_commit_it_released() {
-    let (count, rows) = closed_after(&["first", "second"], |c| {
-        c.refuse = true;
-        c.release = true;
-    });
-    assert_eq!(count, Some(1), "the refused first is unsaved");
-    assert_eq!(rows, ["second"]);
-}
-
-/// The writer refuses the first of two shown adds as the end begins; the second is posted
-/// and held past the end: both are counted.
-#[test]
-fn a_refusal_during_the_end_and_an_unanswered_edit_count_two() {
-    let (count, rows) = closed_after(&["first", "second"], |c| c.refuse = true);
-    assert_eq!(
-        count,
-        Some(2),
-        "the refused first and the unanswered second"
-    );
-    assert_eq!(rows, Vec::<String>::new());
-}
-
-/// The first of two shown adds commits as the end begins; the door gives the second's post
-/// back, which refuses it: it is counted.
-#[test]
-fn a_post_given_back_during_the_end_is_counted() {
-    let (count, rows) = closed_after(&["first", "second"], |c| {
-        c.pass = true;
-        c.give_back = true;
-    });
-    assert_eq!(count, Some(1), "the second, given back");
-    assert_eq!(rows, ["first"]);
+fn close_counts_both_edits_by_what_the_writer_saves() {
+    let cases: [(fn(&mut Closing), &[&str]); 3] = [
+        (
+            |end| {
+                end.refuse = true;
+                end.release = true;
+            },
+            &["second"],
+        ),
+        (|end| end.refuse = true, &[]),
+        (
+            |end| {
+                end.pass = true;
+                end.give_back = true;
+            },
+            &["first"],
+        ),
+    ];
+    for (at_end, saved) in cases {
+        let (session, path, _data) = fresh();
+        session.queue_two();
+        for title in ["first", "second"] {
+            assert_eq!(session.listed(title), 1, "{title}'s row is shown");
+        }
+        session.gate.arm(at_end);
+        let (count, _, _) = session.close();
+        assert_eq!(count, Some(2 - saved.len() as u64), "saved {saved:?}");
+        assert_eq!(relaunched(&path), saved);
+    }
 }
 
 /// An add refused before the close began was shown rolled back: the close counts none.
 #[test]
 fn an_edit_refused_before_the_close_is_not_counted() {
-    let data = tempfile::tempdir().unwrap();
-    let path = data.path().canonicalize().unwrap();
-    let session = served(&path);
+    let (session, path, _data) = fresh();
     *session.gate.give_back.lock().unwrap() = true;
     session.add("gone");
     assert_eq!(session.listed("gone"), 0, "the row rolled back");
@@ -631,25 +613,34 @@ fn an_edit_refused_before_the_close_is_not_counted() {
     assert_eq!(relaunched(&path), Vec::<String>::new());
 }
 
+/// `exact close` through the session's own entry from `app`: its count, its verdict and
+/// what it said.
+fn close_findings(app: &Path) -> (serde_json::Value, exact_op::Verdict, Vec<String>) {
+    let closed = crate::cli::close(&close_request(app));
+    let verdict = exact_op::Verdict::of(&closed.findings, false);
+    let said: Vec<_> = closed.findings.iter().map(|d| d.message.clone()).collect();
+    println!("{verdict:?}, {said:?}, {}", closed.result);
+    (closed.result["unsaved"].clone(), verdict, said)
+}
+
+fn assert_refused_edit(app: &Path) -> exact_op::Verdict {
+    let (unsaved, verdict, said) = close_findings(app);
+    assert_eq!(unsaved, 1);
+    assert_eq!(
+        said,
+        ["1 edit the app took was refused by the collection's writer"]
+    );
+    verdict
+}
+
 /// One shown add, refused by the writer as the end begins, closed through the session's
 /// own `close` entry: its verdict fails, and the finding says the writer refused it.
 #[test]
 fn close_after_a_refusal_during_the_end_fails_with_the_finding() {
     let (session, app, _, data) = copied(WAIT);
-    session.gate.hold();
-    session.add("only");
+    session.hold_add("only");
     session.gate.arm(|c| c.refuse = true);
-    let closed = crate::cli::close(&close_request(&app));
-    let verdict = exact_op::Verdict::of(&closed.findings, false);
-    let said: Vec<_> = closed.findings.iter().map(|d| d.message.as_str()).collect();
-    println!(
-        "refused during the end: {verdict:?}, {said:?}, {}",
-        closed.result
-    );
-    assert_eq!(closed.result["unsaved"], 1, "{}", closed.result);
-    assert_eq!(verdict, exact_op::Verdict::Findings);
-    let finding = "1 edit the app took was refused by the collection's writer";
-    assert_eq!(said, [finding]);
+    assert_eq!(assert_refused_edit(&app), exact_op::Verdict::Findings);
     assert_eq!(relaunched(&data), Vec::<String>::new());
 }
 
@@ -659,13 +650,10 @@ fn close_after_a_refusal_during_the_end_fails_with_the_finding() {
 #[test]
 fn close_after_an_unconfirmed_edit_says_it_may_be_saved() {
     let (session, app, _, _) = copied(WAIT);
-    session.gate.hold();
-    session.add("only");
+    session.hold_add("only");
     session.gate.arm(|c| c.reconcile = true);
-    let closed = crate::cli::close(&close_request(&app));
-    let said: Vec<_> = closed.findings.iter().map(|d| d.message.as_str()).collect();
-    println!("unconfirmed: {said:?}, {}", closed.result);
-    assert_eq!(closed.result["unsaved"], 1, "{}", closed.result);
+    let (unsaved, _, said) = close_findings(&app);
+    assert_eq!(unsaved, 1);
     let finding = "1 edit the app took may or may not be saved: the writer could not confirm";
     assert_eq!(said, [finding]);
     let waited = session.gate.waited().expect("the end pumped");
@@ -724,8 +712,7 @@ fn a_request_during_the_end_is_refused_at_once() {
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path().join("s");
     let session = served_at(&app(), &dir, &path, scratch, LONG);
-    session.gate.hold();
-    session.add("only");
+    session.hold_add("only");
     let gate = session.gate.clone();
     let closing = std::thread::spawn(move || session.close());
     let began = Instant::now();
@@ -758,36 +745,11 @@ fn a_request_during_the_end_is_refused_at_once() {
     assert_eq!(relaunched(&path), ["only"]);
 }
 
-/// The add commits before the close, and the window read its commit demands is held through
-/// the end. The read is not an edit: the count is 0 and the close answers `Closed`. A limit:
-/// the end still waits for the read's answer, its whole wait when none comes.
-#[test]
-fn a_close_after_a_commit_with_its_read_held_counts_none() {
-    let data = tempfile::tempdir().unwrap();
-    let path = data.path().canonicalize().unwrap();
-    let session = served(&path);
-    session.gate.hold();
-    session.add("saved");
-    session.gate.pass_first();
-    let began = Instant::now();
-    while session.gate.holding() == 0 {
-        assert!(began.elapsed() < BOUND, "the commit's read is posted");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let (count, took, waited) = session.close();
-    println!("read held: unsaved {count:?}, close took {took:?}, end waited {waited:?}");
-    assert_eq!(count, Some(0));
-    waited_once(took, waited, 1);
-    assert_eq!(relaunched(&path), ["saved"]);
-}
-
 /// Every edit answered before the close: none unsaved, and the end does not wait: it never
 /// pumps the writer.
 #[test]
 fn a_close_with_every_edit_answered_counts_none_at_once() {
-    let data = tempfile::tempdir().unwrap();
-    let path = data.path().canonicalize().unwrap();
-    let session = served(&path);
+    let (session, path, _data) = fresh();
     let before = session.delivered();
     session.add("saved");
     // The edit's commit and the read it demands are answered.
@@ -803,22 +765,27 @@ fn a_close_with_every_edit_answered_counts_none_at_once() {
     assert_eq!(relaunched(&path), ["saved"]);
 }
 
-/// The seed: `serve` builds the reply before the engine's end runs. Sequence A, re-run with
-/// it, fails on its count.
-#[test]
-fn a_reply_built_before_the_end_is_refused() {
-    let name = "origin_tests::closed::sequence_a_counts_the_second_edit_unsaved";
+fn assert_seed_fails(name: &str, seed: &str, expected: &str) {
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
-        .env(REPLY_FIRST, "1")
+        .env(seed, "1")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{said}");
     assert!(said.contains("1 failed"), "{said}");
-    assert!(
-        said.contains("the close counts the second edit unsaved"),
-        "{said}"
+    assert!(said.contains(expected), "{said}");
+}
+
+/// The seed: `serve` builds the reply before the engine's end runs. Sequence A, re-run with
+/// it, fails on its count.
+#[test]
+fn a_reply_built_before_the_end_is_refused() {
+    let name = "origin_tests::closed::sequence_a_counts_the_second_edit_unsaved";
+    assert_seed_fails(
+        name,
+        REPLY_FIRST,
+        "the close counts the second edit unsaved",
     );
 }
 
@@ -904,6 +871,7 @@ fn close_request(app: &Path) -> exact_op::Request {
         verb: "close",
         host: None,
         target: None,
+        more: vec![],
         flags: Default::default(),
         args: Default::default(),
         argv: vec!["exact".into(), "close".into()],

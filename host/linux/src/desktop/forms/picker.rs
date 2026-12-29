@@ -8,12 +8,16 @@ struct Display {
     field: Option<Arc<Picker>>,
     dialog: glib::WeakRef<Window>,
     chooser: Option<Rc<files::Chooser>>,
+    color: Option<color::Swatch>,
 }
 
 impl Display {
     fn close(&self) {
         if let Some(chooser) = &self.chooser {
             chooser.cancel();
+        }
+        if let Some(color) = &self.color {
+            color.cancel();
         }
         if let Some(window) = self.dialog.upgrade() {
             window.destroy();
@@ -22,6 +26,7 @@ impl Display {
     }
 }
 
+#[derive(Clone)]
 pub(in crate::desktop) struct Field {
     pub button: Button,
     display: Rc<RefCell<Display>>,
@@ -30,6 +35,7 @@ pub(in crate::desktop) struct Field {
 impl Field {
     pub(in crate::desktop) fn new(target: Target, tx: Sender<Action>) -> Self {
         let button = Button::new();
+        button.add_css_class(contacts::FIELD);
         let display = Rc::new(RefCell::new(Display::default()));
         let owner = display.clone();
         button.connect_unmap(move |_| owner.borrow().close());
@@ -56,11 +62,23 @@ impl Field {
                 chooser.open(&parent, field, target, tx.clone());
                 return;
             }
+            if let Some(color) = &owner.borrow().color {
+                color.open(&parent, field, target, tx.clone());
+                return;
+            }
             let dialog = draft(&parent, field, target, tx.clone());
             owner.borrow().dialog.set(Some(&dialog));
             dialog.present();
         });
         Self { button, display }
+    }
+
+    /// Open the picker as a press on the button does. A press on a busy file button cancels.
+    pub(in crate::desktop) fn open(&self) {
+        let chooser = self.display.borrow().chooser.clone();
+        if !chooser.is_some_and(|chooser| chooser.busy()) {
+            self.button.emit_clicked();
+        }
     }
 
     pub(in crate::desktop) fn update(&self, control: &Control, field: &Arc<Picker>) {
@@ -73,13 +91,17 @@ impl Field {
         {
             current.close();
             current.field = control.enabled.then(|| field.clone());
-            current.chooser = field
-                .file
-                .as_ref()
-                .map(|_| Rc::new(files::Chooser::new(&self.button)));
+            current.chooser =
+                (field.kind == Kind::File).then(|| Rc::new(files::Chooser::new(&self.button)));
         }
-        if let Some(chooser) = &current.chooser {
-            chooser.update(&control.name);
+        if let (Some(chooser), Some(options)) = (&current.chooser, &control.files) {
+            chooser.update(&control.name, options);
+            return;
+        }
+        if field.kind == Kind::Color {
+            let swatch = || color::Swatch::new(&self.button);
+            let color = current.color.get_or_insert_with(swatch);
+            color.update(&self.button, &control.name, &field.value);
             return;
         }
         drop(current);
@@ -148,7 +170,12 @@ fn draft(parent: &Window, field: Arc<Picker>, target: Target, tx: Sender<Action>
         .placeholder_text(format)
         .activates_default(true)
         .build();
-    let help = limits(&field);
+    let mut help = limits(&field);
+    if let Some(step) = field.step {
+        let unit = if date { "days" } else { "minutes" };
+        let comma = if help.is_empty() { "" } else { ", " };
+        help += &format!("{comma}every {step} {unit}");
+    }
     let label = if help.is_empty() {
         format.to_owned()
     } else {
@@ -301,7 +328,9 @@ fn calendar(input: &Entry) -> Calendar {
 
 fn clock(input: &Entry) -> gtk4::Box {
     let choices = |count, name| {
-        let labels = (0..count).map(|n| format!("{n:02}")).collect::<Vec<_>>();
+        // A drop-down can keep its previous selection on an invalid index.
+        let mut labels = (0..count).map(|n| format!("{n:02}")).collect::<Vec<_>>();
+        labels.push("--".into());
         let list = DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
         list.update_property(&[Property::Label(name)]);
         list.set_hexpand(true);
@@ -323,8 +352,8 @@ fn clock(input: &Entry) -> gtk4::Box {
             }
             let n = exact_core_plan::clock_minutes(&input.text()).map(u32::from);
             writing.set(true);
-            h.set_selected(n.map_or(gtk4::INVALID_LIST_POSITION, |v| v / 60));
-            m.set_selected(n.map_or(gtk4::INVALID_LIST_POSITION, |v| v % 60));
+            h.set_selected(n.map_or(24, |v| v / 60));
+            m.set_selected(n.map_or(60, |v| v % 60));
             writing.set(false);
         }
     };
@@ -339,11 +368,13 @@ fn clock(input: &Entry) -> gtk4::Box {
             }
             if let (Some(input), Some(h), Some(m)) = (input.upgrade(), h.upgrade(), m.upgrade()) {
                 let (hh, mm) = (h.selected(), m.selected());
+                syncing.set(true);
                 if hh < 24 && mm < 60 {
-                    syncing.set(true);
                     input.set_text(&format!("{hh:02}:{mm:02}"));
-                    syncing.set(false);
+                } else {
+                    input.set_text("");
                 }
+                syncing.set(false);
             }
         }
     };

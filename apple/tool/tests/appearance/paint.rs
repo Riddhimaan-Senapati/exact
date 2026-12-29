@@ -236,18 +236,63 @@ fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> 
 }
 
 #[test]
-#[ignore = "reads one mounted UIKit paragraph across style-only and text changes"]
+#[ignore = "checks the mounted reader and a smooth date change on an iOS simulator"]
+fn a_selectable_label_fits_its_lines_and_the_date_strip_animates() -> Result<()> {
+    check_paint_colours(include_str!("reader.contract"), "--reader", |row| {
+        assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+        assert_eq!(row["offsets"].as_array().unwrap().last().unwrap(), 300);
+    })
+}
+
+#[test]
+#[ignore = "checks UIKit inline runs, gradients and inset shadows across updates"]
 fn inline_runs_keep_spacing_weight_and_ink_on_the_owning_label() -> Result<()> {
     fn check(row: &Value) {
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 81, "{row}");
+        assert_eq!(row["comparisons"], 166, "{row}");
     }
     let source = include_str!("inline.contract");
     check_paint_colours(source, "--paint-runs", check)?;
     // Without the hidden run the product uses the flat accessibility traversal.
     let flat = source.replace("        text \"decoration\" aria-hidden=true\n", "");
     assert_ne!(flat, source);
-    check_paint_colours(&flat, "--paint-runs", check)
+    // Here the element around the run has the background, and that of the run is transparent.
+    let fill = r##" background-color=(stage == 0 ? "#ffdd00" : "transparent") border-radius=4"##;
+    let flat = flat.replace(fill, "").replace(
+        "        text:\n          text (stage",
+        &format!("        text{fill}:\n          text (stage"),
+    );
+    assert!(flat.contains("border-radius=4:"));
+    let clear = r##"testId="word" background-color="light-dark(transparent, #112233)""##;
+    let flat = flat.replace(r#"testId="word""#, clear);
+    check_paint_colours(&flat, "--paint-runs", check)?;
+    // Static products can link dynamic shadows without the colour-scope presenter.
+    let inherited = source.replace(r#" color-scheme=(stage == 2 ? "dark" : "light")"#, "");
+    assert_ne!(inherited, source);
+    check_paint_colours(&inherited, "--paint-runs", check)
+}
+
+#[test]
+#[ignore = "changes UIKit shadow owners and a route controller without a new scene"]
+fn dynamic_shadows_follow_individual_owners_without_colour_scopes() -> Result<()> {
+    for (fixture, mode, owners) in [
+        (
+            include_str!("shadow-owners.contract"),
+            "--paint-shadow-owners",
+            6,
+        ),
+        (
+            include_str!("shadow-route.contract"),
+            "--paint-shadow-route",
+            1,
+        ),
+    ] {
+        check_paint_colours(fixture, mode, |row| {
+            assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+            assert_eq!(row["comparisons"], 3 * 3 * owners, "{row}");
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -262,6 +307,7 @@ fn shaped_search_match_loses_its_highlight_when_only_the_background_changes() ->
       text "Control" text-wrap="balance"
       text testId="runs" font-size=20:
         text "Café "
+        text "longer than every shown run" display="none"
         text "Match" background-color=(stage == 0 ? "#ffdd00" : "transparent")
         text " Three"
       button press=advance:
@@ -273,9 +319,21 @@ fn shaped_search_match_loses_its_highlight_when_only_the_background_changes() ->
     })
 }
 
+#[test]
+#[ignore = "reads the colours of a shaped line in both appearances on an iOS simulator"]
+fn a_shaped_line_draws_each_run_in_its_own_light_and_dark_ink() -> Result<()> {
+    check_paint_colours(include_str!("glyph-inks.contract"), "--paint-inks", |row| {
+        assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+        assert_eq!(row["comparisons"], 6, "{row}");
+    })
+}
+
 fn check_paint_colours(fixture: &str, mode: &str, check: impl Fn(&Value)) -> Result<()> {
     let _lease = super::appearance_lease()?;
-    super::hourly::catalogue(true)?;
+    // The Markdown fixture builds its own session archive in both configurations.
+    if mode != "--paint-runs" {
+        super::hourly::catalogue(true)?;
+    }
     let source = paint_source(fixture)?;
     let mut device =
         Simulator::named_for_automation(&format!("paint-colours-{}", std::process::id()))?;

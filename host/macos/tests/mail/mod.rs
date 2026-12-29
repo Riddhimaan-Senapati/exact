@@ -1,13 +1,39 @@
 //! Bounded mail workload for the production AppKit presenter (LLP 1252).
+mod bar;
+mod blank;
 pub(super) mod clipboard;
+mod dialog;
+mod disclosure;
+mod double_click;
+mod exercise;
+mod file_drop;
+mod fonts;
+mod interrupted;
+mod kept;
+mod leaves;
+mod live;
 mod load;
 mod network;
+mod placement;
+mod probe;
 mod retained;
+mod scroll_actions;
+mod selection;
+mod smoothing;
 mod store;
+mod text_label;
+mod type_options;
+mod unbound;
+mod video;
+mod zoom;
 
 use super::*;
 use exact_engine_api::Reply;
 use exact_plan::Value;
+pub(super) use exercise::exercise_list_fixture;
+use exercise::exercise_mail;
+pub(super) use live::{live_bridge, live_entry, window_input};
+use scroll_actions::exercise_scroll_actions;
 
 fn fetch(store: &mut store::Store, split: usize, start: usize) -> Vec<Value> {
     let args = Value::list(vec![
@@ -90,89 +116,6 @@ fn ibex_mail_on_appkit() {
 }
 
 #[test]
-#[ignore = "checks native text dimensions and face selection on macOS"]
-fn list_fonts_on_appkit() {
-    exercise_list_fonts(true);
-}
-
-#[test]
-#[ignore = "checks native font layout with the worker disabled"]
-fn list_fonts_on_main() {
-    exercise_list_fonts(false);
-}
-
-fn exercise_list_fonts(worker: bool) {
-    let ws = workspace_root();
-    let app = tempfile::tempdir().unwrap();
-    let dir = app.path();
-    fs::create_dir_all(dir.join("assets/fonts")).unwrap();
-    fs::copy(
-        ws.join("layout/corpus/data/flow-square.ttf"),
-        dir.join("assets/fonts/square.ttf"),
-    )
-    .unwrap();
-    fs::write(
-        dir.join("app.contract"),
-        r#"font "Tiles" = "assets/fonts/square.ttf"
-component App
-  state rows = range(80)
-  view
-    column width="100%" height="100%"
-      row gap=4 align-items="start"
-        text "One\u{d}Two" testId="normal"
-        text "One\u{d}\nTwo" white-space="nowrap" testId="nowrap"
-        text "One Two" testId="space"
-        text "One \u{d}\n  Two" white-space="pre-line" testId="lines"
-        text "One\u{d}\nTwo" white-space="pre-wrap" testId="wrap"
-        text "One\nTwo" white-space="pre" testId="break"
-        text "One\u{b}Two" testId="vertical"
-        text "One\u{c}Two" testId="collapsed"
-        text "One\u{c}Two" white-space="pre-wrap" testId="page"
-        text "One\u{85}Two" testId="next"
-        text "One\u{2028}Two" testId="line"
-        text "One\u{2029}Two" testId="paragraph"
-      list virtualized=true width="100%" height=200 testId="rows"
-        for i in rows key=`r${i}`
-          row width="100%" height=40 gap=8
-            text "iiiii" font-family="Tiles" font-size=18 testId=`square-${i}`
-            text "iiiii" font-family="Missing Face, Georgia, serif" font-size=18 font-weight=700 font-style="italic" testId=`serif-${i}`
-            text "iiiii" font-family="Menlo" font-size=18 testId=`mono-${i}`
-            text "iiiii" font-family="Missing Face, ui-monospace" font-size=18 testId=`fixed-${i}`
-            text "Reminder" font-family="ui-rounded" font-size=18 font-weight=425 testId=`round-${i}`
-            text "Incoming mail" font-family="ui-serif" font-size=21 font-weight=500 font-style="italic" testId=`book-${i}`
-            text "1111111" font-family="Missing Face, system-ui" font-size=18 font-variant-numeric="tabular-nums" testId=`digits-${i}`
-            text "ii0" font-family="Tiles, Menlo" font-size=18 testId=`fallback-${i}`
-            text "Reminders" font-weight=425 font-size=13 testId=`system-${i}`
-            text "Primary" font-family="Missing Face, system-ui" font-weight=550 font-style="italic" font-size=13 testId=`stack-${i}`
-            text "\u{1f0}" font-family="Georgia" font-size=17 testId=`composed-${i}`
-            text "j\u{30c}" font-family="Georgia" font-size=17 testId=`decomposed-${i}`
-"#,
-    ).unwrap();
-    fs::write(
-        dir.join("app.json"),
-        serde_json::json!({
-            "app":{"name":"ListFonts","id":"org.example.listfonts"},
-            "host":{"macos":{"workerEngine":worker}}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let out = if worker {
-        "target/macos-list-fonts"
-    } else {
-        "target/macos-list-fonts-direct"
-    };
-    let fixture = include_str!("FontsWindow.swift");
-    let _home = exercise_window(
-        dir,
-        &ws.join(out),
-        "ListFonts",
-        &format!("private let expectsWorker = {worker}\n{fixture}"),
-        false,
-    );
-}
-
-#[test]
 #[ignore = "exercises scroll callbacks and pagination on the AppKit worker"]
 fn scroll_actions_on_appkit() {
     exercise_scroll_actions(true);
@@ -182,148 +125,6 @@ fn scroll_actions_on_appkit() {
 #[ignore = "checks the same callbacks with the worker disabled"]
 fn scroll_actions_on_main() {
     exercise_scroll_actions(false);
-}
-
-fn exercise_scroll_actions(worker: bool) {
-    let app = tempfile::tempdir().unwrap();
-    let dir = app.path();
-    fs::write(
-        dir.join("app.contract"),
-        r#"component App
-  state count = 80
-  state older = 0
-  state extra = 0
-  action resizeRows
-    extra = 18 - extra
-  state inset = 0
-  state landing = "-"
-  state starts = 0
-  state moves = 0
-  state position = "-"
-  state page = "-"
-  state selected = 50
-  state stage = 0
-  action advance
-    stage = stage + 1
-  action step(keyName: string)
-    let next = selected + (keyName == "j" ? 1 : -1)
-    selected = next
-    scrollIntoView("inbox", `r${next}`, block="nearest", behavior="instant")
-  action started
-    starts = starts + 1
-    if older == 15
-      older = older + 15
-  action prepend
-    older = older + 15
-  action pad
-    inset = inset == 48 ? 0 : inset + 24
-  action more(batch: number)
-    count = count + batch
-  action moved(label: string, x: number, y: number, e: ScrollEvent)
-    moves = moves + 1
-    let here = `${label}:${x}:${y}:${e.firstVisibleKey ?? "-"}:${e.firstVisibleOffset}`
-    position = here
-    if older == 30 && landing == "-"
-      landing = here
-  action seek(rowId: string, place: number)
-    if place == 0
-      scrollIntoView("inbox", rowId, block="nearest", behavior="instant")
-    if place == 1
-      scrollIntoView("inbox", rowId, block="center")
-    if place == 2
-      scrollIntoView("inbox", rowId, block="end")
-    if place == 3
-      scrollIntoView("inbox", rowId, offset=9)
-    if place == 4
-      scrollIntoView("inbox", rowId, offset=-7)
-  action reveal
-    scrollIntoView("page-end", inline="end")
-  action nudge
-    scrollBy("strip", 200, 0)
-    scrollBy("inbox", 0, -16)
-    scrollBy("strip", -48, 0)
-  action paged(x: number, y: number, e: ScrollEvent)
-    page = `${x}:${y}:${e.scrollLeft}:${e.scrollWidth}:${e.clientWidth}`
-  view
-    column width="100%" height="100%" keydown=step
-      text `${starts}:${count}:${moves}:${position}` testId="status"
-      list id="inbox" virtualized=true listStyle="none" width=320 height=200 flex-shrink=0 box-sizing="border-box" padding-top=inset padding-bottom=(inset == 0 ? 0 : 72 - inset) scroll-padding-top=12 scroll-padding-bottom=28 estimated-item-height=40 testId="rows" reach-margin="40px" reachstart=started reachend=more(10) scroll=moved("row")
-        for i in range(count + older) key=`r${i - older}`
-          row width="100%" height=(i - older == 49 || i - older == 52 ? 40 + extra : 40)
-            text `Row ${i - older}` testId=`item-${i - older}`
-      text `${selected}` testId="selection"
-      button "Earlier messages" press=prepend testId="prepend"
-      text `${older}` testId="older"
-      row
-        text landing testId="landing"
-        button "Resize rows" press=resizeRows testId="resize-rows"
-        button "Adjust padding" press=pad testId="pad"
-        text `${inset}` testId="inset"
-        text position testId="reading"
-      text page testId="page"
-      scroll id="strip" width=240 height=60 border-radius=12 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip" scroll-padding-right=20
-        row width=720 height=40 flex-shrink=0
-          text "Pages" width=540
-          column id="page-end" scroll-margin-right=8 width=40 height=40
-      row
-        button "End" press=seek("r65", 2) testId="end"
-        button "Center" press=seek("r33", 1) testId="center"
-        button "Visible" press=seek("r34", 0) testId="visible"
-        button "Before" press=seek("r12", 0) testId="before"
-        button "After" press=seek("r28", 0) testId="after"
-        button "Anchor" press=seek("r50", 3) testId="anchor"
-        button "Earlier" press=seek("r50", 4) testId="earlier"
-        button "Missing" press=seek("absent", 2) testId="missing"
-        button "Reveal" press=reveal testId="reveal"
-        button "Nudge" press=nudge testId="nudge"
-      scroll width=240 height=40 flex-shrink=0 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(stage == 1 ? "column" : "row") scroll=paged testId="inset-strip"
-        -exact-scroll-content-inset="10px 84px 10px 16px"
-        column width=220 height=40 flex-shrink=0
-      button "Change targets" press=advance testId="advance"
-      text `${stage}` testId="stage"
-      scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type=(stage == 3 ? "x proximity" : "x mandatory") testId="pages"
-        row width=800 height=40 flex-shrink=0
-          column width=200 height=40 scroll-snap-align="start"
-          column width=200 height=40 scroll-snap-align=(stage == 0 ? "start" : "none")
-          if stage < 2
-            column width=200 height=40 scroll-snap-align="start"
-          else
-            column width=200 height=40
-          column width=200 height=40 scroll-snap-align="start"
-      scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" scroll-padding-left=(stage == 0 ? 0 : 5) scroll-padding-right=8 testId="other-pages"
-        row width=800 height=40 flex-shrink=0
-          column width=(stage == 0 ? 180 : 190) height=40
-          column width=(stage == 3 ? 370 : 200) height=40 scroll-margin-left=3 scroll-margin-right=(stage == 2 ? 7 : 2) scroll-snap-align="start"
-      scroll width=40 height=60 flex-shrink=0 scroll-snap-type=(stage == 3 ? "y proximity" : "y mandatory") scroll-padding-top="10%" scroll-padding-bottom=2 testId="chapters"
-        -exact-scroll-content-inset="-6px 0px -2px"
-        -exact-scroll-indicator-adjustment="none"
-        column width=40 height=320 flex-shrink=0
-          column height=140
-          column height=20 scroll-margin-top=3 scroll-margin-bottom=-1 scroll-snap-align=(stage == 0 ? "start" : stage == 1 ? "center" : "end")
-"#,
-    ).unwrap();
-    fs::write(
-        dir.join("app.json"),
-        serde_json::json!({
-            "app":{"name":"ScrollActions","id":"org.example.scrollactions"},
-            "host":{"macos":{"workerEngine":worker}}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let out = if worker {
-        "target/macos-scroll-actions"
-    } else {
-        "target/macos-scroll-actions-direct"
-    };
-    let fixture = include_str!("ScrollWindow.swift");
-    let _home = exercise_window(
-        dir,
-        &workspace_root().join(out),
-        "ScrollActions",
-        &format!("private let expectsWorker = {worker}\n{fixture}"),
-        false,
-    );
 }
 
 #[test]
@@ -361,6 +162,43 @@ fn list_windows_on_main() {
 }
 
 #[test]
+#[ignore = "closes windows from a row, a dialog, an alert and a modal page, with direct and worker sessions"]
+fn an_action_closes_its_window() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Closing",
+            include_str!("closing.contract"),
+            include_str!("ClosingWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "presses the empty space and the controls of an AppKit window, with direct and worker sessions"]
+fn empty_space_in_a_region_moves_the_window() {
+    let page = include_str!("region.contract");
+    let labels = page.replace(r#" text-wrap="balance""#, "");
+    // One balanced text makes every text of the page glyphs, which select words by themselves.
+    for (worker, page) in [(false, labels.as_str()), (true, page)] {
+        exercise_list_fixture(worker, "Region", page, include_str!("RegionWindow.swift"));
+    }
+}
+
+#[test]
+#[ignore = "builds a window that stands in for AppKit's full screen, with direct and worker sessions"]
+fn seeded_the_window_enters_and_leaves_full_screen() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Screen",
+            include_str!("screen.contract"),
+            include_str!("ScreenWindow.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "returns from a native dialog without the route sheet implementation"]
 fn fullscreen_dialog_on_main() {
     exercise_list_fixture(
@@ -377,27 +215,6 @@ fn exercise_list_navigation(worker: bool) {
         "Navigation",
         include_str!("navigation.contract"),
         include_str!("NavigationWindow.swift"),
-    );
-}
-
-#[test]
-#[ignore = "plays and retires bundled video in a worker list"]
-fn list_video_on_appkit() {
-    exercise_list_video(true);
-}
-
-#[test]
-#[ignore = "plays and retires bundled video with the worker disabled"]
-fn list_video_on_main() {
-    exercise_list_video(false);
-}
-
-fn exercise_list_video(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Video",
-        include_str!("video.contract"),
-        include_str!("VideoWindow.swift"),
     );
 }
 
@@ -425,13 +242,44 @@ fn header_search_on_main() {
     exercise_search(false);
 }
 
+#[test]
+#[ignore = "opens a route sheet in front of a window with a toolbar search"]
+fn search_menu_behind_a_sheet() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "SearchSheet",
+            include_str!("search_sheet.contract"),
+            include_str!("SearchSheet.swift"),
+        );
+    }
+}
+
 fn exercise_search(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Search",
-        include_str!("search.contract"),
-        include_str!("SearchWindow.swift"),
-    );
+    let window = include_str!("SearchWindow.swift");
+    let mark = if worker { "inert" } else { "disabled" };
+    exercise_list_fixture(worker, "Search", &search_fixture(mark), window);
+}
+
+/// The fixture builds for iOS too, whose header cannot show an unavailable scope.
+fn search_fixture(mark: &str) -> String {
+    let option = r#"option "All Collections" value="all""#;
+    let source = include_str!("search.contract");
+    assert!(source.contains(option));
+    source.replace(option, &format!("{option} {mark}=indexing"))
+}
+
+#[test]
+#[ignore = "chooses the title segments of a page in a toolbar"]
+fn title_segments() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "TitleSegments",
+            include_str!("title-segments.contract"),
+            include_str!("TitleSegmentsWindow.swift"),
+        );
+    }
 }
 
 #[test]
@@ -451,7 +299,11 @@ fn exercise_inspector(worker: bool) {
     let source = include_str!("inspector.contract");
     let plain = source
         .lines()
-        .filter(|line| !line.contains("exactNativeChain(") && !line.contains("firstTop(chain)"))
+        .filter(|line| {
+            !line.contains("exactNativeChain(")
+                && !line.contains("exactGeometry(")
+                && !line.contains("firstTop(chain)")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let padded = source.replace(
@@ -487,6 +339,17 @@ fn nested_sheet_chain() {
 }
 
 #[test]
+#[ignore = "moves a mounted page between the window and a sheet as it asks"]
+fn a_mounted_page_changes_its_presentation() {
+    exercise_list_fixture(
+        false,
+        "SheetRequest",
+        include_str!("../../../../apple/tool/tests/sheet_request/app.contract"),
+        include_str!("SheetRequest.swift"),
+    );
+}
+
+#[test]
 #[ignore = "compares a viewport-only resource with a fixed-size AppKit content view"]
 fn viewport_edges_without_fit_or_style_reads() {
     let source = r#"type Viewport = { safeAreaTop: number, safeAreaRight: number, safeAreaBottom: number, safeAreaLeft: number }
@@ -518,61 +381,35 @@ component App:
 }
 
 #[test]
+#[ignore = "reads the measured keys in a live AppKit window"]
+fn visible_keys_follow_the_clip_and_collection() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "VisibleKeys",
+            include_str!("../../../../apps/apple-list/visible.contract"),
+            include_str!("VisibleKeys.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "compares zoomed list clearance with the AppKit window on both delivery paths"]
+fn zoomed_navigation_scroll() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "ZoomScroll",
+            include_str!("zoom-scroll.contract"),
+            include_str!("ZoomScroll.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "compares view, window and screen edges with AppKit"]
 fn window_content_and_screen_insets() {
-    let source = r#"
-type Rect = { x: number, y: number, width: number, height: number }
-type Insets = { top: number, right: number, bottom: number, left: number }
-type ChainEntry = { number: number?, relation: string?, kinds: string[], frame: Rect?, insets: Insets? }
-type Chain = { available: bool, generation: number, entries: ChainEntry[]? }
-fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case none => -1 }
-fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
-fn relationTop(c: Chain, kind: string) -> number = match entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0) { case some(e) => raw(e), case none => -2 }
-fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
-type ScrollReading = { adjustedContentInset: Insets }
-type ScrollBox = { scroll: ScrollReading? }
-fn describe(e: Insets) -> string = `${e.top},${e.right},${e.bottom},${e.left}`
-type Box = { available: bool, generation: number, frame: Rect? }
-fn heightOf(b: Box) -> number = match b.frame { case some(r) => r.height, case none => -1 }
-component App
-  resource port = exactGeometry("measured") as shape ScrollBox
-  resource chain = exactNativeChain("sa-mac-content") as shape Chain
-  resource content = exactGeometry("sa-mac-content") as shape Box
-  resource screen = exactGeometry("sa-mac-screen") as shape Box
-  state covered = false
-  state margins = false
-  action adjust
-    margins = !margins
-  state rows = range(80)
-  state answer = ""
-  action sample
-    let box = frame("badge")
-    answer = `${round(box.x)},${round(box.y)},${round(box.width)},${round(box.height)}`
-  action toggle
-    covered = !covered
-  view
-    main viewport-fit=(covered ? "cover" : "auto") width="100%" height="100%"
-      column id="sa-mac-content" height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
-      column id="sa-mac-screen" height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
-      text `${round(heightOf(content))},${round(heightOf(screen))}` testId="readout"
-      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))}` testId="native"
-      column height="env(safe-area-inset-top)" testId="view"
-      column width=100 height=80 scale=0.5 translate="10% 25%"
-        column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
-      text answer testId="answer"
-      button "Sample" press=sample testId="sample"
-      button "Toggle" press=toggle testId="toggle"
-      button "Adjust" press=adjust testId="adjust"
-      text (match port.scroll { case some(s) => describe(s.adjustedContentInset), case none => "absent" }) testId="adjusted"
-      list id="measured" virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40 testId="port"
-        -exact-scroll-content-inset=(margins ? "12px 4px 14px 6px" : "unset")
-        -exact-scroll-indicator-adjustment=(margins ? "none" : "unset")
-        -exact-scroll-vertical-indicator-insets=(margins ? "18px 90px 17px" : "unset")
-        -exact-scroll-horizontal-indicator-insets=(margins ? "80px 11px 70px 8px" : "unset")
-        for i in rows key=`r${i}`
-          row height=40
-            text `Message ${i}`
-"#;
+    let source = include_str!("window-insets.contract");
     for worker in [false, true] {
         exercise_list_fixture(worker, "Bands", source, include_str!("WindowInsets.swift"));
     }
@@ -581,7 +418,7 @@ component App
 #[test]
 #[ignore = "checks region-only style reads in a split window"]
 fn header_search_regions() {
-    let source = include_str!("search.contract")
+    let source = search_fixture("disabled")
         .replace(
             "var(--exact-safe-area-inset-left)",
             "var(--exact-layout-margins-inset-left, 9px)",
@@ -650,6 +487,24 @@ fn exercise_keys(worker: bool) {
         include_str!("keys.contract"),
         include_str!("KeysWindow.swift"),
     );
+    exercise_list_fixture(
+        worker,
+        "Tab",
+        include_str!("tab.contract"),
+        include_str!("TabWindow.swift"),
+    );
+    exercise_list_fixture(
+        worker,
+        "Release",
+        include_str!("release.contract"),
+        include_str!("ReleaseWindow.swift"),
+    );
+    exercise_list_fixture(
+        worker,
+        "Option",
+        include_str!("option.contract"),
+        include_str!("OptionWindow.swift"),
+    );
     // A key handler can remove the focused editor without requesting focus or blur.
     exercise_list_fixture(
         worker,
@@ -715,6 +570,41 @@ fn exercise_pointer(worker: bool) {
 }
 
 #[test]
+#[ignore = "drags cards with a swipe in a worker window"]
+fn swipes_on_appkit() {
+    exercise_swipes(true);
+}
+
+#[test]
+#[ignore = "drags cards with a swipe with the worker disabled"]
+fn swipes_on_main() {
+    exercise_swipes(false);
+}
+
+#[test]
+#[ignore = "samples the two hints in a swiped AppKit card"]
+fn swipe_progress_and_a_new_knee_during_return() {
+    exercise_list_fixture(
+        false,
+        "SwipeProgress",
+        include_str!("swipe-progress.contract"),
+        include_str!("SwipeProgress.swift"),
+    );
+}
+
+fn exercise_swipes(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Swipe",
+        include_str!("swipe.contract"),
+        concat!(
+            include_str!("PressRecorder.swift"),
+            include_str!("SwipeWindow.swift")
+        ),
+    );
+}
+
+#[test]
 #[ignore = "checks the advances of an unstyled system family on an AppKit worker"]
 fn system_label_widths_on_appkit() {
     exercise_weights(true);
@@ -747,12 +637,88 @@ fn section_headers_on_main() {
     exercise_headers(false);
 }
 
+#[test]
+#[ignore = "sends the keys of a table to two lists in an offscreen AppKit window"]
+fn a_focused_list_answers_the_keys_of_a_table() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Table",
+            include_str!("list-keys.contract"),
+            include_str!("ListKeysWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "deletes the selected rows of a list by key and by menu in an offscreen AppKit window"]
+fn a_focused_list_answers_the_delete_command() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Delete",
+            include_str!("list-delete.contract"),
+            include_str!("ListDeleteWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "presses the menu commands of three lists in an offscreen AppKit window"]
+fn list_menus_take_the_keys_of_their_moment() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Menus",
+            include_str!("list-menus.contract"),
+            include_str!("ListMenusWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "swipes cards in a scrolling page to their Delete in an offscreen AppKit window"]
+fn cards_swipe_to_delete_on_appkit() {
+    exercise_list_fixture(
+        false,
+        "Cards",
+        include_str!("../../../../apple/tool/tests/gestures/card-delete/app.contract"),
+        include_str!("CardsWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "opens and closes swipe actions in every way in an offscreen AppKit window"]
+fn swipe_actions_say_when_they_open_and_close_on_appkit() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "SwipeState",
+            // AppKit admits only immediate offset writes.
+            &include_str!("../../../../apple/tool/tests/gestures/swipe-state/app.contract")
+                .replace(r#" scroll-behavior="smooth""#, ""),
+            include_str!("SwipeStateWindow.swift"),
+        );
+    }
+}
+
 fn exercise_headers(worker: bool) {
     exercise_list_fixture(
         worker,
         "Headers",
         include_str!("headers.contract"),
         include_str!("HeadersWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "measures Latin and Hangul labels in an AppKit window"]
+fn explicit_line_height_across_fallback_fonts() {
+    exercise_list_fixture(
+        false,
+        "Fallback",
+        include_str!("fallback.contract"),
+        include_str!("FallbackWindow.swift"),
     );
 }
 
@@ -765,12 +731,16 @@ fn list_shaped_text_on_appkit() {
             "Shaped",
             r#"component App
   state rows = range(80)
+  action clear
+    removeAllRanges()
   view
-    list virtualized=true listStyle="none" width="100%" height=210 testId="rows"
-      for i in rows key=`r${i}`
-        row height=70 width="100%" gap=8
-          text `Mail ${i}: 日本語 العربية` text-wrap="balance" font-size=17 width=190 testId=`mail-${i}`
-          text (i < 40 ? "Inbox" : "शुभ दिन") text-wrap="balance" font-size=(i < 40 ? 14 : 21) font-weight=700 width=140 testId=`folder-${i}`
+    column width="100%"
+      button "Clear" press=clear testId="clear"
+      list virtualized=true listStyle="none" width="100%" height=210 testId="rows"
+        for i in rows key=`r${i}`
+          row height=70 width="100%" gap=8
+            text `Mail ${i}: 日本語 العربية` text-wrap="balance" font-size=17 width=190 testId=`mail-${i}`
+            text (i < 40 ? "Inbox" : "शुभ दिन") text-wrap="balance" font-size=(i < 40 ? 14 : 21) font-weight=700 width=140 testId=`folder-${i}`
 "#,
             include_str!("ShapedWindow.swift"),
         );
@@ -813,163 +783,118 @@ fn authored_positions(worker: bool) {
     );
 }
 
-fn exercise_list_fixture(
-    worker: bool,
-    case: &str,
-    contract: &str,
-    fixture: &str,
-) -> tempfile::TempDir {
-    let name = format!("List{case}");
-    let compact_toolbar = worker && matches!(case, "Search" | "Regions");
-    let app = tempfile::tempdir().unwrap();
-    let dir = app.path();
-    fs::write(dir.join("app.contract"), contract).unwrap();
-    if case == "Spring" || case == "Share" {
-        fs::create_dir(dir.join("assets")).unwrap();
-        fs::write(
-            dir.join("assets/sender.png"),
-            include_bytes!("assets/sender.png"),
-        )
-        .unwrap();
+#[test]
+#[ignore = "opens and minimizes real AppKit windows"]
+fn multi_window_protocol() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Protocol",
+            include_str!("windows.contract"),
+            include_str!("ProtocolWindow.swift"),
+        );
     }
-    if case == "Video" {
-        fs::create_dir(dir.join("assets")).unwrap();
-        fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
-    }
-    fs::write(
-        dir.join("app.json"),
-        serde_json::json!({
-            "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
-            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let suffix = if worker { "" } else { "-direct" };
-    let out = format!("target/macos-{}{suffix}", case.to_lowercase());
-    exercise_window(
-        dir,
-        &workspace_root().join(out),
-        &name,
-        &format!("private let expectsWorker = {worker}\n{fixture}"),
-        false,
-    )
 }
 
-fn exercise_mail(ibex: bool) {
-    let ws = workspace_root();
-    let out = std::env::var_os("EXACT_MAIL_OUT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| ws.join("target/macos-mail"));
-    let app = ws.join("host/macos/tests/mail");
-    let out = if ibex { out.join("ibex") } else { out };
-    let copy = out.join("worker-mail");
-    let requested = std::env::var("EXACT_APPLE_WORKER").ok().map(|v| v == "1");
-    let worker = requested.unwrap_or(true);
-    let app = if requested.is_some() || ibex {
-        fs::create_dir_all(&copy).unwrap();
-        fs::copy(app.join("app.contract"), copy.join("app.contract")).unwrap();
-        fs::create_dir_all(copy.join("assets")).unwrap();
-        fs::copy(
-            app.join("assets/sender.png"),
-            copy.join("assets/sender.png"),
-        )
-        .unwrap();
-        if ibex {
-            fs::copy(app.join("ibex.ts"), copy.join("app.ts")).unwrap();
-        } else {
-            fs::copy(app.join("store.rs"), copy.join("store.rs")).unwrap();
-        }
-        let mut manifest: serde_json::Value =
-            serde_json::from_slice(&fs::read(app.join("app.json")).unwrap()).unwrap();
-        if let Some(enabled) = requested {
-            manifest["host"]["macos"]["workerEngine"] = enabled.into();
-        }
-        manifest["host"]["macos"]["store"] = (!ibex).into();
-        fs::write(copy.join("app.json"), manifest.to_string()).unwrap();
-        copy
-    } else {
-        app
-    };
-    let mode = std::env::var("EXACT_MAIL_VISIBLE").unwrap_or_default();
-    if matches!(
-        mode.as_str(),
-        "live" | "physical" | "stage" | "replay" | "acceleration"
-    ) {
-        return live_mail(&app, &out, &mode, worker);
+#[test]
+#[ignore = "moves the focus through toolbars and grids in a real AppKit window"]
+fn group_keys_on_appkit() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "GroupKeys",
+            include_str!("group_keys.contract"),
+            include_str!("GroupKeysWindow.swift"),
+        );
     }
-    let visible = mode == "1";
-    let home = exercise_window(
+}
+
+#[test]
+#[ignore = "moves the focus into a toolbar without Keyboard Navigation in a real AppKit window"]
+fn a_tabindex_makes_a_group_a_stop_without_keyboard_navigation() {
+    let contract = r#"component App:
+  state said = ""
+  action say(word: string):
+    said = word
+  view:
+    column width=300 height=200:
+      button "Before" testId="before" tabindex=0 press=say("before")
+      row role="toolbar" aria-label="Plain":
+        button "One" testId="one" press=say("one")
+      row role="toolbar" aria-label="Asked":
+        button "Two" testId="two" tabindex=-1 press=say("two")
+        button "Three" testId="three" tabindex=0 press=say("three")
+      row role="toolbar" aria-label="Check":
+        input type="checkbox" checked=false aria-label="Check" testId="check"
+        button "More" tabindex=0 press=say("more")
+      row role="toolbar" aria-label="Switch":
+        input type="checkbox" switch checked=false aria-label="Switch" testId="toggle"
+        button "Other" tabindex=0 press=say("other")
+      button "After" testId="after" tabindex=0 press=say("after")
+"#;
+    exercise_list_fixture(
+        false,
+        "GroupRanks",
+        contract,
+        include_str!("GroupRanksWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "builds a release mail window and selects rows through AppKit"]
+fn list_selection_on_appkit() {
+    let ws = workspace_root();
+    let out = ws.join("target/macos-list-selection");
+    let app = out.join("mail");
+    fs::create_dir_all(app.join("assets")).unwrap();
+    for path in ["app.json", "store.rs", "assets/sender.png"] {
+        fs::copy(ws.join("host/macos/tests/mail").join(path), app.join(path)).unwrap();
+    }
+    let source = include_str!("app.contract")
+        .replace(
+            "state checked:",
+            "state selected: string[200] = []\n  state checked:",
+        )
+        .replace(
+            "virtualized=true",
+            r#"virtualized=true, bind=selected, contextPopover="actions""#,
+        )
+        .replace(
+            "for t in visible key=t.id",
+            "for t in visible key=`${t.id}`",
+        )
+        .replace(
+            "contextmenu=aimThread(t.id), contextPopover=\"thread-menu\",",
+            "",
+        )
+        .replace("${checked.length} selected", "${selected.length} selected")
+        .replace(
+            "if checked.length == 0:",
+            r#"if selected.length > 0:
+          done = done.concat(inbox.filter(t => selected.includes(`${t.id}`)).map(t => t.id))
+        elif checked.length == 0:"#,
+        )
+        .replace(
+            "  action openHelp:",
+            r#"  action archive(e: ListActionEvent):
+    done = done.concat(inbox.filter(t => e.keys.includes(`${t.id}`)).map(t => t.id))
+
+  action openHelp:"#,
+        )
+        .replace(
+            "      column id=\"thread-menu\"",
+            r#"      column id="actions" popover="auto" role="menu":
+        button "Archive" id="archive" press=archive -exact-menu="edit"
+      column id="thread-menu""#,
+        );
+    fs::write(app.join("app.contract"), source).unwrap();
+    exercise_window(
         &app,
         &out,
         "MailBench",
-        concat!(
-            include_str!("MailMaterials.swift"),
-            "\n",
-            include_str!("MailWindow.swift")
-        ),
-        visible,
+        include_str!("ListSelectionWindow.swift"),
+        false,
     );
-    // Each step depends on the preceding local turn, including the app reply to Tab.
-    let probe = run_with_probe_and_script(
-        &out.join("MailBench.app/Contents/MacOS/MailBench"),
-        &home.path().join("script.json"),
-        Some("key:Tab:48;key:j:38;key:s:1;range:batch:50"),
-    );
-    assert_eq!(probe["script"]["missed"], serde_json::json!([]));
-    assert_eq!(probe["script"]["steps"], 4);
-    let texts = probe["texts"].as_array().unwrap();
-    for text in ["Updates", "Thread 50001", "later unread 50"] {
-        assert!(texts.iter().any(|value| value == text), "missing {text}");
-    }
-    let bytes = fs::read(home.path().join("report.json")).unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    fs::write(
-        out.join(if visible {
-            "desktop.json"
-        } else {
-            "offscreen.json"
-        }),
-        &bytes,
-    )
-    .unwrap();
-    eprintln!("{}", String::from_utf8_lossy(&bytes));
-    assert_eq!(report["worker"], worker);
-    let [rows, key, ready] = ["launch_rows_ms", "launch_first_key_ms", "launch_ready_ms"]
-        .map(|stage| report[stage].as_f64().unwrap());
-    assert!(
-        0.0 < rows && rows <= key && key <= ready,
-        "{rows} {key} {ready}"
-    );
-    assert_eq!(report["sweep_gaps"], 0);
-    assert_eq!(report["covers_viewport"], true);
-    assert_eq!(report["missed_moves"], 0);
-    assert_eq!(report["key_loop_rebuilds"], 0);
-    assert_eq!(report["tracking_areas"], 1);
-    assert_eq!(report["tab_rows_ms"].as_array().unwrap().len(), 50);
-    if !visible {
-        assert_eq!(report["archive_first_ms"].as_array().unwrap().len(), 24);
-    }
-    let actions = &report["actions"];
-    if worker {
-        // Most one-row advances stay inside the already mounted band.
-        let follow = report["follow_posted"].as_u64().unwrap();
-        let quiet = report["follow_quiet"].as_u64().unwrap();
-        assert!(follow < quiet, "{follow} follow reports, {quiet} quiet");
-        let scroll = report["scroll_posted"].as_u64().unwrap();
-        assert!((1..120).contains(&scroll), "{scroll} reports for 240 steps");
-    }
-    assert_eq!(actions["f13"]["work"]["published"], 0);
-    for (action, count) in [
-        ("repeat_j_30ms", 40),
-        ("repeat_j_60hz", 120),
-        ("tab_rows", 50),
-        ("escape", 96),
-    ] {
-        assert_eq!(actions[action]["n"], count, "{action}");
-        assert_eq!(actions[action]["work"]["published"], count, "{action}");
-        assert_eq!(actions[action]["work"]["created"], 0, "{action}");
-    }
 }
 
 #[test]
@@ -985,127 +910,6 @@ fn mail_replay_attaches_to_the_shipping_entry() {
     ] {
         assert_eq!(fixture.matches(required).count(), 1, "{required}");
     }
-}
-
-// An empty AppKit scroll queue does not tell us whether the engine has
-// finished publishing the last scroll. Use the existing worker barrier.
-pub(super) fn live_bridge(root: &Path, worker: bool) -> PathBuf {
-    let bridge = root.join("MailBridge.h");
-    let query = if worker {
-        r#"bool exact_worker_settled(void *, bool);
-static inline bool mailSessionSettled(void *session) {
-  return exact_worker_settled(session, true);
-}"#
-    } else {
-        "static inline bool mailSessionSettled(void *session) { return true; }"
-    };
-    fs::write(&bridge, format!("#include \"Bridge.h\"\n{query}\n")).unwrap();
-    bridge
-}
-
-// Keep the selected window's responder overrides in both exercises.
-pub(super) fn window_input(root: &Path, superclass: &str) -> PathBuf {
-    let input = root.join("Input.swift");
-    let source = include_str!("../../swift/Input.swift");
-    let base = "class ExactWindow: NSWindow";
-    assert_eq!(source.matches(base).count(), 1);
-    fs::write(
-        &input,
-        source.replace(base, &format!("class ExactWindow: {superclass}")),
-    )
-    .unwrap();
-    input
-}
-
-// The opt-in replay and trackpad tests use a foreground NSWindow.
-pub(super) fn live_entry(source: String) -> String {
-    let policy = "app.setActivationPolicy(";
-    let activate = "win.makeKeyAndOrderFront(nil)\n      NSApp.activate(ignoringOtherApps: true)";
-    let boot = "    view.bootIfNeeded()";
-    for anchor in [policy, activate, boot, "  private var window: ExactWindow?"] {
-        assert_eq!(source.matches(anchor).count(), 1, "{anchor}");
-    }
-    source
-        .replace(
-            "  private var window: ExactWindow?",
-            "  var mailLive: MailLive?\n  private var window: ExactWindow?",
-        )
-        .replace(
-            policy,
-            "app.setActivationPolicy(!MailLive.foreground ? .accessory : ",
-        )
-        .replace(
-            boot,
-            &format!("{boot}\n    defer {{\n      mailLive = MailLive(win, view)\n      mailLive!.start()\n    }}"),
-        )
-        .replace(
-            activate,
-            &format!("if MailLive.foreground {{\n        {activate}\n      }} else {{ win.orderFront(nil) }}"),
-        )
-}
-
-fn live_mail(app: &Path, out: &Path, mode: &str, worker: bool) {
-    let home = build_window_fixture(
-        app,
-        out,
-        "MailBench",
-        include_str!("MailLive.swift"),
-        WindowMode::Live,
-    );
-    let bundle = home.path().join("MailBench.app");
-    assert!(Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&bundle)
-        .status()
-        .unwrap()
-        .success());
-    if mode == "stage" {
-        eprintln!("Staged MailBench.app in {}", home.keep().display());
-        return;
-    }
-    let physical = mode == "physical";
-    let arg = match mode {
-        "physical" => Some("--trackpad"),
-        "replay" => Some("--replay"),
-        "acceleration" => Some("--exact-background"),
-        _ => None,
-    };
-    run_window(&home, "MailBench", arg);
-    let bytes = fs::read(home.path().join("report.json")).unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    fs::write(out.join("live.json"), &bytes).unwrap();
-    eprintln!("{}", String::from_utf8_lossy(&bytes));
-    assert_eq!(report["worker"], worker);
-    assert_eq!(report["repeat"]["dispatch"]["n"], 64);
-    assert_eq!(report["repeat"]["to_next_target"]["n"], 64);
-    assert_eq!(report["hidden"], mode == "acceleration");
-    if matches!(mode, "replay" | "acceleration") {
-        let count = if mode == "replay" { 400 } else { 254 };
-        assert_eq!(report["sweep"]["dispatch"]["n"], count);
-        assert_eq!(report["sweep"]["to_next_target"]["n"], count);
-        assert_eq!(
-            report["frame_intervals"]["n"],
-            report["callback_intervals"]["n"]
-        );
-        assert!(report["callback_intervals"]["n"].as_u64().unwrap() >= count);
-        assert!(report["offset"].as_f64().unwrap().abs() <= 1.0);
-        assert_eq!(report["idle_scroll_posts"], 0);
-        assert!(report["peak_offset"].as_f64().unwrap() > 6_000.);
-        assert_eq!(report["occluded_frames"], 0);
-        assert_eq!(report["settled"], true);
-    }
-    if physical {
-        assert!(report["drag"]["dispatch"]["n"].as_u64().unwrap() > 0);
-        assert!(report["clip"]["to_commit"]["n"].as_u64().unwrap() > 0);
-        assert_eq!(
-            report["clip"]["to_commit"]["n"],
-            report["clip"]["to_next_target"]["n"]
-        );
-        assert_eq!(report["valid_scroll"], true);
-        assert_eq!(report["settled"], true);
-    }
-    assert_eq!(report["missed_moves"], 0);
-    assert_eq!(report["uncovered_frames"], 0);
 }
 
 #[test]
@@ -1178,111 +982,7 @@ fn exercise_collection_sides(worker: bool) {
     exercise_list_fixture(
         worker,
         "Collection",
-        r#"
-keyframes appear:
-  from opacity=0
-keyframes vanish:
-  to opacity=0 translate="0% 50%"
-keyframes spin:
-  from rotate="0deg"
-  to rotate="360deg"
-keyframes rise:
-  from opacity=0 translate="10px 8px"
-
-routes nav:
-  home "/" split width=280 minWidth=800:
-    detail "/detail"
-  index "/index"
-component App:
-  state rows = range(80)
-  action open:
-    nav = push(nav, "/detail")
-  view:
-    main navigationBack="back" navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
-      for e in stack(nav) key=e.id:
-        if e.name == "index":
-          column navigationKey=`${e.id}` position="absolute" inset=0:
-            list virtualized=true listStyle="none" width=280 height=240 estimated-item-height=48:
-              for i in rows key=i:
-                row height=48:
-                  text `Collection ${i}`
-        if e.name == "detail":
-          column navigationKey=`${e.id}` position="absolute" inset=0 scale=0.5 testId="detail" background-color="purple":
-            text "Detail"
-        if e.name == "home":
-          column navigationKey=`${e.id}` navigationScroll="photos" position="absolute" inset=0 navigationBar="auto":
-            header:
-              h1 "Collection"
-            scroll id="photos" testId="port" flex=1 min-height=0:
-              column padding-left=26 padding-right=26:
-                Cards(min=160)
-                button "Open" press=open testId="open"
-                view height=1200
-
-component Cards:
-  props:
-    min: number
-  state step = 0
-  state still = false
-  state wide = false
-  state swapped = false
-  state visible = false
-  action fade:
-    visible = !visible
-  action reorder:
-    swapped = !swapped
-  action resize:
-    wide = true
-  action toggle:
-    step = (step + 1) % 4
-  action reverse:
-    step = 0
-  action stop:
-    still = true
-    wide = false
-  view:
-    view display="grid" grid-template-columns=`repeat(auto-fill, minmax(${min}px, 1fr))` gap=14 justify-items="center":
-      view position="relative" width="100%" max-width=320 aspect-ratio=1 background-color="blue" testId="first":
-        view position="absolute" inset=0 scale=(step == 0 ? 0.5 : step == 1 ? 1 : step == 2 ? -0.5 : 0) transform-origin="0 0" transition=(still ? "none" : "scale 350ms ease") testId="cover" background-color="green":
-          button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="red"
-      button "Toggle" press=toggle width="100%" max-width=320 aspect-ratio=1 background-color="red" testId="second"
-      button "Reverse" press=reverse width="100%" max-width=320 aspect-ratio=1 background-color="green" testId="third"
-      view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" box-shadow="0 2px 6px rgba(0, 0, 0, 0.12), 0 1px 3px black" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
-      view width=80 height=40 background-color="red" testId="slide" scale=(step == 1 ? 1 : 0.5) translate=(step == 1 ? "60px 0px" : "0px 0px") transition=(still ? "none" : "scale 350ms ease, translate 700ms linear")
-      view width=60 height=40 testId="color" background-color=(step == 1 ? "blue" : "red") transition=(still ? "none" : "background-color 350ms linear")
-      view width=64 height=80 testId="shade" background-color="white" background-image=(step == 1 ? "none" : "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)")
-      text (step == 1 ? "Two lakes" : "One mountain") width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
-      text "A long line followed by several more words" width=80 height=64 user-select="text" line-clamp=1 text-overflow="ellipsis" pointer-events="none" testId="clamped-reader"
-      button "Stop" press=stop testId="stop"
-      button "Resize" press=resize testId="resize"
-      button "Reorder" press=reorder testId="reorder"
-      view width="100%" height=60 background-color="gray" testId="fluid" -exact-layout-transition="300ms ease"
-      view width=160 height=70 background-color="gray" testId="tray":
-        column width=60 height=25 margin-left=(wide ? 40 : 0):
-          view width=50 height=25 background-color="blue" testId="nested" -exact-layout-transition="300ms ease"
-        view width=(wide ? 100 : 50) height=25 background-color="blue" testId="percent"
-          translate=(wide ? "50% 0px" : "0% 0px") transition="translate 300ms linear"
-          -exact-layout-transition="300ms linear"
-        view width=(wide ? 100 : 50) height=15 background-color="red" testId="immediate"
-          translate=(wide ? "50% 0px" : "0% 0px") transition="translate 300ms linear"
-          -exact-layout-transition=(wide ? "none" : "300ms linear")
-        if visible:
-          view position="absolute" left=5 top=3 width=90 height=40 background-color="green" opacity=0.8 testId="badge":
-            animation=(still ? "none" : "appear 200ms ease both")
-            -exact-exit-animation=(still ? "none" : "vanish 350ms ease both, spin 350ms linear, spin 350ms ease")
-            view position="absolute" top=0 right=0 width=30 height=14 background-color="red" testId="stripe"
-            button "Remove" press=fade testId="removeBadge" width=40 height=35
-      view width=76 height=76 backgroundMaterial=(visible ? "glass" : "none") border-radius=24 testId="medal"
-      button "Fade" testId="fade" press=fade
-      view width=20 height=20 background-color="red" testId="spinner"
-        animation=(visible ? "spin 800ms linear infinite" : "spin 800ms linear infinite, spin 400ms linear infinite")
-      view width=80 height=30 background-color="blue" testId="toast" translate="10px 0px" animation="rise 200ms ease-out both"
-      row width=160 height=55:
-        for name in (swapped ? ["lake", "park"] : ["park", "lake"]) key=name:
-          view testId=name width=(wide ? 75 : 60) height=(wide ? 50 : 40) background-color="blue"
-            scale=(name == "lake" && swapped ? 0.5 : 1) transition="scale 350ms ease"
-            -exact-layout-transition=(still ? "none" : "-exact-spring(438.6, 41.9, 1)")
-"#,
+        include_str!("collection.contract"),
         include_str!("CollectionWindow.swift"),
     );
 }
@@ -1318,6 +1018,30 @@ fn list_share_on_appkit() {
 #[ignore = "checks native sharing on a direct AppKit session"]
 fn list_share_on_main() {
     exercise_list_share(false);
+}
+
+#[test]
+#[ignore = "clicks toolbar items in two windows and a sheet"]
+fn list_share_toolbar_on_appkit() {
+    exercise_share_toolbar(true);
+}
+
+#[test]
+#[ignore = "clicks toolbar items in two windows and a sheet"]
+fn list_share_toolbar_on_main() {
+    exercise_share_toolbar(false);
+}
+
+fn exercise_share_toolbar(worker: bool) {
+    // Both probes record the picker in place of the system's.
+    let picker = include_str!("ShareWindow.swift");
+    let picker = &picker[..picker.find("extension ExactMacAppDelegate").unwrap()];
+    exercise_list_fixture(
+        worker,
+        "ShareToolbar",
+        include_str!("share-toolbar.contract"),
+        &format!("{picker}{}", include_str!("ShareToolbar.swift")),
+    );
 }
 
 fn exercise_list_share(worker: bool) {
@@ -1492,4 +1216,130 @@ extension ExactMacAppDelegate {
         .replace("EXPECTED", subject);
         exercise_window(dir, &out, "StoreMail", &exercise, false);
     }
+}
+
+#[test]
+#[ignore = "posts mouse drags to competing pan clauses in an AppKit window"]
+fn pan_clauses() {
+    exercise_pans(false);
+}
+
+#[test]
+#[ignore = "samples a keyed word moving in an AppKit list"]
+fn kana_move() {
+    exercise_list_fixture(
+        true,
+        "Kana",
+        include_str!("../../../../apple/tool/tests/list/row_recycle/kana.contract"),
+        include_str!("KanaWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "posts mouse drags to competing pan clauses with a worker"]
+fn pan_clauses_on_appkit() {
+    exercise_pans(true);
+}
+
+fn exercise_pans(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "PanClauses",
+        r#"component App:
+  state rows = range(80)
+  state log = ""
+  action leaked:
+    log = log + "leak "
+  action lifted(vx: number, vy: number, e: PanEvent):
+    log = log + `${e.clause}/${e.dx}/${e.dy} `
+  view:
+    column:
+      row width=360 height=440:
+        box width=140 height=240 testId="photo" gesture="tap(taps=2), pan(x, slop=12), pan(y, slop=30)" panrelease=lifted
+        box width=100 height=100 testId="mixed" gesture="swipe(right); pan(y)" panrelease=lifted
+        column width=120:
+          box width=120 height=30 testId="boundary" gesture="pan(y)" panrelease=lifted
+          box width=120 height=40 pointerup=leaked testId="sibling"
+      text log testId="log"
+      list virtualized=true width=320 height=80:
+        for i in rows key=i:
+          text `Row ${i}`
+"#,
+        include_str!("PanClauses.swift"),
+    );
+}
+
+#[test]
+#[ignore = "drives nested scroll views in an AppKit window"]
+fn scroll_drag_toolbar() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "ScrollDrag",
+            include_str!("scroll-drag.contract"),
+            include_str!("ScrollDrag.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "moves a search label in an AppKit window"]
+fn shared_label_on_appkit() {
+    for rtl in [false, true] {
+        let source = include_str!("../../../../contract/corpus/shared-elements.contract")
+            .replace(
+                "  view:",
+                "  action restore:\n    motion(transition=\"none\")\n    open = true\n  view:",
+            )
+            .replace(
+                "      if open:\n        box",
+                "      button \"Restore\" press=restore testId=\"restore\"\n      if open:\n        box",
+            )
+            .replace(
+                "text \"Find\" sharedElement=\"label\" class=Photo testId=\"leading\"",
+                "text \"Find\" font-size=28 sharedElement=\"label\" class=Photo testId=\"leading\"",
+            )
+            .replace(
+                "column testId",
+                if rtl {
+                    "column direction=\"rtl\" testId"
+                } else {
+                    "column testId"
+                },
+            );
+        let fixture = include_str!("LabelsWindow.swift");
+        exercise_list_fixture(
+            false,
+            "Labels",
+            &source,
+            &format!("private let rtl = {rtl}\n{fixture}"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "settles a shelf in an AppKit window with each engine owner"]
+fn snap_changes_on_appkit() {
+    let shelf = include_str!("../../../../apple/tool/tests/list/shelf.contract");
+    // The worker owns the engine only in a workspace or an app with a virtual list.
+    let with_list = format!(
+        r#"{shelf}      list height=80 estimated-item-height=80 virtualized=true listStyle="none":
+        for chapter in [1, 2, 3, 4] key=chapter:
+          text chapter height=80
+"#
+    );
+    for (worker, source) in [(false, shelf), (true, with_list.as_str())] {
+        exercise_list_fixture(worker, "Shelf", source, include_str!("Shelf.swift"));
+    }
+}
+
+#[test]
+#[ignore = "waits for motions in a window"]
+fn motion_results() {
+    exercise_list_fixture(
+        false,
+        "MotionResults",
+        include_str!("motion-results.contract"),
+        include_str!("MotionResultsWindow.swift"),
+    );
 }

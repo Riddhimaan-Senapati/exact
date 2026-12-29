@@ -17,10 +17,28 @@ use exact_runner::{Kernel, ViewId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "compiled_components/bare_actions.rs"]
+mod bare_actions;
+#[path = "compiled_components/button_looks.rs"]
+mod button_looks;
+#[path = "compiled_components/icons.rs"]
+mod icons;
+#[path = "compiled_components/if_roots.rs"]
+mod if_roots;
+#[path = "compiled_components/page_components.rs"]
+mod page_components;
+#[path = "compiled_components/placed_cards.rs"]
+mod placed_cards;
+#[path = "compiled_components/repeated_children.rs"]
+mod repeated_children;
 #[path = "compiled_components/reviewed.rs"]
 mod reviewed;
+#[path = "compiled_components/scroller_roots.rs"]
+mod scroller_roots;
 #[path = "compiled_components/svg_tint_and_selective.rs"]
 mod svg_tint_and_selective;
+#[path = "compiled_components/uses.rs"]
+mod uses;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -29,6 +47,113 @@ fn repo_root() -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf()
+}
+
+const STEPPER: &str = r#"component App:
+  state total = 0
+  state log = ""
+  action add(k: number):
+    total = total + k
+    log = `${log}+${k}`
+  view:
+    column:
+      text `${total} ${log}` testId="total"
+      Stepper(label="a", step=add)
+      Stepper(label="b", step=add)
+component Stepper:
+  props:
+    label: string
+    step: action(number)
+  state taps = 0
+  state seen = ""
+  action tap:
+    let next = taps + 1
+    taps = next
+    step(next)
+    seen = `${label}${next}`
+  view:
+    button appearance="none" press=tap testId=label:
+      text `${label} ${taps} ${seen}` testId=`${label}-text`
+test "taps":
+  tap "a"
+  expect text "total" == "1 +1"
+  expect text "a-text" == "a 1 a1"
+  tap "a"
+  tap "b"
+  expect text "total" == "4 +1+2+1"
+"#;
+
+const OPTIONAL: &str = r#"component App:
+  state last = 0
+  action keep(n: number):
+    last = n
+  view:
+    column:
+      Step(name="a")
+      Step(name="b", moved=keep)
+      Pair(name="c")
+      Pair(name="d")
+      text `${last}` testId="last"
+component Pair(name: string):
+  view:
+    row:
+      Step(name=`${name}1`)
+      Step(name=`${name}2`)
+component Step(name: string, moved: action(number) = noop, tapped: action = noop):
+  state n = 0
+  action go:
+    let next = n + 1
+    n = next
+    moved(next)
+  view:
+    column:
+      button `${name} ${n}` press=go testId=name
+      button "tap" press=tapped testId=`${name}-tap`
+test "a use without the callback keeps its own count":
+  tap "a"
+  tap "b"
+  tap "b"
+  tap "c1"
+  tap "a-tap"
+  expect text "last" == "2"
+"#;
+
+#[test]
+fn a_shared_body_runs_a_callback_and_ignores_an_omitted_one() {
+    let plan = contract::compile_at_tier(OPTIONAL, contract::ComponentTier::Frames).unwrap();
+    assert!(!plan.component_defs.is_empty());
+    let mut runner = boot(plan.redecode().unwrap()).unwrap();
+    for (id, last) in [
+        ("a", "0"),
+        ("b", "1"),
+        ("b", "2"),
+        ("c1", "2"),
+        ("a-tap", "2"),
+    ] {
+        let button = find_by_test_id(&runner, id).unwrap();
+        runner.dispatch(button, Event::Press).unwrap();
+        let text = find_by_test_id(&runner, "last").unwrap();
+        let text = runner.kernel().node(text).unwrap().props.str(PropId::Text);
+        assert_eq!(text, Some(last), "{id}");
+    }
+}
+
+#[test]
+fn a_local_action_calling_an_action_prop_runs_the_binding_in_its_turn() {
+    let plan = contract::compile_at_tier(STEPPER, contract::ComponentTier::Frames).unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 2);
+    let mut runner = boot(plan.redecode().unwrap()).unwrap();
+    let b = find_by_test_id(&runner, "b").unwrap();
+    runner.dispatch(b, Event::Press).unwrap();
+    runner.dispatch(b, Event::Press).unwrap();
+    let text = |runner: &Runner<StubData>, id: &str| {
+        let view = find_by_test_id(runner, id).unwrap();
+        (runner.kernel().node(view).unwrap().props.str(PropId::Text)).map(str::to_owned)
+    };
+    assert_eq!(text(&runner, "total").as_deref(), Some("3 +1+2"));
+    assert_eq!(text(&runner, "b-text").as_deref(), Some("b 2 b2"));
+    assert_eq!(text(&runner, "a-text").as_deref(), Some("a 0 "));
 }
 
 fn fixture_source(uses: usize) -> String {
@@ -63,7 +188,7 @@ component Badge
     s
 }
 
-struct StubData;
+pub(crate) struct StubData;
 impl DataSource for StubData {
     fn query(&mut self, source: &str, _args: &[Value]) -> Result<Value, DataError> {
         match source {
@@ -80,7 +205,7 @@ impl DataSource for StubData {
 #[derive(Debug)]
 enum Outcome {
     Accepted(Plan),
-    Refused(&'static str),
+    Refused(String),
 }
 
 /// Both paths' lowering of one checked program, each run on its own.
@@ -91,16 +216,37 @@ fn lower_both(
     let analysis = contract_analyze::check(checked).map_err(|e| format!("{e:?}"))?;
     let outcome = |lowered: Result<Plan, contract_lower::LowerError>| match lowered {
         Ok(plan) => Outcome::Accepted(plan),
-        Err(e) => Outcome::Refused(e.id),
+        Err(e) => Outcome::Refused(e.id.into()),
     };
-    Ok((
-        outcome(contract_lower::lower(checked, &analysis, asset_root)),
-        outcome(contract_lower::lower_inline(checked, &analysis, asset_root)),
-    ))
+    let shared = contract_lower::lower(checked, &analysis, asset_root);
+    let inline = contract_lower::lower_inline(checked, &analysis, asset_root);
+    if let (Err(a), Err(b)) = (&shared, &inline) {
+        assert_eq!((&a.message, a.span), (&b.message, b.span), "{}", a.id);
+    }
+    Ok((outcome(shared), outcome(inline)))
 }
 
 /// `Err` when the front end refuses: before the paths part, so both refuse alike.
 fn compile_both_path(path: &Path) -> Result<(Outcome, Outcome), String> {
+    // Local modules enter the name table through the app manifest. Raw
+    // lowering would reject their calls on both paths before comparing plans.
+    if path.ends_with("app.contract") && path.with_file_name("modules").is_dir() {
+        let results = [
+            contract::compile_path_all(path, false),
+            contract::compile_path_all_inline(path, false),
+        ];
+        // Only a shared front-end refusal can skip the comparison.
+        if let [Err(a), Err(b)] = &results {
+            if a[0].pass != "lower" && a[0].pass == b[0].pass && a[0].id == b[0].id {
+                return Err(a[0].to_string());
+            }
+        }
+        let [compiled, inline] = results.map(|result| match result {
+            Ok((plan, _)) => Outcome::Accepted(plan),
+            Err(mut errors) => Outcome::Refused(errors.swap_remove(0).id),
+        });
+        return Ok((compiled, inline));
+    }
     let (file, _) = contract::load_program(path).map_err(|e| format!("{e:?}"))?;
     let checked = contract_types::check(&file, contract_lower::is_module_tag)
         .map_err(|e| format!("{e:?}"))?;
@@ -109,8 +255,8 @@ fn compile_both_path(path: &Path) -> Result<(Outcome, Outcome), String> {
 
 fn compile_both_source(src: &str) -> Result<(Outcome, Outcome), String> {
     let file = contract_syntax::parse(src).map_err(|e| format!("{e:?}"))?;
-    let checked = contract_types::check(&file, contract_lower::is_module_tag)
-        .map_err(|e| format!("{e:?}"))?;
+    let checked =
+        contract_types::check(&file, contract_lower::tags::style).map_err(|e| format!("{e:?}"))?;
     lower_both(&checked, None)
 }
 
@@ -122,7 +268,16 @@ fn accepted(src: &str) -> (Plan, Plan) {
     }
 }
 
-fn boot(plan: Plan) -> Result<Runner<StubData>, String> {
+#[track_caller]
+fn assert_both_refused(outcomes: (Outcome, Outcome), id: &str) {
+    let (Outcome::Refused(a), Outcome::Refused(b)) = outcomes else {
+        panic!("both paths must refuse with {id}");
+    };
+    assert_eq!(a, id);
+    assert_eq!(b, id);
+}
+
+pub(crate) fn boot(plan: Plan) -> Result<Runner<StubData>, String> {
     Runner::boot(
         plan,
         StubData,
@@ -205,7 +360,7 @@ fn pressable_views(runner: &Runner<StubData>) -> Vec<ViewId> {
     out
 }
 
-fn find_by_test_id(runner: &Runner<StubData>, target: &str) -> Option<ViewId> {
+pub(crate) fn find_by_test_id(runner: &Runner<StubData>, target: &str) -> Option<ViewId> {
     fn walk(runner: &Runner<StubData>, view: ViewId, target: &str) -> Option<ViewId> {
         let node = runner.kernel().node(view)?;
         if let Some(PropValue::Str(s)) = node.props.get(PropId::TestId) {
@@ -265,6 +420,8 @@ fn passive(step: &contract_syntax::Step) -> bool {
         || matches!(
             kind,
             "Screenshot"
+                | "ScreenshotRegion"
+                | "RememberLayout"
                 | "Size"
                 | "Epoch"
                 | "TimeZone"
@@ -571,7 +728,6 @@ fn component_def_matches_inline_expansion() {
     for path in files.iter().filter(|p| has_components(p)) {
         let rel = path.strip_prefix(&root).unwrap().display().to_string();
         let started = std::time::Instant::now();
-        // The front end runs once for both paths: its refusal is both paths'.
         let Ok(outcomes) = compile_both_path(path) else {
             front += 1;
             continue;
@@ -618,6 +774,12 @@ fn component_def_matches_inline_expansion() {
         compiled_once.len() >= 3 && replayed >= 6,
         "expected at least 3 inputs using component_defs and 6 replayed steps, got {compiled_once:?} and {replayed}"
     );
+    assert!(
+        compiled_once
+            .iter()
+            .any(|f| Path::new(f) == Path::new("apps/duo-lab/app.contract")),
+        "Duo Lab must exercise shared components with its local module loaded"
+    );
     // Typing in the root still reaches two compiled uses.
     assert!(
         compiled_once
@@ -631,6 +793,26 @@ fn component_def_matches_inline_expansion() {
 }
 
 #[test]
+fn local_module_comparison_keeps_front_end_and_lowering_refusals_distinct() {
+    let dir = std::env::temp_dir().join(format!("contract-module-parity-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("modules")).unwrap();
+    let path = dir.join("app.contract");
+    let check = |attr| {
+        let app = format!(
+            "component App\n  view\n    Badge()\ncomponent Badge\n  view\n    text \"x\" {attr}\n"
+        );
+        std::fs::write(&path, app).unwrap();
+        compile_both_path(&path)
+    };
+    let front = check("color=");
+    let lower = check("animation=\"missing 1s\"");
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(front.unwrap_err().contains("syntax-expected-expression"));
+    assert_both_refused(lower.unwrap(), "lower-animation-name");
+}
+
+#[test]
 fn seeded_one_sided_refusal_fails_oracle_parity() {
     // W1 seed, in tree: what `scroll` in a compiled body gave before eligibility left it
     // out (a refusal the inline path does not make, LLP 1191 S4a). The check refuses it.
@@ -641,7 +823,7 @@ fn seeded_one_sided_refusal_fails_oracle_parity() {
         .1;
     let (_, inline) = accepted(src);
     let seeded = (
-        Outcome::Refused("lower-scroll-unbounded"),
+        Outcome::Refused("lower-scroll-unbounded".into()),
         Outcome::Accepted(inline),
     );
     let err = compare("seeded-scroll", seeded, &[]).expect_err("a one-sided refusal must fail");
@@ -650,7 +832,7 @@ fn seeded_one_sided_refusal_fails_oracle_parity() {
     let (compiled, _) = accepted(src);
     let seeded = (
         Outcome::Accepted(compiled),
-        Outcome::Refused("lower-menu-remove"),
+        Outcome::Refused("lower-menu-remove".into()),
     );
     assert!(compare("seeded-menu", seeded, &[])
         .unwrap_err()
@@ -692,7 +874,7 @@ component Pair
 }
 
 #[test]
-fn child_requests_expand_inline_and_a_child_task_keeps_its_refusal() {
+fn child_requests_expand_inline() {
     let cases = [
         (
             "resource",
@@ -702,21 +884,12 @@ fn child_requests_expand_inline_and_a_child_task_keeps_its_refusal() {
             "mutation",
             "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  mutation m as shape string\n  view\n    text \"x\"\n",
         ),
-        (
-            "task",
-            "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  action tick\n    log(\"x\")\n  task t mount\n    every(1000, tick)\n  view\n    text \"x\"\n",
-        ),
     ];
-    // A child's own requests lift a row per use, so it expands inline; a
-    // child's task stays refused (LLP 1172.013 E9).
+    // A child's own requests lift a row per use, so it expands inline
+    // (LLP 1172.013 E9). Its tasks run per instance (`component_def_timers`).
     for (kind, src) in cases {
-        if kind == "task" {
-            let err = contract::compile(src).expect_err(kind);
-            assert_eq!(err.id, "type-child-resource", "{kind}: {err}");
-        } else {
-            let plan = contract::compile(src).unwrap_or_else(|e| panic!("{kind}: {e}"));
-            assert!(plan.component_defs.is_empty(), "{kind} compiled once");
-        }
+        let plan = contract::compile(src).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(plan.component_defs.is_empty(), "{kind} expands inline");
     }
 }
 
@@ -932,4 +1105,117 @@ component Trap
     tap(&mut r_c, "ok").expect("compiled mount after refusal");
     tap(&mut r_i, "ok").expect("inline mount after refusal");
     assert_eq!(snap_tree(&r_c), snap_tree(&r_i));
+}
+
+#[test]
+fn shared_field_commands_take_the_id_of_the_pressed_copy() {
+    let (framed, inline) = accepted(
+        r#"component App:
+  view:
+    column:
+      Field(id="a")
+      Field(id="b")
+component Field(id: string):
+  action edit:
+    focus(id)
+    selectText(id)
+    setSelectionRange(id, 1, 3)
+    blur(id)
+  view:
+    row:
+      input id=id aria-label=id
+      button appearance="none" testId=id press=edit:
+        text id
+"#,
+    );
+    assert_eq!(framed.component_defs.len(), 1);
+    let mut links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Ios);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    for plan in [framed, inline] {
+        let mut session = exact_core_plan::boot_selected(
+            plan.redecode().unwrap(),
+            1,
+            Default::default(),
+            "/",
+            0.,
+            links,
+        )
+        .unwrap();
+        for name in ["b", "a"] {
+            let target = session.target(name).unwrap();
+            session.dispatch(target, EventKind::Press, None).unwrap();
+            let id = Value::str(name);
+            assert_eq!(
+                session.drain_commands(),
+                [
+                    ("focus".into(), vec![id.clone()]),
+                    ("selectText".into(), vec![id.clone()]),
+                    (
+                        "setSelectionRange".into(),
+                        vec![id.clone(), Value::Number(1.), Value::Number(3.)]
+                    ),
+                    ("blur".into(), vec![id])
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_shared_body_can_inline_a_helper_beside_a_device_reader() {
+    let source = r#"type Viewport = { width: number }
+component App:
+  view:
+    column:
+      Card(label="first")
+      Card(label="second")
+      Width()
+component Card(label: string):
+  view:
+    row:
+      Caption(label=label)
+component Caption(label: string):
+  view:
+    if label != "":
+      text label
+component Width:
+  resource vp = exactViewport() as shape Viewport
+  view:
+    text `${vp.width}`
+"#;
+    let (compiled, inline) = accepted(source);
+    assert_eq!(compiled.component_defs.len(), 1);
+    assert_eq!(compiled.str(compiled.component_defs[0].name), "Card");
+    assert_eq!(compiled.resources.len(), 1);
+    compare(
+        "shared card",
+        (Outcome::Accepted(compiled), Outcome::Accepted(inline)),
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn inline_fallback_omits_the_same_dead_arms_as_explicit_inlining() {
+    let source = format!(
+        r#"component App:
+  view:
+    column:
+{}component Counter(show: bool):
+  state count = 0
+  view:
+    row:
+      if show:
+        text `${{count}}`
+      else:
+        text "unreachable"
+"#,
+        "      Counter(show=true)\n".repeat(8)
+    );
+    // The checker keeps this body shared. The display tier must inline its state.
+    let fallback = contract::compile_at_tier(&source, contract::ComponentTier::Defs).unwrap();
+    let inline = contract::compile_inline(&source).unwrap();
+    assert!(fallback.component_defs.is_empty());
+    assert!(!inline.strings.iter().any(|s| s == "unreachable"));
+    assert_eq!(fallback.encode(), inline.encode());
 }

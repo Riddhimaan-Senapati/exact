@@ -1,6 +1,475 @@
 use super::{admit, fixture, refuse, Outcome, CHECK};
 
 #[test]
+fn a_stretched_caption_spans_the_table_and_keeps_its_block() {
+    let page = super::STRETCHED_CAPTION;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    let html = run.html.unwrap();
+    assert!(html.contains("display:table-caption;"));
+    assert!(html.contains("justify-items:center;"));
+    assert!(html.contains("height:stretch;"));
+    assert!(html.contains("width:55px;"));
+    let changed = page.replace("height:12px", "height:13px");
+    let run = fixture(&changed, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(diff) if
+        diff.attribute == "data-expected-height" && diff.got == "27"));
+}
+
+#[test]
+fn a_stretched_caption_cannot_change_the_column_widths() {
+    let page = r#"<style>table {border-spacing:0} td {padding:0} caption {height:stretch}</style>
+        <table id="t" data-expected-width="40">
+            <caption><div style="width:40px;height:10px"></div></caption>
+            <tr>
+                <td><div style="width:13px;height:12px"></div></td>
+                <td><div style="width:27px;height:14px"></div></td>
+            </tr>
+        </table>"#;
+    admit(page, CHECK);
+    refuse(
+        &page.replace("width:40px", "width:40.25px"),
+        CHECK,
+        "table caption",
+    );
+    refuse(
+        &page.replace("spacing:0", "spacing:2px"),
+        CHECK,
+        "table caption",
+    );
+    for other in [
+        page.replace("width:40px", "width:100%"),
+        page.replace("height:stretch", "height:stretch;margin-top:2px"),
+        page.replace("height:stretch", "height:stretch;caption-side:bottom"),
+        page.replace("spacing:0", "spacing:0;height:stretch"),
+        page.replace("</caption>", "<div></div></caption>"),
+    ] {
+        refuse(&other, CHECK, "stretched table parts");
+    }
+}
+
+#[test]
+fn stretched_cells_reserve_their_column_until_the_end_of_the_span() {
+    let page = r#"<style>table {border-spacing:0} td {padding:0;height:stretch}</style>
+        <table id="t" data-expected-width="65" data-expected-height="27">
+            <tbody data-expected-height="24">
+                <tr data-expected-height="10">
+                    <td><div style="width:10px;height:10px"></div></td>
+                    <td rowspan="2" data-expected-width="20" data-expected-height="24">
+                        <div style="width:20px;height:15px"></div>
+                    </td>
+                    <td><div style="width:30px;height:4px"></div></td>
+                </tr>
+                <tr data-expected-height="14">
+                    <td><div style="width:12px;height:14px"></div></td>
+                    <td data-expected-width="33"><div style="width:33px;height:9px"></div></td>
+                </tr>
+            </tbody>
+            <tbody><tr>
+                <td><div style="width:4px;height:3px"></div></td>
+                <td data-expected-width="20"><div style="width:7px;height:2px"></div></td>
+                <td><div style="width:1px;height:1px"></div></td>
+            </tr></tbody>
+        </table>"#;
+    for span in ["0", "2", "65534"] {
+        let attr = format!(r#"rowspan="{span}""#);
+        let case = page.replace(r#"rowspan="2""#, &attr);
+        let run = fixture(&case, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+        let html = run.html.unwrap();
+        assert!(html.contains(&attr) && html.contains("height:stretch;"));
+    }
+    let changed = page.replace("width:33px", "width:34px");
+    let run = fixture(&changed, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(diff) if
+        diff.attribute == "data-expected-width" && diff.got == "66"));
+    for span in ["", "+2", " 2", "2.0", "-1", "65535"] {
+        let changed = page.replace(r#"rowspan="2""#, &format!(r#"rowspan="{span}""#));
+        refuse(&changed, CHECK, "attribute td.rowspan");
+    }
+    refuse(&page.replace(r#"rowspan="2""#, ""), CHECK, "table columns");
+    refuse(
+        &page.replace(
+            r#"<tr data-expected-height="14">"#,
+            r#"<tr><td><div style="width:1px;height:1px"></div></td>"#,
+        ),
+        CHECK,
+        "table columns",
+    );
+}
+
+#[test]
+fn a_spanning_cell_must_fit_the_rows_and_the_spacing_between_them() {
+    let page = r#"<style>table {border-spacing:1px 3px} td {padding:0}</style>
+        <table id="t" data-expected-height="33">
+            <tr><td><div style="width:10px;height:10px"></div></td>
+                <td rowspan="2" data-expected-height="27" style="height:stretch">
+                    <div style="width:2px;height:27px"></div>
+                </td>
+            </tr>
+            <tr><td><div style="width:11px;height:14px"></div></td></tr>
+        </table>"#;
+    admit(page, CHECK);
+    let tall = page.replace("height:27px", "height:27.25px");
+    refuse(&tall, CHECK, "table span height");
+    refuse(
+        &tall.replace("height:stretch", ""),
+        CHECK,
+        "table span height",
+    );
+    refuse(
+        &page.replace("height:14px", "height:50%"),
+        CHECK,
+        "stretched table parts",
+    );
+}
+
+#[test]
+fn stretched_table_height_is_shared_in_proportion_to_row_heights() {
+    let page = r#"<style>table {border-spacing:0;height:stretch}
+            tbody, tr, td {height:stretch} td {padding:0}</style>
+        <div style="height:45px"><table id="t" data-expected-height="45">
+            <tbody data-expected-height="45">
+                <tr data-expected-height="15"><td><div style="width:10px;height:5px"></div></td></tr>
+                <tr data-expected-height="30"><td><div style="width:10px;height:10px"></div></td></tr>
+            </tbody>
+        </table></div>"#;
+    admit(page, CHECK);
+    let changed = page.replace("height:5px", "height:8px");
+    let run = fixture(&changed, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(diff) if
+        diff.attribute == "data-expected-height" && diff.got == "20"));
+}
+
+#[test]
+fn a_trailing_zero_height_row_receives_no_stretched_table_height() {
+    let rows = r#"<tr><td><div style="height:1px"></div></td></tr>"#.repeat(64);
+    let page = format!(
+        r#"<style>table {{border-spacing:0;height:stretch}}
+            tbody, tr, td {{height:stretch}} td {{padding:0}} td div {{width:10px}}</style>
+        <div style="height:66px"><table id="t"><tbody>{rows}
+            <tr data-expected-height="2"><td><div style="height:1px"></div></td></tr>
+            <tr data-expected-height="0"><td><div style="height:0"></div></td></tr>
+        </tbody></table></div>"#
+    );
+    admit(&page, CHECK);
+    let wrong = page.replace("expected-height=\"0\"", "expected-height=\"1\"");
+    assert!(
+        matches!(fixture(&wrong, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "0")
+    );
+}
+
+#[test]
+fn extra_table_height_requires_group_sizing_before_row_sizing() {
+    let page = r#"<style>table {border-spacing:0;height:stretch}
+            tr {height:stretch} td {padding:0} td div {width:10px;height:0}</style>
+        <div style="height:45px"><table id="t" data-expected-height="45">
+            <tbody data-expected-height="23"><tr><td><div></div></td></tr></tbody>
+            <tbody><tr><td><div></div></td></tr><tr><td><div></div></td></tr></tbody>
+        </table></div>"#;
+    refuse(page, CHECK, "stretched table parts");
+    let plain = page.replace("tr {height:stretch}", "");
+    for sizing in [
+        "height:stretch",
+        "height:45px",
+        "height:100%",
+        "min-height:45px",
+        "min-height:stretch",
+        "width:45px;aspect-ratio:1",
+    ] {
+        refuse(
+            &plain.replace("height:stretch", sizing),
+            CHECK,
+            "table group height",
+        );
+    }
+    let auto = plain.replace("height:stretch", "height:auto");
+    for parent in ["display:flex", "display:grid;align-items:stretch"] {
+        refuse(
+            &auto.replace("height:45px", &format!("height:45px;{parent}")),
+            CHECK,
+            "table group height",
+        );
+    }
+    let natural = auto
+        .replace("height=\"45\"", "height=\"0\"")
+        .replace("height=\"23\"", "height=\"0\"");
+    admit(&natural, CHECK);
+    admit(&natural.replace("height:auto", "min-height:0"), CHECK);
+}
+
+#[test]
+fn stretched_table_parts_follow_the_rows_sized_by_the_cells() {
+    for part in ["tbody", "tr", "td", "tbody, tr, td"] {
+        let page = format!(
+            r#"<style>table {{border-spacing:0}} td {{padding:0}} {part} {{height:stretch}}</style>
+            <div style="height:80px"><table id="t" data-expected-height="24">
+                <tbody data-expected-width="40" data-expected-height="24">
+                    <tr data-expected-height="10">
+                        <td data-expected-height="10"><div style="width:10px;height:6px"></div></td>
+                        <td><div style="width:30px;height:10px"></div></td>
+                    </tr>
+                    <tr data-expected-height="14">
+                        <td><div style="width:10px;height:14px"></div></td>
+                        <td data-expected-height="14"><div style="width:30px;height:7px"></div></td>
+                    </tr>
+                </tbody>
+            </table></div>"#
+        );
+        admit(&page, CHECK);
+        let changed = page.replace("height:14px", "height:15px");
+        let run = fixture(&changed, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(diff) if
+            diff.attribute == "data-expected-height" && diff.got == "25"));
+    }
+}
+
+#[test]
+fn stretched_rows_require_independent_cell_contents_and_size_checks() {
+    let page = r#"<style>td {padding:0} tr {block-size:stretch}</style>
+        <table id="t" data-expected-height="13">
+            <tr><td><div style="width:12px;height:9px"></div></td></tr>
+        </table>"#;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched));
+    assert!(run.html.unwrap().contains("height:stretch;"));
+    for other in [
+        page.replace("height:9px", "height:50%"),
+        page.replace("padding:0", "padding:1px"),
+        page.replace("<table ", r#"<table style="height:45px" "#),
+        page.replace("tr {", "tr {position:relative;"),
+        page.replace("</div>", "</div><div></div>"),
+    ] {
+        refuse(&other, CHECK, "stretched table parts");
+    }
+    for other in [
+        page.replace("data-expected-height", "data-offset-y"),
+        page.replace("data-expected-height", "data-expected-client-height"),
+        page.replace("<table", r#"<div id="log"></div><table"#),
+    ] {
+        refuse(&other, CHECK, "table part geometry");
+    }
+}
+
+#[test]
+fn a_vertical_table_cell_cannot_stretch_its_inline_axis() {
+    let row = r#"<style>
+        #t {display:grid;grid-auto-flow:column;position:relative;
+            align-items:baseline;writing-mode:vertical-rl}
+        #t > div, td {line-height:0;font-size:9px}
+        table {border-spacing:0} td {padding:4px;vertical-align:baseline}
+        span {display:inline-block;width:20px;height:10px}
+        </style><div id="t">
+        <div data-offset-x="4"><span></span></div>
+        <table data-offset-x="0"><tr><td><span></span></td></tr></table>
+        </div>"#;
+    admit(row, CHECK);
+    for axis in ["height", "inline-size"] {
+        let css = format!("<style>td {{{axis}:stretch}}</style>");
+        refuse(&format!("{css}{row}"), CHECK, "table part geometry");
+        let hidden = r#"<div style="display:none;writing-mode:vertical-lr">
+            <table><tr><td></td></tr></table></div>
+            <div id="t" style="height:10px" data-expected-height="10"></div>"#;
+        refuse(&format!("{css}{hidden}"), CHECK, "table part geometry");
+    }
+}
+
+#[test]
+fn vertical_table_baselines_bisect_odd_inline_blocks_from_the_left() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for layout in ["flex", "grid"] {
+            for (cell, peer, table_x, peer_x) in [(21., 20.015625, 0, 1), (20.015625, 21., 1, 0)] {
+                admit(
+                    &format!(
+                        r#"<style>
+                    #t {{display:{layout};grid-auto-flow:column;position:relative;
+                         align-items:baseline;writing-mode:{mode}}}
+                    #t > div, td {{line-height:0;font-size:9px}}
+                    table {{border-spacing:0}} td {{padding:0;vertical-align:baseline}}
+                    span {{display:inline-block;height:10px}}
+                    </style><div id="t">
+                    <div data-offset-x="{peer_x}"><span style="width:{peer}px"></span></div>
+                    <table data-offset-x="{table_x}"><tr><td><span style="width:{cell}px"></span></td></tr></table>
+                    </div>"#
+                    ),
+                    CHECK,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn table_baselines_exclude_both_captions_and_use_the_first_line_of_each_row() {
+    for layout in ["flex", "grid"] {
+        for (mode, axis, first, last) in [
+            ("horizontal-tb", "y", 22, 72),
+            ("vertical-lr", "x", 23, 70),
+            ("vertical-rl", "x", 103, 56),
+        ] {
+            for (align, offset) in [("baseline", first), ("last baseline", last)] {
+                let page = format!(
+                    r#"<style>
+                    #t {{display:{layout};position:relative;align-items:{align};writing-mode:{mode};
+                         grid-auto-flow:column;justify-items:start}}
+                    table {{border-spacing:0}}
+                    #t > div,td {{line-height:0;font-size:20px}}
+                    td {{padding:4px;min-width:5px;min-height:5px}}
+                    tr {{vertical-align:baseline}}
+                    span {{display:inline-block;width:1em;height:1em}}
+                    </style><div id="t"><div data-offset-{axis}="{offset}"><span></span></div>
+                    <table data-offset-{axis}="0">
+                      <caption style="block-size:14px;margin:3px">A</caption>
+                      <tr><td style="font-size:12px"><span></span><br><span></span></td>
+                          <td style="font-size:18px"><span></span><br><span></span></td></tr>
+                      <tr><td style="font-size:24px"><span></span><br><span></span></td>
+                          <td style="font-size:16px"><span></span><br><span></span></td></tr>
+                      <caption style="block-size:18px;margin:4px;caption-side:bottom">B</caption>
+                    </table></div>"#
+                );
+                admit(&page, CHECK);
+            }
+        }
+    }
+}
+
+#[test]
+fn table_baselines_fall_back_to_the_lowest_cell_content_edge() {
+    for (align, offset) in [("baseline", 20), ("last baseline", 70)] {
+        let row = r#"<tr><td style="border:solid 10px"></td><td style="border:solid 5px"></td>
+                         <td style="border:solid 20px"></td></tr>"#;
+        admit(
+            &format!(
+                r#"<style>
+                #t {{display:flex;position:relative;align-items:{align}}}
+                #t > div {{font-size:20px;line-height:0}}
+                span {{display:inline-block;width:1em;height:1em}}
+                td {{padding:5px;min-height:5px;min-width:5px}}
+                table {{border-spacing:0}}
+                </style><div id="t"><div data-offset-y="{offset}"><span></span></div>
+                <table data-offset-y="0">{row}{row}</table></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_block_in_a_cell_needs_no_atomic_line_proof() {
+    for (padding, offset) in [(0, 12), (4, 16)] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:flex;position:relative;align-items:baseline">
+                <div style="line-height:0;font-size:20px" data-offset-y="{offset}">
+                    <span style="display:inline-block;width:1em;height:1em"></span></div>
+                <table style="border-spacing:0" data-offset-y="0">
+                    <tr><td style="padding:{padding}px"><div style="height:32px"></div></td></tr>
+                </table></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn a_fixed_caption_only_isolates_block_offsets_in_one_line() {
+    let page = super::TABLE_CAPTION;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched));
+    let html = run.html.unwrap();
+    assert!(html.contains("display:table-caption;"));
+    assert!(html.contains("caption-side:bottom;"));
+    assert!(html.contains("Bottom</caption>"));
+    assert!(html.find("<caption ").unwrap() < html.find("<tbody ").unwrap());
+
+    let top = page.replace("caption-side:bottom", "caption-side:top");
+    let wrong = fixture(&top, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(wrong.outcome, Outcome::Differs(diff) if
+        diff.attribute == "data-offset-y" && diff.got == "28"));
+    admit(
+        &top.replace(r#"data-offset-y="4""#, r#"data-offset-y="28""#),
+        CHECK,
+    );
+    admit(
+        &page.replace("<td>", r#"<td style="min-height:85px">"#),
+        CHECK,
+    );
+    for other in [
+        page.replace("block-size:24px", "block-size:auto"),
+        page.replace("block-size:24px", "block-size:50%"),
+        page.replace("block-size:24px", "block-size:24px;display:block"),
+        page.replace(">Bottom<", "><div>Bottom</div><"),
+        page.replace("display:flex", "display:flex;flex-wrap:wrap"),
+        page.replace("border-spacing:0", "border-spacing:5px"),
+        page.replace("width:1em", "width:50%"),
+        page.replace("<caption ", r#"<caption data-expected-height="24" "#),
+        page.replace("data-offset-y", "data-offset-x"),
+        page.replace("data-offset-y", "data-expected-width"),
+    ] {
+        refuse(&other, CHECK, "table caption");
+    }
+    for other in [
+        page.replace("<td>", r#"<td style="min-height:90%">"#),
+        page.replace("<td>", r#"<td style="vertical-align:top">"#),
+        page.replace("<br>", r#"<br style="clear:both">"#),
+        page.replace("</span><br>", "</span><span></span><br>"),
+        page.replace("<span></span><br><span></span>", ""),
+    ] {
+        refuse(&other, CHECK, "table cell");
+    }
+    refuse(
+        &page.replace("border-spacing:0", "border-spacing:0;caption-side:top"),
+        CHECK,
+        "caption-side context",
+    );
+}
+
+#[test]
+fn table_baselines_include_spacing_and_cell_padding_in_orthogonal_flex_columns() {
+    for (outer, inner, axis, offset) in [
+        ("horizontal-tb", "vertical-lr", "x", 10),
+        ("horizontal-tb", "vertical-rl", "x", 136),
+        ("vertical-lr", "horizontal-tb", "y", 10),
+        ("vertical-rl", "horizontal-tb", "y", 10),
+    ] {
+        admit(
+            &format!(
+                r#"<style>
+                #t {{position:relative;display:flex;flex-direction:column;align-items:baseline;
+                     width:160px;writing-mode:{outer};font:12px/14px monospace}}
+                #t > * {{writing-mode:{inner}}}
+                table {{padding:4px;border:3px solid}}
+                </style><div id="t"><table><tr><td style="vertical-align:baseline">
+                    <div>two<br>lines</div></td></tr></table>
+                <div data-offset-{axis}="{offset}">one</div></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn an_orthogonal_table_requires_offsets_independent_of_word_widths() {
+    let page = r#"<style>
+        #t {display:flex;flex-direction:column;align-items:baseline;position:relative;
+            font:12px/14px monospace;width:160px}
+        #t > * {writing-mode:vertical-lr}
+        </style><div id="t"><table><tr><td style="vertical-align:baseline">
+        <div>two<br>lines</div></td></tr></table><div data-offset-x="3">one</div></div>"#;
+    admit(page, CHECK);
+    for other in [
+        page.replace("data-offset-x", "data-expected-height"),
+        page.replace("column", "column;flex-wrap:wrap"),
+        page.replace("14px", "13px"),
+        page.replace("<table>", r#"<table style="aspect-ratio:2">"#),
+        page.replace("vertical-align:baseline", ""),
+    ] {
+        refuse(&other, CHECK, "table layout");
+    }
+}
+
+#[test]
 fn a_flex_line_reserves_the_table_minimum_before_shrinking_other_items() {
     for (axis, size, limit, width, height, sibling) in [
         ("row", "width", "40px", 126, 96, 10),
@@ -138,6 +607,46 @@ fn a_positioned_table_keeps_its_content_minimum_on_both_axes() {
     ] {
         refuse(&other, CHECK, "positioned table");
     }
+}
+
+#[test]
+fn automatic_margins_place_a_table_from_the_start_of_crossed_insets() {
+    for (direction, x) in [("ltr", 14), ("rtl", -5)] {
+        let page = format!(
+            r#"<div style="position:relative;display:inline-block;direction:{direction};
+                           width:24px;height:32px;border:3px solid">
+                <div id="t" style="position:absolute;display:table;margin:auto;
+                                  inset:21px 17px 15px 14px"
+                     data-expected-width="12" data-expected-height="14"
+                     data-offset-x="{x}" data-offset-y="14">
+                    <div style="width:12px;height:14px"></div>
+                </div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+        let moved = page.replace("21px", "22px");
+        let result = fixture(&moved, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(result.outcome, Outcome::Differs(d)
+            if d.attribute == "data-offset-y" && d.got == "15"));
+        for other in [
+            page.replace("21px 17px 15px 14px", "-12px 3px 7px 1px"),
+            page.replace("margin:auto", "margin:0"),
+            page.replace("position:relative", "position:static"),
+            page.replace("data-offset-x", "data-total-x"),
+        ] {
+            refuse(&other, CHECK, "positioned table");
+        }
+    }
+}
+
+#[test]
+fn an_empty_positioned_table_can_keep_space_for_both_column_edges() {
+    let page = r#"<div style="position:relative;width:24px;height:32px">
+        <div id="t" style="position:absolute;display:table;margin:auto;inset:3px;
+             border-spacing:2px 3px" data-expected-width="4" data-offset-x="10"></div></div>"#;
+    refuse(page, CHECK, "positioned table");
+    let cell = page.replace("></div></div>", "><div style='width:0'></div></div></div>");
+    admit(&cell, CHECK);
 }
 
 #[test]

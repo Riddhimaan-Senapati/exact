@@ -1,14 +1,105 @@
 use crate::expr::Helper;
 
+impl Helper {
+    pub(crate) fn example(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Helper::Equal => ("equal", r#"( [count] == [1] ? "one" : "many" )"#),
+            Helper::CountScalars => ("$scalars", "Array.from(slug).length"),
+            Helper::Slice => ("$slice", "slug.slice(0, 1)"),
+            Helper::Graphemes => ("$segments", "graphemes(slug).length"),
+            Helper::FoldAccents => ("$foldAccents", "foldAccents(slug)"),
+            Helper::FirstGraphemes => ("$graphemes", "firstGraphemes(slug, 1)"),
+            Helper::Locale => ("$locale", "canonicalLocale(slug)"),
+            Helper::Number => ("$num", "parseNumber(slug)"),
+            Helper::Parsed => ("$parsed", "parseNumber(Row(text=slug).text)"),
+            Helper::MsunNotice | Helper::Trig | Helper::High | Helper::ExpKernel => return None,
+            Helper::Cbrt => ("$cbrt", "cbrt(count)"),
+            Helper::Atan2 => ("$atan2", "atan2(count, 2)"),
+            Helper::Exp => ("$exp", "exp(count)"),
+            Helper::Log => ("$log", "log(count)"),
+            Helper::Pow => ("$pow", "pow(count, 2)"),
+            Helper::Sin => ("$sin", "sin(count)"),
+            Helper::Cos => ("$cos", "cos(count)"),
+            Helper::Fixed => ("$fixed", "count.toFixed(2)"),
+            Helper::Units => ("$units", "formatDecimal(count, 2)"),
+            Helper::Decimal => ("$decimal", r#"formatNumber(count, "decimal")"#),
+            Helper::Styled => ("$styled", r#"formatNumber(count, "percent")"#),
+            // A development page alone reaches it.
+            Helper::ListSteps => return None,
+            // `$graphemes` and `$segments` call its method.
+            Helper::Clusters => return None,
+            Helper::Range => ("$range", "range(count).length"),
+            Helper::CalendarAdd => ("$calendarAdd", r#"calendarAdd(slug, count, "days")"#),
+            Helper::CalendarDiff => (
+                "$calendarDiff",
+                r#"calendarDiff(slug, "2026-01-01", "days")"#,
+            ),
+            // The localized fixture in region_tx_tests also checks the names table, and
+            // texts-browser.test.mjs checks the other formats.
+            Helper::Names
+            | Helper::DateName
+            | Helper::Fill
+            | Helper::LocalDate
+            | Helper::LocalRange
+            | Helper::LocalTime
+            | Helper::LocalDay
+            | Helper::LocalNumber
+            | Helper::Bytes
+            | Helper::LocalForm
+            | Helper::LocalFileSize
+            | Helper::Elapsed
+            | Helper::LocalDuration
+            | Helper::Relative
+            | Helper::LocalRelativeTime => return None,
+            Helper::RelativeTime => ("$relativeTime", "relativeTime(count)"),
+            Helper::Duration => ("$duration", r#"formatDuration(count, "short")"#),
+            Helper::FileSize => ("$fileSize", r#"formatNumber(count, "file")"#),
+            Helper::Month => ("$date", r#"formatDate(slug, 0, "month-short")"#),
+            Helper::FullDate => ("$date", r#"formatDate(slug, 0, "full")"#),
+            Helper::Weekday => ("$weekday", r#"formatDate(slug, 0, "weekday-narrow")"#),
+            Helper::UtcOffsetAt => ("$utcOffsetAt", r#"utcOffsetAt(count, "UTC")"#),
+            Helper::ZoneNames => ("$namedOffset", "utcOffsetAt(count, slug)"),
+            Helper::Shortcut => ("$shortcut", "formatShortcut(slug)"),
+            Helper::TimestampAt => ("$timestampAt", r#"timestampAt(slug, "05:00", "UTC") ?? 0"#),
+            Helper::NamedTimestampAt => (
+                "$namedTimestampAt",
+                r#"timestampAt("2026-03-08", slug, slug) ?? 0"#,
+            ),
+            Helper::Date => ("$date", r#"formatDate(count, 0, "iso")"#),
+            Helper::DateRange => ("$dateRange", r#"formatDateRange(slug, slug, "medium")"#),
+            Helper::Day => ("$day", r#"formatDay(count, 0, 0, "section")"#),
+            Helper::Time => ("$time", r#"formatTime(count, 60, "short")"#),
+            Helper::EscapeHtml => ("$escapeHtml", "escapeHtml(slug)"),
+            Helper::Sort => ("$sort", "sortBy([count, 1], x => x).length"),
+            Helper::Data => ("$dataValue", "slug"),
+            Helper::Custom
+            | Helper::PressRole
+            | Helper::SelectIds
+            | Helper::StringExtent
+            | Helper::CheckedConcat
+            | Helper::CheckedText
+            | Helper::CheckedJoin
+            | Helper::CheckedList
+            | Helper::RangeLimit
+            | Helper::InvalidLength
+            | Helper::Finite
+            | Helper::FiniteParts => return None,
+        })
+    }
+}
+
 fn calls_and_declarations(script: &str, fixture: &str) -> Vec<String> {
     let mut missing = Vec::new();
     for name in Helper::ALL
         .iter()
         .copied()
-        .filter_map(name)
+        .filter_map(Helper::example)
+        .map(|(name, _)| name)
         .chain(["urlEncode", "$dataObject"])
     {
-        if !script.contains(&format!("{name}(")) {
+        // A development page prints a slice with the count of its list steps.
+        let counted = name == "$slice" && fixture == "development=true";
+        if !counted && !script.contains(&format!("{name}(")) {
             missing.push(format!("{fixture}: expected a call to {name}"));
         }
         if !script.contains(&format!("const {name}="))
@@ -20,62 +111,13 @@ fn calls_and_declarations(script: &str, fixture: &str) -> Vec<String> {
     missing
 }
 
-fn name(helper: Helper) -> Option<&'static str> {
-    Some(match helper {
-        Helper::Equal => "equal",
-        Helper::Slice => "$slice",
-        Helper::Number => "$num",
-        Helper::Parsed => "$parsed",
-        Helper::Fixed => "$fixed",
-        Helper::Decimal => "$decimal",
-        Helper::Range => "$range",
-        Helper::Date => "$date",
-        Helper::Day => "$day",
-        Helper::Time => "$time",
-        Helper::Sort => "$sort",
-        Helper::EscapeHtml => "$escapeHtml",
-        Helper::Data => "$dataValue",
-        Helper::SelectIds
-        | Helper::StringExtent
-        | Helper::CheckedConcat
-        | Helper::CheckedText
-        | Helper::CheckedJoin
-        | Helper::CheckedList
-        | Helper::RangeLimit
-        | Helper::Finite => return None,
-    })
-}
-
 #[test]
 fn generated_dataset_expressions_carry_their_helpers() {
     let cases = Helper::ALL
         .iter()
         .copied()
-        .filter_map(|helper| {
-            Some(match helper {
-                Helper::Equal => r#"( [count] == [1] ? "one" : "many" )"#,
-                Helper::Slice => "slug.slice(0, 1)",
-                Helper::Number => "parseNumber(slug)",
-                Helper::Parsed => "parseNumber(Row(text=slug).text)",
-                Helper::Fixed => "count.toFixed(2)",
-                Helper::Decimal => r#"formatNumber(count, "decimal")"#,
-                Helper::Range => "range(count).length",
-                Helper::Date => r#"formatDate(count, 0, "iso")"#,
-                Helper::Day => r#"formatDay(count, 0, 0, "section")"#,
-                Helper::Time => r#"formatTime(count, 60, "short")"#,
-                Helper::EscapeHtml => "escapeHtml(slug)",
-                Helper::Sort => "sortBy([count, 1], x => x).length",
-                Helper::Data => "slug",
-                Helper::SelectIds
-                | Helper::StringExtent
-                | Helper::CheckedConcat
-                | Helper::CheckedText
-                | Helper::CheckedJoin
-                | Helper::CheckedList
-                | Helper::RangeLimit
-                | Helper::Finite => return None,
-            })
-        })
+        .filter_map(Helper::example)
+        .map(|(_, expression)| expression)
         .collect::<Vec<_>>();
     let fields = cases
         .iter()
@@ -177,4 +219,54 @@ component App:
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
     assert!(html.contains("data-choice=\"red\""));
+}
+
+#[test]
+fn live_native_props_match_the_engine_for_nested_options_and_lists() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, TypeKind, Value};
+
+    let schema = r#"{"l":{"r":[["label",{"o":0}],["points",{"l":{"o":0}}]]}}"#;
+    let mut b = PlanBuilder::new(0, 1);
+    let text = b.primitive(TypeKind::String);
+    let number = b.primitive(TypeKind::Number);
+    let label = b.option(text);
+    let point = b.option(number);
+    let points = b.list(point);
+    let row = b.record("Row", &[("label", label), ("points", points)]);
+    let rows = b.list(row);
+    let empty = b.constant(&Value::list(vec![]));
+    let slot = b.slot("rows", rows, empty);
+    let mut body = Asm::new();
+    body.str(b.str("enabled"))
+        .bool(true)
+        .str(b.str("items"))
+        .str(b.str(schema))
+        .list(2)
+        .load_slot(slot)
+        .native_props(2);
+    let code = b.code(body);
+    b.derive("props", text, code);
+    let plan = b.finish().unwrap();
+    let js = super::collect_native_props(&crate::plan::Plan::new(&plan), code, &Default::default())
+        .unwrap();
+
+    let values = Value::list(vec![
+        Value::record(vec![
+            Value::NONE,
+            Value::list(vec![
+                Value::some(Value::Number(2.5)),
+                Value::NONE,
+                Value::some(Value::Number(f64::INFINITY)),
+            ]),
+        ]),
+        Value::record(vec![Value::some(Value::str("B")), Value::list(vec![])]),
+    ]);
+    let key = Value::list(vec![Value::str("items"), Value::str(schema)]);
+    let pairs = [Value::str("enabled"), Value::Bool(true), key, values];
+    let expected = exact_core_eval::native_props::serialize(&pairs).unwrap();
+    let script = format!(
+        r#"const s0 = [[null,[2.5,null,Infinity]],["B",[]]]; console.log(JSON.stringify({js}))"#
+    );
+    let result = crate::tests::run_js(&script);
+    assert_eq!(String::from_utf8(result).unwrap().trim(), expected);
 }

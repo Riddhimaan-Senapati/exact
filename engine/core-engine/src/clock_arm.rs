@@ -1,6 +1,6 @@
 //! Armed deadlines, live-clock ordering, and journal replay for [`CoreEngine`].
 use super::*;
-use exact_core_plan::MAX_CLOCK;
+use exact_core_plan::{Due, MAX_CLOCK};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum PostedOrder {
@@ -36,6 +36,20 @@ impl PostedInputs {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+}
+
+/// One posted input that a companion holds, with its arrival, its privacy and its fence.
+pub struct ParkedInput {
+    pub(super) item: QueuedInput,
+    #[cfg(exact_back_fence_active)]
+    fence: Option<Option<u64>>,
+    auth_epoch: u64,
+}
+
+impl ParkedInput {
+    pub fn event(&self) -> &Event {
+        &self.item.event
     }
 }
 
@@ -79,6 +93,12 @@ impl ClockArm {
     }
 }
 
+/// How far from its beat a frame timer may meet a frame. The bound is below the 60 Hz beat
+/// that a new timer arms on, so a timer never runs in the frame that armed it.
+fn frame_reach(frame_ms: f64) -> f64 {
+    (frame_ms / 2.).min(8.)
+}
+
 pub(super) fn clamp_clock(sample: f64, floor: f64) -> f64 {
     if (floor..=MAX_CLOCK).contains(&sample) {
         sample
@@ -87,10 +107,19 @@ pub(super) fn clamp_clock(sample: f64, floor: f64) -> f64 {
     }
 }
 
+/// A sampled or replayed instant can be behind a turn that already ran.
+pub(super) fn advance_to<const DATA: bool, const SELECT: u32>(
+    session: &mut Session<DATA, SELECT>,
+    now: f64,
+) {
+    let delta = now - session.now();
+    if delta > 0. {
+        let _ = session.advance(delta);
+    }
+}
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
 {
     pub(super) fn session_id(&self) -> u64 {
         self.view.scene.session()
@@ -161,6 +190,50 @@ where
         Ok(())
     }
 
+    /// Whether the queue has room for another input beside the `parked` ones of a companion.
+    pub fn has_room_beside(&self, parked: usize) -> bool {
+        self.queue.len() + parked < QUEUE_BOUND
+    }
+
+    /// Take the oldest posted input. A companion runs the inputs that it holds in this order,
+    /// and before those that are still in the queue.
+    pub fn park_input(&mut self) -> Option<ParkedInput> {
+        let item = self.queue.pop_front()?;
+        #[cfg(exact_back_fence_active)]
+        let fence = self.advance_back_fence_on_pop();
+        // A later input cannot be stamped before this one.
+        self.timing.arm.commit_arrival(item.arrival);
+        Some(ParkedInput {
+            item,
+            #[cfg(exact_back_fence_active)]
+            fence,
+            auth_epoch: self.window.seen_auth_epoch,
+        })
+    }
+
+    /// Run an input as `run` does when it is the first in the queue.
+    pub fn run_parked(&mut self, input: ParkedInput) -> Verdict {
+        self.run_parked_if(input, None)
+    }
+
+    pub(super) fn run_parked_if(
+        &mut self,
+        input: ParkedInput,
+        accepts: Option<&dyn Fn(&Self) -> bool>,
+    ) -> Verdict {
+        self.sync_auth_fence();
+        // As in the queue, a sign-in or sign-out retires the inputs before it.
+        if input.auth_epoch != self.window.seen_auth_epoch {
+            return Verdict::Dropped;
+        }
+        self.run_input(
+            input.item,
+            #[cfg(exact_back_fence_active)]
+            input.fence,
+            accepts,
+        )
+    }
+
     /// Configure captured clock/shown input selection explicitly.
     pub fn set_captured_mode(&mut self, clock: bool, shown: bool) {
         self.timing.arm.selected = false;
@@ -191,7 +264,8 @@ where
     }
 
     pub(super) fn turns_from_mut(&mut self, from: u64) -> &mut [Turn] {
-        let start = usize::try_from(from.saturating_sub(self.log.forgotten)).unwrap_or(usize::MAX);
+        let start =
+            usize::try_from(from.saturating_sub(self.log.forgotten())).unwrap_or(usize::MAX);
         self.log.turns.get_mut(start..).unwrap_or(&mut [])
     }
 
@@ -229,19 +303,15 @@ where
 
     pub(super) fn clock_floor(&self) -> f64 {
         let now = self.session.as_ref().map_or(0., Session::now);
-        let committed = self
-            .timing
-            .arm
-            .last_arrival
-            .map_or(now, |last| last.max(now));
         self.queue
             .iter()
             .filter_map(|item| item.arrival.map(Arrival::ms))
-            .fold(committed, f64::max)
+            .chain(self.timing.arm.last_arrival)
+            .fold(now, f64::max)
     }
 
     /// Read the live clock, clamped only against the committed session clock.
-    pub(super) fn read_live_now(&mut self) -> Option<f64> {
+    pub fn read_live_now(&mut self) -> Option<f64> {
         let floor = self.session.as_ref().map_or(0., Session::now);
         let sample = self.timing.clock.as_mut()?();
         Some(clamp_clock(sample, floor))
@@ -256,16 +326,40 @@ where
     }
 
     pub(super) fn internal_arm(&mut self) -> Option<ArmedDeadline> {
-        let Some(time) = self.issued_deadline() else {
+        let Some(mut time) = self.issued_deadline() else {
             self.timing.arm.retire();
             return None;
         };
+        let frame_ms = self.log.frame_ms();
+        if frame_ms > 0. && self.frame_timer_due() {
+            time.at_ms -= frame_reach(frame_ms);
+            time.tolerance_ms = frame_ms;
+        }
         let construction = self.receiver.epoch.construction(self.view.scene.session());
         Some(ArmedDeadline {
             time,
             construction,
             owner: self.timing.arm.lease(),
         })
+    }
+
+    /// Whether a frame timer is the live session's first deadline.
+    fn frame_timer_due(&self) -> bool {
+        let session = self
+            .session
+            .as_ref()
+            .filter(|_| self.timing.clock.is_some());
+        let due = session.and_then(|session| session.due_for_clock(true));
+        matches!(due, Some((_, Due::Timer(index))) if self.plan.timers[index].frame)
+    }
+
+    /// An arm with a tolerance wakes on a frame of the display.
+    pub(super) fn meet_frame(&mut self, arm: Option<&ArmedDeadline>, at: f64, frame_ms: f64) {
+        if frame_ms > 0. && arm.is_some_and(|arm| arm.time.tolerance_ms > 0.) {
+            if let Some(session) = self.session.as_mut() {
+                session.meet_frame(at, frame_reach(frame_ms));
+            }
+        }
     }
 
     fn check_wake(&self, arm: &ArmedDeadline, end: f64) -> Result<(), Verdict> {
@@ -298,9 +392,11 @@ where
         self.queue.push_back(QueuedInput {
             arrival_ms: None,
             event: Event::Clock { by_ms: None },
-            #[cfg(exact_native)]
+            #[cfg(any(exact_native, exact_engine_development))]
             secure: false,
             captured: false,
+            #[cfg(exact_native)]
+            delivery: NativeDelivery::Ordinary,
             wake: Some((arm, now_ms)),
             arrival,
             order: PostedOrder::Arrival,
@@ -344,20 +440,18 @@ where
         verdict
     }
 
+    fn input_arrival(&self, at_ms: f64) -> Option<Arrival> {
+        let arrival = Arrival::try_from(at_ms).ok()?;
+        (at_ms <= MAX_CLOCK && at_ms >= self.clock_floor()).then_some(arrival)
+    }
+
     /// Post a new event with the host's reading on the selected session clock.
     pub fn post_at(&mut self, event: Event, at_ms: f64) -> Verdict {
         if matches!(self.timing.arm.mode, ClockMode::Plain | ClockMode::Disabled) {
             return Verdict::AppRefused;
         }
         self.sync_auth_fence();
-        if !at_ms.is_finite() || at_ms < 0. || at_ms > MAX_CLOCK {
-            return Verdict::AppRefused;
-        }
-        let floor = self.clock_floor();
-        if at_ms < floor {
-            return Verdict::AppRefused;
-        }
-        let Ok(arrival) = Arrival::try_from(at_ms) else {
+        let Some(arrival) = self.input_arrival(at_ms) else {
             return Verdict::AppRefused;
         };
         if let Some(refused) = self.refuse_posted(&event) {
@@ -381,10 +475,7 @@ where
         if matches!(self.timing.arm.mode, ClockMode::Plain | ClockMode::Disabled) {
             return Verdict::AppRefused;
         }
-        if !at_ms.is_finite() || at_ms < 0. || at_ms > MAX_CLOCK || at_ms < self.clock_floor() {
-            return Verdict::AppRefused;
-        }
-        let Ok(arrival) = Arrival::try_from(at_ms) else {
+        let Some(arrival) = self.input_arrival(at_ms) else {
             return Verdict::AppRefused;
         };
         self.queue_shown(identity, revision, generation, input.into(), Some(arrival))
@@ -440,21 +531,17 @@ where
         if let Some(refused) = self.refuse_posted(&event) {
             return Ok(refused);
         }
-        let (arrival, order) = if self.timing.clock.is_some() {
-            let floor_ms = self.clock_floor();
-            let floor = Arrival::try_from(floor_ms).ok();
-            match stamp {
-                None => (floor, PostedOrder::Untimed),
-                Some(s) if s.ms() > MAX_CLOCK => return Ok(Verdict::AppRefused),
-                Some(s) if s.ms() < floor_ms => (floor, PostedOrder::Worker(s.ms())),
-                Some(s) => (Some(s), PostedOrder::Arrival),
-            }
-        } else {
-            match stamp {
-                None => (None, PostedOrder::Untimed),
-                Some(s) if s.ms() > MAX_CLOCK => return Ok(Verdict::AppRefused),
-                Some(s) => (Some(s), PostedOrder::Arrival),
-            }
+        let floor = self.timing.clock.is_some().then(|| self.clock_floor());
+        let (arrival, order) = match stamp {
+            None => (
+                floor.and_then(|ms| Arrival::try_from(ms).ok()),
+                PostedOrder::Untimed,
+            ),
+            Some(s) if s.ms() > MAX_CLOCK => return Ok(Verdict::AppRefused),
+            Some(s) => match floor.filter(|&ms| s.ms() < ms) {
+                Some(ms) => (Arrival::try_from(ms).ok(), PostedOrder::Worker(s.ms())),
+                None => (Some(s), PostedOrder::Arrival),
+            },
         };
         Ok(self.push_input(event, false, false, arrival, order))
     }
@@ -470,7 +557,7 @@ where
         if self.queue.len() == QUEUE_BOUND {
             return Verdict::QueueFull;
         }
-        #[cfg(exact_native)]
+        #[cfg(any(exact_native, exact_engine_development))]
         let secure = _secure || self.secure(&event);
         let mut arrival_ms = None;
         if arrival.is_none()
@@ -483,7 +570,13 @@ where
                         let stamped = now.max(self.clock_floor());
                         arrival = Arrival::try_from(stamped).ok();
                     }
-                } else if DATA && self.links.data.is_some_and(|links| links.has_schedule()) {
+                } else if DATA
+                    && self
+                        .admitted
+                        .links()
+                        .data
+                        .is_some_and(|links| links.has_schedule())
+                {
                     arrival_ms = self.timing.clock.as_mut().map(|sample| sample());
                 }
             } else if self.timing.arm.last_arrival.is_some()
@@ -493,9 +586,15 @@ where
             }
         }
         self.queue.push_back(QueuedInput {
+            #[cfg(exact_native)]
+            delivery: if captured && self.finishes_live_control(&event) {
+                NativeDelivery::Finish
+            } else {
+                NativeDelivery::Ordinary
+            },
             arrival_ms,
             event,
-            #[cfg(exact_native)]
+            #[cfg(any(exact_native, exact_engine_development))]
             secure,
             captured,
             wake: None,
@@ -535,10 +634,7 @@ where
         if order == PostedOrder::Replay {
             let target = base.observed_ms().unwrap_or(base.ms());
             if let Some(session) = self.session.as_mut() {
-                let by = (target - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                advance_to(session, target);
                 session.set_change_key(Some(base.ms()));
             }
             return Verdict::Accepted;
@@ -578,13 +674,8 @@ where
     pub(super) fn finish_timed_arrival(&mut self, committed: bool) {
         let sample = self.timing.arm.turn_sample.take();
         if let Some(session) = self.session.as_mut() {
-            if committed {
-                if let Some(live) = sample {
-                    let by = (live - session.now()).max(0.);
-                    if by > 0. {
-                        let _ = session.advance(by);
-                    }
-                }
+            if let Some(live) = sample.filter(|_| committed) {
+                advance_to(session, live);
             }
             session.set_change_key(None);
         }

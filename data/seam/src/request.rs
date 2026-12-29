@@ -8,8 +8,10 @@
 //! The records build for every host, including WebAssembly.
 //! Each host converts its platform records at that boundary.
 
+use exact_grants::AppFilePart;
 use exact_num::text;
 use exact_plan::Value;
+use std::borrow::Cow;
 
 /// Maximum bytes in one portable host-work request or outcome.
 pub const MAX_HOST_WORK_BYTES: usize = 16 << 20;
@@ -19,11 +21,17 @@ pub const MAX_HOST_WORK_BYTES: usize = 16 << 20;
 /// that asks (LLP 1069.008 D3); neither may make an older I/O parser reject
 /// the otherwise independent filesystem, network, database, or secret grants.
 pub fn io_grants(spec: &str) -> String {
-    spec.lines()
-        .map(str::trim)
-        .filter(|line| !crate::grants::own(line) && !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::with_capacity(spec.len());
+    for line in spec.lines().map(str::trim) {
+        if line.is_empty() || crate::grants::own(line) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 /// A data source's answer: a value now, or a request for the host.
@@ -153,12 +161,11 @@ pub struct Request {
     /// `fetch(url, {exactStream, exactIdleTimeout})` and
     /// [`Request::idle_timeout`].
     pub idle_timeout_ms: Option<u32>,
-    /// The body is this app file's bytes (`app:/…`), read by the host when it
-    /// runs the request, under the `fs.read` grant, at most
-    /// [`MAX_BODY_FROM_BYTES`]: the bytes never cross the source. `body` is
-    /// then empty. Set by TypeScript's `fetch(url, {exactBodyFrom})` and
-    /// [`Request::body_from`] (LLP 1108 D6 R2).
-    pub body_from: Option<String>,
+    /// The body is this app file, or a part of it, read by the host while it
+    /// sends it, under the `fs.read` grant: the bytes never cross the source.
+    /// `body` is then empty. Set by [`Request::body_from`] and
+    /// [`Request::body_range`] (LLP 1108 D6 R2, LLP 1185.002 D4).
+    pub body_from: Option<AppFilePart>,
     /// A 2xx reply's body is written to this app file (`app:/…`) by the
     /// host as it arrives, under the `fs.write` grant, and never crosses the
     /// source: the [`Response`] then has an empty body and names the bytes
@@ -262,11 +269,8 @@ pub struct Retrying {
 /// `None` for a ticket that is not waiting.
 pub type RetryReader = std::sync::Arc<dyn Fn(u64) -> Option<Retrying> + Send + Sync>;
 
-/// The largest file [`Request::body_from`] sends: 64 MiB.
-pub const MAX_BODY_FROM_BYTES: u64 = 64 << 20;
-
 /// The longest [`Request::body_from`] or [`Request::body_to`] path, in bytes.
-pub const MAX_BODY_FROM_PATH: usize = 4096;
+pub const MAX_BODY_FROM_PATH: usize = exact_grants::MAX_APP_FILE_PATH;
 
 /// The most bytes [`Request::body_to`] writes, and its bound when the
 /// request names no `max_response_bytes`: 1 GiB. The body goes to disk as it
@@ -361,19 +365,21 @@ impl Request {
     /// no stream, socket, long poll or held request. One its answer lets go
     /// runs to its end (LLP 1146 D2): cancelling it would not undo it.
     pub fn has_effects(&self) -> bool {
-        let url = self.url.get(..8).unwrap_or(&self.url).to_ascii_lowercase();
-        (url.starts_with("http://") || url.starts_with("https://"))
-            && !matches!(
-                self.method.to_ascii_uppercase().as_str(),
-                "GET" | "HEAD" | "OPTIONS" | "TRACE"
-            )
-            && self.continuation.is_none()
+        let scheme = |prefix: &str| {
+            self.url
+                .get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        };
+        let safe = |m| self.method.eq_ignore_ascii_case(m);
+        self.continuation.is_none()
             && self.storage.is_none()
             && self.surface.is_none()
             && !self.stream
             && !self.socket
             && self.long_poll.is_none()
             && !self.is_held()
+            && (scheme("http://") || scheme("https://"))
+            && !(safe("GET") || safe("HEAD") || safe("OPTIONS") || safe("TRACE"))
     }
     /// Native ordered lane is mandatory for storage and continuations, even
     /// when an invalid HTTP annotation will cause their admission to refuse.
@@ -522,42 +528,31 @@ impl Request {
         {
             return Err("surface request combines multiple host-work kinds".into());
         }
-        let capability = match surface {
-            SurfaceRequest::Capture { name } => format!("surface.read {name}"),
-            SurfaceRequest::Restore { name, .. } => format!("surface.write {name}"),
+        let (prefix, name) = match surface {
+            SurfaceRequest::Capture { name } => ("surface.read ", name.as_str()),
+            SurfaceRequest::Restore { name, .. } => ("surface.write ", name.as_str()),
             // The app's own pixels need no grant; writing them needs
             // `fs.write`, which the host's write checks (LLP 1133.009 D10).
             SurfaceRequest::Canvas { path, .. } => {
                 return crate::canvas_capture::path_refusal(path).map_or(Ok(()), Err);
             }
         };
-        let admitted: Vec<_> = admitted
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        let effective: Vec<_> = self.grants.as_deref().map_or_else(
-            || admitted.clone(),
-            |scope| {
-                scope
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .collect()
-            },
-        );
-        if self.grants.is_some()
-            && effective
-                .iter()
-                .any(|line| !admitted.iter().any(|allowed| allowed == line))
-        {
-            return Err("surface request scope exceeds the app grants".into());
-        }
-        effective
-            .iter()
-            .any(|line| *line == capability)
-            .then_some(())
-            .ok_or_else(|| format!("outside the app's grants ({capability})"))
+        let has = |l: &str| l.strip_prefix(prefix) == Some(name);
+        let ok = match self.grants.as_deref() {
+            None => admitted.lines().any(|l| has(l.trim())),
+            Some(s) => {
+                let mut hit = false;
+                for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    if !admitted.lines().any(|a| a.trim() == l) {
+                        return Err("surface request scope exceeds the app grants".into());
+                    }
+                    hit |= has(l);
+                }
+                hit
+            }
+        };
+        ok.then_some(())
+            .ok_or_else(|| format!("outside the app's grants ({prefix}{name})"))
     }
 
     /// With a header.
@@ -676,26 +671,32 @@ impl Request {
             && !self.is_auth()
     }
 
-    /// With its body read from the app file `path` when the host runs it
-    /// (see [`Request::body_from`]): `fetch(url, {exactBodyFrom})`.
+    /// With its body read from the app file `path` while the host sends it
+    /// (see [`Request::body_from`]).
     pub fn body_from(mut self, path: impl Into<String>) -> Self {
-        self.body_from = Some(path.into());
+        self.body_from = Some(AppFilePart::whole(path));
+        self
+    }
+
+    /// Only the bytes from `start` up to `end`, or up to the end of the file,
+    /// of the app file [`Request::body_from`] named before.
+    pub fn body_range(mut self, start: u64, end: impl Into<Option<u64>>) -> Self {
+        if let Some(part) = &mut self.body_from {
+            (part.start, part.end) = (start, end.into());
+        }
         self
     }
 
     /// Why this request's [`Request::body_from`] is refused, if it is: a
-    /// path that is not `app:/`, a body beside it, a `GET` or `HEAD`, or work
-    /// that is not HTTP. The path's grant and the file are the host's to check.
-    pub fn body_from_refusal(&self) -> Option<&'static str> {
-        let path = self.body_from.as_deref()?;
-        let segments = path.get(5..).unwrap_or("").split('/');
-        if !path.starts_with("app:/") {
-            Some("exactBodyFrom must be an app:/ path")
-        } else if path.len() > MAX_BODY_FROM_PATH {
-            Some("exactBodyFrom: a path is at most 4096 bytes")
-        } else if path.contains('\0') || segments.into_iter().any(|s| s == "." || s == "..") {
-            Some("exactBodyFrom: an app:/ path has no . or .. segment")
-        } else if !self.body.is_empty() {
+    /// path that is not `app:/`, a range that ends before it starts, a body
+    /// beside it, a `GET` or `HEAD`, or work that is not HTTP. The path's
+    /// grant, the file and its size are the host's to check.
+    pub fn body_from_refusal(&self) -> Option<Cow<'static, str>> {
+        let part = self.body_from.as_ref()?;
+        if let Some(why) = part.refusal() {
+            return Some(why.into());
+        }
+        if !self.body.is_empty() {
             Some("fetch: a request has one body: body or exactBodyFrom")
         } else if self.stream
             && ["ws:", "wss:"].iter().any(|scheme| {
@@ -720,6 +721,7 @@ impl Request {
         } else {
             None
         }
+        .map(Cow::Borrowed)
     }
 
     /// With a 2xx reply's body written to the app file `path` (see
@@ -1129,10 +1131,15 @@ impl Outcome {
                     .nth(200)
                     .map_or(message.len(), |(i, _)| i);
                 let more = if cut < message.len() { "…" } else { "" };
-                // Variant names are ASCII: ASCII lowering is the whole
-                // lowering, and links no Unicode case tables.
-                let kind = format!("{kind:?}").to_ascii_lowercase();
-                format!("{kind}: {}{more}", &message[..cut])
+                let kind = match kind {
+                    FailureKind::Network => "network",
+                    FailureKind::Refused => "refused",
+                    FailureKind::Unsupported => "unsupported",
+                    FailureKind::Aborted => "aborted",
+                    FailureKind::Timeout => "timeout",
+                    FailureKind::NotFound => "notfound",
+                };
+                [kind, ": ", &message[..cut], more].concat()
             }
             Outcome::Storage(bytes) => text!("storage, {} bytes", bytes.len()),
             Outcome::Surface(SurfaceOutcome::Captured(bytes)) => {

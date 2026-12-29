@@ -255,6 +255,60 @@ fn an_intrinsic_scan_yields_while_skipping_soft_breaks() {
 }
 
 #[test]
+fn an_overflowing_atomic_yields_while_skipping_bidi_controls() {
+    let mut items = Items::default();
+    let count = 256;
+    for (index, width) in [(0, 50), (1, -10)] {
+        if index == 1 {
+            for _ in 0..count {
+                items.push_bidi_edge(UnicodeBidi::Isolate, Direction::Ltr, true, 1, 0);
+            }
+        }
+        items.push(
+            ItemKind::AtomicInline {
+                node: NodeKey {
+                    index,
+                    generation: 0,
+                },
+                width: LayoutUnit::from_raw(width * 64),
+                height: LayoutUnit::from_raw(6 * 64),
+                baseline: LayoutUnit::from_raw(6 * 64),
+                vertical_align: VerticalAlign::Baseline,
+                out_of_flow: false,
+            },
+            index as usize..index as usize + 1,
+            0,
+        );
+    }
+    let mut shaper = DeterministicShaper { em: 10. };
+    let p = Prepared::new(
+        &items,
+        &[TextStyle::default()],
+        Settings {
+            width: LayoutUnit::from_raw(40 * 64),
+            ..Default::default()
+        },
+        &mut shaper,
+    )
+    .unwrap();
+    let mut job = p.job();
+    let mut steps = 0;
+    let first = loop {
+        let step = job.next(&p, &mut shaper, None, &mut Budget::new(1));
+        if job.scan.is_some() {
+            steps += 1;
+            assert!(steps <= count + p.breaks.len(), "the scan restarted");
+        }
+        if let Poll::Ready(line) = step {
+            break line.unwrap();
+        }
+    };
+    assert!(steps >= count, "the controls were skipped in {steps} steps");
+    assert_eq!(first.atomics.len(), 2);
+    assert_eq!(p.layout(&mut shaper, None), [first]);
+}
+
+#[test]
 fn one_break_reads_one_place_to_find_the_following_separator() {
     for count in [1024, 8192] {
         let mut items = Items::plain("XX ");
@@ -309,5 +363,52 @@ fn one_break_reads_one_place_to_find_the_following_separator() {
         assert!(scan > 1);
         assert_eq!(line.bytes.end, 3);
         assert_eq!(line, p.layout(&mut shaper, None)[0]);
+    }
+}
+
+#[test]
+fn the_safety_flags_of_a_long_run_are_read_in_parts() {
+    use crate::shaping::SafeBits;
+    use core::future::Future;
+    let patterns: [fn(usize) -> bool; 6] = [
+        |_| true,
+        |_| false,
+        |i| i != 0,
+        |i| i < 128,
+        |i| i >= 130,
+        |i| i % 3 == 0,
+    ];
+    for flags in [1, 64, 65, 128, 200, 10_000] {
+        for clusters in [flags, flags + 1] {
+            for safe in patterns {
+                // The two lists each mark some of the unsafe clusters.
+                let marked =
+                    |half| -> Vec<bool> { (0..flags).map(|i| !safe(i) && i % 2 == half).collect() };
+                let (breaks, concats) = (marked(0), marked(1));
+                let arena = exact_layout::FragmentArena::default();
+                let mut work = crate::work::Work::scheduled(arena);
+                let read = SafeBits::from_run(Some(&breaks), Some(&concats), clusters, &mut work);
+                let mut read = core::pin::pin!(read);
+                let mut waits = 0;
+                let bits = loop {
+                    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+                    match read.as_mut().poll(&mut cx) {
+                        Poll::Ready(bits) => break bits,
+                        Poll::Pending => waits += 1,
+                    }
+                };
+                assert!(waits >= flags / 256, "{flags} flags read in {waits} waits");
+                for i in 0..clusters {
+                    let expected = i < flags && safe(i);
+                    assert_eq!(bits.is_safe(i), expected, "cluster {i} of {flags} flags");
+                }
+                if (0..flags).all(|i| !safe(i)) {
+                    assert_eq!(bits, SafeBits::AllUnsafe);
+                }
+                if clusters == flags && (0..flags).all(safe) {
+                    assert_eq!(bits, SafeBits::AllSafe);
+                }
+            }
+        }
     }
 }

@@ -1,15 +1,22 @@
 //! Development-only source locations beside a plan, never inside its bytes.
 //! @ref LLP 1035.005 D3; LLP 1035.002 D6.
 
-use crate::{sources::Sources, BakeError, CompileError, RelatedLocation};
+use crate::{share::skips_share, sources::Sources, BakeError, CompileError, RelatedLocation};
 use contract_lower::{CaptureSites, Declared, Origin, Sites};
 use contract_syntax::Span;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
+#[path = "admission_sites.rs"]
+mod admission_sites;
 #[path = "component_costs.rs"]
 mod component_costs;
+#[path = "component_locations.rs"]
+mod component_locations;
+#[path = "development_table.rs"]
+mod development_table;
 #[path = "omitted_sites.rs"]
 mod omitted_sites;
 #[path = "plan_map.rs"]
@@ -19,12 +26,34 @@ mod selection_sites;
 #[path = "style_sites.rs"]
 mod style_sites;
 
+pub(crate) use admission_sites::check_saved_host_support;
+pub use admission_sites::{binding_declarations, by_message, cache_only_image, unheeded_uses};
+pub use component_locations::ComponentLocations;
+pub use development_table::{DevelopmentLocation, DevelopmentTable};
+
 /// Whether an attribute writes paint rows alone (LLP 1122 D14): `set-row`
 /// edits one; a layout row, a prop or a handler is the author's. The source
 /// map marks a written row that is not (`layout`).
 pub fn paint_row(a: &contract_syntax::Attr) -> bool {
     let rows = contract_lower::tags::rows(a);
     !rows.is_empty() && !rows.iter().any(|r| r.affects_layout())
+}
+
+/// The name and the type of each argument, for every canvas that names a surface. A type that
+/// the compiler does not know is empty.
+pub type SurfaceCalls = BTreeMap<String, BTreeSet<Vec<(String, String)>>>;
+
+/// The table of the plan that a declaration belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Declaration {
+    /// A state, or the outcome of a mutation.
+    Slot,
+    /// A `derive`.
+    Derive,
+    /// A `resource`.
+    Resource,
+    /// An `action`.
+    Action,
 }
 
 /// Compiler-owned locations for plan nodes and named declarations.
@@ -34,12 +63,21 @@ pub fn paint_row(a: &contract_syntax::Attr) -> bool {
 pub struct SourceMap {
     // A compile carries space for the optional map even when it captures no sites.
     sites: std::sync::Arc<Sites>,
+    unpruned: Option<std::sync::Arc<(exact_plan::Plan, SourceMap)>>,
     sources: std::sync::Arc<Sources>,
     snapshot_input: Option<std::sync::Arc<(std::path::PathBuf, contract_syntax::File)>>,
     graph_base: std::sync::Arc<crate::sources::GraphBase>,
     event_streams: Result<Vec<(String, crate::EventStream)>, String>,
     wrote_notfound: bool,
-    collection: Option<Span>,
+    declared_modals: Vec<String>,
+    /// See [`contract_lower::walks_visits`].
+    pub(crate) walks_visits: bool,
+    collection: Option<std::sync::Arc<CollectionSites>>,
+}
+
+struct CollectionSites {
+    declaration: Span,
+    calls: Box<[Span]>,
 }
 
 /// The declarations and combined data plan for a publication build.
@@ -135,12 +173,21 @@ pub fn compile_path_mapped_inline(
     })
 }
 
+fn write_hex_bytes(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+}
+
 /// SHA-256 of the final encoded plan, matching the development envelope.
 pub fn plan_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    write_hex_bytes(&mut out, &digest);
+    out
 }
 
 /// Revision of the authored Contract files, in public path order.
@@ -158,31 +205,33 @@ pub fn contract_revision<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>
 
 /// Wire spelling for a Contract source graph revision on a mounted-site request.
 pub fn contract_revision_label(revision: &[u8; 32]) -> String {
-    format!(
-        "contract:{}",
-        revision
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    )
+    let mut out = String::with_capacity("contract:".len() + revision.len() * 2);
+    out.push_str("contract:");
+    write_hex_bytes(&mut out, revision);
+    out
 }
 
 impl SourceMap {
-    pub(crate) fn check_mouse_detail(&self, target: &str) -> Result<(), Vec<CompileError>> {
-        if let Some(span) = self.sites.mouse_detail {
-            if !matches!(target, "web" | "macos") {
-                return Err(vec![self.sources.resolve(contract_lower::LowerError {
-                    id: "mouse-detail-target",
-                    message: format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
-                    span,
-                }.into())]);
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn parts(&self) -> (&Sites, &Sources) {
         (&self.sites, &self.sources)
+    }
+
+    /// The packages that `app.json` lists and only the files of other targets use.
+    pub fn used_elsewhere(&self) -> &std::collections::BTreeSet<String> {
+        &self.sources.used_elsewhere
+    }
+
+    /// The full plan and its locations for target checks, when a literal
+    /// argument let the compiler omit an arm from the published plan.
+    pub fn unpruned(&self) -> Option<&(exact_plan::Plan, SourceMap)> {
+        self.unpruned.as_deref()
+    }
+
+    pub(crate) fn into_admission(self, plan: exact_plan::Plan) -> (exact_plan::Plan, Self) {
+        match self.unpruned {
+            Some(full) => std::sync::Arc::unwrap_or_clone(full),
+            None => (plan, self),
+        }
     }
 
     pub(crate) fn new(
@@ -199,7 +248,12 @@ impl SourceMap {
                     .is_some_and(|rows| rows.as_array().is_none_or(|rows| !rows.is_empty()))
             })
         });
-        if let Some(calls) = &mut sites.commands {
+        let mut unpruned = sites.unpruned.take();
+        let full = unpruned.as_deref_mut().map(|(_, sites)| sites);
+        for table in std::iter::once(&mut sites).chain(full) {
+            let Some(calls) = &mut table.commands else {
+                continue;
+            };
             for span in calls.values_mut() {
                 if let Some(source) = file.names.sources.get(span) {
                     *span = *source;
@@ -207,7 +261,15 @@ impl SourceMap {
             }
         }
         let graph_base = crate::sources::graph_base_from_compiled(&sources, root, &file);
-        Self {
+        let collection = file.collections().first().map(|declaration| {
+            std::sync::Arc::new(CollectionSites {
+                declaration: declaration.span,
+                calls: file.names.sources.values().copied().collect(),
+            })
+        });
+        let mut map = Self {
+            collection,
+            unpruned: None,
             sites: sites.into(),
             event_streams: sources.manifest.as_ref().map_or_else(
                 || Ok(Vec::new()),
@@ -215,18 +277,77 @@ impl SourceMap {
             ),
             sources: sources.into(),
             wrote_notfound: contract_syntax::implicit_notfound(&file),
-            collection: file
-                .collections()
-                .first()
-                .map(|declaration| declaration.span),
+            walks_visits: contract_lower::walks_visits(&file),
+            declared_modals: file
+                .routes
+                .iter()
+                .flat_map(|table| &table.rows)
+                .filter(|row| {
+                    row.presentation_written
+                        && matches!(row.presentation.as_deref(), Some("modal" | "inspector"))
+                })
+                .map(|row| row.name.clone())
+                .collect(),
             graph_base: std::sync::Arc::new(graph_base),
             snapshot_input: has_entries.then(|| std::sync::Arc::new((root.to_path_buf(), file))),
+        };
+        if let Some(full) = unpruned {
+            let (plan, sites) = *full;
+            let full_map = Self {
+                sites: sites.into(),
+                ..map.clone()
+            };
+            map.unpruned = Some((plan, full_map).into());
         }
+        map
     }
 
     /// The app directory the compiler used for the manifest and local resources.
     pub fn compiled_app_root(&self) -> &Path {
         &self.graph_base.app_root
+    }
+
+    /// Whether this program was compiled for a session that has neither a host nor a target. Its
+    /// `exactPage().platform` is `"web"`, but its `by platform` imports read the shared files.
+    pub fn hostless(&self) -> bool {
+        self.sources.hostless
+    }
+
+    /// The platform that this program runs as without its host.
+    pub fn tested(&self) -> Option<&str> {
+        self.sources.tested.as_deref()
+    }
+
+    /// A compiler session that compiles the app for the same session or host.
+    pub fn compiler(&self) -> crate::CompileSession {
+        match self.tested() {
+            Some(target) => crate::CompileSession::for_test(Some(target)),
+            None if self.hostless() => crate::CompileSession::for_target(None),
+            None => crate::CompileSession::new(),
+        }
+    }
+
+    /// Look up the declaration by the local name, independent of the import alias.
+    pub fn local_view(
+        &self,
+        package: &str,
+        name: &str,
+    ) -> Option<&crate::package_views::PackageView> {
+        let tag = exact_module_schema::local::view_tag(package, name);
+        self.sources
+            .views
+            .get(&tag)
+            .filter(|v| v.package == package)
+    }
+
+    /// Literal SVG image sources relative to the app, including missing files.
+    pub fn bundled_svg_images(&self) -> impl Iterator<Item = &Path> {
+        self.graph_base.images.paths(self.compiled_app_root())
+    }
+
+    /// A direct image source requires a drawable file when present.
+    pub fn is_direct_svg_image(&self, path: &Path) -> bool {
+        self.graph_base.images.direct(path)
     }
 
     /// Resolve the source graph from this compilation's already-loaded sources and design
@@ -297,6 +418,25 @@ impl SourceMap {
         self.event_streams.as_deref().map_err(String::as_str)
     }
 
+    /// Only a test keeps a TypeScript module between calls. The replay of an opened session and
+    /// the verifier's walk cannot restore one.
+    pub fn admit_hostless_calls(&self) -> Result<(), String> {
+        match self.admitted_manifest() {
+            Some((manifest, _)) if !manifest.data_actor().is_empty() => Err("app.json/dataActor cannot run in `exact open` or `exact verify`. Run `exact test`, or build the app with `exact build ios --sdk simulator` or `exact build macos`.".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The app files that `plan` can share on `host`, once that host delivers files.
+    /// Drag and upload grants are separate.
+    pub fn share_reads(&self, plan: &exact_plan::Plan, host: &str) -> exact_grants::GrantSet {
+        let mut calls = self.sites.share_files.keys();
+        let manifest = self.sources.manifest.as_ref();
+        manifest
+            .filter(|_| calls.any(|&call| !skips_share(plan, call, host, true)))
+            .map_or_else(Default::default, |m| crate::grants::share(m))
+    }
+
     /// The manifest selected for this compilation and its input bytes.
     pub fn admitted_manifest(&self) -> Option<(&crate::Manifest, &[u8])> {
         self.sources
@@ -311,14 +451,30 @@ impl SourceMap {
         self.wrote_notfound
     }
 
+    /// Routes written with `modal`, before stack normalization infers it from a column.
+    pub fn declared_modals(&self) -> &[String] {
+        &self.declared_modals
+    }
+
+    fn source_at(&self, span: Span) -> Option<(&Path, &str, Span)> {
+        let text = self.sources.texts.get(span.source_id as usize)?;
+        Some((self.sources.path(span), text, span))
+    }
+
     /// The declaration that selected the collection port, in its original source.
-    pub fn collection_source(&self) -> Option<(&std::path::Path, &str, Span)> {
-        let span = self.collection?;
-        Some((
-            self.sources.path(span),
-            self.sources.texts.get(span.source_id as usize)?.as_ref(),
-            span,
-        ))
+    pub fn collection_source(&self) -> Option<(&Path, &str, Span)> {
+        self.source_at(self.collection.as_ref()?.declaration)
+    }
+
+    /// The first authored call to `name` in a collection resource, fallback or send.
+    pub fn collection_call(&self, name: &str) -> Option<(&Path, &str, std::ops::Range<usize>)> {
+        let mut lines = Default::default();
+        self.collection.as_ref()?.calls.iter().find_map(|&span| {
+            let (file, text, _) = self.source_at(span)?;
+            let [start, end] = self.source_range(span, span, &mut lines).ok()?;
+            let range = start as usize..end as usize;
+            (text.get(range.clone())? == name).then_some((file, text, range))
+        })
     }
 
     /// The source files and their bytes as the compiler read them, in load order.
@@ -337,7 +493,7 @@ impl SourceMap {
             .map(|id| self.sources.paths()[id].as_path())
     }
 
-    /// Checked argument types of a surface call in this compilation's plan.
+    /// Checked argument types of a surface call in this compilation's plan, for a host's build.
     pub fn surface_signature(
         &self,
         surface: exact_plan::SurfacesId,
@@ -347,6 +503,26 @@ impl SourceMap {
             .as_ref()?
             .get(&surface.0)
             .map(Vec::as_slice)
+    }
+
+    /// The arguments that each canvas passes to its surface, for a host that builds the app's own
+    /// drawers (LLP 1009).
+    pub fn surface_calls(&self, plan: &exact_plan::Plan) -> SurfaceCalls {
+        const CANVAS: u8 = exact_kernel_style::NodeType::Canvas as u8;
+        let mut calls = SurfaceCalls::new();
+        let canvases = plan.nodes.iter().filter(|n| n.node_type == CANVAS);
+        for id in canvases.filter_map(|n| n.surface) {
+            let surface = plan.surface(id);
+            let types = self.surface_signature(id).unwrap_or_default();
+            let args = surface.args.iter().enumerate().map(|(index, arg)| {
+                let kind = types.get(index).map_or("", |ty| ty.word());
+                (plan.str(plan.surface_arg(arg).name).into(), kind.into())
+            });
+            let call = args.collect();
+            let name = plan.str(surface.name).to_owned();
+            calls.entry(name).or_default().insert(call);
+        }
+        calls
     }
 
     /// A producer compiled a verified copy of the app tree. Restore its original
@@ -431,12 +607,8 @@ impl SourceMap {
     }
 
     fn at(&self, out: &mut Vec<u8>, span: Span) {
-        Self::at_file(out, span, &self.sources.path(span).to_string_lossy());
-    }
-
-    fn at_file(out: &mut Vec<u8>, span: Span, file: &str) {
         out.extend_from_slice(b"\"file\":");
-        quote(out, file);
+        quote(out, &self.sources.path(span).to_string_lossy());
         write!(
             out,
             ",\"line\":{},\"col\":{},\"end_col\":{}",
@@ -505,12 +677,7 @@ impl SourceMap {
         (steps != lexical).then_some(steps)
     }
 
-    fn declarations(
-        &self,
-        out: &mut Vec<u8>,
-        declarations: &[Declared],
-        public: bool,
-    ) -> Result<(), String> {
+    fn declarations(&self, out: &mut Vec<u8>, declarations: &[Declared]) {
         out.push(b'{');
         for (i, declaration) in declarations.iter().enumerate() {
             if i != 0 {
@@ -518,11 +685,7 @@ impl SourceMap {
             }
             quote(out, &declaration.name);
             out.extend_from_slice(b":{");
-            if public {
-                Self::at_file(out, declaration.span, self.public_name(declaration.span)?);
-            } else {
-                self.at(out, declaration.span);
-            }
+            self.at(out, declaration.span);
             out.extend_from_slice(b",\"component\":");
             quote(
                 out,
@@ -534,7 +697,6 @@ impl SourceMap {
             out.push(b'}');
         }
         out.push(b'}');
-        Ok(())
     }
 
     /// The authored command or send source at an offset in this action's bytecode.
@@ -545,6 +707,17 @@ impl SourceMap {
     ) -> Option<(&std::path::Path, Span)> {
         let span = *self.sites.commands.as_ref()?.get(&(action, pc))?;
         Some((self.sources.path(span), span))
+    }
+
+    /// For each `showModal` and `close`, keyed as [`Self::command`]: a node of the component copy
+    /// whose action wrote it. A copy without a node of its own has no entry.
+    pub fn dialog_commands(
+        &self,
+    ) -> std::collections::BTreeMap<(exact_plan::ActionsId, usize), usize> {
+        let node = |instance| (self.sites.nodes.iter()).position(|node| node.instance == instance);
+        (self.sites.dialog_commands.iter())
+            .filter_map(|(&at, &instance)| Some((at, node(instance)?)))
+            .collect()
     }
 
     /// Authored tool names in the admission map, in plan order.
@@ -622,9 +795,80 @@ impl SourceMap {
         Some((self.sources.path(span), span))
     }
 
+    /// Resolve one admission site, falling back to the declaring node when
+    /// the attribute span is absent. Callers expand shared bindings and calls.
+    pub fn admission_source(
+        &self,
+        plan: &exact_plan::Plan,
+        site: exact_core_plan::AdmissionSite,
+    ) -> Option<(&Path, Span)> {
+        use exact_core_plan::AdmissionSite::*;
+        let (node, source) = match site {
+            NodeBinding(node, id) => {
+                let b = plan.binding(id);
+                (node, self.binding_source(node.0 as usize, b.kind, b.id))
+            }
+            Handler(node, id) => (
+                node,
+                self.handler_source(node.0 as usize, plan.handler(id).event),
+            ),
+            Node(node) => (node, None),
+            Resource(id) => return self.resource_source(id),
+            Action(id) => {
+                let span = self.sites.actions.get(id.0 as usize)?.span;
+                return Some((self.sources.path(span), span));
+            }
+            Binding(_) | ModuleSource(_) | Send(_) => return None,
+        };
+        source.or_else(|| {
+            self.node(node.0 as usize)
+                .map(|(file, (start, _))| (file, start))
+        })
+    }
+
+    /// Calls of a node's enclosing components, including uses of a shared body.
+    pub fn node_calls<'a>(
+        &'a self,
+        plan: &'a exact_plan::Plan,
+        node: usize,
+    ) -> impl Iterator<Item = (&'a Path, Span)> {
+        let mut site = self.sites.nodes.get(node).map(|n| n.instance);
+        let inline = std::iter::from_fn(move || {
+            let instance = &self.sites.instances[site? as usize];
+            site = instance.parent;
+            instance.span
+        });
+        let shared = self.node_component(node).into_iter().flat_map(move |def| {
+            self.sites
+                .component_uses
+                .iter()
+                .filter_map(move |&(span, id)| (plan.component_use(id).def == def).then_some(span))
+        });
+        inline
+            .chain(shared)
+            .map(|span| (self.sources.path(span), span))
+    }
+
     /// The shared definition holding the plan node, when its component was compiled once.
     pub fn node_component(&self, node: usize) -> Option<exact_plan::ComponentDefsId> {
         self.sites.nodes.get(node)?.component_def
+    }
+
+    /// The grouped layout or route header recorded for this development site.
+    pub fn presentation(&self, node: usize) -> Option<contract_lower::Presentation> {
+        self.sites.nodes.get(node)?.presentation
+    }
+
+    /// The compiler holds the public name and text even for a built-in component.
+    pub fn source_token(&self, span: Span) -> Option<(&str, &str)> {
+        let (_, text, _) = self.source_at(span)?;
+        let [a, b] = self
+            .source_range(span, span, &mut Default::default())
+            .ok()?;
+        Some((
+            self.public_name(span).ok()?,
+            text.get(a as usize..b as usize)?,
+        ))
     }
 
     /// The attribute that authored the plan node's base style row.
@@ -678,6 +922,14 @@ impl SourceMap {
             .filter(|node| node.button.as_ref().is_some_and(|b| b.migrate))
             .map(|node| (self.sources.path(node.span), node.span))
             .collect()
+    }
+
+    /// Buttons that lowering drew as a bare box, each with its reason.
+    pub(crate) fn bare_buttons(&self) -> impl Iterator<Item = (&Path, Span, &str)> {
+        self.sites.nodes.iter().filter_map(|node| {
+            let reason = node.button.as_ref()?.bare_reason.as_deref()?;
+            Some((self.sources.path(node.span), node.span, reason))
+        })
     }
 
     /// The authored declaration of a resource, including lifted component instances.
@@ -976,8 +1228,7 @@ impl SourceMap {
             }
             out.push(b']');
         }
-        self.write_declarations(&mut out, false)
-            .expect("the full map retains the compiler's paths");
+        self.write_declarations(&mut out);
         if !self.sites.component_uses.is_empty() {
             out.extend_from_slice(b",\"component_uses\":[");
             for (i, &(span, _)) in self.sites.component_uses.iter().enumerate() {
@@ -1000,30 +1251,35 @@ impl SourceMap {
         String::from_utf8(out).expect("JSON serialization is UTF-8")
     }
 
-    /// Only the declarations an engine's journal needs at open.
-    pub fn declarations_json(&self) -> Result<String, String> {
-        let mut out = vec![b'{'];
-        self.write_declarations(&mut out, true)?;
-        out.push(b'}');
-        Ok(String::from_utf8(out).expect("JSON serialization is UTF-8"))
+    /// Every slot, derive, resource and action of the plan: its kind and name, its public file and
+    /// its first token.
+    pub fn declaration_places(&self) -> Result<Vec<(Declaration, &str, &str, Span)>, String> {
+        let sites = &self.sites;
+        [
+            (Declaration::Slot, &sites.slots),
+            (Declaration::Derive, &sites.derives),
+            (Declaration::Resource, &sites.resources),
+            (Declaration::Action, &sites.actions),
+        ]
+        .into_iter()
+        .flat_map(|(kind, declared)| declared.iter().map(move |d| (kind, d)))
+        .map(|(kind, d)| Ok((kind, d.name.as_str(), self.public_name(d.span)?, d.span)))
+        .collect()
     }
 
-    fn write_declarations(&self, out: &mut Vec<u8>, public: bool) -> Result<(), String> {
+    fn write_declarations(&self, out: &mut Vec<u8>) {
         let sections = [
             ("slots", &self.sites.slots),
             ("derives", &self.sites.derives),
             ("resources", &self.sites.resources),
             ("actions", &self.sites.actions),
         ];
-        for (i, (kind, declarations)) in sections.into_iter().enumerate() {
-            if !public || i != 0 {
-                out.push(b',');
-            }
+        for (kind, declarations) in sections {
+            out.push(b',');
             quote(out, kind);
             out.push(b':');
-            self.declarations(out, declarations, public)?;
+            self.declarations(out, declarations);
         }
-        Ok(())
     }
 }
 
@@ -1031,117 +1287,6 @@ fn quote(out: &mut Vec<u8>, value: &str) {
     serde_json::to_writer(out, value).expect("writing JSON into a Vec cannot fail");
 }
 
-/// A development location, with byte offsets and one-based printed positions.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DevelopmentLocation {
-    /// The source's public identity.
-    pub path: String,
-    /// Byte offsets of the declaration's first token and past its last.
-    pub range: [u32; 2],
-    /// Line and column of each end: `[line, col, end_line, end_col]`.
-    pub position: [u32; 4],
-}
-/// Byte ranges for compiled uses, sharing one public path per source file.
-#[derive(Default)]
-pub struct ComponentLocations {
-    paths: Vec<std::path::PathBuf>,
-    ranges: Vec<UseLocation>,
-}
-
-type FileRange = (u32, [u32; 2]);
-
-struct UseLocation {
-    call: FileRange,
-    enclosing: Option<Box<[FileRange]>>,
-}
-
-impl ComponentLocations {
-    /// Read the public path and byte offsets of a compiled use.
-    pub fn get(&self, id: exact_plan::ComponentUsesId) -> Option<(&Path, [u32; 2])> {
-        let (file, range) = self.ranges.get(id.0 as usize)?.call;
-        Some((&self.paths[file as usize], range))
-    }
-
-    /// The authored extent of each compiled use, in use order.
-    pub fn calls(&self) -> impl Iterator<Item = (&Path, [u32; 2])> {
-        self.ranges.iter().map(|use_site| {
-            let (file, range) = use_site.call;
-            (self.paths[file as usize].as_path(), range)
-        })
-    }
-
-    /// The enclosing callers, innermost first, when the call has one authored expansion.
-    pub fn enclosing(
-        &self,
-        id: exact_plan::ComponentUsesId,
-    ) -> Option<impl Iterator<Item = (&Path, [u32; 2])>> {
-        let enclosing = self.ranges.get(id.0 as usize)?.enclosing.as_deref()?;
-        Some(
-            enclosing
-                .iter()
-                .map(|&(file, range)| (self.paths[file as usize].as_path(), range)),
-        )
-    }
-}
-
-/// One lookup for source-backed and delivered development sessions.
-pub struct DevelopmentTable {
-    plan_digest: [u8; 32],
-    entries: std::collections::BTreeMap<(u8, u64), DevelopmentLocation>,
-    contract_revision: Option<String>,
-}
-const COMPONENT_USE_SITE: u8 = 8;
-const CONTRACT_REVISION: u8 = 9;
-
-impl DevelopmentTable {
-    /// The plan identity validated when this table was read.
-    pub fn plan_digest(&self) -> [u8; 32] {
-        self.plan_digest
-    }
-
-    /// The location of plan node `id` (kind 0), write `id` (kind 1) or region `id` (kind 2).
-    pub fn get(&self, kind: u8, id: u64) -> Option<&DevelopmentLocation> {
-        self.entries.get(&(kind, id))
-    }
-
-    /// The Contract source revision captured by this development publication.
-    pub fn contract_revision(&self) -> Option<&str> {
-        self.contract_revision.as_deref()
-    }
-
-    /// Every node's authored site, in plan order.
-    pub fn node_locations(&self) -> impl Iterator<Item = (u64, &DevelopmentLocation)> {
-        self.entries
-            .range((0, 0)..(1, 0))
-            .map(|(&(_, id), location)| (id, location))
-    }
-
-    /// Where this use of a shared component body was authored.
-    pub fn component_use(&self, id: exact_plan::ComponentUsesId) -> Option<&DevelopmentLocation> {
-        self.get(COMPONENT_USE_SITE, id.0.into())
-    }
-    /// Nodes whose complete compiler extent contains this one-based source position.
-    /// The smallest containing extent wins; an enclosing view is not the producer
-    /// of a declaration's inner line. Expanded copies at that same extent all stay.
-    pub fn nodes_at(&self, path: &str, line: u32, col: u32) -> Vec<(u64, &DevelopmentLocation)> {
-        if line == 0 || col == 0 {
-            return Vec::new();
-        }
-        let matches: Vec<_> = self
-            .node_locations()
-            .filter_map(|(id, site)| {
-                let [first, left, last, right] = site.position;
-                (site.path == path && (first, left) <= (line, col) && (line, col) < (last, right))
-                    .then_some((id, site))
-            })
-            .collect();
-        let width = matches.iter().map(|(_, s)| s.range[1] - s.range[0]).min();
-        matches
-            .into_iter()
-            .filter(|(_, s)| Some(s.range[1] - s.range[0]) == width)
-            .collect()
-    }
-}
 pub(crate) fn public_path(path: &str) -> bool {
     let path = path.strip_prefix("exact:").unwrap_or(path);
     !path.is_empty()
@@ -1150,308 +1295,6 @@ pub(crate) fn public_path(path: &str) -> bool {
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != ".." && p != "~")
 }
-impl SourceMap {
-    /// Build XST version 1 with compiler-recorded public source identities.
-    pub fn development_table(
-        &self,
-        plan: &[u8],
-        _app: &std::path::Path,
-    ) -> Result<Vec<u8>, String> {
-        self.development_table_with_uses(plan, true)
-    }
-
-    /// Encode the ordinary development sites, optionally including the component call sites.
-    pub fn development_table_with_uses(&self, plan: &[u8], uses: bool) -> Result<Vec<u8>, String> {
-        self.encode_sites(plan, uses, true)
-    }
-
-    /// Encode declaration provenance for verification without caller or revision records.
-    pub fn verification_table(&self, plan: &[u8]) -> Result<Vec<u8>, String> {
-        self.encode_sites(plan, false, false)
-    }
-
-    fn encode_sites(&self, plan: &[u8], uses: bool, revision: bool) -> Result<Vec<u8>, String> {
-        let mut out = b"XST\x01".to_vec();
-        out.extend_from_slice(&Sha256::digest(plan));
-        let nodes = (0..self.sites.nodes.len()).map(|id| (0, id as u64));
-        let writes = self.sites.writes.iter().map(|(pc, _)| (1, *pc));
-        let regions = (0..self.sites.region_spans.len()).map(|id| (2, id as u64));
-        let count = if uses {
-            self.sites.component_uses.len()
-        } else {
-            0
-        };
-        let uses = (0..count).map(|id| (COMPONENT_USE_SITE, id as u64));
-        let styles = self.style_sites(plan)?;
-        let mut line_starts = std::collections::HashMap::<u32, Vec<usize>>::new();
-        let ordinary = nodes
-            .chain(writes)
-            .chain(regions)
-            .chain(uses)
-            .map(|(kind, id)| (kind, id, None));
-        for (kind, id, style) in
-            ordinary.chain(styles.into_iter().map(|(k, i, s, e)| (k, i, Some((s, e)))))
-        {
-            let (span, end) = if let Some(style) = style {
-                style
-            } else {
-                match kind {
-                    0 => self.node(id as usize),
-                    1 => self.write(id),
-                    COMPONENT_USE_SITE => {
-                        self.component_use(exact_plan::ComponentUsesId(id as u32))
-                    }
-                    _ => self.region(id as usize),
-                }
-                .ok_or("development sites: missing source range; rebuild the mapped plan")?
-                .1
-            };
-            let at = self.development_location(span, end, &mut line_starts)?;
-            out.push(kind);
-            out.extend_from_slice(&id.to_le_bytes());
-            out.extend_from_slice(
-                &u32::try_from(at.path.len())
-                    .map_err(|_| "development sites: path too long")?
-                    .to_le_bytes(),
-            );
-            out.extend_from_slice(at.path.as_bytes());
-            for n in at.range.into_iter().chain(at.position) {
-                out.extend_from_slice(&n.to_le_bytes());
-            }
-        }
-        if revision {
-            let files = self
-                .compiled_sources()
-                .enumerate()
-                .filter_map(|(i, (path, text))| {
-                    if path.extension().is_none_or(|ext| ext != "contract")
-                        || matches!(
-                            self.sources.origins[i],
-                            crate::Origin::Builtin | crate::Origin::Pinned(_)
-                        )
-                    {
-                        return None;
-                    }
-                    Some((self.sources.home(i)?, text))
-                });
-            out.push(CONTRACT_REVISION);
-            out.extend_from_slice(&contract_revision(files));
-        }
-        out.extend_from_slice(&Sha256::digest(&out));
-        Ok(out)
-    }
-    /// Whether lowering enabled caller capture, even when the plan has no uses.
-    pub fn captures_callers(&self) -> bool {
-        self.sites.captures_callers()
-    }
-
-    /// The number of caller extents captured during lowering.
-    pub fn component_use_count(&self) -> usize {
-        self.sites.component_uses.len()
-    }
-
-    /// The total caller records in the inline expansion and compiled use tables.
-    pub fn caller_record_count(&self) -> usize {
-        self.component_use_count()
-            + self
-                .sites
-                .instances
-                .iter()
-                .filter(|instance| instance.parent.is_some() && instance.span.is_some())
-                .count()
-    }
-
-    /// Translate caller extents before the compiler's sources are dropped.
-    pub fn component_locations(&self) -> Result<ComponentLocations, String> {
-        let mut table = ComponentLocations::default();
-        if self.sites.component_uses.is_empty() {
-            return Ok(table);
-        }
-        let instances = &self.sites.instances;
-        let mut expansions = std::collections::BTreeMap::new();
-        let mut callers = std::collections::HashMap::new();
-        for (index, instance) in instances.iter().enumerate() {
-            if instance.parent.is_some() {
-                callers
-                    .entry(instance.component.as_str())
-                    .and_modify(|caller| *caller = None)
-                    .or_insert(Some(index as u32));
-            }
-            if let Some(span) = instance.span {
-                expansions
-                    .entry(span)
-                    .and_modify(|parent| *parent = None)
-                    .or_insert(instance.parent);
-            }
-        }
-        let mut files = std::collections::HashMap::new();
-        let mut lines = Default::default();
-        let mut location = |span: Span, end: Span| -> Result<FileRange, String> {
-            let file = match files.entry(span.source_id) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let path = self.public_name(span)?;
-                    let index = table.paths.len() as u32;
-                    table.paths.push(path.into());
-                    *entry.insert(index)
-                }
-            };
-            let range = self.source_range(span, end, &mut lines)?;
-            Ok((file, range))
-        };
-        for &(span, _) in &self.sites.component_uses {
-            let call = location(span, self.end(span))?;
-            let enclosing = (|| {
-                let mut parent = expansions.get(&span).copied().flatten()?;
-                let mut enclosing = Vec::new();
-                // Only the app root ends the chain. A shared body's root joins
-                // its caller when exactly one instance mounts that component.
-                while parent != 0 {
-                    if enclosing.len() >= instances.len() {
-                        return None;
-                    }
-                    let mut instance = &instances[parent as usize];
-                    if instance.parent.is_none() {
-                        let caller = callers
-                            .get(instance.component.as_str())
-                            .copied()
-                            .flatten()?;
-                        instance = &instances[caller as usize];
-                    }
-                    let span = instance.span?;
-                    enclosing.push(location(span, self.end(span)).ok()?);
-                    parent = instance.parent?;
-                }
-                Some(enclosing.into_boxed_slice())
-            })();
-            table.ranges.push(UseLocation { call, enclosing });
-        }
-        Ok(table)
-    }
-
-    fn public_name(&self, span: Span) -> Result<&str, String> {
-        self.sources
-            .home(span.source_id as usize)
-            .filter(|p| public_path(p))
-            .ok_or_else(|| {
-                "development sites: source needs a public identity; name its package".into()
-            })
-    }
-
-    fn development_location(
-        &self,
-        span: Span,
-        end: Span,
-        line_starts: &mut std::collections::HashMap<u32, Vec<usize>>,
-    ) -> Result<DevelopmentLocation, String> {
-        Ok(DevelopmentLocation {
-            path: self.public_name(span)?.into(),
-            range: self.source_range(span, end, line_starts)?,
-            position: [span.line, span.col, end.line, end.end_col],
-        })
-    }
-
-    fn source_range(
-        &self,
-        span: Span,
-        end: Span,
-        line_starts: &mut std::collections::HashMap<u32, Vec<usize>>,
-    ) -> Result<[u32; 2], String> {
-        let text = &self.sources.texts[span.source_id as usize];
-        let starts = line_starts.entry(span.source_id).or_insert_with(|| {
-            std::iter::once(0)
-                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-                .collect()
-        });
-        let offset = |line: u32, col: u32| -> Result<u32, String> {
-            let start = starts
-                .get(
-                    line.checked_sub(1)
-                        .ok_or("development sites: invalid line")? as usize,
-                )
-                .ok_or("development sites: invalid line")?;
-            let at = start
-                .checked_add(
-                    col.checked_sub(1)
-                        .ok_or("development sites: invalid column")? as usize,
-                )
-                .filter(|at| *at <= text.len())
-                .ok_or("development sites: invalid offset")?;
-            u32::try_from(at).map_err(|_| "development sites: source exceeds u32 offsets".into())
-        };
-        Ok([offset(span.line, span.col)?, offset(end.line, end.end_col)?])
-    }
-
-    /// Validate before lookup; the reader needs neither a compiler nor source files.
-    #[inline(never)]
-    pub fn read_development_table(bytes: &[u8], plan: &[u8]) -> Result<DevelopmentTable, String> {
-        let invalid = "development sites: corrupt table; rebuild the development bundle";
-        if bytes.len() < 68 || &bytes[..4] != b"XST\x01" {
-            return Err(invalid.into());
-        }
-        let plan_digest: [u8; 32] = bytes[4..36].try_into().map_err(|_| invalid)?;
-        if plan_digest[..] != Sha256::digest(plan)[..] {
-            return Err(
-                "development sites: plan digest mismatch; rebuild the development bundle".into(),
-            );
-        }
-        let (mut input, checksum) = bytes.split_at(bytes.len() - 32);
-        if Sha256::digest(input)[..] != *checksum {
-            return Err(invalid.into());
-        }
-        input = &input[36..];
-        let mut entries = std::collections::BTreeMap::new();
-        fn take<'a>(input: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
-            let out = input.get(..n)?;
-            *input = &input[n..];
-            Some(out)
-        }
-        let read = |input: &mut &[u8]| -> Option<((u8, u64), DevelopmentLocation)> {
-            let kind = take(input, 1)?[0];
-            let id = u64::from_le_bytes(take(input, 8)?.try_into().ok()?);
-            let len = u32::from_le_bytes(take(input, 4)?.try_into().ok()?) as usize;
-            let path = std::str::from_utf8(take(input, len)?).ok()?.to_owned();
-            let mut n = [0; 6];
-            for value in &mut n {
-                *value = u32::from_le_bytes(take(input, 4)?.try_into().ok()?);
-            }
-            if kind > COMPONENT_USE_SITE
-                || !public_path(&path)
-                || n[0] > n[1]
-                || n[2..].contains(&0)
-                || (n[2], n[3]) > (n[4], n[5])
-            {
-                return None;
-            }
-            Some((
-                (kind, id),
-                DevelopmentLocation {
-                    path,
-                    range: [n[0], n[1]],
-                    position: [n[2], n[3], n[4], n[5]],
-                },
-            ))
-        };
-        let mut contract_revision = None;
-        while let Some(&kind) = input.first() {
-            if kind == CONTRACT_REVISION {
-                let revision = input[1..].try_into().map_err(|_| invalid)?;
-                contract_revision = Some(contract_revision_label(revision));
-                break;
-            }
-            let (key, site) = read(&mut input).ok_or(invalid)?;
-            if entries.insert(key, site).is_some() {
-                return Err(invalid.into());
-            }
-        }
-        Ok(DevelopmentTable {
-            plan_digest,
-            entries,
-            contract_revision,
-        })
-    }
-}
-
 #[cfg(test)]
 #[path = "map_tests.rs"]
 mod portable_tests;

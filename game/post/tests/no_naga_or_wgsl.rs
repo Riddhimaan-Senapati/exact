@@ -8,6 +8,7 @@ const WGSL_MARKERS: &[&str] = &[
     "var scene_filter: sampler",
     "post_srgb_to_linear",
     "post_linear_to_srgb",
+    "fn post_world_",
     "fn effect(colour: vec4f",
     "@group(1) @binding(0) var<storage, read> post_payloads",
 ];
@@ -61,14 +62,15 @@ fn seeded_binary_with_wgsl_source_is_refused() {
 }
 
 #[test]
+#[ignore = "hourly release build of a program with the post crate"]
 fn release_post_binary_links_zero_naga_and_zero_wgsl() {
     let post_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let game_dir = post_dir.parent().unwrap();
     let render_core_dir = game_dir.join("render-core");
-    let target_dir = game_dir.join("target/post-baked-probe");
-    // Keep the probe manifest and link map at stable paths inside the target dir so
-    // `CARGO_ENCODED_RUSTFLAGS` stays constant across runs instead of busting Cargo's
-    // dependency fingerprint on every process id.
+    let target_dir = game_dir
+        .join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
+        .join("post-baked-probe");
+    // A stable manifest and link map let Cargo reuse the probe across runs.
     let scratch = target_dir.join("probe-src");
     let src_dir = scratch.join("src");
     std::fs::create_dir_all(&src_dir).unwrap();
@@ -95,6 +97,10 @@ fn main() {
     lit.record_selections().unwrap();
     lit.add(post!(lit; builtins, AmbientOcclusion, Bloom));
     std::hint::black_box(lit.selections());
+    let mut filtered = Renderer::for_post(Default::default(), 1, 1);
+    filtered.record_selections().unwrap();
+    filtered.add(post!(lit; builtins, AmbientOcclusion, Bloom).scaled(80));
+    std::hint::black_box(filtered.selections());
     let mut scaled = Renderer::new(Default::default(), 1, 1);
     scaled.record_selections().unwrap();
     scaled.add(ScaledScene::default());
@@ -108,7 +114,7 @@ fn main() {
     #[cfg(not(target_os = "macos"))]
     let map_flag = format!("-Clink-arg=-Wl,-Map={}", map_path.display());
     // Pass `--cfg=exact_baked_shaders` across the graph via constant RUSTFLAGS so
-    // dependencies stay cached across runs, and pass the per-PID link-map flag only
+    // dependencies stay cached across runs, and pass the link-map flag only
     // to the final probe binary via `cargo rustc`.
     let output = std::process::Command::new("cargo")
         .env("CARGO_ENCODED_RUSTFLAGS", "--cfg=exact_baked_shaders")

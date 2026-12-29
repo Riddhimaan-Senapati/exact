@@ -25,11 +25,15 @@ pub enum AuthError {
     TokenTransport,
     TokenHttp(u16),
     InvalidTokenResponse,
+    UserInfoUnavailable,
+    InvalidUserInfo,
     ExpiredToken,
     GenerationExhausted,
     NoRefreshToken,
     /// The provider refused the grant itself, with an OAuth `invalid_grant` answer.
     InvalidGrant,
+    /// The provider refused the user name and password.
+    InvalidCredentials,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,11 +69,14 @@ impl AuthError {
             Self::TokenTransport => ("token_transport", "Check the token endpoint connection and try again.", true),
             Self::TokenHttp(429 | 500..) => ("token_http", "Check the token endpoint and retry the callback.", true),
             Self::TokenHttp(_) => ("token_http", "Check the token endpoint and start a new sign-in.", false),
+            Self::UserInfoUnavailable => ("userinfo_unavailable", "Check the UserInfo endpoint connection and try again.", true),
+            Self::InvalidUserInfo => ("invalid_userinfo", "Check that UserInfo accepts the API's access token and returns a matching sub. Check any issuer it supplies.", false),
             Self::InvalidTokenResponse => ("invalid_token_response", "Configure the token endpoint to return a bearer credential and its account identity.", false),
             Self::ExpiredToken => ("expired_token", "Sign in again to obtain an unexpired credential.", true),
             Self::GenerationExhausted => ("generation_exhausted", "Reopen the auth session.", false),
             Self::NoRefreshToken => ("no_refresh_token", "Sign in again: this login keeps no refresh token.", false),
             Self::InvalidGrant => ("invalid_grant", "Sign in again: the provider refused the grant.", false),
+            Self::InvalidCredentials => ("invalid_credentials", "Check the user name and password, then sign in again.", true),
         }
     }
 }

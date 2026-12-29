@@ -1,8 +1,20 @@
-use std::path::Path;
+use exact_static_web::ColdEntries;
+use std::path::{Path, PathBuf};
 
+#[path = "support/blur_redirects.rs"]
+mod blur_redirects;
+use blur_redirects::change_before_blur;
+#[path = "support/members.rs"]
+mod members;
+use members::{
+    gated_members, member_reader_failure, member_selector, stack_members, stack_visit_loop,
+    window_members,
+};
 #[path = "support/script_bytes.rs"]
 mod script_bytes;
-use script_bytes::{inline_script_sizes, script_failures};
+use script_bytes::{script_failures, script_sizes};
+
+const MANIFEST: (&str, &str) = ("app.json", include_str!("../../apps/hello/app.json"));
 
 fn publish(name: &str, source: &str, development: bool) -> exact_op::Envelope {
     publish_with(name, source, development, |_| {})
@@ -14,33 +26,72 @@ fn publish_with(
     development: bool,
     inspect: impl FnOnce(&Path),
 ) -> exact_op::Envelope {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        temp.path().join("app.json"),
-        include_str!("../../apps/hello/app.json"),
+    publish_files(
+        name,
+        source,
+        development,
+        &[MANIFEST],
+        ColdEntries::Automatic,
+        inspect,
     )
+}
+
+fn publish_files(
+    name: &str,
+    source: &str,
+    development: bool,
+    files: &[(&str, &str)],
+    entries: ColdEntries,
+    inspect: impl FnOnce(&Path),
+) -> exact_op::Envelope {
+    let dest = std::env::var_os("EXACT_TURN_CASES").map(PathBuf::from);
+    // Moving a complete site into the browser fixtures requires the same volume.
+    let temp = if let Some(dir) = &dest {
+        std::fs::create_dir_all(dir).unwrap();
+        tempfile::tempdir_in(dir)
+    } else {
+        tempfile::tempdir()
+    }
     .unwrap();
+    for (file, contents) in files {
+        std::fs::write(temp.path().join(file), contents).unwrap();
+    }
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
     let out = temp.path().join("site");
-    let result = exact_static_web::build(&exact_static_web::Build {
+    let build = exact_static_web::Build {
         app: temp.path().into(),
         out: out.clone(),
         development,
         fragment: None,
-    });
+    };
+    let result = exact_static_web::build_with_cold_entries(&build, entries);
     assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
     inspect(&out);
-    if let Some(dest) = std::env::var_os("EXACT_TURN_CASES") {
-        std::fs::create_dir_all(&dest).unwrap();
-        std::fs::copy(
-            out.join("index.html"),
-            Path::new(&dest).join(format!("{name}.html")),
-        )
-        .unwrap();
+    if let Some(dest) = dest {
+        std::fs::copy(out.join("index.html"), dest.join(format!("{name}.html"))).unwrap();
+        let regions = out.join("regions");
         if name.starts_with("member-request-")
-            || (name.starts_with("member-selector-") && out.join("regions").is_dir())
+            || name.starts_with("blur-") && (regions.is_dir() || out.join("assets").is_dir())
+            || !development && name.starts_with("member-selector-") && regions.is_dir()
         {
-            std::fs::rename(&out, Path::new(&dest).join(name)).unwrap();
+            std::fs::rename(&out, dest.join(name)).unwrap();
+        } else if regions.is_dir() {
+            // A stand-alone document still needs the external scripts that it names. The other
+            // documents of its site, which stay behind, can name more.
+            let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+            let own: Vec<_> = (std::fs::read_dir(regions).unwrap())
+                .map(|file| file.unwrap())
+                .filter(|file| html.contains(file.file_name().to_str().unwrap()))
+                .collect();
+            if !own.is_empty() {
+                let site = dest.join(name);
+                std::fs::create_dir(&site).unwrap();
+                std::fs::create_dir(site.join("regions")).unwrap();
+                for file in own {
+                    std::fs::rename(file.path(), site.join("regions").join(file.file_name()))
+                        .unwrap();
+                }
+            }
         }
     }
     result
@@ -91,7 +142,7 @@ fn covered_members_defer_baked_stack_views() {
         for (mode, dev) in [("release", false), ("dev", true)] {
             let name = format!("member-request-{name}-{mode}");
             publish_with(&name, source, dev, |out| {
-                let start = std::fs::read_to_string(out.join("index.html")).unwrap();
+                let start = script_bytes::activation::document(out, "index.html");
                 assert_eq!(start.contains("regionState={"), split && !dev, "{name}");
             });
         }
@@ -125,11 +176,31 @@ fn stateless_instance_cache_fixture_publishes() {
 
 #[test]
 fn enclosed_navigation_fixture_publishes() {
-    publish(
-        "enclosed",
-        include_str!("../../apps/web-fixture/navigation-shell/app.contract"),
-        true,
-    );
+    let mut tabs = include_str!("../../apps/web-fixture/navigation-shell/app.contract")
+        .replace("`${top(nav).id}`", "top(nav).url")
+        .replace(
+            "navigationKey=`${entry.id}`",
+            r#"navigationKey=entry.url navigationPresentation=(entry.name == "firstNote" ? "modal" : "")"#,
+        );
+    let split = "?folder: uint = 1 split width=96 minPane=80 maxPane=160 minWidth=320";
+    for (name, path) in [("first", "/"), ("second", "/second")] {
+        let tab = format!("tab {name} {path:?}");
+        let route = format!("{tab} {split}:\n    {name}Note \"/{name}/note\"");
+        tabs = tabs.replacen(&tab, &route, 1);
+    }
+    let app = format!("{tabs}          column navigationSplit=\"placeholder\"\n");
+    publish_with("enclosed", &app, true, |out| {
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains(r#"data-exact-visit="0""#));
+        assert!(html.contains(r#"data-exact-visit="1""#));
+        let modal = std::fs::read_to_string(out.join("first/note/index.html")).unwrap();
+        let list = modal.split_once(r#"data-exact-visit="0""#).unwrap().1;
+        let attrs = list.split_once('>').unwrap().0;
+        assert!(
+            attrs.contains("data-route-list") && attrs.contains(" inert"),
+            "{attrs}"
+        );
+    });
 }
 
 #[test]
@@ -152,6 +223,41 @@ fn covered_conditional_owner_fixture_publishes() {
     let from = "for id in (shown ? [0, 1] : [1]) key=id:\n                Editor(id=id)";
     assert_eq!(source.matches(from).count(), 1);
     covered_publications("covered-arm", &source.replace(from, "for id in [0, 1] key=id:\n                if id != 0 || shown:\n                  Editor(id=id)"));
+}
+
+/// Expanding a styled view must keep the split and leave no sheet tokens in its modules.
+#[test]
+fn literal_regions_survive_css_expansion() {
+    let source = concat!(
+        include_str!("commit-windows/handoff-literal/app.contract"),
+        "      text \"End\" height=1800\n      for entry in [\"One\", \"Two\"] key=entry:\n        text entry\n",
+    );
+    let site = publish_with("literal-css", source, false, |out| {
+        for module in std::fs::read_dir(out.join("regions")).expect("split literal routes") {
+            let script = std::fs::read(module.unwrap().path()).unwrap();
+            assert!(!script.contains(&0x1d));
+        }
+    });
+    assert!(site.result["regions"]["templates"]["detail"].is_string());
+}
+
+/// The app places the box, and the page still scrolls there.
+#[test]
+fn a_page_with_its_own_scroll_box_has_no_literal_regions() {
+    let source = include_str!("commit-windows/handoff-literal/app.contract");
+    for (name, own, split) in [
+        ("literal-page-box", "", true),
+        (
+            "literal-own-box",
+            " overflow-y=\"auto\" scroll-restoration=\"manual\"",
+            false,
+        ),
+    ] {
+        let source = format!("{source}      column height=40{own}:\n        text \"Own\"\n");
+        let site = publish_with(name, &source, false, |_| ());
+        let detail = &site.result["regions"]["templates"]["detail"];
+        assert_eq!(detail.is_string(), split, "{detail}");
+    }
 }
 
 #[test]
@@ -180,6 +286,310 @@ fn nested_focus_commit_fixture_publishes() {
     publish("focus", include_str!("fixtures/turn-focus.contract"), true);
 }
 
+const FORWARDED_FIELD: &str = r#"
+component Wrapper(onExit: action(), keyName: string):
+  view:
+    column:
+      Trigger(onExit=onExit, keyName=keyName)
+
+component Trigger(onExit: action(), keyName: string):
+  view:
+    column:
+      input blur=onExit aria-label="Redirect" testId=keyName
+"#;
+
+#[test]
+fn route_blur_fixtures_publish() {
+    covered_publications(
+        "blur-static",
+        r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+component App:
+  state count = 0
+  action leave:
+    count = count + 1
+    setScheme("light")
+  view:
+    column:
+      input blur=leave aria-label="Name" testId="name"
+      text `${count}` testId="count"
+"#,
+    );
+    let source = include_str!("fixtures/turn-blur.contract");
+    covered_publications("blur", source);
+    let whole = replace_fixture(source, "    showModal(\"notice\")\n", "");
+    let whole = replace_fixture(
+        &whole,
+        "  action pushDetail:",
+        "  state saved = nav\n  action pushDetail:\n    saved = nav",
+    );
+    let whole = replace_fixture(
+        &whole,
+        "    nav = select(nav, \"other\")",
+        "    nav = saved",
+    );
+    let whole = replace_fixture(
+        &whole,
+        "    detail \"/detail\"",
+        "    detail \"/detail\"\n    later \"/later\"",
+    );
+    let whole = replace_fixture(
+        &whole,
+        "  action previous:",
+        "  action later:\n    nav = push(nav, \"/later\")\n  action previous:",
+    );
+    let whole = replace_fixture(
+        &whole,
+        "      text top(nav).url",
+        r#"      button press=later testId="later":
+        text "Later"
+      text top(nav).url"#,
+    );
+    covered_publications("blur-whole", &whole);
+    let private = replace_fixture(source, "    showModal(\"notice\")\n", "");
+    let private = replace_fixture(
+        &private,
+        "      text top(nav).url",
+        r#"      input type="password" aria-label="Password"
+      for key in ["private-key"] key=key:
+        button press=pushDetail testId="inside":
+          text "Detail"
+      text top(nav).url"#,
+    );
+    publish("blur-private-release", &private, false);
+    blur_redirects::painted_leaves(source);
+    let viewport = replace_fixture(
+        source,
+        "component App:",
+        "type Window = { width: number }\ncomponent App:\n  resource viewport = exactViewport() as shape Window",
+    );
+    let viewport = replace_fixture(
+        &viewport,
+        "      text top(nav).url",
+        "      text `${viewport.width}` testId=\"width\"\n      text top(nav).url",
+    );
+    covered_publications("blur-viewport", &viewport);
+    let redirect = "    nav = select(nav, \"other\")\n";
+    let fragment = replace_fixture(source, redirect, "    nav = go(nav, \"/#summary\")\n");
+    let fragment = replace_fixture(
+        &fragment,
+        "            text e.name",
+        "            text e.fragment testId=`fragment-${e.name}`\n            text e.name",
+    );
+    covered_publications("blur-frag", &fragment);
+    blur_redirects::publish_redirects(source, redirect);
+    let effects = "    send reply = storeDraft(\"redirect\")\n    showModal(\"notice\")\n";
+    assert_eq!(source.matches(redirect).count(), 1);
+    assert_eq!(source.matches(effects).count(), 1);
+    let dialog = replace_fixture(
+        &source.replace(redirect, ""),
+        "  action receive:",
+        "  action showOther:\n    showModal(\"second\")\n  action receive:",
+    );
+    let dialog = replace_fixture(
+        &dialog,
+        r#"      dialog id="notice""#,
+        r#"      button press=showOther testId="second-open":
+        text "Open second"
+      dialog id="second" aria-label="Second" testId="second":
+        input focus=receive autofocus=true aria-label="Ordinary" testId="second-field"
+      dialog id="notice""#,
+    );
+    covered_publications("blur-dialog", &dialog);
+    let button = replace_fixture(&dialog, "    showModal(\"notice\")\n", "");
+    covered_publications("blur-button", &button);
+    // Two uses keep the callback in the component frame instead of inlining it.
+    let forwarded = replace_fixture(
+        &dialog,
+        r#"      input blur=redirect aria-label="Redirect" testId="modal-blur""#,
+        r#"      Wrapper(onExit=redirect, keyName="modal-blur")
+      Wrapper(onExit=receive, keyName="quiet-blur")"#,
+    ) + FORWARDED_FIELD;
+    covered_publications("blur-forwarded", &forwarded);
+    let (plain, _) = source
+        .split_once("      for t in nav.tabs key=t.name:")
+        .unwrap();
+    publish("blur-plain", plain, true);
+    publish_with("blur-plain-release", plain, false, |out| {
+        let modules = std::fs::read_dir(out.join("regions")).unwrap();
+        for module in modules {
+            let path = module.unwrap().path();
+            let source = std::fs::read_to_string(&path).unwrap();
+            for unused in [
+                "turn.receive=",
+                "turn.waits",
+                "function regionWait(",
+                "/*split-blur{*/",
+            ] {
+                assert!(!source.contains(unused), "{unused} in {}", path.display());
+            }
+        }
+    });
+    covered_publications("blur-edit", &change_before_blur(source));
+    covered_publications("blur-plain-edit", &change_before_blur(plain));
+    let (_, editor) = source.split_once("component Editor:").unwrap();
+    let instances = format!(
+        "{plain}      for id in [0, 1] key=id:\n        Editor(id=id)\ncomponent Editor:{editor}"
+    );
+    covered_publications("blur-instance", &instances);
+    let pop = source
+        .replace(redirect, "    nav = back(nav)\n")
+        .replace(effects, "");
+    covered_publications("blur-pop", &pop);
+    let shell = replace_fixture(
+        source,
+        "  action pushDetail:",
+        "  action follow(url: string):\n    nav = go(nav, url)\n  action pushDetail:",
+    );
+    let shell = replace_fixture(
+        &shell,
+        "main navigationKey=",
+        "main navigate=follow navigationKey=",
+    );
+    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST.1).unwrap();
+    manifest["web_routes"] = serde_json::json!({"client_shell": true});
+    covered_files("blur-shell", &shell, &[("app.json", &manifest.to_string())]);
+    let link = replace_fixture(
+        &source.replace(redirect, "    nav = back(nav)\n"),
+        "      text top(nav).url",
+        r#"      link href="/detail" testId="link":
+        text "Follow"
+      text top(nav).url"#,
+    );
+    covered_publications("blur-link", &link);
+    let timed = replace_fixture(
+        &source.replace(effects, ""),
+        "  state blurred = 0",
+        "  state blurred = 0\n  state ticks = 0",
+    );
+    let timed = replace_fixture(
+        &timed,
+        "  view:\n    main",
+        "  action count:\n    ticks = ticks + 1\n  task countLater when blurred > 0:\n    after(300, count)\n  view:\n    main",
+    );
+    let timed = replace_fixture(
+        &timed,
+        "      text top(nav).url",
+        "      text `${ticks}` testId=\"ticks\"\n      text top(nav).url",
+    );
+    covered_publications("blur-timer", &timed);
+    let computed = replace_fixture(&timed, "after(300, count)", "after(blurred * 300, count)");
+    covered_publications("blur-delay", &computed);
+    let scheme = replace_fixture(source, effects, "    setScheme(\"dark\")\n");
+    let scheme = replace_fixture(
+        &scheme,
+        "  action pushDetail:\n",
+        "  action pushDetail:\n    setScheme(\"light\")\n",
+    );
+    let scheme = replace_fixture(
+        &scheme,
+        "      input blur=redirect",
+        "      input blur=receive aria-label=\"Keep\" testId=\"keep-blur\"\n      input blur=redirect",
+    );
+    covered_publications("blur-scheme", &scheme);
+    let mode = replace_fixture(source, effects, "    setMode(\"density\", \"roomy\")\n");
+    let mode = replace_fixture(
+        &mode,
+        "      text top(nav).url",
+        r#"      column gap="space" testId="reader":
+        text "Spacing"
+      text top(nav).url"#,
+    );
+    let design = include_str!("fixtures/mode-viewport/app.forma");
+    covered_files("blur-mode", &mode, &[MANIFEST, ("app.forma", design)]);
+    let axes = replace_fixture(
+        &mode,
+        "  action pushDetail:\n",
+        "  action pushDetail:\n    setMode(\"tone\", \"strong\")\n",
+    );
+    let axes = replace_fixture(
+        &axes,
+        "      text top(nav).url",
+        r#"      column -exact-mode=(blurred == 1 ? "density=compact" : "density=roomy") gap="space" testId="pin"
+      text top(nav).url"#,
+    );
+    let tone = replace_fixture(design, "axes\n", "axes\n  tone = soft | strong\n");
+    covered_files("blur-mode-axes", &axes, &[MANIFEST, ("app.forma", &tone)]);
+    let module = replace_fixture(
+        source,
+        "  state blurred = 0",
+        r#"  state blurred = 0
+  state wanted = false
+  state query = "answer"
+  resource result = message(query) when wanted as shape string else empty()
+  action changeQuery:
+    query = "latest"
+  action cancelQuery:
+    wanted = false"#,
+    );
+    let module = replace_fixture(
+        &module,
+        "  action pushDetail:\n",
+        "  action pushDetail:\n    wanted = true\n",
+    );
+    let module = replace_fixture(
+        &module,
+        "      text top(nav).url",
+        r#"      input blur=changeQuery aria-label="Change" testId="change-blur"
+      input blur=cancelQuery aria-label="Cancel" testId="cancel-blur"
+      text result testId="answer"
+      text top(nav).url"#,
+    );
+    let message = r#"export async function message(key: string): Promise<string> { return key + " received"; }"#;
+    covered_files("blur-module", &module, &[MANIFEST, ("app.ts", message)]);
+    let persisted = replace_fixture(
+        source,
+        "  state blurred = 0",
+        "  state pushed = 0 persist\n  state blurred = 0 persist",
+    );
+    let persisted = replace_fixture(
+        &persisted,
+        "    nav = push(nav,",
+        "    pushed = pushed + 1\n    nav = push(nav,",
+    );
+    let persisted = replace_fixture(
+        &persisted,
+        "      text top(nav).url",
+        "      text `${pushed}` testId=\"pushed\"\n      text top(nav).url",
+    );
+    covered_publications("blur-persist", &persisted);
+}
+
+#[test]
+fn split_routes_follow_field_action_arguments() {
+    let storefront = include_str!("fixtures/storefront/app.contract");
+    let fields = replace_fixture(
+        storefront,
+        r#"    column navigationKey="main" navigate=goTo:"#,
+        r#"    column navigationKey="main" navigate=goTo:
+      text top(nav).url testId="route"
+      Wrapper(onExit=leave, keyName="first")
+      Wrapper(onExit=leave, keyName="second")"#,
+    ) + FORWARDED_FIELD;
+    for (case, action, split) in [
+        ("control", "zero = 1", true),
+        ("redir", r#"nav = go(nav, "/")"#, false),
+        ("nested", r#"nav = go(nav, "/catering")"#, false),
+    ] {
+        let source = replace_fixture(
+            &fields,
+            "  view:\n    column navigationKey=\"main\"",
+            &format!("  state zero = 0\n  action leave:\n    {action}\n  view:\n    column navigationKey=\"main\""),
+        );
+        publish_with(&format!("blur-tx-{case}"), &source, false, |out| {
+            let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+            assert_eq!(home.contains("verifiedRegion"), split, "{case}");
+        });
+    }
+}
+
+#[test]
+fn deferred_navigation_blur_fixture_publishes() {
+    blur_redirects::deferred_fields(include_str!("fixtures/storefront/app.contract"));
+}
+
 #[test]
 fn signed_zero_cache_fixture_publishes() {
     publish("zero", include_str!("fixtures/turn-zero.contract"), true);
@@ -204,8 +614,20 @@ fn covered_nested_owner_fixture_publishes() {
 }
 
 fn covered_publications(name: &str, source: &str) {
-    publish(name, source, true);
-    publish(&format!("{name}-release"), source, false);
+    covered_files(name, source, &[MANIFEST]);
+}
+
+fn covered_files(name: &str, source: &str, files: &[(&str, &str)]) {
+    for (suffix, dev) in [("", true), ("-release", false)] {
+        publish_files(
+            &format!("{name}{suffix}"),
+            source,
+            dev,
+            files,
+            ColdEntries::Automatic,
+            |_| {},
+        );
+    }
 }
 
 #[test]
@@ -320,7 +742,7 @@ component App:
             ("covered-literal-outlet", mismatched.as_str(), true),
         ] {
             publish_with(name, source, development, |out| {
-                let document = std::fs::read_to_string(out.join("index.html")).unwrap();
+                let document = script_bytes::activation::document(out, "index.html");
                 assert!(
                     document.contains("function kept("),
                     "the binding graph must be selected"
@@ -493,14 +915,11 @@ fn covered_members_fixture_publishes() {
     let mut ratchet: RedoScriptRatchet =
         toml::from_str(include_str!("../ratchets/route_redo_scripts.toml")).unwrap();
     let mut document_failures = Vec::new();
-    let mut check = |name: &str, source: &str, development, digest| {
-        let site = publish_with(name, source, development, |out| {
-            failures.extend(ratchet.check(name, &out.join("index.html")));
-        });
-        if digest {
-            failures.extend(covered_fallback_digest(name, &site));
-        }
-        site
+    let mut check = |name: &str, source: &str, development| {
+        publish_with(name, source, development, |out| {
+            failures.extend(ratchet.check(name, out, "index.html"));
+            failures.extend(member_reader_failure(name, out));
+        })
     };
     for development in [false, true] {
         let mode = if development { "dev" } else { "release" };
@@ -556,7 +975,7 @@ fn covered_members_fixture_publishes() {
             ),
             ("member-ordinary-panels", panels.clone()),
         ] {
-            check(&format!("{name}-{mode}"), &fixture, development, true);
+            check(&format!("{name}-{mode}"), &fixture, development);
         }
         for (name, fixture) in [
             ("members", source),
@@ -569,7 +988,7 @@ fn covered_members_fixture_publishes() {
             ("member-request", request),
             ("member-request-group", &request_group),
         ] {
-            check(&format!("{name}-{mode}"), fixture, development, false);
+            check(&format!("{name}-{mode}"), fixture, development);
         }
         let owned = include_str!("fixtures/covered-owned-version.contract");
         for rows in [8, 64] {
@@ -577,27 +996,27 @@ fn covered_members_fixture_publishes() {
                 &format!("member-owned-version-{rows}-{mode}"),
                 &replace_fixture(owned, "range(8)", &format!("range({rows})")),
                 development,
-                false,
             );
         }
         // Brotli document ceilings include mount admission and refusal settlement, and
         // the single control writer the bound search field links (LLP 1172.011.000 §7).
+        // The queue for early presses and edits (§9) is part of each release limit.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 13448, 21321),
-            ("member-shared-window", &shared_window, 15367, 23390),
-            ("member-shared-scroller", &shared_scroller, 14453, 22303), // Task placement adds 12 Brotli bytes.
+            ("member-shared", shared, 14068, 21321),
+            ("member-shared-window", &shared_window, 16384, 23390),
+            ("member-shared-scroller", &shared_scroller, 15274, 22303), // Task placement adds 12 Brotli bytes.
             // Only the held field listens for its release: +5 development.
-            ("member-shared-equal", &shared_equal, 13443, 21327),
+            ("member-shared-equal", &shared_equal, 14035, 21327),
             (
                 "member-routed",
                 routed,
-                13530, // Visit slots retain their accepted values and roll back edited cells.
+                14173, // Visit slots retain their accepted values and roll back edited cells.
                 21404,
             ),
             ("member-selector-3", &small_selector, 10367, 17753),
             ("member-selector-12", &large_selector, 11081, 19032),
         ] {
-            let site = check(&format!("{name}-{mode}"), source, development, false);
+            let site = check(&format!("{name}-{mode}"), source, development);
             let document = site.result["files"]
                 .as_array()
                 .unwrap()
@@ -623,12 +1042,11 @@ fn covered_members_fixture_publishes() {
                 &format!("member-gates-{gates}-{mode}"),
                 &gated_members(gates),
                 development,
-                false,
             );
         }
     }
     member_vector_fixtures_publish(|name, source, development| {
-        check(name, source, development, false);
+        check(name, source, development);
     });
 
     for (app, documents) in [
@@ -657,7 +1075,7 @@ fn covered_members_fixture_publishes() {
             });
             assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
             for file in documents {
-                failures.extend(ratchet.check(&format!("{app}/{file}-{profile}"), &out.join(file)));
+                failures.extend(ratchet.check(&format!("{app}/{file}-{profile}"), &out, file));
             }
         }
     }
@@ -674,6 +1092,92 @@ fn covered_members_fixture_publishes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The document with a fixed name for each module. A name is a digest of the module: its letters,
+/// and the place they give it in the import map, move the Brotli size of the scripts that list it.
+/// The fixed names follow the order in which the document uses the modules outside that map.
+fn with_fixed_module_names(root: &Path, file: &str) -> String {
+    let mut html = script_bytes::activation::document(root, file);
+    let map = html.find("importmap").unwrap_or(html.len());
+    let end = map + html[map..].find("</script>").unwrap_or(0);
+    let scripts = format!("{}{}", &html[..map], &html[end..]);
+    let mut modules: Vec<_> = std::fs::read_dir(root.join("regions"))
+        .into_iter()
+        .flatten()
+        .filter_map(|module| {
+            let name = module.unwrap().file_name().into_string().unwrap();
+            let name = name.strip_suffix(".js")?.to_owned();
+            // The integrity of a module spells the same digest in the other base64 alphabet.
+            let integrity = name.replace('-', "+").replace('_', "/");
+            let place = |text: &str| text.find(&name).or_else(|| text.find(&integrity));
+            place(&html)?;
+            let used = place(&scripts).unwrap_or(usize::MAX);
+            Some((used, name, integrity))
+        })
+        .collect();
+    modules.sort();
+    for (index, (_, name, integrity)) in modules.iter().enumerate() {
+        let fixed = fixed_name(index, name.len());
+        html = html.replace(name, &fixed).replace(integrity, &fixed);
+    }
+    with_sorted_integrity(html)
+}
+
+fn with_sorted_integrity(mut html: String) -> String {
+    const START: &str = "\"integrity\":{";
+    if let Some(start) = html.find(START).map(|at| at + START.len()) {
+        let end = start + html[start..].find('}').unwrap();
+        let mut entries: Vec<_> = html[start..end].split(',').collect();
+        entries.sort_unstable();
+        html.replace_range(start..end, &entries.join(","));
+    }
+    html
+}
+
+fn fixed_name(index: usize, len: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = (0..).flat_map(|part| Sha256::digest(format!("{index} {part}")));
+    bytes
+        .map(char::from)
+        .filter(char::is_ascii_alphanumeric)
+        .take(len)
+        .collect()
+}
+
+#[test]
+fn seeded_module_costs_its_name_in_a_documents_scripts() {
+    let site = tempfile::tempdir().unwrap();
+    std::fs::create_dir(site.path().join("regions")).unwrap();
+    // The script uses the modules in the order given; the map lists them by name, as a build does.
+    let document = |modules: &[char], script_first: bool| {
+        let names: Vec<_> = modules.iter().map(|m| m.to_string().repeat(43)).collect();
+        for name in &names {
+            std::fs::write(site.path().join(format!("regions/{name}.js")), "").unwrap();
+        }
+        let entry = |name: &String| format!("\"/regions/{name}.js\":\"sha256-{name}=\"");
+        let mut map: Vec<_> = names.iter().map(entry).collect();
+        map.sort();
+        let map = format!(
+            "<script type=\"importmap\">{{\"integrity\":{{{}}}}}</script>",
+            map.join(",")
+        );
+        let script = format!("<script>{}</script>", names.join(";first;"));
+        let html = if script_first {
+            [script, map]
+        } else {
+            [map, script]
+        };
+        std::fs::write(site.path().join("index.html"), html.concat()).unwrap();
+        with_fixed_module_names(site.path(), "index.html")
+    };
+    for script_first in [false, true] {
+        let two = document(&['a', 'b'], script_first);
+        assert_eq!(two, document(&['c', 'd'], script_first));
+        assert_eq!(two, document(&['b', 'a'], script_first));
+        let three = document(&['a', 'b', 'e'], script_first);
+        assert!(script_sizes(&three)[0] > script_sizes(&two)[0] + 20);
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct RedoScriptRatchet {
     route_redo_scripts: ScriptLimits,
@@ -687,7 +1191,7 @@ struct ScriptLimits {
 }
 
 impl RedoScriptRatchet {
-    fn check(&mut self, name: &str, document: &Path) -> Vec<String> {
+    fn check(&mut self, name: &str, root: &Path, file: &str) -> Vec<String> {
         let limits = &mut self.route_redo_scripts;
         let Some(base) = limits.base.remove(name) else {
             return vec![format!("{name} has no script baseline")];
@@ -697,12 +1201,12 @@ impl RedoScriptRatchet {
             .remove(name)
             .or_else(|| limits.release_ceilings.remove(name))
             .unwrap_or_else(|| base.iter().map(|bytes| bytes + 130).collect());
-        let sizes = inline_script_sizes(document);
+        let sizes = script_sizes(&with_fixed_module_names(root, file));
         if matches!(
             name,
             "member-selector-12-release" | "member-selector-distinct-16-release"
         ) {
-            let html = std::fs::read_to_string(document).unwrap();
+            let html = std::fs::read_to_string(root.join(file)).unwrap();
             assert!(
                 split_boot(&html),
                 "{name} needs one import map and one boot"
@@ -805,31 +1309,6 @@ fn member_vector_fixtures_publish(mut publish: impl FnMut(&str, &str, bool)) {
     }
 }
 
-fn covered_fallback_digest(name: &str, site: &exact_op::Envelope) -> Option<String> {
-    let filename = format!("{name}.html");
-    let expected = include_str!("fixtures/covered-fallback.sha256")
-        .lines()
-        .filter_map(|line| line.split_once("  "))
-        .find_map(|(digest, file)| (file == filename).then_some(digest))
-        .unwrap();
-    let artifact = site
-        .artifacts
-        .iter()
-        .filter(|file| {
-            Path::new(&file.path)
-                .file_name()
-                .is_some_and(|name| name == "index.html")
-        })
-        .min_by_key(|file| file.path.len())
-        .unwrap();
-    (artifact.revision != expected).then(|| {
-        format!(
-            "{name}: digest {} differs from the recorded membership publication {expected}",
-            artifact.revision
-        )
-    })
-}
-
 #[test]
 fn distinct_member_version_references_are_linear() {
     let mut failures = Vec::new();
@@ -841,7 +1320,7 @@ fn distinct_member_version_references_are_linear() {
                 &member_selector(gates, true),
                 development,
                 |out| {
-                    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+                    let html = script_bytes::activation::document(out, "index.html");
                     // A large route table can move the reader into an imported region.
                     let mut scripts = String::new();
                     for import in html.split("import(\"regions/").skip(1) {
@@ -938,164 +1417,6 @@ fn gate_references(reader: &str) -> usize {
         .filter_map(|word| word.strip_prefix('s')?.parse::<usize>().ok())
         .filter(|&slot| slot != 0)
         .count()
-}
-
-fn member_selector(arms: usize, distinct: bool) -> String {
-    use std::fmt::Write;
-    let mut source = String::from("routes nav:\n  tab zhome \"/\"");
-    source.push_str(if arms > 1 { ":\n" } else { "\n" });
-    for arm in 1..arms {
-        writeln!(source, "    arm{arm:02} \"/arm{arm:02}\"").unwrap();
-    }
-    source.push_str(
-        r#"  tab away "/away"
-  notfound
-
-component App:
-  state count = 0
-  state enabled = true
-"#,
-    );
-    if distinct {
-        for gate in 1..arms {
-            writeln!(source, "  state enabled{gate} = true").unwrap();
-        }
-    }
-    source.push_str(
-        r#"  action visit(path: string):
-    nav = push(nav, path)
-  action cover:
-    nav = select(nav, "away")
-  action increment:
-    count = count + 1
-  action toggle:
-    enabled = !enabled
-"#,
-    );
-    if distinct {
-        for gate in 1..arms {
-            writeln!(
-                source,
-                "  action toggle{gate}:\n    enabled{gate} = !enabled{gate}"
-            )
-            .unwrap();
-        }
-    }
-    source.push_str(
-        r#"  view:
-    main navigationKey=`${top(nav).id}`:
-      button press=cover testId="away":
-        text "Cover"
-      button press=increment testId="increment":
-        text "Increment"
-      button press=toggle testId="toggle":
-        text "Toggle"
-      text `${count}` testId="count"
-"#,
-    );
-    for arm in 1..arms {
-        writeln!(
-            source,
-            "      button press=visit(\"/arm{arm:02}\") testId=\"go-{arm}\":\n        text \"Open\""
-        )
-        .unwrap();
-        if distinct {
-            writeln!(
-                source,
-                "      button press=toggle{arm} testId=\"toggle-{arm}\":\n        text \"Toggle {arm}\""
-            )
-            .unwrap();
-        }
-    }
-    source.push_str("      for tab in nav.tabs key=tab.name:\n        for visit in tab.stack key=visit.id:\n          column navigationKey=`${visit.id}`:\n");
-    for arm in (1..arms).chain([0]) {
-        let name = if arm == 0 {
-            "zhome".into()
-        } else {
-            format!("arm{arm:02}")
-        };
-        let gate = if distinct && arm != 0 {
-            format!("enabled{arm}")
-        } else {
-            "enabled".into()
-        };
-        writeln!(
-            source,
-            r#"            if visit.name == "{name}":
-              text `${{count}}`
-              if {gate}:
-                for row in [0] key=row:
-                  text "{name}" testId=`visit-${{visit.id}}`"#
-        )
-        .unwrap();
-    }
-    source
-}
-
-fn stack_members(source: &str) -> String {
-    let stack = replace_fixture(
-        source,
-        "  tab home \"/\"\n  tab search \"/search\"",
-        "  home \"/\" render=build:\n    search \"/search\" render=build",
-    );
-    let stack = replace_fixture(
-        &stack,
-        "    nav = select(nav, name)",
-        "    nav = name == \"home\" ? back(nav) : push(nav, \"/search\")",
-    );
-    stack_visit_loop(&stack)
-}
-
-fn stack_visit_loop(source: &str) -> String {
-    let tabs =
-        "      for tab in nav.tabs key=tab.name:\n        for visit in tab.stack key=visit.id:\n";
-    assert_eq!(source.matches(tabs).count(), 1);
-    let (root, views) = source.split_once(tabs).unwrap();
-    let end = views
-        .lines()
-        .take_while(|line| line.starts_with("          "))
-        .map(|line| line.len() + 1)
-        .sum();
-    let (visits, rest) = views.split_at(end);
-    let visits = visits
-        .lines()
-        .map(|line| &line[2..])
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("{root}      for visit in stack(nav) key=visit.id:\n{visits}\n{rest}")
-}
-
-fn window_members(source: &str) -> String {
-    let viewport = replace_fixture(
-        source,
-        "component App:\n",
-        "type Window = {\n  height: number,\n}\n\ncomponent App:\n  resource window = exactViewport() as shape Window\n",
-    );
-    let viewport = replace_fixture(
-        &viewport,
-        "for row in members key=",
-        "for row in members.slice(0, window.height >= 600 ? 8 : 1) key=",
-    );
-    replace_fixture(
-        &viewport,
-        "      text `${rows.length}` testId=\"loaded\"",
-        "      text `${rows.length}` testId=\"loaded\"\n      text (window.height >= 600 ? \"tall\" : \"short\") testId=\"height\"",
-    )
-}
-
-fn gated_members(gates: usize) -> String {
-    let mut source = include_str!("fixtures/covered-gates.contract").to_owned();
-    for i in 0..gates {
-        source = replace_fixture(
-            &source,
-            "  state count = 0",
-            &format!("  state gate{i} = true\n  state count = 0"),
-        );
-        source.push_str(&format!(
-            "                if gate{i}:\n                  for id in [0] key=id:\n                    button press=increment testId=`row-${{id + {i}}}`:\n                      text `${{id}}`\n"
-        ));
-    }
-    source
 }
 
 fn replace_fixture(source: &str, from: &str, to: &str) -> String {

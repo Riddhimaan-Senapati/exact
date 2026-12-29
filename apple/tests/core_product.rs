@@ -140,7 +140,7 @@ fn hello_plain_and_styled_sessions_agree_and_use_the_supplied_measurement() {
     assert_ne!(on_core(Box::new(Wide))[1], observed[1]);
 }
 
-/// The stampable `dev-device` dynamic-core host (`exact_core_dynamic`, `StyleColumn::Web`)
+/// The stampable `dev-device` dynamic-core host (`exact_core_dynamic`, `StyleColumn::Ios`)
 /// boots `apps/notes` (including queuing its HTTPS `allNotes` fetch through `URLSession`)
 /// and `apps/apple-tabs` / `apps/product-tabs` cleanly without per-app link generation
 /// (`LLP 1242` D2.2, `P11`).
@@ -177,5 +177,36 @@ fn dev_device_dynamic_core_boots_admitted_apps_and_queues_https_fetches() {
                 "notes must queue its HTTPS fetch on dev-device: {work:?}"
             );
         }
+    }
+}
+
+#[cfg(not(exact_core_dynamic))]
+#[test]
+fn hello_refuses_unlinked_tables_before_sharing_the_plan() {
+    use exact_apple_session::{exact_app_create, exact_app_destroy};
+    let bytes = contract::compile(
+        r#"type Page = { token: string? }
+source feed(c: string?) -> Page:
+  url "https://requests.example/feed"
+component App:
+  resource rows = feed(c) pages c: string next p => p.token limit 2
+  view:
+    text "Feed"
+"#,
+    )
+    .unwrap()
+    .encode();
+    assert!(!exact_plan::Plan::decode(&bytes)
+        .unwrap()
+        .resource_pages
+        .is_empty());
+    for (plan, allowed) in [(plan(), true), (bytes, false)] {
+        // SAFETY: The bytes live through creation and each handle is released once.
+        let accepted = unsafe {
+            let handle = exact_app_create(plan.as_ptr(), plan.len());
+            exact_app_destroy(handle);
+            !handle.is_null()
+        };
+        assert_eq!(accepted, allowed);
     }
 }

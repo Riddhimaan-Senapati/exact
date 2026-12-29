@@ -73,67 +73,8 @@ fn compile(source: &str) -> Plan {
     Plan::decode(&contract::compile(source).unwrap().encode()).unwrap()
 }
 
-#[test]
-fn plain_text_accepts_only_inert_selection_and_outline_literals() {
-    for (name, key) in [
-        ("outline-style", "outline_style"),
-        ("user-select", "user_select"),
-    ] {
-        let plan = |node: &str, value: &str| {
-            compile(&format!(
-                "component App:\n  view:\n    {node} {name}=\"{value}\"\n"
-            ))
-        };
-        let label = plan("text \"Hello\"", "none");
-        assert_eq!(admit(&label).unwrap().missing, Default::default(), "{name}");
-        exact_core_link::admit_ios(&label, false).unwrap();
-        for node in [
-            "input aria-label=\"Name\"",
-            "text \"Hello\" tabindex=0",
-            "text \"Hello\" autofocus=true",
-        ] {
-            let control = plan(node, "none");
-            let mac = exact_core_link::DYNAMIC.admit_appkit(&control).unwrap();
-            assert_eq!(
-                mac.missing.contains_key(&format!("value.style.{key}")),
-                name != "outline-style" && node.starts_with("input"),
-                "{node} {name}"
-            );
-            let missing = admit(&control).unwrap().missing;
-            assert_eq!(missing.get(&format!("value.style.{key}")), Some(&1));
-        }
-    }
-    let computed = compile(
-        r#"component App:
-  state on = true
-  view:
-    input aria-label="Field" outline-style=(on ? "none" : "solid")
-"#,
-    );
-    let mac = exact_core_link::DYNAMIC.admit_appkit(&computed).unwrap();
-    assert_eq!(mac.missing.get("value.style.outline_style"), Some(&1));
-    let dynamic = compile(
-        r#"component App:
-  state on = true
-  view:
-    text "Hello" user-select=(on ? "none" : "text")
-"#,
-    );
-    assert_eq!(
-        admit(&dynamic)
-            .unwrap()
-            .missing
-            .get("value.style.user_select"),
-        Some(&1)
-    );
-    for value in ["text", "all"] {
-        let label = compile(&format!(
-            "component App:\n  view:\n    text \"Hello\" user-select=\"{value}\"\n"
-        ));
-        let missing = admit(&label).unwrap().missing;
-        assert_eq!(missing.get("value.style.user_select"), Some(&1));
-    }
-}
+#[path = "hello/outline.rs"]
+mod outline;
 
 fn layout(plan: &Plan) -> Vec<exact_core::layout_seam::Rect> {
     let session = boot(
@@ -521,7 +462,10 @@ fn viewport_zero_minima_require_a_full_static_root() {
     assert_eq!(admission.used.get(key), Some(&2));
     assert_eq!(admission.missing.get(key), Some(&1));
     let computed = mixed(r#"(wide ? "absolute" : "relative")"#);
-    assert_eq!(computed.missing.get(key), Some(&1));
+    // The nested badge can be absolute and its position can change.
+    // That also rules out the root's zero-minimum proof for the direct child.
+    assert_eq!(computed.used.get(key), Some(&2));
+    assert_eq!(computed.missing.get(key), Some(&2));
     assert!(mixed(r#""static""#).missing.is_empty());
 }
 
@@ -876,31 +820,60 @@ fn gap_separates_flex_children_only() {
 #[path = "hello/display_guards.rs"]
 mod display_guards;
 
+#[path = "hello/rotation_guards.rs"]
+mod rotation_guards;
+
+fn extend_view_chain(plan: &mut Plan, count: u32) {
+    let mut view = plan.nodes.get(1).unwrap();
+    for id in plan.nodes.len() as u32..count {
+        view.parent = Some(exact_plan::NodesId(id - 1));
+        plan.nodes.to_mut().push(view);
+    }
+}
+
 #[test]
 fn layout_depth_boundary_is_admitted_before_boot() {
-    let mut plan = compile("component App\n  view\n    view width=100\n      view height=1\n");
-    let mut node = plan.nodes.get(0).unwrap();
-    plan.nodes.to_mut().truncate(1);
-    for count in 2..=129 {
-        node.parent = Some(exact_plan::NodesId(count - 2));
-        plan.nodes.to_mut().push(node);
-        if count == 128 {
-            assert!(admit(&plan).unwrap().missing.is_empty());
-            assert_eq!(layout(&plan).len(), 128);
-        }
-    }
-    let gaps = admit(&plan).unwrap().missing;
-    if gaps.is_empty() {
-        let e = boot(
-            &plan,
-            1,
-            exact_core::layout_seam::Constraints::new(640, 640),
-            exact_core_plan::StyleColumn::Web,
-        )
-        .err();
-        panic!("admitted depth 129; boot error {e:?}");
-    }
-    assert_eq!(gaps.get("layout.depth"), Some(&1));
+    use exact_plan::{NodesId, PlanError};
+    let mut plan = compile(
+        r##"component App:
+  view:
+    view color="#123456":
+      view:
+        view height=16 border="1px solid"
+"##,
+    );
+    let mut leaf = plan.nodes.to_mut().pop().unwrap();
+    extend_view_chain(&mut plan, 255);
+    leaf.parent = Some(NodesId(254));
+    plan.nodes.to_mut().push(leaf);
+    let ios = exact_core_link::dynamic(exact_core_plan::StyleColumn::Ios);
+    assert_eq!(ios.admit(&plan).unwrap().missing, Default::default());
+    let frames = layout(&plan);
+    assert_eq!(frames.len(), 256);
+    assert_eq!(frames[255].height, (16 + 2) * 64);
+
+    extend_view_chain(&mut plan, 257);
+    assert!(matches!(
+        plan.validate(),
+        Err(PlanError::SiteTooDeep {
+            table: "nodes",
+            row: 256
+        })
+    ));
+    assert!(admit(&plan).is_err());
+}
+
+#[test]
+fn keyed_depth_boundary_is_refused_before_rendering() {
+    let mut plan = compile(
+        "component App\n  view\n    column\n      for item in [\"a\"] key=item\n        view\n",
+    );
+    // The arm counts as one level below the column, followed by 127 views.
+    extend_view_chain(&mut plan, 128);
+    assert_eq!(admit(&plan).unwrap().missing, Default::default());
+    assert_eq!(layout(&plan).len(), 128);
+    extend_view_chain(&mut plan, 129);
+    assert_eq!(admit(&plan).unwrap().missing.get("regions.depth"), Some(&1));
 }
 
 #[path = "hello/scroll_overflow.rs"]
@@ -1386,112 +1359,6 @@ fn computed_inherited_text_above_controls_is_admitted_and_stops_at_native_contro
         "dynamic ancestor weight must stop at native field"
     );
     let _ = StylePropId::COLOR;
-}
-
-#[test]
-fn centered_caption_requires_an_explicit_stable_alignment() {
-    let source = r#"component App:
-  state on = true
-  view:
-    view direction="rtl":
-      button:
-        text "Save" text-align="center"
-"#;
-    let aligned = r#" text-align="center""#;
-    for candidate in [
-        source.replace(aligned, ""),
-        source.replace(aligned, r#" text-align="start""#),
-        source.replace(aligned, r#" text-align=(on ? "center" : "start")"#),
-        format!("{source}        text \"Later\"\n"),
-        format!("{source}        if on:\n          text \"Later\"\n"),
-    ] {
-        let gaps = admit(&compile(&candidate)).unwrap().missing;
-        assert_eq!(
-            gaps.get("layout.button-text-direction"),
-            Some(&1),
-            "{candidate}: {gaps:?}"
-        );
-    }
-    let plan = compile(source);
-    let mut implied = plan.clone();
-    let alignment = implied
-        .bindings
-        .to_mut()
-        .iter_mut()
-        .find(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == exact_schema::StyleId::TextAlign as u16
-                && b.written
-        })
-        .unwrap();
-    alignment.written = false;
-    assert_eq!(
-        admit(&implied)
-            .unwrap()
-            .missing
-            .get("layout.button-text-direction"),
-        Some(&1)
-    );
-    let admission = admit(&plan).unwrap();
-    assert_eq!(admission.missing, Default::default());
-    assert_eq!(admission.used.get("layout.button-text-direction"), Some(&1));
-}
-
-#[test]
-fn centered_caption_uses_the_last_alignment() {
-    use exact_plan::{BindingKind, BindingsRange, NodesId};
-    use exact_schema::StyleId;
-
-    // The compiler folds repeated styles. Give the wire plan both declarations.
-    let mut plan = compile(
-        r#"component App:
-  view:
-    view direction="rtl" text-align="start":
-      button:
-        text "Save" text-align="center"
-"#,
-    );
-    let start = plan
-        .node(NodesId(0))
-        .bindings
-        .iter()
-        .map(|id| plan.binding(id))
-        .find(|b| b.kind == BindingKind::Style && b.id == StyleId::TextAlign as u16)
-        .unwrap();
-    let caption = plan.node(NodesId(2));
-    let mut bindings = vec![start];
-    bindings.extend(caption.bindings.iter().map(|id| plan.binding(id)));
-    let at = plan.bindings.len();
-    plan.nodes.to_mut()[2].bindings = BindingsRange {
-        start: at as u32,
-        len: bindings.len() as u32,
-    };
-    plan.bindings.to_mut().extend(bindings);
-    let missing = |p: &Plan| admit(&Plan::decode(&p.encode()).unwrap()).unwrap().missing;
-    assert!(missing(&plan).is_empty());
-    plan.bindings.to_mut()[at..].rotate_left(1);
-    assert_eq!(missing(&plan).get("layout.button-text-direction"), Some(&1));
-}
-
-#[test]
-fn computed_direction_above_control_still_refuses_control_inheritance() {
-    let source = r##"component App:
-  state rtl = false
-  action flip:
-    rtl = !rtl
-  view:
-    column direction=(rtl ? "rtl" : "ltr"):
-      button press=flip:
-        text "Go"
-"##;
-    let p = compile(source);
-    assert_eq!(
-        admit(&p)
-            .unwrap()
-            .missing
-            .get("style-binding.control-inheritance"),
-        Some(&1)
-    );
 }
 
 #[path = "hello/descriptions.rs"]

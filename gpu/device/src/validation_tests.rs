@@ -95,6 +95,7 @@ fn work(clone_retained: bool) -> bool {
                     bytes: vec![],
                 };
                 table.commit(validate(&frame, &table).unwrap());
+                assert!(table.live.capacity() <= 64, "retained the whole burst");
             }
             for write in [false, true] {
                 let frame = Frame {
@@ -207,6 +208,65 @@ fn bound(view: u32, kind: BindingKind) -> Vec<Command> {
         Command::CreateBindGroup(Handle::new(0, 1), Handle::new(0, 1), vec![binding]),
     ]
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn texture_heap_checks_width_and_last_view() {
+    let table = ResourceTable::new(1, Capabilities::default());
+    let check = |kind, resource| {
+        let mut frame = layered(bound(0, kind));
+        let Some(Command::CreateBindGroup(_, _, bindings)) = frame.commands.last_mut() else {
+            unreachable!()
+        };
+        bindings[0].resource = resource;
+        validate(&frame, &table).err().map(|error| error.reason)
+    };
+    let array = Handle::new(0, 1);
+    let mut views = [array; 8];
+    let wide = BindingKind::TextureHeap8;
+    assert_eq!(check(wide, BindingResource::TextureHeap8(views)), None);
+    assert!(
+        check(wide, BindingResource::TextureHeap([array; 4]))
+            .unwrap()
+            .contains("heap width")
+    );
+    assert!(
+        check(
+            BindingKind::TextureHeap,
+            BindingResource::TextureHeap8(views)
+        )
+        .unwrap()
+        .contains("heap width")
+    );
+    views[7] = Handle::new(1, 1);
+    assert!(
+        check(wide, BindingResource::TextureHeap8(views))
+            .unwrap()
+            .contains("array views")
+    );
+}
+
+#[test]
+fn sampled_array_bindings_distinguish_float_filterability() {
+    let table = ResourceTable::new(1, Capabilities::default());
+    let refusal = |kind, format| {
+        let mut frame = layered(bound(0, kind));
+        let Command::CreateTexture(_, d) = &mut frame.commands[0] else {
+            unreachable!()
+        };
+        d.format = format;
+        validate_inner(&frame, &table, false, false).err()
+    };
+    for format in [Format::R32Uint, Format::R32Float] {
+        let error = refusal(BindingKind::TextureArray, format).unwrap();
+        assert_eq!(error.command_index, 5);
+        assert!(error.reason.contains("filterable float"));
+        assert_eq!(
+            refusal(BindingKind::TextureArrayUnfilterable, format).is_none(),
+            format == Format::R32Float
+        );
+    }
+}
+
 /// Each hostile layer command, its refusal's command index and code; `None` where it is accepted.
 pub(crate) fn layer_cases() -> Vec<(Frame, Option<(u32, &'static str)>)> {
     let array = |layers, usage| {
@@ -316,7 +376,6 @@ fn color_pass() -> PassDesc {
     }
 }
 
-#[cfg(debug_assertions)]
 fn pipeline_desc() -> PipelineDesc {
     PipelineDesc {
         layout: Handle::new(0, 1),
@@ -495,7 +554,7 @@ fn portable_draw_visits_the_same_entries_with_large_retained_tables() {
             total - setup_visits,
             start.elapsed()
         );
-        let within_law = |count| (setup_visits, count) == (6, 12);
+        let within_law = |count| (setup_visits, count) == (5, 10);
         assert!(within_law(total));
         let copied = validate_inner(&frame, &table, true, false)
             .unwrap()
@@ -675,11 +734,11 @@ fn malformed_texture_copies_are_refused_by_name() {
     );
     // A depth texture copies whole or not at all, after a write that must
     // not run.
-    let depth = TextureDesc {
-        format: Format::Depth32Float,
+    let depth = |format| TextureDesc {
+        format,
         ..texture(both)
     };
-    let frame = |c: Command| Frame {
+    let frame = |src, dst, c: Command| Frame {
         commands: vec![
             CreateBuffer(
                 Handle::new(0, 1),
@@ -696,8 +755,8 @@ fn malformed_texture_copies_are_refused_by_name() {
                     length: 4,
                 },
             },
-            CreateTexture(Handle::new(0, 1), depth.clone()),
-            CreateTexture(Handle::new(1, 1), depth.clone()),
+            CreateTexture(Handle::new(0, 1), depth(src)),
+            CreateTexture(Handle::new(1, 1), depth(dst)),
             c,
         ],
         bytes: vec![7; 4],
@@ -712,10 +771,23 @@ fn malformed_texture_copies_are_refused_by_name() {
     if let CopyTexture { y, .. } = &mut entire {
         *y = 0;
     }
-    validate(&frame(entire), &table).unwrap();
-    for partial in [copy(0, region(0, 1), 1, 0), copy(0, region(1, 2), 1, 0)] {
-        refusal(&frame(partial), &table, 4, "depth copy region");
+    for format in [Format::Depth32Float, Format::Depth16Unorm] {
+        validate(&frame(format, format, entire.clone()), &table).unwrap();
+        for partial in [copy(0, region(0, 1), 1, 0), copy(0, region(1, 2), 1, 0)] {
+            refusal(
+                &frame(format, format, partial),
+                &table,
+                4,
+                "depth copy region",
+            );
+        }
     }
+    refusal(
+        &frame(Format::Depth16Unorm, Format::Depth32Float, entire),
+        &table,
+        4,
+        "copy textures",
+    );
 }
 #[test]
 fn zero_size_buffer_binding_is_refused() {
@@ -799,10 +871,10 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
     };
     let changes = validate(&bind_frame, &table).unwrap();
     table.commit(changes);
-    let Some(Live::Layout(indexed, _)) = table.live.get(&(Kind::BindGroupLayout as u32, 0)) else {
+    let Some(Live::Layout(index)) = table.live.get(&(Kind::BindGroupLayout as u32, 0)) else {
         panic!("expected indexed layout entry");
     };
-    let indexed: &BTreeMap<u32, BindingKind> = indexed;
+    let indexed: &BTreeMap<u32, BindingKind> = &index.kinds;
     assert_eq!(indexed.len(), n as usize);
     assert_eq!(indexed.get(&(n - 1)), Some(&BindingKind::Uniform));
 
@@ -966,8 +1038,7 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
     assert_eq!(err.command_index, bad_draw_index);
     assert!(err.reason.contains("undeclared sampled texture"), "{err:?}");
 
-    // Verify `Validator::draw` consults the indexed `BTreeSet` (`pass_reads`)
-    // rather than scanning `pass.reads`.
+    // A stale index must refuse the draw even if the pass descriptor lists the texture.
     let mut table_for_draw = table.clone();
     let setup_only = Frame {
         commands: draw_frame.commands[..10].to_vec(),
@@ -1013,10 +1084,12 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
         frame: &empty_frame,
         pass: Some(&pass),
         pass_extent: None,
-        pass_reads: BTreeSet::new(),
+        pass_reads: SmallHandleSet::default(),
         pipeline: Some((pipeline, pipe_desc)),
-        groups: BTreeMap::from([(0, tex_group)]),
-        vertices: BTreeSet::new(),
+        groups: [None; 8],
+        groups_extra: BTreeMap::new(),
+        vertex_mask: 0,
+        vertices_extra: BTreeSet::new(),
         indexed: None,
         constant: false,
         run: [None; 2],
@@ -1027,6 +1100,7 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
         compute_groups: BTreeMap::new(),
         stale: None,
     };
+    v.set_group::<Portable>(0, &tex_group, None).unwrap();
     assert!(
         v.draw(false)
             .unwrap_err()
@@ -1211,4 +1285,181 @@ fn sampler_anisotropy_validation_enforces_range_and_linear_filters() {
             .expect_err("seeded skip-bounds must fail")
             .contains("anisotropy 0")
     );
+}
+
+#[test]
+fn validation_checks_bindings_vertices_and_pass_reads_beyond_inline_capacity() {
+    use Command::*;
+    let mut table = ResourceTable::new(1, Capabilities::default());
+    let buffer = Handle::new(0, 1);
+    let color = Handle::new(0, 1);
+    let layout = Handle::new(0, 1);
+    let group = Handle::new(0, 1);
+    let pipeline = Handle::new(0, 1);
+    let desc = PipelineDesc {
+        vertices: vec![
+            VertexLayout {
+                stride: 4,
+                step: VertexStep::Vertex,
+                attributes: vec![],
+            };
+            65
+        ],
+        ..pipeline_desc()
+    };
+    let mut setup = vec![
+        CreateBuffer(
+            buffer,
+            BufferDesc {
+                size: 16,
+                usage: BufferUsage::VERTEX,
+            },
+        ),
+        CreateTexture(
+            color,
+            color_texture(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING),
+        ),
+        CreateTextureView(Handle::new(0, 1), color),
+    ];
+    let mut pass = color_pass();
+    for i in 1..=10 {
+        let texture = Handle::new(i, 1);
+        setup.push(CreateTexture(
+            texture,
+            color_texture(TextureUsage::TEXTURE_BINDING),
+        ));
+        pass.reads.push(texture);
+    }
+    let sampled = Handle::new(10, 1);
+    let bindings = |numbers: [u32; 4]| {
+        numbers
+            .into_iter()
+            .map(|binding| Binding {
+                binding,
+                resource: BindingResource::Texture(sampled),
+            })
+            .collect()
+    };
+    let numbers = [0, 63, 64, 128];
+    setup.extend([
+        CreateTextureView(sampled, pass.reads[9]),
+        CreateBindGroupLayout(
+            layout,
+            numbers
+                .into_iter()
+                .map(|binding| BindingLayout {
+                    binding,
+                    visibility: Stages::Fragment,
+                    kind: BindingKind::Texture,
+                })
+                .collect(),
+        ),
+        CreateBindGroup(group, layout, bindings(numbers)),
+        CreateShaderModule(desc.shader, desc.vertex_entry, Capabilities(0)),
+        CreatePipelineLayout(desc.layout, vec![layout; 10]),
+        CreateRenderPipeline(pipeline, desc),
+    ]);
+    let setup = Frame {
+        commands: setup,
+        bytes: b"vsfs".to_vec(),
+    };
+    table.commit(validate(&setup, &table).unwrap());
+
+    let duplicate = Frame {
+        commands: vec![CreateBindGroup(
+            Handle::new(1, 1),
+            layout,
+            bindings([0, 63, 64, 64]),
+        )],
+        bytes: vec![],
+    };
+    refusal(&duplicate, &table, 0, "duplicate binding");
+
+    let mut commands = vec![BeginRenderPass(pass), SetPipeline(pipeline)];
+    commands.extend((0..10).map(|slot| SetBindGroup(slot, group)));
+    commands.extend((0..65).map(|slot| SetVertexBuffer(slot, buffer, 0, 16)));
+    let draw = commands.len() as u32;
+    commands.push(Draw(Span { start: 0, end: 3 }, Span { start: 0, end: 1 }));
+    commands.push(EndRenderPass);
+    let mut frame = Frame {
+        commands,
+        bytes: vec![0xab; 4096],
+    };
+    validate(&frame, &table).unwrap();
+    assert_eq!(decode(&encode(&frame)).unwrap(), frame);
+    let mut live = Vec::new();
+    frame.encode_live(&mut live);
+    assert_eq!(Frame::decode_live(&live).unwrap(), frame);
+
+    // Bindings from the first pass cannot satisfy a missing slot in the second.
+    for (missing, reason) in [
+        (SetBindGroup(9, group), "missing bind group"),
+        (
+            SetVertexBuffer(64, buffer, 0, 16),
+            "draw with missing vertex buffer",
+        ),
+    ] {
+        let mut repeated = frame.clone();
+        repeated
+            .commands
+            .extend(frame.commands.iter().filter(|c| **c != missing).cloned());
+        refusal(
+            &repeated,
+            &table,
+            frame.commands.len() as u32 + draw - 1,
+            reason,
+        );
+    }
+    let BeginRenderPass(pass) = &mut frame.commands[0] else {
+        unreachable!()
+    };
+    pass.reads.pop();
+    refusal(&frame, &table, draw, "undeclared sampled texture");
+    let BeginRenderPass(pass) = &mut frame.commands[0] else {
+        unreachable!()
+    };
+    pass.reads.push(color);
+    refusal(&frame, &table, 0, "pass samples what it writes");
+}
+
+#[test]
+fn retirement_spans_word_and_sparse_boundaries_until_reset() {
+    let mut table = ResourceTable::new(1, Capabilities::default());
+    let create = |i, generation| {
+        Command::CreateBuffer(
+            Handle::new(i, generation),
+            BufferDesc {
+                size: 4,
+                usage: BufferUsage::COPY_DST,
+            },
+        )
+    };
+    let indices = [63, 64, 65_535, 65_536, u32::MAX];
+    let mut frame = Frame {
+        commands: indices
+            .into_iter()
+            .flat_map(|i| {
+                [
+                    create(i, 1),
+                    Command::Destroy(Kind::Buffer, Handle::new(i, 1)),
+                ]
+            })
+            .collect(),
+        bytes: vec![],
+    };
+    table.commit(validate(&frame, &table).unwrap());
+    for i in indices {
+        frame.commands = vec![create(i, 1)];
+        assert!(
+            validate(&frame, &table)
+                .unwrap_err()
+                .reason
+                .contains("retired")
+        );
+        frame.commands = vec![Command::CreatePipelineLayout(Handle::new(i, 1), vec![])];
+        validate(&frame, &table).unwrap();
+    }
+    table.reset(2);
+    frame.commands = indices.map(|i| create(i, 2)).into();
+    validate(&frame, &table).unwrap();
 }

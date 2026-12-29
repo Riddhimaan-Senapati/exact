@@ -6,7 +6,8 @@
 use std::borrow::Cow;
 
 use crate::block::{Block, BlockKind};
-use crate::inline::{angle_destination, decode_destination, titled_destination};
+use crate::inline::{angle_destination, titled_destination};
+use crate::reference::decode;
 use crate::style::Replacement;
 
 /// Who serves an embed.
@@ -41,8 +42,8 @@ pub struct Embed {
     pub provider: Provider,
     /// The provider's identifier for the content.
     pub id: String,
-    /// The URL passed to [`embed`]. For angle-bracket figure destinations,
-    /// Markdown escapes have already been decoded.
+    /// The URL passed to [`embed`]. For figure destinations, Markdown escapes
+    /// and character references have already been decoded.
     ///
     /// ```
     /// use exact_markdown::{segments, Segment};
@@ -66,21 +67,23 @@ pub enum Segment<'a> {
     Text(&'a str),
     /// A lone image: `![Caption](src)`.
     Image {
-        /// The caption, drawn beneath and read as the accessible name.
+        /// The caption as Markdown source. [`Segment::plain_caption`] is the
+        /// text to draw beneath the image and to read as its accessible name.
         caption: &'a str,
         /// The image's source.
         src: Cow<'a, str>,
     },
     /// A lone video file: `![Caption](clip.mp4)`.
     Video {
-        /// The caption.
+        /// The caption as Markdown source; see [`Segment::plain_caption`].
         caption: &'a str,
         /// The video's source.
         src: Cow<'a, str>,
     },
     /// A lone embeddable URL, bare or as `[Caption](url)`.
     Embed {
-        /// The caption; empty for a bare URL.
+        /// The caption as Markdown source, empty for a bare URL; see
+        /// [`Segment::plain_caption`].
         caption: &'a str,
         /// The content.
         embed: Embed,
@@ -111,6 +114,29 @@ pub enum Segment<'a> {
     },
 }
 
+impl Segment<'_> {
+    /// The caption of an image, a video or an embed as the text a reader sees,
+    /// for a label that draws no Markdown; empty for every other segment.
+    ///
+    /// ```
+    /// use exact_markdown::segments;
+    /// let parts = segments(r"![Q&amp;A \*live\*](talk.mp4)", 0);
+    /// assert_eq!(parts[0].plain_caption(), "Q&A *live*");
+    /// ```
+    pub fn plain_caption(&self) -> String {
+        // An image's caption is plain text. An embed's is a link's label, which can hold emphasis.
+        let (open, caption) = match self {
+            Segment::Image { caption, .. } | Segment::Video { caption, .. } => ("![", caption),
+            Segment::Embed { caption, .. } => ("[", caption),
+            _ => return String::new(),
+        };
+        // The space keeps a last backslash from escaping the bracket.
+        let mut text = plain(&[open, caption, " ](_)"].concat());
+        text.truncate(text.trim_end_matches(' ').len());
+        text
+    }
+}
+
 /// What a paragraph that is one figure says: (caption, target, image syntax).
 /// `![Caption](src)`, `[Caption](url)`, a bare URL, or one in angle brackets.
 pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
@@ -119,7 +145,7 @@ pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
         (t.starts_with("https://") || t.starts_with("http://")) && !t.contains(char::is_whitespace)
     };
     if let Some(inner) = t.strip_prefix('<').and_then(|t| t.strip_suffix('>')) {
-        return url(inner).then_some(("", Cow::Borrowed(inner), false));
+        return url(inner).then(|| ("", decode(inner, false), false));
     }
     if url(t) {
         return Some(("", Cow::Borrowed(t), false));
@@ -129,30 +155,34 @@ pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
     let body = body.strip_prefix('[')?;
     let at = body.find("](")?;
     let (caption, target) = (&body[..at], &body[at + 2..]);
-    if caption.contains(['[', ']', '\n']) {
+    // An escaped `]` ends no caption.
+    let backslashes = caption.len() - caption.trim_end_matches('\\').len();
+    if caption.contains(['[', ']', '\n']) || backslashes % 2 == 1 {
         return None;
     }
     let target = target.trim_start_matches([' ', '\t', '\n', '\r']);
-    if !target.ends_with(')') {
-        return None;
-    }
-    let cs: Vec<_> = target.char_indices().collect();
-    let target = if target.starts_with('<') {
-        let (close, range) = angle_destination(&cs, 0, cs.len())?;
-        if close + 1 != cs.len() {
-            return None;
-        }
-        decode_destination(&target[range])
+    let bare = target.strip_suffix(')')?;
+    let target = if !bare.starts_with('<') && !bare.contains(['(', ')', '\\']) {
+        decode(bare.split_whitespace().next().unwrap_or(""), true)
     } else {
-        let target = match titled_destination(&cs, 0, cs.len()) {
-            Some((close, _)) if close + 1 != cs.len() => return None,
-            Some((_, range)) => &target[range],
-            None => target.strip_suffix(')')?,
-        };
-        if target.contains([')', '(']) {
-            return None;
+        let cs: Vec<_> = target.char_indices().collect();
+        if target.starts_with('<') {
+            let (close, range) = angle_destination(&cs, 0, cs.len())?;
+            if close + 1 != cs.len() {
+                return None;
+            }
+            decode(&target[range], true)
+        } else {
+            let target = match titled_destination(&cs, 0, cs.len()) {
+                Some((close, _)) if close + 1 != cs.len() => return None,
+                Some((_, range)) => &target[range],
+                None => bare,
+            };
+            if target.contains([')', '(']) {
+                return None;
+            }
+            decode(target.split_whitespace().next().unwrap_or(""), true)
         }
-        decode_destination(target.split_whitespace().next().unwrap_or(""))
     };
     if !image
         && (target.is_empty()
@@ -167,10 +197,10 @@ pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
 pub fn video(target: &str) -> bool {
     let path = target.split(['?', '#']).next().unwrap_or("");
     path.rsplit_once('.').is_some_and(|(_, ext)| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "mp4" | "mov" | "m4v" | "webm"
-        )
+        ext.eq_ignore_ascii_case("mp4")
+            || ext.eq_ignore_ascii_case("mov")
+            || ext.eq_ignore_ascii_case("m4v")
+            || ext.eq_ignore_ascii_case("webm")
     })
 }
 
@@ -200,15 +230,17 @@ pub fn embed(url: &str) -> Option<Embed> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.to_ascii_lowercase();
-    let host = ["www.", "m.", "mobile."]
-        .iter()
+    let (raw_host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let mut host_buf = [0u8; "mobile.youtube-nocookie.com".len()];
+    let host = host_buf.get_mut(..raw_host.len())?;
+    host.copy_from_slice(raw_host.as_bytes());
+    host.make_ascii_lowercase();
+    let host = [b"www.".as_slice(), b"m.", b"mobile."]
+        .into_iter()
         .find_map(|p| host.strip_prefix(p))
-        .unwrap_or(&host);
+        .unwrap_or(host);
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let query = query.split('#').next().unwrap_or("");
-    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let mut parts = path.split('/').filter(|p| !p.is_empty());
     let made = |provider, id: &str, frame: String, poster: String| {
         Some(Embed {
             provider,
@@ -219,14 +251,15 @@ pub fn embed(url: &str) -> Option<Embed> {
         })
     };
     match host {
-        "youtube.com" | "youtube-nocookie.com" | "youtu.be" => {
-            let id = match (host, parts.as_slice()) {
-                ("youtu.be", [id, ..]) => identifier(id),
-                (_, ["watch"]) => query
+        b"youtube.com" | b"youtube-nocookie.com" | b"youtu.be" => {
+            let query = query.split('#').next().unwrap_or("");
+            let id = match (host, parts.next()?, parts.next()) {
+                (b"youtu.be", id, _) => identifier(id),
+                (_, "watch", None) => query
                     .split('&')
                     .find_map(|p| p.strip_prefix("v="))
                     .and_then(identifier),
-                (_, ["shorts" | "embed" | "live", id, ..]) => identifier(id),
+                (_, "shorts" | "embed" | "live", Some(id)) => identifier(id),
                 _ => None,
             }?;
             // A start time is the one playback parameter worth carrying.
@@ -234,29 +267,26 @@ pub fn embed(url: &str) -> Option<Embed> {
                 .split('&')
                 .find_map(|p| p.strip_prefix("t=").or_else(|| p.strip_prefix("start=")))
                 .map(|t| t.trim_end_matches('s'))
-                .filter(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()))
-                .map(|t| format!("?start={t}"))
-                .unwrap_or_default();
-            made(
-                Provider::YouTube,
-                id,
-                format!("https://www.youtube-nocookie.com/embed/{id}{start}"),
-                format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
-            )
+                .filter(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()));
+            let prefix = "https://www.youtube-nocookie.com/embed/";
+            let frame = match start {
+                Some(t) => [prefix, id, "?start=", t].concat(),
+                None => [prefix, id].concat(),
+            };
+            let poster = ["https://i.ytimg.com/vi/", id, "/hqdefault.jpg"].concat();
+            made(Provider::YouTube, id, frame, poster)
         }
-        "twitter.com" | "x.com" => match parts.as_slice() {
-            [_, "status", id, ..] if id.bytes().all(|c| c.is_ascii_digit()) && !id.is_empty() => {
-                made(
-                    Provider::X,
-                    id,
-                    format!("https://platform.twitter.com/embed/Tweet.html?id={id}"),
-                    String::new(),
-                )
-            }
+        b"twitter.com" | b"x.com" => match (parts.next()?, parts.next()?, parts.next()?) {
+            (_, "status", id) if id.bytes().all(|c| c.is_ascii_digit()) => made(
+                Provider::X,
+                id,
+                format!("https://platform.twitter.com/embed/Tweet.html?id={id}"),
+                String::new(),
+            ),
             _ => None,
         },
-        "instagram.com" => match parts.as_slice() {
-            [kind @ ("p" | "reel" | "tv"), id, ..] => {
+        b"instagram.com" => match (parts.next()?, parts.next()?) {
+            (kind @ ("p" | "reel" | "tv"), id) => {
                 let id = identifier(id)?;
                 made(
                     Provider::Instagram,
@@ -267,11 +297,9 @@ pub fn embed(url: &str) -> Option<Embed> {
             }
             _ => None,
         },
-        "tiktok.com" => match parts.as_slice() {
-            [user, "video", id, ..]
-                if user.starts_with('@')
-                    && !id.is_empty()
-                    && id.bytes().all(|c| c.is_ascii_digit()) =>
+        b"tiktok.com" => match (parts.next()?, parts.next()?, parts.next()?) {
+            (user, "video", id)
+                if user.starts_with('@') && id.bytes().all(|c| c.is_ascii_digit()) =>
             {
                 made(
                     Provider::TikTok,
@@ -283,9 +311,9 @@ pub fn embed(url: &str) -> Option<Embed> {
             _ => None,
         },
         // A short link names the content only after a redirect.
-        "vm.tiktok.com" | "vt.tiktok.com" => made(
+        b"vm.tiktok.com" | b"vt.tiktok.com" => made(
             Provider::TikTok,
-            identifier(parts.first()?)?,
+            identifier(parts.next()?)?,
             String::new(),
             String::new(),
         ),
@@ -306,6 +334,8 @@ pub(crate) fn table_rows<'a, 'b>(
         .map(move |(_, r)| cells(&source[r.clone()]))
 }
 
+// A pipe directly after a backslash is text, even in code and after another
+// backslash (GFM §4.10).
 fn cells(line: &str) -> Vec<&str> {
     let t = line.trim();
     let t = t.strip_prefix('|').unwrap_or(t);
@@ -313,13 +343,12 @@ fn cells(line: &str) -> Vec<&str> {
         .strip_suffix('|')
         .filter(|s| !s.ends_with('\\'))
         .unwrap_or(t);
-    let (mut out, mut start, mut escaped) = (Vec::new(), 0, false);
-    for (i, c) in t.char_indices() {
-        if c == '|' && !escaped {
+    let (mut out, mut start) = (Vec::with_capacity(4), 0);
+    for (i, _) in t.match_indices('|') {
+        if !t[..i].ends_with('\\') {
             out.push(t[start..i].trim());
             start = i + 1;
         }
-        escaped = c == '\\' && !escaped;
     }
     out.push(t[start..].trim());
     out
@@ -327,10 +356,12 @@ fn cells(line: &str) -> Vec<&str> {
 
 fn is_widget_fence_lang(lang: &str) -> bool {
     let token = lang.split_whitespace().next().unwrap_or("");
-    matches!(
-        token.to_ascii_lowercase().as_str(),
-        "widget" | "x3wd" | "exact-widget" | "exact-chart" | "exact-math" | "exact-diagram"
-    )
+    token.eq_ignore_ascii_case("widget")
+        || token.eq_ignore_ascii_case("x3wd")
+        || token.eq_ignore_ascii_case("exact-widget")
+        || token.eq_ignore_ascii_case("exact-chart")
+        || token.eq_ignore_ascii_case("exact-math")
+        || token.eq_ignore_ascii_case("exact-diagram")
 }
 
 /// Cuts `source` at block boundaries. Images, embeds, tables, and streamed widget fences
@@ -452,6 +483,14 @@ pub fn plain(source: &str) -> String {
     plain_with(source, &crate::Atoms::default())
 }
 
+/// The text a reader sees of a cell of [`Segment::Table`], where `\|` is a
+/// pipe even in a code span (GFM §4.10).
+pub fn plain_cell(cell: &str) -> String {
+    let atoms = crate::Atoms::default();
+    let analysis = crate::style::analyze_for_pieces(cell, &atoms, true);
+    plain_of(cell, 0..cell.len(), &atoms, &analysis)
+}
+
 /// The plain text of `range` (UTF-16) of `source`, each atom its label (⌘⇧C
 /// of a selection, LLP 1045.000 D5). The whole source decides what is
 /// syntax: a selection inside a code block keeps its `*` and `_`, and one
@@ -473,27 +512,31 @@ pub fn plain_with(source: &str, atoms: &crate::Atoms) -> String {
 /// replacement, or nothing.
 fn plain_in(source: &str, within: std::ops::Range<usize>, atoms: &crate::Atoms) -> String {
     let analysis = crate::style::analyze_with(source, None, atoms);
-    let labels: Vec<String> = analysis
-        .atoms
-        .iter()
-        .map(|a| {
-            atoms
-                .face(&source[a.range.clone()])
-                .map(|f| f.label.as_str())
-                .filter(|l| !l.is_empty())
-                .unwrap_or(&a.default)
-                .to_string()
-        })
+    plain_of(source, within, atoms, &analysis)
+}
+
+fn plain_of(
+    source: &str,
+    within: std::ops::Range<usize>,
+    atoms: &crate::Atoms,
+    analysis: &crate::style::Analysis,
+) -> String {
+    let references = analysis.references.iter();
+    let read: Vec<_> = references
+        .map(|(r, c)| (r.clone(), c.to_string()))
         .collect();
     let mut skips: Vec<(std::ops::Range<usize>, &str)> =
-        analysis.hidden.iter().map(|r| (r.clone(), "")).collect();
-    skips.extend(
-        analysis
-            .atoms
-            .iter()
-            .zip(&labels)
-            .map(|(a, l)| (a.range.clone(), l.as_str())),
-    );
+        Vec::with_capacity(analysis.hidden.len() + analysis.atoms.len() + analysis.replaced.len());
+    skips.extend(read.iter().map(|(r, c)| (r.clone(), c.as_str())));
+    skips.extend(analysis.hidden.iter().map(|r| (r.clone(), "")));
+    skips.extend(analysis.atoms.iter().map(|a| {
+        let label = atoms
+            .face(&source[a.range.clone()])
+            .map(|f| f.label.as_str())
+            .filter(|l| !l.is_empty())
+            .unwrap_or(&a.default);
+        (a.range.clone(), label)
+    }));
     skips.extend(analysis.replaced.iter().map(|(r, with)| {
         (
             r.clone(),

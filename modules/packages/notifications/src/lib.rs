@@ -21,12 +21,53 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 
-pub const PACKAGE_ID: &str = "@exact/notifications";
+pub use exact_module_schema::local::NOTIFICATIONS as PACKAGE_ID;
 
 /// The `local` slice's Android library manifest, declaring the receiver that posts a
 /// delayed reminder when its alarm fires. An app linking `local` merges it into its
 /// application manifest (`exact_module_schema::android::assemble_android_manifest`).
 pub const ANDROID_MANIFEST_PATH: &str = "android/AndroidManifest.xml";
+/// The provider that an app's build links for `scheduleLocal`. It needs no receiver.
+pub const ANDROID_SOURCE: &str = include_str!("../android/ReminderProvider.kt");
+/// What the build adds for a reminder with a time: the alarms, and the receiver that they wake.
+pub const ANDROID_ALARMS_SOURCE: &str = include_str!("../android/ReminderAlarms.kt");
+pub const ANDROID_ALARMS_MANIFEST: &str = include_str!("../android/alarms/AndroidManifest.xml");
+/// The provider and the service that the build adds for the push calls.
+pub const ANDROID_PUSH_SOURCE: &str = include_str!("../android/PushProvider.kt");
+/// What Firebase may declare in an app's manifest.
+pub const ANDROID_PUSH_MANIFEST: &str = include_str!("../android/push/AndroidManifest.xml");
+/// The native library in Firebase's archives that the build links, by Maven coordinate and entry.
+pub const ANDROID_PUSH_NATIVE: (&str, &str) = (
+    "androidx.datastore:datastore-core-android:1.1.7",
+    "jni/arm64-v8a/libdatastore_shared_counter.so",
+);
+/// The locked Gradle project that names Firebase's archives and their checksums.
+pub const ANDROID_PUSH_PROJECT: [(&str, &str); 4] = [
+    ("build.gradle", include_str!("../android/push/build.gradle")),
+    (
+        "settings.gradle",
+        include_str!("../android/push/settings.gradle"),
+    ),
+    (
+        "gradle.lockfile",
+        include_str!("../android/push/gradle.lockfile"),
+    ),
+    (
+        "gradle/verification-metadata.xml",
+        include_str!("../android/push/gradle/verification-metadata.xml"),
+    ),
+];
+/// Keep push-only apps on the smaller graph. The second lock aligns shared AndroidX libraries.
+pub const ANDROID_PUSH_WITH_CREDENTIALS: [(&str, &str); 4] = [
+    ANDROID_PUSH_PROJECT[0],
+    ANDROID_PUSH_PROJECT[1],
+    (
+        "gradle.lockfile",
+        include_str!("../android/push/credentials.lockfile"),
+    ),
+    ANDROID_PUSH_PROJECT[3],
+];
+pub const KOTLIN_PACKAGE: &str = "exact.modules.exact_notifications";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -236,11 +277,7 @@ impl NotificationCenterCore {
             return Err(NotificationError::Destroyed);
         }
         if let Some(ref vapid) = vapid_public_key {
-            if vapid.len() < 32
-                || !vapid
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            {
+            if !local::vapid_encoding(vapid) {
                 return Err(NotificationError::InvalidVapidKey);
             }
         }
@@ -338,16 +375,105 @@ pub fn action_stream_item(event: &NotificationActionEvent) -> Json {
     Json::String(serde_json::to_string(event).expect("action event serializes"))
 }
 
+fn subscription() -> ShapeDecl {
+    ShapeDecl {
+        name: "PushSubscription".into(),
+        fields: vec![
+            FieldDecl {
+                name: "token".into(),
+                ty: TypeRef::String {
+                    max_bytes: Some(4096),
+                },
+                optional: false,
+                doc: "Push token or Web Push endpoint JSON.".into(),
+            },
+            FieldDecl {
+                name: "apnsEnvironment".into(),
+                ty: TypeRef::Option {
+                    inner: Box::new(TypeRef::String {
+                        max_bytes: Some(16),
+                    }),
+                },
+                optional: true,
+                doc: "Explicit APNs sandbox or production environment.".into(),
+            },
+            FieldDecl {
+                name: "provider".into(),
+                ty: TypeRef::Option {
+                    inner: Box::new(TypeRef::String {
+                        max_bytes: Some(16),
+                    }),
+                },
+                optional: true,
+                doc: "The service that takes the token: apns or fcm.".into(),
+            },
+        ],
+        doc: "Remote push registration result.".into(),
+    }
+}
+
+fn push_event() -> ShapeDecl {
+    ShapeDecl {
+        name: "PushEvent".into(),
+        fields: ["kind", "title", "body", "tag", "action", "data", "navigate"]
+            .map(|name| FieldDecl {
+                name: name.into(),
+                ty: TypeRef::String {
+                    max_bytes: Some(4096),
+                },
+                optional: false,
+                doc: String::new(),
+            })
+            .into(),
+        doc: "A push that arrived while the page was open, or on the web a notification click."
+            .into(),
+    }
+}
+
+/// An icon has no room for more, and every host holds this number.
+const BADGE_MAX: i64 = i32::MAX as i64;
+
+fn notification_call(
+    slice: &str,
+    name: &str,
+    args: Vec<FieldDecl>,
+    result: TypeRef,
+    doc: &str,
+) -> OperationDecl {
+    OperationDecl {
+        name: name.into(),
+        slice: slice.into(),
+        affinity: ExecutionAffinity::Main,
+        sync_from_owner: false,
+        args,
+        result,
+        errors: vec!["PermissionDenied".into(), "Unavailable".into()],
+        resources: vec![],
+        coordinators: vec![],
+        contention: ContentionPolicy::Queue,
+        retain_lease_across_callbacks: false,
+        callbacks: vec![],
+        durable: None,
+        grants: vec![GrantSpec::Capability {
+            name: "notifications.deliver".into(),
+        }],
+        read_only: false,
+        requires_user_activation: false,
+        requires_foreground: false,
+        doc: doc.into(),
+    }
+}
+
 pub fn schema() -> ModuleSchema {
-    let local_only = |target, binding: &str, reason: &str| TargetSupport {
+    let limited = |target, binding: &str, allowed_values| TargetSupport {
         target,
         supported: true,
         min_os: None,
-        refusal_reason: Some(reason.into()),
+        refusal_reason: Some("Remove this call on this target.".into()),
         binding: Some(binding.into()),
         predicates: vec![SupportPredicate {
             field: SLICE_PREDICATE.into(),
-            allowed_values: vec!["local".into()],
+            allowed_values,
         }],
         receipt_class: ReceiptClass::Unattended,
     };
@@ -360,7 +486,7 @@ pub fn schema() -> ModuleSchema {
         predicates: vec![],
         receipt_class: ReceiptClass::Unattended,
     };
-    let desktop = "This host has no provider for local notifications or remote push.";
+    let desktop = "This host has no notification provider.";
     ModuleSchema {
         package_id: PACKAGE_ID.into(),
         kind: ModuleKind::FirstParty,
@@ -372,29 +498,15 @@ pub fn schema() -> ModuleSchema {
             name: "user-notification-center".into(),
             policy: CoordinatorPolicy::Share,
         }],
-        shapes: vec![ShapeDecl {
-            name: "PushSubscription".into(),
-            fields: vec![
-                FieldDecl {
-                    name: "token".into(),
-                    ty: TypeRef::String {
-                        max_bytes: Some(4096),
-                    },
-                    optional: false,
-                    doc: "Push token or Web Push endpoint JSON.".into(),
-                },
-                FieldDecl {
-                    name: "apnsEnvironment".into(),
-                    ty: TypeRef::Option {
-                        inner: Box::new(TypeRef::String {
-                            max_bytes: Some(16),
-                        }),
-                    },
-                    optional: true,
-                    doc: "Explicit APNs sandbox or production environment.".into(),
-                },
-            ],
-            doc: "Remote push registration result.".into(),
+        shapes: vec![subscription(), push_event(), ShapeDecl {
+            name: "NotificationSettings".into(),
+            fields: ["authorizationStatus", "alertSetting", "badgeSetting"].map(|name| FieldDecl {
+                name: name.into(),
+                ty: TypeRef::String { max_bytes: Some(32) },
+                optional: false,
+                doc: String::new(),
+            }).into(),
+            doc: "Current notification authorization and presentation settings.".into(),
         }],
         enums: vec![],
         slices: vec![
@@ -422,6 +534,42 @@ pub fn schema() -> ModuleSchema {
                 doc: "Local notifications, channels, triggers, and background actions.".into(),
             },
             SliceDecl {
+                name: "dismiss".into(),
+                link_unit: "exact_pkg_notifications_dismiss".into(),
+                shared_rust_core: None,
+                host_services: vec![],
+                grants: vec![GrantSpec::Capability {
+                    name: "notifications.deliver".into(),
+                }],
+                contributions: vec![],
+                required_config_keys: vec![],
+                doc: "Withdraw a local reminder that the app posted.".into(),
+            },
+            SliceDecl {
+                name: "badge".into(),
+                link_unit: "exact_pkg_notifications_badge".into(),
+                shared_rust_core: None,
+                host_services: vec![],
+                grants: vec![GrantSpec::Capability {
+                    name: "notifications.deliver".into(),
+                }],
+                contributions: vec![],
+                required_config_keys: vec![],
+                doc: "The number on the app's icon.".into(),
+            },
+            SliceDecl {
+                name: "settings".into(),
+                link_unit: "exact_pkg_notifications_settings".into(),
+                shared_rust_core: None,
+                host_services: vec![],
+                grants: vec![GrantSpec::Capability {
+                    name: "notifications.deliver".into(),
+                }],
+                contributions: vec![],
+                required_config_keys: vec![],
+                doc: "Read notification settings without prompting.".into(),
+            },
+            SliceDecl {
                 name: "push".into(),
                 link_unit: "exact_pkg_notifications_push".into(),
                 shared_rust_core: Some("exact-pkg-notifications".into()),
@@ -442,36 +590,55 @@ pub fn schema() -> ModuleSchema {
                     BundleContribution::CooperativeDelegate {
                         protocol: "UIApplicationDelegate.remoteNotifications".into(),
                     },
+                    BundleContribution::AndroidPermission {
+                        name: "android.permission.POST_NOTIFICATIONS".into(),
+                    },
                 ],
-                required_config_keys: vec![],
+                required_config_keys: vec![local::WEB_VAPID.into()],
                 doc: "Remote APNs/FCM/Web Push transport and silent wakes.".into(),
+            },
+            SliceDecl {
+                name: "events".into(),
+                link_unit: "exact_pkg_notifications_events".into(),
+                shared_rust_core: None,
+                host_services: vec![],
+                grants: vec![GrantSpec::Capability {
+                    name: "notifications.push".into(),
+                }],
+                contributions: vec![],
+                required_config_keys: vec![],
+                doc: "Pushes that arrive while the page is open, and clicks on the web.".into(),
             },
         ],
         providers: vec![ProviderDecl {
             name: "default".into(),
-            default_for_targets: vec![Target::Ios, Target::Android, Target::Web],
+            default_for_targets: vec![Target::Ios, Target::Android, Target::Web, Target::Macos, Target::Linux],
             targets: vec![
-                TargetSupport {
-                    target: Target::Ios,
-                    supported: true,
-                    min_os: None,
-                    refusal_reason: None,
-                    binding: Some("UNUserNotificationCenter".into()),
-                    predicates: vec![],
-                    receipt_class: ReceiptClass::Unattended,
-                },
-                local_only(
+                limited(
+                    Target::Ios,
+                    "UNUserNotificationCenter",
+                    vec!["local".into(), "dismiss".into(), "push".into(), "badge".into(), "settings".into()],
+                ),
+                limited(
                     Target::Android,
                     "NotificationManagerFcm",
-                    "Android serves local notifications only; push delivery has no Android adapter.",
+                    vec!["local".into(), "dismiss".into(), "push".into(), "events".into(), "settings".into()],
                 ),
-                local_only(
+                limited(
                     Target::Web,
                     "createNotificationsSession",
-                    "Remote push is not available on the web yet. `scheduleLocal` remains available for local reminders.",
+                    vec!["local".into(), "push".into(), "events".into(), "badge".into()],
                 ),
-                refused(Target::Macos, desktop),
-                refused(Target::Linux, desktop),
+                limited(
+                    Target::Macos,
+                    "UNUserNotificationCenter",
+                    vec!["local".into(), "dismiss".into(), "badge".into(), "settings".into()],
+                ),
+                limited(
+                    Target::Linux,
+                    "org.freedesktop.portal.Notification",
+                    vec!["local".into(), "dismiss".into(), "badge".into()],
+                ),
                 refused(Target::Windows, desktop),
                 refused(Target::Tvos, "tvOS does not show interactive notification banners."),
             ],
@@ -501,6 +668,54 @@ pub fn schema() -> ModuleSchema {
                         optional: false,
                         doc: "Notification title.".into(),
                     },
+                    FieldDecl {
+                        name: "body".into(),
+                        ty: TypeRef::String { max_bytes: Some(4096) },
+                        optional: true,
+                        doc: "Text below the title.".into(),
+                    },
+                    FieldDecl {
+                        name: "tapUrl".into(),
+                        ty: TypeRef::String { max_bytes: Some(2048) },
+                        optional: true,
+                        doc: "Local application path that a tap opens on iOS, macOS, Android and Linux.".into(),
+                    },
+                    FieldDecl {
+                        name: "channelId".into(),
+                        ty: TypeRef::String { max_bytes: Some(128) },
+                        optional: true,
+                        doc: "Android channel that app.json declares. Other hosts ignore it.".into(),
+                    },
+                    FieldDecl {
+                        name: "group".into(),
+                        ty: TypeRef::String { max_bytes: Some(128) },
+                        optional: true,
+                        doc: "Key of the bundle that Android shows this reminder in. Other hosts ignore it.".into(),
+                    },
+                    FieldDecl {
+                        name: "groupSummary".into(),
+                        ty: TypeRef::Bool,
+                        optional: true,
+                        doc: "Show this reminder for its whole group on Android.".into(),
+                    },
+                    FieldDecl {
+                        name: "requestPermission".into(),
+                        ty: TypeRef::Bool,
+                        optional: true,
+                        doc: "Ask for permission from a foreground user action on web, Apple and Android.".into(),
+                    },
+                    FieldDecl {
+                        name: "at".into(),
+                        ty: TypeRef::Float { min: None, max: None },
+                        optional: true,
+                        doc: "Epoch milliseconds at which iOS, macOS and Android show this reminder.".into(),
+                    },
+                    FieldDecl {
+                        name: "daily".into(),
+                        ty: TypeRef::String { max_bytes: Some(16) },
+                        optional: true,
+                        doc: "Local time, as in 08:30, at which iOS, macOS and Android show this reminder every day.".into(),
+                    },
                 ],
                 result: TypeRef::Unit,
                 errors: vec![
@@ -518,10 +733,58 @@ pub fn schema() -> ModuleSchema {
                 grants: vec![GrantSpec::Capability {
                     name: "notifications.deliver".into(),
                 }],
+                read_only: false,
                 requires_user_activation: false,
                 requires_foreground: false,
                 doc: "Schedule a local notification.".into(),
             },
+            OperationDecl {
+                name: "cancelLocal".into(),
+                slice: "dismiss".into(),
+                affinity: ExecutionAffinity::Pool,
+                sync_from_owner: false,
+                args: vec![FieldDecl {
+                    name: "id".into(),
+                    ty: TypeRef::String { max_bytes: Some(128) },
+                    optional: false,
+                    doc: "Identifier passed to scheduleLocal.".into(),
+                }],
+                result: TypeRef::Unit,
+                errors: vec!["PermissionDenied".into(), "Unavailable".into()],
+                resources: vec![],
+                coordinators: vec!["user-notification-center".into()],
+                contention: ContentionPolicy::Queue,
+                retain_lease_across_callbacks: false,
+                callbacks: vec![],
+                durable: None,
+                grants: vec![GrantSpec::Capability {
+                    name: "notifications.deliver".into(),
+                }],
+                read_only: false,
+                requires_user_activation: false,
+                requires_foreground: false,
+                doc: "Withdraw a local reminder. An unknown id has no effect.".into(),
+            },
+            notification_call(
+                "settings",
+                "notificationSettings",
+                vec![],
+                TypeRef::Named { name: "NotificationSettings".into() },
+                "Read current notification settings without prompting.",
+            ),
+            notification_call(
+                "badge",
+                "setAppBadge",
+                vec![FieldDecl {
+                    name: "count".into(),
+                    ty: TypeRef::Int { min: Some(0), max: Some(BADGE_MAX) },
+                    optional: false,
+                    doc: "The number to show. Zero clears it.".into(),
+                }],
+                TypeRef::Unit,
+                "Show a number on the app's icon.",
+            ),
+            notification_call("badge", "clearAppBadge", vec![], TypeRef::Unit, "Clear the number on the app's icon."),
             OperationDecl {
                 name: "subscribePush".into(),
                 slice: "push".into(),
@@ -531,7 +794,7 @@ pub fn schema() -> ModuleSchema {
                 result: TypeRef::Named {
                     name: "PushSubscription".into(),
                 },
-                errors: vec!["InvalidVapidKey".into()],
+                errors: vec!["InvalidVapidKey".into(), "PermissionDenied".into(), "Unavailable".into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "push-registration")],
                 coordinators: vec!["user-notification-center".into()],
                 contention: ContentionPolicy::Queue,
@@ -541,6 +804,7 @@ pub fn schema() -> ModuleSchema {
                 grants: vec![GrantSpec::Capability {
                     name: "notifications.push".into(),
                 }],
+                read_only: false,
                 requires_user_activation: false,
                 requires_foreground: false,
                 doc: "Register for APNs, FCM, or Web Push delivery.".into(),
@@ -552,7 +816,7 @@ pub fn schema() -> ModuleSchema {
                 sync_from_owner: false,
                 args: vec![],
                 result: TypeRef::Unit,
-                errors: vec!["NotSubscribed".into()],
+                errors: vec!["NotSubscribed".into(), "Unavailable".into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "push-registration")],
                 coordinators: vec!["user-notification-center".into()],
                 contention: ContentionPolicy::Queue,
@@ -562,6 +826,7 @@ pub fn schema() -> ModuleSchema {
                 grants: vec![GrantSpec::Capability {
                     name: "notifications.push".into(),
                 }],
+                read_only: false,
                 requires_user_activation: false,
                 requires_foreground: false,
                 doc: "Unregister from remote push delivery.".into(),
@@ -570,8 +835,18 @@ pub fn schema() -> ModuleSchema {
         published_values: vec![],
         streams: vec![
             StreamDecl {
+                name: local::PUSH_EVENTS.into(),
+                slice: "events".into(),
+                args: vec![],
+                item: TypeRef::Named { name: "PushEvent".into() },
+                contract: StreamContract::Lossless { capacity: 128 },
+                grants: vec![GrantSpec::Capability { name: "notifications.push".into() }],
+                doc: "Pushes that arrive while the page is open, and clicks on the web.".into(),
+            },
+            StreamDecl {
                 name: "actions".into(),
                 slice: "local".into(),
+                args: vec![],
                 item: TypeRef::String {
                     max_bytes: Some(4096),
                 },
@@ -584,6 +859,7 @@ pub fn schema() -> ModuleSchema {
             StreamDecl {
                 name: "silentPush".into(),
                 slice: "push".into(),
+                args: vec![],
                 item: TypeRef::String {
                     max_bytes: Some(4096),
                 },
@@ -606,7 +882,14 @@ impl L1Reducer for NotificationsReducer {
     fn initial_state(&self) -> ReducerState {
         ReducerState {
             session: json!({ "subscribed": false }),
-            durable: json!({ "scheduled": [] }),
+            durable: json!({
+                "scheduled": [], "badge": 0,
+                "settings": {
+                    "authorizationStatus": "undetermined",
+                    "alertSetting": "notSupported",
+                    "badgeSetting": "notSupported"
+                }
+            }),
         }
     }
 
@@ -621,13 +904,41 @@ impl L1Reducer for NotificationsReducer {
             ReducerInput::Call {
                 request_id,
                 operation,
+                ..
+            } if operation == "notificationSettings" => (
+                next,
+                vec![ReducerEffect::Reply {
+                    request_id: *request_id,
+                    result: Ok(state.durable["settings"].clone()),
+                }],
+            ),
+            ReducerInput::Call {
+                request_id,
+                operation,
                 args,
-            } if operation == "scheduleLocal" => {
+            } if matches!(operation.as_str(), "scheduleLocal" | "cancelLocal") => {
                 if let Some(arr) = next.durable["scheduled"].as_array_mut() {
                     if let Some(id) = args.get("id") {
-                        arr.push(id.clone());
+                        arr.retain(|posted| posted != id);
+                        if operation == "scheduleLocal" {
+                            arr.push(id.clone());
+                        }
                     }
                 }
+                (
+                    next,
+                    vec![ReducerEffect::Reply {
+                        request_id: *request_id,
+                        result: Ok(Json::Null),
+                    }],
+                )
+            }
+            ReducerInput::Call {
+                request_id,
+                operation,
+                args,
+            } if matches!(operation.as_str(), "setAppBadge" | "clearAppBadge") => {
+                next.durable["badge"] = args.get("count").cloned().unwrap_or(json!(0));
                 (
                     next,
                     vec![ReducerEffect::Reply {

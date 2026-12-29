@@ -14,6 +14,7 @@ use exact_engine_api::{
 pub use record::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, BufRead};
+
 /// A request on one connection. `seq` is one more than the connection's last; any other is
 /// refused unread, so a carrier that reorders or repeats is caught where it happens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,6 +43,8 @@ pub enum TestValue {
 #[serde(rename_all = "snake_case")]
 pub enum TestComparison {
     Equal(TestValue),
+    SameAs(String),
+    Sent(TestValue),
     In(Vec<TestValue>),
     AtLeast(f64),
     AtMost(f64),
@@ -61,6 +64,28 @@ pub struct TestFailure {
 pub enum DragFormat {
     Value(String, String),
     File(String, String),
+}
+
+/// How a test turns the device, counted in counterclockwise quarter turns.
+/// A square viewport has no long axis, so its split turns with the safe edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestOrientation {
+    Portrait = 0,
+    #[default]
+    LandscapeLeft = 1,
+    PortraitUpsideDown = 2,
+    LandscapeRight = 3,
+}
+
+impl TestOrientation {
+    pub fn landscape(self) -> bool {
+        matches!(self, Self::LandscapeLeft | Self::LandscapeRight)
+    }
+
+    pub fn columns(self, size: Viewport) -> bool {
+        size.width > size.height || (size.width == size.height && self.landscape())
+    }
 }
 
 /// The engine's methods (LLP 1172.005), one each, then what the session adds.
@@ -92,11 +117,35 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    /// Keep replies pending through the next sequence of authored inputs.
+    TestBurst,
+    TestSend {
+        slot: String,
+        defer: bool,
+    },
+    /// Keep matching replies pending.
+    TestDefer(ReplySelector),
+    /// Deliver the oldest `times` replies the selector holds, or all and end its deferral.
+    TestRelease {
+        selector: ReplySelector,
+        times: Option<u32>,
+    },
+    TestDismissBrowser,
+    /// What a finger does that lands on this node and moves this far.
+    TestPointerMount {
+        node: u32,
+        by: [f64; 2],
+    },
+    /// The generation of a mounted view that listens for this event.
+    TestViewMount {
+        node: u32,
+        event: String,
+    },
     TestPreference {
         name: String,
         value: String,
     },
-    /// Read the next deadline without advancing the authored test's clock.
+    /// Read the next deadline and any held replies without advancing the test clock.
     TestDeadline,
     /// Advance through the next release or the end of the authored interval.
     TestClock(TestClock),
@@ -115,6 +164,8 @@ pub enum Op {
     /// The controls with this accessible name that a person could press in the settled
     /// hostless scene, in reading order.
     Named(String),
+    /// The actions that assistive technology offers on this node in the settled hostless scene.
+    ElementActions(u32),
     TestName(String),
     TestFocus(String),
     DragOffer(String),
@@ -134,12 +185,24 @@ pub enum Op {
     TakeRevision,
     Resize(Viewport),
     /// Set the authored size and optional top, right, bottom and left insets.
-    /// The host preference supplies the font size.
-    TestViewport(Viewport, Option<[f32; 4]>),
+    /// A fold may supply the hinge start and gap along the long axis.
+    /// Older calls without orientation split square windows into columns.
+    TestViewport(
+        Viewport,
+        Option<[f32; 4]>,
+        #[serde(default)] bool,
+        #[serde(default)] Option<[f32; 2]>,
+        #[serde(default)] TestOrientation,
+    ),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),
     StartOpen {
+        host: String,
+        url: String,
+    },
+    /// A distinct request keeps an older session from ignoring a live clock flag.
+    StartLiveOpen {
         host: String,
         url: String,
     },
@@ -148,12 +211,27 @@ pub enum Op {
         within_ms: u64,
     },
     Handles,
+    /// Whether the session runs the program at `path`, and so walks as its caller would.
+    VerifierExecutable {
+        path: std::path::PathBuf,
+    },
     /// Walk the session's app from launch with no host (LLP 1172.025 A8), to `depth` inputs
     /// after each open and `states` states (the walk's own bound where none), on a worker of
     /// its own: a handle at once, whose verdict is the receipt.
     StartVerify(VerifyRequest),
     Url,
     Turns(u64),
+    /// Read the engine position without transferring turn records.
+    Progress,
+    /// [`Op::Progress`] of an engine that starts as this platform if none has started. The
+    /// answer names the platform of an engine that already runs.
+    RunAs(String),
+    /// Report the effects of turns from this index. The delivery report already
+    /// accounts for a refused commit on the named reply.
+    Effects {
+        from: u64,
+        reply: Option<Ticket>,
+    },
     /// Post one input and run it, before the session takes another request: the posted
     /// verdict when it is not `Queued`, else the turn's.
     Input(Event),
@@ -284,10 +362,41 @@ pub struct DeliveryReport {
     pub refusal: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Progress {
+    /// Selections can advance a checkpoint without advancing this index.
+    pub next_turn: u64,
+    pub now_ms: f64,
+    /// The clamped position if the last turn scrolled.
+    pub position: Option<exact_engine_api::ScrollPosition>,
+    /// The platform whose files the engine runs. An older session does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Effects {
+    pub progress: Progress,
+    pub url: String,
+    pub released: Vec<Work<CapabilityInfo>>,
+    pub cancelled: Vec<Ticket>,
+}
+
+/// Why an authored test has no measurement.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unmeasured {
+    /// The app gives the box no such measurement now.
+    Absent(String),
+    /// The test ignores a construct that can change it, so only a host can answer.
+    Unknown(String),
+}
+
 /// One answer per op; a sync's refusal and a posted verdict are both `Verdict`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
+    VerifierExecutable(bool),
     Selection(Result<selection::Selection, String>),
     Studio(Result<exact_studio_api::Said, exact_studio_api::Refused>),
     StyleTrace(Result<exact_style_api::StyleTrace, String>),
@@ -296,16 +405,29 @@ pub enum Answer {
     PublishedSite(Result<(String, exact_engine_api::Site, String), String>),
     State(Result<Vec<String>, String>),
     TestValue(Result<TestValue, String>),
-    TestDeadline(Result<Option<exact_engine_api::Deadline>, String>),
+    TestDeadline(Result<TestSchedule, String>),
     TestClock(Result<Option<TestClock>, String>),
     TestMatches(Result<(), String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
     ImageNodes(Vec<u32>),
-    Layout(Result<Vec<f64>, String>),
+    Layout(Result<Vec<f64>, Unmeasured>),
     Named(Result<Vec<u32>, String>),
+    /// Each action's name, the button that it presses and whether that button is disabled.
+    ElementActions(Result<Vec<(String, u32, bool)>, String>),
     TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
+    TestPointerMount(Option<u32>),
+    TestScrollBlocked {
+        node: u32,
+        role: String,
+    },
+    /// The finger scrolls the node this far, along the axes that the node scrolls.
+    TestScrollPort {
+        horizontal: bool,
+        by: [f64; 2],
+    },
+    TestViewMount(Result<u32, String>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),
     Handle(WorkHandle),
@@ -327,6 +449,8 @@ pub enum Answer {
         text_verified: bool,
     },
     Turns(Vec<Turn>),
+    Progress(Progress),
+    Effects(Result<Effects, (u64, Verdict, Commit)>),
     /// What satisfied a wait: the texts shown, or how the work settled.
     Held(String),
     /// A host's answer to `Op::Host`, as `exact-session-host` writes it.
@@ -409,6 +533,21 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// The replies that a `defer fetch` or `defer call` in an authored test names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ReplySelector {
+    /// The URL prefix and optional method of an HTTP request.
+    Fetch(String, Option<String>),
+    /// The name of an app source or package operation.
+    Call(String),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TestSchedule {
+    pub next: Option<exact_engine_api::Deadline>,
+    pub held_sends: std::collections::BTreeMap<String, usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Called {
     pub ticket: Ticket,
@@ -473,6 +612,8 @@ pub enum Code {
     NoHost,
     /// A host is opening, or the handle does not belong to this session.
     Busy,
+    /// The hostless engine could not start for this operation.
+    Engine,
     /// A checked edit could not identify its declaration.
     EditRefused,
 }

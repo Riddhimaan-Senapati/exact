@@ -7,6 +7,8 @@ mod hourly;
 mod modal_sheet_bounds;
 #[path = "navigation/readouts.rs"]
 mod readouts;
+#[path = "navigation/scroll_regions.rs"]
+mod scroll_regions;
 #[path = "navigation/tabs_insets_headers.rs"]
 mod tabs_insets_headers;
 use exact_apple_tool::{
@@ -16,10 +18,71 @@ use exact_apple_tool::{
     Result,
 };
 use std::fs;
+#[cfg(target_os = "macos")]
+#[test]
+fn navigation_modules_use_the_live_session_and_original_mount() {
+    use std::{path::Path, process::Command};
+
+    let apple = root().join("apple");
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("ObserverProbe");
+    let sdk = Command::new("xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .unwrap();
+    assert!(sdk.status.success());
+    let sdk = String::from_utf8(sdk.stdout).unwrap();
+    let ios = Path::new(sdk.trim()).join("System/iOSSupport");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let links = dir.path().join("Links.swift");
+    let hook = exact_apple_tool::build::native_views::NAVIGATION_ITEM_HOOK;
+    fs::write(&links, format!("import UIKit\n{hook}")).unwrap();
+    let build = Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-parse-as-library",
+            "-target",
+            &format!("{arch}-apple-ios17.0-macabi"),
+        ])
+        .arg("-Fsystem")
+        .arg(ios.join("System/Library/Frameworks"))
+        .arg("-L")
+        .arg(ios.join("usr/lib"))
+        .arg(links)
+        .arg(root().join("modules/apple-runtime/ExactAppModules.swift"))
+        .arg(apple.join("native-views/NativeProviders.swift"))
+        .arg(apple.join("native-views/PresentationOwner.swift"))
+        .arg(apple.join("native-views/DialogPresenter.swift"))
+        .arg(apple.join("tool/tests/navigation/Observers.swift"))
+        .arg("-o")
+        .arg(&probe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(probe).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 #[test]
 fn navigation_fixture_selects_native_links_chrome_and_viewport() {
     use exact_apple_tool::selection;
     let p = contract::compile_path(&root().join("apps/apple-navigation/app.contract")).unwrap();
+    let nested = contract::compile(include_str!("navigation/nested-sheet.contract")).unwrap();
+    assert!(selection::native_chain(&nested));
     assert!(selection::navigation_chrome(&p));
     assert!(selection::hrefs(&p));
     assert!(selection::viewport(&p));
@@ -29,6 +92,11 @@ fn navigation_fixture_selects_native_links_chrome_and_viewport() {
     for kind in ["image", "Checkbox", "Field"] {
         assert!(!selection::native(&p, kind), "{kind}");
     }
+    // The app of `a_header_in_the_bar_leaves_no_icon_in_the_page` has a bar and no visual style.
+    // `Checks.swift` compiles only with the viewport.
+    let covered = contract::compile(include_str!("navigation/covered_header.contract")).unwrap();
+    assert!(selection::navigation_chrome(&covered) && selection::viewport(&covered));
+    assert!(!selection::appearance(&covered));
 }
 #[test]
 fn held_dialog_press_fixture_selects_dialog_commands() {
@@ -185,7 +253,7 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             (
                 "direct",
                 "viewport-loses-scroll-origin",
-                "restored scroll starts at its origin under the bar",
+                "stage 4 large title row edges",
             ),
             ("direct", "control", ""),
             ("uncover", "release", ""),
@@ -213,9 +281,9 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                 }
                 // Each of six stages also holds the two outlet comparisons, plus two Detail bar readout checks.
                 let counts = if reset == "direct" {
-                    (74, 11)
+                    (74, 16)
                 } else {
-                    (75, 12)
+                    (75, 17)
                 };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0
@@ -336,12 +404,13 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
                 ("reader", 12),
                 ("near", 11),
                 ("end", 12),
+                ("sheet-fit", 83),
                 ("sheet-reader", 22),
                 ("sheet-end", 23),
                 ("sheet-clear", 31),
                 ("sheet-covered", 32),
                 ("sheet-late", 12),
-                ("sheet-minimum", 38),
+                ("sheet-minimum", 39),
             ] {
                 // A restored sheet can obscure the home controls on the next launch.
                 let row = read_navigation(
@@ -506,6 +575,13 @@ mod inset_work;
 #[path = "navigation/late_scroll.rs"]
 mod late_scroll;
 
+#[path = "navigation/large_title.rs"]
+mod large_title;
+#[path = "navigation/text_limits.rs"]
+mod text_limits;
+#[path = "navigation/title_growth.rs"]
+mod title_growth;
+
 #[test]
 #[ignore = "compares tab stacks and resource content on an owned simulator"]
 fn selected_tab_content_matches_independent_uikit_stacks() -> Result<()> {
@@ -579,8 +655,8 @@ const MODAL_PRESENT_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
         // A modal UIKit could not present waits for the next snapshot, however long.
         "never-retries",
-        "completion: { _ in DispatchQueue.main.async { retry() } })",
-        "completion: { _ in _ = retry })",
+        "retryPresentation(modal, from: host, retry: retry)",
+        "_ = retry",
         "a modal waiting on a dismissal was never retried",
     ),
 ];
@@ -590,8 +666,8 @@ const MODAL_PRESENT_SEEDS: &[(&str, &str, &str, &str)] = &[
 const MODAL_CHAIN_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
         "chain-loses-fullscreen-window",
-        "      if let window = navigation[group]?.viewIfLoaded?.window { return window }\n",
-        "      if navigation[group] != nil { return nil }\n",
+        "    order.reversed().lazy.compactMap { self.navigation[$0]?.viewIfLoaded?.window }.first\n",
+        "    order.last.flatMap { navigation[$0]?.viewIfLoaded?.window }\n",
         "fullscreen feedback lost its session window",
     ),
     (
@@ -612,7 +688,7 @@ const MODAL_CHAIN_SEEDS: &[(&str, &str, &str, &str)] = &[
         // A retired group is asked to dismiss itself while it presents a kept one: UIKit
         // dismisses the kept one, and the retired group stays on screen.
         "chain-retire-dismisses-presented",
-        "    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }\n    if nav.presentingViewController != nil && !nav.isBeingDismissed {\n      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: false)\n    }\n",
+        "    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }\n    if nav.presentingViewController != nil && !nav.isBeingDismissed {\n      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator)\n    }\n",
         "    withAnimationsEnabled(animate) {\n      if nav.presentingViewController != nil {\n        nav.dismiss(animated: animate) { finishOnce() }\n      }\n    }\n",
         "the chain [A, B] did not become [B]",
     ),
@@ -700,13 +776,13 @@ fn modal_present_failures(
         "-module-name",
         "Probe",
     ]);
+    let source = |name: &str| root().join(format!("apple/tool/tests/navigation/{name}.swift"));
     args.extend([
         anim_path.display().to_string(),
         helper_path.display().to_string(),
-        root()
-            .join(format!("apple/tool/tests/navigation/{probe}.swift"))
-            .display()
-            .to_string(),
+        source("ModalRaceSupport").display().to_string(),
+        source("ModalProbeApp").display().to_string(),
+        source(probe).display().to_string(),
         "-o".into(),
         executable.display().to_string(),
     ]);
@@ -802,9 +878,64 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
         Ok(())
     };
     let list = include_str!("navigation/pushed_list.contract");
-    check_scroll_clearance("pushed-list", list, "--pushed-list", check)?;
+    // The pinned phone's 16 pt minimum matches the fallback. Opt the panel
+    // out on one pass so a late controller report must move both edges.
+    let inset = list
+        .replace(
+            r#"listStyle="inset-grouped" width="100%""#,
+            r#"listStyle="inset-grouped" margin-left=6 margin-right=16"#,
+        )
+        .replace(
+            r#"-exact-respects-system-minimum-layout-margins="true""#,
+            r#"-exact-respects-system-minimum-layout-margins="false""#,
+        );
+    for (name, source, start) in [
+        ("pushed-list", list, 0.),
+        ("pushed-inset", inset.as_str(), 6.),
+    ] {
+        check_scroll_clearance(name, source, "--pushed-list", |row| {
+            let readings = row["geometry"].as_array().unwrap();
+            let with = |key: &str| readings.iter().find(|r| !r[key].is_null()).unwrap();
+            let card = with("nativeCard");
+            assert_eq!(card["listStart"].as_f64(), Some(start), "{row}");
+            let panel = with("respectsMinimum");
+            assert_eq!(panel["respectsMinimum"], start == 0., "{row}");
+            if start != 0. {
+                assert_eq!(panel["card"].as_f64(), Some(0.), "{row}");
+            }
+            check(row)
+        })?;
+    }
     let named = include_str!("navigation/pushed_scroll.contract");
-    check_scroll_clearance("pushed-scroll", named, "--pushed-list", check)
+    check_scroll_clearance("pushed-scroll", named, "--pushed-scroll", check)
+}
+
+#[test]
+#[ignore = "checks status bar eligibility on a pushed page with two scrollers"]
+fn pushed_scroll_reader() -> Result<()> {
+    let named = include_str!("navigation/pushed_scroll.contract")
+        .replace("preview = false", "preview = true");
+    check_scroll_clearance("pushed-preview", &named, "--pushed-scroll", |row| {
+        let read = |key: &str| row["geometry"][0][key].as_f64().unwrap();
+        assert!(read("height") > read("window"), "{row}");
+        assert!(read("offset").abs() <= 0.5, "{row}");
+        assert!(read("bar") > 0. && read("heading") >= read("bar"), "{row}");
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "compares nested sheet readings with both UIKit controllers"]
+fn nested_route_reads_its_presenting_stack() -> Result<()> {
+    check_scroll_clearance(
+        "nested-sheet",
+        include_str!("navigation/nested-sheet.contract"),
+        "--nested-sheet",
+        |row| {
+            assert_eq!(row["comparisons"], 18, "{row}");
+            Ok(())
+        },
+    )
 }
 
 #[test]
@@ -818,8 +949,16 @@ fn pinned_heading_tracks_native_clearance() -> Result<()> {
             let stages = row["geometry"]
                 .as_array()
                 .ok_or("missing heading readings")?;
-            assert_eq!(stages.len(), 7, "{row}");
+            assert_eq!(stages.len(), 10, "{row}");
             let number = |i: usize, key: &str| stages[i][key].as_f64().unwrap();
+            assert_eq!(number(9, "height"), number(7, "height"), "{row}");
+            assert!(number(7, "height") < number(6, "height") - 10., "{row}");
+            assert_eq!(number(8, "height"), number(6, "height"), "{row}");
+            for i in 7..=9 {
+                for key in ["marker", "offset"] {
+                    assert!((number(i, key) - number(6, key)).abs() <= 0.5, "{row}");
+                }
+            }
             let credit = number(0, "inset") - number(1, "inset");
             assert!(
                 credit > 0. && (credit - number(1, "window")).abs() <= 0.5,
@@ -845,8 +984,42 @@ fn pinned_heading_tracks_native_clearance() -> Result<()> {
                     "{row}"
                 );
             }
+            // Compare the first commit and the settled position at each inset.
+            let credited = stages[5]["motion"]
+                .as_array()
+                .ok_or("missing padded motion")?;
+            let native = stages[6]["motion"]
+                .as_array()
+                .ok_or("missing automatic motion")?;
+            assert_eq!((credited.len(), native.len()), (10, 10), "{row}");
+            for (padded, auto) in credited.iter().zip(native) {
+                let value = |sample: &serde_json::Value, key: &str| sample[key].as_f64().unwrap();
+                assert_eq!(padded["extra"], auto["extra"]);
+                assert!(value(padded, "inset").abs() <= 0.5, "{padded}");
+                assert!(
+                    (value(auto, "inset") - value(auto, "safe")).abs() <= 0.5,
+                    "{auto}"
+                );
+                for key in ["top", "marker"] {
+                    assert!(
+                        (value(padded, key) - value(auto, key)).abs() <= 0.5,
+                        "{padded} {auto}"
+                    );
+                }
+            }
             Ok(())
         },
+    )
+}
+
+#[test]
+#[ignore = "opens a sheet whose bar shows its header, in an app without a styled box"]
+fn a_header_in_the_bar_leaves_no_icon_in_the_page() -> Result<()> {
+    check_scroll_clearance(
+        "covered-header",
+        include_str!("navigation/covered_header.contract"),
+        "--covered-header",
+        |_| Ok(()),
     )
 }
 
@@ -854,11 +1027,22 @@ fn pinned_heading_tracks_native_clearance() -> Result<()> {
 #[ignore = "checks native window inset changes at fixed padding and scroll position"]
 fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
     let source = include_str!("navigation/window_padding.contract");
-    for clear in [false, true] {
-        let mode = if clear { "transparent" } else { "auto" };
+    for (mode, policy) in [
+        ("auto", "automatic"),
+        ("transparent", "automatic"),
+        ("auto", "always"),
+        ("auto", "scrollable-axes"),
+    ] {
+        let mut page = source.replace("transparent", mode);
+        if policy != "automatic" {
+            page = page.replace(
+                r#"scroll id="places""#,
+                &format!(r#"scroll id="places" -exact-scroll-inset-adjustment="{policy}""#),
+            );
+        }
         check_scroll_clearance(
-            &format!("window-padding-{mode}"),
-            &source.replace("transparent", mode),
+            &format!("window-padding-{mode}-{policy}"),
+            &page,
             "--window-padding",
             |row| {
                 let stages = row["geometry"]
@@ -870,6 +1054,7 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
                     .into_iter()
                     .enumerate()
                 {
+                    assert_eq!(stages[i]["policy"], policy, "{row}");
                     assert_eq!(number(i, "revision"), number(0, "revision"), "{row}");
                     if i == 1 {
                         assert!(number(i, "offset") > number(0, "offset") + 100., "{row}");
@@ -888,7 +1073,7 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
                             "{row}"
                         );
                         assert!(number(i, native) + 0.5 >= number(i, edge), "{row}");
-                        let expected = if clear && edge == "top" {
+                        let expected = if mode == "transparent" && edge == "top" {
                             number(i, native)
                         } else {
                             number(i, edge).min(number(i, native))
@@ -986,4 +1171,50 @@ fn check_scroll_clearance(
     let deleted = device.delete();
     result?;
     deleted
+}
+
+#[test]
+#[ignore = "presents a UIKit picker from a nested route and retires the draft"]
+fn sheet_picker_respects_the_originating_action() -> Result<()> {
+    let dir = tempfile::tempdir_in(root().join("target")).unwrap();
+    let app = dir.path();
+    let module = app.join("modules/cropper");
+    fs::create_dir_all(module.join("ios")).unwrap();
+    let badge = root().join("apps/badge");
+    fs::copy(badge.join("app.json"), app.join("app.json")).unwrap();
+    fs::copy(
+        badge.join("modules/cropper/module.contract"),
+        module.join("module.contract"),
+    )
+    .unwrap();
+    fs::copy(
+        root().join("apple/tool/tests/navigation/Cropper.swift"),
+        module.join("ios/Cropper.swift"),
+    )
+    .unwrap();
+    let source = include_str!("navigation/picker.contract");
+    let path = app.join("app.contract");
+    fs::write(&path, source).unwrap();
+    let product = build::build_path(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-navigation",
+        &path,
+        true,
+    )?;
+    let mut device = Simulator::named("sheet-picker")?;
+    let result = (|| -> Result<_> {
+        device.install(&product)?;
+        read_navigation(&mut device, &product, &["--nested-sheet", "picker"])
+    })();
+    let deleted = device.delete();
+    let row = result?;
+    deleted?;
+    eprintln!("{row}");
+    assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+    assert_eq!(row["geometry"].as_array().unwrap().len(), 2, "{row}");
+    Ok(())
 }

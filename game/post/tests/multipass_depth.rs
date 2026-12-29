@@ -3,7 +3,7 @@
 //! preservation, `single` fallback depth binding, odd dimensions, and combined chains.
 #![cfg(not(target_arch = "wasm32"))]
 
-use exact_game_core::math::{Pose, Quat, Vec3};
+use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
 use exact_game_mesh::{Mesh, Meshes, Model, ModelId, Part, Vertex};
 #[cfg(debug_assertions)]
@@ -30,6 +30,9 @@ enum Scene {
     SilhouetteOrthoNeg900,
     /// Concave corner + open flat surface for flat-surface variance vs crevice checks.
     VarianceCorner,
+    /// A slab half a metre thick and a block five metres thick on a wall, in an
+    /// orthographic view 100 metres high.
+    WideOrtho,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
@@ -50,7 +53,7 @@ struct Args {
 
 components! { resources: [Args], }
 
-fn box_model(colour: [u8; 4]) -> Model {
+pub(super) fn box_model(colour: [u8; 4]) -> Model {
     let corners = [
         [-0.5, -0.5, -0.5],
         [0.5, -0.5, -0.5],
@@ -90,17 +93,6 @@ fn box_model(colour: [u8; 4]) -> Model {
             pose: Pose::IDENTITY,
             tint: [255; 4],
         }],
-    }
-}
-
-fn look_at(eye: Vec3, target: Vec3) -> Pose {
-    let back = (eye - target).normalize_or_zero();
-    let right = Vec3::Y.cross(back).normalize_or_zero();
-    let up = back.cross(right);
-    Pose {
-        translation: eye,
-        rotation: Quat::from_columns(right, up, back),
-        scale: Vec3::ONE,
     }
 }
 
@@ -150,7 +142,7 @@ impl Game for MultiPassGame {
                     let (wall_z, pillar_z) = match args.scene {
                         Scene::SilhouettePersp => (-1.5_f32, 0.6_f32),
                         Scene::SilhouetteOrthoNeg900 => (800.0_f32, 900.0_f32),
-                        Scene::VarianceCorner => unreachable!(),
+                        Scene::VarianceCorner | Scene::WideOrtho => unreachable!(),
                     };
                     put(
                         out,
@@ -195,6 +187,15 @@ impl Game for MultiPassGame {
                         [240, 240, 240, 255],
                     );
                 }
+                Scene::WideOrtho => {
+                    let grey = [200, 200, 200, 255];
+                    let wall = Vec3::new(200.0, 200.0, 1.0);
+                    put(out, "wall", Vec3::Z * -0.5, wall, grey);
+                    for (name, x, thick) in [("slab", 20.0, 0.5), ("block", -20.0, 5.0)] {
+                        let at = Vec3::new(x, 0.0, thick * 0.5);
+                        put(out, name, at, Vec3::new(20.0, 20.0, thick), grey);
+                    }
+                }
                 Scene::VarianceCorner => {
                     put(
                         out,
@@ -219,12 +220,13 @@ impl Game for MultiPassGame {
         let args = *w.resource::<Args>();
         let cam = match args.scene {
             Scene::SilhouettePersp => Camera::new(
-                look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -1.5)),
+                Pose::looking_at(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -1.5), Vec3::Y),
                 Lens::perspective(0.75, 0.1),
             ),
             Scene::SilhouetteOrthoNeg900 => Camera::new(Pose::IDENTITY, Lens::orthographic(2.4)),
+            Scene::WideOrtho => Camera::new(Pose::IDENTITY, Lens::orthographic(100.0)),
             Scene::VarianceCorner => Camera::new(
-                look_at(Vec3::new(0.0, 1.8, 2.4), Vec3::new(0.0, 0.3, 0.0)),
+                Pose::looking_at(Vec3::new(0.0, 1.8, 2.4), Vec3::new(0.0, 0.3, 0.0), Vec3::Y),
                 Lens::perspective(0.75, 0.1),
             ),
         };
@@ -296,7 +298,7 @@ fn mutate_shader(mut frame: Frame, pairs: &[(&str, &str)]) -> Frame {
     frame
 }
 
-fn try_submit(dev: &mut WgpuDevice, seq: &mut u64, frame: &Frame) -> Result<(), String> {
+pub(super) fn try_submit(dev: &mut WgpuDevice, seq: &mut u64, frame: &Frame) -> Result<(), String> {
     *seq += 1;
     let id = SubmissionId(*seq);
     dev.submit(id, frame);
@@ -322,7 +324,7 @@ fn try_submit(dev: &mut WgpuDevice, seq: &mut u64, frame: &Frame) -> Result<(), 
     }
 }
 
-fn readback(
+pub(super) fn readback(
     dev: &mut WgpuDevice,
     seq: &mut u64,
     tex: Handle<Texture>,
@@ -374,12 +376,24 @@ fn full_post() -> Post {
         .lit()
 }
 
+pub(super) const GENERAL_CAMERA: [(&str, &str); 2] = [
+    (
+        "post_world_divide(post_world_meet(m[0], m[1], m[2] - m[3]), m[3])",
+        "post_world_at(m, vec2f(0.5), 1.0)",
+    ),
+    (
+        "post_world_divide(post_world_meet(m[0], m[1], m[2] - 0.5 * m[3]), m[3])",
+        "post_world_at(m, vec2f(0.5), 0.5)",
+    ),
+];
+
 /// Reusable live GPU harness sharing one `WgpuDevice` and one `Renderer` across renders.
 struct Harness {
     dev: WgpuDevice,
     seq: u64,
     next_tex: u32,
     renderer: Renderer,
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     mutate: Vec<(&'static str, &'static str)>,
 }
 
@@ -399,6 +413,23 @@ impl Harness {
             renderer,
             mutate: mutate.to_vec(),
         }
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_camera(&mut self, size: [u32; 2], args: Args, actual: &[[u8; 4]]) {
+        let reference = self.render(size, args).unwrap();
+        assert_eq!(actual.len(), reference.len());
+        let difference = actual
+            .iter()
+            .flatten()
+            .zip(reference.iter().flatten())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(
+            difference <= 1,
+            "{args:?} maximum channel difference from general unprojection was {difference}"
+        );
     }
 
     fn make_target(&mut self, size: [u32; 2]) -> Result<Handle<Texture>, String> {
@@ -475,10 +506,36 @@ fn rect_mean(
     sum / n.max(1) as f32
 }
 
+/// The slab is within reach of the wall. The block's front face is five metres away.
+#[test]
+fn a_wide_orthographic_view_keeps_the_radius_in_metres() {
+    let size = [512, 512];
+    let scene = Scene::WideOrtho;
+    let mut gpu = Harness::new(full_post(), &[]);
+    let [off, on] = [EffectMode::AoOff, EffectMode::AoOn]
+        .map(|mode| gpu.render(size, Args { scene, mode }).unwrap());
+    let kept = |image: &[[u8; 4]], xs: std::ops::Range<usize>| {
+        rect_mean(image, 512, xs.clone(), 236..276) / rect_mean(&off, 512, xs, 236..276)
+    };
+    // At 5.12 pixels per metre the slab ends at 409.6 and the block at 102.4.
+    let (slab, block) = (kept(&on, 410..412), kept(&on, 100..102));
+    assert!(slab < 0.985, "the wall beside the slab keeps {slab}");
+    assert!(block > 0.995, "the wall beside the block keeps {block}");
+    #[cfg(debug_assertions)]
+    {
+        let mut fixed = Harness::new(full_post(), &[("1e-6 * length(q.xyz)", "1e-6")]);
+        let mode = EffectMode::AoOn;
+        let image = fixed.render(size, Args { scene, mode }).unwrap();
+        assert!(kept(&image, 100..102) < 0.995);
+    }
+}
+
 #[test]
 fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
     let size = [64, 64];
     let mut gpu = Harness::new(full_post(), &[]);
+    #[cfg(debug_assertions)]
+    let mut general = Harness::new(full_post(), &GENERAL_CAMERA);
     #[cfg(debug_assertions)]
     let mut seeded_const_weight = Harness::new(
         full_post(),
@@ -496,15 +553,11 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
                 },
             )
             .unwrap();
-        let ao_on = gpu
-            .render(
-                size,
-                Args {
-                    scene,
-                    mode: EffectMode::AoOn,
-                },
-            )
-            .unwrap();
+        let args = Args {
+            scene,
+            mode: EffectMode::AoOn,
+        };
+        let ao_on = gpu.render(size, args).unwrap();
         let pillar_cols: Vec<usize> = (26..38)
             .filter(|&x| ao_off[32 * 64 + x][0] > ao_off[32 * 64 + 40][0] + 5)
             .collect();
@@ -529,15 +582,8 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
 
         #[cfg(debug_assertions)]
         {
-            let ao_seeded = seeded_const_weight
-                .render(
-                    size,
-                    Args {
-                        scene,
-                        mode: EffectMode::AoOn,
-                    },
-                )
-                .unwrap();
+            general.check_camera(size, args, &ao_on);
+            let ao_seeded = seeded_const_weight.render(size, args).unwrap();
             let fg_seeded = rect_mean(&ao_seeded, 64, p_lo..p_hi, 26..38);
             assert!(
                 fg_off - fg_seeded > 8.0,
@@ -554,15 +600,11 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
                 },
             )
             .unwrap();
-        let cs_on = gpu
-            .render(
-                size,
-                Args {
-                    scene,
-                    mode: EffectMode::CsOn,
-                },
-            )
-            .unwrap();
+        let args = Args {
+            scene,
+            mode: EffectMode::CsOn,
+        };
+        let cs_on = gpu.render(size, args).unwrap();
         let bg_cs_off = rect_mean(&cs_off, 64, p_hi + 1..p_hi + 5, 26..38);
         let bg_cs_on = rect_mean(&cs_on, 64, p_hi + 1..p_hi + 5, 26..38);
         let fg_cs_off = rect_mean(&cs_off, 64, p_hi - 2..p_hi, 26..38);
@@ -578,15 +620,8 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
 
         #[cfg(debug_assertions)]
         {
-            let cs_seeded = seeded_const_weight
-                .render(
-                    size,
-                    Args {
-                        scene,
-                        mode: EffectMode::CsOn,
-                    },
-                )
-                .unwrap();
+            general.check_camera(size, args, &cs_on);
+            let cs_seeded = seeded_const_weight.render(size, args).unwrap();
             let fg_cs_seeded = rect_mean(&cs_seeded, 64, p_hi - 2..p_hi, 26..38);
             assert!(
                 fg_cs_off - fg_cs_seeded > 8.0,

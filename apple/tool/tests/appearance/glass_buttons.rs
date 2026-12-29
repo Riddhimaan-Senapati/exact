@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 const GLASS: &str = "apple/glass/GlassHost.swift";
 const CONFIGURATION: &str = "apple/glass/ButtonConfiguration.swift";
 const BUTTON: &str = "apple/swift/Button.swift";
+const SUBTITLE: &str = "apple/glass/ButtonSubtitle.swift";
+const INK: &str = "apple/glass/ButtonInk.swift";
+const SPINNER: &str = "apple/glass/ButtonSpinner.swift";
 
 struct Seed {
     name: &'static str,
@@ -17,46 +20,158 @@ struct Seed {
 
 const SEEDS: &[Seed] = &[
     Seed {
+        name: "canonical_titles",
+        file: CONFIGURATION,
+        find: "a.text.utf8.elementsEqual(b.text.utf8)",
+        replace: "a.text == b.text",
+        expected: "a title of other code points was taken for the old one",
+    },
+    Seed {
+        name: "unchanged_subtitle",
+        file: SUBTITLE,
+        find: "text: Array(text.utf8)",
+        replace: "text: []",
+        expected: "a new subtitle did not reach the button",
+    },
+    Seed {
+        name: "shared_title_ink",
+        file: BUTTON,
+        find: "subtitle?.sharesInk == false ? nil : caption.first",
+        replace: "caption.first",
+        expected: "the colour of the title painted the subtitle",
+    },
+    Seed {
+        name: "dimmed_subtitle",
+        file: SUBTITLE,
+        find: "if disabledStyled, let ink",
+        replace: "if false, let ink",
+        expected: "a styled disabled button lost the colour of its subtitle",
+    },
+    Seed {
+        name: "filtered_title",
+        file: INK,
+        find: "out.uiKit.backgroundColor = .clear",
+        replace: "",
+        expected: "prominent glass recoloured a written title",
+    },
+    Seed {
+        name: "filtered_symbol",
+        file: BUTTON,
+        find: "keepInk != nil && !button.symbolPainted ? inkColour : nil",
+        replace: "nil",
+        expected: "prominent glass recoloured the symbol beside a written title",
+    },
+    Seed {
+        name: "flattened_symbol",
+        file: BUTTON,
+        find: "keepInk != nil && !button.symbolPainted",
+        replace: "keepInk != nil",
+        expected: "the title's colour replaced a symbol's own colours",
+    },
+    Seed {
+        name: "undimmed_symbol",
+        file: INK,
+        find: "disabledStyled || (node?.flags ?? 0) & SceneFlag.disabled == 0,",
+        replace: "",
+        expected: "a disabled prominent-glass button kept its full colours",
+    },
+    Seed {
+        name: "undimmed_ink",
+        file: INK,
+        find: "button.tintAdjustmentMode != .dimmed,",
+        replace: "",
+        expected: "a prominent-glass button under a presentation kept its full colours",
+    },
+    Seed {
+        name: "unheard_dimming",
+        file: BUTTON,
+        find: "      refreshButtonInk(self)\n",
+        replace: "",
+        expected: "a prominent-glass button under a presentation kept its full colours",
+    },
+    Seed {
+        name: "no_spinner",
+        file: SPINNER,
+        find: "config.image = nil\n  config.showsActivityIndicator = true",
+        replace: "",
+        expected: "a busy button shows no spinner",
+    },
+    Seed {
+        name: "spinner_without_words",
+        file: SPINNER,
+        find: "words.flatMap(spokenProgress) ?? ",
+        replace: "",
+        expected: "the button says -",
+    },
+    Seed {
+        name: "hyphenated_title",
+        file: BUTTON,
+        find: "if size == 0 { applyMeasuredTitleFont(&config, traits) }",
+        replace: "",
+        expected: "a title kept the font that UIKit hyphenates",
+    },
+    Seed {
+        name: "faceless_title",
+        file: CONFIGURATION,
+        find: "old.addingAttributes([.textStyle: plain])",
+        replace: "system.fontDescriptor",
+        expected: "a title lost its face or its figures",
+    },
+    Seed {
+        name: "regular_title",
+        file: CONFIGURATION,
+        find: "(traits.legibilityWeight == .bold) == UIAccessibility.isBoldTextEnabled",
+        replace: "true",
+        expected: "a bold title became regular",
+    },
+    Seed {
         name: "no_handler_refresh",
-        file: GLASS,
-        find: "if button.configurationUpdateHandler != nil { button.setNeedsUpdateConfiguration() }",
+        file: CONFIGURATION,
+        find: "if configurationUpdateHandler != nil { setNeedsUpdateConfiguration() }",
         replace: "",
         expected: "handler did not re-run on live configuration update",
     },
     Seed {
+        name: "no_pointer_highlight",
+        file: CONFIGURATION,
+        find: "      isPointerInteractionEnabled = true",
+        replace: "",
+        expected: "an iPad button must have a pointer highlight",
+    },
+    Seed {
+        name: "reused_pointer_highlight",
+        file: CONFIGURATION,
+        find: "if isPointerInteractionEnabled { isPointerInteractionEnabled = false }",
+        replace: "",
+        expected: "a reused button kept its pointer highlight",
+    },
+    Seed {
         name: "no_disabled_fill",
-        file: GLASS,
-        find: "let keepFill = row.button_style == 4 || row.button_style == 8",
-        replace: "let keepFill = false",
+        file: CONFIGURATION,
+        find: "if keepFill { config.background.backgroundColor = config.baseBackgroundColor }",
+        replace: "if false { config.background.backgroundColor = config.baseBackgroundColor }",
         expected: "disabled filled button lost fill",
     },
     Seed {
         name: "naive_srgb_luma",
-        file: GLASS,
+        file: CONFIGURATION,
         find: "let crossover: CGFloat = 0.179128784747792",
         replace: "let crossover: CGFloat = 0.72",
         expected: "initial light green chose non-black foreground on bright green",
     },
     Seed {
         name: "no_srgb_linearize",
-        file: GLASS,
+        file: CONFIGURATION,
         find: "return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)",
         replace: "return c",
         expected: "midtone #666666 must select white foreground via linear sRGB luminance",
     },
     Seed {
         name: "frozen_inherited_fill",
-        file: GLASS,
+        file: CONFIGURATION,
         find: "let fill = config.baseBackgroundColor",
         replace: "let fill = config.baseBackgroundColor ?? button.tintColor",
         expected: "ancestor tint flip left disabled filled button foreground undrawn",
-    },
-    Seed {
-        name: "no_preinstall_material_lookup",
-        file: GLASS,
-        find: "(session.snapshot?.row(id, .material) as ExactSceneMaterial?)?.button_style ?? 0 != 0",
-        replace: "false",
-        expected: "buttonFace must not overwrite legacy title before material configuration",
     },
     Seed {
         name: "no_legacy_title_clear",
@@ -66,18 +181,32 @@ const SEEDS: &[Seed] = &[
         expected: "plain-to-configured transition kept stale legacy title",
     },
     Seed {
-        name: "retire_without_entry_guard",
-        file: GLASS,
-        find: "if entries[id] != nil { retire(id, restoringTo: hostView, on: session) }",
-        replace: "retire(id, restoringTo: hostView, on: session)",
-        expected: "Updated configuration was nil",
+        name: "no_legacy_image_clear",
+        file: CONFIGURATION,
+        find: "if configuration == nil && image(for: .normal) != nil {",
+        replace: "if false {",
+        expected: "first glass configuration transition kept stale legacy image",
     },
     Seed {
-        name: "no_configured_button_guard",
+        name: "no_signature_idempotency",
         file: BUTTON,
-        find: "guard button.configuration == nil && !usesButtonMaterialStyle(self, id) else { return }",
+        find: "if button.configuration != nil, button.faceSignature == signature { return }",
         replace: "if false { return }",
-        expected: "legacy title writes must leave configured buttons alone",
+        expected: "unchanged buttonFace replaced live configuration",
+    },
+    Seed {
+        name: "no_rtl_inset_flip",
+        file: CONFIGURATION,
+        find: "insets.trailing = CGFloat(isRtl ? face.insetLeft : face.insetRight)",
+        replace: "insets.trailing = CGFloat(face.insetRight)",
+        expected: "RTL physical left inset must map to trailing",
+    },
+    Seed {
+        name: "no_glass_symbol_tint",
+        file: CONFIGURATION,
+        find: "if isGlassStyle {",
+        replace: "if false {",
+        expected: "glass monochrome symbolTint must use alwaysOriginal tinted image",
     },
 ];
 
@@ -108,6 +237,165 @@ fn glass_button_seeds_match_their_sources_once() {
     for seed in SEEDS {
         seed.apply();
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn clearing_styled_button_drops_update_handler_before_nil_configuration() -> Result<()> {
+    let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))?;
+    let ios_support = Path::new(&sdk).join("System/iOSSupport");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let target = format!("{arch}-apple-ios17.0-macabi");
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let probe = tmp.path().join("ClearStyleProbe.swift");
+    fs::write(
+        &probe,
+        r#"import UIKit
+enum SceneTable: UInt32 { case material = 1, effect = 2, textcolour = 3, slop = 4 }
+enum SceneFlag { static let pressable: UInt32 = 1; static let disabled: UInt32 = 2; static let layoutRtl: UInt32 = 1 << 6 }
+typealias SceneButtonBase = UIButton
+typealias SceneControl = UIControl
+struct ExactSceneNode { var node: UInt32; var flags: UInt32 = 0 }
+struct ExactSceneMaterial {
+  var node: UInt32; var material: UInt32 = 0; var group: UInt32 = 0; var interactive: UInt32 = 0
+  var tinted: UInt32 = 0; var tint_light: UInt32 = 0; var tint_dark: UInt32 = 0
+  var group_spacing: Float = 0; var blur_radius: Float = 0
+}
+struct ExactSceneEffect { var node: UInt32; var disabled_styled: UInt32 = 0 }
+struct ExactSceneSlop { var top: Float = 0; var left: Float = 0; var bottom: Float = 0; var right: Float = 0 }
+func packedControlColour(_: UInt32, _: UInt32) -> UIColor { .label }
+func suppressLayerActions(_ layer: CALayer) {}
+final class SceneScroll: UIScrollView { weak var host: SessionView? }
+final class Snapshot {
+  var nodes: [UInt32: ExactSceneNode] = [:]
+  var materials: [UInt32: ExactSceneMaterial] = [:]
+  func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
+  func children(_ id: UInt32) -> [UInt32] { [] }
+  func subtree(_ roots: [UInt32]) -> [UInt32] { roots }
+  func font(_ id: UInt32) -> Float? { nil }
+  func buttonCaption(_ ids: [UInt32]) -> (first: UInt32?, title: String) { (nil, "Go") }
+  func buttonTitleInk(_ caption: UInt32?, button: UInt32) -> (light: UInt32, dark: UInt32)? { nil }
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    table == .material ? materials[id] as? T : nil
+  }
+}
+final class SessionView: UIView {
+  var snapshot: Snapshot?
+  var views: [UInt32: UIView] = [:]
+  var layers: [UInt32: CALayer] = [:]
+  func controlFace(_ id: UInt32) { buttonFace(id) }
+  func fittedCorners(_ id: UInt32) -> [CGFloat]? { nil }
+  func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
+  func clip(_ id: UInt32, _ view: UIView) {}
+  func paintChildren(_ id: UInt32, in snapshot: Snapshot) -> [UInt32] { snapshot.children(id) }
+  func mount(
+    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool,
+    lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
+  ) {}
+}
+
+func refreshGradient(_ view: UIView) {}
+@main @MainActor struct ClearStyleProbe {
+  static func main() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
+    let snap = Snapshot()
+    host.snapshot = snap
+    let btn = SceneButton(type: .system)
+    btn.frame = CGRect(x: 0, y: 0, width: 120, height: 40)
+    host.addSubview(btn)
+    host.views[1] = btn
+    snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable)
+    btn.configuration = .filled()
+    btn.layoutIfNeeded()
+    btn.configurationUpdateHandler = { b in _ = b.configuration }
+    btn.setNeedsUpdateConfiguration()
+    btn.layoutIfNeeded()
+    host.resetRecycledButton(btn)
+    precondition(btn.configuration == nil && btn.configurationUpdateHandler == nil)
+    print("CLEAR_STYLE_OK")
+  }
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let compile =
+        |name: &str, glass_src: &Path, config_src: &Path, button_src: &Path| -> Result<PathBuf> {
+            let out = tmp.path().join(name);
+            let mut args = strings(&[
+                "swiftc",
+                "-parse-as-library",
+                "-sdk",
+                &sdk,
+                "-target",
+                &target,
+                "-swift-version",
+                "5",
+                "-D",
+                "BUTTON",
+                "-Fsystem",
+            ]);
+            args.push(
+                ios_support
+                    .join("System/Library/Frameworks")
+                    .display()
+                    .to_string(),
+            );
+            args.push("-L".into());
+            args.push(ios_support.join("usr/lib").display().to_string());
+            for src in [glass_src, config_src, button_src, &probe] {
+                args.push(src.display().to_string());
+            }
+            args.extend(["-o".into(), out.display().to_string()]);
+            run_swift(&args, tmp.path())?;
+            Ok(out)
+        };
+    let glass_path = root().join(GLASS);
+    let config_path = root().join(CONFIGURATION);
+    let button_path = root().join(BUTTON);
+    let ok_bin = compile("clear_ok", &glass_path, &config_path, &button_path)?;
+    let out = std::process::Command::new(&ok_bin)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("CLEAR_STYLE_OK"),
+        "expected clean retirement: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for (name, seed) in [(
+        "button_seed",
+        Seed {
+            name: "reset_button_keeps_update_handler",
+            file: CONFIGURATION,
+            find: "    configurationUpdateHandler = nil",
+            replace: "",
+            expected: "Updated configuration was nil",
+        },
+    )] {
+        let mutated = tmp.path().join(format!("{name}.swift"));
+        fs::write(&mutated, seed.apply()).map_err(|e| e.to_string())?;
+        let bad_bin = match seed.file {
+            GLASS => compile(name, &mutated, &config_path, &button_path)?,
+            CONFIGURATION => compile(name, &glass_path, &mutated, &button_path)?,
+            _ => compile(name, &glass_path, &config_path, &mutated)?,
+        };
+        let bad_out = std::process::Command::new(&bad_bin)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let stderr = String::from_utf8_lossy(&bad_out.stderr);
+        assert!(
+            !bad_out.status.success() && stderr.contains(seed.expected),
+            "{}: seeded failure must reproduce UIKit crash `{}`: status={:?} stderr={stderr}",
+            seed.name,
+            seed.expected,
+            bad_out.status
+        );
+    }
+    Ok(())
 }
 
 fn compile_probe(
@@ -155,6 +443,10 @@ fn configured_buttons_preserve_live_updates_disabled_contrast_and_legacy_title_g
         GLASS,
         CONFIGURATION,
         BUTTON,
+        SUBTITLE,
+        INK,
+        SPINNER,
+        "apple/scene/SpinnerWords.swift",
         "apple/swift/NativeAppearance.swift",
         "apple/tool/tests/navigation/GlassButtonProbe.swift",
     ]

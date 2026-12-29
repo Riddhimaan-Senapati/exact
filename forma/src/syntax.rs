@@ -87,6 +87,10 @@ pub struct Dial {
     pub range: Option<(String, String)>,
     /// Editor metadata (`step=`, `label=` …), in order.
     pub meta: Vec<(String, String)>,
+    /// `runtime`: an action can change the value while the app runs.
+    pub runtime: bool,
+    /// `persist`: the app keeps the value and opens with it.
+    pub persist: bool,
 }
 
 /// `surface.page = light-dark(#fff, #000)` and its `when` lines.
@@ -150,7 +154,7 @@ pub fn parse(src: &str) -> Result<Design, Vec<Diagnostic>> {
             return Err(errors);
         }
     }
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen = 0u8;
     while let Some((head, tail)) = rest.split_first() {
         let end = tail
             .iter()
@@ -168,7 +172,16 @@ pub fn parse(src: &str) -> Result<Design, Vec<Diagnostic>> {
             continue;
         }
         let word = head.text.split(' ').next().unwrap_or("");
-        if ["axes", "dials", "theme", "icons", "exports", "params"].contains(&word) {
+        let bit = match word {
+            "axes" => 1 << 0,
+            "dials" => 1 << 1,
+            "theme" => 1 << 2,
+            "icons" => 1 << 3,
+            "exports" => 1 << 4,
+            "params" => 1 << 5,
+            _ => 0,
+        };
+        if bit != 0 {
             if head.text != word {
                 errors.push(Diagnostic::new(
                     "forma-block",
@@ -178,7 +191,7 @@ pub fn parse(src: &str) -> Result<Design, Vec<Diagnostic>> {
                 ));
                 continue;
             }
-            if seen.contains(&word) {
+            if seen & bit != 0 {
                 errors.push(Diagnostic::new(
                     "forma-block",
                     format!("a second `{word}` block: a design has one of each"),
@@ -187,7 +200,7 @@ pub fn parse(src: &str) -> Result<Design, Vec<Diagnostic>> {
                 ));
                 continue;
             }
-            seen.push(word);
+            seen |= bit;
         }
         match word {
             "axes" => entries(body, &mut errors, |l, e| {
@@ -343,7 +356,13 @@ fn axis(l: &Line, errors: &mut Vec<Diagnostic>) -> Option<Axis> {
         .rsplit_once(" under ")
         .filter(|(_, after)| !after.trim().is_empty() && !after.contains('|'));
     let (values, under_dark) = match clause {
-        Some((values, under)) if lex::tight_equals(under.trim()) == "scheme=dark" => (values, true),
+        Some((values, under))
+            if under
+                .split_once('=')
+                .is_some_and(|(a, b)| a.trim() == "scheme" && b.trim() == "dark") =>
+        {
+            (values, true)
+        }
         Some((_, under)) => {
             errors.push(syntax(
                 l,
@@ -374,7 +393,12 @@ fn axis(l: &Line, errors: &mut Vec<Diagnostic>) -> Option<Axis> {
 
 fn dial(l: &Line, errors: &mut Vec<Diagnostic>) -> Option<Dial> {
     let shape = "a dial is `name: color|length|number = value [in low..high] [meta=…]`";
-    let p = ranged(l, errors, shape, "dial")?;
+    let mut p = ranged(l, errors, shape, "dial")?;
+    let [runtime, persist] = DIAL_WORDS.map(|word| {
+        let written = p.meta.len();
+        p.meta.retain(|(k, _)| k != word);
+        p.meta.len() < written
+    });
     let kind = match p.kind.as_str() {
         "color" => DialKind::Color,
         "length" => DialKind::Length,
@@ -390,11 +414,22 @@ fn dial(l: &Line, errors: &mut Vec<Diagnostic>) -> Option<Dial> {
         value: p.value,
         range: p.range,
         meta: p.meta,
+        runtime,
+        persist,
     })
 }
 
+/// The words a dial's line takes bare, beside its metadata.
+const DIAL_WORDS: [&str; 2] = ["runtime", "persist"];
+
+/// Whether `w` is one of a dial's bare words.
+pub(crate) fn dial_word(w: &str) -> bool {
+    DIAL_WORDS.contains(&w)
+}
+
 /// A dial's or a param's line, `name: kind = value [in low..high] [meta=…]`,
-/// its kind as written; `shape` says what one is, `what` names it.
+/// its kind as written; `shape` says what one is, `what` names it. A dial's
+/// bare words are metadata with no value.
 pub(crate) fn ranged(
     l: &Line,
     errors: &mut Vec<Diagnostic>,
@@ -422,16 +457,19 @@ pub(crate) fn ranged(
         return None;
     }
     let start = l.text.len() - value.len();
-    // The value ends, outside parentheses, at `in` or the first `name=`.
+    let bare = |w: &str| what == "dial" && dial_word(w);
+    // The value ends, outside parentheses, at `in`, the first `name=` or a
+    // dial's bare word.
     let words = lex::words(value);
     let end = words
         .iter()
-        .position(|(_, w)| *w == "in" || meta_word(w).is_some())
+        .position(|(_, w)| *w == "in" || meta_word(w).is_some() || bare(w))
         .unwrap_or(words.len());
     let Some(&(last, last_word)) = end.checked_sub(1).and_then(|i| words.get(i)) else {
         errors.push(syntax(l, format!("`{name}` has no value: {shape}")));
         return None;
     };
+    let val_col = l.col + (start + value.len() - value.trim_start().len()) as u32;
     let mut parsed = crate::component::Param {
         name: At {
             value: name.to_string(),
@@ -439,19 +477,28 @@ pub(crate) fn ranged(
             col: l.col,
         },
         kind: kind.trim().to_string(),
-        value: value_at(l, start),
+        value: At {
+            value: value[..last + last_word.len()].trim().to_string(),
+            line: l.line,
+            col: val_col,
+        },
         range: None,
         meta: Vec::new(),
     };
-    parsed.value.value = value[..last + last_word.len()].trim().to_string();
     let mut i = end;
     if words.get(i).is_some_and(|(_, w)| *w == "in") {
         let from = i + 1;
         i = words[from..]
             .iter()
-            .position(|(_, w)| meta_word(w).is_some())
+            .position(|(_, w)| meta_word(w).is_some() || bare(w))
             .map_or(words.len(), |p| from + p);
-        let range: String = words[from..i].iter().map(|(_, w)| *w).collect();
+        let range_owned;
+        let range: &str = if i == from + 1 {
+            words[from].1
+        } else {
+            range_owned = words[from..i].iter().map(|(_, w)| *w).collect::<String>();
+            &range_owned
+        };
         match range.split_once("..") {
             Some((low, high)) if !low.is_empty() && !high.is_empty() => {
                 parsed.range = Some((low.to_string(), high.to_string()));
@@ -464,6 +511,11 @@ pub(crate) fn ranged(
     }
     for (_, w) in &words[i..] {
         match meta_word(w) {
+            None if bare(w) => parsed.meta.push((w.to_string(), String::new())),
+            Some((k, _)) if bare(k) => {
+                errors.push(syntax(l, format!("`{w}`: `{k}` is written alone")));
+                return None;
+            }
             Some((k, v)) => match lex::unquote(v) {
                 Ok(v) => parsed.meta.push((k.to_string(), v)),
                 Err(why) => {
@@ -565,26 +617,30 @@ fn token(l: &Line, errors: &mut Vec<Diagnostic>, params: bool) -> Option<Token> 
         return None;
     }
     let mut value = value_at(l, lhs.len() + 1);
-    // Metadata words (`scheme=fixed`) end the line, after the value.
-    let words = lex::words(&value.value);
-    let end = (0..words.len())
-        .rev()
-        .take_while(|&i| meta_word(words[i].1).is_some())
-        .last()
-        .unwrap_or(words.len());
     let mut meta = Vec::new();
-    for (_, w) in &words[end..] {
-        let (k, v) = meta_word(w).expect("a metadata word");
-        match lex::unquote(v) {
-            Ok(v) => meta.push((k.to_string(), v)),
-            Err(why) => {
-                errors.push(syntax(l, format!("`{k}=`: {why}")));
-                return None;
+    // Metadata words (`scheme=fixed`) end the line, after the value.
+    if value.value.as_bytes().contains(&b'=') {
+        let words = lex::words(&value.value);
+        let end = (0..words.len())
+            .rev()
+            .take_while(|&i| meta_word(words[i].1).is_some())
+            .last()
+            .unwrap_or(words.len());
+        if end < words.len() {
+            meta.reserve(words.len() - end);
+            for (_, w) in &words[end..] {
+                let (k, v) = meta_word(w).expect("a metadata word");
+                match lex::unquote(v) {
+                    Ok(v) => meta.push((k.to_string(), v)),
+                    Err(why) => {
+                        errors.push(syntax(l, format!("`{k}=`: {why}")));
+                        return None;
+                    }
+                }
             }
+            let trimmed_len = value.value[..words[end].0].trim_end().len();
+            value.value.truncate(trimmed_len);
         }
-    }
-    if let Some(&(at, _)) = words.get(end) {
-        value.value = value.value[..at].trim_end().to_string();
     }
     if value.value.is_empty() {
         errors.push(syntax(l, format!("`{name}` has no value")));
@@ -613,8 +669,17 @@ fn when(l: &Line, errors: &mut Vec<Diagnostic>) -> Option<When> {
         errors.push(syntax(l, shape));
         return None;
     };
-    let mut parsed = Vec::new();
-    for c in lex::tight_equals(conds).split_whitespace() {
+    let tight;
+    let normalized = if conds.match_indices('=').any(|(i, _)| {
+        conds[..i].ends_with(char::is_whitespace) || conds[i + 1..].starts_with(char::is_whitespace)
+    }) {
+        tight = lex::tight_equals(conds);
+        tight.as_str()
+    } else {
+        conds
+    };
+    let mut parsed = Vec::with_capacity(2);
+    for c in normalized.split_whitespace() {
         match c.split_once('=') {
             Some((a, v)) if lex::is_ident(a) && lex::is_ident(v) => {
                 parsed.push((a.to_string(), v.to_string()))

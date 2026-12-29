@@ -46,19 +46,11 @@ fn run_bun(script: &str) {
     );
 }
 
+#[path = "../sdui/src/node.rs"]
+mod node;
+
 fn run_node_esm(script: &str) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let out = Command::new("node")
-        .args(["--input-type=module", "-e", script])
-        .current_dir(&root)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "node failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    node::run_at(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."), script);
 }
 
 #[test]
@@ -69,9 +61,9 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync("/tmp/exact-p2-sh-");
 try {
-  const src = fs.readFileSync("./web/src/sdui/surface-host.mjs", "utf8")
-    .replace('"exact-sdui/host-core"', JSON.stringify(path.resolve("./web/src/sdui/host-core.mjs")))
-    .replace('"exact-sdui/cell-graph"', JSON.stringify(path.resolve("./web/src/sdui/cell-graph.mjs")))
+  const src = fs.readFileSync("./web/sdui/src/surface-host.mjs", "utf8")
+    .replace('"exact-sdui/host-core"', JSON.stringify(path.resolve("./web/sdui/src/host-core.mjs")))
+    .replace('"exact-sdui/cell-graph"', JSON.stringify(path.resolve("./web/sdui/src/cell-graph.mjs")))
     .replace('"exact-sdui/chart"', JSON.stringify(path.resolve("./web/src/sdui/chart.mjs")));
   const modPath = path.join(dir, "surface-host.mjs");
   fs.writeFileSync(modPath, src);
@@ -183,7 +175,7 @@ try {
 #[test]
 fn p2_sdui_exact_stream_replays_slot_cold_log_to_descendant_island() {
     let script = r#"
-import { startStream } from "./web/src/sdui/exact-stream.mjs";
+import { startStream } from "./web/sdui/src/exact-stream.mjs";
 
 const templates = [];
 const slots = new Map();
@@ -261,8 +253,8 @@ if (mounted[0].log.length !== 2 || mounted[0].log[0][1] !== "hello-early" || mou
 #[test]
 fn p2_sdui_ime_compositionend_large_number_format_and_decode_frame_parity() {
     let script = r#"
-import { decodeFrame, patchWidgetDom, MAGIC_X3RS, MAGIC_X3WD } from "./web/src/sdui/host-core.mjs";
-import { WidgetCellGraph, formatNumber } from "./web/src/sdui/cell-graph.mjs";
+import { decodeFrame, patchWidgetDom, MAGIC_X3RS, MAGIC_X3WD } from "./web/sdui/src/host-core.mjs";
+import { WidgetCellGraph, formatNumber } from "./web/sdui/src/cell-graph.mjs";
 
 // 1. IME compositionend commits composed text so subsequent re-render keeps it.
 function makeEl(tag) {
@@ -458,7 +450,7 @@ component NotFound
     }
     let guard_start = js.find("const routeGuards=").expect("routeGuards emitted");
     let guard_end = js[guard_start..]
-        .find("function routeGuardEnforce()")
+        .find("function routeGuardEnforce(")
         .expect("routeGuardEnforce emitted");
     let enforce_rest = &js[guard_start + guard_end..];
     // Extract routeGuards + routeAdmit + routeGuardEnforce by matching braces of routeGuardEnforce.
@@ -549,10 +541,17 @@ if (nav.tabs[0][1].length !== originalHomeStackLen || nav.tabs[0][1][1][1] !== "
 
 #[test]
 fn p2_tx_lazy_and_tx_wake_skip_disabled_inert_clicks_and_restore_radio() {
-    // Build a large routed app that triggers tx_lazy and inspect + execute its wake() logic.
-    let mut source = String::from(
-        r#"routes nav:
-  home "/" render=build:
+    // Build large routed apps that trigger tx_lazy and inspect + execute their wake() logic.
+    // Documents of the same view share a longer script in a file. Only a page whose script is a
+    // file can hold a click.
+    let home = r#"top(nav).name == "home""#;
+    for (pages, shown, rows, held) in [(0, home, 320, 1), (4, "count >= 0", 640, 0)] {
+        let mut source = String::from("routes nav:\n");
+        for i in 0..pages {
+            source.push_str(&format!("  page{i} \"/page{i}\" render=build\n"));
+        }
+        source.push_str(&format!(
+            r#"  home "/" render=build:
     detail "/detail" render=request
 component App:
   state count = 0
@@ -565,116 +564,118 @@ component App:
   action follow(url: string):
     nav = go(nav, url)
   view:
-    main navigationKey=`${top(nav).id}` navigate=follow:
-      if top(nav).name == "home":
+    main navigationKey=`${{top(nav).id}}` navigate=follow:
+      if {shown}:
         button("Inc", press=inc)
         button("GoDetail", press=goDetail)
         if open:
-          text `${count}`
+          text `${{count}}`
         link href="/detail":
           text "Detail"
-"#,
-    );
-    for i in 0..320 {
-        source.push_str(&format!(
-            "        if open:\n          text `Padding row {i} count=${{count}} to exceed the 24 KiB tx_lazy inline threshold cleanly with plenty of bytes`\n"
+"#
         ));
+        for i in 0..rows {
+            source.push_str(&format!(
+                "        if open:\n          text `Padding row {i} count=${{count}} to exceed the 24 KiB tx_lazy inline threshold cleanly with plenty of bytes`\n"
+            ));
+        }
+        source.push_str("      else:\n        text \"Detail page\"\n");
+        let (_tmp, req) = fixture(&source);
+        let env = build(&req);
+        assert_eq!(env.exit_code, 0, "{:?}", env.findings);
+        let mut door = fs::read_to_string(req.out.join("index.html")).unwrap();
+        if pages > 0 {
+            let (_, src) = door.split_once("<script defer src=\"/").unwrap();
+            let (src, _) = src.split_once('"').unwrap();
+            door = fs::read_to_string(req.out.join(src)).unwrap();
+        }
+        skips_and_restores(&door, held);
     }
-    source.push_str("      else:\n        text \"Detail page\"\n");
-    let (_tmp, req) = fixture(&source);
-    let env = build(&req);
-    assert_eq!(env.exit_code, 0, "{:?}", env.findings);
-    let html = fs::read_to_string(req.out.join("index.html")).unwrap();
-    assert!(
-        html.contains("n.type==='checkbox'||n.type==='radio'"),
-        "tx_lazy must restore both checkbox and radio inputs via .checked"
-    );
-    assert!(
-        html.contains("if(!r.contains(t)||t.disabled||t.closest('[inert]'))continue;"),
-        "tx_lazy must skip replaying clicks onto disabled or inert controls"
-    );
+}
 
-    // Also verify tx_wake source contains both guards (direct behavior check via Bun simulation of exact door logic).
-    let tx_wake_src =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tx_wake.rs")).unwrap();
-    assert!(tx_wake_src.contains("n.type==='checkbox'||n.type==='radio'"));
-    assert!(tx_wake_src.contains("if(!r.contains(t)||t.disabled||t.closest('[inert]'))continue;"));
-
-    // Execute the exact pre-wake replay semantics in Bun to verify:
-    // 1. Clicking button A disables button B (and marks container C inert); held clicks on B and C are skipped.
-    // 2. A radio input modified before wake restores `.checked` (not `.value`) and dispatches `change`.
-    let script = r#"
+/// The queue uses 0 for a held click and 1 for a held submit.
+fn skips_and_restores(door: &str, held: u8) {
+    // The first action makes the three remaining controls unavailable.
+    // Field edits replay once unless the session already has the value or
+    // the original event is still on its way to the field.
+    let (_, wake) = door.split_once("aw=1;ac.abort();").unwrap();
+    let (wake, _) = wake.split_once("return api;}").unwrap();
+    let script = [
+        &format!("const held = {held};"),
+        r#"
 const r = {
   contains(n) { return n.connected !== false; },
 };
 let inertActive = false;
 const events = [];
-const btnA = {
+const control = (act, inert = () => false) => ({
   connected: true,
   disabled: false,
-  _press: true,
-  closest: () => null,
-  _door() {
-    events.push("A");
-    btnB.disabled = true;
-    inertActive = true;
+  // The replay asks for both states in one selector.
+  closest(sel) {
+    const states = { "[inert]": inert(), ":disabled:not(fieldset)": this.disabled };
+    return sel.split(",").some(part => states[part]) ? {} : null;
   },
-};
-const btnB = {
-  connected: true,
-  disabled: false,
   _press: true,
-  closest: () => null,
-  _door() { events.push("B-LEAKED"); },
-};
-const btnC = {
-  connected: true,
-  disabled: false,
-  _press: true,
-  closest: (sel) => (sel === "[inert]" && inertActive ? {} : null),
-  _door() { events.push("C-LEAKED"); },
-};
-const radio = {
-  connected: true,
-  type: "radio",
-  localName: "input",
-  value: "opt1",
-  checked: true,
-  model: false,
-  dispatched: [],
-  dispatchEvent(ev) { this.dispatched.push(ev.type); },
-};
+  _door() { throw new Error("Calling the action directly skips the browser's button command"); },
+  click() { if (held === 0) act(); },
+  dispatchEvent(ev) { if (held === 1 && ev.type === "submit") act(); },
+});
+const btnA = control(() => {
+  events.push("A");
+  btnB.disabled = true;
+  inertActive = true;
+  btnD.connected = false;
+});
+const btnB = control(() => events.push("B-LEAKED"));
+const btnC = control(() => events.push("C-LEAKED"), () => inertActive);
+const btnD = control(() => events.push("D-LEAKED"));
+const field = (type, value, checked, model) => ({
+  type, value, checked, model,
+  heard: [],
+  dispatchEvent(ev) { this.heard.push(ev.type); },
+});
+const radio = field("radio", "opt1", true, false);
+const checkbox = field("checkbox", "on", true, false);
+const text = field("text", "typed", undefined, "");
+const known = field("text", "known", undefined, "known");
+const waking = field("checkbox", "on", true, false);
 
-const dirty = new Set([radio]);
-const q = [[0, btnA, {}], [0, btnB, {}], [0, btnC, {}]];
+const received = (...types) => new Map(types.map(type => [type, { type, eventPhase: 0 }]));
+const dirty = new Map([
+  [radio, received("change")],
+  [checkbox, received("input", "change")],
+  [text, received("input")],
+  [known, received("input")],
+  [waking, new Map([["input", { type: "input", eventPhase: 1 }]])],
+]);
+const q = [btnA, btnB, btnC, btnD].map(control => [held, control, {}]);
 const ev = (n, t) => n.dispatchEvent({ type: t });
-
-// Mirror exact wake() lines from tx_lazy.rs & tx_wake.rs:
-const vs = [...dirty].map(n => [n, n.type === 'checkbox' || n.type === 'radio' ? n.checked : n.value]);
-dirty.clear();
-// Simulate _boot resetting radio.checked to false before restoration:
-radio.checked = false;
-for (const [n, v] of vs) {
-  if (!r.contains(n)) continue;
-  if (n.type === 'checkbox' || n.type === 'radio') {
-    if (n.checked !== v) n.checked = v;
-    if (n.model !== v) ev(n, 'change');
-  } else {
-    if (n.value !== v) n.value = v;
-    if (n.model !== v) ev(n, n.localName === 'select' ? 'change' : 'input');
-  }
-}
-for (const [k, t, e] of q.splice(0)) {
-  if (!r.contains(t) || t.disabled || t.closest('[inert]')) continue;
-  if (k) ev(t, 'submit'); else if (t._door && t._press) t._door(e); else t.click();
-}
-
+const iu = "/";
+let api;
+// The session starts from its own values.
+const _boot = () => {
+  radio.checked = checkbox.checked = waking.checked = false;
+  text.value = "";
+};
+"#,
+        wake,
+        r#"
 if (radio.checked !== true) throw new Error("radio.checked was not restored");
 if (radio.value !== "opt1") throw new Error("radio.value was clobbered");
-if (radio.dispatched.join(",") !== "change") throw new Error("radio did not dispatch change");
-if (events.join(",") !== "A") throw new Error(`unexpected replayed clicks: ${events.join(",")}`);
-"#;
-    run_bun(script);
+if (radio.heard.join(",") !== "change") throw new Error("radio did not dispatch change");
+if (checkbox.checked !== true) throw new Error("checkbox.checked was not restored");
+if (checkbox.heard.join(",") !== "input,change") throw new Error(`checkbox heard ${checkbox.heard}`);
+if (text.value !== "typed") throw new Error("text was not restored");
+if (text.heard.join(",") !== "input") throw new Error(`text heard ${text.heard}`);
+if (known.heard.length) throw new Error(`the session already had this value: ${known.heard}`);
+if (waking.checked !== true) throw new Error("the waking field was not restored");
+if (waking.heard.length) throw new Error(`the waking event was sent again: ${waking.heard}`);
+if (events.join(",") !== "A") throw new Error(`unexpected replayed actions: ${events.join(",")}`);
+"#,
+    ]
+    .concat();
+    run_bun(&script);
 }
 
 #[test]
@@ -864,11 +865,23 @@ fn p2_dynamic_asset_sources_ignores_unrelated_ui_text_literals() {
 
 #[test]
 fn p2_auth_js_expires_stale_leave_fence_and_caps_commit_refused_retries() {
+    // Publish the cookie session so the test runs the same transport as the page.
+    let (_tmp, req) = fixture(
+        r#"type Account = { state: string }
+component App:
+  resource account = exactAccount() as shape Account
+  view:
+    text account.state
+"#,
+    );
+    write(&req.app, "app.json", include_str!("auth-cookie/app.json"));
+    let result = build(&req);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = fs::read_to_string(req.out.join("index.html")).unwrap();
+    let auth = &page[page.find("const accountApp=").unwrap()..page.find("function turn(").unwrap()];
     let script = r#"
-import { readFileSync } from "node:fs";
-
-const authJs = readFileSync("./web/src/auth.js", "utf8");
-function makeAuth({ turnResult = "Accepted" } = {}) {
+const authJs = AUTH_JS;
+function makeAuth({ turnResult = "Accepted", seed = [] } = {}) {
   const timers = [];
   let nextTimer = 1;
   const setTimer = (fn, ms) => {
@@ -885,22 +898,22 @@ function makeAuth({ turnResult = "Accepted" } = {}) {
   const resources = [{ value: { state: "signed-out", subject: "", error: "" }, gate: () => true, decode: v => v }];
   const mutations = [{ value: null, active: [], waiting: [], due: Infinity, next: Infinity, stalled: null }];
   class MockBC { constructor() {} postMessage() {} close() {} }
-  const src = authJs
-    .replace("/*account.app*/''", "'dev.exact.test'")
-    .replace("/*account.issuer*/''", "'https://issuer.test'")
-    .replace("/*account.session*/''", "'/auth/session'")
-    .replace("/*account.rows*/[]", "[0]")
-    .replace("/*account.scoped*/[]", "[]")
-    .replace("/*account.sign-in*/-1", "0")
-    .replace("/*account.sign-out*/-1", "1");
+  const src = authJs.replace(seed[0] ?? "/*no seed*/", seed[1]);
+  if (seed.length && authJs.split(seed[0]).length !== 2) throw new Error("the seed's anchor");
   let curResult = turnResult;
   let turnCalls = 0;
   const env = new Function(
     "r", "resources", "mutations", "forced", "turn", "land", "fetch",
     "BroadcastChannel", "addEventListener", "crypto", "setTimeout", "clearTimeout",
-    `${src}
+    `let held=0,retired=0;
+     const location=new URL("https://app.test/");
+     const read=()=>[],restore=()=>{},release=()=>{retired++;};
+     const navigator={locks:{request:async(name,options,run)=>{held++;await run();held--;}}};
+     ${src}
      return {
        getHold: () => accountHold,
+       getHeld: () => held,
+       getRetired: () => retired,
        getPendingLeaves: () => accountPendingLeaves,
        accountHeard,
        accountSeen,
@@ -913,12 +926,12 @@ function makeAuth({ turnResult = "Accepted" } = {}) {
     async () => { fetchCount++; return { ok: true, json: async () => ({ state: "signed-out", subject: "", error: "" }) }; },
     MockBC,
     () => {},
-    { randomUUID: () => "tab-self", subtle: { digest: async () => new ArrayBuffer(32) } },
+    { subtle: { digest: async () => new ArrayBuffer(32) } },
     setTimer,
     clearTimer,
   );
   return {
-    env, timers, forced,
+    env, timers, forced, resources,
     getTurnCalls: () => turnCalls,
     setTurnResult: (r) => { curResult = r; },
     getFetchCount: () => fetchCount,
@@ -974,8 +987,116 @@ b.env.accountCommit("CommitRefused");
 if (b.timers.length !== beforeResetRetry + 1) {
   throw new Error("refusal counter did not reset after Accepted commit");
 }
+
+// 3. A peer's account POST fences this tab even when the fence turn cannot commit: the tab
+// yields its lock so the POST can leave, retires its requests and reports an error. Each
+// seed restores a fence that needs its turn to commit.
+const yielded = async (seed) => {
+  const c = makeAuth({ turnResult: "CommitRefused", seed });
+  const lock = c.env.getHeld(), before = c.env.getRetired();
+  c.env.accountHeard({ tab: "peer", subject: "", sure: false });
+  await null;
+  await null;
+  return [lock, c.env.getHeld(), c.env.getRetired() > before, c.resources[0].value.state].join();
+};
+if (await yielded([]) !== "1,0,true,error") throw new Error("a refused fence kept its lock or its requests: " + await yielded([]));
+for (const seed of [
+  ["if(result!=='CommitRefused')return result;", "return result;"],
+  ["accountFenceTurn();\naccountRelease();", "if(accountFenceTurn()==='Accepted')accountRelease();"],
+]) {
+  if (await yielded(seed) === "1,0,true,error") throw new Error("seed not refused: " + seed[0]);
+}
 "#;
-    run_bun(script);
+    run_bun(&script.replace("AUTH_JS", &serde_json::to_string(auth).unwrap()));
+}
+
+/// A press that sends an account POST fences before its turn ends. When the turn is refused
+/// the POST never leaves, so the tab fences again as for a new login and reads the session,
+/// or reports an error. A POST that left stays outstanding. The check runs the request
+/// runtime of a published page, and each seed removes one part of the recovery.
+#[test]
+fn p2_auth_refused_account_press_reads_the_session_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/auth-cookie");
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::copy(fixture.join("app.json"), app.join("app.json")).unwrap();
+    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let action = "  action signIn:\n";
+    let button = "      button \"Ping\" press=pingNow testId=\"ping\"\n";
+    assert!(source.contains(action) && source.contains(button));
+    let source = source
+        .replace(
+            action,
+            &format!("  state draft = \"\"\n  action keep:\n    draft = \"kept\"\n{action}"),
+        )
+        .replace(
+            button,
+            &format!("{button}      button draft press=keep testId=\"draft\"\n"),
+        );
+    write(&app, "app.contract", &source);
+    let request = Build {
+        app,
+        out: temp.path().join("site"),
+        development: false,
+        fragment: None,
+    };
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = fs::read_to_string(request.out.join("index.html")).unwrap();
+    let runtime = &page[page.find("let s0=").unwrap()..page.find("function patch(").unwrap()];
+    let script = r#"
+// Presses sign-out on a signed-in page with a draft while the next `refusals` turns cannot
+// commit, and reports the press's verdict and what the page holds once it settles.
+const pressed = async (refusals, seed = []) => {
+  const requests = [], notices = [];
+  let refuse = 0;
+  if (seed.length && RUNTIME.split(seed[0]).length !== 2) throw new Error("the seed's anchor: " + seed[0]);
+  const node = id => "view()[0].children.find(node=>node.attrs['data-testid']==='" + id + "')";
+  const page = new Function("r", "location", "addEventListener", "BroadcastChannel", "navigator", "fetch", "setTimeout", "patch", "console",
+    RUNTIME.replace(seed[0] ?? "/*no seed*/", seed[1]) + `;return {
+      press(id){${node("'+id+'")}.press({stopPropagation(){}});},
+      seen(user,login){accountCommit(turn(()=>accountSeen(user,login)));},
+      state:()=>[verdict,accountHold,accountTell,resources[accountRows[0]].value[0],${node("draft")}.children[0].text]};`)(
+    {}, new URL("http://127.0.0.1:8787/"), () => {},
+    class { postMessage(message) { notices.push(message); } },
+    { locks: { request: async (name, options, run) => (run || options)() } },
+    (url, options) => {
+      requests.push(options.method + " " + new URL(url, "http://127.0.0.1:8787/").pathname);
+      return new Promise(() => {});
+    },
+    () => 0,
+    () => { if (refuse-- > 0) throw Error("refused"); },
+    { error() {} },
+  );
+  page.seen({ state: "signed-in", subject: "one", error: "" }, "a".repeat(24));
+  page.press("draft");
+  if (page.state().join() !== "Accepted,false,false,signed-in,kept") throw new Error("setup: " + page.state());
+  requests.length = notices.length = 0;
+  refuse = refusals;
+  page.press("sign-out");
+  const verdict = page.state()[0];
+  await null;
+  await null;
+  return [verdict, ...page.state().slice(1), requests.join("+"), notices.length].join();
+};
+const settled = async seed => [await pressed(0, seed), await pressed(1, seed), await pressed(2, seed), await pressed(Infinity, seed)].join(";");
+// Each account reader asks for the session.
+const asked = "GET /auth/session+GET /auth/session";
+const expected = [
+  "Accepted,true,true,signed-out,,POST /auth/sign-out,1",
+  "CommitRefused,true,false,signed-out,," + asked + ",0",
+  "CommitRefused,true,false,error,," + asked + ",0",
+  "CommitRefused,true,false,error,,,0",
+].join(";");
+if (await settled() !== expected) throw new Error("account press: " + await settled());
+const recovery = "if(mutations.some(m=>m.active.some(e=>e.request===request)))return;";
+const reset = "accountHold=accountTell=false;";
+for (const seed of [[recovery, "return;"], [recovery, ""], [reset, "accountTell=false;"], [reset, "accountHold=false;"]]) {
+  if (await settled(seed) === expected) throw new Error("seed not refused: " + seed);
+}
+"#;
+    run_bun(&script.replace("RUNTIME", &format!("{runtime:?}")));
 }
 
 #[test]
@@ -1066,12 +1187,9 @@ component NotFound
     let win_start = html
         .find("const routeWinPolicies=")
         .expect("routeWinPolicies");
-    let win_rest = &html[win_start..];
-    let win_end = win_rest
-        .find("try{routeWinBc?.postMessage({type:'focus',key:name});}catch{}}")
-        .expect("end of routeOpenWindow")
-        + "try{routeWinBc?.postMessage({type:'focus',key:name});}catch{}}".len();
-    let win_code = &win_rest[..win_end];
+    let (win_code, _) = html[win_start..]
+        .split_once("function patch(")
+        .expect("patch");
 
     let script = format!(
         r#"
@@ -1094,6 +1212,7 @@ const window = {{
   focus() {{}},
 }};
 const routeAuthGen = "0";
+let browserCommands = [];
 const routeURL = (raw) => ({{ row: {{ name: "item" }}, url: raw, fragment: "" }});
 function urlDecode(s) {{ return decodeURIComponent(s); }}
 function urlEncode(s) {{ return encodeURIComponent(s); }}
@@ -1104,6 +1223,10 @@ if (channels.length !== 1 || channels[0].closed) throw new Error("expected 1 ope
 
 // Open 3 distinct item windows, close the first two, then open a 4th: closed proxies must be pruned!
 routeOpenWindow("/items/1", true);
+if (opened.length || browserCommands.length !== 1) throw new Error("the turn must defer the first window");
+const [[deliver]] = browserCommands;
+browserCommands = null;
+deliver();
 routeOpenWindow("/items/2", true);
 routeOpenWindow("/items/3", true);
 if (routeWins.size !== 3) throw new Error(`expected 3 tracked windows, got ${{routeWins.size}}`);
@@ -1122,4 +1245,86 @@ if (channels.length !== 2 || channels[1].closed || routeWinBc !== channels[1]) {
 "#
     );
     run_bun(&script);
+}
+
+#[test]
+fn p2_embed_scrolls_its_own_boxes_and_leaves_the_host_page_alone() {
+    let source = r#"routes nav
+  home "/" Home
+  far "/far" Far
+  notfound Far
+
+type Row = { id: number }
+
+component App:
+  state note = ""
+  state rows: Row[] = [Row(id=1), Row(id=2)]
+  provide:
+    note = note
+    rows = rows
+    write = write
+    show = show
+    far = far
+  action write(next: string):
+    note = next
+  action show:
+    scrollIntoView("rows", 2, block="start")
+  action far:
+    nav = push(nav, path("far"))
+  view:
+    column:
+      outlet
+
+component Home:
+  inject:
+    note: string
+    rows: Row[]
+    write: action
+    show: action
+    far: action
+  view:
+    column:
+      button("Far", press=far)
+      button("Show", press=show)
+      textarea value=note input=write aria-label="Note"
+      list id="rows" virtualized=true estimated-item-height=40 height="200px":
+        for row in rows key=row.id:
+          text `${row.id}`
+
+component Far:
+  view:
+    text "Far"
+"#;
+    let (_tmp, req) = fixture(source);
+    write(
+        &req.app,
+        "app.json",
+        r#"{"name":"Test","app":{"id":"dev.exact.test","name":"Test"},"web_routes":{"client_shell":true}}"#,
+    );
+    let env = build_embed(
+        &req,
+        &EmbedBuild {
+            custom_element: None,
+            history: HistoryMode::Memory,
+        },
+    );
+    assert_eq!(env.exit_code, 0, "{:?}", env.findings);
+    let bundle = fs::read_to_string(req.out.join("index.js")).unwrap();
+    for own in [
+        "node.scrollTo({top:offset,",
+        "node.scrollTo({left,top,",
+        "n.scrollTo({top:",
+        "(port===node?node:{scrollTo:__noop}).scrollTo(",
+        "__noop(left,top)",
+    ] {
+        assert!(bundle.contains(own), "missing {own}");
+    }
+    for host in [
+        ".__noop(",
+        "place(window",
+        "window).scrollTo(",
+        "scrollX!==",
+    ] {
+        assert!(!bundle.contains(host), "found {host}");
+    }
 }

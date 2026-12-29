@@ -1,5 +1,5 @@
 //! Scroll observations for the plain reference and timing for the native wake.
-#[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
+#[cfg(any(not(target_os = "ios"), exact_apple_canvas, feature = "plain-scroll"))]
 use exact_apple_session::{exact_session_run, Session};
 #[cfg(exact_apple_canvas)]
 #[cfg(exact_canvas_seek)]
@@ -7,7 +7,7 @@ use exact_engine_api::ArmedDeadline;
 use exact_engine_api::Deadline;
 #[cfg(all(exact_apple_canvas, not(exact_canvas_seek)))]
 use exact_engine_api::Deadlines;
-#[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
+#[cfg(any(not(target_os = "ios"), exact_apple_canvas, feature = "plain-scroll"))]
 use {exact_engine_api::Event, exact_scene::Target, std::ffi::c_void};
 
 /// # Safety
@@ -15,8 +15,8 @@ use {exact_engine_api::Event, exact_scene::Target, std::ffi::c_void};
 /// along its main axis, aimed at the node as presented, and runs its turn. The caller
 /// coalesces: one report a frame for each scroller, its newest offset.
 /// Pass the publication generation captured with the target.
-#[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
-#[cfg_attr(exact_apple_canvas, no_mangle)]
+#[cfg(any(not(target_os = "ios"), exact_apple_canvas, feature = "plain-scroll"))]
+#[cfg_attr(any(exact_apple_canvas, feature = "plain-scroll"), no_mangle)]
 pub unsafe extern "C" fn exact_session_scrolled(
     raw: *mut c_void,
     session: u64,
@@ -27,6 +27,12 @@ pub unsafe extern "C" fn exact_session_scrolled(
     completed: bool,
 ) -> bool {
     let s = &mut *raw.cast::<Session>();
+    #[cfg(all(feature = "plain-scroll", not(exact_apple_canvas)))]
+    if !offset.is_finite() || !maximum.is_finite() || maximum < 0. {
+        return s.record(Err(
+            "report a finite scroll offset and a finite, nonnegative maximum".into(),
+        ));
+    }
     let (record, value) = exact_engine_api::scroll_observation(
         session,
         publication_generation,
@@ -38,55 +44,67 @@ pub unsafe extern "C" fn exact_session_scrolled(
     s.post(Event::Observed { record, value }) && exact_session_run(raw)
 }
 
-/// # Safety
-/// Session is live and exclusive; `min` and `max` are writable.
-#[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
-#[cfg_attr(exact_apple_canvas, no_mangle)]
-pub unsafe extern "C" fn exact_session_scroll_quiet(
-    raw: *mut c_void,
-    node: u32,
-    min: *mut f64,
-    max: *mut f64,
-) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    let Some((lo, hi)) = s
-        .engine()
-        .ok()
-        .and_then(|e| e.engine.scroll_quiet_interval(node))
-    else {
-        return false;
+macro_rules! scroll_entries {
+    ($prefix:literal, $session:ty, $export:meta, $scroll_quiet:ident, $scroll_interactive:ident, $take_renewed:ident) => {
+        /// # Safety
+        /// Session is live and exclusive; `min` and `max` are writable.
+        #[cfg_attr($export, export_name = concat!($prefix, "scroll_quiet"))]
+        pub unsafe extern "C" fn $scroll_quiet(
+            raw: *mut c_void,
+            node: u32,
+            min: *mut f64,
+            max: *mut f64,
+        ) -> bool {
+            let s = &mut *raw.cast::<$session>();
+            let Some((lo, hi)) = s
+                .engine()
+                .ok()
+                .and_then(|e| e.engine.scroll_quiet_interval(node))
+            else {
+                return false;
+            };
+            *min = lo;
+            *max = hi;
+            true
+        }
+
+        /// # Safety
+        /// Session is live and exclusive.
+        #[cfg_attr($export, export_name = concat!($prefix, "scroll_interactive"))]
+        pub unsafe extern "C" fn $scroll_interactive(raw: *mut c_void, active: bool) {
+            let s = &mut *raw.cast::<$session>();
+            if let Ok(e) = s.engine() {
+                e.engine.set_scroll_interactive(active);
+            }
+        }
+
+        /// # Safety
+        /// Session is live and exclusive; `emit` may be called for each renewed node id.
+        #[cfg_attr($export, export_name = concat!($prefix, "take_renewed"))]
+        pub unsafe extern "C" fn $take_renewed(
+            raw: *mut c_void,
+            context: *mut c_void,
+            emit: extern "C" fn(*mut c_void, u32),
+        ) {
+            let s = &mut *raw.cast::<$session>();
+            let Ok(e) = s.engine() else { return };
+            for id in e.engine.take_renewed_views() {
+                emit(context, id);
+            }
+        }
     };
-    *min = lo;
-    *max = hi;
-    true
 }
+pub(crate) use scroll_entries;
 
-/// # Safety
-/// Session is live and exclusive.
-#[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
-#[cfg_attr(exact_apple_canvas, no_mangle)]
-pub unsafe extern "C" fn exact_session_scroll_interactive(raw: *mut c_void, active: bool) {
-    let s = &mut *raw.cast::<Session>();
-    if let Ok(e) = s.engine() {
-        e.engine.set_scroll_interactive(active);
-    }
-}
-
-/// # Safety
-/// Session is live and exclusive; `emit` may be called for each renewed node id.
-#[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
-#[cfg_attr(exact_apple_canvas, no_mangle)]
-pub unsafe extern "C" fn exact_session_take_renewed(
-    raw: *mut c_void,
-    context: *mut c_void,
-    emit: extern "C" fn(*mut c_void, u32),
-) {
-    let s = &mut *raw.cast::<Session>();
-    let Ok(e) = s.engine() else { return };
-    for id in e.engine.take_renewed_views() {
-        emit(context, id);
-    }
-}
+#[cfg(any(not(target_os = "ios"), exact_apple_canvas, feature = "plain-scroll"))]
+scroll_entries!(
+    "exact_session_",
+    Session,
+    any(exact_apple_canvas, feature = "plain-scroll"),
+    exact_session_scroll_quiet,
+    exact_session_scroll_interactive,
+    exact_session_take_renewed
+);
 
 /// The wake to arm for a deadline read at `now`: when, on the host's clock, and how late it
 /// may come. The leeway is the timers' declared tolerance, or a tenth of the wait (the
@@ -127,6 +145,31 @@ pub(crate) fn project_deadline(d: Deadline, host_now: f64, base: f64) -> (f64, f
         host_deadline_ms(d.at_ms, base),
         d.tolerance_ms.max(wait / 10.0),
     )
+}
+
+extern "C" fn running_ms() -> f64 {
+    exact_apple_session::running_ms()
+}
+
+/// Lend the device clock to a session that reads elapsed time without scheduling wakes.
+///
+/// # Safety
+/// The caller exclusively owns the live session.
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_install_elapsed_clock(raw: *mut std::ffi::c_void) -> bool {
+    crate::captured::lend(
+        &mut *raw.cast::<exact_apple_session::Session>(),
+        running_ms,
+        |e| e.now_ms(),
+    )
+}
+
+/// # Safety
+/// The caller exclusively owns the live worker session.
+#[cfg(not(exact_apple_canvas))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_install_elapsed_clock(raw: *mut std::ffi::c_void) -> bool {
+    crate::worker::exact_worker_live_clock(raw, running_ms)
 }
 
 /// # Safety
@@ -183,6 +226,15 @@ pub unsafe extern "C" fn exact_session_wake(raw: *mut c_void, now: f64) -> bool 
     s.post(Event::Clock {
         by_ms: Some((now - base - from).max(0.0)),
     }) && exact_session_run(raw)
+}
+
+/// # Safety
+/// Session is live and exclusive.
+#[cfg(exact_apple_canvas)]
+#[cfg(exact_canvas_seek)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_canvas_present_frames(raw: *mut c_void, interval_ms: f64) -> bool {
+    crate::captured::present_frames(&mut *raw.cast::<Session>(), interval_ms)
 }
 
 /// # Safety

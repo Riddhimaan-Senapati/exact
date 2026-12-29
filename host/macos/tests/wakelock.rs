@@ -43,6 +43,7 @@ fn only_bound_plans_link_the_reader_for_the_selected_session() {
             swift.contains("IOPMAssertionCreateWithName"),
             prefix.is_some()
         );
+        assert_eq!(swift.contains("class WindowVisibility"), prefix.is_some());
         if let Some(prefix) = prefix {
             assert!(
                 header.contains(&format!("bool {prefix}wakelock(")),
@@ -54,19 +55,26 @@ fn only_bound_plans_link_the_reader_for_the_selected_session() {
 }
 
 #[test]
-fn shared_archives_refuse_a_plan_that_requires_the_reader() {
+fn shared_archives_read_a_wake_lock_only_in_development() {
     let plan =
         contract::compile("component App:\n  view:\n    text \"Play\" wakelock=\"screen\"\n")
             .unwrap();
-    let (selected, _) =
-        preview_recipe_args(&plan, &MacosAppConfig::defaults_for("Player"), false).unwrap();
-    let error = exact_apple_tool::build::core_archive_recipe("out", &selected.archive_plan, None)
-        .unwrap_err();
-    assert!(format!("{error:?}").contains("wakelock"));
+    let config = MacosAppConfig::defaults_for("Player");
+    let recipe = |release| {
+        let (selected, _) = preview_recipe_args(&plan, &config, release).unwrap();
+        exact_apple_tool::build::core_archive_recipe("out", &selected.archive_plan, None)
+    };
+    assert!(format!("{:?}", recipe(true).unwrap_err()).contains("wakelock"));
+    let flags = recipe(false).unwrap().join(" ");
+    assert!(flags.contains("'exact_wakelock'") && flags.contains("'exact_core_dynamic'"));
 }
 
 #[test]
 fn session_view_samples_and_releases_at_each_wake_boundary() {
+    let wake = include_str!("../swift/Wakelock.swift");
+    assert!(include_str!("../swift/DisplayVisibility.swift")
+        .contains("window.occlusionState.contains(.visible)"));
+    assert!(wake.contains("combiner.apply(current: assertion != nil)"));
     let source = include_str!("../swift/SessionView.swift");
     for (method, hook) in [
         ("viewDidMoveToWindow", "syncMacWakelock(self)"),
@@ -92,6 +100,8 @@ fn visible_windows_share_one_display_assertion() {
         .args(["swiftc", "-parse-as-library", "-swift-version", "5"])
         .arg("-whole-module-optimization")
         .arg(root.join("../../apple/wakelock/WakeCombiner.swift"))
+        .arg(root.join("../../apple/wakelock/WindowVisibility.swift"))
+        .arg(root.join("swift/DisplayVisibility.swift"))
         .arg(root.join("swift/Wakelock.swift"))
         .arg(root.join("tests/WakelockWindow.swift"))
         .arg("-o")

@@ -52,7 +52,7 @@ import UIKit
         && scene.row(id, .cliprect) as ExactSceneClipRect? == nil
     }
     guard scene.role(id) == .radiogroup, plain(id),
-      host.accessState(id) & (SceneState.customRadioGroup | SceneState.vertical) == 0
+      host.accessState(id) & (SceneState.customSegments | SceneState.vertical) == 0
     else { return [] }
 
     var items: [SceneButton] = []
@@ -68,9 +68,14 @@ import UIKit
       }
       guard scene.role(child) == .radio, plain(child),
         let button = host.views[child] as? SceneButton, button.superview != nil,
-        !button.isHidden, !button.bounds.isEmpty, button.configuration == nil,
-        button.currentImage == nil, button.transform.isIdentity, button.alpha == 1,
-        let title = button.currentTitle, !title.isEmpty,
+        !button.isHidden, !button.bounds.isEmpty,
+        button.faceSignature?.face.map({
+          $0.style == 0 && $0.controlSize == 0 && $0.cornerStyle == 0
+            && $0.flags & ((1 << 4) | (1 << 5)) == 0 && $0.tintPair == nil
+        }) ?? true,
+        button.configuration?.image == nil, button.currentImage == nil,
+        button.transform.isIdentity, button.alpha == 1,
+        let title = button.configuration?.title ?? button.currentTitle, !title.isEmpty,
         let label = scene.firstChild(child, only: true),
         scene.node(label)?.kind == SceneKind.text.rawValue, scene.childCount(label) == 0
       else { return [] }
@@ -101,7 +106,7 @@ import UIKit
   }
 }
 
-final class RadioSegments: UISegmentedControl {
+final class RadioSegments: RepeatTapSegments {
   private let group: UInt32
   private let buttons: [SceneButton]
   private let ids: [Int]
@@ -113,8 +118,10 @@ final class RadioSegments: UISegmentedControl {
     ids = items.map(\.tag)
     masks = items.map { _ in CALayer() }
     super.init(frame: .zero)
+    applySegmentAccent(self)
     for (index, button) in items.enumerated() {
-      insertSegment(withTitle: button.currentTitle, at: index, animated: false)
+      insertSegment(
+        withTitle: button.configuration?.title ?? button.currentTitle, at: index, animated: false)
     }
     accessibilityElementsHidden = true
     isAccessibilityElement = false
@@ -158,19 +165,21 @@ final class RadioSegments: UISegmentedControl {
 
   func update() {
     guard let first = buttons.first, let last = buttons.last else { return }
+    isUserInteractionEnabled = buttons.contains { $0.isUserInteractionEnabled }
     let row = first.frame.union(last.frame)
     semanticContentAttribute =
       first.frame.minX > last.frame.minX ? .forceRightToLeft : .forceLeftToRight
     layer.zPosition = last.layer.zPosition
     for (i, button) in buttons.enumerated() {
       if button.layer.mask !== masks[i] { button.layer.mask = masks[i] }
-      if titleForSegment(at: i) != button.currentTitle {
-        setTitle(button.currentTitle, forSegmentAt: i)
+      let title = button.configuration?.title ?? button.currentTitle
+      if titleForSegment(at: i) != title {
+        setTitle(title, forSegmentAt: i)
       }
       if widthForSegment(at: i) != button.frame.width {
         setWidth(button.frame.width, forSegmentAt: i)
       }
-      let enabled = button.isEnabled && button.isUserInteractionEnabled
+      let enabled = button.isEnabled
       if isEnabledForSegment(at: i) != enabled { setEnabled(enabled, forSegmentAt: i) }
     }
     restoreSelection()

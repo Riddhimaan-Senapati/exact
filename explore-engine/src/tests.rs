@@ -652,6 +652,9 @@ impl<const KIND: u8> Deadlines for Seed<KIND> {
     fn live_clock(&mut self, now: Box<dyn FnMut() -> f64>) -> Verdict {
         self.result(|e| e.live_clock(now), Self::verdict())
     }
+    fn present_frames(&mut self, interval_ms: f64) -> Verdict {
+        self.result(|e| e.present_frames(interval_ms), Self::verdict())
+    }
     fn deadline(&self) -> Option<Deadline> {
         if KIND >= WRONG_ARGS {
             self.0.deadline()
@@ -751,26 +754,24 @@ component Child:
         "device facts open no app-source call"
     );
 
-    // A child's own requests are a row for each use (LLP 1172.013 E9); its
-    // task is refused.
+    // Device facts are shared. Each use gets its own data requests and tasks.
     for (viewport, declaration) in [
         ("load", ""),
         ("exactViewport", "  mutation sent as shape string\n"),
+        (
+            "exactViewport",
+            "  task wake mount:\n    after(1, step)\n  action step:\n    focus(id)\n",
+        ),
     ] {
         let file = parse(&source(viewport, declaration)).unwrap();
         let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
         let root = &checked.expanded.root;
         let rows = (root.resources.iter().map(|r| &r.name))
             .chain(root.mutations.iter().map(|m| &m.name))
+            .chain(root.tasks.iter().map(|t| &t.name))
             .filter(|name| name.contains('#'));
         assert_eq!(rows.count(), 2, "one row for each use");
     }
-    let task = "  task wake mount:\n    after(1, step)\n  action step:\n    focus(id)\n";
-    let file = parse(&source("exactViewport", task)).unwrap();
-    let error = contract_types::check(&file, contract_lower::tags::style)
-        .err()
-        .expect("a child's task must be refused");
-    assert_eq!(error.id, "type-child-resource", "{error:?}");
 }
 
 /// The Subscription fixture's stream is the root's `primary` request. The
@@ -883,12 +884,11 @@ fn drain_alike(model: &mut Model<Fixture>, engine: &mut Subject<'_>) {
 /// What `try_step` does with `can_step`'s refusal removed: the seed of a
 /// fixture control posted while suspended.
 fn step_past_the_gate<E: Boundary>(engine: &mut Subject<'_, E>, command: Command) -> Response {
-    let before = engine.observed.clone();
     let mut response = engine.model.step(command.clone());
-    if let Ok(driven) = engine.drive(&command, &before, &response) {
+    if let Ok(driven) = engine.drive(&command, &response) {
         response.verdict = driven.verdict();
     }
-    engine.project(&mut response, &before, None);
+    engine.project(&mut response, None);
     response
 }
 

@@ -18,11 +18,14 @@ func bindDragLink(_ view: SceneControlView, _ node: ExactSceneNode?, _ snapshot:
 }
 
 extension SessionView {
-  func postLinkDrag(_ id: UInt32, _ generation: UInt32, _ kind: SceneNativeEvent, _ scene: Snapshot)
-  {
+  func postLinkDrag(
+    _ id: UInt32, _ generation: UInt32, _ kind: SceneNativeEvent, _ scene: Snapshot, _ value: String
+  ) {
     guard !retired, let session else { return }
     let target = ExactSceneTarget(revision: scene.header.revision, node: id, generation: generation)
-    if postAppNativeEvent(session, target, kind.rawValue, "", scene) { take() }
+    if postAppNativeEvent(session, target, kind.rawValue, value, scene) || !macCoreOffMain {
+      take()
+    }
   }
 }
 
@@ -41,36 +44,6 @@ private final class LinkDocumentData: NSObject, NSPasteboardItemDataProvider {
   }
 }
 
-private final class LinkFile: NSObject, NSFilePromiseProviderDelegate {
-  let photo: LinkPhoto
-  let queue: OperationQueue
-
-  init(_ photo: LinkPhoto, queue: OperationQueue) {
-    self.photo = photo
-    self.queue = queue
-  }
-
-  func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType type: String)
-    -> String
-  {
-    photo.name
-  }
-
-  func operationQueue(for provider: NSFilePromiseProvider) -> OperationQueue { queue }
-
-  func filePromiseProvider(
-    _ provider: NSFilePromiseProvider, writePromiseTo url: URL,
-    completionHandler: @escaping (Error?) -> Void
-  ) {
-    do {
-      try FileManager.default.copyItem(at: photo.url, to: url)
-      completionHandler(nil)
-    } catch {
-      completionHandler(error)
-    }
-  }
-}
-
 @MainActor
 final class LinkSource: NSObject, NSDraggingSource {
   let localTransfer: LocalLinkTransfer?
@@ -84,15 +57,12 @@ final class LinkSource: NSObject, NSDraggingSource {
     self.lift = lift
     style = offer.style
     localTransfer = offer.localTransfer
-    if offer.files {
-      let queue = OperationQueue()
-      writers = offer.photos.map { photo in
-        let file = LinkFile(photo, queue: queue)
-        let promise = NSFilePromiseProvider(fileType: photo.type.identifier, delegate: file)
-        // AppKit holds its delegate weakly. Retain it for the life of the promise.
-        promise.userInfo = file
-        return promise
-      }
+    if offer.localTransfer?.confined == true {
+      // AppKit routes by type. The source alone holds the private type and value.
+      guard markPrivateDrag(item) else { return nil }
+      writers = [item]
+    } else if offer.files {
+      writers = linkFileWriters(offer.photos)
     } else {
       writers = [item]
       if let document = offer.document {
@@ -163,12 +133,18 @@ final class LinkSource: NSObject, NSDraggingSource {
     _ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
   ) {
     localTransfer?.end()?.finish()
-    lift?.finish()
+    lift?.finish(copied: operation == .copy)
   }
 
   func draggingSession(
     _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
-  ) -> NSDragOperation { .copy }
+  ) -> NSDragOperation { operations(in: context) }
+
+  func operations(in context: NSDraggingContext) -> NSDragOperation {
+    guard let item = localTransfer, item.confined else { return .copy }
+    guard context == .withinApplication else { return [] }
+    return item.moves ? .move : .copy
+  }
 }
 
 final class LinkDrag: NSPanGestureRecognizer {
@@ -186,25 +162,24 @@ final class LinkDrag: NSPanGestureRecognizer {
 
   required init?(coder: NSCoder) { nil }
 
-  private func eligible(at point: NSPoint) -> Snapshot? {
+  private func hit(_ point: NSPoint) -> (SessionView, Snapshot)? {
     guard let control = view as? SceneControlView, let host = control.enclosingSessionView(),
       !host.retired, host.views[id] === control, let scene = host.snapshot,
       scene.acceptsTarget(id, generation: generation), !scene.inert(id),
       let node = scene.node(id), node.flags & SceneFlag.disabled == 0,
       control.acceptsPointerPress(at: point)
     else { return nil }
-    return scene
+    return (host, scene)
   }
 
   func source(at point: NSPoint) -> LinkSource? {
-    guard let scene = eligible(at: point), let offer = LinkOffer(scene, id) else { return nil }
-    guard let host = (view as? SceneControlView)?.enclosingSessionView() else { return nil }
+    guard let (host, scene) = hit(point), let offer = LinkOffer(scene, id) else { return nil }
     return LinkSource(offer, lift: LinkLift(offer, host, scene, id, generation))
   }
 
   override func mouseDown(with event: NSEvent) {
     let point = event.locationInWindow
-    guard eligible(at: point) != nil else {
+    guard hit(point) != nil else {
       state = .failed
       return
     }
@@ -225,34 +200,30 @@ final class LinkDrag: NSPanGestureRecognizer {
     guard let origin, let control = view as? SceneControlView else { return }
     self.origin = nil
     control.setPressed(false)
-    guard eligible(at: origin) != nil else { return }
-    func previewRect() -> NSRect {
-      guard let window = control.window else { return .zero }
-      // An unclipped view can see past its bounds, including behind a toolbar.
-      let content = control.convert(window.contentLayoutRect, from: nil)
-      return control.bounds.intersection(control.visibleRect).intersection(content)
-    }
-    let rect = previewRect()
-    guard !rect.isEmpty, let bitmap = control.bitmapImageRepForCachingDisplay(in: rect) else {
-      return
-    }
-    control.cacheDisplay(in: rect, to: bitmap)
+    guard hit(origin) != nil else { return }
+    let rect = control.visibleContentBounds
+    guard !rect.isEmpty, let rep = control.bitmapImageRepForCachingDisplay(in: rect) else { return }
+    control.cacheDisplay(in: rect, to: rep)
     let image = NSImage(size: rect.size)
-    image.addRepresentation(bitmap)
+    image.addRepresentation(rep)
     // Drawing can run application code. Recheck the original window hit at handoff.
-    guard previewRect() == rect, let source = source(at: origin) else { return }
+    guard control.visibleContentBounds == rect, let source = source(at: origin) else { return }
+    if let host = control.enclosingSessionView() { host.pointerInput.end(host) }
     let (frame, preview) = source.preview(image, in: rect, on: control)
     let items = source.writers.enumerated().map { index, writer in
       let item = NSDraggingItem(pasteboardWriter: writer)
       item.setDraggingFrame(frame, contents: index == 0 ? preview : nil)
       return item
     }
-    if #available(macOS 27, *) {
-      _ = control.beginDraggingSession(items: items, gesture: self, source: source)
-    } else if let event = NSApp.currentEvent, event.window === control.window,
+    #if canImport(AppKit, _version: 2700)
+      if #available(macOS 27, *) {
+        _ = control.beginDraggingSession(items: items, gesture: self, source: source)
+        return
+      }
+    #endif
+    guard let event = NSApp.currentEvent, event.window === control.window,
       event.type == .leftMouseDragged
-    {
-      control.beginDraggingSession(with: items, event: event, source: source)
-    }
+    else { return }
+    control.beginDraggingSession(with: items, event: event, source: source)
   }
 }

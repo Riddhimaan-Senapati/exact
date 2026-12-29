@@ -79,7 +79,11 @@ impl Opening {
             // The status may still be absent from the accessibility tree on first show.
             if let Some(window) = status.root().and_downcast::<Window>() {
                 status.set_visible(true);
-                window.announce(message, gtk4::AccessibleAnnouncementPriority::Medium);
+                announce(
+                    &window,
+                    message,
+                    gtk4::AccessibleAnnouncementPriority::Medium,
+                );
             }
         })));
     }
@@ -92,7 +96,7 @@ impl Opening {
     }
 }
 
-impl GroundData {
+impl ground::GroundData {
     pub(super) fn start_collection(
         &self,
         collection: Option<Collection>,

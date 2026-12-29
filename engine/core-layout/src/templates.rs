@@ -1,12 +1,10 @@
-//! Typed column recipes supplied only by a plan that declares a grid template.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+//! Typed track recipes supplied only by a plan that declares a grid template.
 use alloc::collections::BTreeMap;
+use alloc::{boxed::Box, string::String, vec::Vec};
 use exact_core::layout_seam::LayoutDriver;
 use exact_layout::{AuthoredPercentage, GridAutoRepeat, GridTrackSize, LengthValue};
 
-pub(crate) type Columns =
+pub(crate) type Tracks =
     Box<dyn Fn(u32, f32) -> Option<(Vec<GridTrackSize>, Option<GridAutoRepeat>)>>;
 
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +19,17 @@ pub enum Breadth {
     FitPx(f32),
     FitRem(f32),
     FitPercent(i32),
+    /// `min(a, b)` of two lengths, such as `min(100%, 180px)` in a responsive repeat.
+    Min(Length, Length),
+}
+
+/// A length inside a track function. Generated links name the variants beside
+/// `Breadth`'s, so they carry their own names.
+#[derive(Clone, Copy, Debug)]
+pub enum Length {
+    LengthPx(f32),
+    LengthRem(f32),
+    LengthPercent(i32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +42,11 @@ pub enum Track {
 
 fn breadth(value: Breadth, rem: f32) -> GridTrackSize {
     let percent = |n| LengthValue::AuthoredPercent(AuthoredPercentage::from_basis_points(n));
+    let length = |l| match l {
+        Length::LengthPx(n) => LengthValue::Px(n),
+        Length::LengthRem(n) => LengthValue::Px(n * rem),
+        Length::LengthPercent(n) => percent(n),
+    };
     match value {
         Breadth::Auto => GridTrackSize::Auto,
         Breadth::MinContent => GridTrackSize::MinContent,
@@ -44,11 +58,12 @@ fn breadth(value: Breadth, rem: f32) -> GridTrackSize {
         Breadth::FitPx(n) => GridTrackSize::FitContent(LengthValue::Px(n)),
         Breadth::FitRem(n) => GridTrackSize::FitContent(LengthValue::Px(n * rem)),
         Breadth::FitPercent(n) => GridTrackSize::FitContent(percent(n)),
+        Breadth::Min(a, b) => GridTrackSize::MinLength([length(a), length(b)]),
     }
 }
 
 fn resolve_tracks(tracks: &[Track], rem: f32) -> (Vec<GridTrackSize>, Option<GridAutoRepeat>) {
-    let mut fixed = Vec::new();
+    let mut fixed = Vec::with_capacity(tracks.len());
     let mut auto_repeat: Option<GridAutoRepeat> = None;
     for &track in tracks {
         match track {
@@ -80,10 +95,10 @@ fn resolve_tracks(tracks: &[Track], rem: f32) -> (Vec<GridTrackSize>, Option<Gri
 }
 
 impl super::CoreLayoutDriver {
-    /// This driver with a plan's column recipes, by template ID.
-    pub fn with_columns(mut self, rows: BTreeMap<u32, Vec<Track>>) -> Self {
-        self.columns = Some(Box::new(move |id, rem| {
-            rows.get(&id).map(|tracks| resolve_tracks(tracks, rem))
+    /// This driver with a plan's track recipes, by template ID.
+    pub fn with_tracks(mut self, templates: BTreeMap<u32, Vec<Track>>) -> Self {
+        self.tracks = Some(Box::new(move |id, rem| {
+            templates.get(&id).map(|tracks| resolve_tracks(tracks, rem))
         }));
         self
     }
@@ -91,10 +106,10 @@ impl super::CoreLayoutDriver {
 
 pub fn install(
     driver: Box<dyn LayoutDriver>,
-    rows: BTreeMap<u32, Vec<Track>>,
+    templates: BTreeMap<u32, Vec<Track>>,
 ) -> Result<Box<dyn LayoutDriver>, String> {
     let driver = (driver as Box<dyn core::any::Any>)
         .downcast::<super::CoreLayoutDriver>()
         .map_err(|_| "grid templates require the core layout driver")?;
-    Ok(Box::new(driver.with_columns(rows)))
+    Ok(Box::new(driver.with_tracks(templates)))
 }

@@ -8,9 +8,13 @@
 //! the app's world table ([`crate::world_table`]) over [`mount_c`].
 
 use crate::host::Status;
+#[cfg(feature = "surface")]
+use crate::surface::WorldRows;
 use crate::{WorldAnchor, WorldHaptic, WorldRow, WorldSession, MAX_RECORD_BYTES};
 use exact_game_core::PointerPhase;
 use exact_game_host::{Level, ViewFacts};
+#[cfg(feature = "surface")]
+use exact_gpu_surface::{Input, Modifiers, Phase, Pinch, Pointer, Wheel};
 use std::ffi::c_void;
 use std::path::Path;
 use std::slice;
@@ -389,312 +393,387 @@ pub unsafe extern "C" fn exact_world_resize(
     session.resize(pixels, scale);
 }
 
-/// Updates safe-area insets `[top, right, bottom, left]` in points without
-/// requiring a bounds or scale change (LLP 1225.004 D2).
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_set_safe_area(
-    handle: *mut ExactWorldHandle,
-    top: f32,
-    right: f32,
-    bottom: f32,
-    left: f32,
-) {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return;
-    };
-    session.set_safe_area([top, right, bottom, left]);
+// A null or ended world ignores commands and returns false or zero for queries.
+// Lifetime operations and refusals also need the ended handle and stay separate.
+macro_rules! live_world {
+    ($(
+        $(#[$attr:meta])*
+        unsafe fn $name:ident(&$session:ident $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)? $body:block
+    )+) => {$(
+        $(#[$attr])*
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            handle: *mut ExactWorldHandle, $($arg: $ty),*
+        ) $(-> $ret)? {
+            let Some($session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
+            else {
+                return Default::default();
+            };
+            $body
+        }
+    )+};
 }
 
-/// Forwards a monotonic-timestamp touch/pointer event to the world thread.
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_pointer(
-    handle: *mut ExactWorldHandle,
-    phase: u8,
-    x: f64,
-    y: f64,
-    timestamp_s: f64,
-) {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return;
-    };
-    let phase = match phase {
-        0 => PointerPhase::Down,
-        1 => PointerPhase::Move,
-        2 => PointerPhase::Up,
-        _ => PointerPhase::Cancel,
-    };
-    session.pointer(phase, [x, y], timestamp_s);
+// SAFETY: The caller supplies a non-null buffer writable for `capacity` elements
+// that does not overlap the session's output.
+unsafe fn copy_output<T: Copy>(out: *mut T, capacity: usize, data: &[T]) -> usize {
+    let count = data.len().min(capacity);
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, count) };
+    count
 }
 
-/// Enqueues a sample from a logical slot held by one UIKit touch.
-/// Returns true only after reserving room for its release or accepting its next sample.
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[cfg(exact_game_two_contacts)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_contact(
-    handle: *mut ExactWorldHandle,
-    slot: u8,
-    phase: u8,
-    x: f64,
-    y: f64,
-    timestamp_s: f64,
-) -> bool {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return false;
-    };
-    use exact_game_core::ContactSlot;
-    let slot = match slot {
-        0 => ContactSlot::First,
-        1 => ContactSlot::Second,
-        _ => return false,
-    };
-    let phase = match phase {
-        0 => PointerPhase::Down,
-        1 => PointerPhase::Move,
-        2 => PointerPhase::Up,
-        3 => PointerPhase::Cancel,
-        _ => return false,
-    };
-    x.is_finite()
-        && y.is_finite()
-        && timestamp_s.is_finite()
-        && session.contact(slot, phase, [x, y], timestamp_s)
-}
-
-/// Forwards a hardware key press/release by W3C code string to the world thread.
-///
-/// # Safety
-/// `handle` must be null or live; `code` must point to `code_len` UTF-8 bytes.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_key(
-    handle: *mut ExactWorldHandle,
-    code: *const u8,
-    code_len: usize,
-    down: bool,
-    timestamp_s: f64,
-) {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return;
-    };
-    let _ = unsafe {
-        with_utf8(code, code_len, |name| {
-            session.action(name, down, timestamp_s);
-        })
-    };
-}
-
-/// Forwards a hardware key press/release by USB HID usage code (`UIKeyboardHIDUsage`)
-/// mapped via [`hid_usage_to_w3c_code`] (LLP 1225.004 D2).
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_key_usage(
-    handle: *mut ExactWorldHandle,
-    usage: u32,
-    down: bool,
-    timestamp_s: f64,
-) -> bool {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return false;
-    };
-    let Some(code) = hid_usage_to_w3c_code(usage) else {
-        return false;
-    };
-    session.action(code, down, timestamp_s)
-}
-
-/// Publishes the binding decision once the input queue is ready.
-///
-/// # Safety
-/// `handle` must be null or a live handle returned by `exact_world_mount`.
-/// `enabled` must be null or point to a writable bool.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_gamepad_ready(
-    handle: *mut ExactWorldHandle,
-    enabled: *mut bool,
-) -> bool {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return false;
-    };
-    let Some(enabled) = (unsafe { enabled.as_mut() }) else {
-        return false;
-    };
-    if !session.ready() {
-        return false;
+live_world! {
+    /// Updates safe-area insets `[top, right, bottom, left]` in points without
+    /// requiring a bounds or scale change (LLP 1225.004 D2).
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    unsafe fn exact_world_set_safe_area(&session, top: f32, right: f32, bottom: f32, left: f32) {
+        session.set_safe_area([top, right, bottom, left]);
     }
-    *enabled = session.wants_gamepad();
-    true
+
+    /// Forwards a monotonic-timestamp touch/pointer event to the world thread.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    unsafe fn exact_world_pointer(&session, phase: u8, x: f64, y: f64, timestamp_s: f64) {
+        let phase = match phase {
+            0 => PointerPhase::Down,
+            1 => PointerPhase::Move,
+            2 => PointerPhase::Up,
+            _ => PointerPhase::Cancel,
+        };
+        session.pointer(phase, [x, y], timestamp_s);
+    }
+
+    /// Enqueues a sample from a logical slot held by one UIKit touch.
+    /// Returns true only after reserving room for its release or accepting its next sample.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    #[cfg(exact_game_two_contacts)]
+    unsafe fn exact_world_contact(
+        &session,
+        slot: u8,
+        phase: u8,
+        x: f64,
+        y: f64,
+        timestamp_s: f64,
+    ) -> bool {
+        use exact_game_core::ContactSlot;
+        let Some(&slot) = ContactSlot::ALL.get(usize::from(slot)) else {
+            return false;
+        };
+        let phase = match phase {
+            0 => PointerPhase::Down,
+            1 => PointerPhase::Move,
+            2 => PointerPhase::Up,
+            3 => PointerPhase::Cancel,
+            _ => return false,
+        };
+        x.is_finite()
+            && y.is_finite()
+            && timestamp_s.is_finite()
+            && session.contact(slot, phase, [x, y], timestamp_s)
+    }
+
+    /// Forwards a hardware key press/release by W3C code string to the world thread.
+    ///
+    /// # Safety
+    /// `handle` must be null or live; `code` must point to `code_len` UTF-8 bytes.
+    unsafe fn exact_world_key(
+        &session,
+        code: *const u8,
+        code_len: usize,
+        down: bool,
+        timestamp_s: f64,
+    ) {
+        let _ = unsafe {
+            with_utf8(code, code_len, |name| {
+                session.action(name, down, timestamp_s);
+            })
+        };
+    }
+
+    /// Forwards a hardware key press/release by USB HID usage code (`UIKeyboardHIDUsage`)
+    /// mapped via [`hid_usage_to_w3c_code`] (LLP 1225.004 D2).
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    unsafe fn exact_world_key_usage(&session, usage: u32, down: bool, timestamp_s: f64) -> bool {
+        let Some(code) = hid_usage_to_w3c_code(usage) else {
+            return false;
+        };
+        session.action(code, down, timestamp_s)
+    }
+
+    /// Publishes the binding decision once the input queue is ready.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live handle returned by `exact_world_mount`.
+    /// `enabled` must be null or point to a writable bool.
+    unsafe fn exact_world_gamepad_ready(&session, enabled: *mut bool) -> bool {
+        let Some(enabled) = (unsafe { enabled.as_mut() }) else {
+            return false;
+        };
+        if !session.ready() {
+            return false;
+        }
+        *enabled = session.wants_gamepad();
+        true
+    }
+
+    /// Enqueues one controller's departure, in order with its samples.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live handle returned by `exact_world_mount`.
+    unsafe fn exact_world_gamepad_left(&session, pad: u32, timestamp_s: f64) -> bool {
+        session.gamepad_left(pad, timestamp_s)
+    }
+
+    /// Forwards a gamepad button press/release (`button` in `0..=16`, `LLP 1226.002 D3`).
+    ///
+    /// # Safety
+    /// `handle` must be null or a live handle returned by [`exact_world_mount`].
+    unsafe fn exact_world_gamepad_button(
+        &session,
+        pad: u32,
+        button: u8,
+        down: bool,
+        timestamp_s: f64,
+    ) -> bool {
+        session.gamepad_button(pad, button, down, timestamp_s)
+    }
+
+    /// Forwards a gamepad axis sample (`axis` in `0..=5`, finite value, `LLP 1226.002 D3`).
+    ///
+    /// # Safety
+    /// `handle` must be null or a live handle returned by [`exact_world_mount`].
+    unsafe fn exact_world_gamepad_axis(
+        &session,
+        pad: u32,
+        axis: u8,
+        value: f32,
+        timestamp_s: f64,
+    ) -> bool {
+        session.gamepad_axis(pad, axis, value, timestamp_s)
+    }
+
+    /// Releases a Contract `postMessage(text, surface)` command to the world thread.
+    ///
+    /// # Safety
+    /// `handle` must be null or live; `text` must point to `text_len` UTF-8 bytes.
+    unsafe fn exact_world_post_message(&session, text: *const u8, text_len: usize) -> bool {
+        unsafe { with_utf8(text, text_len, |msg| session.post_message(msg).is_ok()) }
+            .unwrap_or(false)
+    }
+
+    /// Copies the newest coalesced `exactSurface` JSON record into `out_buf` and
+    /// returns the UTF-8 byte length written. Returns 0 when none waits or when
+    /// `out_cap` is too small, preserving any unread record for retry (LLP 1225.004 D3).
+    ///
+    /// # Safety
+    /// `handle` must be null or live; `out_buf` must be writable for `out_cap` bytes.
+    unsafe fn exact_world_take_record(&session, out_buf: *mut u8, out_cap: usize) -> usize {
+        if out_buf.is_null() || out_cap == 0 {
+            return 0;
+        }
+        let Some(json) = session.take_record_fit(out_cap) else {
+            return 0;
+        };
+        let bytes = json.as_bytes();
+        debug_assert!(bytes.len() <= out_cap && bytes.len() <= MAX_RECORD_BYTES);
+        unsafe { copy_output(out_buf, out_cap, bytes) }
+    }
+
+    /// Copies the newest coalesced projected 3D anchors into `out_buf` and returns
+    /// the number of anchors written (0 if no fresher anchor set is waiting).
+    ///
+    /// # Safety
+    /// `handle` must be null or live; `out_buf` must be writable for `out_cap` elements.
+    unsafe fn exact_world_take_anchors(&session, out_buf: *mut WorldAnchor, out_cap: usize) -> usize {
+        if out_buf.is_null() || out_cap == 0 {
+            return 0;
+        }
+        let Some(anchors) = session.take_anchors() else {
+            return 0;
+        };
+        unsafe { copy_output(out_buf, out_cap, &anchors) }
+    }
+
+    /// Drains queued haptic cues into `out_buf` and returns the number written.
+    ///
+    /// # Safety
+    /// `handle` must be null or live; `out_buf` must be writable for `out_cap` elements.
+    unsafe fn exact_world_take_haptics(&session, out_buf: *mut WorldHaptic, out_cap: usize) -> usize {
+        if out_buf.is_null() || out_cap == 0 {
+            return 0;
+        }
+        let haptics = session.take_haptics();
+        unsafe { copy_output(out_buf, out_cap, &haptics) }
+    }
+
+    /// Passes a surface the arguments that its canvas has now; see `exact_world_surface.h`.
+    ///
+    /// # Safety
+    /// `handle` must be null or live; `args` must be readable for `args_len` bytes.
+    #[cfg(feature = "surface")]
+    unsafe fn exact_world_set_args(&session, args: *const u8, args_len: usize) {
+        if !args.is_null() {
+            // SAFETY: Caller guarantees `args` is readable for `args_len` bytes.
+            session.set_args(unsafe { std::slice::from_raw_parts(args, args_len) });
+        }
+    }
+
+    /// Takes the oldest message that a surface sent; see `exact_world_surface.h`.
+    ///
+    /// # Safety
+    /// `handle` must be null or live; `out_buf` must be writable for `out_cap` bytes, and
+    /// `out_len` for one element.
+    #[cfg(feature = "surface")]
+    unsafe fn exact_world_take_message(
+        &session,
+        out_buf: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+    ) -> bool {
+        // SAFETY: The caller's promise is the one that this needs.
+        unsafe { take_text(|| session.take_message(), out_buf, out_cap, out_len) }
+    }
+
+    /// Takes the text that a surface described last; see `exact_world_surface.h`.
+    ///
+    /// # Safety
+    /// As for `exact_world_take_message`, and `out_rows` must be null or writable for one element.
+    #[cfg(feature = "surface")]
+    unsafe fn exact_world_take_description(
+        &session,
+        out_buf: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+        out_rows: *mut WorldRows,
+    ) -> bool {
+        // SAFETY: Caller guarantees `out_rows` is null or writable for one element.
+        let Some(out_rows) = (unsafe { out_rows.as_mut() }) else {
+            return false;
+        };
+        let take = || {
+            let rows = session.take_description()?;
+            *out_rows = WorldRows::from(&rows);
+            Some(rows.text)
+        };
+        // SAFETY: The caller's promise is the one that this needs.
+        unsafe { take_text(take, out_buf, out_cap, out_len) }
+    }
+
+    /// Says that a service reads the canvas; see `exact_world_surface.h`.
+    ///
+    /// # Safety
+    /// `handle` must be null or live.
+    #[cfg(feature = "surface")]
+    unsafe fn exact_world_read(&session, active: bool) {
+        session.read(active);
+    }
+
+    /// Passes a surface a finger or the mouse; see `exact_world_surface.h`.
+    ///
+    /// # Safety
+    /// `handle` must be null or live.
+    #[cfg(feature = "surface")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn exact_world_point(
+        &session,
+        phase: u8,
+        contact: u8,
+        button: u8,
+        modifiers: u8,
+        x: f32,
+        y: f32,
+        timestamp_s: f64,
+    ) -> bool {
+        let held = |bit: u8| modifiers & bit != 0;
+        let modifiers = Modifiers {
+            shift: held(1),
+            control: held(2),
+            alt: held(4),
+            meta: held(8),
+        };
+        let at = [x, y];
+        PHASES.get(usize::from(phase)).is_some_and(|&phase| {
+            let pointer = Pointer { phase, at, contact, button, modifiers };
+            x.is_finite() && y.is_finite() && session.point(pointer, timestamp_s)
+        })
+    }
+
+    /// Adds a step of the wheel for a surface; see `exact_world_surface.h`.
+    ///
+    /// # Safety
+    /// `handle` must be null or live.
+    #[cfg(feature = "surface")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn exact_world_wheel(
+        &session,
+        phase: u8,
+        momentum: bool,
+        precise: bool,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) {
+        if [x, y, dx, dy].iter().all(|v| v.is_finite()) {
+            let phase = PHASES[..4].get(usize::from(phase)).copied();
+            let (at, delta) = ([x, y], [dx, dy]);
+            session.gesture(Input::Wheel(Wheel { at, delta, precise, phase, momentum }));
+        }
+    }
+
+    /// Adds a step of a pinch for a surface; see `exact_world_surface.h`.
+    ///
+    /// # Safety
+    /// `handle` must be null or live.
+    #[cfg(feature = "surface")]
+    unsafe fn exact_world_pinch(&session, phase: u8, x: f32, y: f32, scale: f32) {
+        if let Some(&phase) = PHASES[..4].get(usize::from(phase)) {
+            if [x, y, scale].iter().all(|v| v.is_finite()) {
+                session.gesture(Input::Pinch(Pinch { at: [x, y], scale, phase }));
+            }
+        }
+    }
 }
 
-/// Enqueues one controller's departure, in order with its samples.
-///
-/// # Safety
-/// `handle` must be null or a live handle returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_gamepad_left(
-    handle: *mut ExactWorldHandle,
-    pad: u32,
-    timestamp_s: f64,
-) -> bool {
-    (unsafe { handle.as_ref() })
-        .and_then(ExactWorldHandle::live_session)
-        .is_some_and(|session| session.gamepad_left(pad, timestamp_s))
-}
+/// The phases in the order of `exact_world_surface.h`.
+#[cfg(feature = "surface")]
+const PHASES: [Phase; 6] = [
+    Phase::Down,
+    Phase::Move,
+    Phase::Up,
+    Phase::Cancel,
+    Phase::Hover,
+    Phase::Leave,
+];
 
-/// Forwards a gamepad button press/release (`button` in `0..=16`, `LLP 1226.002 D3`).
-///
 /// # Safety
-/// `handle` must be null or a live handle returned by [`exact_world_mount`].
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_gamepad_button(
-    handle: *mut ExactWorldHandle,
-    pad: u32,
-    button: u8,
-    down: bool,
-    timestamp_s: f64,
-) -> bool {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return false;
-    };
-    session.gamepad_button(pad, button, down, timestamp_s)
-}
-
-/// Forwards a gamepad axis sample (`axis` in `0..=5`, finite value, `LLP 1226.002 D3`).
-///
-/// # Safety
-/// `handle` must be null or a live handle returned by [`exact_world_mount`].
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_gamepad_axis(
-    handle: *mut ExactWorldHandle,
-    pad: u32,
-    axis: u8,
-    value: f32,
-    timestamp_s: f64,
-) -> bool {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return false;
-    };
-    session.gamepad_axis(pad, axis, value, timestamp_s)
-}
-
-/// Releases a Contract `postMessage(text, surface)` command to the world thread.
-///
-/// # Safety
-/// `handle` must be null or live; `text` must point to `text_len` UTF-8 bytes.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_post_message(
-    handle: *mut ExactWorldHandle,
-    text: *const u8,
-    text_len: usize,
-) -> bool {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return false;
-    };
-    unsafe { with_utf8(text, text_len, |msg| session.post_message(msg).is_ok()) }.unwrap_or(false)
-}
-
-/// Copies the newest coalesced `exactSurface` JSON record into `out_buf` and
-/// returns the UTF-8 byte length written. Returns 0 when none waits or when
-/// `out_cap` is too small, preserving any unread record for retry (LLP 1225.004 D3).
-///
-/// # Safety
-/// `handle` must be null or live; `out_buf` must be writable for `out_cap` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_take_record(
-    handle: *mut ExactWorldHandle,
+/// `out_buf` must be null or writable for `out_cap` bytes, and `out_len` null or for one element.
+#[cfg(feature = "surface")]
+unsafe fn take_text(
+    take: impl FnOnce() -> Option<String>,
     out_buf: *mut u8,
     out_cap: usize,
-) -> usize {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return 0;
+    out_len: *mut usize,
+) -> bool {
+    const {
+        assert!(exact_gpu_surface::MAX_DESCRIPTION_BYTES <= exact_gpu_surface::MAX_MESSAGE_BYTES);
+    }
+    if out_buf.is_null() || out_len.is_null() || out_cap < exact_gpu_surface::MAX_MESSAGE_BYTES {
+        return false;
+    }
+    let Some(text) = take() else {
+        return false;
     };
-    if out_buf.is_null() || out_cap == 0 {
-        return 0;
-    }
-    let Some(json) = session.take_record_fit(out_cap) else {
-        return 0;
-    };
-    let bytes = json.as_bytes();
-    debug_assert!(bytes.len() <= out_cap && bytes.len() <= MAX_RECORD_BYTES);
-    // SAFETY: Caller guarantees `out_buf` is valid for `out_cap >= bytes.len()` bytes.
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len());
-    }
-    bytes.len()
-}
-
-/// Copies the newest coalesced projected 3D anchors into `out_buf` and returns
-/// the number of anchors written (0 if no fresher anchor set is waiting).
-///
-/// # Safety
-/// `handle` must be null or live; `out_buf` must be writable for `out_cap` elements.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_take_anchors(
-    handle: *mut ExactWorldHandle,
-    out_buf: *mut WorldAnchor,
-    out_cap: usize,
-) -> usize {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return 0;
-    };
-    if out_buf.is_null() || out_cap == 0 {
-        return 0;
-    }
-    let Some(anchors) = session.take_anchors() else {
-        return 0;
-    };
-    let count = anchors.len().min(out_cap);
-    // SAFETY: Caller guarantees `out_buf` is writable for `out_cap >= count` elements.
-    unsafe {
-        std::ptr::copy_nonoverlapping(anchors.as_ptr(), out_buf, count);
-    }
-    count
-}
-
-/// Drains queued haptic cues into `out_buf` and returns the number written.
-///
-/// # Safety
-/// `handle` must be null or live; `out_buf` must be writable for `out_cap` elements.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_take_haptics(
-    handle: *mut ExactWorldHandle,
-    out_buf: *mut WorldHaptic,
-    out_cap: usize,
-) -> usize {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return 0;
-    };
-    if out_buf.is_null() || out_cap == 0 {
-        return 0;
-    }
-    let haptics = session.take_haptics();
-    let count = haptics.len().min(out_cap);
-    // SAFETY: Caller guarantees `out_buf` is writable for `out_cap >= count` elements.
-    unsafe {
-        std::ptr::copy_nonoverlapping(haptics.as_ptr(), out_buf, count);
-    }
-    count
+    // SAFETY: Caller guarantees that both are writable, and the text fits the capacity.
+    unsafe { *out_len = copy_output(out_buf, out_cap, text.as_bytes()) };
+    true
 }
 
 /// Copies the oldest refusal the world reported that the view has not taken
@@ -746,132 +825,96 @@ pub unsafe extern "C" fn exact_world_ended(handle: *mut ExactWorldHandle) -> boo
     })
 }
 
-/// Returns the cumulative number of frames presented while visible.
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_frame_count(handle: *mut ExactWorldHandle) -> u64 {
-    unsafe { handle.as_ref() }
-        .and_then(ExactWorldHandle::live_session)
-        .map(WorldSession::frame_count)
-        .unwrap_or(0)
-}
+live_world! {
+    /// Returns the cumulative number of frames presented while visible.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    unsafe fn exact_world_frame_count(&session) -> u64 {
+        session.frame_count()
+    }
 
-/// Sets view visibility (`didMoveToWindow`).
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_set_visible(handle: *mut ExactWorldHandle, visible: bool) {
-    if let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session) {
+    /// Sets view visibility (`didMoveToWindow`).
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    unsafe fn exact_world_set_visible(&session, visible: bool) {
         session.set_visible(visible);
     }
-}
 
-/// Sets lifecycle suspension (`willResignActive` / `didBecomeActive`).
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_set_suspended(handle: *mut ExactWorldHandle, suspended: bool) {
-    if let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session) {
+    /// Sets lifecycle suspension (`willResignActive` / `didBecomeActive`).
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    unsafe fn exact_world_set_suspended(&session, suspended: bool) {
         session.set_suspended(suspended);
     }
-}
 
-/// Posts UIKit scene activation or AppKit key-window focus in device input order.
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_set_focus(
-    handle: *mut ExactWorldHandle,
-    focused: bool,
-) -> bool {
-    (unsafe { handle.as_ref() })
-        .and_then(ExactWorldHandle::live_session)
-        .is_some_and(|session| session.set_focus(focused))
-}
+    /// Posts UIKit scene activation or AppKit key-window focus in device input order.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    unsafe fn exact_world_set_focus(&session, focused: bool) -> bool {
+        session.set_focus(focused)
+    }
 
-/// Enables present-time BGRA8 snapshot readback (`LLP 1258.000` D3).
-/// Compiled strictly under `--cfg exact_world_snapshot` (`P9`).
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[cfg(all(target_vendor = "apple", exact_world_snapshot))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_enable_snapshot(
-    handle: *mut ExactWorldHandle,
-    offscreen_probe: bool,
-) {
-    if let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session) {
+    /// Enables present-time BGRA8 snapshot readback (`LLP 1258.000` D3).
+    /// Compiled strictly under `--cfg exact_world_snapshot` (`P9`).
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    #[cfg(all(target_vendor = "apple", exact_world_snapshot))]
+    unsafe fn exact_world_enable_snapshot(&session, offscreen_probe: bool) {
         session.enable_snapshot(offscreen_probe);
     }
-}
 
-/// Copies the newest completed BGRA8 snapshot frame into `out_buf` on main without blocking
-/// (`LLP 1258.000` D3). Returns the number of bytes copied, or `0` before frame 1 completes
-/// or if `out_cap` is too small.
-///
-/// # Safety
-/// `handle` must be null or live; non-null output pointers must be writable (`out_buf` for `out_cap` bytes).
-#[cfg(all(target_vendor = "apple", exact_world_snapshot))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_take_snapshot(
-    handle: *mut ExactWorldHandle,
-    out_w: *mut u32,
-    out_h: *mut u32,
-    out_gen: *mut u64,
-    out_buf: *mut u8,
-    out_cap: usize,
-) -> usize {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return 0;
-    };
-    let Some(frame) = session.read_snapshot() else {
-        return 0;
-    };
-    if !out_w.is_null() {
-        unsafe { *out_w = frame.width };
+    /// Copies the newest completed BGRA8 snapshot frame into `out_buf` on main without blocking
+    /// (`LLP 1258.000` D3). Returns the number of bytes copied, or `0` before frame 1 completes
+    /// or if `out_cap` is too small.
+    ///
+    /// # Safety
+    /// `handle` must be null or live; non-null output pointers must be writable (`out_buf` for `out_cap` bytes).
+    #[cfg(all(target_vendor = "apple", exact_world_snapshot))]
+    unsafe fn exact_world_take_snapshot(
+        &session,
+        out_w: *mut u32,
+        out_h: *mut u32,
+        out_gen: *mut u64,
+        out_buf: *mut u8,
+        out_cap: usize,
+    ) -> usize {
+        let Some(frame) = session.read_snapshot() else {
+            return 0;
+        };
+        if !out_w.is_null() {
+            unsafe { *out_w = frame.width };
+        }
+        if !out_h.is_null() {
+            unsafe { *out_h = frame.height };
+        }
+        if !out_gen.is_null() {
+            unsafe { *out_gen = frame.generation };
+        }
+        let len = frame.bgra8.len();
+        if out_buf.is_null() || out_cap < len || len == 0 {
+            return 0;
+        }
+        unsafe { copy_output(out_buf, out_cap, &frame.bgra8) }
     }
-    if !out_h.is_null() {
-        unsafe { *out_h = frame.height };
-    }
-    if !out_gen.is_null() {
-        unsafe { *out_gen = frame.generation };
-    }
-    let len = frame.bgra8.len();
-    if out_buf.is_null() || out_cap < len || len == 0 {
-        return 0;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(frame.bgra8.as_ptr(), out_buf, len);
-    }
-    len
-}
 
-/// Reports independent host memory and thermal pressure levels (`0..=3`) to
-/// the world's rate governor (LLP 1225.004 D2). Returns `false` if either level
-/// is out of range or the handle is null/ended.
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `exact_world_mount`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_world_set_pressure(
-    handle: *mut ExactWorldHandle,
-    memory: u8,
-    thermal: u8,
-) -> bool {
-    let Some(session) = (unsafe { handle.as_ref() }).and_then(ExactWorldHandle::live_session)
-    else {
-        return false;
-    };
-    let (Some(memory), Some(thermal)) = (pressure_level(memory), pressure_level(thermal)) else {
-        return false;
-    };
-    session.set_pressure(memory, thermal)
+    /// Reports independent host memory and thermal pressure levels (`0..=3`) to
+    /// the world's rate governor (LLP 1225.004 D2). Returns `false` if either level
+    /// is out of range or the handle is null/ended.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live pointer returned by `exact_world_mount`.
+    unsafe fn exact_world_set_pressure(&session, memory: u8, thermal: u8) -> bool {
+        let (Some(memory), Some(thermal)) = (pressure_level(memory), pressure_level(thermal))
+        else {
+            return false;
+        };
+        session.set_pressure(memory, thermal)
+    }
 }
 
 /// Opaque ref-counted handle to a mounted world's real-time audio pull node
@@ -1103,11 +1146,19 @@ mod tests {
 
     /// A headless session of `row` with a seed, as `exact_world_mount` makes one.
     fn mounted(row: &WorldRow, seed: Seed, store: Option<PathBuf>) -> *mut ExactWorldHandle {
+        mount_in(AppleWindow::Headless, row, seed, store)
+    }
+
+    fn mount_in(
+        window: AppleWindow,
+        row: &WorldRow,
+        seed: Seed,
+        store: Option<PathBuf>,
+    ) -> *mut ExactWorldHandle {
         let mut sides = Sides::new(Arc::new(|| {}));
         sides.seed = seed;
         let facts = crate::view_facts([64, 64], 1.0);
-        let session =
-            WorldSession::start_row_with(row, AppleWindow::Headless, facts, sides, store).unwrap();
+        let session = WorldSession::start_row_with(row, window, facts, sides, store).unwrap();
         Box::into_raw(Box::new(ExactWorldHandle {
             inner: HandleInner::Live {
                 session,
@@ -1190,6 +1241,7 @@ mod tests {
         let row = WorldRow {
             surface: "refused",
             make: refuses,
+            saves: true,
         };
         let handle = mounted(&row, seed, None);
         let bound = Duration::from_secs(1);
@@ -1234,23 +1286,7 @@ mod tests {
     #[cfg(all(target_vendor = "apple", exact_world_snapshot))]
     #[test]
     fn offscreen_snapshot_captures_bgra8_frame_and_reads_on_main() {
-        let mut sides = Sides::new(Arc::new(|| {}));
-        sides.seed = Seed::None;
-        let facts = crate::view_facts([64, 64], 1.0);
-        let session =
-            WorldSession::start_row_with(&FIXTURE, AppleWindow::Standalone, facts, sides, None)
-                .unwrap();
-        let handle = Box::into_raw(Box::new(ExactWorldHandle {
-            inner: HandleInner::Live {
-                session,
-                host_layer: None,
-                _wake: Arc::new(WakeCallback {
-                    context: 0,
-                    signal: None,
-                    release: None,
-                }),
-            },
-        }));
+        let handle = mount_in(AppleWindow::Standalone, &FIXTURE, Seed::None, None);
         let mut w = 0u32;
         let mut h = 0u32;
         let mut gen = 0u64;

@@ -27,6 +27,7 @@ pub fn observe(device: &str, out: &Path, swift: &str, prefix: &str) -> Result<St
         "-parallel-testing-enabled".into(),
         "NO".into(),
         "ARCHS=arm64".into(),
+        "TARGETED_DEVICE_FAMILY=1,2".into(),
         "CODE_SIGNING_ALLOWED=NO".into(),
         "-destination".into(),
         format!("id={device}"),
@@ -59,6 +60,17 @@ pub fn install(device: &str, bundle: &Path) -> Result<()> {
         "install",
         device,
         bundle.to_str().ok_or("bundle path is not UTF-8")?,
+    ])?;
+    // A new device shows a tip about undo gestures, which holds the first undo back.
+    simctl(&[
+        "spawn",
+        device,
+        "defaults",
+        "write",
+        "com.apple.keyboard.preferences",
+        "KeyboardDidShowProductivityTutorial",
+        "-bool",
+        "YES",
     ])?;
     Ok(())
 }

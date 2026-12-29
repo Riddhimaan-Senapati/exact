@@ -114,6 +114,78 @@ macro_rules! host_clock {
 }
 
 #[test]
+#[cfg(all(exact_native, exact_geometry_observers))]
+fn geometry_origin_delivers_both_native_readings_only_to_the_displayed_mount() {
+    use exact_scene::NativeEvent;
+    let app = timed_view(
+        r#"  state measured = 0
+  state fraction = 0
+  action refuse(e: IntersectionObserverEntry):
+    write broken = notes.add(Note(updatedAt=sampled / 0))
+  action measure(w: number, h: number):
+    measured = measured + w
+  action see(e: IntersectionObserverEntry):
+    fraction = fraction + e.intersectionRatio
+"#,
+        "      view testId=\"bad\" width=80 height=20 intersect=refuse\n      view testId=\"marker\" width=80 height=20 resize=measure intersect=see\n",
+    );
+    let (raw, _directory) = mounted(&app);
+    host_clock!(now, 50_000., 50_000.);
+    unsafe {
+        assert!(exact_origin_view_live_clock(raw, now));
+        open(raw, true);
+        let frame = exact_origin_view_take(raw).cast::<Revision>();
+        assert!(!frame.is_null());
+        let frame = Box::from_raw(frame);
+        let marker = target(raw, &frame, "marker");
+        let h = &frame.header;
+        assert!(exact_origin_view_acknowledge(
+            raw,
+            &Acknowledgement::new(h.session, h.revision, h.generation)
+        ));
+        let bad = target(raw, &frame, "bad");
+        let value = b"1,1";
+        assert!(exact_origin_view_native(
+            raw,
+            &bad,
+            NativeEvent::Intersect as u32,
+            0,
+            value.as_ptr(),
+            value.len()
+        ));
+        assert!(!exact_origin_view_run(raw));
+        let mut len = 0;
+        let message = exact_origin_view_error(raw, &mut len);
+        let error = std::str::from_utf8(std::slice::from_raw_parts(message, len)).unwrap();
+        assert!(error.contains("Refused"), "{error}");
+        exact_origin_view_error(raw, &mut len);
+        assert_eq!(len, 0);
+        for (kind, value) in [(NativeEvent::Resize, ""), (NativeEvent::Intersect, "1,0.5")] {
+            for t in [
+                Target {
+                    generation: marker.generation + 1,
+                    ..marker
+                },
+                marker,
+            ] {
+                assert!(exact_origin_view_native(
+                    raw,
+                    &t,
+                    kind as u32,
+                    0,
+                    value.as_ptr(),
+                    value.len()
+                ));
+                assert!(exact_origin_view_run(raw));
+            }
+        }
+        let result = (slot(raw, "measured"), slot(raw, "fraction"));
+        exact_origin_view_free(raw);
+        assert_eq!(result, (Some(Value::Number(80.)), Some(Value::Number(0.5))));
+    }
+}
+
+#[test]
 fn a_timer_origin_session_arms_its_deadline_and_fires_its_wake_on_the_host_clock() {
     extern "C" fn record(context: *mut c_void, code: u8) {
         unsafe { (*context.cast::<Vec<u8>>()).push(code) }
@@ -318,7 +390,7 @@ fn appkit_click_count_reaches_the_displayed_collection_button() {
         open(raw, true);
         let revision = Box::from_raw(exact_origin_view_take(raw).cast::<Revision>());
         let pick = target(raw, &revision, "pick");
-        let click = b"0,0,0,2";
+        let click = b"0,0,0,2,0,0";
         assert!(exact_origin_view_native(
             raw,
             &pick,
@@ -354,15 +426,7 @@ fn delayed_press(ordered: bool) -> (Option<Value>, Option<Value>) {
         } else {
             let session = &mut *raw.cast::<Presentation>();
             let press = Event::Press { node: close.node };
-            assert!(session.verdict(
-                "post the press",
-                |engine| engine.post(Event::Shown {
-                    revision: close.revision,
-                    generation: close.generation,
-                    input: Box::new(press),
-                }),
-                &[Verdict::Queued],
-            ));
+            assert!(session.post_input(close, press));
         }
         assert!(exact_origin_view_run(raw));
         // The host's wake for the old deadline arrives late; it finds nothing due.
@@ -475,6 +539,7 @@ fn a_wake_behind_a_waiting_press_moves_the_clock_to_its_cutoff() {
 /// engine input and whether the field held its edit.
 fn refused_press_then_text(
     seed: Option<Seed>,
+    marked: bool,
 ) -> (bool, String, Option<Value>, (usize, usize, bool)) {
     let app = timed_view(
         &format!("{AFTER_250}  state draft = \"\"\n  action typeDraft(v: string)\n    draft = v\n  action burst\n    write broken = notes.add(Note(updatedAt=sampled / 0))\n"),
@@ -494,12 +559,24 @@ fn refused_press_then_text(
         assert!(exact_origin_view_press(raw, &burst));
         set_host!(50_002.);
         let text = b"kept";
-        assert!(exact_origin_view_text(
-            raw,
-            &draft,
-            text.as_ptr(),
-            text.len()
-        ));
+        if marked {
+            #[cfg(exact_native)]
+            assert!(exact_origin_view_native(
+                raw,
+                &draft,
+                exact_scene::NativeEvent::MarkedInput as u32,
+                0,
+                text.as_ptr(),
+                text.len()
+            ));
+        } else {
+            assert!(exact_origin_view_text(
+                raw,
+                &draft,
+                text.as_ptr(),
+                text.len()
+            ));
+        }
         let (waiting, queued) = {
             let session = &*raw.cast::<Presentation>();
             (
@@ -522,7 +599,10 @@ fn refused_press_then_text(
 
 #[test]
 fn a_refused_press_keeps_the_text_posted_behind_it() {
-    let (ran, error, draft, posted) = refused_press_then_text(None);
+    let unmarked = refused_press_then_text(None, false);
+    #[cfg(exact_native)]
+    assert_eq!(refused_press_then_text(None, true), unmarked);
+    let (ran, error, draft, posted) = unmarked;
     // The input entries only record: both wait for the deferred run and nothing reached the
     // engine, while the field keeps its edit.
     assert_eq!(posted, (2, 0, true));
@@ -530,7 +610,7 @@ fn a_refused_press_keeps_the_text_posted_behind_it() {
     assert!(error.contains("Refused"), "{error}");
     assert_eq!(draft, Some(Value::str("kept")));
     // Seed: a refusal that drops the arrivals behind it loses the text.
-    let (ran, _, draft, _) = refused_press_then_text(Some(Seed::StopAtRefusal));
+    let (ran, _, draft, _) = refused_press_then_text(Some(Seed::StopAtRefusal), false);
     assert!(!ran);
     assert_eq!(draft, Some(Value::str("")));
 }
@@ -630,4 +710,96 @@ fn a_refused_timer_does_not_stop_a_later_due_timer_before_a_press() {
     assert!(error.contains("CommitRefused"), "{error}");
     assert_eq!(fired, Some(Value::Bool(false)));
     assert_eq!(open, Some(Value::Bool(false)));
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn an_appkit_origin_acknowledges_a_popover_and_its_toggle_handler() {
+    extern "C" fn receive(
+        ctx: *mut c_void,
+        id: u32,
+        action: u32,
+        generation: u32,
+        source: u32,
+        mount: u32,
+        rect: *const f64,
+    ) {
+        assert!(rect.is_null());
+        unsafe { (*ctx.cast::<Vec<[u32; 5]>>()).push([id, action, generation, source, mount]) }
+    }
+    let app = timed_view(
+        r#"  state visible = false
+  action show:
+    showPopover("menu", source="anchor")
+  action changed(e: ToggleEvent):
+    visible = e.newState == "open"
+    hidePopover("menu")
+"#,
+        r#"      button id="anchor" press=show testId="anchor":
+        text "Open"
+      column id="menu" popover="auto" toggle=changed testId="menu":
+        text "Menu"
+      text (visible ? "Open" : "Closed")
+"#,
+    );
+    let (raw, _directory) = mounted(&app);
+    host_clock!(now, 50_000., 50_000.);
+    unsafe {
+        let present = || {
+            let revision = exact_origin_view_take(raw).cast::<Revision>();
+            assert!(!revision.is_null(), "expected a revision");
+            let revision = Box::from_raw(revision);
+            let h = &revision.header;
+            let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+            let mut commands = Vec::<[u32; 5]>::new();
+            assert!(exact_origin_view_acknowledge_dialogs(
+                raw,
+                &ack,
+                ptr::from_mut(&mut commands).cast(),
+                receive
+            ));
+            (revision, commands)
+        };
+        assert!(exact_origin_view_live_clock(raw, now));
+        open(raw, true);
+        let (first, commands) = present();
+        assert!(commands.is_empty());
+        let anchor = target(raw, &first, "anchor");
+        let mut menu = target(raw, &first, "menu");
+        assert!(exact_origin_view_press(raw, &anchor));
+        assert!(exact_origin_view_run(raw));
+        let (shown, commands) = present();
+        assert_eq!(
+            commands,
+            [[
+                menu.node,
+                4,
+                menu.generation,
+                anchor.node,
+                anchor.generation
+            ]]
+        );
+        exact_origin_view_set_presented_dialogs(raw, &menu.node, 1, std::ptr::null());
+        menu.revision = shown.header.revision;
+        let toggle = |target: Target| {
+            let value = b"closed,open";
+            assert!(exact_origin_view_native(
+                raw,
+                &target,
+                exact_scene::NativeEvent::Toggle as u32,
+                0,
+                value.as_ptr(),
+                value.len()
+            ));
+            assert!(exact_origin_view_run(raw));
+        };
+        toggle(Target::new(menu.revision, menu.node, menu.generation + 1));
+        assert_eq!(slot(raw, "visible"), Some(Value::Bool(false)));
+        toggle(Target::new(menu.revision + 1, menu.node, menu.generation));
+        assert_eq!(slot(raw, "visible"), Some(Value::Bool(false)));
+        toggle(menu);
+        assert_eq!(slot(raw, "visible"), Some(Value::Bool(true)));
+        assert_eq!(present().1, [[menu.node, 5, menu.generation, 0, 0]]);
+        exact_origin_view_free(raw);
+    }
 }
