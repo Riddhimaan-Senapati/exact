@@ -118,12 +118,17 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
     let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    // A routed derive receives the full lexical environment, but only the
+    // fields and indices it reads can change its value.
+    let project_frames = scope.pending_derives.is_some()
+        && scope.frame_region(0).is_some()
+        && scope.uses_route_frames(plan);
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
-    let mut pending = vec![code];
+    let mut pending = vec![(code, 0)];
     let mut seen = BTreeSet::new();
-    while let Some(code) = pending.pop() {
-        if !seen.insert((code.offset, code.len)) {
+    while let Some((code, shift)) = pending.pop() {
+        if !seen.insert((code.offset, code.len, shift)) {
             continue;
         }
         let ops = instructions(plan.code(code))
@@ -132,6 +137,13 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         for (at, i) in ops.iter().enumerate() {
             let id = i.args[0] as u32;
             let value = match i.op {
+                Opcode::LoadItem if project_frames => format!("items[{}]", id + shift),
+                Opcode::LoadIndex if project_frames => format!("indices[{}]", id + shift),
+                Opcode::LoadBound if project_frames => {
+                    // A bound failure can have a different field order than its projection.
+                    inputs.insert(format!("items[{}]", id + shift));
+                    continue;
+                }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
                 Opcode::LoadSlot => scope.slot(
                     plan,
@@ -157,9 +169,15 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     call(plan, id, scope)?
                 }
                 Opcode::LoadDerive => {
-                    let body = plan.derives[id as usize].body;
-                    if effects(plan, body).nonliteral {
-                        pending.push(body);
+                    let d = &plan.derives[id as usize];
+                    if effects(plan, d.body).nonliteral {
+                        // A conditional dependency's depths start at its owner.
+                        let shift = if project_frames && d.owner.is_some() {
+                            scope.owner(plan, d.owner)?.shift()
+                        } else {
+                            0
+                        };
+                        pending.push((d.body, shift));
                     }
                     continue;
                 }
@@ -171,8 +189,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
             inputs.insert(projected(&ops[at + 1..], value));
         }
     }
-    // A lexical frame is an explicit input, including a row and its index.
-    if !scope.flat {
+    if !scope.flat && !project_frames {
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
