@@ -127,6 +127,9 @@ component App:
     playSound("assets/hat.wav", gain=0.5, group="hat")
   action hushPad:
     stopSounds(group="pad")
+  action swap:
+    playSound("assets/beat.wav", at=performanceNow() + 200, playbackRate=2, pan=-0.5, group="swap")
+    playSound("assets/beat.wav", at=performanceNow() + 200, gain=0.25, group="swap")
   sequence click when playing:
     play(tracks, bpm=120)
   view:
@@ -136,6 +139,7 @@ component App:
       button "Pad" press=pad testId="pad"
       button "Hush" press=hush testId="hush"
       button "Hush pad" press=hushPad testId="hushPad"
+      button "Swap" press=swap testId="swap"
 "#,
     )
     .unwrap();
@@ -149,6 +153,8 @@ component App:
   expect sound has "assets/hat.wav" at 500 by end ends 600
   tap "pad"
   expect sound missing "assets/pad.wav" ends 100
+  expect sound has "assets/pad.wav" at 0
+  expect sound missing "assets/pad.wav" by end
   clock +60
   tap "hush"
   expect sound has "assets/hat.wav" at 40 by stop ends 60
@@ -158,6 +164,13 @@ component App:
   expect sound has "assets/pad.wav" at 0 by stop ends 60
   expect sound missing "assets/hat.wav" by edit
   expect sound missing "assets/pad.wav" by edit
+  tap "swap"
+  expect sound has "assets/beat.wav" at 260 playbackRate 2 pan -0.5 by cut ends 260
+  expect sound has "assets/beat.wav" at 260 gain 0.25 playbackRate 1 pan 0 by end ends 360
+  expect sound missing "assets/beat.wav" at 260 gain 0.25 playbackRate 2
+  expect sound missing "assets/beat.wav" at 260 gain 0.25 pan -0.5
+  reload
+  expect sound missing "assets/hat.wav"
 "#,
     )
     .unwrap();

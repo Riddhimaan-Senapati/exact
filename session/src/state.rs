@@ -583,7 +583,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                             && close(ends, hit.ends)
                             && close(rate, hit.rate)
                             && close(pan, hit.pan)
-                            && by.as_ref().is_none_or(|how| how == hit.by)
+                            // A loop that still plays has not ended in any way.
+                            && by.as_ref()
+                                .is_none_or(|how| hit.ends.is_finite() && how == hit.by)
                     }))
                 })));
             }
