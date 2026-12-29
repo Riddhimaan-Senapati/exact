@@ -18,10 +18,6 @@ pub(super) fn statement(op: Opcode) -> bool {
     )
 }
 
-fn called(op: &Instruction) -> Option<Stdlib> {
-    (op.op == Opcode::Call).then(|| Stdlib::from_wire(op.args[0] as u8))?
-}
-
 #[derive(Default)]
 pub(crate) struct Operations {
     pub(super) back: bool,
@@ -46,11 +42,22 @@ pub(crate) fn declared<'a>(plan: &'a Plan) -> &'a Operations {
                 .collect::<Vec<_>>();
             let stores =
                 |op: &Instruction| op.op == Opcode::StoreSlot && Some(op.args[0]) == router;
-            for (i, op) in instructions.iter().enumerate() {
-                let Some(f) = called(op) else { continue };
-                // Only a result written at once is sure to become live.
-                ops.capture_on_write |=
-                    moves_router(f) && !instructions.get(i + 1).is_some_and(stores);
+            // The arms of a conditional value jump to the instruction that uses it.
+            let written = |i: usize| {
+                let mut next = instructions.get(i + 1)?;
+                while next.op == Opcode::Jump {
+                    next = instructions
+                        .iter()
+                        .find(|op| op.pc as u64 == next.args[0])?;
+                }
+                stores(next).then_some(())
+            };
+            let calls = instructions.iter().enumerate();
+            for (i, op) in calls.filter(|(_, op)| op.op == Opcode::Call) {
+                let Some(f) = Stdlib::from_wire(op.args[0] as u8) else {
+                    continue;
+                };
+                ops.capture_on_write |= moves_router(f) && written(i).is_none();
                 ops.back |= f == Stdlib::Back;
                 ops.replace |= f == Stdlib::Replace;
                 ops.select |= f == Stdlib::Select;

@@ -955,3 +955,14 @@ fn an_action_that_previews_and_navigates_saves_one_entry() {
       button "Visit" press=step(true)"#;
     preview_then_visit(step, buttons);
 }
+
+#[test]
+fn a_conditional_navigation_keeps_the_direct_calls() {
+    let app = source("\"visible\"").replace(
+        "    shown = true",
+        "    nav = shown ? back(nav) : push(nav, \"/about\")",
+    );
+    let script = script(&app, "/", false);
+    assert!(script.contains("function routeMove("));
+    assert!(!script.contains("routeNext"));
+}
