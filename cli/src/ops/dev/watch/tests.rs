@@ -478,7 +478,13 @@ fn dev_watch_wakes_for_atomic_and_in_place_saves() {
     fs::write(&log, "before a save").unwrap();
     fs::write(&source, "old").unwrap();
     assert!(wait(Duration::ZERO));
-    fs::rename(staged, source).unwrap();
+    fs::rename(staged, &source).unwrap();
     assert!(wait(Duration::ZERO));
+    let backup = dir.path().join("app.contract~");
+    fs::rename(&source, &backup).unwrap();
+    assert!(!wait(Duration::ZERO), "the source is away during the save");
+    fs::write(&source, "newer").unwrap();
+    assert!(wait(Duration::ZERO));
+    fs::remove_file(backup).unwrap();
     assert!(!wait(Duration::ZERO));
 }

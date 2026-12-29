@@ -16,14 +16,16 @@ use exact_engine_carrier::contents;
 use exact_module_schema::local::linked;
 
 /// A save only wakes the next metadata scan. The timer still covers nested
-/// and external inputs, unavailable watches and dropped events.
+/// and external inputs, deletions, unavailable watches and dropped events.
 pub fn idle(_app: &Path) -> impl Fn(Duration) -> bool {
     #[cfg(target_os = "linux")]
     let events = {
         use rustix::fs::inotify::{add_watch, init, CreateFlags, WatchFlags};
         init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)
             .and_then(|fd| {
-                let mask = WatchFlags::CLOSE_WRITE | WatchFlags::MOVE | WatchFlags::DELETE;
+                // An editor can move or delete the old file before it writes the new
+                // one. A scan between the two would build without the source.
+                let mask = WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO;
                 add_watch(&fd, _app, mask)?;
                 Ok(fd)
             })
@@ -57,9 +59,10 @@ fn wait_for_input(fd: &rustix::fd::OwnedFd, delay: Duration) -> rustix::io::Resu
         // A log and a save can arrive in the same batch.
         loop {
             let event = events.next()?;
+            let saved = |name: &str| listed(name) && !name.ends_with('~');
             if event
                 .file_name()
-                .is_none_or(|s| s.to_str().is_ok_and(listed))
+                .is_none_or(|s| s.to_str().is_ok_and(saved))
             {
                 return Ok(true);
             }
