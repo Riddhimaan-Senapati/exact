@@ -44,6 +44,10 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
     let mut loads = alloc::vec![0u8; plan.derives.len()];
     let mut count = |body, sites| {
         let code = plan.code_at(body);
+        // A match can be an operand. Only absence rules out a load.
+        if !code.contains(&(Opcode::LoadDerive as u8)) {
+            return;
+        }
         for step in instructions(&code).flatten() {
             if step.op == Opcode::LoadDerive {
                 if let Some(n) = loads.get_mut(step.args[0] as usize) {
