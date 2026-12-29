@@ -974,7 +974,7 @@ fn main() {
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
-        let op = Self::from_wire(r.u8().ok()?)?;
+        let op = Self::from_wire(u8::from_le_bytes(r.operand()?))?;
         let args = match op {
 ",
     );
@@ -983,7 +983,7 @@ fn main() {
         for (i, operand) in op.operands.iter().enumerate() {
             let bits = codec_width(&parse_codec(operand)) * 8;
             assert!(bits != 64 || (op.name == "Number" && i == 0));
-            args[i] = format!("r.u{bits}().ok()? as u64");
+            args[i] = format!("u{bits}::from_le_bytes(r.operand()?) as u64");
         }
         let _ = writeln!(w, "            Self::{} => [{}],", op.name, args.join(", "));
     }

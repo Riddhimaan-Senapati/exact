@@ -66,18 +66,26 @@ impl<'a> Reader<'a> {
         self.remaining() == 0
     }
 
+    #[inline]
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let out = self.bytes.get(self.pos..)?.get(..n)?;
+        self.pos += n;
+        Some(out)
+    }
+
+    /// Instruction decoding only needs to know whether an operand fits.
+    #[inline]
+    pub(crate) fn operand<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
     /// Take `n` bytes.
     #[inline]
     pub fn bytes(&mut self, n: usize) -> Result<&'a [u8], PlanError> {
-        if self.remaining() < n {
-            return Err(PlanError::Truncated {
-                needed: n,
-                available: self.remaining(),
-            });
-        }
-        let out = &self.bytes[self.pos..self.pos + n];
-        self.pos += n;
-        Ok(out)
+        self.take(n).ok_or_else(|| PlanError::Truncated {
+            needed: n,
+            available: self.remaining(),
+        })
     }
 
     /// A count that will be allocated from: bounded before it is trusted.

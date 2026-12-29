@@ -1186,3 +1186,19 @@ mod fonts;
 
 #[path = "format/static_plans.rs"]
 mod static_plans;
+
+#[test]
+fn a_short_instruction_stops_at_the_first_incomplete_operand() {
+    let bytes = [Opcode::Command as u8, 1, 2, 3, 4, 5, 6];
+    for (len, at) in [0, 1, 1, 1, 1, 5, 5].into_iter().enumerate() {
+        let mut reader = Reader::new(&bytes[..len]);
+        assert_eq!(Opcode::read_raw(&mut reader), None);
+        assert_eq!(reader.position(), at);
+    }
+    let mut reader = Reader::new(&bytes);
+    assert_eq!(
+        Opcode::read_raw(&mut reader),
+        Some((Opcode::Command, [0x04030201, 0x0605, 0]))
+    );
+    assert!(reader.is_empty());
+}
