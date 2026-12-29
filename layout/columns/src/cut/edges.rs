@@ -94,7 +94,7 @@ pub(super) fn run_height(
         };
         let mut height = child.size.height + trailing;
         if let Some(overflow) = overflow {
-            height = height.max(overflow.height(ctx, &child, ctx.tree.style(child.node)).0);
+            height = height.max(overflow.in_flow_height(&child, ctx.tree.style(child.node)));
             // A continuing block's float can extend the last run beyond
             // the block's end. Earlier pieces include it in their height.
             if child.index > 0 {

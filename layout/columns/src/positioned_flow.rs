@@ -161,9 +161,9 @@ impl Anchors {
     }
 }
 
-/// A split containing block has no positioned children on its measured
-/// pieces. Each child contributes to the run of its static position, even
-/// if an explicit inset later places it in a different column.
+/// Each positioned child contributes to the run of its static position,
+/// even if its containing block fits in one piece or an explicit inset
+/// later places it in a different column.
 pub(super) struct PositionedRuns {
     anchors: Anchors,
     origins: Vec<U>,
@@ -195,20 +195,13 @@ impl PositionedRuns {
         self,
         ctx: &StepContext<'_>,
         containers: &FlowContainers,
-        runs: &mut [U],
+        runs: &mut Vec<U>,
     ) {
         let starts = self.anchors.starts(ctx);
         for (&node, c) in containers {
             let Some(&Some(first)) = self.anchors.first.get(&node) else {
                 continue;
             };
-            let Some(&last) = self.anchors.last.get(&node) else {
-                continue;
-            };
-            let (StaticStart::In(end) | StaticStart::After(end)) = last;
-            if first == end {
-                continue;
-            }
             let parent = ctx.arena.borrow(c.fragment);
             for child in parent.children.iter() {
                 let f = ctx.arena.borrow(child.fragment);
@@ -217,9 +210,6 @@ impl PositionedRuns {
                 };
                 let (run, local) =
                     start.resolve_with(c.offset.y + child.offset.y, |k| self.origins[k]);
-                let Some(height) = runs.get_mut(run as usize) else {
-                    continue;
-                };
                 let top = if automatic(ctx.tree.style(f.node)) {
                     local
                 } else if first == run {
@@ -227,7 +217,13 @@ impl PositionedRuns {
                 } else {
                     child.offset.y
                 };
-                *height = (*height).max(top + f.size.height);
+                let end = top + f.size.height;
+                if let Some(height) = runs.get_mut(run as usize) {
+                    *height = (*height).max(end);
+                } else {
+                    // Only After(last) can extend the measured runs.
+                    runs.push(end.max(ZERO));
+                }
             }
         }
     }

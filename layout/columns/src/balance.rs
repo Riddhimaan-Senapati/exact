@@ -67,7 +67,7 @@ enum Stage {
     },
 }
 
-/// A forced break assigns overflow to the run that contains its box.
+/// A row can include visible overflow and the extent of positioned children.
 #[derive(Clone, Copy)]
 pub(crate) struct RowOverflow {
     pub visible: bool,
@@ -75,12 +75,17 @@ pub(crate) struct RowOverflow {
 }
 
 impl RowOverflow {
-    pub fn height(self, ctx: &StepContext<'_>, frag: &Fragment, style: &BoxStyle) -> (U, bool) {
+    pub fn in_flow_height(self, frag: &Fragment, style: &BoxStyle) -> U {
         let mut height = frag.size.height;
         if self.visible {
             let rect = frag.overflow_for_parent(style);
             height = height.max(rect.y + rect.height);
         }
+        height
+    }
+
+    pub fn height(self, ctx: &StepContext<'_>, frag: &Fragment, style: &BoxStyle) -> (U, bool) {
+        let height = self.in_flow_height(frag, style);
         if self.positioned && positioned_flow::can_place(style, ctx.tree.style(ctx.node)) {
             let end = frag
                 .children
@@ -216,30 +221,30 @@ impl Balancer {
                     )?;
                     let next = column.next.clone();
                     // The unbroken block already collapsed adjoining margins.
-                    // A forced break or spanner needs a separate run measurement.
-                    let single = next.is_none() && runs.is_empty();
-                    let height = if single && self.segment == (0..content.children.len()) {
+                    let unbroken = next.is_none() && runs.is_empty();
+                    let height = if unbroken && self.segment == (0..content.children.len()) {
                         Ok(content.size.height)
                     } else {
                         column.run_height(ctx, content, from.start(), self.overflow)
                     };
-                    if !single && !containers.is_empty() {
+                    if !containers.is_empty() {
                         let positions = positions.get_or_insert_with(|| {
                             Box::new(positioned_flow::PositionedRuns::new(ctx, containers))
                         });
                         positions.record(ctx, from.start(), &column.children);
                     }
                     column.release(&ctx.arena);
-                    let mut height = height?;
-                    if single {
-                        height = height.max(self.end - from.start());
-                    }
-                    runs.push(height);
+                    runs.push(height?);
                     *at = next;
                     return Ok(None);
                 }
                 if let Some(positions) = positions.take() {
                     positions.include(ctx, containers, runs);
+                }
+                // A trailing static position can add a run even if
+                // there is no further in-flow content.
+                if let [only] = runs.as_mut_slice() {
+                    *only = (*only).max(self.end - self.start.start());
                 }
                 let runs = std::mem::take(runs);
                 self.first_height(ctx, content, runs, row_block, pixel)

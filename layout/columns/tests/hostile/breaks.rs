@@ -721,6 +721,70 @@ fn a_trailing_position_and_the_next_sibling_share_one_break() {
 }
 
 #[test]
+fn the_last_static_position_can_start_its_own_run() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut relative = block(Some(30.));
+    relative.position = Position::Relative;
+    relative.padding[2] = LengthValue::Px(6.);
+    let parent = tree.insert(Some(root), relative);
+    let mut first = block(Some(5.));
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let mut absolute = block(Some(6.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(20.);
+    absolute.inset[0] = LengthValue::Px(14.);
+    absolute.inset[3] = LengthValue::Px(0.);
+    let child = tree.insert(Some(parent), absolute);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 20 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 20 * 64), (1, w, 0, w, 16 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 0, 14 * 64, 20 * 64, 6 * 64)]
+    );
+}
+
+#[test]
+fn positioned_overflow_after_a_break_belongs_to_the_following_run() {
+    for (fixed, padding, count, height) in [(true, 0., 3, 15), (false, 6., 2, 21)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        tree.insert(Some(root), block(Some(5.)));
+        let mut relative = block(fixed.then_some(10.));
+        relative.padding[2] = LengthValue::Px(padding);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let mut first = block(Some(10.));
+        first.size_containment_mut();
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let mut absolute = block(Some(20.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        let child = tree.insert(Some(parent), absolute);
+        let sibling = tree.insert(Some(root), block(Some(4.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        let mut pieces = vec![(0, w, 0, 20 * 64, height.min(20) * 64)];
+        if height < 20 {
+            pieces.push((1, 2 * w, 0, 20 * 64, (20 - height) * 64));
+        }
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(geometry(&job, id, child), pieces);
+        assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 4 * 64)]);
+    }
+}
+
+#[test]
 fn a_preserved_margin_can_fill_the_first_column_after_a_break() {
     for (positioned, before, size, margin, height, first_slice) in [
         (true, 20., 20, 30, 45., 15.),
