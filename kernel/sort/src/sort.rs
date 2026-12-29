@@ -74,20 +74,35 @@ impl<T, F: FnMut(&T, &T) -> bool> Elements for Slice<'_, T, F> {
 #[inline(never)]
 fn order(v: &mut dyn Elements) {
     let len = v.len();
-    let Some(first) = (1..len).find(|&i| v.less(i, i - 1)) else {
+    let Some(mut first) = (1..len).find(|&i| v.less(i, i - 1)) else {
         return;
     };
-    if len <= 16 {
-        // The search has compared `first` with the element before it.
-        let mut known = true;
-        for i in first..len {
-            let mut at = i;
-            while at > 0 && (core::mem::take(&mut known) || v.less(at, at - 1)) {
-                v.swap(at, at - 1);
-                at -= 1;
-            }
+    // Only a strict descent can be reversed without disturbing equal keys.
+    if first == 1 && len > 16 && (2..len).all(|i| v.less(i, i - 1)) {
+        for i in 0..len / 2 {
+            v.swap(i, len - i - 1);
         }
         return;
+    }
+    // A run of adjacent swaps and one longer insertion take linear work.
+    // Switch to merging at the next inversion after that insertion.
+    loop {
+        let mut at = first;
+        loop {
+            v.swap(at, at - 1);
+            at -= 1;
+            if at == 0 || !v.less(at, at - 1) {
+                break;
+            }
+        }
+        let Some(next) = (first + 1..len).find(|&j| v.less(j, j - 1)) else {
+            return;
+        };
+        let far = first - at > 1;
+        first = next;
+        if far && len > 16 {
+            break;
+        }
     }
     // The merges move places, not elements. They begin with the runs already in order, so a
     // few elements out of place cost a few passes. One allocation holds the places, the

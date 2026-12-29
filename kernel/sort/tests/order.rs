@@ -31,7 +31,7 @@ fn it_agrees_with_the_standard_stable_sort() {
 
 /// A comparison can count its calls or be slow, so a pair the search has seen is not asked again.
 #[test]
-fn a_short_slice_compares_as_insertion_does() {
+fn ordered_and_nearly_ordered_rows_avoid_repeated_comparisons() {
     let calls = |rows: &mut [u32]| {
         let mut calls = 0;
         rows.small_sort_by(|a, b| {
@@ -44,5 +44,10 @@ fn a_short_slice_compares_as_insertion_does() {
     assert_eq!(calls(&mut [2, 1]), 1);
     assert_eq!(calls(&mut [1, 2, 3]), 2);
     assert_eq!(calls(&mut [3, 2, 1]), 3);
-    assert_eq!(calls(&mut (0..100).collect::<Vec<_>>()), 99);
+    let mut rows: Vec<_> = (0..100).collect();
+    assert_eq!(calls(&mut rows), 99);
+    rows.swap(49, 50);
+    assert_eq!(calls(&mut rows), 100);
+    rows.reverse();
+    assert_eq!(calls(&mut rows), 99);
 }
