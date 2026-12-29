@@ -58,22 +58,35 @@ fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
     // A flat row already reads the cached condition. Neither literal adds
     // another input, so the choice needs no cache entry of its own.
-    if cached_condition
-        && matches!(ops.as_slice(), [test, branch, yes, jump, no, end]
-        if test.op == Opcode::LoadDerive && branch.op == Opcode::JumpIfFalse
-            && matches!(yes.op, Opcode::Bool | Opcode::Number | Opcode::Str)
-            && jump.op == Opcode::Jump && no.op == yes.op && end.op == Opcode::Return)
-    {
-        return Some(());
-    }
-    // Formatting a cached boolean cannot change independently of the flag.
-    if cached_condition
-        && matches!(ops.as_slice(), [read, call, end]
-        if read.op == Opcode::LoadDerive && call.op == Opcode::Call
-            && call.args[0] == Stdlib::ToString as u64 && end.op == Opcode::Return
-            && plan.type_(plan.derives[read.args[0] as usize].ty).kind == TypeKind::Bool)
-    {
-        return Some(());
+    if cached_condition && ops[0].op == Opcode::LoadDerive {
+        use Opcode as Op;
+        let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
+        let (end, body) = ops[1..].split_last()?;
+        // Formatting a cached boolean depends only on that flag.
+        if matches!(body, [call] if call.op == Op::Call
+            && call.args[0] == Stdlib::ToString as u64 && end.op == Op::Return
+            && plan.type_(plan.derives[ops[0].args[0] as usize].ty).kind == TypeKind::Bool)
+        {
+            return Some(());
+        }
+        let choice = match body {
+            // An inlined function can bind its argument to a local.
+            [bind, read, inner @ .., drop]
+                if bind.op == Op::BindLocal
+                    && read.op == Op::LoadLocal
+                    && read.args[0] == 0
+                    && drop.op == Op::DropLocal =>
+            {
+                inner
+            }
+            _ => body,
+        };
+        if matches!(choice, [branch, yes, jump, no]
+            if branch.op == Op::JumpIfFalse && jump.op == Op::Jump && end.op == Op::Return
+                && literal(yes.op) && literal(no.op))
+        {
+            return Some(());
+        }
     }
     let mut remaining = MAX_LEAF_OPS - ops.len();
 
