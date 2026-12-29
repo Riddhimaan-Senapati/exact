@@ -498,6 +498,66 @@ fn row_scalar(plan: &Plan, body: &[u8]) -> bool {
     })
 }
 
+// A root computed from a bounded set of plain reads needs no owner or
+// retirement record while one synchronous view is evaluating. Check the
+// complete expression, including every root it reads.
+fn view_root(plan: &Plan, id: u32) -> bool {
+    let mut work = vec![id];
+    let mut budget = 128;
+    while let Some(id) = work.pop() {
+        use Opcode::*;
+        let d = &plan.derives[id as usize];
+        if d.owner.is_some() || d.unsettled {
+            return false;
+        }
+        for op in instructions(plan.code(d.body)) {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
+            let op = op.unwrap();
+            match op.op {
+                LoadSlot if plan.slots[op.args[0] as usize].owner.is_none() => (),
+                LoadDerive => work.push(op.args[0] as u32),
+                LoadResource | PendingResource | FailedResource | PendingMutation
+                | FailedMutation | Field | Number | Str | Bool | Not | Record | Return
+                | BindLocal | LoadLocal | DropLocal | Jump | JumpIfFalse => (),
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+fn shares_roots(plan: &Plan) -> bool {
+    let facts = &plan.facts;
+    facts.release_single_session
+        && !facts.tx_split
+        && !facts.development
+        && !facts.test_hooks
+        && plan.router.is_some()
+        && plan.resource_pages.is_empty()
+        && facts.binding_graph.get()
+        && !crate::expr::Helper::ListSteps.needed(plan)
+}
+
+pub(crate) fn render_roots(plan: &Plan, view: String) -> String {
+    // A filtered viewport can read its source directly from the persistent cache.
+    if shares_roots(plan)
+        && !plan.facts.filtered_rows.get()
+        && plan
+            .facts
+            .derive_functions
+            .borrow()
+            .keys()
+            .any(|&id| view_root(plan, id))
+    {
+        format!("const prior=deriveCache.roots;deriveCache.roots=[];try{{return {view}}}finally{{deriveCache.roots=prior}}")
+    } else {
+        format!("return {view}")
+    }
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -596,9 +656,15 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str("return ");
                 ""
             };
-            definition.push_str(&format!(
-                "derived({id},k,{deps},()=>{body}{nested}){close};"
-            ));
+            if d.owner.is_none() && shares_roots(plan) && view_root(plan, id) {
+                definition.push_str(&format!(
+                    "deriveCache.roots?deriveCache.roots[{id}]??=read():derived({id},k,{deps},read);function read(){{return {body}}}"
+                ));
+            } else {
+                definition.push_str(&format!(
+                    "derived({id},k,{deps},()=>{body}{nested}){close};"
+                ));
+            }
         }
         definition.push('}');
         entry.insert(definition);

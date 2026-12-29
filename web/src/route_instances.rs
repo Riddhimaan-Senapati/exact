@@ -148,17 +148,14 @@ pub(crate) fn instances(
             "routeLocals.set(identity,{identity,value:",
         )?;
     }
+    let ordinary = !own || slots.ordinary;
     let locals = !enabled(plan) || own || slots.ordinary;
     if snapshot && locals && !uniform {
         head.push_str(&format!("const routeDepth={};", json!(depths)));
     }
-    let runtime = select_template(&runtime, "ordinary-local", !own || slots.ordinary);
+    let runtime = select_template(&runtime, "ordinary-local", ordinary);
     head.push_str(&select_template(&runtime, "route-locals", locals));
-    head.push_str(&crate::visit_inputs::runtime(
-        plan,
-        own,
-        !own || slots.ordinary,
-    )?);
+    head.push_str(&crate::visit_inputs::runtime(plan, own, ordinary)?);
     let commit = commit_body(plan, routed);
     if snapshot {
         *tail = kept::wire(std::mem::take(tail), commit, own)?;
@@ -175,5 +172,6 @@ pub(crate) fn instances(
         }
         "new Set()"
     };
-    Ok(format!("{{routeSeen={scope};return {view}}}"))
+    let render = crate::derive::render_roots(plan, view);
+    Ok(format!("{{routeSeen={scope};{render}}}"))
 }

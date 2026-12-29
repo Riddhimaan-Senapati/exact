@@ -895,3 +895,58 @@ if($work.derives[0]!==2||$work.derives[1]!==3)throw Error(JSON.stringify($work))
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn a_root_record_is_shared_for_one_view_even_when_the_view_fails() {
+    let compiled = contract::compile(
+        r#"type Pair = { left: number, right: number }
+routes nav:
+  home "/" render=build
+  notfound render=build
+component App:
+  state value = 1
+  derive pair = Pair(left=value, right=value)
+  derive left = pair.left
+  action change:
+    value = value + 1
+  view:
+    text `${left}`
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.binding_graph.set(true);
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 1, &Scope::default()).unwrap();
+    let view = render_roots(&plan, "rows()".into());
+    let script = |view: &str| {
+        format!(
+            r#"{}{}
+let s0=1,s1=1,calls=0,fail=false;
+const pair=d0;
+d0=(...args)=>{{calls++;return pair(...args)}};
+function rows(){{
+    const first={read};
+    if(fail)throw Error("cancel");
+    return first+{read};
+}}
+function view(){{{view}}}
+if(view()!==2||calls!==1||deriveCache.size)throw Error("retained view inputs");
+fail=true;
+try{{view();throw Error("accepted")}}catch(e){{if(e.message!=="cancel")throw e}}
+s0=s1=3;
+if({read}!==3||!deriveCache.size)throw Error("lost request cache");
+s0=s1=4;
+fail=false;
+if(view()!==8||{read}!==4)throw Error("stale value");
+"#,
+            runtime(false, false, false),
+            prelude(&plan)
+        )
+    };
+    crate::tests::run_js(&script(&view));
+    plan.facts.filtered_rows.set(true);
+    let ordinary = render_roots(&plan, "rows()".into());
+    assert!(!execute(&script(&ordinary)));
+}
