@@ -73,6 +73,7 @@ pub(crate) struct PublicationWork {
     pub(crate) arm_visits: std::cell::Cell<usize>,
     pub(crate) reach_walks: std::cell::Cell<usize>,
     pub(crate) argument_tables: std::cell::Cell<usize>,
+    pub(crate) outlet_expressions: std::cell::Cell<usize>,
     pub(crate) arm_emissions: std::cell::Cell<usize>,
     pub(crate) row_label_scans: std::cell::Cell<usize>,
     pub(crate) timer_guard_reads: std::cell::RefCell<std::collections::BTreeMap<String, usize>>,

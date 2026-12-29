@@ -178,17 +178,16 @@ struct View<'a> {
     arm: Option<ArmsId>,
     scope: &'a Scope,
     split: bool,
+    projection: &'a Projection<'a>,
 }
 
 type Rows = Vec<(u32, String)>;
 
-struct NodeContext<'a> {
-    view: View<'a>,
+struct Projection<'a> {
     ink_reach: &'a [mode::Ink],
     ink: &'a str,
     outlet: &'a str,
     outlet_literal: Option<&'a str>,
-    document_root: bool,
 }
 
 enum Content {
@@ -196,29 +195,37 @@ enum Content {
     Children(String),
 }
 
-impl<'a> NodeContext<'a> {
+impl<'a> View<'a> {
+    fn in_arm(self, arm: ArmsId, scope: &'a Scope) -> Self {
+        Self {
+            parent: None,
+            arm: Some(arm),
+            scope,
+            ..self
+        }
+    }
+
     fn project(
         &self,
         census: &mut Census,
         id: usize,
         node: exact_plan::NodesRow,
         part: grouped::Part,
+        document_root: bool,
     ) -> Checked<(
         Option<Scope>,
         Option<String>,
         impl FnOnce(&mut Census, &Scope, Content) -> Checked<Option<String>> + 'a,
     )> {
-        let Self {
-            view,
+        let Projection {
             ink_reach,
             ink,
             outlet,
             outlet_literal,
-            document_root,
-        } = *self;
+        } = *self.projection;
         let View {
             plan, scope, split, ..
-        } = view;
+        } = *self;
         let shape = plan
             .facts
             .shapes
@@ -422,7 +429,7 @@ impl<'a> NodeContext<'a> {
             shaped: shape.is_some(),
             declares_defaults: is_heading || pressable,
             omitted_color,
-            root_background: view.parent.is_none(),
+            root_background: self.parent.is_none(),
             document_root,
         };
         if crate::scroll_start::opens_at_end(plan, node_site, &node) {
@@ -1217,6 +1224,7 @@ fn finish(
         arm,
         scope,
         split,
+        ..
     } = view;
     for (use_idx, u) in plan.uses_at(parent, arm) {
         let call = crate::component_factories::emit_use_call(
@@ -1225,9 +1233,7 @@ fn finish(
             scope,
             census,
             split,
-            |plan, def_arm, census, def_scope, split| {
-                nested(plan, None, Some(def_arm), census, def_scope, split)
-            },
+            |arm, census, scope| nested(view.in_arm(arm, scope), census),
         )?;
         rows.push((u.order, call));
     }

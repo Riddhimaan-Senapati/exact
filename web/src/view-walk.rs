@@ -84,28 +84,43 @@ pub(crate) fn view(
     let split = split::active(plan, census);
     scope.root_text =
         scope.flat && instances && !split && arm.is_none() && range_rows::root_text(plan);
-    let mut body = nested(plan, parent, arm, census, &scope, split)?;
+    let ink_reach = plan
+        .facts
+        .ink_boundaries
+        .get_or_init(|| mode::ink_reach(plan))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let prefix = census.fragment_mode.as_deref().unwrap_or("--exact-mode-");
+    let ink = &format!("{prefix}c");
+    let outlet_code = outlet_key(plan);
+    let outlet_literal = outlet_code.and_then(|code| split::literal_value(plan, code));
+    let outlet = outlet_code.map_or(Ok(String::new()), |code| {
+        #[cfg(test)]
+        crate::census::record_visit(&census.publication_work.outlet_expressions);
+        expr(plan, code)
+    })?;
+    let projection = Projection {
+        ink_reach,
+        ink,
+        outlet: &outlet,
+        outlet_literal,
+    };
+    let view = View {
+        plan,
+        parent,
+        arm,
+        scope: &scope,
+        split,
+        projection: &projection,
+    };
+    let mut body = nested(view, census)?;
     census.view_functions.share_literals(&mut body);
     Ok(body)
 }
 
 // Only the traversal keeps a frame per view site. Finish lowering bindings before
 // descending and format the parent row after its children have registered their helpers.
-pub(super) fn nested(
-    plan: &Plan,
-    parent: Option<NodesId>,
-    arm: Option<ArmsId>,
-    census: &mut Census,
-    scope: &Scope,
-    split: bool,
-) -> Checked<String> {
-    let view = View {
-        plan,
-        parent,
-        arm,
-        scope,
-        split,
-    };
+pub(super) fn nested(view: View<'_>, census: &mut Census) -> Checked<String> {
     let mut rows = Vec::new();
     let lazy_window = nodes(view, census, &mut rows)?;
     if let Some(body) = view_arms::regions(view, census, lazy_window, &mut rows)? {
@@ -124,28 +139,9 @@ fn nodes(
         parent,
         arm,
         scope,
-        split,
+        ..
     } = view;
-    let ink_reach = plan
-        .facts
-        .ink_boundaries
-        .get_or_init(|| mode::ink_reach(plan))
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let prefix = census.fragment_mode.as_deref().unwrap_or("--exact-mode-");
-    let ink = &format!("{prefix}c");
-    let outlet_code = outlet_key(plan);
-    let outlet_literal = outlet_code.and_then(|code| split::literal_value(plan, code));
-    let outlet = outlet_code.map_or(Ok(String::new()), |code| expr(plan, code))?;
     let document_root = crate::mode::dom_parent(plan, parent, arm).is_none();
-    let context = NodeContext {
-        view,
-        ink_reach,
-        ink,
-        outlet: &outlet,
-        outlet_literal,
-        document_root,
-    };
     for (id, node) in plan.nodes_at(parent, arm) {
         let part = grouped::part(plan, id);
         if keep_static(plan, id) && !grouped::needs_rows(plan, id) {
@@ -155,19 +151,20 @@ fn nodes(
             continue;
         }
         // Match in place to avoid extra copies of the pending row in debug builds.
-        match context.project(census, id, node, part) {
+        match view.project(census, id, node, part, document_root) {
             Err(why) => return Err(why),
             Ok((node_scope, content, finish)) => {
                 let inner_scope = node_scope.as_ref().unwrap_or(scope);
                 let content = match content {
                     Some(value) => Content::Inline(value),
                     None => Content::Children(nested(
-                        plan,
-                        Some(NodesId(id as u32)),
-                        node.arm,
+                        View {
+                            parent: Some(NodesId(id as u32)),
+                            arm: node.arm,
+                            scope: inner_scope,
+                            ..view
+                        },
                         census,
-                        inner_scope,
-                        split,
                     )?),
                 };
                 if let Some(row) = finish(census, inner_scope, content)? {
@@ -178,6 +175,6 @@ fn nodes(
     }
     Ok(scope
         .flat
-        .then(|| crate::list_window::lazy_parent(plan, parent, !outlet.is_empty()))
+        .then(|| crate::list_window::lazy_parent(plan, parent, !view.projection.outlet.is_empty()))
         .flatten())
 }

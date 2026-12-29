@@ -315,6 +315,9 @@ component App
         let plan = Plan::new(&plan);
         assert!(plan.nodes.iter().any(|node| entry_frame(&plan, &node)));
         assert_eq!(pane_frames(&plan), marked, "{source}");
+        let mut census = Census::default();
+        crate::resource::children(&plan, None, None, &mut census).unwrap();
+        assert_eq!(census.publication_work.outlet_expressions.get(), 1);
         let script = session(&plan, Default::default()).unwrap();
         let [pane, frame] = ["pane", "frame"].map(|mark| {
             script.contains(&format!(

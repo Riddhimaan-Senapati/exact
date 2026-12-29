@@ -366,6 +366,7 @@ pub(super) fn regions(
         arm,
         scope,
         split,
+        ..
     } = view;
     // A sparse selection visits only the route guards its own route can emit here.
     let candidates = census
@@ -445,7 +446,7 @@ pub(super) fn regions(
             && !reader
             && !indexed
         {
-            match range_rows::emit(plan, census, scope, id, &subject)? {
+            match range_rows::emit(view, census, id, &subject)? {
                 Some(range_rows::Output::Children(value)) => return Ok(Some(value)),
                 Some(range_rows::Output::Entry(value)) => {
                     rows.push((region.order, value));
@@ -470,7 +471,7 @@ pub(super) fn regions(
             };
             let (body, inner) = arms.push_mut(arm());
             if !skipped {
-                *body = Some(super::nested(plan, None, Some(a), census, inner, split)?);
+                *body = Some(super::nested(view.in_arm(a, inner), census)?);
             }
         }
         if census.literal_regions && arms.iter().all(|(arm, _)| arm.is_none()) {

@@ -715,12 +715,12 @@ pub(super) enum Output {
 }
 
 pub(super) fn emit(
-    plan: &Plan,
+    view: super::View<'_>,
     census: &mut Census,
-    scope: &Scope,
     id: usize,
     subject: &str,
 ) -> Checked<Option<Output>> {
+    let super::View { plan, scope, .. } = view;
     let Some((arm, range)) = eligible(plan, id) else {
         return Ok(None);
     };
@@ -730,7 +730,7 @@ pub(super) fn emit(
     inner.direct_rows = true;
     // The numeric cases have a single frame and occurrence zero.
     let numeric = |census: &mut Census, inner: &Scope| -> Checked<String> {
-        let body = super::nested(plan, None, Some(arm), census, inner, false)?;
+        let body = super::nested(view.in_arm(arm, inner), census)?;
         let path = format!(r#"'[[{id},"'+v+':0"]]'"#);
         let frame = if inner.fixed_fields {
             format!("const $prior=prior?.[v],k=$prior?.path??{path};")
@@ -812,7 +812,7 @@ pub(super) fn emit(
             (format!("'range:{id}'"), inputs, mapped)
         }
         Rows::Filtered | Rows::Compared(_) => {
-            let body = super::nested(plan, None, Some(arm), census, &inner, false)?;
+            let body = super::nested(view.in_arm(arm, &inner), census)?;
             if let Rows::Compared(selectors) = &range {
                 plan.facts
                     .compared_rows

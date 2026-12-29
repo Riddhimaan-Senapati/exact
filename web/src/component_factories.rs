@@ -365,13 +365,7 @@ pub(crate) fn emit_use_call(
     scope: &Scope,
     census: &mut Census,
     split: bool,
-    mut emit_body: impl FnMut(
-        &Plan,
-        exact_plan::ArmsId,
-        &mut Census,
-        &Scope,
-        bool,
-    ) -> Result<String, String>,
+    mut emit_body: impl FnMut(exact_plan::ArmsId, &mut Census, &Scope) -> Result<String, String>,
 ) -> Result<String, String> {
     let u = plan.component_use(use_id);
     let def = plan.component_def(u.def);
@@ -399,7 +393,7 @@ pub(crate) fn emit_use_call(
 
         // Emit def-local derives (if any) as local `const _d<k>=...;` bindings or lazy thunks
         // when read inside the body; expressions evaluate them via `expr::lower` in `def_scope`.
-        let body = emit_body(plan, def.arm, census, &def_scope, split)?;
+        let body = emit_body(def.arm, census, &def_scope)?;
         let body = def_timers(&body, plan, u.def, &def_scope, census)?;
         let mut params = String::from("k");
         params.push_if(has_props, ",$p");
@@ -470,7 +464,7 @@ pub(crate) fn emit_use_call(
                 // Evaluate slot fill in the caller's lexical scope (preserving caller `$p`/`$a`/`$s`
                 // and item bindings) and hoist to a top-level view function when `scope.flat` is
                 // active so nested closures never accumulate across deep slot-wrapper chains.
-                let slot_body = emit_body(plan, slot_arm, census, scope, split)?;
+                let slot_body = emit_body(slot_arm, census, scope)?;
                 let param = choose(plan.keyed_fills().contains(&u.def), "k", "()");
                 if scope.flat {
                     let env = crate::shapes::environment(plan, scope);
