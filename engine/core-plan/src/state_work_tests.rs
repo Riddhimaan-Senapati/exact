@@ -619,10 +619,18 @@ fn install_after_commit_allocates_nothing() {
 #[test]
 fn a_guard_switch_moves_the_read_set_and_its_subscription() {
     let p = compile(
-        "component App\n  state pick = true\n  state a = \"left\"\n  state b = \"right\"\n  action right\n    pick = false\n  action editLeft\n    a = \"new left\"\n  action editRight\n    b = \"new right\"\n  view\n    text (pick ? a : b)\n",
+        "component App\n  state pick = true\n  state a = \"left\"\n  state b = \"right\"\n  action right\n    pick = false\n  action editLeft\n    a = \"new left\"\n  action editRight\n    b = \"new right\"\n  action left\n    pick = true\n  view\n    text (pick ? a : b)\n",
     );
     for seed in [false, true] {
         let mut s = crate::boot(&p, 1, Default::default()).unwrap();
+        s.state.as_mut().unwrap().bodies = Bodies::new(|code| {
+            assert!(
+                !exact_plan::bytecode::instructions(code)
+                    .any(|step| step.unwrap().op == Opcode::JumpIfFalse),
+                "lowered the skipped arm"
+            );
+            exact_core_eval::lower(code)
+        });
         let reads = |s: &Session| {
             let state = s.state.as_ref().unwrap();
             let readers: Vec<_> = (0..3).map(|i| state.graph.readers[i].contains(0)).collect();
@@ -648,6 +656,10 @@ fn a_guard_switch_moves_the_read_set_and_its_subscription() {
         }
         s.action(ActionsId(2), &[]).unwrap();
         assert_eq!(s.reader().node_at(0).unwrap().text, "new right");
+        s.state.as_mut().unwrap().bodies = Bodies::new(exact_core_eval::lower);
+        s.action(ActionsId(3), &[]).unwrap();
+        assert_eq!(reads(&s).0, [0, 1]);
+        assert_eq!(s.reader().node_at(0).unwrap().text, "new left");
     }
 }
 

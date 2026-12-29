@@ -100,17 +100,38 @@ impl State {
                 Destination::Resource(_) => return Err(Trap::Malformed { pc: 0 }),
             };
             const RET: u8 = Opcode::Return as u8;
+            const BRANCH: u8 = Opcode::JumpIfFalse as u8;
             if standard {
-                if let [op, a, b, c, d, RET] = *plan.code_at(code) {
-                    let id = u32::from_le_bytes([a, b, c, d]);
-                    if op == Opcode::LoadDerive as u8
+                let bytes = plan.code_at(code);
+                let mut read = |op, id, pc| {
+                    if op == Opcode::LoadSlot as u8 && (id as usize) < plan.slots.len() {
+                        Some(scope.slot(SlotsId(id), pc))
+                    } else if op == Opcode::LoadDerive as u8
                         && (id as usize) < plan.derives.len()
                         && plan.unsettled_body(id).is_none()
                     {
-                        return Ok((scope.derive(id, 0)?, 5));
+                        Some(scope.derive(id, pc))
+                    } else {
+                        None
                     }
-                    if op == Opcode::LoadSlot as u8 && (id as usize) < plan.slots.len() {
-                        return Ok((scope.slot(SlotsId(id), 0)?, 5));
+                };
+                // Mount checked the whole binding. A false settled guard can
+                // jump straight to a load without lowering the skipped arm.
+                let pc = match *bytes {
+                    [op, a, b, c, d, BRANCH, w, x, y, z, ..]
+                        if u32::from_le_bytes([w, x, y, z]) as usize == bytes.len() - 6 =>
+                    {
+                        match read(op, u32::from_le_bytes([a, b, c, d]), 0) {
+                            Some(Ok(Value::Bool(false))) => bytes.len() - 6,
+                            Some(Err(trap)) => return Err(trap),
+                            _ => 0,
+                        }
+                    }
+                    _ => 0,
+                };
+                if let [op, a, b, c, d, RET] = bytes[pc..] {
+                    if let Some(value) = read(op, u32::from_le_bytes([a, b, c, d]), pc) {
+                        return Ok((value?, pc + 5));
                     }
                 }
             }
