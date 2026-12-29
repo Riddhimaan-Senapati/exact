@@ -950,6 +950,20 @@ pub(crate) fn keep_with_inputs(
         let compute = census
             .view_functions
             .callback(plan, scope, &census.css_sheet, body);
+        // A joined row supplies all local names in this list. Share the
+        // call, never its values. Leave the key visible to route_loading.
+        if deps.len() >= 128
+            && plan.facts.release_single_session
+            && !plan.facts.tx_split
+            && !census.data_regions
+            && !scope.root_text
+            && scope.uses_route_frames(plan)
+            && (!id.starts_with("'n") || body.contains(&format!("key:{id}")))
+        {
+            if let Some(call) = census.view_functions.shared_call(deps) {
+                return format!("{call}({id},k,items,{compute})");
+            }
+        }
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")

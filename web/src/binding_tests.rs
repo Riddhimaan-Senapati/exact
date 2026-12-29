@@ -1227,3 +1227,49 @@ for (const [row,want] of [[['Roof',1],'1,2'],[['Roof',2],'1,3'],[['Door',2],'4,5
         reads.join(",")
     ));
 }
+
+#[test]
+fn repeated_inputs_keep_distinct_bindings_and_the_current_frame() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Index\"\n").unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.flat_view.set(true);
+    plan.facts.release_single_session = true;
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut census = crate::census::Census::default();
+    let deps = (0..12)
+        .map(|i| format!("sample(k,items,{i})"))
+        .collect::<Vec<_>>();
+    let reads = (0..6)
+        .map(|n| {
+            keep(
+                &plan,
+                &scope,
+                &n.to_string(),
+                deps.clone(),
+                &format!("items[0]+{n}"),
+                &mut census,
+            )
+        })
+        .collect::<Vec<_>>();
+    let js = format!(
+        r#"{EQUALITY}{}{}
+let calls = 0;
+const sample=(k,row,n)=>{{
+  if (calls++ % 12 !== n) throw Error("order");
+  return row[0]+k;
+}};
+const read=(k,items)=>[{}];
+for (const [k,n] of [['A',0],['B',1],['A',2],['A',2]]) {{
+  if(read(k,[n]).some((value,i)=>value!==n+i)) throw Error("value");
+}}
+if (bindingCache.size!==12 || calls!==288) throw Error("cache");
+"#,
+        cache_runtime(&plan, false, false, false, false),
+        census.view_functions.take(),
+        reads.join(",")
+    );
+    assert_eq!(js.matches("sample(k,items,0)").count(), 2);
+    crate::tests::run_js(&js);
+}

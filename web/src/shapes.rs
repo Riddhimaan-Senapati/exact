@@ -7,7 +7,7 @@ use exact_plan::{ArmsId, BindingKind, EventKind, NodesId, Opcode, Stdlib};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
 };
 
 #[derive(Clone, Copy)]
@@ -36,6 +36,7 @@ pub(crate) struct ViewFunctions {
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
+    input_lists: HashSet<String>,
 }
 
 impl ViewFunctions {
@@ -92,6 +93,16 @@ impl ViewFunctions {
         }
         self.bodies.push(declaration);
         name
+    }
+
+    /// Leave the first use inline. Only a repeated input list pays for a function.
+    pub fn shared_call(&mut self, inputs: &str) -> Option<String> {
+        (!self.input_lists.insert(inputs.to_owned())).then(|| {
+            self.declare(
+                "id,k,items,read",
+                &format!("return kept(id,k,{inputs},read)"),
+            )
+        })
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
