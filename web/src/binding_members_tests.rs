@@ -84,6 +84,41 @@ if(routeLocals.size||bindingCache.size||scopeRefs.size||cacheRefs.size)throw Err
 }
 
 #[test]
+fn rows_share_a_root_until_its_last_owner_retires() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    let scopes = scope_runtime(&plan, "", None);
+    let reader = crate::derive::runtime(Some(&plan), false, false);
+    let check = r#"
+let calls=0;
+const read=(k,x)=>derived(0,k,[x],()=>{calls++;return x});
+for (const id of ['a','b'])scopeCapture(id,()=>{read('',1);read(id,2)});
+if(calls!==3||!deriveCache.has('0|'))throw Error('shared root');
+const both=routeSeen;
+scopeRetire(null,both);
+routeSeen=scopeNew();
+scopeKeep('b',both.children.get('b'));
+scopeRetire(both,routeSeen);
+if(deriveCache.size!==2||!deriveCache.has('0|b')||!deriveCache.has('0|'))throw Error('lost root');
+if(deriveCache.get('0|').value!==1)throw Error('stale root');
+scopeRetire(routeSeen,null);
+if(cacheRefs.size||deriveCache.size)throw Error('retained entry');
+"#;
+    let mut script = format!("{EQUALITY}{scopes}{reader}{check}");
+    crate::tests::run_js(&script);
+    script
+        .patch(
+            "used.add(pair[1]);",
+            "if(!deriveCache.has(pair[0]))used.add(pair[1]);",
+        )
+        .unwrap();
+    let refused = crate::tests::bun::run(&script);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("lost root"));
+}
+
+#[test]
 fn seeded_scope_hooks_refuse_missing_and_duplicate_anchors() {
     let source = SCOPE_COMMIT_HOOKS
         .iter()
@@ -113,7 +148,7 @@ fn every_choice_in_the_cache_scripts_has_a_selection() {
         for script in [
             cache_runtime(&plan, on, false, true, on),
             scope_runtime(&plan, "", on.then_some(1)),
-            crate::derive::runtime(on, on, false),
+            crate::derive::runtime(on.then_some(&plan), on, false),
         ] {
             assert!(!script.contains("{*/"), "{script}");
         }

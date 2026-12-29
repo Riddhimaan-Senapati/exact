@@ -16,14 +16,23 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+// A large view can read the same root in every row. Only intern declaration
+// names, so retirement still releases every row key and cached value.
+pub(crate) fn root_names(plan: &Plan) -> bool {
+    !plan.facts.development
+        && crate::tx_opt::fast_scopes(plan)
+        && plan.derives.iter().any(|d| d.owner.is_none())
+}
+
+pub(crate) fn runtime(scoped: Option<&Plan>, journal: bool, root_only: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
-            ("scoped", scoped && !root_only),
+            ("scoped", scoped.is_some() && !root_only),
+            ("names", !root_only && scoped.is_some_and(root_names)),
         ],
     )
 }
