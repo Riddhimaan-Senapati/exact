@@ -130,6 +130,38 @@ fn a_refused_dependency_leaves_its_caller_uncached() {
 }
 
 #[test]
+fn a_view_shares_root_reads_and_registers_each_scope() {
+    let read = include_str!("root-reads.js");
+    let check = r#"
+let routeSeen=new Set(), reads=0;
+function scopeUse(kind,key){routeSeen.add(kind+'|'+key)}
+const read=$root(7,()=>{scopeUse('d','7|');reads++;return null});
+try {
+    $rootView(()=>{
+        read('');
+        routeSeen=new Set();
+        if(read('')!==null||reads!==1)throw Error('repeated read');
+        if(!routeSeen.has('d|7|'))throw Error('missing owner');
+        throw 'refused';
+    });
+} catch(e) {if(e!=='refused')throw e}
+read('');
+if(reads!==2)throw Error('stale result');
+"#;
+    for (fault, source) in [
+        ("", read.into()),
+        ("repeated read", read.replace("if(entry){", "if(false){")),
+        ("missing owner", read.replace("scopeUse('d',key);", "")),
+        ("stale result", read.replace("$roots=null", "")),
+    ] {
+        let output = crate::tests::bun::run(&format!("{source}{check}"));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), fault.is_empty(), "{error}");
+        assert!(error.contains(fault), "{error}");
+    }
+}
+
+#[test]
 fn a_cached_derive_reads_a_visit_draft_once() {
     let source = include_str!("../tests/fixtures/reply-visits.contract")
         .replace("action edit", "derive echo = draft + draft\n  action edit")

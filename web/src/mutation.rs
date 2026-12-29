@@ -852,6 +852,20 @@ pub(crate) fn script(
             .borrow()
             .values()
             .for_each(|b| definitions.push_str(b));
+        let roots = plan.facts.view_roots.borrow();
+        if scoped
+            && !development
+            && !plan.facts.tx_split
+            && !census.split_regions
+            && !crate::expr::Helper::ListSteps.needed(plan)
+            && !roots.is_empty()
+        {
+            definitions.push_str(include_str!("root-reads.js"));
+            for id in roots.iter() {
+                write!(definitions, "d{id}=$root({id},d{id});").unwrap();
+            }
+            view = format!("$rootView(()=>{view})");
+        }
     }
     crate::webmcp::turn(plan, &mut runtime)?;
     js.push_str(&crate::control_emission::compact(&runtime));

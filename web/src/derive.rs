@@ -115,6 +115,11 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
 }
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
+    Ok(input_reads(plan, code, scope)?.0)
+}
+
+fn input_reads(plan: &Plan, code: Code, scope: &Scope) -> Result<(Vec<String>, bool), String> {
+    let mut reads_derive = false;
     let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
@@ -154,6 +159,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                         && !lazy_input(plan, id)
                         && scope.component_def.is_none() =>
                 {
+                    reads_derive = true;
                     call(plan, id, scope)?
                 }
                 Opcode::LoadDerive => {
@@ -175,7 +181,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
     if !scope.flat {
         inputs.extend(scope.values(plan));
     }
-    Ok(inputs.into_iter().collect())
+    Ok((inputs.into_iter().collect(), reads_derive))
 }
 
 // A refusing input stays at the body read. Its declared dependencies still
@@ -353,6 +359,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     let pending = Pending::default();
     pending.borrow_mut().push_back(root);
     let mut definitions = BTreeMap::new();
+    let mut roots = Vec::new();
     for id in std::iter::from_fn(|| pending.borrow_mut().pop_front()) {
         let std::collections::btree_map::Entry::Vacant(entry) = definitions.entry(id) else {
             continue;
@@ -409,7 +416,12 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 body = "$input".into();
                 "[$input]".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let (inputs, reads_derive) = input_reads(plan, d.body, &declared)?;
+                // Nested input reads must register their own scopes even on a cache hit.
+                if d.owner.is_none() && !reads_derive && !inputs.is_empty() {
+                    roots.push(id);
+                }
+                crate::shapes::inputs(plan, &declared, inputs)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.
@@ -434,6 +446,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
+    plan.facts.view_roots.borrow_mut().extend(roots);
     Ok(())
 }
 
