@@ -111,6 +111,8 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
     pub(super) plan: crate::PlanRef,
     pub(super) links: crate::Links,
     pub(super) used: crate::Counts,
+    #[cfg(exact_shared_derives)]
+    pub(super) derive_loads: Vec<u8>,
     #[cfg(not(exact_core_product))]
     pub development: Option<Box<DevelopmentLaunch>>,
     #[cfg(not(exact_core_no_std))]
@@ -140,12 +142,19 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
         links: crate::Links,
     ) -> Result<Self, String> {
         let input = p.into_input();
-        let admission = links.inspect_input::<DATA, SELECT, DOCUMENT>(input.view())?;
+        let mut scan = crate::code::Scan::default();
+        #[cfg(exact_shared_derives)]
+        if input.plan().derives.iter().any(|d| d.unsettled) {
+            scan.derive_loads.resize(input.plan().derives.len(), 0);
+        }
+        let admission = links.inspect_input::<DATA, SELECT, DOCUMENT>(input.view(), &mut scan)?;
         crate::require_supported::<SELECT>(&admission)?;
         Ok(Self {
             plan: crate::IntoPlan::into_plan(input),
             links,
             used: admission.used,
+            #[cfg(exact_shared_derives)]
+            derive_loads: scan.derive_loads,
             #[cfg(not(exact_core_product))]
             development: None,
             #[cfg(not(exact_core_no_std))]

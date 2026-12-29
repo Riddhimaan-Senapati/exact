@@ -4,6 +4,8 @@ use exact_plan::{bytecode::Instruction, BindingsRow, Code, Opcode, Plan, Stdlib,
 
 #[derive(Default)]
 pub(crate) struct Scan {
+    #[cfg(exact_shared_derives)]
+    pub derive_loads: Vec<u8>,
     #[cfg(test)]
     pub instructions: usize,
 }

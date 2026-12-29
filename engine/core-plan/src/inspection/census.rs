@@ -109,9 +109,18 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
         }
         code_counts.bump_pair(body.offset, body.len);
     });
+    #[cfg(exact_shared_derives)]
+    let mut loads = core::mem::take(&mut scan.derive_loads);
     for (offset, len, count) in code_counts.iter_pairs() {
         scan.walk(&code_at(Code { offset, len }), |i| {
             opcodes[i.op as usize] += count;
+            #[cfg(exact_shared_derives)]
+            if i.op == Opcode::LoadDerive {
+                if let Some(n) = loads.get_mut(i.args[0] as usize) {
+                    // Sharing distinguishes a lone reader from two or more.
+                    *n = n.saturating_add(count.min(2) as u8);
+                }
+            }
             if i.op == Opcode::Call {
                 calls[i.args[0] as usize] += count;
             }
@@ -159,6 +168,10 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                 resources::send::<DATA, SELECT>(p, links, sources, &i, count, site, record);
             }
         });
+    }
+    #[cfg(exact_shared_derives)]
+    {
+        scan.derive_loads = loads;
     }
     for (op, n) in Opcode::ALL
         .into_iter()

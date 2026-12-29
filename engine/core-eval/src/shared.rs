@@ -53,6 +53,11 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
             }
         }
     });
+    exclude_lone(plan, loads)
+}
+
+fn exclude_lone(plan: &Plan, mut loads: Vec<u8>) -> Vec<Option<bool>> {
+    use exact_plan::bytecode::instructions_of;
     for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
         for id in node.bindings.iter() {
             let code = plan.code_at(plan.binding(id).expr);
@@ -102,6 +107,14 @@ mod cache {
     pub struct Shareable(RefCell<Vec<Option<bool>>>);
 
     impl Shareable {
+        /// Reuse the count of loads of each derive in the admitted plan.
+        pub fn from_loads(plan: &Plan, loads: &[u8]) -> Self {
+            if loads.len() != plan.derives.len() || loads.is_empty() {
+                return Self::default();
+            }
+            Self(RefCell::new(exclude_lone(plan, loads.to_vec())))
+        }
+
         fn get(&self, plan: &Plan, derive: u32) -> bool {
             let mut found = self.0.borrow_mut();
             if found.is_empty() {

@@ -302,6 +302,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         mutation_start: p.slots.len() + resource_slots,
         graph: Bindings::new(p.slots.len() + settled + resource_slots + mutations * 2),
         bodies: Bodies::new(lower),
+        #[cfg(exact_shared_derives)]
+        shareable: exact_core_eval::Shareable::from_loads(p, &admitted.derive_loads),
         order_members: !dependent_joins.is_empty(),
         visit_inputs: links
             .data

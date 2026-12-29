@@ -1294,18 +1294,19 @@ impl Links {
         self,
         p: &Plan,
     ) -> Result<Admission, String> {
-        self.inspect_input::<DATA, SELECT, false>(p.into())
+        self.inspect_input::<DATA, SELECT, false>(p.into(), &mut code::Scan::default())
     }
 
     fn inspect_input<const DATA: bool, const SELECT: u32, const DOCUMENT: bool>(
         self,
         input: exact_plan::input::PlanView<'_>,
+        scan: &mut code::Scan,
     ) -> Result<Admission, String> {
         inspect_selected::<DATA, SELECT, DOCUMENT>(
             input,
             self.lookup::<SELECT>(),
             Self::admission_host,
-            &mut code::Scan::default(),
+            scan,
             self,
             |_, _| {},
         )

@@ -187,6 +187,18 @@ fn bindings_outside_a_region_share_one_pass() {
     assert_eq!(pair.action("flip"), [0, 0]);
 }
 
+#[test]
+fn identical_bindings_still_count_as_two_readers() {
+    let source = child(
+        &format!(
+            "component Child(n: number):\n  derive low = {LOW}\n  view:\n    column:\n      text `${{low}}`\n      text `${{low}}`\n"
+        ),
+        "      Child(n=n)",
+    );
+    let mut pair = Pair::new(&source, contract::ComponentTier::Inline);
+    assert_eq!(pair.action("more"), [1, 2]);
+}
+
 /// A root derive settles between two bindings of one pass and changes what the child reads.
 #[test]
 fn a_settled_derive_between_bindings_leaves_no_stale_value() {
