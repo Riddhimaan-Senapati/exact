@@ -1,5 +1,6 @@
 //! Inputs available to style choices at mount and during row replay.
 use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
+use core::cell::Cell;
 use exact_core::{demand::bindings::DependencyOrder, vm::KeyTable};
 use exact_core_regions::template::component_scopes;
 use exact_plan::{ArmsId, BindingsRow, Opcode, Plan, RegionKind, SlotsId, TypeKind, TypesId};
@@ -236,7 +237,7 @@ const UNAVAILABLE: u8 = 4;
 pub struct DisplayScope<'p> {
     pub(super) plan: &'p Plan,
     order: &'p [usize],
-    ready: Option<Vec<Readiness>>,
+    ready: Option<Inputs>,
     // Only the component reader links the caller tables and their destructor.
     callers: Option<Box<dyn core::borrow::Borrow<Callers>>>,
 }
@@ -291,40 +292,73 @@ fn caller_inputs(p: &Plan) -> Callers {
     inputs
 }
 
-fn input_order(p: &Plan, callers: Option<&Callers>) -> Vec<usize> {
-    let slot_base = p.derives.len();
-    let mut order = DependencyOrder::new(slot_base + p.slots.len());
-    let rank = |order: &mut DependencyOrder, i, expr| {
-        crate::code::Scan::default().walk(&p.code_at(expr), |step| {
-            let source = step.args[0] as usize;
-            match step.op {
-                Opcode::LoadDerive => order.reads(i, source),
-                Opcode::LoadSlot => order.reads(i, slot_base + source),
-                _ => {}
+const UNSEEN: u8 = 8;
+const CHECKING: u8 = 16;
+
+struct Inputs {
+    state: Vec<Cell<Readiness>>,
+    previous: Vec<Option<usize>>,
+}
+
+impl Inputs {
+    fn new(p: &Plan, components: bool) -> Self {
+        let mut previous = Vec::new();
+        // A local captures its initializer after the preceding slots of its frame.
+        if p.slots.iter().any(|s| s.owner.is_some()) {
+            let mut last = vec![None; p.arms.len()];
+            for (i, slot) in p.slots.iter().enumerate() {
+                previous.push(
+                    slot.owner
+                        .and_then(|arm| last[arm.0 as usize].replace(p.derives.len() + i)),
+                );
             }
-        });
-    };
-    for (i, row) in p.derives.iter().enumerate() {
-        if let Some(args) = callers.and_then(|c| c.arguments.get(i as u128)) {
-            for &(_, expr, _) in args {
-                rank(&mut order, i, expr);
-            }
+        }
+        let initial = if components || !previous.is_empty() {
+            UNSEEN
         } else {
-            rank(&mut order, i, row.body);
+            UNAVAILABLE
+        };
+        Self {
+            state: vec![Cell::new(initial); p.derives.len() + previous.len()],
+            previous,
         }
     }
-    // The renderer initializes each frame's slots in declaration order.
-    let mut last = vec![None; p.arms.len()];
-    for (i, slot) in p.slots.iter().enumerate() {
-        if let Some(arm) = slot.owner {
-            let id = slot_base + i;
-            rank(&mut order, id, slot.init);
-            if let Some(prev) = last[arm.0 as usize].replace(id) {
-                order.reads(id, prev);
+
+    // Suspend a check until all the inputs it encountered have answers.
+    // A read of an ancestor closes a cycle. Use a work list so even long
+    // chains of forwarded arguments do not consume the native stack.
+    fn resolve(
+        &self,
+        start: usize,
+        mut check: impl FnMut(usize, &mut dyn FnMut(usize) -> Readiness) -> Readiness,
+    ) -> Readiness {
+        if self.state[start].get() != UNSEEN {
+            return self.state[start].get();
+        }
+        let mut pending = vec![start];
+        while let Some(&i) = pending.last() {
+            if !matches!(self.state[i].get(), UNSEEN | CHECKING) {
+                pending.pop();
+                continue;
+            }
+            self.state[i].set(CHECKING);
+            let depth = pending.len();
+            // An unseen input schedules a retry. Discard this pass’s result.
+            let value = check(i, &mut |source| match self.state[source].get() {
+                UNSEEN => {
+                    pending.push(source);
+                    0
+                }
+                CHECKING => UNAVAILABLE,
+                answer => answer,
+            });
+            if pending.len() == depth {
+                self.state[i].set(value);
+                pending.pop();
             }
         }
+        self.state[start].get()
     }
-    order.resolvable()
 }
 
 /// Select the smallest reader that checks every filter in every frame.
@@ -395,7 +429,18 @@ pub fn inputs_in_scope<const COMPONENTS: bool>(
         if COMPONENTS && !scope.plan.component_defs.is_empty() {
             scope.callers = Some(Box::new(caller_inputs(scope.plan)));
         }
-        scope.ready = Some(scope.input_readiness::<COMPONENTS>());
+        let inputs = Inputs::new(scope.plan, scope.callers.is_some());
+        // With no local initializers or arguments the settlement order already
+        // covers every derive. A cycle leaves the order empty.
+        if scope.callers.is_none() && inputs.previous.is_empty() {
+            for &i in scope.order {
+                if i < scope.plan.derives.len() {
+                    let get = |id: usize| inputs.state[id].get();
+                    inputs.state[i].set(scope.input::<COMPONENTS>(i, get, None, &inputs));
+                }
+            }
+        }
+        scope.ready = Some(inputs);
     }
     scope.available::<COMPONENTS>(node.arm, binding.expr)
 }
@@ -426,17 +471,20 @@ impl<'p> DisplayScope<'p> {
         let blocked = arm
             .zip(callers)
             .is_some_and(|(a, c)| c.blocked_arms.get(a.0 as usize) == Some(&true));
-        !blocked
-            && self.reads::<COMPONENTS>(arm, expr, self.ready.as_ref().unwrap(), callers)
-                & UNAVAILABLE
-                == 0
+        let inputs = self.ready.as_ref().unwrap();
+        let resolve = |id| {
+            inputs.resolve(id, |i, get| {
+                self.input::<COMPONENTS>(i, get, callers, inputs)
+            })
+        };
+        !blocked && self.reads::<COMPONENTS>(arm, expr, resolve, callers) & UNAVAILABLE == 0
     }
 
     fn reads<const COMPONENTS: bool>(
         &self,
         arm: Option<ArmsId>,
         expr: exact_plan::Code,
-        resolved: &[Readiness],
+        mut get: impl FnMut(usize) -> Readiness,
         callers: Option<&Callers>,
     ) -> Readiness {
         use Opcode as Op;
@@ -444,17 +492,20 @@ impl<'p> DisplayScope<'p> {
         let mut ready = 0u8;
         let payload = guard_payload::<COMPONENTS, true>;
         let available = |op, index: usize| {
+            let mut derive = None;
             let owner = match op {
                 Op::LoadSlot => {
                     let slot = &p.slots[index];
                     if slot.owner.is_some() {
-                        ready |= resolved[p.derives.len() + index];
+                        ready |= get(p.derives.len() + index);
                     }
                     ready |= u8::from(slot.late) * LATE;
                     slot.owner
                 }
                 Op::LoadDerive => {
-                    ready |= resolved[index];
+                    let value = get(index);
+                    derive = Some(value);
+                    ready |= value;
                     p.derives[index].owner
                 }
                 Op::LoadItem | Op::LoadIndex | Op::LoadBound => {
@@ -467,7 +518,6 @@ impl<'p> DisplayScope<'p> {
             }
             let Some(owner) = owner else { return true };
             if let Some(c) = callers {
-                let derive = (op == Op::LoadDerive).then(|| resolved[index]);
                 let accessible =
                     |_, across: bool| !across || derive.is_none_or(|d| d & CALLER_ONLY == 0);
                 let owns = |id, _| id == owner;
@@ -484,52 +534,69 @@ impl<'p> DisplayScope<'p> {
         }
     }
 
-    fn input_readiness<const COMPONENTS: bool>(&self) -> Vec<Readiness> {
+    fn input<const COMPONENTS: bool>(
+        &self,
+        i: usize,
+        mut get: impl FnMut(usize) -> Readiness,
+        callers: Option<&Callers>,
+        inputs: &Inputs,
+    ) -> Readiness {
         let p = self.plan;
-        let callers = self.callers::<COMPONENTS>();
-        let ordered = (callers.is_some() || p.slots.iter().any(|s| s.owner.is_some()))
-            .then(|| input_order(p, callers));
-        let slots = if ordered.is_some() { p.slots.len() } else { 0 };
-        let mut ready = vec![UNAVAILABLE; p.derives.len() + slots];
-        let mut blocked = vec![0; if slots == 0 { 0 } else { p.arms.len() }];
-        for &i in ordered.as_deref().unwrap_or(self.order) {
-            let read = |arm, expr| self.reads::<COMPONENTS>(arm, expr, &ready, callers);
-            let Some(row) = p.derives.get(i) else {
-                // The ordinary order also includes resources. Only the extended
-                // order contains slots, which capture their initializer's value.
-                if ordered.is_some() {
-                    let slot = &p.slots[i - p.derives.len()];
-                    if let Some(arm) = slot.owner.filter(|a| blocked[a.0 as usize] == 0) {
-                        ready[i] = read(slot.owner, slot.init) & UNAVAILABLE;
-                        blocked[arm.0 as usize] = ready[i];
-                    }
-                }
-                continue;
+        let Some(row) = p.derives.get(i) else {
+            let index = i - p.derives.len();
+            let slot = &p.slots[index];
+            let prior = inputs.previous[index].map_or(0, &mut get);
+            return (prior | self.reads::<COMPONENTS>(slot.owner, slot.init, get, callers))
+                & UNAVAILABLE;
+        };
+        if let Some((c, args)) = callers.and_then(|c| Some((c, c.arguments.get(i as u128)?))) {
+            // A shared body needs an argument from every caller.
+            let Some(owner) = row.owner else {
+                return UNAVAILABLE;
             };
-            if let Some((c, args)) = callers.and_then(|c| Some((c, c.arguments.get(i as u128)?))) {
-                // A shared body needs an argument from every caller.
-                let Some(owner) = row.owner else { continue };
-                if args.is_empty() || args.len() != c.calls[owner.0 as usize].count {
-                    continue;
-                }
-                let mut input = args
-                    .iter()
-                    .fold(0, |bits, &(arm, expr, _)| bits | read(arm, expr));
-                // A fill reads the argument's value without entering its caller's frame.
-                if input & CALLER_ONLY != 0 {
-                    input = (input | LATE) & !CALLER_ONLY;
-                }
-                ready[i] = input;
-                continue;
+            if args.is_empty() || args.len() != c.calls[owner.0 as usize].count {
+                return UNAVAILABLE;
             }
-            let mut input = read(row.owner, row.body);
-            if input == 0 || reads_at_use(p, row) {
-                if callers.zip(row.owner).is_some_and(|(c, id)| c.unframed(id)) {
-                    input |= CALLER_ONLY;
-                }
-                ready[i] = input;
+            let mut input = args.iter().fold(0, |bits, &(arm, expr, _)| {
+                bits | self.reads::<COMPONENTS>(arm, expr, &mut get, callers)
+            });
+            // A fill reads the argument's value without entering its caller's frame.
+            if input & CALLER_ONLY != 0 {
+                input = (input | LATE) & !CALLER_ONLY;
             }
+            return input;
         }
-        ready
+        let mut input = self.reads::<COMPONENTS>(row.owner, row.body, get, callers);
+        if input != 0 && !reads_at_use(self.plan, row) {
+            return UNAVAILABLE;
+        }
+        if callers.zip(row.owner).is_some_and(|(c, id)| c.unframed(id)) {
+            input |= CALLER_ONLY;
+        }
+        input
     }
+}
+
+#[test]
+fn guard_inputs_follow_only_the_requested_chain_and_refuse_cycles() {
+    let inputs = Inputs {
+        state: vec![Cell::new(UNSEEN); 6],
+        previous: Vec::new(),
+    };
+    // Two guards share a late input. An unrelated cycle must not affect them.
+    let check = |i, read: &mut dyn FnMut(usize) -> Readiness| match i {
+        0 => LATE,
+        1 => read(0),
+        2 => read(1) | read(0),
+        3 => read(4),
+        4 => read(3),
+        _ => read(3) | read(0),
+    };
+    assert_eq!(inputs.resolve(2, check), LATE);
+    assert_eq!(inputs.state[3].get(), UNSEEN);
+    assert_eq!(
+        inputs.resolve(1, |_, _| panic!("rechecked shared input")),
+        LATE
+    );
+    assert_ne!(inputs.resolve(5, check) & UNAVAILABLE, 0);
 }
