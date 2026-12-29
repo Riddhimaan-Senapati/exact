@@ -609,7 +609,7 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let source = select_template(&source, "focus-only", plain);
     let source = select_template(&source, "recent-push", plain || simple && single);
     let source = select_template(&source, "private-rows", paths.is_some());
-    let claims = crate::commands::selected(plan).claims_focus;
+    let claims = paths.is_some() || crate::commands::selected(plan).claims_focus;
     let source = select_template(&source, "focus-claim", claims);
     let source = select_template(&source, "shell-travel", shell_travel);
     // `navigate(url)` of an embedded app is a link of the page around it.

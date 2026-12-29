@@ -104,6 +104,9 @@ component Shop:
     if requested.is_some() {
         super::publish(app, cases.join("unframed-release"), false);
         super::publish(app, cases.join("unframed-dev"), true);
+        let field = source.replace("input value=draft", "input type=\"password\" value=draft");
+        std::fs::write(&contract, field).unwrap();
+        super::publish(app, cases.join("private-field"), false);
     }
     let window = source
         .replace("scroll height=", "column height=")

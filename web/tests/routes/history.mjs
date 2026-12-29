@@ -20,7 +20,7 @@ export function historyTests({test,tab,afterAll}){
   temp=mkdtempSync(join(tmpdir(),'exact-history-'));
   const child=Bun.spawn(['cargo','test','-q','-p','exact-web-routes-check','publish_history_fixture','--','--ignored'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_HISTORY_CASES:temp},stdout:'inherit',stderr:'inherit'});
   assert.equal(await child.exited,0);
-  return Object.fromEntries(['dev','release','window','window-release','unframed-dev','unframed-release','paned-dev','paned-release'].map(mode=>[mode,join(temp,mode)]));
+  return Object.fromEntries(['dev','release','window','window-release','unframed-dev','unframed-release','paned-dev','paned-release','private-field'].map(mode=>[mode,join(temp,mode)]));
  }
  async function run(check,mutate,mode='dev',cache=false){
   const directories=await (sites??=publish());
@@ -70,6 +70,30 @@ export function historyTests({test,tab,afterAll}){
  async function navigate(p,id='push-product'){
   await dom(p,`node('${id}').click()`);await settle(p);
  }
+ acceptance('a pending Back restores the opener and respects later focus',async p=>{
+  for(const held of [true,false]){
+   await click(p,'push-product');
+   await dom(p,`
+    window.started=new Promise(begin=>navigation.addEventListener('navigate',event=>{
+     event.intercept({precommitHandler(){
+      begin();
+      if(${held})return new Promise(resolve=>{window.resume=resolve});
+      node('editor').focus();
+      return Promise.resolve();
+     }});
+    },{once:true}));`);
+   await click(p,'local-back');
+   await p.evaluate('window.started');
+   if(held){
+    await settle(p);
+    assert.equal(await focused(p),'push-product','Enter must reach the opener before commit');
+    await dom(p,"node('editor').focus();window.resume()");
+   }
+   await p.evaluate('navigation.transition?.finished');
+   await settle(p);
+   assert.equal(await focused(p),'editor','Back must keep focus moved before commit');
+  }
+ },'private-field');
  const cases={
   async 'typed destination excludes a persistent search'(p,origin){
    await dom(p,`const field=document.createElement('input');field.dataset.k='external-search';

@@ -49,7 +49,22 @@ else if(changed)routeBlur.restore=null;
   /*refresh{*/forced.clear();/*}else{*//*}refresh*/
   /*gate-sweep{*/if(changed&&++passes>resources.length)throw Error('resource gate cycle');}while(changed);/*}else{*//*}gate-sweep*/
 }/*}else{*/function routeGates(){forced.clear();}/*}route-gates*//*}else{*//*}route-delivery*/
-/*native-pop{*/function routePop({key}){
+/*visit-frame{*//*native-pop{*//*private-rows{*//* The visit can paint before a pending traversal commits. Only its
+   saved opener can take focus while the document has none. */
+navigation.addEventListener('navigate',event=>{
+  const request=pending;
+  if(event.navigationType!=='traverse'||!request||request.key!==event.destination.key)return;
+  request.started=true;
+  requestAnimationFrame(()=>{
+    if(pending!==request||event.signal.aborted||routeTop()!==request.visit)return;
+    if(document.activeElement!==document.body)return;
+    const saved=captures.get(request.key);
+    if(saved?.focusVisit!==request.visit[0]||!saved.focus?.length)return;
+    const node=routeNode(saved.focus,saved.focusVisit,saved.focusFrame);
+    if(node?.tabIndex>=0&&routeVisible(node))node.focus({preventScroll:true});
+  });
+});
+/*}else{*//*}private-rows*//*}else{*//*}native-pop*//*}else{*//*}visit-frame*//*native-pop{*/function routePop({key}){
   const request=pending={key,visit:routeTop()};requests.set(key,request);
   const release=()=>{if(pending===request)pending=null;if(requests.get(key)===request)requests.delete(key);};
   try{
@@ -102,6 +117,7 @@ else if(changed)routeBlur.restore=null;
       stamp(url);
       /*private-rows{*/savePaths/*}else{*/writeRecord/*}private-rows*/({focus,focusVisit,focusFrame,scroll});
     }else /*}else{*//*}shell-travel*/stamp(url/*retry-receipt{*/,false,true/*}else{*//*}retry-receipt*/);
+    /*private-rows{*/if(active&&top===request.visit&&request.started)r._claim=true;/*}else{*//*}private-rows*/
   }else/*}else{*//*}native-pop*/{/*native-pop{*/requests.clear();pending=null;/*}else{*//*}native-pop*/
 /*continuation{*/    /*route-scroll{*/previous=routeTop();/*}else{*//*}route-scroll*/
 /*}else{*//*}continuation*/    /*slide{*/return routeSlide(()=>{
