@@ -326,6 +326,7 @@ component App
         .collect();
     let encoder = include_str!("route-url-encode.js");
     let helpers = crate::expr::Helpers::default()
+        .with(crate::expr::Helper::PathSegment)
         .with(crate::expr::Helper::CheckedText)
         .with(crate::expr::Helper::CheckedConcat)
         .definitions(&plan, false, false)
@@ -420,7 +421,7 @@ component Visit
         "checked scalar slot arithmetic should take the short path: {jump_js}"
     );
     assert!(
-        boxed_js.contains("PathParameter:") && boxed_js.contains("urlEncode("),
+        boxed_js.contains("urlEncode($pathSegment("),
         "arithmetic over an unchecked record field must keep the general encoder: {boxed_js}"
     );
 

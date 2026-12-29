@@ -803,13 +803,10 @@ pub(crate) fn call(
     Ok(match f {
         EncodeRouteSegment => {
             plan.facts.route_encode.set(true);
-            format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\\\0]/.test(v))throw Error('PathParameter: Use a path segment without separators or NUL');return urlEncode(v)}})({})",arg(0)?)
+            crate::expr::Helper::PathSegment.require(plan);
+            format!("urlEncode($pathSegment({}))", arg(0)?)
         }
-        Select => {
-            let name = arg(1)?;
-            let nav = arg(0)?;
-            format!("routeMove('select',{nav},{name})")
-        }
+        Select => format!("routeMove('select',{},{})", arg(0)?, arg(1)?),
         Back => format!("routeMove('back',{},'')", arg(0)?),
         Stack => format!("{}.stack", arg(0)?),
         Depth | Top => {
