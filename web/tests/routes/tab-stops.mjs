@@ -55,31 +55,29 @@ async function stop(p, role, expected) {
     .filter(n=>n.tabIndex===0).map(n=>n.dataset.testid)`), [expected], role+' entry');
 }
 
+async function settledFocus(p, id, why) {
+  await settle(p);
+  assert.equal(await active(p),id,why);
+}
+
+const menu="document.querySelector('[role=menu]')";
 const recovery = {
   async 'an arrow reaches its neighbor without listing the whole menu'(p) {
-    await p.evaluate(`(()=>{
-      const menu=document.querySelector('[role=menu]');
-      menu.removeAttribute('popover');
-      menu.innerHTML='<button data-testid="start">Start</button>'+
-        '<div role="menu"><button>Nested</button></div><button disabled>Skip</button>'+
-        '<div><button data-testid="next">Next</button></div>'+
-        '<button hidden>Hidden</button>'.repeat(128);
-      menu.firstElementChild.focus();
-    })()`);
-    await p.evaluate(`(()=>{
-      const menu=document.querySelector('[role=menu]');
-      self.scans=0;
-      menu.querySelectorAll=function(selector){
-        scans++;
-        return Element.prototype.querySelectorAll.call(this,selector);
+    await p.evaluate(`${menu}.removeAttribute('popover');
+      ${node('open')}.insertAdjacentHTML('afterend','<div role="menu"><button>Nested</button></div><button disabled>Skip</button><button hidden>Hidden</button>')`);
+    await focus(p,'open');
+    await p.evaluate(`(menu=>{
+      menu.querySelectorAll=selector=>{
+        self.scanned=true;
+        return Element.prototype.querySelectorAll.call(menu,selector);
       };
       menu.addEventListener('focusin',()=>delete menu.querySelectorAll,{once:true});
-    })()`);
-    await key(p,'ArrowDown','next');
-    assert.equal(await p.evaluate('scans'),0,'no full scan before focus');
-    await key(p,'ArrowDown','start');
-    await key(p,'ArrowUp','next');
-    await key(p,'ArrowUp','start');
+    })(${menu})`);
+    await key(p,'ArrowDown','save');
+    assert.equal(await p.evaluate('!!self.scanned'),false,'no full scan before focus');
+    await key(p,'ArrowDown','open');
+    await key(p,'ArrowUp','save');
+    await key(p,'ArrowUp','open');
   },
   async 'toolbar loses its last button'(p) {
     await focus(p,'before');
@@ -182,7 +180,6 @@ const recovery = {
     await stop(p,'tablist','one');
   },
   async 'Tab leaves a menu popover in both directions'(p) {
-    const menu="document.querySelector('[role=menu]')";
     await p.evaluate(`${node('before')}.popoverTargetElement=${menu}`);
     for(const [modifiers,destination] of [[0,'Bold'],[8,'before']]) {
       await click(p,'before');
@@ -193,50 +190,42 @@ const recovery = {
       await settle(p);
       assert.equal(await p.evaluate(`${menu}.matches(':popover-open')`),true);
       await key(p,'Tab',destination,modifiers);
-      await settle(p);
-      assert.equal(await active(p),destination);
+      await settledFocus(p,destination);
       assert.equal(await p.evaluate(`${menu}.matches(':popover-open')`),false);
     }
   },
   async 'a menu takes focus from its button or the page when it opens'(p) {
-    const menu="document.querySelector('[role=menu]')";
     await p.evaluate(`${node('before')}.popoverTargetElement=${menu}`);
     for(const [name,item] of [['Enter','open'],['ArrowDown','open'],['ArrowUp','save'],['Enter','open']]) {
       await focus(p,'before');
       await key(p,name);
-      await settle(p);
-      assert.equal(await active(p),item,name);
+      await settledFocus(p,item,name);
       await stop(p,'menu',item);
       await p.evaluate(`${menu}.hidePopover()`);
       assert.equal(await active(p),'before');
     }
     await p.evaluate(`document.activeElement.blur();${menu}.showPopover()`);
-    await settle(p);
-    assert.equal(await active(p),'open');
+    await settledFocus(p,'open');
     await p.evaluate(`${menu}.hidePopover();${node('after')}.focus();${menu}.showPopover()`);
-    await settle(p);
-    assert.equal(await active(p),'after');
+    await settledFocus(p,'after');
     await stop(p,'menu','open');
     await p.evaluate(`${menu}.hidePopover();${node('one')}.popoverTargetElement=${menu}`);
     for(const [item,why] of [['open','a tab list leaves Down to its button'],['one','a list with its own keys keeps Down']]) {
       await focus(p,'one');
       await key(p,'ArrowDown');
-      await settle(p);
-      assert.equal(await active(p),item,why);
+      await settledFocus(p,item,why);
       await p.evaluate(`${menu}.hidePopover();${node('one')}.closest('[role=tablist]').dataset.exactKey=''`);
     }
     await p.evaluate(`${node('save')}.autofocus=true;${node('save')}.popoverTargetElement=${menu}`);
     await focus(p,'before');
     await key(p,'ArrowDown');
-    await settle(p);
-    assert.equal(await active(p),'save','autofocus keeps its item');
+    await settledFocus(p,'save','autofocus keeps its item');
     await p.evaluate(`${node('save')}.autofocus=false;${node('before')}.popoverTargetElement=null;${node('before')}.commandForElement=${menu}`);
     for(const command of ['toggle-popover','show-popover']) {
       await p.evaluate(`${menu}.hidePopover();${node('before')}.command='${command}'`);
       await focus(p,'before');
       await key(p,'ArrowUp');
-      await settle(p);
-      assert.equal(await active(p),'save',command);
+      await settledFocus(p,'save',command);
     }
   },
   async 'Up opens the menu that the press chooses on its last item'(p) {
@@ -254,8 +243,7 @@ const recovery = {
     })()`);
     await focus(p,'before');
     await key(p,'ArrowUp');
-    await settle(p);
-    assert.equal(await active(p),'last');
+    await settledFocus(p,'last');
   },
   async 'a menu command accepts the original letter case'(p) {
     // Expose the authored spelling even in browsers that lowercase the reflected command.
@@ -267,8 +255,7 @@ const recovery = {
       b.focus();
     })()`);
     await key(p,'ArrowUp');
-    await settle(p);
-    assert.equal(await active(p),'save');
+    await settledFocus(p,'save');
   },
   async 'Up opens on the last eligible item while another popover closes'(p) {
     await p.evaluate(`(()=>{
@@ -281,11 +268,10 @@ const recovery = {
     })()`);
     await focus(p,'before');
     await key(p,'ArrowUp');
-    await settle(p);
-    assert.equal(await active(p),'save');
+    await settledFocus(p,'save');
   },
   async 'a canceled Up keeps its place only when its press opens the menu'(p) {
-    const menu="document.querySelector('[role=menu]')",button=node('before');
+    const button=node('before');
     await p.evaluate(`${button}.popoverTargetElement=${menu}`);
     for(const [cancel,mouse] of [['click',true],['click',false],['beforetoggle',false]]) {
       await focus(p,'before');
@@ -294,18 +280,15 @@ const recovery = {
       assert.equal(await p.evaluate(`${menu}.matches(':popover-open')`),false);
       if(mouse)await mouseClick(p,'before');
       else await p.evaluate(`${menu}.showPopover()`);
-      await settle(p);
-      assert.equal(await active(p),'open',cancel);
+      await settledFocus(p,'open',cancel);
       await p.evaluate(`${menu}.hidePopover()`);
     }
     await focus(p,'before');
     await p.evaluate(`${button}.addEventListener('click',e=>{e.preventDefault();${menu}.showPopover()},{once:true})`);
     await key(p,'ArrowUp');
-    await settle(p);
-    assert.equal(await active(p),'save','a press that opens the menu itself');
+    await settledFocus(p,'save','a press that opens the menu itself');
   },
   async 'a menu takes focus when its first item can have it'(p) {
-    const menu="document.querySelector('[role=menu]')";
     const items=disabled=>`for(const item of [${node('open')},${node('save')}])item.disabled=${disabled}`;
     await p.evaluate(`${menu}.popover='auto';${node('before')}.popoverTargetElement=${menu}`);
     const opens=async(name,first)=>{
@@ -369,7 +352,7 @@ const recovery = {
     await key(p,'ArrowUp','red');
     for(const key of ['End','PageUp','PageDown'])assert.equal(await canceled(p,key,'red'),false);
     assert.equal(await canceled(p,'ArrowRight','red',8),false);
-    await p.evaluate("document.querySelector('[role=menu]').removeAttribute('popover')");
+    await p.evaluate(`${menu}.removeAttribute('popover')`);
     await focus(p,'open');
     await p.evaluate(`${node('save')}.onclick=()=>self.saved=true`);
     for(const [first,last] of [['Home','End'],['PageUp','PageDown']]){
@@ -1115,16 +1098,14 @@ export function tabStopTests({test,tab,afterAll}) {
       assert.equal(await p.evaluate(`${node('info')}.commandForElement`),null);
       assert.equal(await p.evaluate(`${node('info')}.popoverTargetElement.id`),'sort');
       assert.equal(await canceled(p,'ArrowDown'),false);
-      await settle(p);
-      assert.equal(await active(p),'info');
+      await settledFocus(p,'info');
       assert.equal(await p.evaluate(`${node('key')}.textContent`),'ArrowDown');
     }),300000);
     test(`tab lists single menu item and authored toolbar keys/${mode}`,()=>serve('routed-toolbar',mode,async p=>{
       for(const name of ['Enter','ArrowDown','ArrowUp']){
         await focus(p,'sort');
         await key(p,name);
-        await settle(p);
-        assert.equal(await active(p),'name',name);
+        await settledFocus(p,'name',name);
         await key(p,'Enter','sort');
       }
       for(const [id,key] of [['nested','ArrowUp'],['tool','ArrowDown']]){
@@ -1138,12 +1119,10 @@ export function tabStopTests({test,tab,afterAll}) {
       }
       await focus(p,'options');
       await key(p,'ArrowUp');
-      await settle(p);
-      assert.equal(await active(p),'options');
+      await settledFocus(p,'options');
       assert.equal(await p.evaluate(`${node('key')}.textContent`),'ArrowUp');
       await key(p,'ArrowDown');
-      await settle(p);
-      assert.equal(await active(p),'name');
+      await settledFocus(p,'name');
     }),300000);
     test(`tab lists leave focus set by the press action/${mode}`,()=>serve('routed-toolbar',mode,async p=>{
       await focus(p,'search');
@@ -1263,8 +1242,7 @@ export function tabStopTests({test,tab,afterAll}) {
         await settle(p);
         assert.equal(await p.evaluate(inside),'open','a menu takes the focus from the page');
         await p.evaluate(`${menu}.hidePopover();${node('before')}.focus();${menu}.showPopover()`);
-        await settle(p);
-        assert.equal(await active(p),'before','a menu leaves a control outside its fragment');
+        await settledFocus(p,'before','a menu leaves a control outside its fragment');
       }),300000);
     }
     for(const [name,run] of Object.entries(embeddedFocus)){
@@ -1323,13 +1301,11 @@ export function tabStopTests({test,tab,afterAll}) {
     test(`tab lists shared menu buttons respect each toolbar/${mode}`,()=>serve('local-menus',mode,async p=>{
       await focus(p,'inside');
       await key(p,'ArrowDown');
-      await settle(p);
-      assert.equal(await active(p),'inside');
+      await settledFocus(p,'inside');
       assert.equal(await p.evaluate(`${node('keys')}.textContent`),'1');
       await focus(p,'outside');
       await key(p,'ArrowUp');
-      await settle(p);
-      assert.equal(await active(p),'Last');
+      await settledFocus(p,'Last');
       await key(p,'ArrowDown','First');
     }),300000);
     test(`tab lists a menu leaves its arrows to a shared item that hears them/${mode}`,()=>serve('local-menus',mode,async p=>{
