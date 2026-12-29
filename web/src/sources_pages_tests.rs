@@ -755,15 +755,17 @@ for(const i of prices.members){
 }
 if(prices.pending)throw Error('spent family still pending');
 "#;
+    let page = row(&plan, &plan.resource_pages[0]).unwrap();
+    let labels = esm::resource_row(&plan, &plan.resources[1]).unwrap();
+    let prices = super::super::keyed_row(&plan, &plan.resources[2]).unwrap();
+    let helpers = plan.facts.expr_helpers.get();
     crate::tests::run_js(&format!(
-        "{}{}{}{}{dispatch}{deliver}{failed}const resources=[{},{},{}];{check}",
+        "{}{}{}{}{}{dispatch}{deliver}{failed}const resources=[{page},{labels},{prices}];{check}",
+        helpers.definitions(&plan, false, true).unwrap(),
         crate::derive::equality(),
         page_helpers(true),
         super::super::helpers(&plan),
         esm::runtime(&plan),
-        row(&plan, &plan.resource_pages[0]).unwrap(),
-        esm::resource_row(&plan, &plan.resources[1]).unwrap(),
-        super::super::keyed_row(&plan, &plan.resources[2]).unwrap(),
     ));
 }
 

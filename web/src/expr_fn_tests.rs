@@ -172,12 +172,8 @@ fn selection_count_indexes_the_selection_in_plain_and_metered_scripts() {
         },
     )
     .unwrap();
-    let helpers = plan
-        .facts
-        .expr_helpers
-        .get()
-        .definitions(&plan, false, false)
-        .unwrap();
+    let helpers = plan.facts.expr_helpers.get();
+    let helpers = helpers.definitions(&plan, false, false).unwrap();
     crate::tests::run_js(&format!(
         r#"
 {helpers}
