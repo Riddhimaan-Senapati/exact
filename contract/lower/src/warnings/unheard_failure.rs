@@ -16,7 +16,9 @@ pub(super) fn check(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
     let root = &checked.expanded.root;
     let silent = |m: &&MutationDecl| m.then.is_some() && m.failed.is_none();
     let mut unheard: Vec<_> = root.mutations.iter().filter(silent).collect();
-    unheard.retain(|m| !heard(root, &m.name));
+    let mut missing: BTreeSet<_> = unheard.iter().map(|m| m.name.as_str()).collect();
+    remove_heard(root, &mut missing);
+    unheard.retain(|m| missing.contains(m.name.as_str()));
     if unheard.is_empty() {
         return;
     }
@@ -73,34 +75,56 @@ fn by_hand<'a>(checked: &'a Checked<'_>) -> BTreeSet<&'a str> {
     sent
 }
 
-/// Whether anything reads that `name` failed. A view does so too with `!pending(name) && held`:
-/// the wait is over and the answer did not clear `held`.
-fn heard(root: &Component, name: &str) -> bool {
-    let is = |e: &Expr| matches!(e, Expr::Ident(n, _) if n == name);
-    let over = |e: &Expr| {
-        matches!(e, Expr::Unary(UnOp::Not, e, _)
-        if matches!(&**e, Expr::Call(call, args, _) if call == "pending" && args.iter().any(is)))
-    };
-    let mut heard = Node::walk(&root.view).any(|n| match n {
-        Node::MatchArms {
-            outcome: Some(o), ..
-        } => o.name == name,
-        Node::When {
-            cond: e @ Expr::Binary(BinOp::And, ..),
-            ..
-        } => e.walk().any(over),
-        _ => false,
-    });
-    exprs(root, &mut |e| {
-        heard |= e.walk().any(|e| match e {
-            Expr::Call(call, args, _) => {
-                matches!(&**call, "failed" | "failure") && args.iter().any(is)
+/// Check all candidate names together. A view also reads a failure with
+/// `!pending(name) && held` when the answer did not clear `held`.
+fn remove_heard(root: &Component, missing: &mut BTreeSet<&str>) {
+    if missing.is_empty() {
+        return;
+    }
+    fn read(args: &[Expr], missing: &mut BTreeSet<&str>) {
+        for arg in args {
+            if let Expr::Ident(name, _) = arg {
+                missing.remove(name.as_str());
             }
-            Expr::EnumMatch {
+        }
+    }
+    for n in Node::walk(&root.view) {
+        match n {
+            Node::MatchArms {
                 outcome: Some(o), ..
-            } => o.name == name,
-            _ => false,
-        });
+            } => {
+                missing.remove(o.name.as_str());
+            }
+            Node::When {
+                cond: e @ Expr::Binary(BinOp::And, ..),
+                ..
+            } => {
+                for e in e.walk() {
+                    let Expr::Unary(UnOp::Not, inner, _) = e else {
+                        continue;
+                    };
+                    match &**inner {
+                        Expr::Call(call, args, _) if call == "pending" => read(args, missing),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    exprs(root, &mut |e| {
+        for e in e.walk() {
+            match e {
+                Expr::Call(call, args, _) if matches!(&**call, "failed" | "failure") => {
+                    read(args, missing)
+                }
+                Expr::EnumMatch {
+                    outcome: Some(o), ..
+                } => {
+                    missing.remove(o.name.as_str());
+                }
+                _ => {}
+            }
+        }
     });
-    heard
 }
