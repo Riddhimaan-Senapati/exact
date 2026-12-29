@@ -122,6 +122,12 @@ pub(super) fn lower_ops(
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
     let pop = |s: &mut Slots| s.pop().ok_or("resource expression stack".to_string());
     let action = plan.is_action_body(code);
+    let string_tests = (action
+        && scope.action.is_some()
+        && scope.shares_fns
+        && !plan.facts.development
+        && !plan.mutations.is_empty())
+    .then(|| fns::string_tests(plan, ops));
     let format_numbers = !scope.gesture
         && ops
             .iter()
@@ -763,10 +769,22 @@ pub(super) fn lower_ops(
                 Opcode::Eq | Opcode::Ne => {
                     let (b, a) = (pop(&mut stack)?, pop(&mut stack)?);
                     let scalar = plan.mutations.is_empty() && (a.scalar || b.scalar);
-                    if !scalar {
-                        Helper::Equal.require(plan);
-                    }
                     let args = [a, b];
+                    let js = match string_tests
+                        .as_ref()
+                        .and_then(|tests| tests.get(&args[1].js))
+                    {
+                        Some(name) => {
+                            let not = if i.op == Opcode::Ne { "!" } else { "" };
+                            format!("({not}{name}({}))", args[0].js)
+                        }
+                        None => {
+                            if !scalar {
+                                Helper::Equal.require(plan);
+                            }
+                            primitive(i.op, &args, scalar)
+                        }
+                    };
                     Some(Entry {
                         scalar_text: true,
                         bool_val: true,
@@ -774,7 +792,7 @@ pub(super) fn lower_ops(
                             let condition_args = args.each_ref().map(Entry::condition_identity);
                             primitive(i.op, &condition_args, scalar)
                         }),
-                        ..entry(primitive(i.op, &args, scalar), true)
+                        ..entry(js, true)
                     })
                 }
                 Opcode::CountScalars => {

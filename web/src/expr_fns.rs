@@ -435,6 +435,42 @@ impl Call {
     }
 }
 
+/// Share the test itself across actions. A string operand rules out structural
+/// equality, even when the other operand has no known type. Reserve g0N for
+/// these predicates (ordinary unmetered functions use g0, g1, ...).
+pub(super) fn string_tests(plan: &Plan, ops: &[Instruction]) -> HashMap<String, String> {
+    let mut counts = BTreeMap::new();
+    for pair in ops.windows(2) {
+        if pair[0].op == Opcode::Str && matches!(pair[1].op, Opcode::Eq | Opcode::Ne) {
+            *counts.entry(pair[0].args[0] as u32).or_insert(0usize) += 1;
+        }
+    }
+    let mut tests = HashMap::new();
+    for (id, uses) in counts {
+        if uses < 4 {
+            continue;
+        }
+        let literal = crate::resource::quote(plan.str(exact_plan::StrId(id)));
+        let name = format!("g0{id}");
+        let saved = ("equal,".len() + literal.len()).saturating_sub(name.len());
+        let definition = format!("const {name}=v=>v==={literal};");
+        if uses * saved > definition.len() {
+            plan.facts
+                .printed_fns
+                .borrow_mut()
+                .entry(name.clone())
+                .or_insert(Function {
+                    definition,
+                    helpers: Helpers::default(),
+                    traps: false,
+                    refuses: false,
+                });
+            tests.insert(literal, name);
+        }
+    }
+    tests
+}
+
 /// A shared call is `fN(` or `gN(` with a decimal index. Skip property names
 /// and suffixes of longer identifiers.
 fn shared_calls(script: &str) -> impl Iterator<Item = &str> {

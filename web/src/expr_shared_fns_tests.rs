@@ -621,3 +621,31 @@ fn a_colour_page_prints_each_long_function_once() {
     let (before, after) = sizes[2];
     assert!(after * 3 <= before * 2, "{after} of {before} bytes");
 }
+
+#[test]
+fn repeated_string_checks_share_one_predicate_across_actions() {
+    let (mutation, send) = MUTATION;
+    let source = format!(
+        r#"{SOURCES}
+component App:
+  state mode = "new"
+  state flags: bool[] = []
+{mutation}  action check:
+    flags = [mode == "ready for pickup", mode != "ready for pickup", mode == "ready for pickup", mode != "ready for pickup"]
+  action change:
+    flags = [mode != "ready for pickup", mode == "ready for pickup", mode != "ready for pickup", mode == "ready for pickup"]
+    mode = "ready"
+  view:
+    column:
+{send}      button "Check" press=check
+      button "Change" press=change
+      text flags.length.toString()
+"#
+    );
+    let html = build(&source).unwrap();
+    assert_eq!(html.matches("ready for pickup").count(), 1);
+    let [predicate]: [&str; 1] = shared(&html).try_into().unwrap();
+    let name = predicate.split_once('=').unwrap().0;
+    assert_eq!(html.matches(&format!("{name}(")).count(), 8);
+    assert_eq!(html.matches(&format!("!{name}(")).count(), 4);
+}
