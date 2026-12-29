@@ -4,7 +4,7 @@ import { compare } from './compare.mjs';
 import { modes, schedules } from './generate.mjs';
 
 function omitInput(html, testId, chooseKept, chooseInput) {
-  return editActivation(html, (nodes, root, source) => {
+  return editActivation(html, nodes => {
     const property = (record, name) => record.properties?.find(p => p.key?.name === name || p.key?.value === name)?.value;
     const rows = nodes.filter(node => node.type === 'ObjectExpression' &&
       property(property(node,'attrs') ?? {}, 'data-testid')?.value === testId);
@@ -15,9 +15,8 @@ function omitInput(html, testId, chooseKept, chooseInput) {
     }
     const inputs = call.arguments[2];
     const dropped = exactlyOne(inputs.elements.filter(chooseInput), testId + ' input');
-    const replacement = '[' + inputs.elements.filter(node => node !== dropped)
-      .map(node => source.slice(node.start,node.end)).join(',') + ']';
-    return [[inputs.start, inputs.end, replacement]];
+    // Omit the dependency without shifting the frame that the callback reads.
+    return [[dropped.start, dropped.end, 'undefined']];
   });
 }
 
