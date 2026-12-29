@@ -253,6 +253,10 @@ fn shrink_vec<T>(v: &mut Vec<T>) {
 }
 
 impl<T: Copy> NumberIndex<T> {
+    fn last_key(&self) -> Option<u32> {
+        Some(self.0.last()?.last()?.0)
+    }
+
     fn page(&self, key: u32) -> usize {
         self.0.partition_point(|p| p.last().unwrap().0 < key)
     }
@@ -516,8 +520,59 @@ impl NodeNumbers {
         staged.order.push((id, number));
         Ok(number)
     }
+    // Tree order can scatter a consecutive run of fresh numbers across a
+    // page. Build both indexes in key order when the batch is dense enough
+    // to bound the temporary slot array and the work of copying live slots.
+    fn install_run(&mut self, staged: &StagedNumbers) -> Option<()> {
+        let n = staged.order.len();
+        let held = self.reused.as_deref();
+        let last = held.and_then(|h| h.rebound.last_key()).unwrap_or(0);
+        let end = last.max(staged.by_id.last_key_value()?.0.slot) as usize;
+        if end >= 3 * n {
+            return None;
+        }
+        let first = staged.order.iter().map(|e| e.1).min()?;
+        if first
+            <= held
+                .and_then(|h| h.by_number.last_key())
+                .unwrap_or(crate::slot::SLOT_LIMIT)
+        {
+            return None;
+        }
+
+        // Only reused slots have entries, so generation zero marks a hole.
+        let empty = SlotId::initial(0);
+        let mut slots = alloc::vec![(0, (empty, 0)); end+1];
+        let mut numbers = alloc::vec![(0, empty); n];
+        if let Some(held) = held {
+            for &entry in held.rebound.0.iter().flat_map(|p| p.iter()) {
+                slots[entry.0 as usize] = entry;
+            }
+        }
+        for &(id, number) in &staged.order {
+            let (_, (old, _)) = slots[id.slot as usize];
+            let row = numbers.get_mut((number - first) as usize)?;
+            if old.generation != 0 || row.1.generation != 0 || id.generation == 0 {
+                return None;
+            }
+            slots[id.slot as usize] = (id.slot, (id, number));
+            *row = (number, id);
+        }
+        slots.retain(|(_, (id, _))| id.generation != 0);
+        let reused = Arc::make_mut(self.reused.get_or_insert_default());
+        reused.rebound = NumberIndex::from_sorted(&slots);
+        reused
+            .by_number
+            .0
+            .extend(NumberIndex::from_sorted(&numbers).0);
+        Some(())
+    }
+
     /// Record the numbers [`Self::stage`] staged, in order.
     pub fn install(&mut self, staged: StagedNumbers) -> Result<(), CoreFault> {
+        if staged.order.len() >= NUMBER_PAGE && self.install_run(&staged).is_some() {
+            return Ok(());
+        }
         for (id, number) in staged.order {
             let recorded = self.record(id, number)?;
             debug_assert_eq!(Some(&recorded), staged.by_id.get(&id));

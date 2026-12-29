@@ -136,3 +136,42 @@ fn published_positions_distinguish_overlapping_generations_after_recycling() {
         [(first.bits(), 0), (old.bits(), 1), (next.bits(), 2)]
     );
 }
+
+#[test]
+fn a_dense_run_preserves_held_numbers_and_rejects_stale_slots() {
+    let mut held = NodeNumbers::default();
+    let first = crate::slot::SLOT_LIMIT + 1;
+    let old = SlotId {
+        slot: 1,
+        generation: 2,
+    };
+    held.record(old, first).unwrap();
+    held.remember_offset(old, 4.);
+
+    let batch = |start, base| {
+        let mut staged = StagedNumbers::default();
+        for i in (0..NUMBER_PAGE as u32).rev() {
+            let id = SlotId {
+                slot: start + i * 2,
+                generation: 1,
+            };
+            staged.by_id.insert(id, base + i);
+            staged.order.push((id, base + i));
+        }
+        staged
+    };
+    let mut updated = held.clone();
+    let mut expected = held.clone();
+    let fresh = batch(0, first + 1);
+    for &(id, number) in &fresh.order {
+        expected.record(id, number).unwrap();
+    }
+    updated.install(fresh).unwrap();
+    assert_eq!(updated, expected);
+    assert_eq!(held.id(first + 1), None);
+
+    let mut stale = batch(1, first + NUMBER_PAGE as u32 + 1);
+    stale.order.reverse();
+    assert_eq!(updated.install(stale), Err(CoreFault::StaleSlot));
+    assert_eq!(updated, expected);
+}
