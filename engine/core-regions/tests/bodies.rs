@@ -112,6 +112,19 @@ fn lower_allocates_exact_capacity_without_growing() {
 }
 
 #[test]
+fn an_action_too_long_on_the_wire_uses_one_allocation() {
+    let mut plan = Plan::default();
+    let code = push_code(&mut plan, &body(7, 8192));
+    let bodies = Bodies::new(lower);
+    let before = CALLS.get();
+    let result = bodies
+        .with_action(&plan, code, |steps| steps[steps.len() - 2].operand)
+        .unwrap();
+    assert_eq!(result, 7_f64.to_bits());
+    assert_eq!(CALLS.get() - before, 1);
+}
+
+#[test]
 fn duplicate_spans_share_one_lowered_slice() {
     thread_local! {
         static LOWERED: Cell<usize> = const { Cell::new(0) };

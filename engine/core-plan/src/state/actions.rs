@@ -251,16 +251,26 @@ impl<'a> Call<'a> {
 impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
     pub(super) fn evaluate(&mut self, plan: &'a Plan, input: Call<'a>) -> Result<(), ActionError> {
         let Call(id, params) = input;
-        let state = self.state;
         let row = plan.action(id);
-        let body = state
+        self.state
             .bodies
-            .resolve(plan, row.body)
-            .map_err(|_| ActionError::Trap(Trap::Malformed { pc: 0 }))?;
-        self.params = params;
-        self.allowed = Some((plan, row.writes));
+            .with_action(plan, row.body, |body| {
+                self.params = params;
+                self.allowed = Some((plan, row.writes));
+                self.run_action(plan, id, body)
+            })
+            .map_err(|_| ActionError::Trap(Trap::Malformed { pc: 0 }))?
+    }
+
+    fn run_action(
+        &mut self,
+        plan: &'a Plan,
+        id: ActionsId,
+        body: &[Step],
+    ) -> Result<(), ActionError> {
+        let state = self.state;
         #[cfg(exact_core_no_std)]
-        eval(state.run, &body, plan, self).map_err(ActionError::Trap)?;
+        eval(state.run, body, plan, self).map_err(ActionError::Trap)?;
         #[cfg(not(exact_core_no_std))]
         {
             let caller = state.running_action.replace(Some(id.0));
@@ -289,7 +299,7 @@ impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
                 let result = hook.borrow_mut().eval_marked(
                     plan,
                     id,
-                    &body,
+                    body,
                     self,
                     &slots,
                     &mut writes,
@@ -301,7 +311,7 @@ impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
                 }
                 result
             } else {
-                eval(state.run, &body, plan, self).map(drop)
+                eval(state.run, body, plan, self).map(drop)
             };
             state.running_action.set(caller);
             result.map_err(ActionError::Trap)?;

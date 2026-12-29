@@ -45,6 +45,21 @@ impl Bodies {
         }
     }
 
+    /// Run an action too large for the cache from the lowerer's own allocation.
+    pub fn with_action<T>(
+        &self,
+        plan: &Plan,
+        code: Code,
+        run: impl FnOnce(&[Step]) -> T,
+    ) -> Result<T, String> {
+        // Send, the widest instruction, takes one opcode and ten operand bytes.
+        if code.len as usize > BODY_CACHE_STEP_LIMIT * 11 {
+            let lower = self.lower.ok_or("missing body lowerer")?;
+            return Ok(run(&lower(&plan.code_at(code))?));
+        }
+        Ok(run(&self.resolve(plan, code)?))
+    }
+
     pub fn resolve(&self, plan: &Plan, code: Code) -> Result<Rc<[Step]>, String> {
         let key = (code.offset, code.len);
         let cache = self.cache.borrow();
