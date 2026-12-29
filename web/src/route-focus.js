@@ -1,16 +1,21 @@
-function routeArrive(visit/*split-editor{*/,field/*}else{*//*}split-editor*/){
+/*late-heading{*/let routeFallback;
+/*}else{*//*}late-heading*/function routeArrive(visit/*split-editor{*/,field/*}else{*//*}split-editor*/){
   /*native-pop{*/entry/*}else{*/const entry/*}native-pop*/=historyEntry();
-  /*split-editor{*/const editor=field?.matches('[data-route-list] :is(input,textarea)[autofocus]')&&routeVisible(field);
-  (editor?queueMicrotask:/*}else{*//*}split-editor*/requestAnimationFrame/*split-editor{*/)/*}else{*//*}split-editor*/(()=>{
+  /*late-heading{*/let fallback;
+  /*}else{*//*}late-heading*//*split-editor{*/const editor=field?.matches('[data-route-list] :is(input,textarea)[autofocus]')&&routeVisible(field);
+  (editor?queueMicrotask:/*}else{*//*}split-editor*/requestAnimationFrame/*split-editor{*/)/*}else{*//*}split-editor*/(/*late-heading{*/function land()/*}else{*/()=>/*}late-heading*/{
     const active=/*embed{*/r.getRootNode()/*}else{*/document/*}embed*/.activeElement;
-    if(routeTop()!==visit||historyEntry()!==/*native-pop{*/entry/*}else{*/entry/*}native-pop*/||active?.isConnected&&!active.matches('body,[inert],[inert] */*arrival.cover*/')/*arrival.overlay*/)return;
+    /*late-heading{*/if(fallback&&(active!==document.body||!document.hasFocus()))return;
+    /*}else{*//*}late-heading*/if(routeTop()!==visit||historyEntry()!==/*native-pop{*/entry/*}else{*/entry/*}native-pop*/||active?.isConnected&&!active.matches('body,[inert],[inert] */*arrival.cover*/')/*arrival.overlay*/)return;
     const pane=/*arrival.pane*/;
-    /*arrival-autofocus{*//*editor-only{*/if(editor)/*}else{*//*}editor-only*/for(const el of pane?.querySelectorAll('[autofocus]:not(:disabled)')??[]){
+    /*late-heading{*/if(fallback&&pane!==fallback)return;
+    /*}else{*//*}late-heading*//*arrival-autofocus{*//*editor-only{*/if(editor)/*}else{*//*}editor-only*/for(const el of pane?.querySelectorAll('[autofocus]:not(:disabled)')??[]){
       if(!routeVisible(el))continue;
       el.focus({preventScroll:true});
       if(el.matches(':focus'))return;
     }
-    /*}else{*//*}arrival-autofocus*//*split-editor{*/if(editor&&field.autofocus&&r.contains(field)&&routeVisible(field)){
+    /*}else{*//*}arrival-autofocus*//*late-heading{*/if(fallback)return;
+    /*}else{*//*}late-heading*//*split-editor{*/if(editor&&field.autofocus&&r.contains(field)&&routeVisible(field)){
       field.focus({preventScroll:true});
       if(field.matches(':focus'))return;
     }
@@ -19,6 +24,28 @@ function routeArrive(visit/*split-editor{*/,field/*}else{*//*}split-editor*/){
     if(routeVisible(node)){
       if(!node.hasAttribute('tabindex'))node.tabIndex=-1;
       node.focus({preventScroll:true});
+      /*late-heading{*/if(node===heading&&node.matches(':focus')){
+        const arrival=historyEntry(),events=new AbortController(),{signal}=events;
+        const cancel=()=>{routeFallback=null;events.abort();};
+        routeFallback=leaving=>{
+          if(leaving||historyEntry()!==arrival||routeTop()!==visit)cancel();
+          else if(!node.isConnected)queueMicrotask(()=>{
+            if(signal.aborted)return;
+            cancel();
+            if(!node.isConnected&&historyEntry()===arrival){
+              fallback=pane;
+              land();
+            }
+          });
+        };
+        for(const type of ['focusin','keydown','pointerdown','wheel'])
+          r.addEventListener(type,cancel,{capture:true,passive:true,signal});
+        addEventListener('blur',cancel,{signal});
+        node.addEventListener('blur',()=>queueMicrotask(()=>{
+          if(!signal.aborted&&node.isConnected)cancel();
+        }),{signal});
+      }
+      /*}else{*//*}late-heading*/
     }
   });
 }

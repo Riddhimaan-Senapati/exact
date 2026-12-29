@@ -435,6 +435,59 @@ test('motion-runtime.js engine() refuses permanent HTTP 404 without passing HTML
   }
 });
 
+function select(src, choice, on) {
+  const start = `/*${choice}{*/`;
+  const end = `/*}${choice}*/`;
+  let out = '';
+  let rest = src;
+  while (rest.includes(start)) {
+    const i = rest.indexOf(start);
+    out += rest.slice(0, i);
+    rest = rest.slice(i + start.length);
+    const j = rest.indexOf('/*}else{*/');
+    const yes = rest.slice(0, j);
+    rest = rest.slice(j + '/*}else{*/'.length);
+    const k = rest.indexOf(end);
+    const no = rest.slice(0, k);
+    rest = rest.slice(k + end.length);
+    out += on ? yes : no;
+  }
+  return out + rest;
+}
+
+test('a removed route heading hands focus to the replacing field without a blur event', async () => {
+  const receipt = readFileSync(resolve(root, 'web/src/route-receipt.js'), 'utf8').split('if(published&&moved')[0];
+  let src = routeFocusJs.split('/*stack-hash{*/')[0] +
+    `function commit(changed, traversing){${receipt}}`;
+  for (const key of ['split-editor','editor-only','native-pop','embed']) src = select(src, key, false);
+  for (const key of ['headings','arrival-autofocus','late-heading']) src = select(src, key, true);
+  src = src.split('\n').map(line => line.trim()).join('').replace('/*arrival.pane*/', 'targetPane');
+  for (const change of ['field', 'blur', 'navigation', 'input', 'kept', 'entry', 'hidden', 'window']) {
+    const r = new EventTarget(), heading = new EventTarget();
+    let entry = 1;
+    const body = { matches: () => true };
+    const doc = { body, activeElement: body, hasFocus: () => change !== 'window' };
+    const field = {focus() { doc.activeElement = field; }, matches: () => true};
+    Object.assign(heading, {isConnected: true, hasAttribute: () => true, matches: () => true,
+      focus() { doc.activeElement = heading; }});
+    const pane = {querySelector: () => heading, querySelectorAll: () => heading.isConnected ? [] : [field]};
+    const [arrive, commit] = new Function('r', 'document', 'targetPane', 'routeTop', 'historyEntry',
+      'requestAnimationFrame', 'routeVisible', 'addEventListener', src + 'return [routeArrive,commit];')(
+        r, doc, pane, () => 1, () => entry, cb => cb(),
+        node => node !== field || change !== 'hidden', r.addEventListener.bind(r));
+    arrive(1);
+    expect(doc.activeElement === heading).toBe(true);
+    if (change === 'input') r.dispatchEvent(new Event('keydown'));
+    if (change === 'blur') heading.dispatchEvent(new Event('blur'));
+    if (change !== 'kept') { heading.isConnected = false; doc.activeElement = body; }
+    commit(change === 'navigation', false);
+    if (change === 'entry') entry++;
+    await Promise.resolve();
+    const expected = change === 'kept' ? heading : ['field', 'blur'].includes(change) ? field : body;
+    expect(doc.activeElement).toBe(expected);
+  }
+});
+
 test('embedded routeArrive detects host top-layer dialog:modal blocking background app (REQ-L3-07.1)', () => {
   // Extract the embedded modal guard emitted by `web/src/routes.rs` into `/*arrival.overlay*/`.
   const m = routesRs.match(/const EMBED_MODAL: &str = "([^"]+)";/);
@@ -473,7 +526,7 @@ test('embedded routeArrive detects host top-layer dialog:modal blocking backgrou
       querySelectorAll: () => [],
       closest: (sel) => (insideModal && sel === 'dialog:modal' ? modalDialog : null),
     };
-    const src = routeFocusJs
+    const src = select(routeFocusJs, 'late-heading', false)
       .replaceAll('/*native-pop{*/entry/*}else{*/const entry/*}native-pop*/', 'const entry')
       .replaceAll('/*native-pop{*/entry/*}else{*/entry/*}native-pop*/', 'entry')
       .replaceAll('/*embed{*/r.getRootNode()/*}else{*/document/*}embed*/', 'r.getRootNode()')
@@ -510,25 +563,6 @@ test('route-session.js routeAncestor skips ancestor URL shadowed by an earlier l
   ];
   const paramNames = ['item'];
   // Extract routeMove + routeAncestor with ancestor=true, tabs=false, fallback=false, visit-params=true, path-params=true.
-  const select = (src, choice, on) => {
-    const start = `/*${choice}{*/`;
-    const end = `/*}${choice}*/`;
-    let out = '';
-    let rest = src;
-    while (rest.includes(start)) {
-      const i = rest.indexOf(start);
-      out += rest.slice(0, i);
-      rest = rest.slice(i + start.length);
-      const j = rest.indexOf('/*}else{*/');
-      const yes = rest.slice(0, j);
-      rest = rest.slice(j + '/*}else{*/'.length);
-      const k = rest.indexOf(end);
-      const no = rest.slice(0, k);
-      rest = rest.slice(k + end.length);
-      out += on ? yes : no;
-    }
-    return out + rest;
-  };
   // First expand nested templates inside outer templates accurately by looping until fixed point.
   let s = routeSessionJs.split('/*development{*/')[0];
   const flags = {

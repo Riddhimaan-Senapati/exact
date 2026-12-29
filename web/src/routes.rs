@@ -1190,7 +1190,13 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let visits = visits.map(|row| row.0.to_string());
     let source = source.replace("/*visit-loop*/", visits.as_deref().unwrap_or("null"));
     let source = select_template(&source, "frame-walk", framed);
-    let source = select_template(&source, "headings", crate::resource_heading::possible(plan));
+    let headings = crate::resource_heading::possible(plan);
+    let source = select_template(&source, "headings", headings);
+    let source = select_template(
+        &source,
+        "late-heading",
+        shell && autofocus && headings && !embed,
+    );
     let framed = framed || visits.is_some();
     let source = select_template(&source, "frame-record", plan.facts.development || framed);
     let source = select_template(&source, "visit-frame", framed);
