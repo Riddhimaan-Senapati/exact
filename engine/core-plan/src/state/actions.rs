@@ -85,8 +85,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         {
             return true;
         }
-        self.handler(target, kind)
-            .is_none_or(|action| state.layout_actions[action.0 as usize])
+        // A large plan can have thousands of actions. Inspect only the
+        // handlers that receive input and retain their answers for this mount.
+        self.handler(target, kind).is_none_or(|action| {
+            *state.layout_actions[action.0 as usize]
+                .get_or_init(|| LayoutReads::action(&self.plan, action))
+        })
     }
 
     pub(super) fn press_invocation(

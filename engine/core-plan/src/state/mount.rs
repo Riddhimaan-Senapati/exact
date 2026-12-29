@@ -288,7 +288,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         #[cfg(not(exact_core_no_std))]
         layout_reads,
         #[cfg(not(exact_core_no_std))]
-        layout_actions: layout_reads.actions(p),
+        layout_actions: if layout_reads.any {
+            vec![core::cell::OnceCell::new(); p.actions.len()].into_boxed_slice()
+        } else {
+            Box::default()
+        },
         #[cfg(not(exact_core_product))]
         sent: admitted
             .development

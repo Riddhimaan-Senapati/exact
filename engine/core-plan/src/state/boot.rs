@@ -83,22 +83,39 @@ pub struct LayoutReads {
 
 #[cfg(not(exact_core_no_std))]
 impl LayoutReads {
-    /// Contract permits layout reads only inside actions. Ordinary calls are
-    /// inlined. Propagate reads back through component callbacks so a shared
-    /// handler sees the layout if any of its callers can measure it.
-    pub(super) fn actions(self, plan: &Plan) -> Box<[bool]> {
+    /// Contract permits layout reads only in actions. Ordinary calls are
+    /// inlined. A shared component callback may resolve to any of its bindings.
+    /// Visit those actions once, even when callbacks form a cycle.
+    pub(super) fn action(plan: &Plan, root: ActionsId) -> bool {
         use exact_plan::Stdlib::*;
-        if !self.any {
-            return Box::default();
-        }
-        let mut callers = vec![Vec::new(); plan.actions.len()];
-        let mut pending = Vec::new();
-        for (id, action) in plan.actions.iter().enumerate() {
-            let body = plan.code_at(action.body);
+        let mut todo = vec![root];
+        let mut next = 0;
+        while let Some(&id) = todo.get(next) {
+            next += 1;
+            let mut enqueue = |action| {
+                if !todo.contains(&action) {
+                    todo.push(action);
+                }
+            };
+            if let Some((def, index)) = plan.component_action_prop(id) {
+                for frame in &plan.component_use_frames {
+                    if plan.component_use(frame.use_id).def == def {
+                        if let Some(arg) = frame.action_args.iter().nth(index as usize) {
+                            enqueue(plan.component_use_action(arg).target);
+                        }
+                    }
+                }
+            }
+            // A result can run a receiver chosen by the previous visit.
+            #[cfg(exact_route_results)]
+            if plan.route_results.iter().any(|r| r.action == id) {
+                return true;
+            }
+            let body = plan.code_at(plan.action(id).body);
             for step in exact_plan::bytecode::transitive_instructions(plan, &body) {
                 let step = step.expect("validated action");
                 match step.op {
-                    Opcode::CallActionProp => callers[step.args[0] as usize].push(id),
+                    Opcode::CallActionProp => enqueue(ActionsId(step.args[0] as u32)),
                     Opcode::Call => {
                         let call = exact_plan::Stdlib::from_wire(step.args[0] as u8);
                         if matches!(
@@ -113,35 +130,14 @@ impl LayoutReads {
                                     | ElementsFromPoint
                             )
                         ) {
-                            pending.push(id);
-                            break;
+                            return true;
                         }
                     }
                     _ => {}
                 }
             }
         }
-        for frame in &plan.component_use_frames {
-            let site = plan.component_use(frame.use_id);
-            let Some(def) = plan.def_frame(site.def) else {
-                continue;
-            };
-            for (arg, prop) in frame.action_args.iter().zip(def.action_props.iter()) {
-                let action = plan.component_use_action(arg).target;
-                callers[action.0 as usize].push(prop.0 as usize);
-            }
-        }
-        // A result can run a receiver chosen by the previous visit.
-        #[cfg(exact_route_results)]
-        pending.extend(plan.route_results.iter().map(|r| r.action.0 as usize));
-        let mut reads = vec![false; plan.actions.len()];
-        while let Some(id) = pending.pop() {
-            if !reads[id] {
-                reads[id] = true;
-                pending.extend_from_slice(&callers[id]);
-            }
-        }
-        reads.into_boxed_slice()
+        false
     }
 
     pub(super) fn of(used: &crate::Counts) -> Self {

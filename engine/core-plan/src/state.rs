@@ -206,7 +206,7 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     layout_reads: LayoutReads,
     #[cfg(not(exact_core_no_std))]
-    layout_actions: Box<[bool]>,
+    layout_actions: Box<[core::cell::OnceCell<bool>]>,
     #[cfg(not(exact_core_no_std))]
     running_action: core::cell::Cell<Option<u32>>,
     #[cfg(not(exact_core_no_std))]
