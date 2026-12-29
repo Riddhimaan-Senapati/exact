@@ -1194,11 +1194,22 @@ fn path_parts<'a>(
     if args.len() == 1 {
         return Ok(vec![PathPart::Text(pattern)]);
     }
+    // Each pair of parts costs a checked concatenation in the runner.
+    fn text(parts: &mut Vec<PathPart<'_>>, s: &str) {
+        match parts.last_mut() {
+            Some(PathPart::Text(prefix))
+                if prefix.len() + s.len() <= exact_plan::strings::MAX_STRING =>
+            {
+                prefix.push_str(s);
+            }
+            _ => parts.push(PathPart::Text(s.into())),
+        }
+    }
     let mut values = positional.into_iter();
     let mut parts = Vec::new();
     for (i, segment) in pattern.split('/').enumerate() {
         if i > 0 {
-            parts.push(PathPart::Text("/".into()));
+            text(&mut parts, "/");
         }
         if let Some(param_name) = segment.strip_prefix(':') {
             if inherited > 0 {
@@ -1221,7 +1232,7 @@ fn path_parts<'a>(
             }
             parts.push(PathPart::Segment(arg));
         } else if !segment.is_empty() {
-            parts.push(PathPart::Text(segment.into()));
+            text(&mut parts, segment);
         }
     }
     if !named.is_empty() {
@@ -1275,7 +1286,7 @@ fn path_parts<'a>(
                 }
             }
             let sep = if idx == 0 { "?" } else { "&" };
-            parts.push(PathPart::Text(format!("{sep}{qname}=")));
+            text(&mut parts, &format!("{sep}{qname}="));
             parts.push(PathPart::Query(qval));
         }
     }

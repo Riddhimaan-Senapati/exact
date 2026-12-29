@@ -79,6 +79,17 @@ component NotFound:
     let bytes = plan.encode();
     let decoded = exact_plan::Plan::decode(&bytes).expect("plan wire decode succeeds");
 
+    let open = decoded
+        .actions
+        .iter()
+        .find(|a| decoded.str(a.name) == "openNote")
+        .unwrap();
+    let ops = exact_plan::bytecode::instructions(decoded.code(open.body));
+    let joins = ops
+        .map(Result::unwrap)
+        .filter(|i| i.op == exact_plan::Opcode::Concat);
+    assert_eq!(joins.count(), 1, "only the note id needs to be joined");
+
     // Presentations & detents on routes.
     let find_route = |name: &str| {
         decoded
