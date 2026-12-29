@@ -38,6 +38,30 @@ fn covered_runtime(seed: &str) -> String {
 }
 
 #[test]
+fn row_inputs_follow_a_chain_once() {
+    let raw = contract::compile(
+        r#"component App:
+  state items = [1, 2]
+  state offset = 1
+  action edit:
+    offset = offset + 1
+  view:
+    column:
+      button "Edit" press=edit
+      for item in items key=item:
+        let amount = item + offset
+        let total = amount + amount
+        text `${total}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let result = inputs(&plan, codes(&plan, None, None).0, &Scope::default()).unwrap();
+    assert_eq!(result, ["s0", "s1"]);
+    assert!(plan.facts.effects.borrow().is_empty());
+}
+
+#[test]
 fn a_list_keeps_its_state_field_as_the_only_input() {
     let raw = contract::compile(
         r#"type Catalog = { label: string, products: string[] }

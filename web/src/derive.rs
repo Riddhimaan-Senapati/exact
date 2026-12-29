@@ -221,7 +221,7 @@ pub(crate) fn binding_inputs(
                 }
                 Opcode::LoadDerive => {
                     let body = plan.derives[id as usize].body;
-                    if !effects(plan, body).nonliteral {
+                    if literal(plan, id) {
                         continue;
                     }
                     if conditional
@@ -277,6 +277,7 @@ fn lazy_input(plan: &Plan, id: u32) -> bool {
 
 #[derive(Default)]
 pub(crate) struct BodyChecks {
+    literal: std::cell::OnceCell<bool>,
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
 }
@@ -287,6 +288,13 @@ fn checks<'a>(plan: &'a Plan, id: u32) -> &'a BodyChecks {
         .facts
         .derive_checks
         .get_or_init(|| plan.derives.iter().map(|_| BodyChecks::default()).collect())[id as usize]
+}
+
+// A derive or resource read already rules out a literal. Its inputs need no inspection.
+pub(crate) fn literal(plan: &Plan, id: u32) -> bool {
+    *checks(plan, id).literal.get_or_init(|| {
+        instructions(plan.code(plan.derives[id as usize].body)).all(|op| literal_op(op.unwrap().op))
+    })
 }
 
 pub(crate) fn literal_op(op: Opcode) -> bool {
@@ -847,7 +855,6 @@ fn candidate(plan: &Plan, id: u32) -> bool {
 pub(crate) struct Effects {
     frames: bool,
     local_slot: bool,
-    pub nonliteral: bool,
     pub arithmetic: bool,
     pub resource: bool,
     pub concat: bool,
@@ -865,10 +872,6 @@ pub(crate) fn effects(plan: &Plan, code: Code) -> Effects {
 fn summarize(plan: &Plan, code: Code) -> Effects {
     let mut e = Effects::default();
     for i in crate::active::walk(plan, vec![code]) {
-        if literal_op(i.op) {
-            continue;
-        }
-        e.nonliteral = true;
         match i.op {
             _ if arithmetic(&i) => e.arithmetic = true,
             Opcode::LoadItem

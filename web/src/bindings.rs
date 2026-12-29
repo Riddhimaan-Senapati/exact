@@ -648,17 +648,16 @@ fn version_inputs(
                     continue;
                 }
                 let body = plan.derives[id as usize].body;
-                let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
                     if let Some((field, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {
                         choices.push((field, selection));
                         pending.push(rest);
-                    } else if effects.nonliteral {
+                    } else if !crate::derive::literal(plan, id) {
                         pending.push(body);
                     }
-                } else if kind != Version::Resource || effects.resource {
+                } else if kind != Version::Resource || crate::derive::effects(plan, body).resource {
                     values.insert(crate::derive::call(plan, id, scope)?);
                 }
                 continue;
