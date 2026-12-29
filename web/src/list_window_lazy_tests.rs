@@ -82,7 +82,7 @@ fn page_windows_key_and_discover_only_the_appended_rows() {
         Default::default(),
         false,
         (false, false),
-        (false, false, false),
+        (false, false, false, false),
     )
     .unwrap();
     let check = r#"
