@@ -673,30 +673,69 @@ fn size_containment_overflow_can_share_space_with_an_outer_edge() {
     }
 }
 
+fn balance_with_end_margin(mut wrapper: BoxStyle, first: Option<f32>, margin: f32) -> LayoutUnit {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(6, None, ColumnFill::Balance));
+    wrapper.margin[0] = LengthValue::Px(14.);
+    wrapper.padding[0] = LengthValue::Px(4.);
+    wrapper.padding[2] = LengthValue::Px(7.);
+    let parent = tree.insert(Some(root), wrapper);
+    if let Some(height) = first {
+        let mut sibling = block(Some(height));
+        sibling.size_containment_mut();
+        tree.insert(Some(parent), sibling);
+    }
+    let mut child = block(Some(29.));
+    child.size_containment_mut();
+    child.margin[0] = LengthValue::Px(margin);
+    child.margin[2] = LengthValue::Px(12.);
+    tree.insert(Some(parent), child);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    job.arena().get(id).size.height
+}
+
+#[test]
+fn size_containment_can_drop_an_adjoining_margin_at_a_sibling_break() {
+    for (height, minimum, margin, expected) in [
+        (None, LengthValue::Px(41.), 4., 29),
+        (Some(31.), LengthValue::Auto, 0., 29),
+        (None, LengthValue::Px(17.), 4., 48),
+    ] {
+        let mut wrapper = block(height);
+        wrapper.min_size[1] = minimum;
+        let balanced = balance_with_end_margin(wrapper, Some(8.), margin);
+        assert_eq!(balanced.raw(), expected * 64, "{height:?} {minimum:?}");
+    }
+}
+
 #[test]
 fn size_containment_keeps_in_flow_margins_but_not_the_wrappers_free_space() {
-    for (height, min_height, expected) in [
-        (None, LengthValue::Auto, 70),
-        (Some(90.), LengthValue::Auto, 51),
-        (None, LengthValue::Px(90.), 51),
+    use BoxSizing::{BorderBox, ContentBox};
+    use LengthValue::{Auto, Px};
+    for (sizing, height, minimum, expected) in [
+        (ContentBox, None, Auto, 70),
+        (ContentBox, None, Px(0.), 70),
+        (ContentBox, None, Px(17.), 70),
+        (ContentBox, None, Px(33.), 70),
+        (ContentBox, None, Px(34.), 51),
+        (BorderBox, None, Px(44.), 70),
+        (BorderBox, None, Px(45.), 51),
+        (ContentBox, Some(4.), Auto, 29),
+        (ContentBox, Some(5.), Auto, 51),
+        (ContentBox, Some(90.), Auto, 51),
+        (ContentBox, None, Px(90.), 51),
     ] {
-        let mut tree = SimpleTree::default();
-        let root = tree.insert(None, container(6, None, ColumnFill::Balance));
         let mut wrapper = block(height);
-        wrapper.min_size[1] = min_height;
-        wrapper.margin[0] = LengthValue::Px(14.);
-        wrapper.padding[0] = LengthValue::Px(4.);
-        wrapper.padding[2] = LengthValue::Px(7.);
-        let parent = tree.insert(Some(root), wrapper);
-        let mut child = block(Some(29.));
-        child.size_containment_mut();
-        child.margin[0] = LengthValue::Px(4.);
-        child.margin[2] = LengthValue::Px(12.);
-        tree.insert(Some(parent), child);
-        let releases = LayoutReleases::default();
-        let mut job = releases.job(1, 1, tree, registry());
-        let id = run(&mut job, root).0.unwrap();
-        assert_eq!(job.arena().get(id).size.height.raw(), expected * 64);
+        wrapper.box_sizing = sizing;
+        wrapper.min_size[1] = minimum;
+        let balanced = balance_with_end_margin(wrapper, None, 4.);
+        assert_eq!(
+            balanced.raw(),
+            expected * 64,
+            "{sizing:?} {height:?} {minimum:?}"
+        );
     }
 }
 

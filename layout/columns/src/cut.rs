@@ -431,7 +431,11 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let attached = attached.filter(|_| {
             frag.node == ctx.node || ctx.tree.style(frag.node).display == Display::Block
         });
-        let last = attached.and_then(|_| edges::attached_end(ctx, frag));
+        let last = if attached.is_some() && frag.node != ctx.node {
+            edges::attached_end(ctx, frag)?
+        } else {
+            None
+        };
         for (index, c) in frag.children.iter().enumerate().skip(start) {
             if frag.node == ctx.node && !self.segment.contains(&index) {
                 continue;
@@ -611,9 +615,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let [lead, trail] = kept
                     .filter(|_| style.size_containment().is_some())
                     .unwrap_or([Z; 2]);
-                self.tallest = self
-                    .tallest
-                    .max(lead.max(Z) + child.size.height + trail.max(Z));
+                // If the enclosing block already fits in the child's height,
+                // its overflowing child needs no break before the start edge.
+                let lead = if lead + trail > Z { lead.max(Z) } else { Z };
+                self.tallest = self.tallest.max(lead + child.size.height + trail.max(Z));
             } else if child_bottom > self.start
                 || (kept.is_some()
                     && child_top + child.overflow.y + child.overflow.height > self.start)

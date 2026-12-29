@@ -8,24 +8,49 @@ fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
 /// The last child carries its block's trailing margin space and decorations
 /// only when there is no free block space to divide after it. A trailing
 /// float can start another column. An absolute child cannot.
-pub(super) fn attached_end(ctx: &StepContext<'_>, frag: &Fragment) -> Option<(FragmentId, U)> {
-    if frag.node == ctx.node {
-        return None;
-    }
-    let style = ctx.tree.style(frag.node);
-    let (id, bottom) = (0..frag.children.len()).rev().find_map(|i| {
+pub(super) fn attached_end(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+) -> Result<Option<(FragmentId, U)>, LayoutRefusal> {
+    let mut children = (0..frag.children.len()).rev().filter_map(|i| {
         let c = frag.children.get(i)?;
         let child = ctx.arena.borrow(c.fragment);
         let s = ctx.tree.style(child.node);
-        (!positioned(s)).then_some((c.fragment, c.offset.y + child.size.height))
-    })?;
+        (!positioned(s)).then_some((c.fragment, c.offset.y, child.size.height))
+    });
+    let Some((id, top, height)) = children.next() else {
+        return Ok(None);
+    };
+    let style = ctx.tree.style(frag.node);
+    let decoration = frag.padding.bottom + frag.border.bottom;
+    let bottom = top + height;
     let end = frag.size.height - bottom;
-    let natural = style.size[1] == LengthValue::Auto
-        && style.min_size[1] == LengthValue::Auto
-        && style.aspect_ratio.is_none();
+    // A break before the last child can truncate adjoining margins and
+    // change the space left in a block with a definite height.
+    let alone = children.next().is_none();
+    if !alone && end < decoration {
+        return Ok(None);
+    }
+    if end > decoration && (!style.size[1].is_auto() || style.aspect_ratio.is_some()) {
+        return Ok(None);
+    }
+    if end > decoration && !style.min_size[1].is_auto() {
+        let edges = frag.border.top + frag.padding.top + decoration;
+        let Some(minimum) = resolve_length(style.min_size[1], None, ctx.tree.calc_table())? else {
+            return Ok(None);
+        };
+        let required = if alone {
+            bottom + decoration
+        } else {
+            height + edges
+        };
+        if style.box_sizing.border_size(minimum, edges) > required {
+            return Ok(None);
+        }
+    }
     // Overflow can occupy some or all of an ancestor's trailing edge.
     // Keep the signed distance until the whole path has been measured.
-    (natural || end <= frag.padding.bottom + frag.border.bottom).then_some((id, end))
+    Ok(Some((id, end)))
 }
 
 /// The break property a box carries at its block-start (`side` 0) or
