@@ -158,10 +158,18 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                 }
                 Opcode::LoadDerive => {
                     let body = plan.derives[id as usize].body;
-                    if effects(plan, body).nonliteral {
-                        pending.push(body);
+                    if let Some(source) = ops
+                        .get(at + 1)
+                        .filter(|next| next.op == Opcode::Field)
+                        .and_then(|_| forwarded_resource(plan, body))
+                    {
+                        source
+                    } else {
+                        if effects(plan, body).nonliteral {
+                            pending.push(body);
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
@@ -176,6 +184,37 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
+}
+
+// Keep the field path through a resource alias. A literal choice can
+// discard its other arm without evaluating either side of the derive.
+fn forwarded_resource(plan: &Plan, body: Code) -> Option<String> {
+    let code = plan.code(body);
+    let mut ops = instructions(code).map(Result::unwrap);
+    let mut load = ops.next()?;
+    if load.op == Opcode::Bool {
+        let branch = ops.next()?;
+        if branch.op != Opcode::JumpIfFalse {
+            return None;
+        }
+        load = if load.args[0] != 0 {
+            ops.next()?
+        } else {
+            ops.find(|op| op.pc == branch.args[0] as usize)?
+        };
+    }
+    let id = load.args[0] as u32;
+    if load.op != Opcode::LoadResource || plan.pagination(exact_plan::ResourcesId(id)).is_some() {
+        return None;
+    }
+    let mut value = resource_input(plan, id);
+    for op in ops {
+        if op.op != Opcode::Field {
+            return exact_plan::bytecode::returns_value(code, op.pc)?.then_some(value);
+        }
+        value.push_str(&format!("?.[{}]", op.args[0]));
+    }
+    None
 }
 
 // A refusing input stays at the body read. Its declared dependencies still

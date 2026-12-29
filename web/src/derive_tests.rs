@@ -440,3 +440,31 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn conditional_field_inputs_follow_the_selected_resource() {
+    let source = r#"type Catalog = { prices: number[], name: string }
+type Bundle = { catalog: Catalog }
+component App
+  state visible = true
+  resource current = readCurrent() as shape Catalog
+  resource saved = readSaved() as shape Bundle
+  derive choice = SELECT ? current : saved.catalog
+  derive label = visible ? choice.name : ""
+  view
+    text label
+"#;
+    for (test, expected) in [
+        ("true", vec!["resources[0].value?.[1]", "s0"]),
+        ("false", vec!["resources[1].value?.[0]?.[1]", "s0"]),
+        (
+            "visible",
+            vec!["resources[0].value", "resources[1].value?.[0]", "s0"],
+        ),
+    ] {
+        let compiled = contract::compile(&source.replace("SELECT", test)).unwrap();
+        let plan = Plan::new(&compiled);
+        let keys = inputs(&plan, plan.derives[1].body, &Scope::default()).unwrap();
+        assert_eq!(keys, expected);
+    }
+}
