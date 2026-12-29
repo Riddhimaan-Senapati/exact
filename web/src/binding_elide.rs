@@ -71,20 +71,28 @@ pub(crate) fn elide_value_binding(
             return Ok(true);
         }
     }
-    Ok(is_proven_o1_scalar_leaf(plan, code))
+    let cached =
+        scope.flat && plan.facts.derive_cache.get() && !scope.alternatives && scope.visit.is_none();
+    Ok(scalar_leaf(plan, code, cached).is_some())
 }
 
 /// Statically prove that `code` executes in bounded O(1) time with zero derive/resource calls
 /// and zero recursive composite equality (`equal(listA, listB)`).
 pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
-    scalar_leaf(plan, code).is_some()
+    scalar_leaf(plan, code, false).is_some()
 }
 
-fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
+fn scalar_leaf(plan: &Plan, code: Code, mut allow_derive: bool) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
     let mut remaining = MAX_LEAF_OPS - ops.len();
 
+    let scalar = |ty| {
+        matches!(
+            plan.type_(ty).kind,
+            TypeKind::Number | TypeKind::Bool | TypeKind::String
+        )
+    };
     // Abstract stack tracks whether each value is statically proven to be a primitive scalar
     // (number, bool, string, none, unit). `Eq`/`Ne` require at least one proven scalar operand
     // so composite list/record equality (which lowers to recursive `equal()`) stays cached.
@@ -109,12 +117,23 @@ fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
             | Opcode::None
             | Opcode::Unit
             | Opcode::LoadIndex => stack.push(true),
-            Opcode::LoadSlot => {
-                let slot = plan.slots.get(id)?;
-                stack.push(matches!(
-                    plan.type_(slot.ty).kind,
-                    TypeKind::Number | TypeKind::Bool | TypeKind::String
-                ));
+            Opcode::LoadSlot => stack.push(scalar(plan.slots.get(id)?.ty)),
+            // A computed binding already reads an eager derive to check its key.
+            // Conditional keys can omit that read and repeated uses can share it.
+            Opcode::LoadDerive if allow_derive && ops.len() > 2 => {
+                if !scalar(plan.derives.get(id)?.ty)
+                    || ops.iter().any(|i| {
+                        matches!(
+                            i.op,
+                            Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::CountScalars
+                        )
+                    })
+                    || !crate::derive::eager_input(plan, id as u32)
+                {
+                    return None;
+                }
+                allow_derive = false;
+                stack.push(true);
             }
             Opcode::LoadItem | Opcode::LoadParam | Opcode::LoadBound => stack.push(false),
             // A record field or an optional payload can be composite.

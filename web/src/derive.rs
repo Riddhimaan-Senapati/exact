@@ -149,10 +149,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     format!("$p[{}]", id - start)
                 }
                 Opcode::LoadDerive
-                    if !conditional
-                        && page_derive(plan, id as usize).is_none()
-                        && !lazy_input(plan, id)
-                        && scope.component_def.is_none() =>
+                    if !conditional && eager_input(plan, id) && scope.component_def.is_none() =>
                 {
                     call(plan, id, scope)?
                 }
@@ -176,6 +173,10 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
+}
+
+pub(crate) fn eager_input(plan: &Plan, id: u32) -> bool {
+    page_derive(plan, id as usize).is_none() && !lazy_input(plan, id)
 }
 
 // A refusing input stays at the body read. Its declared dependencies still
@@ -397,10 +398,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 && !thunk
                 && ops.next().is_some_and(|op| match op.op {
                     Opcode::LoadItem | Opcode::LoadIndex => true,
-                    Opcode::LoadDerive => {
-                        page_derive(plan, op.args[0] as usize).is_none()
-                            && !lazy_input(plan, op.args[0] as u32)
-                    }
+                    Opcode::LoadDerive => eager_input(plan, op.args[0] as u32),
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
