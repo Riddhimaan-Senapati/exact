@@ -69,10 +69,6 @@ fn closed(i: &Instruction) -> bool {
     }
 }
 
-fn same(a: &Instruction, b: &Instruction) -> bool {
-    (a.pc, a.op, a.args) == (b.pc, b.op, b.args) && a.number.to_bits() == b.number.to_bits()
-}
-
 impl Body {
     /// `ops` as a body of its own. `None` if it reads anything but its parameters.
     fn new(ops: &[Instruction], note: &Expansion, inner: &[Call]) -> Option<Self> {
@@ -85,19 +81,19 @@ impl Body {
             None if op == Opcode::LoadLocal && id >= base => Some((op, arity + id - base)),
             None => None,
         };
-        let mut body: Vec<_> = ops
-            .iter()
-            .map(|i| {
-                let mut i = *i;
-                if matches!(i.op, Opcode::LoadLocal | Opcode::LoadParam) {
-                    (i.op, i.args[0]) = read(i.op, i.args[0])?;
-                } else if target(i.op) {
-                    i.args[0] -= start as u64;
-                }
-                i.pc -= start;
-                closed(&i).then_some(i)
-            })
-            .collect::<Option<_>>()?;
+        let mut body = Vec::with_capacity(ops.len() + 1);
+        for mut i in ops.iter().copied() {
+            if matches!(i.op, Opcode::LoadLocal | Opcode::LoadParam) {
+                (i.op, i.args[0]) = read(i.op, i.args[0])?;
+            } else if target(i.op) {
+                i.args[0] -= start as u64;
+            }
+            i.pc -= start;
+            if !closed(&i) {
+                return None;
+            }
+            body.push(i);
+        }
         body.push(Instruction {
             pc: note.end as usize - start,
             op: Opcode::Return,
@@ -124,10 +120,14 @@ impl Body {
         })
     }
 
-    fn equals(&self, other: &Self) -> bool {
-        (&self.params, self.result) == (&other.params, other.result)
-            && self.ops.len() == other.ops.len()
-            && self.ops.iter().zip(&other.ops).all(|(a, b)| same(a, b))
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        // Compare the end first. Many functions start by reading the same parameters.
+        let key = |i: &Instruction| (i.op as u8, i.args, i.number.to_bits(), i.pc);
+        let left = self.ops.iter().rev().map(key);
+        let right = other.ops.iter().rev().map(key);
+        (self.ops.len(), self.result, &self.params)
+            .cmp(&(other.ops.len(), other.result, &other.params))
+            .then_with(|| left.cmp(right))
     }
 }
 
@@ -141,6 +141,9 @@ fn outer_first(mut calls: Vec<Call>) -> Vec<Call> {
 impl Bodies {
     fn read(notes: &contract_lower::Expansions) -> Self {
         let mut bodies = Self::default();
+        // Compare by body but assign numbers in discovery order. A caller needs the
+        // numbers of its callees before the page decides which functions to share.
+        let mut index = Vec::new();
         for (code, notes) in notes {
             let ops: Result<Vec<_>, _> = exact_plan::bytecode::instructions(code).collect();
             let Ok(ops) = ops else { continue };
@@ -163,7 +166,7 @@ impl Bodies {
                     start,
                     end,
                     args: note.params.iter().map(|p| (p.0, u64::from(p.1))).collect(),
-                    body: bodies.intern(body),
+                    body: bodies.intern(body, &mut index),
                 });
             }
             bodies
@@ -173,12 +176,16 @@ impl Bodies {
         bodies
     }
 
-    fn intern(&mut self, body: Body) -> usize {
-        let known = self.all.iter().position(|known| known.equals(&body));
-        known.unwrap_or_else(|| {
-            self.all.push(body);
-            self.all.len() - 1
-        })
+    fn intern(&mut self, body: Body, index: &mut Vec<usize>) -> usize {
+        match index.binary_search_by(|&id| self.all[id].compare(&body)) {
+            Ok(at) => index[at],
+            Err(at) => {
+                let id = self.all.len();
+                index.insert(at, id);
+                self.all.push(body);
+                id
+            }
+        }
     }
 }
 
