@@ -159,6 +159,9 @@ fn fractional_percent_dimensions_use_the_same_precision_in_both_parsers() {
         }
         check(Width, "0%", Some(0));
         check(Width, "100%", Some(10000));
+        check(Width, "33.33%", Some(3333));
+        check(Width, "1.%", None);
+        check(ScrollMarginTop, "50%", None);
         check(Width, "+.125%", Some(13));
         check(Width, "1.005000001%", Some(101));
         check(Width, "2.147483647E7%", Some(i32::MAX));

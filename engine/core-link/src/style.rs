@@ -604,11 +604,22 @@ fn set(
             let d = exact_kernel_style::Dimension::Points(n as f32);
             return box_values::dimension(p, d, value).map(Declaration::Set);
         }
-        // Read a computed percentage before the row setter narrows it to f32.
-        if value.as_str().is_some_and(|s| s.trim_end().ends_with('%'))
-            && super::binding_closed_values(plan, binding, |_| Some(())).is_none()
-        {
-            return super::parse_scalar_open(plan, binding, value);
+        // For a whole number of basis points the authored and live readers agree.
+        // Avoid proving every branch of the expression again for each such choice.
+        if let Some(text) = value.as_str().filter(|s| s.trim_end().ends_with('%')) {
+            if binding.is_style(id)
+                && !id.refuses_percent()
+                && plan.theme.is_empty()
+                && !exact_kernel_style::style::theme::names(text)
+                && text.strip_suffix('%').is_some_and(exact_num::is_css_number)
+            {
+                if let Some(v @ StyleValue::Percent(_)) = value_in(p, Literal::Str(text), None) {
+                    return Some(Declaration::Set(v));
+                }
+            }
+            if super::binding_closed_values(plan, binding, |_| Some(())).is_none() {
+                return super::parse_scalar_open(plan, binding, value);
+            }
         }
     }
     let keyword: Option<fn(&StyleProps) -> u16> = match id {
