@@ -1678,7 +1678,10 @@ reads only root inputs can serve the whole pass across distinct rows
 (`children_in_distinct_rows_share_a_derive_of_root_state`). Ordinary
 bindings and a keyed region run in separate passes
 (`bindings_and_rows_each_share_one_pass`).
-Share only repeatable bodies with a call or list callback. Leave geometry
+Share only repeatable bodies with a call, a list callback or at least two
+loads of at-read derives. Combining two such derives once avoids running
+both bodies for each additional row
+(`rows_share_a_derive_that_combines_other_derives`). Leave geometry
 measurements and navigation refusals with each reader. Check lazy
 arguments for those calls too. Each reader subscribes to the inputs
 the body actually read and spends its execution steps. Replay local

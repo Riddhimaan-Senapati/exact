@@ -467,3 +467,18 @@ component Child(n: number):
         assert_eq!(exact_core_eval::shares(&pair.plan), shares, "{arg}");
     }
 }
+
+#[test]
+fn rows_share_a_derive_that_combines_other_derives() {
+    for tier in TIERS {
+        let source = child(
+            "component Child(n: number):\n  derive a = n + 1\n  derive b = n + 2\n  derive both = a * b\n  view:\n    column:\n      for i in range(10) key=i:\n        text `${both + i}` testId=`t${i}`\n",
+            "      Child(n=n)",
+        );
+        let mut pair = Pair::new(&source, tier);
+        assert_eq!(pair.text("t2"), "22");
+        let counts = pair.action("more");
+        assert_eq!(pair.text("t2"), "32");
+        assert_eq!(counts, [3, 30], "{tier:?}");
+    }
+}
