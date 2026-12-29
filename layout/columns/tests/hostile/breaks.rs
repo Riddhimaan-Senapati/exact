@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn a_float_that_fits_stays_whole_beside_a_sibling_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(100.), ColumnFill::Auto));
+    let mut float = block(None);
+    float.float = FloatSide::Left;
+    float.size[0] = LengthValue::Px(40.);
+    let parent = tree.insert(Some(root), float);
+    tree.insert(Some(parent), block(Some(30.)));
+    let mut last = block(Some(20.));
+    last.size_containment_mut();
+    last.margin[0] = LengthValue::Px(30.);
+    let child = tree.insert(Some(parent), last);
+    let mut before = block(Some(45.));
+    before.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(root), before);
+    let mut after = block(Some(100.));
+    after.size_containment_mut();
+    tree.insert(Some(root), after);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 0, 60 * 64, 40 * 64, 20 * 64)]
+    );
+    assert_eq!(geometry(&job, id, parent), [(0, 0, 0, 40 * 64, 80 * 64)]);
+}
+
+#[test]
+fn a_lifted_float_follows_its_sibling_across_a_forced_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    let mut wrapper = block(None);
+    wrapper.padding[2] = LengthValue::Px(10.);
+    let parent = tree.insert(Some(root), wrapper);
+    let mut first = block(Some(20.));
+    first.size_containment_mut();
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let mut last = block(Some(15.));
+    last.size_containment_mut();
+    last.margin[2] = LengthValue::Px(-35.);
+    tree.insert(Some(parent), last);
+    let mut float = block(Some(15.));
+    float.float = FloatSide::Left;
+    float.size[0] = LengthValue::Px(40.);
+    let child = tree.insert(Some(parent), float);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 300 * 64, -20 * 64, 40 * 64, 15 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 0, 300 * 64, 20 * 64),
+            (1, 300 * 64, 0, 300 * 64, 10 * 64)
+        ]
+    );
+}
+
+#[test]
 fn static_positions_follow_the_sibling_that_forced_the_break() {
     for relative in [false, true] {
         let mut tree = SimpleTree::default();

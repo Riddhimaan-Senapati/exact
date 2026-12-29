@@ -55,7 +55,7 @@ pub(crate) struct Break {
     pub forced: bool,
 }
 
-/// The in-flow children on either side of a break follow tree order.
+/// A sibling break separates boxes in tree order, including floats.
 /// Negative margins can put their border edges in the opposite order.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Boundary {
@@ -885,24 +885,17 @@ impl Pieces<'_, '_> {
         }
         let holds_break = stop == Some(Boundary::Inside(index as usize));
         let holds_start = start == Some(Boundary::Inside(index as usize));
-        let in_flow = !absolute && !float;
         let later = !absolute
             && match stop {
-                Some(bound) if in_flow => index as usize >= bound.end(),
-                _ => self.stop.is_some_and(|end| top >= end && !holds_break),
+                Some(bound) => index as usize >= bound.end(),
+                None => self.stop.is_some_and(|end| top >= end),
             };
         let earlier = !absolute
             && match start {
-                Some(bound) if in_flow => (index as usize) < bound.start(),
-                _ => {
-                    !holds_start
-                        && bottom <= self.start
-                        && top < self.start
-                        && !self.first
-                        && !self.lifted
-                }
+                Some(bound) => (index as usize) < bound.start(),
+                None => bottom <= self.start && top < self.start && !self.first && !self.lifted,
             };
-        let after_break = in_flow && start.is_some_and(|bound| index as usize >= bound.end());
+        let after_break = !absolute && start.is_some_and(|bound| index as usize >= bound.end());
         // What follows a cut box goes into the next column with the rest of it (CSS Fragmentation
         // 3 §3), though a negative margin starts it above the break. Columns are filled by
         // position, so an earlier one holds it, and the column after this break would again.
@@ -1003,7 +996,7 @@ impl Pieces<'_, '_> {
         // A box the chosen break is inside has content after it, whatever
         // its own block size.
         let continues = holds_break
-            || (!(in_flow && stop.is_some() && self.stop_forced)
+            || (!(stop.is_some() && !absolute && (self.stop_forced || float))
                 && self.stop.is_some_and(|end| bottom > end));
         let open = self
             .open
