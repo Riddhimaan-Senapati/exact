@@ -512,6 +512,7 @@ mod tests {
             "painted",
             "plan",
             "session",
+            "web",
         ] {
             let dir = root.join(package);
             let tests = dir.join("tests");

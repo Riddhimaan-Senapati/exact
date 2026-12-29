@@ -2,14 +2,14 @@ use super::*;
 #[test]
 fn seeded_image_api_hooks_refuse_missing_and_duplicate_declarations() {
     let source = SESSION_HEADER;
-    image_api_from(source, true, true).unwrap();
+    image_api_from(source, true, true, false).unwrap();
     let anchor = "void *exact_snapshot_create(void);";
     assert_eq!(source.matches(anchor).count(), 1);
     for seed in [
         source.replace(anchor, ""),
         source.replace(anchor, &anchor.repeat(2)),
     ] {
-        assert!(image_api_from(&seed, true, true)
+        assert!(image_api_from(&seed, true, true, false)
             .unwrap_err()
             .to_string()
             .contains("restore exactly one"));
@@ -42,7 +42,7 @@ fn image_snapshot_exports_follow_scene_admission() {
 fn image_snapshot_visitors_are_c_callbacks() {
     let dir = tempfile::tempdir().unwrap();
     let (scene, _) = scene_headers::scene_headers(true, false, true, true, true, false);
-    let (mut header, mut swift) = image_api(true, false).unwrap();
+    let (mut header, mut swift) = image_api_from(SESSION_HEADER, true, false, true).unwrap();
     scroll_clip::emit(true, &mut header, &mut swift);
     fs::write(dir.path().join("Scene.h"), scene).unwrap();
     fs::write(
@@ -134,6 +134,45 @@ fn image_results_link_only_the_selected_callbacks() {
                     .shown
             );
         }
+    }
+}
+
+#[test]
+fn only_a_load_action_with_a_parameter_links_the_source_size() {
+    use core_product::{Own, Selected};
+
+    for (parameter, reads) in [("", false), ("(e: ImageLoadEvent)", true)] {
+        let source = format!(
+            r#"component App:
+  state ready = false
+  action done{parameter}:
+    ready = true
+  view:
+    image "assets/photo.jpg" load=done
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut host = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        host.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
+            .unwrap();
+        let archive = CoreArchivePlan {
+            images: true,
+            target: "aarch64-apple-ios".into(),
+            catalogue: "rust-native-images".into(),
+            piece: "shown".into(),
+            ..host.config
+        };
+        let mut hooks = swift_hooks::SwiftHooks::default();
+        hooks.image_events = ImageEvents::select(&plan, true, false);
+        let mut swift = String::new();
+        hooks
+            .link_images(&archive, false, false, &mut String::new(), &mut swift)
+            .unwrap();
+        assert_eq!(
+            archive.product_rustflags().contains(&"exact_load_sizes"),
+            reads
+        );
+        assert_eq!(swift.contains("let size: CGSize?"), reads);
     }
 }
 

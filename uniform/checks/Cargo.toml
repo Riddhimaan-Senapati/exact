@@ -37,16 +37,19 @@ path = "page/main.rs"
 [target.'cfg(target_os = "android")'.dev-dependencies]
 exact-uniform-android = { path = "../android" }
 
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dev-dependencies]
+exact-gpu-vulkan = { path = "../../gpu/vulkan" }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 exact-gpu-bake = { path = "../../gpu/bake", features = ["vulkan"] }
-exact-gpu-vulkan = { path = "../../gpu/vulkan" }
+exact-uniform-linux = { path = "../linux" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 exact-uniform-apple = { path = "../apple" }
 exact-gpu-bake = { path = "../../gpu/bake" }
 exact-gpu-metal = { path = "../../gpu/metal" }
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSColorSpace", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGColor", "CGColorSpace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSDictionary", "NSRunLoop", "NSString", "std"] }

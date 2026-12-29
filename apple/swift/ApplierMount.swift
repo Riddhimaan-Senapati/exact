@@ -81,7 +81,8 @@ extension SessionView {
   func syncAccess(
     _ view: UIView, _ id: UInt32, _ n: ExactSceneNode, _ s: Snapshot, inert: Bool? = nil
   ) {
-    let (role, disabled) = (s.role(id), n.flags & SceneFlag.disabled != 0)
+    let role = s.role(id)
+    let disabled = n.flags & SceneFlag.disabled != 0 || scanDisabled(self, id, view)
     let hasLabel = exact_snapshot_row(s.raw, SceneTable.label.rawValue, UInt64(id)) != nil
     if !accessCustom.contains(id) && !disabled && !(inert ?? s.inert(id)) && !hasLabel
       && exact_snapshot_row(s.raw, SceneTable.authored.rawValue, UInt64(id)) == nil
@@ -110,8 +111,9 @@ extension SessionView {
     }
   }
   func presentationTier(_ n: ExactSceneNode, _ snapshot: Snapshot) -> SceneTier {
-    if boxEdges(snapshot, n.node) != 0 { return .view }
+    if boxEdges(snapshot, n.node) != 0 || zoomChild(snapshot, n.node) { return .view }
     if pointerView(snapshot, n.node) { return .view }
+    if hasHoverLook(snapshot, n.node) { return .view }
     if contextView(self, n) || keySurfaceView(self, n) || sharesElement(self, n) { return .view }
     #if APPEARANCE && HOVER
       return n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
@@ -294,11 +296,17 @@ extension SessionView {
       if parent == nil { entryPlacement(id) }
       if parent == nil { besidePage(id) }
     #endif
+    if parent == nil, let pane = sidebarParent(self, id) {
+      parent = pane
+      frame.origin = .zero
+    }
     var anchor: Int64 = -1
     while !fixedTextRoot(self) && parent == nil && at >= 0 {
       if let view = views[UInt32(at)] {
         parent = view
         anchor = at
+      } else if let pane = sidebarParent(self, UInt32(at)) {
+        parent = pane
       } else {
         if let node = snapshot.node(at) {
           frame.origin = CGPoint(
@@ -312,7 +320,7 @@ extension SessionView {
       }
       at = snapshot.parent(at)
     }
-    let resolved = parent.map { boxEdgeContent(materialMountTargetHook(self, $0)) } ?? self
+    let resolved = parent.map { nativeSlot(self, id, $0, &frame) ?? mountTarget($0) } ?? self
     var drawn = snapshot.pixelRect(frame, in: anchor)
     // Keep the paragraph offer intact. Rounding a label's width or height
     // down can wrap a word or hide a line that fit during measurement.
@@ -320,6 +328,9 @@ extension SessionView {
     let border = scrollBorder(parent)
     if border != 0 { drawn = drawn.offsetBy(dx: -border, dy: -border) }
     return (resolved, drawn)
+  }
+  @_transparent func mountTarget(_ parent: UIView) -> UIView {
+    boxEdgeContent(materialMountTargetHook(self, parent))
   }
   func joining<T>(_ enabled: Bool, _ body: () -> T) -> T {
     let previous = joinsLayout
@@ -339,7 +350,7 @@ extension SessionView {
   ) -> UIView? {
     let wasJoining = joinsLayout
     defer { joinsLayout = wasJoining }
-    guard var (target, frame) = placement(id) else { return nil }
+    guard !skipSidebarMount(self, id), var (target, frame) = placement(id) else { return nil }
     if target.window == nil { joinsLayout = false }
     #if NAVIGATION
       // The app lays out its root without the bar. Its background still reaches the end.
@@ -352,6 +363,7 @@ extension SessionView {
     let key = ObjectIdentifier(target)
     var moved = false
     let view = views[id]
+    if framing { rememberPlacement(self, id, target.layer) }
     // Styling can precede placement on a new or recycled view.
     defer { if framing, let view { refreshGradient(view) } }
     if let object = view {
@@ -515,6 +527,7 @@ func refreshGradient(_: some UIView) {}
 private func makeControlView(_: some UIView, _: UIView.Type) -> UIView? { nil }
 private func bindPressFeedback(_: some UIView, _: UInt32) {}
 private func sharesElement(_: some UIView, _: ExactSceneNode) -> Bool { false }
+private func rememberPlacement(_: some UIView, _: UInt32, _: CALayer) {}
 private func syncTransformHook(_: some UIView, _: UInt32) {}
 private func retireScrollEdgeHook(_: some UIView, _: UInt32, _: UIView?, _: Bool) {}
 private func retireRefreshHook(_: some UIView, _: UInt32, _: UIView, _: Bool) {}
@@ -535,6 +548,7 @@ private func foregroundTextType(_: some UIView, _: UInt32, _ type: UIView.Type) 
 }
 private func applyForegroundBlur(_: some UIView, _: UInt32) {}
 private func retireTextSelection(_: some UIView, _: UIView) {}
+@inline(__always) private func scanDisabled(_: some UIView, _: UInt32, _: UIView) -> Bool { false }
 private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
 @MainActor @inline(__always)
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
@@ -543,6 +557,8 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 private func scrollBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
 private func stripBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
 private func arrangedParent(_: some UIView, _: UInt32) -> UIView? { nil }
+@inline(__always) private func skipSidebarMount(_: some UIView, _: UInt32) -> Bool { false }
+@inline(__always) private func sidebarParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func applyViewMargins(_: some UIView, _: UIView, _: UInt32) {}
 private func hideWithoutBox(_: some UIView, _: UIView, _: UInt32) {}
 @MainActor @inline(__always)
@@ -562,3 +578,9 @@ private func scrollBorder<T>(_: T?) -> CGFloat { 0 }
 @inline(__always) private func mountLeafClip(_: some UIView, _: UInt32) {}
 @inline(__always) private func registerStatusBarPort(_: some UIView, _: UIView) {}
 @inline(__always) private func retireStatusBarPort(_: some UIView, _: UIView) {}
+
+private func zoomChild<T>(_: T, _: UInt32) -> Bool { false }
+
+private func hasHoverLook<T>(_: T, _: UInt32) -> Bool { false }
+@inline(__always) private func nativeSlot<T>(_: T, _: UInt32, _: UIView, _: inout CGRect) -> UIView?
+{ nil }

@@ -191,6 +191,54 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
 }
 
 #[test]
+fn a_key_listener_or_tab_stop_requires_presenter_verification() {
+    let source = r#"component App:
+  state last = ""
+  action key(k: string):
+    last = k
+  view:
+    column keydown=key:
+      text last
+"#;
+    let verified = |attribute| {
+        let plan = contract::compile(&source.replace("keydown=key", attribute)).unwrap();
+        super::plan_needs_verification(&plan)
+    };
+    assert!(!verified(""));
+    assert!(verified("keydown=key"));
+    assert!(verified("tabindex=0"));
+}
+
+#[test]
+fn an_action_that_awaits_a_motion_requires_presenter_verification() {
+    let verified = |then| {
+        let plan = contract::compile(&format!(
+            "component App:\n  state away = false\n  state ended = 0\n  action count:\n    ended = ended + 1\n  action go:\n    away = true\n{then}  view:\n    column id=\"card\" opacity=(away ? 0 : 1) transition=\"opacity 1s\":\n      button \"Go\" press=go\n      text `${{ended}}`\n"
+        ))
+        .unwrap();
+        super::plan_needs_verification(&plan)
+    };
+    assert!(!verified(""));
+    assert!(verified("    motion(\"card\", then=count)\n"));
+}
+
+/// An installed presenter can be older than the CLI, with the same protocol.
+#[test]
+fn seeded_a_loopback_client_asks_the_presenter_whether_it_can_open_the_app() {
+    let verified = |header: &str| {
+        let plan = contract::compile(&format!(
+            "source count() -> number:\n  url \"http://127.0.0.1:1/count\"\n{header}component App:\n  resource n = count() as shape number\n  view:\n    text n.toString()\n"
+        ))
+        .unwrap();
+        super::plan_needs_verification(&plan)
+    };
+    assert!(!verified(""));
+    assert!(verified(
+        "  header \"X-Exact-Loopback-Client\" \"mail-reader\"\n"
+    ));
+}
+
+#[test]
 fn seeded_dev_closes_a_window_that_saves_before_it_opens_the_next() {
     use crate::ops::stage::Product as _;
     for keeps in [false, true] {
@@ -534,6 +582,17 @@ fn an_account_app_streams_with_its_own_credential() {
         let refused = build(url, secret).err().unwrap();
         assert!(refused.contains("auth.secret"), "{refused}");
     }
+    let copies = std::fs::read_to_string(dir.path().join("app.contract")).unwrap();
+    let copies = copies
+        .replacen("{secret:other}", "{secret:auth.access_token}", 1)
+        .replacen("  action add:\n", "  action add:\n    copyText(draft)\n", 1);
+    manifest["grants"] = serde_json::json!(["clipboard.write"]);
+    std::fs::write(dir.path().join("app.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.path().join("app.contract"), copies).unwrap();
+    let (app, plan, _) = super::compile(dir.path(), false, None).unwrap();
+    assert_eq!(app.provider(&plan), super::api::Provider::Providers);
+    assert_eq!(app.streams, "event record - - 60000 0 0");
+    open(&app, &plan, dir.path()).unwrap();
 
     manifest["grants"] = serde_json::json!(["net.websocket wss://notes.example"]);
     std::fs::write(dir.path().join("app.json"), manifest.to_string()).unwrap();
@@ -814,6 +873,9 @@ pub(super) fn open(
         OriginScript => api::origin::decode_script(&bytes).map(drop),
         OriginScriptHttp => api::origin::decode_sending(&bytes).map(drop),
         Account | AccountCommands | AccountScript => api::account::decode(&bytes).map(drop),
+        Providers if matches!(app.payload, Some(api::Payload::Account(_))) => {
+            api::account::decode(&bytes).map(drop)
+        }
         Providers => api::providers::decode(&bytes, Sha256::digest(&bytes).into()).map(drop),
         Activities => api::activity::decode(&bytes).map(drop),
         ActivityQueries => api::activity::decode_queries(&bytes, worker).map(drop),
@@ -1259,8 +1321,9 @@ export const heading = (s: string) => s + fetch("https://a.test/", {}).status;"#
             format!("use writeUrl from \"@exact/clipboard\"\n{copies}"),
         )
         .unwrap();
-        let reason = build().err().unwrap();
-        assert_eq!(reason, "Use the clipboard with a device-local collection on Linux. Omit the account partition.");
+        let (linked, plan, _) = build().unwrap();
+        assert_eq!(linked.provider(&plan), super::api::Provider::Providers);
+        open(&linked, &plan, root).unwrap();
     }
 }
 

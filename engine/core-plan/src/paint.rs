@@ -62,6 +62,8 @@ pub enum PaintValue {
     /// The least radius of a corner that follows the box around.
     Concentric(u32),
     Display(DisplayRadius),
+    /// The calculations of x and y, one-based in the product's math table.
+    Math([u32; 2]),
 }
 
 pub use motion::{Rotation, IDENTITY_ROTATION};
@@ -177,6 +179,8 @@ mod concentric;
 mod display;
 pub use concentric::{Concentric, Corners, Declared, Following};
 pub use display::DisplayRadius;
+mod offset;
+pub use offset::{Calculation, Offset, OffsetReader};
 #[path = "gradients.rs"]
 mod gradients;
 #[cfg(any(
@@ -185,7 +189,7 @@ mod gradients;
 ))]
 pub mod hover;
 pub use exact_schema::gradient as shape;
-pub use gradients::{paints_layers, Gradient, LinearFill, Ramps, LAYERS};
+pub use gradients::{paints, Gradient, LinearFill, Ramps, LAYERS};
 
 /// The authored pivot of a scale, relative to the centre of the mounted box.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -239,6 +243,9 @@ pub struct PaintInputs<'a> {
     pub translate: Option<[f32; 2]>,
     pub translate_percent: Option<[f32; 2]>,
     pub translate_z: Option<f32>,
+    /// The calculation that gives `translate`, if any.
+    #[cfg(exact_translate_math)]
+    pub offset: Option<Offset>,
     pub scale: Option<[f32; 2]>,
     pub rotation: Option<Rotation>,
     /// An authored none cancels playback without discarding the latest pose.
@@ -478,7 +485,7 @@ impl Op {
                 };
                 let value = match op.value {
                     V::None | V::Current => [0; 2],
-                    V::Pair(pair) | V::Accent(pair) => pair,
+                    V::Pair(pair) | V::Accent(pair) | V::Math(pair) => pair,
                     V::Rotation([x, y, z], degrees) => {
                         detail = [z, degrees];
                         [x, y]
@@ -858,6 +865,7 @@ fn reads_body_cold<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
 fn is_paint_style<const ROWS: u32>(b: BindingsRow) -> bool {
     use crate::support::{binding, unread_style, Lower};
     b.kind == BindingKind::Style
+        && !crate::support::browser_only(&b)
         && !unread_style::<ROWS>(b.id)
         && !matches!(binding(b.kind, b.id), Some(Lower::Style(_)))
 }
@@ -1135,6 +1143,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
 /// The core and the fixed operands shared by its mounted rows. A snapshot holds its
 /// own bound choices, so reading it can never observe a later edit's operand.
 pub struct Reader<'a> {
+    pub(crate) geometry: Option<&'a crate::state::geometry::Samples>,
     pub(crate) windows: Option<crate::state::WindowReader<'a>>,
     pub(crate) core: &'a CoreSession,
     pub(crate) plan: &'a Plan,
@@ -1214,6 +1223,10 @@ impl<'a> Reader<'a> {
     pub fn drops_several(&self, declaration: u32) -> bool {
         let list = exact_plan::NodesId(declaration);
         crate::lists::drops_several(self.plan, &self.plan.node(list))
+    }
+
+    pub fn list_across(&self, id: SlotId) -> bool {
+        self.windows.is_some_and(|w| w.across(id))
     }
 
     pub fn list_total_count(&self, id: SlotId) -> Option<u32> {

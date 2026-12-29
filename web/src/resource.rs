@@ -60,6 +60,7 @@ fn independent_turns(plan: &Plan) -> bool {
         || crate::web_persist::has_persisted_slots(plan)
         || crate::app_data::esm::enabled(plan)
         || plan.facts.modules.file_picker
+        || !plan.module_events.is_empty()
         || crate::webmcp::enabled(plan)
         || crate::derive::needs_transaction(plan)
         || crate::mode::changing(plan)
@@ -156,7 +157,8 @@ fn transactional_fact(plan: &Plan) -> bool {
         || plan
             .slots
             .iter()
-            .any(|s| s.owner.is_some() && sources::delayed(plan, s))
+            .enumerate()
+            .any(|(id, s)| s.owner.is_some() && plan.delayed_slot(id))
         || plan.view_handlers().any(|h| {
             use exact_plan::EventKind::{Navigate, Reachend};
             matches!(h.event, Reachend | Navigate)
@@ -300,6 +302,7 @@ impl<'a> NodeContext<'a> {
         let mut always_shown = false;
         let mut sizing = String::new();
         let mut sheet_visit = None;
+        let mut sheet_limit = String::new();
         let sheets = split::declared_sheets(plan) && plan.facts.cold_region.is_none();
         let (mut presentation, mut modal_key) = (None, String::from("''"));
         let level = shape.map(|(_, site)| site.level);
@@ -353,7 +356,7 @@ impl<'a> NodeContext<'a> {
         if crate::css_sheet::anchor_scope(plan, node_id) {
             attrs.push("'data-exact-anchor-row':''".into());
         }
-        let mut scroll_frame = String::new();
+        let mut route_frame = String::new();
         let fixed = crate::css_sheet::fixed_context(plan, NodesId(id as u32));
         if !fixed.is_empty() {
             style_parts.static_css.push(quote(fixed));
@@ -587,20 +590,21 @@ impl<'a> NodeContext<'a> {
                     if census.refusals.keys().any(|(owner, _, _)| owner == &site) {
                         return Ok(());
                     }
+                    if prop == PropId::NavigationDetent && split::limits_stops(plan, node_site) {
+                        sheet_limit = format!(",{}", keep(census, value.clone())?);
+                    }
                     if let Some(field) = head {
                         let value = crate::head::expression(plan, census, prop, value)?;
                         let value = keep(census, value)?;
                         attrs.push(crate::head::attribute(plan, census, field, &value));
                     } else if inert_key {
                         if let Some(index) = crate::route_scroll::frame(plan, b.expr, scope) {
-                            scroll_frame = format!(",scrollFrame:items[{index}][0]");
+                            route_frame = format!(",scrollFrame:items[{index}][0]");
                         }
                         let value = keep(census, value)?;
                         let declared = sheets
                             && !split::top_only(plan)
-                            && (!split::owns_modal_presentation(plan, node_site)
-                                || props::direct(plan, node_site, PropId::NavigationPresentation)
-                                    == Some("modal"));
+                            && split::presents_declared(plan, node_site);
                         let entry = (declared || split && !plan.route_splits.is_empty())
                             .then(|| split::visit_entry(plan, scope, node.arm))
                             .flatten();
@@ -620,16 +624,30 @@ impl<'a> NodeContext<'a> {
                             Some(id) => (id, "routeTop()[0]"),
                             None => (value.as_str(), outlet),
                         };
-                        if crate::routes::slide::names_page(plan, node_site)
-                            || split::asks_over_loops(plan, node_site)
-                                && (!split || plan.route_splits.is_empty())
-                        {
-                            // The key can be another text than the visit's id, such as its URL.
-                            let entry = split::visit_entry(plan, scope, node.arm);
-                            let id = entry.map_or_else(|| key.into(), |item| format!("{item}[0]"));
-                            attrs.push(format!("'data-exact-visit':{id}"));
-                        }
                         let covered = format!("{key}!=={top}");
+                        let report = plan.facts.worlds.reports_navigation();
+                        let names_visit = crate::routes::slide::names_page(plan, node_site)
+                            || split::asks_over_loops(plan, node_site)
+                                && (!split || plan.route_splits.is_empty());
+                        if report || names_visit {
+                            // The key can be another text than the visit's id, such as its URL.
+                            let entry = split::visit_entry(plan, scope, node.arm)
+                                .map(|item| format!("{item}[0]"));
+                            let marked = names_visit || split && !plan.route_splits.is_empty();
+                            if report && (entry.is_none() || !marked) {
+                                // Outside the stack's loop, the pane whose key is the outlet's
+                                // shows the top visit.
+                                let id = match &entry {
+                                    Some(id) => id.clone(),
+                                    None => format!("{covered}?{key}:routeTop()[0]"),
+                                };
+                                route_frame.push_str(&format!(",allocation:{id}"));
+                            }
+                            if names_visit {
+                                let id = entry.as_deref().unwrap_or(key);
+                                attrs.push(format!("'data-exact-visit':{id}"));
+                            }
+                        }
                         inert = format!(",inert:{covered}");
                         always_shown = outlet_literal
                             .is_some_and(|key| split::literal_value(plan, b.expr) == Some(key));
@@ -655,6 +673,9 @@ impl<'a> NodeContext<'a> {
                         editor.push_str(&format!(",{field}:{}", keep(census, value)?));
                     } else if prop == PropId::Decorations {
                         editor.push_str(&format!(",decorations:{}", keep(census, value)?));
+                    } else if prop == PropId::NavigationDetent
+                        && !split::owns_stops(plan, node_site)
+                    {
                     } else if prop == PropId::Text {
                         text = Some(keep(census, value)?);
                     } else if !(prop == PropId::AccessibilityRole
@@ -670,15 +691,8 @@ impl<'a> NodeContext<'a> {
                             editor_rows = Some(keep(census, value.clone())?);
                         }
                         let expr = props::expression_scoped(
-                            plan,
-                            node_site,
-                            prop,
-                            b.expr,
-                            &value,
-                            tag,
-                            namespace,
-                            scope,
-                            || keep(census, value.clone()),
+                            plan, node_site, prop, b.expr, &value, tag, namespace, scope, census,
+                            keep,
                         )?;
                         if tag == "img" && prop == PropId::Loading {
                             attrs.insert(0, expr);
@@ -706,20 +720,19 @@ impl<'a> NodeContext<'a> {
         }
         let crate::bindings::styles::Parts {
             static_css: styles,
-            live_css: mut live_style_pairs,
+            live_css,
             declared,
             tokens,
             link_ink,
             paint_parts,
         } = style_parts;
-        live_style_pairs.sort_by_key(|(style_id, _)| *style_id);
-        let mut live_styles: Vec<String> = live_style_pairs.into_iter().map(|(_, s)| s).collect();
+        let mut live_styles = style_site.live(plan, live_css, census);
         // `live_replies::FONTS` reads the height of the field from this.
         live_styles.extend(
             editor_rows.map(|v| format!("(({v})>=1?'--exact-rows:'+Math.trunc({v})+';':'')")),
         );
-        if census.control_paint.contains_key(&id) {
-            attrs.push(format!("'data-exact-control':'{id}'"));
+        if let Some(number) = census.control_number(id) {
+            attrs.push(format!("'data-exact-control':'{number}'"));
         }
         let layout = census.layout_marker(plan, node_id, tag, is_heading, pressable, declared);
         if let Some(marker) = layout.filter(|_| !editable_button) {
@@ -743,7 +756,7 @@ impl<'a> NodeContext<'a> {
         if let Some(site) = census.sites.get_mut(id) {
             if let Some(selection) = crate::provenance::selection_expression(
                 plan,
-                census.selections.as_ref().expect("development sites"),
+                census.selections.as_mut().expect("development sites"),
                 id,
                 scope,
             )? {
@@ -910,7 +923,7 @@ impl<'a> NodeContext<'a> {
             } else {
                 body = census
                     .view_functions
-                    .hoist_action(plan, &action_scope, &h, body)?;
+                    .hoist_action(plan, &action_scope, h.action, body)?;
                 body = crate::expr::event_arguments(plan, census, &action_scope, &h, &site, body);
                 let mut turn = crate::routes::slide::handler(plan, &h, mode_arg, &body, link);
                 if census.data_regions && link && !waits {
@@ -987,7 +1000,7 @@ impl<'a> NodeContext<'a> {
         }
         let content = if let Some(row) = row_markup {
             Some(row)
-        } else if let Some(markup) = crate::static_pages::live_node_markup(plan, id, census)? {
+        } else if let Some(markup) = crate::static_pages::live_node_markup(plan, id, census) {
             census.layout_defaults.markdown.include(&markup);
             Some(format!("children:{}", markup.rows(id)))
         } else if crate::option_lines::has(plan, id) && tag != "select" {
@@ -1154,7 +1167,7 @@ impl<'a> NodeContext<'a> {
                 props::artwork::namespace(namespace, &node, census.defer_art)
             });
             let row = format!(
-                "{{tag:'{tag}'{namespace_field}{},{fields},{content}{interaction}{event}{within}{inert}{split_row}{split_ask}{scroll_frame}{choice}{pins}{pin}{window}{focus}{media}{native_view}{editor}}}",
+                "{{tag:'{tag}'{namespace_field}{},{fields},{content}{interaction}{event}{within}{inert}{split_row}{split_ask}{route_frame}{choice}{pins}{pin}{window}{focus}{media}{native_view}{editor}}}",
                 ["", ",control:1", ",control:2"][control as usize]
             );
             let row = props::artwork::wrap(plan, &node, row);
@@ -1179,7 +1192,7 @@ impl<'a> NodeContext<'a> {
             };
             let row = part.wrap(plan, id, row);
             let row = match sheet_visit {
-                Some(visit) => format!("routeSheet({visit},{row})"),
+                Some(visit) => format!("routeSheet({visit},{row}{sheet_limit})"),
                 None => row,
             };
             if let Some((shapes, site)) = shape {
@@ -1226,15 +1239,15 @@ fn finish(
     }
     rows.sort_by_key(|r| r.0);
     let root = parent.is_none() && arm.is_none();
-    let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
+    let rows = rows
+        .into_iter()
+        .map(|r| r.1)
+        .filter(|r| r != "...[]")
+        .collect::<Vec<_>>()
+        .join(",");
     let initializers = if let Some(owner) = arm.filter(|_| parent.is_none()) {
         view_arms::initializers(plan, owner, census, scope)
-    } else if root
-        && plan
-            .slots
-            .iter()
-            .any(|s| s.owner.is_none() && sources::delayed(plan, s))
-    {
+    } else if root && sources::delayed_roots(plan).next().is_some() {
         vec!["initialize()".into()]
     } else {
         Vec::new()
@@ -1279,6 +1292,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     let mut js = crate::expr::SCRIPT_START.to_owned();
     let root = crate::embed_build::script_root(census.fragment.as_deref());
     js.push_str(&format!("const r={root};"));
+    if census.embed.is_none() {
+        js.extend(crate::press_keys::held(plan, false));
+    }
     let extended = sources::extended(plan);
     let maximum_start = js.len();
     for (id, index) in slots(plan).iter().enumerate() {
@@ -1425,7 +1441,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         maximum_start,
         &crate::list_maximum::runtime(plan, false, crate::list_maximum::Carrier::Resource),
     );
-    page.activation = crate::expr::script(plan, js, false, false, census, &[])?;
+    page.activation = crate::expr::script(plan, js, false, false, census, &[])?.into();
     Ok(())
 }
 

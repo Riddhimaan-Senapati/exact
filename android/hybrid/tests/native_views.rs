@@ -942,6 +942,7 @@ component NotFound:
             r#"package exact.android
 class TextMeasurer
 class ExactActivity
+class LaunchQueueActivity
 class ExactFieldHost {
     class ExactEditText(context: android.content.Context) : android.widget.EditText(context) {
         var port = 0
@@ -1141,6 +1142,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/CanvasEffects.kt"))
             .arg(root.join("app/src/main/java/exact/android/LayoutMotionStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/SharedElementsStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/MotionResultsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/MotionTransactionStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExitMotionStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/KeyboardMotionStub.kt"))
@@ -1157,8 +1159,10 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/ExactWindowInsets.kt"))
             .arg(root.join("app/src/main/java/exact/android/DisplayCornerStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ScreenTurnStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/PointersStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/WindowFont.kt"))
-            .arg(root.join("app/src/main/java/exact/android/CanonicalStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/UniformStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/FilePickerStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ListRevealsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/RevealResultsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/PlacementStub.kt"))

@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
@@ -69,8 +70,8 @@ internal class ExactDialogHost(
     private val images: ImageStore,
     private val vectors: ExactVectorRenderer,
     private val themeState: ExactThemeState,
-    private val owner: OwnerGate,
-    private val handleProvider: () -> Long,
+    internal val owner: OwnerGate,
+    internal val handleProvider: () -> Long,
     private val nowMsProvider: () -> Long,
     private val onDrainOwner: () -> Unit,
     private val onPress: (Long, Int, Int) -> Unit,
@@ -116,6 +117,8 @@ internal class ExactDialogHost(
         var stop = 0
         /** A new number asks for the same height again. */
         var request = 0
+        /** The stops that the page leaves available, a bit for each of [detents], or zero for all. */
+        var offered = 0
         /** One batch closed the dialog and opened it again, so it needs a new window. */
         var reopened = false
         var panelDark: Boolean? = null
@@ -125,7 +128,7 @@ internal class ExactDialogHost(
         val popover get() = POPOVERS && presentation >= 2
         val routed get() = ROUTE_SHEETS && root != 0
         val pushed get() = routed && root != node
-        fun syncSheet(state: SheetDetentState): Boolean = state.sync(detents, grabber, closedby != 0, routed)
+        fun syncSheet(state: SheetDetentState): Boolean = state.sync(detents, grabber, closedby != 0, routed, offered)
     }
 
     /** The box that a popover names and the button that opened it, or zeros, and its `position-area`. */
@@ -201,6 +204,8 @@ internal class ExactDialogHost(
     private val specs = HashMap<Int, DialogSpec>(4)
     private val openOrder = ArrayList<Int>(4)
     internal val presented = LinkedHashMap<Int, PresentedDialog>(4)
+    /** What [tellPlaces] told last. */
+    internal var places: ByteArray? = null
     private var lastDarkMode: Boolean = false
     internal var activityActive: Boolean = false
     // Holds the target topmost dialog during `sync()` so lower dialogs re-presented in a stack
@@ -229,6 +234,10 @@ internal class ExactDialogHost(
     fun hasOpenDialog(): Boolean = presented.isNotEmpty() || hasDesiredOpenDialog()
 
     fun hasDesiredOpenDialog(): Boolean = openOrder.any(::isDialogOpen)
+
+    /** The windows that a screen reader reaches, from the front dialog to the [page]. */
+    fun exposedWindows(page: View): List<View> = (openOrder.asReversed() + 0).filter(::isExposed)
+        .mapNotNull { if (it == 0) page else presented[it]?.dialog?.window?.decorView }
 
     fun topFields(): ExactFieldHost? = presented[topmostPresentedId()]?.sheetFieldHost
     fun topWindow(): Window? = presented[topmostPresentedId()]?.dialog?.window
@@ -297,6 +306,7 @@ internal class ExactDialogHost(
 
     internal fun notifyAllSurfaceActivity() {
         notifySheetSurfaceActivity()
+        if (LAYER_PLACES) tellPlaces()
         onSurfaceActivityChanged()
     }
 
@@ -1133,9 +1143,10 @@ internal class ExactDialogHost(
                 spec.syncSheet(detentState)
                 // The person may have moved the sheet since the route asked.
                 if (ROUTE_SHEETS) detentState.follow(spec.stop, spec.request)
-                detentState.selectIndex(detentState.detents.indexOf(preserved!!.ownSelectedDetent))
+                detentState.restore(preserved!!.ownSelectedDetent)
             }
             presented[spec.node] = record
+            if (LAYER_PLACES) followPlace(sheetCanvas)
             sheetCanvas.applyAuthoredScroll()
             updateSheet(record, spec, darkMode, density)
             dialog.show()
@@ -1147,6 +1158,7 @@ internal class ExactDialogHost(
                 }
             } else {
                 sheetFields.autofocusDialog(spec.node)
+                if (KEY_SURFACES) sheetCanvas.autofocusKeys(spec.node)
             }
         } catch (t: Throwable) {
             if (!EXACT_NATIVE_VIEWS_ENABLED) throw t
@@ -1219,8 +1231,9 @@ internal class ExactDialogHost(
                 card.requestLayout()
             }
             val contentDp = contentHeightDp(record)
-            if (ROUTE_SHEETS) detentState?.arrange(contentDp, availH, density)
-            val asked = ROUTE_SHEETS && detentState?.follow(spec.stop, spec.request) == true && record.lastCardH > 0
+            val reoffered = ROUTE_SHEETS && detentState?.arrange(contentDp, availH, density) == true
+            val followed = ROUTE_SHEETS && detentState?.follow(spec.stop, spec.request) == true
+            val asked = (SHEET_STOPS && reoffered || followed) && record.lastCardH > 0
             if (asked) {
                 card.cancelDetentAnimation()
                 card.animateToSelectedDetent()

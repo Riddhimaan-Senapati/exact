@@ -24,6 +24,7 @@ final class PullRefreshTest {
     /** The middle of the resting disc. */
     private static final float RESTING = 44;
 
+    private final List<Integer> pans = new ArrayList<>();
     private final List<Integer> asked = new ArrayList<>();
     private final SceneState scene = new SceneState();
     private final SceneNode list = scroller(3, 1);
@@ -54,6 +55,7 @@ final class PullRefreshTest {
                 new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
                 (revision, id, generation) -> Unit.INSTANCE, (id, y) -> Unit.INSTANCE,
                 (revision, id, generation, kind, value) -> {
+                    if (id == 1 && (kind == 29 || kind == 16 || kind == 37)) pans.add(kind);
                     if (kind == REFRESH) asked.add(id);
                     return Unit.INSTANCE;
                 }, () -> Unit.INSTANCE);
@@ -290,6 +292,49 @@ final class PullRefreshTest {
         }
     }
 
+    /**
+     * As in a browser, the `touch-action` of an element around the list does not count, though the list is too
+     * short to scroll. A pull reaches the list, and a drag up the scroller around that element.
+     */
+    private static void touchActionAroundAShortListEndsAtTheList() {
+        for (int touch : new int[]{1, 2}) for (boolean fromView : new boolean[]{false, true}) {
+            var test = new PullRefreshTest();
+            var feed = test.scroller(6, 1);
+            feed.setHeight(700);
+            feed.setContentHeight(2000);
+            var box = new SceneNode(7);
+            box.setParentId(6);
+            box.setWidth(400);
+            box.setHeight(700);
+            box.setMotion$main(new CanvasMotion(0, 0, touch, 0, 0, 1, null, null, null, 0, 0, 0, null, 0, 1, null));
+            test.scene.getNodes().put(7, box);
+            test.scene.getNodes().get(1).setChildren(new int[]{6});
+            feed.setChildren(new int[]{7});
+            box.setChildren(new int[]{3});
+            test.list.setParentId(7);
+            test.list.setContentHeight(20);
+            var name = "touch-action " + touch + " around a short list, from a view: " + fromView;
+            var view = fromView ? test.new OverNativeView(test.list) : null;
+            if (fromView) check(!view.keeps(300), name + ": the view kept a pull");
+            else {
+                test.pull(200);
+                test.lift();
+            }
+            test.asks(1, name);
+            test.answer(false);
+            test.at(1000);
+            if (fromView) check(!view.keeps(-300), name + ": the view kept a drag up");
+            else {
+                test.send(ACTION_DOWN, 80, 400, false);
+                test.move(300);
+                test.move(200);
+                test.lift();
+            }
+            check(feed.getScrollY() > 0, name + ": the page around it did not scroll");
+            feed.setScrollY(0);
+        }
+    }
+
     /** The list is too short to scroll, and a native view that takes every touch fills it. */
     private final class OverNativeView {
         final List<Integer> heard = new ArrayList<>();
@@ -488,13 +533,36 @@ final class PullRefreshTest {
                 .mapToInt(action -> action.getId()).findFirst().orElse(0);
     }
 
+    private static void aPullInsideAPanHasOneOwner() {
+        var test = new PullRefreshTest();
+        test.scene.getNodes().get(1).setMotion$main(
+                new CanvasMotion(0, 0, 28, 0, 0, 1, null, null, null, 0, 0, 0, null, 0, 1, null));
+        test.pull(200);
+        test.send(ACTION_CANCEL, 80, 300, false);
+        test.asks(0, "cancelled pull inside a pan");
+        check(test.pans.isEmpty(), "the pan took a cancelled pull");
+        test.at(300);
+        test.pull(200);
+        test.lift();
+        test.asks(1, "fresh pull after cancellation");
+        check(test.pans.isEmpty(), "the pan shared the pull");
+        test.answer(false);
+        test.list.setFlags(FLAG_SCROLLS);
+        test.pull(200);
+        test.send(ACTION_CANCEL, 80, 300, false);
+        test.asks(1, "refresh disabled");
+        check(test.pans.equals(List.of(29, 29, 37)), "expected two moves and a cancel: " + test.pans);
+    }
+
     static void run() {
+        aPullInsideAPanHasOneOwner();
         followsTheFingerAndStaysWhileTheAppRefreshes();
         leavesWhenTheAppNeverRefreshes();
         returnsWithoutATrigger();
         startsOnlyAtTheTop();
         anInnerScrollerGoesFirst();
         aShortListObeysTouchAction();
+        touchActionAroundAShortListEndsAtTheList();
         aNativeViewInAShortListGivesUpOnlyAPull();
         showsWhatTheAppStarts();
         drawsTheRing();

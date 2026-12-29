@@ -1,4 +1,4 @@
-//! A measurement names the applied site. Only the live clip fraction comes from AppKit.
+//! Apple hosts report the live clip fraction and whether tightening saved a line at the applied site.
 use super::*;
 use exact_core::SlotId;
 use exact_plan::{EventKind, NodesId};
@@ -11,20 +11,12 @@ fn measure(
     row: &exact_core::scene_delta::TextNode,
     site: &mut Site,
 ) {
-    let [_, _, width, height] = core.host_frame(row);
-    let [top, right, bottom, left] = core
-        .layout_driver()
-        .map(|layout| layout.scroll_padding(row.id).0)
-        .unwrap_or_default()
-        .map(|v| v as f32 / 64.);
-    let [bt, br, bb, bl] = core
-        .computed_style(row.id)
-        .map(|style| style.layout_border())
-        .unwrap_or_default();
-    site.content_x = left;
-    site.content_y = top;
-    site.content_width = (width - left - right - bl - br).max(0.);
-    site.content_height = (height - top - bottom - bt - bb).max(0.);
+    [
+        site.content_x,
+        site.content_y,
+        site.content_width,
+        site.content_height,
+    ] = crate::content_box::measure(core, row);
 }
 
 pub(crate) fn project(
@@ -73,18 +65,20 @@ pub(crate) fn project(
 fn arguments(kind: EventKind, site: Site, value: &str) -> Option<Vec<Value>> {
     match kind {
         EventKind::Resize if site.resize != 0 && value.is_empty() => {
-            let [x, y, w, h] = [
+            let content = [
                 site.content_x,
                 site.content_y,
                 site.content_width,
                 site.content_height,
-            ]
-            .map(f64::from);
-            let rect = Value::record([x, y, w, h, y, x + w, y + h, x].map(Value::Number).into());
-            Some(vec![Value::Number(w), Value::Number(h), rect])
+            ];
+            Some(crate::content_box::arguments(content).into())
         }
         EventKind::Truncationchange if site.truncation != 0 && value.is_empty() => {
             Some(vec![Value::Bool(site.truncation == 2)])
+        }
+        #[cfg(any(exact_host_appkit, target_os = "ios"))]
+        EventKind::Truncationchange if site.truncation == 2 && value == "0" => {
+            Some(vec![Value::Bool(false)])
         }
         EventKind::Intersect if site.intersect != 0 && value.len() <= 32 => {
             let (inside, number) = value.split_once(',')?;

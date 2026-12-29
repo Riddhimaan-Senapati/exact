@@ -9,6 +9,8 @@ pub(in crate::desktop) mod clipboard;
 mod intersect;
 #[path = "origin_tests/menus.rs"]
 mod menus;
+#[path = "origin_tests/motions.rs"]
+mod motions;
 #[path = "origin_tests/pickers.rs"]
 mod pickers;
 #[path = "origin_tests/pointers.rs"]
@@ -18,6 +20,8 @@ mod pointers;
 mod requests;
 #[path = "origin_tests/scroll.rs"]
 mod scroll;
+#[path = "origin_tests/sizes.rs"]
+mod sizes;
 
 pub(in crate::desktop) type Pages = UnboundedReceiver<Result<Frame, String>>;
 

@@ -528,10 +528,13 @@ impl CoreEngine {
         rows.any(|row| self.plan.str(row.name) == name)
     }
 
-    /// The first baseline that layout measured, from the top of this box.
+    /// The first baseline from the top of this box. A text's host is asked where layout did not.
     pub fn measured_baseline(&self, node: u32) -> Option<f32> {
         let (session, id) = self.mounted_node(node)?;
-        Some(session.core().layout_output(id)?.points()[4])
+        let core = session.core();
+        let line = core.layout_driver().and_then(|d| d.text_baseline(id));
+        let line = line.map(|line| line as f32 / 64.);
+        line.or_else(|| Some(core.layout_output(id)?.points()[4]).filter(|line| *line >= 0.))
     }
 
     /// Preserve the live viewport and unrelated host facts across authored changes.
@@ -926,6 +929,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub(super) fn dev_aim_input(&self, event: &Event) -> Option<(Detail, Vec<(String, String)>)> {
         self.inspect.dev.as_ref()?;
         let session = self.session.as_ref()?;
+        if let Event::Module { event, .. } = event {
+            let action = self.module_handler(event);
+            let detail = Detail {
+                handler: action.map(|a| self.plan.str(self.plan.action(a).name).to_string()),
+                ..Detail::default()
+            };
+            return Some((detail, self.snapshot_slots(session)));
+        }
         let (node, kind) = match event {
             #[cfg(exact_native)]
             Event::Native { target, kind, .. } => (target.node, crate::input::native_kind(*kind)?),

@@ -426,3 +426,35 @@ fn only_native_menus_require_checkable_actions_to_dismiss() {
     ))
     .unwrap();
 }
+
+#[test]
+fn spotlight_needs_a_standalone_mac_app() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apple/tool/tests/fixtures/spotlight");
+    let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+    let errors = check_macos_plan(&plan, &app, None, true, false).unwrap_err();
+    assert!(errors.iter().any(|e| e
+        .message
+        .contains("app.spotlight needs a standalone Mac app")));
+}
+
+#[test]
+fn development_refuses_view_timelines() {
+    let plan = contract::compile(
+        r#"keyframes fade:
+  from opacity=0
+  to opacity=1
+component App:
+  view:
+    text "Good" animation="fade 1s linear both" animation-timeline="view()"
+"#,
+    )
+    .unwrap();
+    let errors = development(&plan).unwrap_err();
+    assert!(errors.iter().any(|r| {
+        r.key.as_deref() == Some("value.style.animation_timeline")
+            && r.guidance
+                .as_deref()
+                .is_some_and(|s| s.contains("-exact-drag-timeline"))
+    }));
+}

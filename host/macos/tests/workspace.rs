@@ -105,7 +105,9 @@ fn seeded_document_needs_swift_and_links_only_when_declared() {
     assert!(swift.contains("func installMacDocuments() {}"));
     assert!(!swift.contains("macModulesSettled") && !swift.contains("NSDocument.save"));
     assert!(!header.contains("exact_app_modules_settled"));
-    let (_, swift) = emit_links(&select_for_plan(&plan, &document(lesson()).unwrap(), true));
+    let selected = select_for_plan(&plan, &document(lesson()).unwrap(), true);
+    assert!(selected.multi_window);
+    let (_, swift) = emit_links(&selected);
     assert!(swift.contains("#selector(NSDocument.saveAs(_:))"));
 }
 
@@ -123,14 +125,20 @@ fn window_flags_are_independent_and_opt_in() {
         json!({"keepRunning":false, "compactToolbar":false, "hiddenTitle":false}),
         json!({"keepRunning":true}),
         json!({"hiddenTitle":true}),
+        json!({"trafficLights":false}),
+        json!({"trafficLights":false,"hiddenTitle":true}),
+        json!({"trafficLights":true}),
         json!({"background":{"light":"#ff0011","dark":"#02040a"}}),
         json!({"compactToolbar":true}),
         json!({"keepRunning":true, "compactToolbar":true}),
     ] {
         let config = parse(&window).unwrap();
+        let hidden = window["trafficLights"] == false;
+        assert_eq!(config.window.traffic_lights, !hidden);
         let keep = window["keepRunning"] == true;
         assert_eq!(config.window.keep_running, keep);
         let xml = render_info_plist(&config).unwrap();
+        assert_eq!(xml.contains("<key>trafficLights</key><false/>"), hidden);
         for key in ["keepRunning", "compactToolbar", "hiddenTitle"] {
             let tag = format!("<key>{key}</key>");
             assert_eq!(xml.contains(&tag), window[key] == true);
@@ -141,7 +149,9 @@ fn window_flags_are_independent_and_opt_in() {
         );
         let (_, links) = emit_links(&select_for_plan(&plan, &config, true));
         assert_eq!(links.contains("applicationShouldHandleReopen"), keep);
+        assert_eq!(links.contains("scheme.display |="), hidden);
         for (flag, enabled) in [
+            ("macosCanHideButtons", hidden),
             ("macosHasHiddenTitle", window["hiddenTitle"] == true),
             (
                 "macosHasWindowBackground",
@@ -177,11 +187,82 @@ fn window_flags_are_independent_and_opt_in() {
             .unwrap_err()
             .contains("window.background.dark"));
     }
-    for key in ["keepRunning", "compactToolbar", "hiddenTitle"] {
+    for key in [
+        "keepRunning",
+        "compactToolbar",
+        "hiddenTitle",
+        "trafficLights",
+    ] {
         for bad in [json!(null), json!(1), json!("true")] {
             assert!(parse(&json!({(key):bad}))
                 .unwrap_err()
                 .contains(&format!("window.{key}")));
+        }
+    }
+}
+
+#[test]
+fn a_window_without_buttons_needs_a_drag_strip() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.json"),
+        r#"{"app":{"name":"Player","id":"org.example.player"},"host":{"macos":{"window":{"trafficLights":false}}}}"#).unwrap();
+    for strip in [
+        r#"row display="none" app-region="drag""#,
+        "if false:\n        row app-region=\"drag\"",
+        "button \"Play\" app-region=\"drag\"",
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    column:\n      {strip}\n"
+        ))
+        .unwrap();
+        assert!(
+            exact_macos::admit::check_macos_plan(&plan, dir.path(), None, false, false).is_err(),
+            "{strip}"
+        );
+    }
+    for (other, allowed) in [("text \"Clip\"", false), ("row app-region=\"drag\"", true)] {
+        let plan = contract::compile(&format!(
+            r#"routes nav:
+  home "/"
+  clip "/clip" window=new
+component App:
+  view:
+    main:
+      if top(nav).name == "clip":
+        row app-region="drag"
+      else:
+        {other}
+"#
+        ))
+        .unwrap();
+        let check = exact_macos::admit::check_macos_plan(&plan, dir.path(), None, false, false);
+        assert_eq!(check.is_ok(), allowed, "{check:?}");
+    }
+    let hidden = contract::compile(
+        r#"component App:
+  state playing = false
+  view:
+    column display="none":
+      if playing:
+        row app-region="drag"
+      else:
+        row app-region="drag"
+"#,
+    )
+    .unwrap();
+    assert!(exact_macos::admit::check_macos_plan(&hidden, dir.path(), None, false, false).is_err());
+    for region in ["", r#"app-region="no-drag""#, r#"app-region="drag""#] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    column {region}:\n      text \"Clip\"\n"
+        ))
+        .unwrap();
+        let check = exact_macos::admit::check_macos_plan(&plan, dir.path(), None, false, false);
+        if region == r#"app-region="drag""# {
+            check.unwrap();
+        } else {
+            assert!(check.unwrap_err()[0]
+                .message
+                .contains(r#"app-region="drag""#));
         }
     }
 }
@@ -198,6 +279,7 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
         (json!({}), false),
         (json!({"activationPolicy":"regular"}), false),
         (json!({"activationPolicy":"accessory"}), true),
+        (json!({"activationPolicy":"automatic"}), true),
     ] {
         let config = parse(policy, json!(["navigate-existing", "navigate-new"])).unwrap();
         assert_eq!(
@@ -216,6 +298,7 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
         assert!(parse(json!({"activationPolicy":"accessory"}), new.clone())
             .unwrap_err()
             .contains("manifest-accessory-documents"));
+        assert!(parse(json!({"activationPolicy":"automatic"}), new.clone()).is_ok());
         assert!(parse(json!({}), new).is_ok());
     }
 }
@@ -369,7 +452,6 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
                 || line.contains("func captureAppListRows(")
                 || line.contains("func setAppScrollActive(")
                 || line.contains("typealias ListPlacementRow")
-                || line.contains("typealias MacGeometryClip")
                 || line.contains("func macReadingOrder(")
                 || line.contains("func followAppNamedBoxes(")
                 || line.contains("func carryMacReveal(")
@@ -449,6 +531,8 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             &swipe[..swipe.find("\n}").unwrap() + 2],
             snap,
             &scroll_links,
+            // The clip only reports what this test does not read.
+            "typealias MacGeometryClip = NSClipView",
             include_str!("../swift/Scroll.swift"),
             include_str!("../swift/ScrollReports.swift"),
             include_str!("../swift/NoScrollDrag.swift"),
@@ -464,11 +548,17 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/GroupedLines.swift"),
             include_str!("../swift/DocumentMotion.swift"),
             include_str!("../../../apple/fonts/FaceOptionsStub.swift"),
-            // `Controls.swift` has the same private stub, and one file takes only one.
-            &include_str!("../swift/Applier.swift").replace(
-                "private func applyBoxEdges(_: some NSView, _: UInt32) {}\n",
-                "",
-            ),
+            // `Controls.swift` and `Hover.swift` have the same private stubs, and one file takes
+            // only one of each.
+            &include_str!("../swift/Applier.swift")
+                .replace(
+                    "private func applyBoxEdges(_: some NSView, _: UInt32) {}\n",
+                    "",
+                )
+                .replace(
+                    "private func hasHoverLook<T>(_: T, _: UInt32) -> Bool { false }\n",
+                    "",
+                ),
             include_str!("../swift/Hover.swift"),
             include_str!("../swift/Placement.swift"),
             include_str!("../swift/ViewRecycling.swift"),
@@ -807,4 +897,142 @@ fn route_divider_tracks_mouse_keyboard_and_accessibility() {
             "tests/RouteDividerTests.swift",
         ],
     );
+}
+
+fn reader() -> Value {
+    json!({
+        "app":{"id":"org.example.reader","name":"Reader"},
+        "file_handlers":[{"action":"/read","accept":{"application/epub+zip":[".epub"]}}],
+        "launch_handler":{"client_mode":"navigate-new"},
+        "grants":["fs.read doc:/"]
+    })
+}
+
+#[test]
+fn finder_viewer_keeps_the_workspace_editor_and_selects_windows() {
+    let plan = contract::compile(include_str!("package/routed/app.contract")).unwrap();
+    let mut input = reader();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.json"), input.to_string()).unwrap();
+    exact_macos::admit_plan(&plan, dir.path(), false).unwrap();
+    let config = MacosAppConfig::load(dir.path()).unwrap();
+    let select = |config| exact_macos::select::select_for_plan(&plan, config, true);
+    let selected = select(&config);
+    assert!(selected.multi_window && selected.mac_file_open);
+    let library = select(&MacosAppConfig::defaults_for("Library"));
+    assert!(!library.multi_window && !library.mac_file_open);
+    input["host"]["macos"]["workspace"] = workspace();
+    input["host"]["macos"]["document"] = lesson();
+    input["file_handlers"][0]["name"] = json!("Book & notes");
+    let xml = render_info_plist(&MacosAppConfig::parse_json(&input.to_string(), "reader").unwrap())
+        .unwrap();
+    assert_eq!(xml.matches("CFBundleDocumentTypes").count(), 1);
+    let entries = xml.split("</dict>").collect::<Vec<_>>();
+    let entry = |kind: &str| *entries.iter().find(|e| e.contains(kind)).unwrap();
+    let viewer = entry("org.idpf.epub-container");
+    assert!(viewer.contains("<string>Viewer</string>") && viewer.contains("Book &amp; notes"));
+    assert!(!viewer.contains("NSDocumentClass"));
+    assert!(viewer.contains("<string>/read</string>"));
+    let editor = entry("ExactTextDocument");
+    assert!(
+        editor.contains("<string>Editor</string>")
+            && editor.contains("public.plain-text")
+            && editor.contains("net.daringfireball.markdown")
+    );
+    assert!(xml.contains("org.example.lesson.document"));
+}
+
+#[test]
+fn seeded_finder_viewer_requires_one_local_destination_per_type() {
+    let plan = contract::compile(include_str!("package/routed/app.contract")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let refuse = |input: Value, origin, reason: &str| {
+        std::fs::write(dir.path().join("app.json"), input.to_string()).unwrap();
+        let errors = exact_macos::admit_plan(&plan, dir.path(), origin).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|r| r.key.as_deref() == Some("file_handlers") && r.message.contains(reason)),
+            "{input}: {errors:?}"
+        );
+    };
+    refuse(reader(), true, "standalone");
+    for action in [
+        "read",
+        "//read",
+        "/missing",
+        "/read/",
+        "/read?book=1",
+        "/read#page",
+        "file:///read",
+    ] {
+        let mut input = reader();
+        input["file_handlers"][0]["action"] = json!(action);
+        refuse(input, false, "action");
+    }
+    for (key, bad, reason) in [
+        (
+            "grants",
+            json!(["fs.write doc:/", "fs.read app:/tmp"]),
+            "fs.read doc:/",
+        ),
+        (
+            "launch_handler",
+            json!({"client_mode":["auto","navigate-new"]}),
+            "navigate-new",
+        ),
+        (
+            "file_handlers",
+            json!([reader()["file_handlers"][0], reader()["file_handlers"][0]]),
+            "epub",
+        ),
+        (
+            "host",
+            json!({"macos":{"document":{"name":"Book","type":"org.example.book","extension":"EPUB"}}}),
+            "document",
+        ),
+    ] {
+        let mut input = reader();
+        input[key] = bad;
+        refuse(input, false, reason);
+    }
+    for accept in [
+        json!({}),
+        json!({"application/epub+zip":[".txt"]}),
+        json!({"*/*":[".epub"]}),
+        json!({"application/epub+zip":[".epub",".zip"]}),
+    ] {
+        let mut input = reader();
+        input["file_handlers"][0]["accept"] = accept;
+        refuse(input, false, "accept");
+    }
+    let mut input = reader();
+    input["host"]["macos"]["workspace"] = workspace();
+    input["file_handlers"][0]["accept"] = json!({"text/plain":[".txt"]});
+    refuse(input, false, "workspace");
+}
+
+#[test]
+fn package_types_have_distinct_identifiers_and_extensions() {
+    let book = json!({"name":"Book","type":"org.example.book","extension":"book"});
+    let config = document(json!([lesson(), book])).unwrap();
+    let xml = render_info_plist(&config).unwrap();
+    assert_eq!(
+        xml.matches("<key>UTExportedTypeDeclarations</key>").count(),
+        1
+    );
+    assert_eq!(xml.matches("<key>UTTypeIdentifier</key>").count(), 2);
+    for kind in [lesson(), book.clone()] {
+        for key in ["type", "extension"] {
+            assert!(xml.contains(&format!("<string>{}</string>", kind[key].as_str().unwrap())));
+        }
+    }
+    for key in ["type", "extension"] {
+        let mut other = book.clone();
+        other[key] = json!(lesson()[key].as_str().unwrap().to_uppercase());
+        assert!(document(json!([lesson(), other]))
+            .unwrap_err()
+            .contains(key));
+    }
+    assert!(document(json!([])).is_err());
 }

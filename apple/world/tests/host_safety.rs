@@ -564,3 +564,40 @@ fn five_contacts_on_one_world() {
     assert!(full && !overflow && reused && released);
     assert_eq!((began, ended), ([true; 5], [true; 5]));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn world_drawables_follow_the_visible_bounds_until_rotation_ends() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let view = include_str!("../swift/WorldView.swift");
+    let fields = &view[view.find("  private var lastDrawableSize").unwrap()
+        ..view.find("  override init(frame:").unwrap()];
+    let layout = &view[view.find("  override func layoutSubviews()").unwrap()
+        ..view
+            .find("  override func safeAreaInsetsDidChange()")
+            .unwrap()];
+    let mount = view.split_once("  func mountIfNeeded()").unwrap().1;
+    let prepare =
+        &mount[mount.find("    guard handle").unwrap()..mount.find("    let wake =").unwrap()];
+    let probe = include_str!("swift/WorldResize.swift")
+        .replace("    // Prepare drawable", prepare)
+        .replace("  // WorldView layout", &format!("{fields}{layout}"))
+        .replace(
+            "var pictureScale: CGFloat { 1 }",
+            "var pictureScale: CGFloat { ratio }",
+        );
+    let mut swift = Command::new("xcrun")
+        .args(["swift", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    swift
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(probe.as_bytes())
+        .unwrap();
+    assert!(swift.wait().unwrap().success());
+}

@@ -118,7 +118,8 @@ pub struct DialogTailRow {
     pub open: bool,
     #[cfg(any(exact_popovers, not(exact_core_product)))]
     pub popover: bool,
-    /// For a popover with a `position-anchor`: its box, the button that opened it and its area.
+    /// For a popover with a `position-anchor` or a `position-area`: the box that it names, the
+    /// button that opened it and its area.
     /// A box or button that is gone is zero, or [`HOLD`] for a box that leaves with its popover.
     /// For a menu that a finger asked for: `POINT` and two coordinates.
     #[cfg(exact_popover_anchor)]
@@ -137,6 +138,9 @@ pub struct DialogTailRow {
     /// whose row leaves them out.
     #[cfg(any(exact_route_sheets, not(exact_core_product)))]
     pub asked: [u32; 2],
+    /// The stops that a route sheet offers now, a bit for each of `detents`. Zero is all of them.
+    #[cfg(any(exact_sheet_stops, not(exact_core_product)))]
+    pub offered: u32,
     /// Whether a stop as tall as the window reaches the top of the screen.
     #[cfg(any(exact_full_size_sheets, not(exact_core_product)))]
     pub full_size: bool,
@@ -630,6 +634,8 @@ fn build_dialog_tail(
             root: 0,
             #[cfg(any(exact_route_sheets, not(exact_core_product)))]
             asked: [0; 2],
+            #[cfg(any(exact_sheet_stops, not(exact_core_product)))]
+            offered: 0,
             #[cfg(any(exact_full_size_sheets, not(exact_core_product)))]
             full_size: false,
             title,
@@ -725,6 +731,10 @@ pub(crate) fn encode_dialog_tail(
             for word in row.asked.iter().filter(|_| row.root != 0) {
                 buf.extend_from_slice(&word.to_le_bytes());
             }
+            #[cfg(any(exact_sheet_stops, not(exact_core_product)))]
+            if row.root != 0 {
+                buf.extend_from_slice(&row.offered.to_le_bytes());
+            }
         }
         #[cfg(exact_popover_anchor)]
         for word in row.place.iter().flatten() {
@@ -808,6 +818,11 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
             asked: match root {
                 0 => [0; 2],
                 _ => [row.u32().ok()?, row.u32().ok()?],
+            },
+            #[cfg(any(exact_sheet_stops, not(exact_core_product)))]
+            offered: match root {
+                0 => 0,
+                _ => row.u32().ok()?,
             },
             #[cfg(any(exact_full_size_sheets, not(exact_core_product)))]
             full_size: panel & 16 != 0,
@@ -916,6 +931,21 @@ impl crate::Session {
         };
         self.dialogs.open.contains(&(node, generation))
             && self.engine.update_owner(owner, Some(sample)) == Verdict::Accepted
+    }
+
+    /// Take where the windows of the open sheets and popovers stand, from the back: a node, its
+    /// generation and its corner in the page for each.
+    #[cfg(any(exact_point_reads, not(exact_core_product)))]
+    pub fn show_layers(&mut self, rows: &[u8]) {
+        let layers = rows.chunks_exact(16).map(|row| {
+            let word = |i: usize| u32::from_le_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]]);
+            exact_core_engine::ShownLayer {
+                node: word(0),
+                generation: word(4),
+                at: [word(8), word(12)].map(f32::from_bits),
+            }
+        });
+        crate::core_engine::core(&mut self.engine).show_layers(layers.collect());
     }
 
     pub(crate) fn sync_presented_dialogs_to_engine(&mut self, closed: &[(u32, u32)]) {

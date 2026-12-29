@@ -1010,6 +1010,13 @@ fn open_text_lengths_subscribe_only_when_a_body_unit_can_arrive() {
             required,
             "spacing {expression}"
         );
+        let offset = source.replace("line-height", "text-underline-offset");
+        let links = exact_core_link::emit_android(&contract::compile(&offset).unwrap()).unwrap();
+        assert_eq!(
+            links.contains("BODY_READERS"),
+            required,
+            "offset {expression}"
+        );
     }
 }
 
@@ -1133,6 +1140,7 @@ fn custom_font_stacks_write_escaped_names_and_faces_into_one_buffer() {
         weight: [300, 700],
         stretch: [1000, 1000],
         italic: true,
+        optical: [0, 0],
     };
     let family = b.font_family("A\"B", &[face]);
     b.font_stack(&[(Family, Some(family)), (Serif, None)]);

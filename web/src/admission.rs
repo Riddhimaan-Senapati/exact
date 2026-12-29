@@ -12,6 +12,50 @@ use crate::{
     provenance,
 };
 
+/// Check the browser test hint against the compiled app, without publishing routes.
+pub fn test_sources_build(app: &Path, plan: &exact_plan::Plan, map: &contract::SourceMap) -> bool {
+    use crate::app_data::{self, Input};
+
+    let Some((manifest, _)) = map.admitted_manifest() else {
+        return false;
+    };
+    if !manifest.declared || !app.join("app.ts").is_file() {
+        return false;
+    }
+    let Ok(root) = app.canonicalize() else {
+        return false;
+    };
+    let mut resolve = |path: &Path| path.canonicalize();
+    let mut compiled = plan.clone();
+    let manifest = &manifest.json;
+    match app_data::specialize(
+        &mut compiled,
+        map,
+        &root,
+        manifest,
+        true,
+        &mut resolve,
+        None,
+    ) {
+        Ok(Some(Input::TypeScript(inputs, module))) => {
+            // Local imports have already been checked against their generated interfaces.
+            module.local_imports
+                || matches!(app_data::types::check(&root, plan, map, &inputs), Ok(None))
+        }
+        Ok(Some(Input::Owned(_))) => crate::modules::Modules::init(
+            manifest,
+            &mut Plan::new(&compiled),
+            map,
+            &root,
+            &mut Default::default(),
+            &mut Default::default(),
+            &mut resolve,
+        )
+        .is_ok(),
+        _ => false,
+    }
+}
+
 /// Check a saved or unsaved Contract entry with the web publisher.
 pub fn check_source(entry: &Path, source: &str) -> Vec<Diagnostic> {
     let mut session = contract::CompileSession::new();
@@ -22,11 +66,20 @@ pub fn check_source(entry: &Path, source: &str) -> Vec<Diagnostic> {
 /// Run web admission against the editor's entry and imported buffers. The development page keeps
 /// parts that a release leaves out, so it can refuse an app that a release accepts.
 pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Vec<Diagnostic> {
+    check_session_with_jobs(entry, session, &Default::default())
+}
+
+/// Limit concurrent work for both checks, counting the caller.
+pub fn check_session_with_jobs(
+    entry: &Path,
+    session: &mut contract::CompileSession,
+    jobs: &crate::CheckJobs,
+) -> Vec<Diagnostic> {
     let refused = |finding: &Diagnostic| finding.severity == exact_diag::Severity::Error;
-    let mut findings = check_build(entry, session, false);
+    let mut findings = check_build(entry, session, false, jobs);
     if !findings.iter().any(refused) {
         findings.extend(
-            check_build(entry, session, true)
+            check_build(entry, session, true, jobs)
                 .into_iter()
                 .filter(refused),
         );
@@ -38,6 +91,7 @@ fn check_build(
     entry: &Path,
     session: &mut contract::CompileSession,
     development: bool,
+    jobs: &crate::CheckJobs,
 ) -> Vec<Diagnostic> {
     let app = entry.parent().unwrap_or(Path::new("."));
     // The publisher uses a canonical root. The overlay itself may not exist on disk.
@@ -61,6 +115,7 @@ fn check_build(
     };
     let mut census = crate::census::Census::default();
     census.check_only = true;
+    census.jobs = jobs.clone();
     let mut findings = match crate::prepare_checked(&options, &mut census, Some(&compiled)) {
         Err(errors) => errors,
         Ok(prepared) => prepared
@@ -81,6 +136,10 @@ fn check_build(
         let message = "`multiTouchWorlds` in app.json has no effect on web. Set `multiTouch: true` in the game's page.mjs for the web.";
         let warning = Diagnostic::new(exact_diag::ids::CHECK_WARNING, message);
         findings.push(warning.actual("multiTouchWorlds"));
+    }
+    let refused = |finding: &Diagnostic| finding.severity == exact_diag::Severity::Error;
+    if !findings.iter().any(refused) {
+        findings.extend(inert_notes(&compiled.0, &compiled.1, &root));
     }
     if findings.is_empty() {
         return findings;
@@ -109,6 +168,25 @@ fn check_build(
         }
     }
     findings
+}
+
+/// The elements whose native scroll drag handlers the page leaves out.
+fn inert_notes(plan: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Vec<Diagnostic> {
+    let mut notes = Vec::new();
+    for (site, node) in plan.nodes.iter().enumerate() {
+        let handlers = &plan.handlers[node.handlers.start as usize..][..node.handlers.len as usize];
+        for h in handlers {
+            let message = match h.event {
+                exact_plan::EventKind::Scrolldragstart => "The web does not send `scrolldragstart`, so this action never runs there. Use `scroll` for movement and `scrollend` when it stops. Only Android, standalone iOS apps and macOS report the start of a drag.",
+                exact_plan::EventKind::Scrolldragend => "The web does not send `scrolldragend`, so this action never runs there. Use `scrollend` when movement stops, including momentum. Only Android, standalone iOS apps and macOS report release or cancellation.",
+                _ => continue,
+            };
+            let mut note = Diagnostic::new(exact_diag::ids::CHECK_WARNING, message);
+            note.range = crate::provenance::range(map, site, app).ok();
+            notes.push(note);
+        }
+    }
+    notes
 }
 
 enum Source<'a> {
@@ -149,7 +227,6 @@ pub(crate) fn snapshot_data(
             continue;
         }
         for binding in crate::plan::bindings(plan, &node).filter(props::dataset) {
-            let scope = crate::expr::Scope::at_arm(plan, node.arm);
             let diagnostic = |why: String| {
                 let mut diagnostic = refusal(
                     STATIC,
@@ -160,7 +237,7 @@ pub(crate) fn snapshot_data(
                 Box::new(diagnostic)
             };
             let words =
-                crate::expr::dataset::snapshot_words(plan, binding.expr, scope).map_err(|why| {
+                crate::expr::dataset::snapshot_words(plan, binding.expr).map_err(|why| {
                     diagnostic(format!(
                         "Data attributes on snapshot route {route:?}: {why}"
                     ))
@@ -239,6 +316,7 @@ fn authored_nodes(
     use crate::plan::{first_prop, scalar_literal};
     use crate::projection::props;
     use exact_kernel_style::{NodeType, PropId};
+    let ids = crate::expr::Scope::proof_scan();
     for (site, node) in plan.view_nodes() {
         if exact_core_plan::native_tables::is_audio(plan, &node) {
             for (id, name) in [
@@ -255,6 +333,18 @@ fn authored_nodes(
                         provenance::binding(map, site, &binding, app).map(|(_, range)| range);
                     census.record_refusal(format!("node:{site}:{name}"), diagnostic);
                 }
+            }
+        }
+        if let Some(binding) = first_prop(plan, &node, PropId::NavigationDetent) {
+            if !exact_core_plan::native_tables::names_known_stops(plan, &node, &binding) {
+                let mut diagnostic = refusal(
+                    STATIC,
+                    "`navigationDetent` names a height that the sheet’s route does not declare.",
+                    "In every branch, name one or more heights of the route’s `detents`, spelled as there and each once",
+                );
+                diagnostic.range =
+                    provenance::binding(map, site, &binding, app).map(|(_, range)| range);
+                census.record_refusal(format!("node:{site}:navigationDetent"), diagnostic);
             }
         }
         if node.node_type == NodeType::TextInput as u8 {
@@ -301,7 +391,7 @@ fn authored_nodes(
         for index in node.bindings.iter() {
             let binding = plan.binding(index);
             if crate::grouped::is_prop(&binding, PropId::Id)
-                && props::idref::reserved_alert_id(plan, site, binding.expr)
+                && props::idref::reserved_alert_id(plan, &ids, node.arm, binding.expr)
             {
                 census.record_refusal(
                     format!("binding:{}", index.0),

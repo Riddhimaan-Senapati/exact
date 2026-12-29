@@ -8,8 +8,14 @@ mod shared;
 const LEADING_TITLES: bool = cfg!(any(not(exact_core_product), exact_leading_titles))
     && !cfg!(any(exact_host_appkit, exact_android_canvas));
 
+const TITLE_BUTTON: u32 = 1 << 26;
+
 const TITLE_SEGMENTS: bool =
     cfg!(any(not(exact_core_product), exact_title_segments)) && !cfg!(exact_android_canvas);
+
+/// AppKit's sheets have no stops for a page to choose among.
+const SHEET_STOPS: bool =
+    cfg!(any(not(exact_core_product), exact_sheet_stops)) && !cfg!(exact_host_appkit);
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct NavProps {
@@ -25,6 +31,14 @@ pub(crate) struct NavProps {
     readout_kind: bool,
     leading_title: bool,
     symbol: Option<String>,
+}
+
+impl NavProps {
+    /// Outside the subtrees read by native bars, disabled affects only the control.
+    pub(crate) fn keep_disabled(&mut self, shown: &Self) {
+        self.disabled = shown.disabled;
+        self.facts = (self.facts & !fact::DISABLED) | (shown.facts & fact::DISABLED);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -89,6 +103,7 @@ fn node_in_subtree(
 
 struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
 impl Tree for RouteTree<'_> {
+    const TITLE_GROUPS: bool = crate::bar::TITLE_GROUPS;
     type Node = u32;
     fn facts(&self, id: u32) -> u32 {
         let node = &self.0[&id];
@@ -128,7 +143,7 @@ impl crate::publication::Projection {
     ) -> Result<(), String> {
         let reader = core.reader();
         let backs = if let Some(nav) = with_bar::<SELECT, _>(self.nav.as_mut()) {
-            nav.publish(&reader, numbers, &mut self.tables.sides, pushed, plan)?
+            nav.publish(core, &reader, numbers, &mut self.tables.sides, pushed, plan)?
         } else {
             Vec::new()
         };
@@ -185,6 +200,13 @@ impl Navigation {
             bar_flags,
             facts,
         } = crate::bar::read(row, site, plan)?;
+        let facts = if TITLE_EDITOR && node_type == NodeType::TextInput && props_read.carried().is_some_and(|c| {
+            matches!(c.get(PropId::ToolbarPlacement as u16), Some(Value::Str(s)) if *s == "title")
+        }) {
+            facts | fact::TITLE_FIELD
+        } else {
+            facts
+        };
         let symbol = owned(StringProperty::ImageSource)?.and_then(|src| {
             src.strip_prefix("symbol:")
                 .map(|rest| exact_schema::apple_symbol_name(rest).to_owned())
@@ -220,8 +242,8 @@ impl Navigation {
             None
         };
         let scrolls = matches!(node_type, NodeType::ScrollView | NodeType::List);
-        let implicit_background =
-            (route.is_some() || (scrolls && name.is_some())) && site.implicit_background(plan);
+        let implicit_background = (route.is_some() || (scrolls && name.is_some()))
+            && site.implicit_background(plan, route.is_some());
         Ok(NavUpdate {
             props: NavProps {
                 facts,
@@ -236,7 +258,9 @@ impl Navigation {
                 scrolls,
                 leading_title,
                 implicit_background,
-                disabled,
+                disabled: disabled
+                    || TITLE_EDITOR && facts & fact::TITLE_FIELD != 0
+                        && props_read.flag(PropId::Editable as u16) == Some(false),
                 readout_kind: matches!(node_type, NodeType::Text | NodeType::Image)
                     || (node_type == NodeType::Control && site.control(plan) == Some("progress")),
                 symbol,
@@ -357,6 +381,7 @@ impl Navigation {
 
     pub(super) fn publish(
         &mut self,
+        core: &exact_core::CoreSession,
         reader: &ReaderProjection,
         numbers: &NodeNumbers,
         sides: &mut Sides,
@@ -466,6 +491,7 @@ impl Navigation {
             } else if LEADING_TITLES
                 // The segments take the title's place.
                 && !(TITLE_SEGMENTS && shape.as_ref().is_some_and(|s| s.segments.is_some()))
+                && shape.as_ref().is_none_or(|s| s.title_group.is_none())
                 && heading.is_some_and(|h| self.nodes[&h].props.leading_title)
             {
                 2
@@ -477,9 +503,17 @@ impl Navigation {
                 .and_then(|slot| reader.get(slot)?.layout)
                 .filter(|l| l.text.own_weight())
                 .map_or(0, |l| u32::from(l.text.start.weight));
+            let editor = heading
+                .filter(|h| TITLE_EDITOR && self.nodes[h].props.facts & fact::TITLE_FIELD != 0);
             let title = heading
                 .and_then(|h| sides.texts.get(&u64::from(h)))
-                .map(|(_, s)| exact_text::whitespace::collapse_normal(s))
+                .map(|(_, s)| {
+                    if editor.is_some() {
+                        s.as_str().into()
+                    } else {
+                        exact_text::whitespace::collapse_normal(s)
+                    }
+                })
                 .filter(|collapsed| !collapsed.is_empty())
                 .map_or_else(String::new, |collapsed| collapsed.into_owned());
             if header != 0 && bar != Bar::Hidden as u32 {
@@ -489,6 +523,15 @@ impl Navigation {
                 if let Some(shape) = &shape {
                     // A field keeps its own value, traits and input target. The bar row
                     // identifies the one header whose cover the native editor can cross.
+                    if let Some(id) = editor {
+                        let flags =
+                            TITLE_FIELD_FLAG | (u32::from(self.nodes[&id].props.disabled) << 1);
+                        insert(
+                            sides,
+                            ChromeItem::new(id, r.node, header, 0, flags, 0),
+                            encode_chrome_spec("", "", ""),
+                        );
+                    }
                     if let Some(id) = shape.search {
                         let disabled = self.nodes[&id].props.disabled;
                         let (flags, results, watched) =
@@ -512,8 +555,24 @@ impl Navigation {
                     if let Some(list) = shape.segments.filter(|_| TITLE_SEGMENTS) {
                         self.publish_segments(sides, list, r.node, header);
                     }
-                    for (ids, flags) in [(&shape.leading, 0), (&shape.trailing, 1)] {
+                    let title = shape
+                        .title_group
+                        .filter(|_| crate::bar::TITLE_GROUPS)
+                        .map(|group| (self.nodes[&group].children.as_slice(), TITLE_BUTTON));
+                    for (ids, flags) in [
+                        (shape.leading.as_slice(), 0),
+                        (shape.trailing.as_slice(), 1),
+                    ]
+                    .into_iter()
+                    .chain(title)
+                    {
                         for (ordinal, &id) in ids.iter().enumerate() {
+                            if crate::bar::TITLE_GROUPS
+                                && flags == TITLE_BUTTON
+                                && !shape.items.contains(&id)
+                            {
+                                continue;
+                            }
                             if let Some((mut item, spec)) =
                                 self.bar_item(sides, id, r.node, header, ordinal, flags)
                             {
@@ -531,6 +590,10 @@ impl Navigation {
                     }
                 }
             }
+            #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_bar_placement)))]
+            if !self.drawn_bars {
+                self.publish_window_commands(reader, numbers, sides, r.node);
+            }
             if page && !self.drawn_bars {
                 let search =
                     bar != Bar::Hidden as u32 && shape.as_ref().is_none_or(|s| s.search.is_none());
@@ -540,7 +603,8 @@ impl Navigation {
                 if r.key
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
-                        entry.node == r.node && self.column_routes.contains(&entry.route)
+                        entry.node == r.node
+                            && (entry.modal_group != 0 || self.column_routes.contains(&entry.route))
                     })
                 {
                     let implicit = |id| {
@@ -554,7 +618,7 @@ impl Navigation {
                 } else {
                     0
                 };
-            let mut grabber = 0;
+            let (mut grabber, mut available) = (0, 0);
             let (selected, serial) = r
                 .key
                 .and_then(|key| {
@@ -571,6 +635,18 @@ impl Navigation {
                         grabber = word
                             .with_str(exact_core_plan::native_tables::grabber)
                             .unwrap_or_default();
+                    }
+                    if SHEET_STOPS {
+                        if let Some(Value::Str(words)) = props.get(PropId::NavigationDetent as u16)
+                        {
+                            let page_owned = core
+                                .declaration(row.id)
+                                .and_then(|id| plan.nodes.get(id as usize))
+                                .is_some_and(|n| exact_core_plan::native_tables::owns_page_stops(plan, &n));
+                            if !page_owned {
+                                available = words.with_str(|words| plan.sheet_stop_set(route, words));
+                            }
+                        }
                     }
                     // UIKit places its sheets itself and compares the whole word.
                     #[cfg(all(
@@ -625,6 +701,12 @@ impl Navigation {
                     selected,
                     serial,
                     grabber,
+                    #[cfg(any(
+                        exact_sheet_stops,
+                        not(exact_core_product),
+                        not(any(target_os = "ios", target_os = "android"))
+                    ))]
+                    available,
                 ),
                 title,
             );
@@ -655,11 +737,16 @@ impl Navigation {
         let is =
             |id: PropId, word| matches!(props.get(id as u16), Some(Value::Str(s)) if *s == word);
         let stacked = u32::from(is(PropId::SearchBarPlacement, "stacked")) << 16;
+        let keep_bar = matches!(
+            props.get(PropId::HidesNavigationBar as u16),
+            Some(Value::Bool(false))
+        );
         // The resolved field hints alone cannot distinguish inputmode="search"
         // from the implicit keyboard of an ordinary search input.
         let authored = |id: PropId| u32::from(matches!(props.get(id as u16), Some(Value::Str(_))));
         let flags = sticky
             | stacked
+            | (u32::from(keep_bar) << 27)
             | (authored(PropId::InputMode) << 3)
             | (authored(PropId::Autocorrect) << 4);
         if !is(PropId::SearchResultsPlacement, "detail") {

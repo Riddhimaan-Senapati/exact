@@ -2,7 +2,7 @@
 use crate::{reads, record::Record, Http, HttpAnswer};
 use exact_core_engine::{Capability, HttpOwner};
 use exact_engine_api::{Reply, Ticket, Work};
-use exact_linux_api::{http_origin, read_url};
+use exact_linux_api::{http_origin, loopback_client, read_url, LOOPBACK_CLIENT_HEADER};
 use exact_plan::Plan;
 use serde_json::{json, Value};
 use std::{
@@ -93,13 +93,23 @@ impl Drop for Attempt {
 }
 
 fn valid(work: &Work<Capability>) -> bool {
+    if work.capability.picture.is_some() {
+        return work.url.len() <= 8192 && reads::pictures::sendable(work);
+    }
     let mut accept = false;
     let mut content = false;
+    let mut client = false;
     for (key, value) in &work.headers {
         let flag = if key.eq_ignore_ascii_case("accept") {
             &mut accept
         } else if key.eq_ignore_ascii_case("content-type") {
             &mut content
+        } else if key.eq_ignore_ascii_case(LOOPBACK_CLIENT_HEADER)
+            && !client
+            && loopback_client(&work.url, value)
+        {
+            client = true;
+            continue;
         } else {
             return false;
         };
@@ -377,8 +387,15 @@ impl Http for Sends {
         self.service.reads.image(url, answer)
     }
 
+    fn pictures(&self) -> Option<&Arc<reads::SourcePictures>> {
+        self.service.reads.pictures()
+    }
+
     fn submit(&mut self, work: &Work<Capability>, answer: HttpAnswer) {
-        if self.queue.len() >= 32 || !valid(work) {
+        // Pictures go on to a queue of their own at the next dispatch.
+        let picture = |work: &Work<Capability>| work.capability.picture.is_some();
+        let waiting = self.queue.iter().filter(|r| !picture(&r.work)).count();
+        if (waiting >= 32 && !picture(work)) || !valid(work) {
             return answer.give(reads::refused("request outside the submission budget"));
         }
         let generation = self.service.writer.lock().ok().and_then(|w| w.generation());
@@ -437,10 +454,14 @@ impl Http for Sends {
                 request.answer.give(reads::refused("unbound HTTP source"));
             } else if (!write || cfg!(feature = "web-writes")) && work.method == "GET" {
                 self.service.reads.submit(work, request.answer);
-            } else if !write && work.method == "POST" && work.cacheable {
-                self.service
-                    .reads
-                    .post_json(request.work.url, request.work.body, request.answer);
+            } else if !write && work.method == "POST" {
+                let client = reads::client(work).map(str::to_owned);
+                self.service.reads.post_json(
+                    request.work.url,
+                    request.work.body,
+                    client,
+                    request.answer,
+                );
             } else if !write || !matches!(work.method.as_str(), "POST" | "PATCH") || work.cacheable
             {
                 request

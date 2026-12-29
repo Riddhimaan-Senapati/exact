@@ -9,10 +9,7 @@ use exact_apple_stamp::classify::{
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
 use exact_core_link::{self as link, PaintGap, COMPUTED, FILTER_VALUE};
-use exact_core_plan::{
-    hosts_spinbutton, unkept_date_step, AdmissionSite, BindingKey, DATE_STEP_REASON,
-    DATE_STEP_REPAIR,
-};
+use exact_core_plan::{hosts_spinbutton, AdmissionSite, BindingKey};
 use exact_diag::Range;
 use exact_module_schema::local as modules;
 use exact_plan::{BindingsRow, NodesId, NodesRow, Plan};
@@ -52,6 +49,7 @@ pub(crate) const STANDALONE_BUILD: &str =
     "On a Mac with an Exact checkout, `exact dev ios` builds that app and opens it.";
 
 const SCROLL_HINT: &str = "This host cannot drive keyframes from a scroll offset. Remove the scroll timeline to use timed keyframes, or target iOS.";
+pub const VIEW_TIMELINE_HINT: &str = "Remove the view timeline and its animation. Use a `scroll` handler to update the style or set a static style.";
 const TIMELINE_HINT: &str = "This host cannot drive keyframes from a scroll offset or a drag. Remove the timeline declarations to use timed keyframes, or target iOS.";
 
 const ROTATION_HINT: &str = "Use one `rotate` declaration with a finite number of degrees, a literal angle or a choice between literal angles. On macOS and on iOS gesture nodes, rotate around the z axis. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. Move nonzero rotations off the transformDragFor handle and its ancestors.";
@@ -68,11 +66,16 @@ pub const TEXT_FIT_HINT: &str = r#"Put `text-fit` on a `text` without `markup`. 
 /// Maps well-known refused admission keys to concrete author guidance (`LLP 1258.003` D4.3).
 pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
     for (key, hint) in [
-        ("value.style.animation_timeline", r#"On iOS, use `animation-timeline="view()"` without insets to follow the animated view, or give the scroller a name with `scroll-timeline="--feed y"` and use `animation-timeline="--feed"` on the animated view. On Android, an animation can follow only a drag, which `-exact-drag-timeline` names."#),
+        ("command.canOpenURL", "Check the link in a standalone iOS app or offer a web link here."),
+        ("command.openURL.reply", "Use openURL(url, id) in a standalone iOS app or offer a web link here."),
+        ("value.style.animation_timeline", r#"On iOS, use `animation-timeline="view()"` to follow the animated view. For insets, use `view-timeline="--card" view-timeline-inset="10%" animation-timeline="--card"`. To follow a scroller, put `scroll-timeline="--feed y"` on it and `animation-timeline="--feed"` on the animated view. On Android, an animation can follow only a drag, which `-exact-drag-timeline` names."#),
         ("style.animation_timeline", TIMELINE_HINT),
         ("style.animation_range", TIMELINE_HINT),
         ("style.scroll_timeline_name", SCROLL_HINT),
         ("style.scroll_timeline_axis", SCROLL_HINT),
+        ("style.view_timeline_name", VIEW_TIMELINE_HINT),
+        ("style.view_timeline_axis", VIEW_TIMELINE_HINT),
+        ("style.view_timeline_inset", VIEW_TIMELINE_HINT),
         ("style.timeline_scope", TIMELINE_HINT),
         ("style.drag_timeline", TIMELINE_HINT),
         ("value.style.transition", TRANSITION_HINT),
@@ -84,7 +87,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.shadow_clip", "UIKit clips drop-shadow() and text-shadow when overflow is hidden or clip. Keep overflow visible or put the shadow on an element around it."),
         ("value.style.fit", TEXT_FIT_HINT),
         (FILTER_VALUE, link::UIKIT_FILTER_REPAIR),
-        ("value.style.background_image", r#"Use one to four literal linear or radial gradients on a view, with percentage stops, as in background-image="linear-gradient(white, black)"."#),
+        ("value.style.background_image", r#"Use one to four literal gradients on a view, as in background-image="linear-gradient(white, black)". Keep stops within 16777216px of the start. On Android, use only linear and radial gradients with percentage stops."#),
         ("value.style.text_shadow", "Apply `text-shadow` to a single text label. Use `drop-shadow()` on a container."),
         ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a `textarea`, or on an `input` with `-exact-text-axis=\"vertical\"`. Give it `value` and an `input` handler that updates it, or use fixed sizing"),
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
@@ -108,8 +111,8 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("handlers.scrolldragend-target", "attach `scrolldragend=` to a `scroll` or `list`"),
         ("handlers.scrolldragstart-target", "attach `scrolldragstart=` to a `scroll` or `list`"),
         ("handlers.drop-target", "Add `dropAccept` with one type of your app, such as `x-exact/card`. A bare `drop` takes files on the web and local items on iOS. On standalone iOS and macOS views, use `dropAccept=\"x-exact/file\"` for any file or a filter such as `text/csv,.csv`."),
-        ("handlers.dragend-event", "Take no `DragEvent` in this action. On Linux it carries `dropEffect`. Here, let the `drop` action record what happened."),
-        ("value.prop.dataTransfer", "Only Linux keeps a dragged item inside the app. Add `text` to `DataTransfer` and remove `effectAllowed` for a copy that other apps can also take, or offer a Move button here."),
+        ("handlers.dragend-event", "Take no `DragEvent` in this action. On iOS, macOS and Linux it carries `dropEffect`. Here, let the `drop` action record what happened."),
+        ("value.prop.dataTransfer", "Only iOS, macOS and Linux keep a dragged item inside the app. Add `text` to `DataTransfer` and remove `effectAllowed` for a copy that other apps can also take, or offer a Move button here."),
         ("value.prop.dropAccept", "Use one type of your app here, such as `x-exact/card`. A bare `drop` takes files on the web and local items on iOS. On standalone iOS and macOS views, use `dropAccept=\"x-exact/file\"` for any file or a list such as `text/csv,.csv`. Only the web takes dragged text and links."),
         ("handlers.seeked-target", "Put `seeked` on a `video` in a standalone iOS or macOS app."),
         ("handlers.ratechange-target", "Put `ratechange` on a `video`. The speed of an `audio` changes only when the app binds another `playbackRate`."),
@@ -117,10 +120,11 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("handlers.player-target", "Put this handler on a `video` or an `audio`."),
         ("handlers.picture-target", "Put this handler on a `video`."),
         ("handlers.refresh-target", "attach `refresh=` only on `<scroll>` or `<list>` nodes"),
+        ("value.prop.navigationDetent-stops", "in every branch, name one or more stops of the route's `detents` line, spelled as there and each once, such as `medium large` with `detents=\"120 medium large\"`. Add a missing stop to that line, which can hold 32. If the value is computed, choose between literal lists"),
         ("value.prop.navigationDetent", "use ascending space-separated sheet heights such as `medium large`, `45% large`, `300 large` or `fit-content large` in every branch"),
         ("value.prop.navigationGrabber", "choose `visible`, `hidden` or `auto` in every branch"),
         ("navigationDetent.page-height", "A modal page with `navigationDetent=\"fit-content\"` measures its children. Remove the page's `height` or full-height `min-height`, or choose `navigationDetent=\"large\"`. If the route declares `detents`, those apply and the page needs no `navigationDetent`."),
-        ("prop.navigationDetent", "set a literal `navigationDetent` on a keyed iOS page with `navigationPresentation=\"modal\"`, a dialog sheet or named panel, or declare `detents` on a modal route. For an adaptive iOS panel use `auto` or explicit heights without fit-content"),
+        ("prop.navigationDetent", "declare the heights of a sheet route on its line, as in `modal detents=\"120 medium large\"`. On iOS, Android and the web its page can then choose among them with `navigationDetent`. Otherwise set a literal `navigationDetent` on a keyed iOS page with `navigationPresentation=\"modal\"`, a dialog sheet or named panel. For an adaptive iOS panel use `auto` or explicit heights without fit-content"),
         ("prop.navigationGrabber", "set `navigationGrabber` on a dialog sheet, an adaptive panel with explicit heights or a keyed sheet route"),
         ("prop.refreshing-target", "attach `refreshing=` only on `<scroll>` or `<list>` nodes"),
     ] {
@@ -297,7 +301,7 @@ pub struct UnkeptStep {
     pub repair: &'static str,
 }
 
-/// The pickers offer every day, and count minutes from the hour.
+/// Both Apple hosts count whole days from min and minutes from the hour.
 pub fn unkept_step(plan: &Plan, node: &NodesRow) -> Option<UnkeptStep> {
     let ids = node.bindings.iter();
     let binding = ids
@@ -305,11 +309,13 @@ pub fn unkept_step(plan: &Plan, node: &NodesRow) -> Option<UnkeptStep> {
         .last()?;
     let step = single_constant_word(plan, &plan.binding(binding)).and_then(|s| s.parse().ok());
     match exact_scene::kind_of_schema(NodeType::Control, selection::control_kind(plan, node))? {
-        Kind::Date => unkept_date_step(plan, node).map(|binding| UnkeptStep {
+        // The scene carries whole days exactly through 2^24.
+        Kind::Date => (!matches!(step, Some(1..=16_777_216))).then_some(UnkeptStep {
             binding,
             key: "date-step",
-            reason: DATE_STEP_REASON,
-            repair: DATE_STEP_REPAIR,
+            reason: "calendars need a fixed step in whole days",
+            repair:
+                "Set `step` to a whole number from 1 to 16777216, or omit it to offer every day.",
         }),
         Kind::Time | Kind::DateTimeLocal => {
             let min = match last_prop(plan, node, PropId::Min) {
@@ -358,6 +364,18 @@ pub(crate) fn canvas_conflict(name: &str) -> String {
     format!("plans combining Canvas and {name} are not yet supported on Apple")
 }
 
+pub(crate) fn uikit_motion(plan: &Plan, canvas: bool) -> Result<(bool, bool), &'static str> {
+    let animations = link::plan_uses_animations(plan)
+        || (!canvas && exact_core_plan::page_motion::has_page_motion(plan));
+    let motion = animations || link::plan_uses_press_feedback(plan);
+    if canvas && motion {
+        return Err(
+            "Remove element animations and press feedback from Canvas plans or use a UIKit app.",
+        );
+    }
+    Ok((animations, motion))
+}
+
 pub(crate) fn canvas_refusals(plan: &Plan, has_canvas: bool) -> Vec<String> {
     return_if!(!has_canvas => Vec::new());
     exact_apple_stamp::vectors::needed(plan)
@@ -379,7 +397,7 @@ pub(crate) fn canvas_hosts(plan: &Plan, resident: bool) -> impl Iterator<Item = 
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then(|| canvas_conflict(name)))
-    .chain(selection::canvas_size_classes(plan).map(|(_, message)| message.to_owned()))
+    .chain(selection::canvas_traits(plan).map(|(_, message)| message.to_owned()))
 }
 
 /// Use the same provider rows as `Selected::select_app_providers`, including
@@ -477,6 +495,7 @@ pub struct Playback {
     pub video_policy: bool,
     /// A video plays the part of its file between `startTime` and `endTime`.
     pub part: bool,
+    pub poster: bool,
     /// A video can float above other apps, for the app's command or the system's own button.
     pub picture: bool,
     pub background: bool,
@@ -498,7 +517,12 @@ impl Playback {
 
     /// Whether a host that several apps share lacks this playback.
     pub(crate) fn needs_own_app(self) -> bool {
-        self.audio || self.video_policy || self.part || self.picture || self.drives_video()
+        self.audio
+            || self.video_policy
+            || self.part
+            || self.poster
+            || self.picture
+            || self.drives_video()
     }
 }
 
@@ -513,6 +537,10 @@ pub fn picture_refusal(plan: &Plan) -> Option<(&'static str, &'static str)> {
         return None;
     };
     Some(("command.requestPictureInPicture", repair))
+}
+
+pub fn reads_audio_level(plan: &Plan) -> Result<bool, &'static str> {
+    exact_core_plan::native_tables::reads_audio_level(plan, modules::reads_level)
 }
 
 pub(crate) fn playback(
@@ -545,8 +573,7 @@ pub(crate) fn playback(
         "command.fastSeek",
         "Give fastSeek the id of a video or an audio.",
     ));
-    let audio_level = exact_core_plan::native_tables::reads_audio_level(plan, modules::reads_level)
-        .map_err(|repair| ("module.playbackLevel", repair))?;
+    let audio_level = reads_audio_level(plan).map_err(|repair| ("module.playbackLevel", repair))?;
     let policy = unlinked_video_policy(plan);
     let events = unlinked_video_events(plan);
     let part = unlinked_video_part(plan);
@@ -557,6 +584,7 @@ pub(crate) fn playback(
         .or(video_seek)
         .or(events)
         .or(part)
+        .or(exact_apple_stamp::classify::unlinked_video_poster(plan))
         .or(picture);
     reject_if!(!standalone && reason.is_some() => reason.unwrap_or_default());
     if picture.is_some() {
@@ -594,6 +622,7 @@ pub(crate) fn playback(
         video_seeked: video_handles(plan, exact_plan::EventKind::Seeked),
         video_ticks: video_handles(plan, exact_plan::EventKind::Timeupdate),
         video_policy: policy.is_some(),
+        poster: exact_core_plan::native_tables::video_poster(plan),
         part: part.is_some(),
         picture: picture.is_some() || button,
         background,
@@ -620,13 +649,12 @@ pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
 }
 
 /// Run UIKit presentation checks even when shared engine admission already refused the plan.
-/// Return the keys in `apple.permissions` that no selected provider writes to `Info.plist`.
 pub fn check_ios_plan(
     plan: &Plan,
     app_dir: &Path,
     is_origin: bool,
     check_links: bool,
-) -> Result<Vec<String>, Vec<IosAdmissionRefusal>> {
+) -> Result<PurposeAdvice, Vec<IosAdmissionRefusal>> {
     check_ios_product(plan, app_dir, is_origin, false, check_links, false)
 }
 
@@ -675,32 +703,25 @@ pub fn unplaced_tabs(
         .collect()
 }
 
-/// The names of row images that a menu does not read.
-pub fn unread_menu_images(plan: &Plan) -> Vec<(AdmissionSite, String)> {
-    let text = "An iOS menu names a row by its text and does not read the `alt` or `aria-label` of the row's image. Write `alt=\"\"` on the image, or put the whole name in an `aria-label` on the row.";
-    popovers::unread_image_names(plan, inactive_site)
+/// The parts of an authored menu that UIKit cannot display.
+pub fn menu_warnings(plan: &Plan) -> Vec<(AdmissionSite, String)> {
+    popovers::unread_menu_bindings(plan, inactive_site)
         .into_iter()
-        .map(|(image, name)| (NodeBinding(image, name), text.to_owned()))
+        .map(|(node, binding)| {
+            let value = plan.binding(binding);
+            let warning = if value.is_prop(PropId::PositionAnchor) {
+                "On iOS only a page button can open a menu at its `position-anchor`. Open this menu with `popovertarget` on a page button or omit `position-anchor`."
+            } else {
+                "UIKit chooses the side of a menu. Omit `position-area` or use a popover without `role=\"menu\"` to request a side on iOS."
+            };
+            (NodeBinding(node, binding), warning.to_owned())
+        })
         .collect()
 }
 
 struct SceneAdmission {
     refusals: Vec<IosAdmissionRefusal>,
     bar_menus: bool,
-}
-
-/// Whether the reader can scroll the box. A bound overflow can change to one that scrolls.
-fn scrolls(plan: &Plan, node: &NodesRow) -> bool {
-    use exact_core_plan::BindingKey as _;
-    use exact_schema::StyleId::{OverflowX, OverflowY};
-
-    NodeType::from_wire(node.node_type).is_some_and(NodeType::scrolls_by_default)
-        || exact_core_plan::node_bindings(plan, node).any(|b| {
-            (b.is_style(OverflowX) || b.is_style(OverflowY))
-                && !all_closed_words(plan, &b, |word| {
-                    matches!(word, "visible" | "hidden" | "clip")
-                })
-        })
 }
 
 /// What to do about an `iframe` that iOS cannot show.
@@ -808,7 +829,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
             ..Default::default()
         });
     }
-    let drags = contract::drags::refusals(plan);
+    let drags = contract::drags::uikit_refusals(plan);
     let faded: Vec<_> = link::progressive_blur_bindings(plan).collect();
     for (idx, node) in plan.nodes.iter().enumerate() {
         let node_id = NodesId(idx as u32);
@@ -832,15 +853,16 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                 });
             }
         };
-        if faded
-            .iter()
-            .any(|&id| node.bindings.iter().any(|b| b == id))
-            && scrolls(plan, &node)
-        {
+        if classify::scrolling_material(plan, &node) {
+            let key = if node.bindings.iter().any(|id| faded.contains(&id)) {
+                "host.ios.progressive-blur"
+            } else {
+                "host.ios.scrolling-material"
+            };
             refuse(
-                "host.ios.progressive-blur".into(),
-                "UIKit would scroll a box's own `progressive-blur` away with its content".into(),
-                "Put the material on a box around the one that scrolls, or on one over it.",
+                key.into(),
+                classify::SCROLLING_MATERIAL.into(),
+                classify::MATERIAL_HINT,
             );
         }
         for r in drags.iter().filter(|r| r.node == node_id) {
@@ -1082,6 +1104,7 @@ pub(crate) fn check_product(
     }
     match ios_packages(plan, app_dir) {
         Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {
+            packages.warn_short_purposes();
             return Ok((scene.bar_menus, packages));
         }
         Ok(_) => {}

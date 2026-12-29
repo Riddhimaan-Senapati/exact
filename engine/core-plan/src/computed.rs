@@ -370,6 +370,7 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::HYPHENS
                 | P::TEXT_WRAP_STYLE
                 | P::WRITING_MODE
+                | P::CONTENT_TRANSITION
                 | P::TEXT_BOX_TRIM
                 | P::TEXT_BOX_EDGE
         )
@@ -959,7 +960,8 @@ fn parse_scalar(
             return None;
         }
         let percent = parse_css_number_open(number)?;
-        let signed = property.margin_side().is_some() || property.offset();
+        let signed =
+            property.margin_side().is_some() || property.offset() || property.underline_offset();
         if percent < 0. && !signed {
             return None;
         }

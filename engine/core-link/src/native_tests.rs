@@ -2,6 +2,7 @@ use super::*;
 
 mod android_media_tests;
 mod native_frame_tests;
+mod timeline_tests;
 
 #[test]
 fn plain_dialog_header_selects_the_row_solver_only_on_uikit() {
@@ -732,6 +733,16 @@ fn only_an_app_that_chooses_its_language_links_the_choice() {
 }
 
 #[test]
+fn an_app_that_takes_updates_can_start_to_ask_for_visible_pages() {
+    use exact_plan::code_links::VISIT_VISIBLE;
+    let plan = contract::compile("component App:\n  view:\n    text \"Plain\"\n").unwrap();
+    let mut links = emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(!links.contains(VISIT_VISIBLE));
+    enable_plan_updates(&mut links);
+    assert_eq!(links.matches(VISIT_VISIBLE).count(), 1);
+}
+
+#[test]
 fn only_an_app_that_prints_a_whole_date_with_its_weekday_links_that_form() {
     use exact_plan::code_links::{Archive, DATE_STYLES, FULL_DATES};
     for (style, names, full) in [
@@ -878,7 +889,7 @@ component Inbox:
         assert!(!links.contains("-exact-system-orange"));
         for name in ["-exact-tertiary-fill", "-exact-system-green"] {
             let id = roles::role(name).unwrap();
-            let op = if apple {
+            let op = if host == UIKit {
                 let role = roles::role_of(id).unwrap();
                 format!("background({:?})", [role.light, role.dark])
             } else {
@@ -920,125 +931,6 @@ fn grouped_footer_records_its_named_font_reader() {
     })
     .unwrap();
     assert!(named);
-}
-
-#[test]
-fn ios_scroll_timeline_keeps_point_offsets_and_is_local_to_uikit() {
-    let source = r#"keyframes fade
-  from opacity=0
-  to opacity=1
-component App
-  view
-    column timeline-scope=" --unused, --swipe "
-      scroll height=100 scroll-timeline="--swipe x"
-        text "Food" animation="fade 1s linear both" animation-timeline="--swipe" animation-range="0px 16px"
-      box animation="fade 1s linear(0, .8 50%, 1) both" animation-timeline="--swipe" animation-range="4px 80%"
-"#;
-    let plan = contract::compile(source).unwrap();
-    admit_ios(&plan, false).unwrap();
-    let links = emit_uikit(&plan, false, false, true, false).unwrap();
-    assert!(links.contains("PiecewiseLinear"));
-    use exact_core_plan::{paint::Timeline, Declaration};
-    let timeline = |id| {
-        let b = plan.bindings.iter().find(|b| b.is_style(id)).unwrap();
-        let value = exact_core_plan::literal_value(&plan, &b).unwrap();
-        crate::parse_style(&plan, &b, &value).unwrap()
-    };
-    let Declaration::Timeline(Timeline::Scope(names)) = timeline(StyleId::TimelineScope) else {
-        panic!("missing scope")
-    };
-    assert_eq!(names.len(), 2);
-    assert_ne!(names[0], names[1]);
-    assert_eq!(
-        timeline(StyleId::ScrollTimelineName),
-        Declaration::Timeline(Timeline::Source(names[1]))
-    );
-    assert_eq!(
-        timeline(StyleId::AnimationTimeline),
-        Declaration::Timeline(Timeline::Consumer(names[1]))
-    );
-    for value in [16f32, 4., 80.] {
-        assert!(
-            links.contains(&value.to_bits().to_string()),
-            "missing range edge {value}"
-        );
-    }
-    let mac = emit_appkit(&plan, false, false, true, false).unwrap_err();
-    assert!(
-        mac.contains("animation_timeline") || mac.contains("animation-timeline"),
-        "{mac}"
-    );
-}
-
-#[test]
-fn only_uikit_drives_a_view_timeline_from_the_nearest_scroller() {
-    let source = r#"keyframes fade:
-  from opacity=0.6
-  to opacity=1
-component App:
-  view:
-    scroll height=240:
-      box height=300
-      text "Example" animation="fade 1s linear both" animation-timeline="view()"
-      box height=300
-"#;
-    let plan = |value: &str| contract::compile(&source.replace("view()", value)).unwrap();
-    use exact_scene::motion::{VIEW_X, VIEW_Y};
-    for (value, axis) in [
-        ("view()", VIEW_Y),
-        ("view(y)", VIEW_Y),
-        ("view(block)", VIEW_Y),
-        ("view(x)", VIEW_X),
-        ("view(inline)", VIEW_X),
-    ] {
-        let p = plan(value);
-        admit_ios(&p, false).unwrap();
-        let links = emit_uikit(&p, false, false, true, false).unwrap();
-        assert!(
-            links.contains(&format!("Timeline::Consumer({axis})")),
-            "{value}"
-        );
-        let android = emit_android(&p).unwrap_err();
-        assert!(android.contains("animation_timeline"), "{android}");
-        assert!(emit_appkit(&p, false, false, true, false).is_err());
-    }
-    for value in ["scroll()", "view(10%)", "view(y 4px auto)"] {
-        let error = admit_ios(&plan(value), false).unwrap_err();
-        assert!(error.contains("animation_timeline"), "{error}");
-    }
-}
-
-#[test]
-fn ios_drag_timeline_shares_its_name_with_the_animation_it_drives() {
-    use exact_core_plan::{paint::Timeline, Declaration};
-    let source = r#"keyframes fade
-  from opacity=0
-  to opacity=1
-component App
-  view
-    box gesture="swipe(right)" -exact-drag-timeline="--grade x"
-      text "Good" animation="fade 1s linear both" animation-timeline="--grade" animation-range="0px 64px"
-"#;
-    let parsed = |source: &str, id| {
-        let plan = contract::compile(source).unwrap();
-        admit_ios(&plan, false).unwrap();
-        let b = plan.bindings.iter().find(|b| b.is_style(id)).unwrap();
-        let value = exact_core_plan::literal_value(&plan, &b).unwrap();
-        crate::parse_style(&plan, &b, &value).unwrap()
-    };
-    for (axis, horizontal) in [(" x", true), (" y", false), ("", false)] {
-        let source = source.replace(" x\"", &format!("{axis}\""));
-        let Declaration::Timeline(Timeline::Consumer(name)) =
-            parsed(&source, StyleId::AnimationTimeline)
-        else {
-            panic!("missing name")
-        };
-        assert_eq!(
-            parsed(&source, StyleId::DragTimeline),
-            Declaration::Timeline(Timeline::Drag(name, horizontal)),
-            "{axis}"
-        );
-    }
 }
 
 #[test]
@@ -1374,7 +1266,7 @@ component App:
     }
 }
 
-/// Of the native hosts only iOS draws the ring and the system colours of `RingProgress`.
+/// Both Apple hosts draw the track and the bound arc of a ring.
 #[test]
 fn a_summary_card_and_a_done_mark_link_for_every_native_host() {
     use AdmissionHost::{AndroidCanvas, AndroidHybrid, AppKit, Gtk, UIKit};
@@ -1382,15 +1274,16 @@ fn a_summary_card_and_a_done_mark_link_for_every_native_host() {
     let cards = r#"      SummaryCard(label="Water", value="100,749 ml", detail="", progress=some(1), symbol=none)
       DoneMark(caption="Monday", done=true)
 "#;
-    let ring = "      RingProgress(label=\"Focus\", value=\"17:30\", fraction=0.3, tint=none)\n";
+    let ring =
+        "      RingProgress(label=\"Focus\", value=\"17:30\", fraction=progress, tint=none)\n";
     for (parts, hosts) in [
         (
             cards,
             &[UIKit, AppKit, AndroidCanvas, AndroidHybrid, Gtk][..],
         ),
-        (ring, &[UIKit]),
+        (ring, &[UIKit, AppKit]),
     ] {
-        let source = format!("use SummaryCard, DoneMark, RingProgress from \"exact:content\"\n\ncomponent Week:\n  view:\n    column:\n{parts}");
+        let source = format!("use SummaryCard, DoneMark, RingProgress from \"exact:content\"\n\ncomponent Week:\n  state progress = 0.3\n  action advance:\n    progress = 0.7\n  view:\n    column:\n{parts}      button \"Advance\" press=advance\n");
         let plan =
             contract::compile_path_source(std::path::Path::new("app.contract"), &source).unwrap();
         for &host in hosts {
@@ -1400,7 +1293,10 @@ fn a_summary_card_and_a_done_mark_link_for_every_native_host() {
                 scene_admission: apple.then_some(true),
             };
             let linked = emit_for(&plan, false, true, false, Some(target), apple, false);
-            assert!(linked.is_ok(), "{:?}", linked.err());
+            let (linked, _) = linked.unwrap();
+            if parts == ring && host == AppKit {
+                assert!(linked.contains("ColorRole(7)"), "{linked}");
+            }
         }
     }
 }
@@ -1418,5 +1314,58 @@ fn a_status_button_leaves_the_windows_of_a_mac_app_alone() {
             elsewhere,
             "{placement}"
         );
+    }
+}
+
+#[test]
+fn appkit_keeps_the_background_role_beside_an_identical_pair() {
+    let plan = contract::compile(
+        r#"theme:
+  card="-exact-secondary-grouped-background"
+component App:
+  view:
+    column background-color="card" accent-color="red":
+      view background-color="light-dark(#ffffff, #1c1c1e)"
+"#,
+    )
+    .unwrap();
+    let links = emit_appkit(&plan, false, false, true, false).unwrap();
+    assert!(
+        links.contains("PaintOp::role(exact_core_plan::paint::PaintField::Background, 25)"),
+        "{links}"
+    );
+    assert!(links.contains(&format!(
+        "PaintOp::background({:?})",
+        [0xffffffffu32, 0x1c1c1eff]
+    )));
+}
+
+#[test]
+fn apple_windows_link_session_restart() {
+    let plan = contract::compile(
+        r#"routes nav:
+  home "/"
+  login "/login"
+component App:
+  action leave:
+    restartSession(path("login"))
+  view:
+    button "Leave" press=leave
+"#,
+    )
+    .unwrap();
+    for host in [AdmissionHost::UIKit, AdmissionHost::AppKit] {
+        for reach in [Reach::Plan, Reach::Development] {
+            let result = emit_apple_with_sites(
+                &plan,
+                false,
+                false,
+                host,
+                Some(false),
+                reach,
+                &mut ProductGaps::default(),
+            );
+            assert!(result.unwrap().0.contains("with_session_restart"));
+        }
     }
 }

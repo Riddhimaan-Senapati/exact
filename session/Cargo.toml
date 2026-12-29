@@ -9,6 +9,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+tz-rs = { version = "0.7.3", default-features = false }
 tzdb = { version = "0.7.4", default-features = false }
 base64 = "0.23"
 png = "0.18"
@@ -24,10 +25,10 @@ contract-syntax = { path = "../contract/syntax" }
 exact-diag = { path = "../diag" }
 exact-forma = { path = "../forma" }
 exact-engine-api = { path = "../engine/api" }
-exact-engine-carrier = { path = "../engine/carrier", features = ["build"] }
+exact-engine-carrier = { path = "../engine/carrier", features = ["build", "files"] }
 exact-js-value = { path = "../js/value" }
 exact-js-api = { path = "../js/api" }
-exact-js-ibex = { path = "../js/ibex" }
+exact-js-ibex = { path = "../js/ibex", features = ["test-zone"] }
 exact-js-ibex-compile = { path = "../js/ibex-compile" }
 exact-kernel-style = { path = "../kernel/style" }
 exact-location = { path = "../location" }
@@ -108,6 +109,18 @@ path = "tests/origin_plain.rs"
 [[test]]
 name = "origin_session"
 path = "tests/origin_session.rs"
+
+[[test]]
+name = "secrets"
+path = "tests/secrets.rs"
+
+[[test]]
+name = "storage"
+path = "tests/storage.rs"
+
+[[test]]
+name = "streaming"
+path = "tests/streaming.rs"
 
 [[test]]
 name = "style_cost"

@@ -180,6 +180,8 @@ fn ibex_carrier_hooks_are_empty_stubs_until_opted_in() {
     assert!(delivered.contains(
         "DeliveryHost.loadPlanAndAsset(attachedTo: view, planName: \"hello.plan\", assetName: \"app.ibc\")"
     ));
+    assert!(delivered.contains("exact_ibex_update_loads("));
+    assert!(!wired.contains("exact_ibex_update_loads("));
     assert!(delivered.contains("host.onDemoted"));
     assert!(delivered.contains("carrier.reload(plan: p, ibc: b)"));
 
@@ -255,7 +257,7 @@ fn origin_startup_resolves_delivery_before_its_start_and_hands_the_host_to_its_v
             .unwrap_or_else(|| panic!("OriginStartup.swift names {needle}"))
     };
     assert!(at("originDeliveryPlan(self)") < at("start = exact_origin_begin("));
-    assert!(at("transferOriginDelivery(self, to: host)") < at("host.open(\"exact3:///\""));
+    assert!(at("transferOriginDelivery(self, to: host)") < at("host.open("));
     assert!(source[at("func sceneDidDisconnect")..].contains("closeOriginDelivery(self)"));
 }
 
@@ -388,6 +390,7 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_1245() {
         ("pointer", "string", false),
         ("differentiateWithoutColor", "bool", true),
         ("showBorders", "bool", true),
+        ("prefersReducedResourceUsage", "bool", true),
         ("prefersReducedMotion", "bool", true),
         ("prefersReducedTransparency", "bool", true),
         ("prefersContrast", "string", true),
@@ -409,6 +412,11 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_1245() {
         assert_eq!(color, name == "differentiateWithoutColor", "{name}");
         let borders = crate::selection::show_borders(&plan);
         assert_eq!(borders, name == "showBorders", "{name}");
+        assert_eq!(
+            crate::selection::resource_usage(&plan),
+            name == "prefersReducedResourceUsage",
+            "{name}"
+        );
     }
 }
 
@@ -1055,6 +1063,28 @@ fn scroll_indicator_settings_select_the_native_writer() {
 }
 
 #[test]
+fn a_strip_without_a_listener_keeps_the_published_axis() {
+    let plan = contract::compile(
+        r#"component App
+  view
+    list virtualized=true display="flex" height=96 estimated-item-width=96
+      for i in range(2000) key=i
+        view width=96 height=96
+"#,
+    )
+    .unwrap();
+    let mut out = String::new();
+    SwiftHooks {
+        row_recycle: crate::selection::reports(&plan),
+        owner: super::owner_policy(&plan),
+        ..Default::default()
+    }
+    .emit(&mut out);
+    assert!(out.contains("typealias PlatformScroll = ReportingScroll"));
+    assert!(out.contains("func listAcross("));
+}
+
+#[test]
 fn plain_scroll_selects_reports_only_with_a_listener() {
     for (attr, base) in [
         ("", "UIScrollView"),
@@ -1113,7 +1143,7 @@ fn only_a_heard_swipe_links_the_report_of_its_rest() {
             hooks.select_list_paint(&plan, false, &mut sources);
             assert_eq!(
                 sources.iter().any(|s| s.ends_with("SwipeRest.swift")),
-                heard
+                heard && row != grouped
             );
             let mut out = String::new();
             hooks.emit(&mut out);

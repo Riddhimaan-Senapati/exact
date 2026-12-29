@@ -19,11 +19,17 @@ fn a_module_file_beyond_the_split_policy_is_named() {
         ("a.js", "import x from './x.js' // the local one", false),
         ("a.wasm", "", true),
     ] {
-        let named = |workers| super::beyond_policy(path, js.as_bytes(), workers);
-        assert_eq!(named(false), beyond, "{path} {js}");
+        let named = |own, verified| {
+            let workers = crate::chunk_api::Workers { own, verified };
+            super::beyond_policy(path, js.as_bytes(), workers)
+        };
+        assert_eq!(named(false, false), beyond, "{path} {js}");
         // The policy of an app with workers of its own admits them.
         let worker = js.contains("Worker(") || js.contains("serviceWorker");
-        assert_eq!(named(true), beyond && !worker, "{path} {js}");
+        assert_eq!(named(true, false), beyond && !worker, "{path} {js}");
+        // A module in Rust needs WebAssembly and a worker from the text of a script.
+        let rust = js.contains("new Worker(") || js.contains("WebAssembly") || path == "a.wasm";
+        assert_eq!(named(false, true), beyond && !rust, "{path} {js}");
     }
 }
 
@@ -88,9 +94,67 @@ component App
         "text/html",
         "blockquote",
         "mailto:",
+        "writeImage",
+        "createImageBitmap",
+        "MAX_PIXELS",
     ] {
         assert!(!clipboard.contains(unused), "{unused}: {clipboard}");
     }
+}
+
+#[test]
+fn a_page_finds_the_pictures_that_it_copies() {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, out) = (temp.path().join("app"), temp.path().join("out"));
+    std::fs::create_dir_all(app.join("assets")).unwrap();
+    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../modules/packages/clipboard/tests/image");
+    for file in [
+        "app.json",
+        "app.contract",
+        "assets/badge.png",
+        "assets/photo.jpg",
+    ] {
+        std::fs::copy(sample.join(file), app.join(file)).unwrap();
+    }
+    let source = std::fs::read_to_string(app.join("app.contract")).unwrap();
+    // The page looks a picture up by the name of its file, and copies no drawing.
+    let source = source
+        .replace("assets/badge.png", "./assets/badge.png?v=1")
+        .replace(
+            "gap=16:",
+            "gap=16:\n      image \"assets/mark.svg\" alt=\"Mark\" width=9 height=9",
+        );
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let mark =
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M0 0h9v9z"/></svg>"#;
+    std::fs::write(app.join("assets/mark.svg"), mark).unwrap();
+    let html = crate::tests::publish(&app, &out);
+    // Nothing names the photo in full.
+    let published = std::fs::read_dir(out.join("assets")).unwrap();
+    let mut published: Vec<_> = published.map(|file| file.unwrap().path()).collect();
+    published.sort_by_key(|file| file.extension().map(ToOwned::to_owned));
+    let [picture, _drawing] = &published[..] else {
+        panic!("expected a picture and a drawing: {published:?}")
+    };
+    assert_eq!(
+        std::fs::read(picture).unwrap(),
+        std::fs::read(sample.join("assets/badge.png")).unwrap()
+    );
+    let url = picture.strip_prefix(&out).unwrap().to_str().unwrap();
+    let named = format!(r#""clipboard":{{"images":{{"assets/badge.png":"/{url}"}}}}"#);
+    assert!(html.contains(&named), "{named}: {html}");
+    let module = addressed(&out, "exact-pkg/clipboard/*/clipboard.mjs").unwrap();
+    assert!(std::fs::read_to_string(module)
+        .unwrap()
+        .contains("createImageBitmap"));
+
+    // `assets` in `app.json` adds a picture that only a computed name reaches.
+    let manifest = std::fs::read_to_string(app.join("app.json")).unwrap();
+    let listed = manifest.replacen('{', r#"{"assets": ["assets/photo.jpg"],"#, 1);
+    std::fs::write(app.join("app.json"), listed).unwrap();
+    let html = crate::tests::publish(&app, &temp.path().join("listed"));
+    assert!(html.contains(r#""assets/photo.jpg":"/assets/"#), "{html}");
 }
 
 #[test]
@@ -135,6 +199,11 @@ fn app_owned_native_view_bundles_modules_web_and_refuses_missing_module() {
     let html = crate::tests::publish(&app, &out);
     let host = addressed(&out, "exact-modules.*.mjs").unwrap();
     let host = std::fs::read_to_string(host).unwrap();
+    // The host loads once the session script has left the stack.
+    assert!(
+        html.contains("$modReady=Promise.resolve().then(()=>import("),
+        "{html}"
+    );
     for helper in [
         "function pinned",
         "function latestValues",
@@ -187,5 +256,41 @@ fn passkeys_link_only_the_requested_operations() {
             script.contains("signalCurrentUserDetails"),
             name == "details"
         );
+    }
+}
+
+#[test]
+fn app_icon_publishes_both_calls() {
+    let root = contract::root::sdk_root().join("modules/packages/app-icon/tests/settings");
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("out");
+    let html = crate::tests::publish(&root, &out);
+    let adapter = addressed(&out, "exact-pkg/app-icon/*/app-icon.mjs").unwrap();
+    let status = std::process::Command::new("node")
+        .args([
+            "--input-type=module",
+            "-e",
+            r#"
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const module = await import(pathToFileURL(process.argv[1]));
+const userActivation = { isActive: false };
+const doc = { defaultView: { navigator: { userActivation } }, hidden: false };
+const api = module.implementation?.({ root: { ownerDocument: doc } }) ?? module;
+assert.deepEqual(api.appIcon(), { available: false, icon: null, icons: [] });
+const refusal = { message: "Presentation needs a foreground user action" };
+assert.throws(() => api.setAppIcon(), refusal);
+userActivation.isActive = true;
+assert.throws(() => api.setAppIcon(), /unavailable/);
+doc.hidden = true;
+assert.throws(() => api.setAppIcon(), refusal);
+"#,
+        ])
+        .arg(adapter)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for name in ["appIcon", "setAppIcon"] {
+        assert!(html.contains(name), "{name}");
     }
 }

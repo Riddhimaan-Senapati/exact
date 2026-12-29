@@ -30,7 +30,7 @@ component App:
       column class=Raised padding=24:
         text "A raised card with its own padding"
       text "New" style=[Card, Badge(true)]
-      with style(color="-exact-secondary-label", font-size=13):
+      with style(color="-exact-secondary-label", font-size="max(13px, 0.8125rem)"):
         text "Updated today"
 ```
 
@@ -62,6 +62,8 @@ component App:
 You can also write `top=(open ? some("3px") : none)`. Use one kind of present value, either numbers or strings. A quoted `"none"` is a CSS keyword, as in `display="none"`. Each host's limits on computed values still apply.
 
 A state can also show or hide a text, as in `display=(shown ? "block" : "none")`, and clip what is inside a box or a text, as in `overflow=(open ? "visible" : "hidden")`. The clip can choose between `visible`, `hidden` and `clip`. For content that scrolls, use a `scroll`. To remember the choice with `persist`, save the `bool` and not the keyword.
+
+A `scroll` or a virtualized list inside a part that `display="none"` hides keeps its place on the web, iOS, macOS and Android. A person who switches between two such parts finds each where they left it.
 
 ### Size a component where it is used
 
@@ -96,6 +98,21 @@ The first title fills the space beside the count and ends in an ellipsis when it
 To end a long title with dots, put `white-space="nowrap" overflow="hidden" text-overflow="ellipsis"` on the same `text`. With the default visible overflow, a browser lets the line run past its box even when a native label shows dots. For `white-space="nowrap"` or `"pre"`, `exact check` points to the attribute or class that sets the ellipsis.
 
 For a wrapping paragraph, use `line-clamp=2` to show at most two lines. Exact supplies the clipping and ellipsis. Leave out `overflow="visible"` so the browser keeps that clipping.
+
+The number can change with state. Here the text shows as many whole lines as the card has room for:
+
+```contract
+component App:
+  state height = 0
+  derive lines = max(1, floor(height / 12))
+  action resized(w: number, h: number):
+    height = h
+  view:
+    column height="40vh" resize=resized:
+      text "Bone is the hard tissue that supports the body, protects its organs and lets the muscles move it." font-size=10 line-height=1.2 line-clamp=lines
+```
+
+The number must be whole and not negative, so round it with `floor` and give it a lower bound with `max`. `0` sets no limit. An update that computes any other number is refused, and the screen keeps its last state.
 
 ### Keep the end of a long file name
 
@@ -183,7 +200,7 @@ A bare number in `line-height` is a multiple that each element applies to its ow
 
 A number suits text of several sizes.
 
-On iOS, macOS and Android, `line-height="-exact-gap(4px)"` puts room between lines and leaves each line the height that its text style or font gives.
+On iOS, macOS and Android, and in a `text` outside a button on Windows, `line-height="-exact-gap(4px)"` puts room between lines and leaves each line the height that its text style or font gives.
 
 ```contract
 component App:
@@ -193,7 +210,7 @@ component App:
       text "山\n川\n海" white-space="pre-line"
 ```
 
-The first label is as high as without the gap, and the second is 8 px higher, at every text size. Lines that wrap get the same room. The elements inside inherit the gap. As with any `line-height`, an element with its own `font` or `line-height` starts anew. `1lh` is then the height of a line and the gap after it. `exact check` refuses the value for the other targets, where `line-height=1.5` gives every line a height.
+The first label is as high as without the gap, and the second is 8 px higher, at every text size. Lines that wrap get the same room. The elements inside inherit the gap. As with any `line-height`, an element with its own `font` or `line-height` starts anew. `1lh` is then the height of a line and the gap after it. `exact check` refuses the value for the web and Linux, where `line-height=1.5` gives every line a height.
 
 Android rounds the gap down to whole device pixels and keeps the remainder in the box. If you trim the end to the alphabetic baseline, the box ends at the last drawn baseline and drops that remainder.
 
@@ -212,7 +229,7 @@ component App:
       button "Show" press=show
 ```
 
-The room follows the reader's text size, a `line-height` that the element sets, and a font that changes under the same text. `min-height="calc(2lh + 4px)"` adds to it. `line-clamp` stays a limit of its own: without it a longer text takes the lines it needs. A text that it cuts ends in an ellipsis on the web, iOS, macOS, Android and Linux. In a terminal app `lh` is one row of cells. In other properties, such as `gap`, `1lh` is 16 px.
+The room follows the reader's text size, a `line-height` that the element sets, and a font that changes under the same text. `min-height="calc(2lh + 4px)"` adds to it. `line-clamp` stays a limit of its own: without it a longer text takes the lines it needs. A text that it cuts ends in an ellipsis on the web, iOS, macOS, Android, Linux and Windows. In a terminal app `lh` is one row of cells. In other properties, such as `gap`, `1lh` is 16 px.
 
 ### Offer the full text when a label is cut
 
@@ -243,7 +260,7 @@ The action runs once when the text mounts and then each time the answer changes,
 - Use `line-clamp` for a paragraph. For a line that does not wrap, use `white-space="nowrap"` or `"pre"` with `overflow="hidden"` and `text-overflow="ellipsis"`. A line that can overflow visibly reports `false`.
 - With `text-fit`, the answer is that of the text at its smaller size.
 - Put the event on the whole paragraph. An inline run cannot report it.
-- With `-exact-allows-tightening`, iOS and macOS can squeeze a line that is slightly too wide until it fits, and the answer is still `true`.
+- On iOS and macOS, a single line that fits with `-exact-allows-tightening` reports `false`, even when the letters move closer together. It reports `true` when an ellipsis replaces letters.
 - Keep the button from changing the width of the text. If the button makes the text narrower, the two can turn each other on and off.
 - Linux and Windows do not report it, and `exact check` refuses it there. Offer the full text always, or in a component for those hosts.
 
@@ -303,7 +320,7 @@ The inner radius is 16, the radius of the card less the 8 points between the two
 
 ### Follow the corners of the display
 
-A card near the edge of the screen looks right when its corners run parallel to those of the display. On Android 12 and later, `env(-exact-display-corner-radius)` is the largest corner radius of the display, in the same points as every length.
+A card near the edge of the screen looks right when its corners run parallel to those of the display. On iOS 26 and later and Android 12 and later, `env(-exact-display-corner-radius)` is the largest corner radius of the display, in the same points as every length.
 
 ```contract
 component App:
@@ -316,8 +333,8 @@ On a display with corners of 48 points, the card's radius is 40: the display's r
 
 - It is one number for all four corners. It changes when the window moves away from a corner, as in split screen.
 - In a corner, use it alone, in `calc()` with numbers and pixels, or in `max()` with them. A percentage is a fallback only for the name alone. `width`, `padding` and the other lengths take it too.
-- Android 11 and earlier, macOS, Windows, Linux and the web do not report a radius, so the fallback applies. Without a fallback the corner is square.
-- `exact check` refuses the name on iOS. Write a length there, such as `border-radius=44`.
+- On iOS 26 and later a square window reports zero, even with a nonzero fallback.
+- Versions before iOS 26 or Android 12, macOS, Windows, Linux and the web do not report a radius, so the fallback applies. Without a fallback the corner is square.
 
 ### Cast a shadow from text or artwork
 
@@ -412,11 +429,12 @@ component App:
 
 This app passes `exact check` on the web, iOS, macOS and Android. Each host takes different gradients:
 
-- **iOS, macOS and Android** draw linear and radial layers.
-- **The web** also draws `conic-gradient()`, `repeating-linear-gradient()`, stops in `px`, system colors such as `AccentColor` in a stop, and an `in <space>` interpolation clause (such as `in oklch`) between plain sRGB colors.
+- **All four** draw `linear-gradient()` and `radial-gradient()`, with stops in percent.
+- **The web, iOS and macOS** also draw `conic-gradient()`, `repeating-linear-gradient()` and stops in `px`. A stop at `20px` stays there when the element changes size. On iOS and macOS, a stop can be at most 16,777,216 px before or after the start.
+- **The web** also draws system colors such as `AccentColor` in a stop, and an `in <space>` interpolation clause (such as `in oklch`) between plain sRGB colors.
 - **Linux, Windows and terminal apps** refuse `background-image`. Use `background-color` instead.
 
-On iOS, macOS and Android, each gradient can expand to at most 16 stops (stops after `0%` or before `100%`, `transparent` stops and transitions between different nonzero alphas add extra stops). Write stop positions as percentages or omit them, and use fixed colors or `light-dark()`. These hosts accept `background-image` only on box containers such as `view`, `column` or `row`, and refuse it on other elements such as `text`, `button` or `scroll`. Put it on a container around the element.
+On iOS, macOS and Android, each gradient can expand to at most 16 stops (stops after `0%` or before `100%`, `transparent` stops and transitions between different nonzero alphas add extra stops). Use fixed colors or `light-dark()`. On Android, write stop positions as percentages or omit them. These hosts accept `background-image` only on box containers such as `view`, `column` or `row`, and refuse it on other elements such as `text`, `button` or `scroll`. Put it on a container around the element.
 
 Write each `background-image` as a complete literal. To switch gradients, choose between complete literals, as in `background-image=(on ? "linear-gradient(45deg, navy, teal)" : "linear-gradient(90deg, navy, teal)")`. `exact check` refuses an interpolated angle or color on the web, iOS and Android, a built macOS app cannot parse one at run time, and the web also refuses a gradient read from a string state. iOS and Android also refuse a `match` between gradients. Write a condition such as `saved == none` instead.
 
@@ -523,17 +541,21 @@ component App:
       text "Cut"
 ```
 
-This app passes `exact check` on the web, iOS, macOS, Android and Linux, so one style serves all five. The web, Android and Linux draw the `:hover` look, and only the web draws this `:focus-visible` look, an outline. The other hosts accept both and show the resting style. To show a hover look on a Mac, set a state from the element's [`hover` event](interactions.md#gestures-and-pointer-events) and choose the colour from it. Linux draws a `:focus-visible` look of the rows in the table below, and shows GTK's own focus ring too.
+All five hosts draw the button's `light-dark()` background under a pointer. A tap on a touchscreen leaves the resting colour in place. You don't need a [`hover` action](interactions.md#gestures-and-pointer-events). Only the web draws the outline in this `:focus-visible` block. Linux draws a `:focus-visible` look of the rows in the table below, and shows GTK's own focus ring too.
 
 On Android and Linux, `:hover` shows while a pointer is over the element or anything inside it, and none of your app's code runs for it. On Android the pointer is a mouse, a trackpad or a stylus, so a tap never leaves the look on. The look follows the content: when a list scrolls under a still pointer, the row that arrives takes it. A disabled element doesn't show one. While the element is pressed, its `:active` rows go over its `:hover` rows. On Linux, `:focus-visible` rows go between the two.
 
 On Linux, `:focus-visible` shows on an element that took the focus after a key, such as Tab, and not after a click. A text field shows it for any focus, as on the web.
 
-A `:hover` look appears and goes away at once, unless the element has a [`transition`](motion.md#animate-a-change-with-transition) for that property. On Android that eases `opacity` and `scale` only, and the colours change at once. A `color` in `:hover` also reaches the text inside that inherits it. Android and Linux don't draw a state block on a `text` inside another `text`.
+On iOS and macOS the look changes at once. For a hover background on both, use a literal colour such as `#9ac6ff` or a `light-dark()` pair. macOS draws only colour roles that your design sets. iOS also draws system roles. If the app sets `accent-color`, both hosts leave the resting background in place for `AccentColor`, even if your design sets it. On iOS this also applies to roles that follow the accent, such as `Highlight` and `LinkText`, unless your design sets those roles.
+
+On the web, Android and Linux it changes at once unless the element has a [`transition`](motion.md#animate-a-change-with-transition) for that property. On Android that eases `opacity` and `scale` only, and the colours change at once. On these three hosts a `color` in `:hover` also reaches the text inside that inherits it. Android and Linux don't draw a state block on a `text` inside another `text`.
 
 | State | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- |
-| `:hover` with `background-color`, `color`, `border-color`, `opacity` or `scale` | Yes | Not yet | Not yet | Yes | Yes |
+| `:hover` with `background-color` | Yes | Yes, with the `accent-color` limit above | Literal, `light-dark()`, or a role your design sets (except `AccentColor` with `accent-color`) | Yes | Yes |
+| `:hover` with `opacity` or `scale` | Yes | Yes | Yes | Yes | Yes |
+| `:hover` with `color` or `border-color` | Yes | Not yet | Not yet | Yes | Yes |
 | `:hover` with `box-shadow` or `outline` | Yes | Not yet | Not yet | Not yet | Not yet |
 | `:hover` with `#name:`, a child's rows | Yes | Not yet | Not yet | Yes | Yes |
 | `:focus-visible` with `background-color`, `color`, `border-color`, `opacity` or `scale`, or with `#name:` | Yes | Not yet | Not yet | Not yet | Yes |
@@ -590,7 +612,7 @@ component App:
 
 Each row restyles its own dot, and so does each use of a component. The child can be any depth inside the element, in an `if` too, but it is written in the same component and not in a `for` of its own. A name that isn't there is refused, with the names that are (`syntax-state`).
 
-A child takes the rows of `:hover`, `:focus-visible` and `:active` from the table above, as literals. `:disabled`, `:destructive` and `:checked` are states your app knows, so choose the child's value there, as the dot's colour does here. If the child has the same state block itself, its own rows win on the web. On Android and Linux such a child takes only the rows of its own block. A native control's states restyle no child, a list's row takes `:active` only, and a named child can't be a native control, a run inside a paragraph or a shape in an `svg` (`lower-state-target`). Put one of those in a `view` with the name.
+A child takes the rows of `:hover`, `:focus-visible` and `:active` from the table above, as literals. `:disabled`, `:destructive` and `:checked` are states your app knows, so choose the child's value there, as the dot's colour does here. If the child has the same state block itself, its own rows win on the web. On Android and Linux such a child takes only the rows of its own block. A native control's states restyle no child, a list's row restyles a child in `:active` only, and a named child can't be a native control, a run inside a paragraph or a shape in an `svg` (`lower-state-target`). Put one of those in a `view` with the name.
 
 A component that you use more than once needs a name that nothing else refers to: an `id` that `aria-labelledby` or a link points at has to be the only one on the page.
 
@@ -599,6 +621,28 @@ The child's `opacity` and `scale` replace the ones it rests at, so a dot with `s
 A press eases `opacity` and `scale` in and out over 120 ms, or changes them at once with reduced motion. On the web, a `transition` on the element replaces that timing. On Linux, only a `transition` eases a press.
 
 "Not yet" means that `exact check` accepts the look and the host shows the resting style. A native button, one without its own background, border or corner radius, keeps the platform's states: it takes `:active` only, and other states on it are refused with `lower-state-target`. So is `:checked` on `input type="checkbox"`. The [controls reference](controls.md) says when a button is native.
+
+### Colour a selected row like the system
+
+Use `SelectedItem` for the fill of a selected row and `SelectedItemText` for the text on it:
+
+```contract
+component App:
+  state active = "Inbox"
+  action pick(name: string):
+    active = name
+  view:
+    column:
+      for name in ["Inbox", "Sent"] key=name:
+        button press=pick(name) aria-pressed=(active == name) background-color=(active == name ? "SelectedItem" : "transparent"):
+          text name color=(active == name ? "SelectedItemText" : "CanvasText")
+```
+
+- On macOS, the row has the system's emphasized selection colours in the window that takes the keys, and the quieter ones in every other window. Moving the focus inside the window changes neither.
+- On the web, the browser chooses the two colours.
+- iOS, Android, Linux and Windows show a blue fill, with white text in light mode and black text on a lighter blue in dark mode.
+
+In a Windows contrast theme, the selected row takes the theme's window and text colours, like the rows around it. Mark it in another way too, such as with a symbol.
 
 ## Parts
 
@@ -642,7 +686,7 @@ This app passes `exact check` on the web, iOS, Android and macOS. Linux refuses 
 | `::slider-*` | Yes | Not yet | Not yet | All but `box-shadow` and `transition` | Refused |
 | `::backdrop` | Yes | Painted panels | Panel previews | Yes | The colour |
 | `::color-swatch` | Yes | Not yet | Not yet | Not yet | Refused |
-| `::view-transition-new`, `::view-transition-old` | One client stack | Refused | At once | Yes | At once |
+| `::view-transition-new`, `::view-transition-old` | One client stack | Yes | At once | Yes | At once |
 
 "Not yet" means that `exact check` accepts the part, but the host does not draw it. A terminal app draws a hint in its `::placeholder` colour, or the nearest one that the terminal has.
 
@@ -715,7 +759,7 @@ A `text` with `press` needs a `role`. A `button` or `link` cannot go inside a `t
 
 ### Make the links of a Markdown text work
 
-A `text` with `markup="markdown"` shows `[the walk](https://example.org/walk)` as a link on the web. On iOS and macOS it shows only the words, which look like the rest and cannot be pressed. To make them links there, declare `"data": ["markdown-links"]` in `app.json` and write `user-select="text" data-markdown-links="true"` on the `text`. They then have the system's link colour, and on macOS an underline.
+A `text` with `markup="markdown"` shows `[the walk](https://example.org/walk)` as a link on the web and on Linux, where it opens in the browser. On iOS and macOS it shows only the words, which look like the rest and cannot be pressed. To make them links there, declare `"data": ["markdown-links"]` in `app.json` and write `user-select="text" data-markdown-links="true"` on the `text`. They then have the system's link colour, and on macOS an underline. `exact check ios` and `exact check macos` warn about a link written in the app's own code. They cannot see one that arrives in state or in a reply, so set the attributes on each text that can hold a link.
 
 ### Colour an underline or a strike
 
@@ -731,11 +775,26 @@ component Price:
       text "$48" color="-exact-secondary-label" text-decoration="line-through light-dark(#c0392b, #ff8a7a)"
 ```
 
-`text-decoration-color` sets the colour alone, for example from state: `text-decoration-color=(late ? "light-dark(#c0392b, #ff8a7a)" : "currentcolor")`. Without a colour, or with `currentcolor`, the line has the colour of the letters. Both take a token from a theme, and the line changes with the colour scheme. In a native app the token cannot follow an [app mode](forma.md#app-modes) or a [dial that changes while the app runs](forma.md#let-a-person-change-a-dial), and `exact check` refuses one that does.
+`text-decoration-color` sets the colour alone, for example from state: `text-decoration-color=(late ? "light-dark(#c0392b, #ff8a7a)" : "currentcolor")`. Without a colour, or with `currentcolor`, the line has the colour of the letters. Both take a token from a theme. The line then follows the colour scheme, an [app mode](forma.md#app-modes) and a [dial that changes while the app runs](forma.md#let-a-person-change-a-dial). In a native app the token cannot name a system colour, such as `-exact-label`, in any of its modes, and `exact check` refuses one that does.
 
 An inner `text` stands on the line of the `text` around it, in that line's colour. A link in it keeps its own underline.
 
 The web, Android and Linux draw the colour. On Linux, the line is as opaque as the letters above it, and high contrast draws it in their colour. `exact check` refuses the colour on iOS, macOS and Windows. Omit it there, and `text-decoration="underline"` draws the line in the colour of the text.
+
+`text-underline-offset` moves an underline away from the letters. It takes a length, a percentage of the font size, or a calculation of both, such as `max(2px, 10%)`. A negative one moves the line up:
+
+```contract
+component Terms:
+  view:
+    column padding=16:
+      text "Read the terms" font-size=20 text-decoration="underline" text-underline-offset="4px"
+```
+
+The offset is the distance from the baseline of the letters to the top of the line. `auto`, the default, leaves the line where the font puts it. An inner `text` inherits the offset for an underline of its own, and a strike does not move. The web and Android draw the offset. `exact check` refuses it on iOS, macOS, Linux and Windows. Omit it there, and the line stays where the font puts it.
+
+Android draws one underline for each run of letters. Where an inner `text` has an underline of its own inside an underlined `text`, the web draws both lines, and Android draws the inner one. An offset cannot read `env()` on Android, and `exact check` refuses it there.
+
+On Android, a line with its own colour or offset casts no blurred `text-shadow` when the text wraps. The letters keep their shadow.
 
 ### Put a symbol in front of a word
 
@@ -758,7 +817,9 @@ On iOS, macOS and Linux, `exact check` refuses any other image there, and a marg
 
 ## Font sizes
 
-A plain number, such as `font-size=14`, is the same size on every host and ignores the reader's text size. A size in `rem` follows it, where the host has one. `1rem` is the platform's body size: 16 on the web and Android, 17 on iOS and 13 on macOS, before the reader changes it. The same `rem` text is therefore smaller on a Mac, like the text of other Mac apps. To set a floor, write `font-size="max(14px, 0.875rem)"`.
+A plain number, such as `font-size=14`, is the same size on every host and ignores the reader's text size. A size in `rem` follows it, where the host has one. `1rem` is the platform's body size: 16 on the web and Android, 17 on iOS and 13 on macOS, before the reader changes it. The same `rem` text is therefore smaller on a Mac, like the text of other Mac apps. To set a floor, write `font-size="max(14px, 0.875rem)"`. That is never smaller than 14 and grows with the reader's text size. On iOS it starts at 14.9.
+
+`exact check` for the web, iOS or Android warns once when most of an app's text sizes, and at least 10, are plain numbers (`lower-fixed-text`). It names the first one. A size that has to stay, as in a badge of a fixed width, can say so with `font-size="14px"`.
 
 To scale a word with its split column, write `text "東京駅" font-size="clamp(28px, 15cqw, 96px)"`. At 400 points wide the column gives the word a size of 60 points. At 600 it gives 90. Use `vw` when the window should set the size. Without a fixed pane width, `cqw` falls back to the viewport.
 
@@ -803,7 +864,7 @@ A `font` declaration, outside any component, bundles a font file with the app. N
 font "Inter" = "assets/fonts/InterVariable.ttf"
 
 style Body:
-  font-family="Inter, system-ui"  font-size=16
+  font-family="Inter, system-ui"  font-size="max(16px, 1rem)"
 
 component App:
   view:
@@ -815,12 +876,13 @@ component App:
 This app passes `exact check` on the web, iOS, Android, macOS, Windows and Linux.
 
 - The one-line form reads the weights from a variable font's `wght` axis. A font without that axis is weight 400.
+- A font with an `opsz` axis draws each text for its size.
 - The block form, `font "Inter":`, gives one file per line for a weight or a range of weights, with `italic` for an italic face: `400 = "assets/fonts/Inter-Regular.ttf"`, `700 italic = "assets/fonts/Inter-BoldItalic.ttf"` or `100 900 = "assets/fonts/InterVariable.ttf"`.
 - `app.json` needs no entry. A Forma `family` token can name the bundled family: `family.text = "Inter", system-ui`.
 
 `exact check` refuses a path that is absolute, uses `..` or is outside `assets/` (`lower-font-path`), a file that is not TTF or OTF, such as WOFF2 (`lower-font-format`), a missing file (`lower-font-unreadable`), a family that repeats a generic or declared family (`lower-font-duplicate`), and a weight outside 1 to 1000 or a range that runs backwards (`syntax-font-weight`).
 
-Declare the TTF or OTF file even if you have a WOFF2 copy. The web build encodes each face as WOFF2 and loads it with `@font-face` and `font-display: swap`. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them. Android takes up to 32 MiB a face and 128 MiB in all. Windows reads the files from the app's package, installs nothing on the computer and takes up to 32 MiB a face. A list there has to start with a bundled family, `system-ui` or `sans-serif`. A character that the first font lacks comes from the next one that has it, and then from the system. `exact build linux` puts the files beside the app, which gives them to Fontconfig when it opens.
+Declare the TTF or OTF file even if you have a WOFF2 copy. The web build encodes each face as WOFF2 and loads it with `@font-face` and `font-display: swap`. It also splits a TTF face into Latin, Greek, Cyrillic and all other characters, and a browser downloads only what a page draws. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them. Android takes up to 32 MiB a face and 128 MiB in all. Windows reads the files from the app's package, installs nothing on the computer and takes up to 32 MiB a face. A list there has to start with a bundled family, `system-ui` or `sans-serif`. A character that the first font lacks comes from the next one that has it, and then from the system. `exact build linux` puts the files beside the app, which gives them to Fontconfig when it opens.
 
 ## Reserve space for changing text
 
@@ -852,7 +914,7 @@ button (revealed ? "Hide" : "Reveal character") press=toggle
   -exact-sizing-titles=["Hide", "Reveal character"]
 ```
 
-The button is as wide as the longest of these titles and its own, in its current font, style and control size. On iOS, macOS, Android and Windows its height comes from the tallest. On the web, every space in a named title counts. An authored `width` wins. `text-align` places the shown title, except on Windows, which centers it. VoiceOver, copy and Find read only the shown title. The button must show one `text`, itself or in an `if`. It can show one symbol beside the text, and the width holds the symbol and the `gap` you write once. The symbol has to stay the same: write the `image` outside every `if`, with one literal source. A Linux button already has one size for every title, and iOS sizes a button in a native bar itself. See the [exercise row](../../@main/contract/reference/docs/recipes/content-design.md#keep-the-next-button-in-place). If the button can take all the remaining space in a full-width row, use `flex=1 min-width=0`.
+The button is as wide as the longest of these titles and its own, in its current font, style and control size. On iOS, macOS, Android and Windows its height comes from the tallest. On the web, every space in a named title counts. An authored `width` wins. On the web, iOS, macOS, Android and Windows, `text-align` places the shown title. VoiceOver, copy and Find read only the shown title. The button must show one `text`, itself or in an `if`. It can show one symbol beside the text, and the width holds the symbol and the `gap` you write once. The symbol has to stay the same: write the `image` outside every `if`, with one literal source. A Linux button already has one size for every title, and iOS sizes a button in a native bar itself. See the [exercise row](../../@main/contract/reference/docs/recipes/content-design.md#keep-the-next-button-in-place). If the button can take all the remaining space in a full-width row, use `flex=1 min-width=0`.
 
 ## Icons and symbols
 
@@ -915,6 +977,30 @@ With a template SVG at `assets/icons/split.svg`, this app passes `exact check` o
 | `symbol:icon.<name>` with `sf` and `role` | Yes | Yes | Yes | Yes | Yes for literals and fixed lists. A `state` list needs a declared data origin. | Yes |
 | `symbol:icon.<name>` with an `svg` | Yes | Yes | Yes | Yes | Yes | Yes |
 | `symbol:sf/<name>` with no matching icon or role | Refused | Yes | Yes | Not yet | Refused | Refused |
+
+### Animate a change of symbol
+
+When an `image` changes from one symbol to another, iOS and macOS can animate the change in place. Set `-exact-symbol-effect="replace"` on the `image` itself, also inside a `button`. `exact check` refuses it on the `button` or on another container.
+
+```contract
+component App:
+  state playing = false
+  action toggle:
+    playing = !playing
+  view:
+    button press=toggle aria-label=(playing ? "Pause" : "Play"):
+      image (playing ? "symbol:pause-fill" : "symbol:play-fill") -exact-symbol-effect="replace"
+```
+
+The animation needs iOS 17 or macOS 14. On earlier versions, and for a person who has turned on Reduce Motion, the new symbol appears at once. `"none"`, the default, turns the effect off.
+
+These symbols also change at once:
+
+- An icon drawn from an SVG file.
+- An icon in a native tab bar or toolbar.
+- On macOS, a symbol in a disabled native button, or one with `-exact-safe-area-extend`.
+
+The web, Android, Linux and Windows refuse the property, even with `"none"`. For an app that also runs there, set it in a style that only the iOS and macOS files declare with it, as in [Give a platform its own styles](#give-a-platform-its-own-styles). On the other platforms, the symbol changes without an animation.
 
 ### Scale a symbol and badge with Dynamic Type
 
@@ -1125,6 +1211,31 @@ On the web, set `background-color` on the app's full-width root to extend it beh
 
 An iPhone or iPad app also continues the root's background behind the status bar and the home indicator. The background must be opaque with square corners, and the root must cover the screen. On the same conditions, a [`background-color` on a route's outer element](navigation.md#hide-the-bar-or-make-it-clear) takes the place of the root's, except on a `fullscreen` route. Without either, those strips show the system's background, white or black.
 
+### Extend a picture or a chart under a bar
+
+On iOS 26, macOS 26 and later, `-exact-safe-area-extend` continues an `image`, `column`, `row` or `view` into the safe area beside it, such as the strip under a bar. The box and its children keep their place and size. Only a reflection of them fills the strip.
+
+```contract
+component App:
+  view:
+    column width="10rem" -exact-safe-area-extend="start":
+      row:
+        view width="6rem" height=20 background-color="AccentColor"
+      text "12 days"
+```
+
+Place the box against the edge of the safe area. The reflection starts at the box's own edge and reaches as far as the safe area's inset on that side. Where the inset is 0, there is no reflection.
+
+Write the edges as a literal list of `top`, `end`, `bottom` and `start`, such as `"top start"`, or write `"none"`. `start` and `end` follow the reading direction. Put the attribute on the element itself, because a `style` cannot hold it.
+
+Other versions and platforms differ:
+
+- **Earlier versions of iOS and macOS:** the box shows without the reflection.
+- **Web and Android:** an `image` shows without the reflection. `exact check` refuses the attribute on a `column`, `row` or `view`, even with `"none"`.
+- **Linux and Windows:** `exact check` refuses the attribute on all four elements, even with `"none"`.
+
+For an app that also runs where the attribute is refused, put the element in a component of its own. Write the attribute only in that component's iOS and macOS files, and load them with `by platform`, as in [Give a platform its own styles](#give-a-platform-its-own-styles).
+
 ## Foldables
 
 `exactViewport()` reports how a foldable device is held. `devicePosture` is `"folded"` or `"continuous"`, and `horizontalViewportSegments` and `verticalViewportSegments` count the screen's segments on each axis. `env(viewport-segment-<side> x y)` reads an edge of the segment in column `x` and row `y`, counted from 0. `<side>` is `top`, `right`, `bottom`, `left`, `width` or `height`. For the numbers in Contract, declare `segments` as a list of records with `x`, `y`, `width` and `height`. The list is empty while the display is undivided. This app places its pane on the second of two side-by-side segments:
@@ -1188,6 +1299,11 @@ Declare the hatch and the data key in `app.json`:
 - `css` keeps the app's own layout.
 
 To adapt the transcript to its position, read `exactGeometry("transcript")`. When UIKit arranges the panes, `arrangement.inFront` tells you whether the transcript overlaps the player from above. In a split, `arrangement.axis` is `"horizontal"` or `"vertical"`. In an overlay the axis is `none`. Without a mounted arrangement, `arrangement` is `none`.
+
+To follow a pane's size class on iOS, add `horizontalSizeClass: string?` or `verticalSizeClass: string?` to the shape of its `exactGeometry` reading. Each is `"compact"` or `"regular"`, and is absent before the pane is mounted or when UIKit leaves it unspecified. For example, after `resource pane = exactGeometry("transcript") as shape Pane`, show action labels when `(pane.horizontalSizeClass ?? "compact") == "regular"`.
+
+- An iOS app with a `canvas` that its `data/` crate draws refuses both fields.
+- The web, Android, macOS and Linux refuse both fields, and Windows refuses `exactGeometry`. To support these hosts, put the labels in a component and [give iOS its own file](#give-a-platform-its-own-styles) with the reading. In the shared file, branch on the window's `width` from `exactViewport()`.
 
 Read `exactGeometry("page")` on the route’s root. On iOS 27.1 and later, `chrome.verticalBarEdge` gives UIKit’s [preferred edge](https://developer.apple.com/documentation/uikit/uitraitcollection/verticalbaredge), even when the bar is hidden. Resolve it in the controller view’s effective layout direction.
 

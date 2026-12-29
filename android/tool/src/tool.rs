@@ -18,6 +18,8 @@ mod activity;
 mod build;
 mod canvas_capture;
 pub use canvas_capture::canvas_capture;
+mod show_file;
+pub use show_file::{show_file, SHOW_FILE};
 pub mod command;
 mod delivery;
 mod game;
@@ -143,9 +145,10 @@ pub use game::{
     build_game, build_game_with_key, game_signer, verify_bundles, verify_game_apk, GameSizes,
 };
 pub use hybrid_verify::{
-    android_abis, assets::check_videos, check_hybrid_entries, check_play_input, check_secret_owner,
-    draws_uniformly, hybrid_settings, minimum_sdk, parse_verify_hybrid_args, record_icons,
-    stage_icon, validate_abis, verify_hybrid_apk, HybridSizes, HybridVerifyOptions, SECRET_OWNER,
+    android_abis, app_package, assets::check_videos, check_hybrid_entries, check_play_input,
+    check_secret_owner, draws_uniformly, hybrid_settings, minimum_sdk, parse_verify_hybrid_args,
+    record_icons, stage_icon, validate_abis, verify_hybrid_apk, HybridSizes, HybridVerifyOptions,
+    SECRET_OWNER,
 };
 #[cfg(windows)]
 pub use hybrid_verify::{bundled_image, check_resource_plan, package_hybrid, package_hybrid_to};

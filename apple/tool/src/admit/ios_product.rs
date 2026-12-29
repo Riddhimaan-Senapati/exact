@@ -1,5 +1,14 @@
 use super::*;
 
+/// What a passed check says about `apple.permissions`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PurposeAdvice {
+    /// The keys that no selected provider writes to `Info.plist`.
+    pub unused: Vec<String>,
+    /// The fields that [`local::Packages::short_purposes`] names, with its messages.
+    pub short: Vec<(String, String)>,
+}
+
 /// Only a checked account partition has a door to fill stream headers.
 pub fn check_ios_product(
     plan: &Plan,
@@ -8,7 +17,7 @@ pub fn check_ios_product(
     account: bool,
     check_links: bool,
     release: bool,
-) -> Result<Vec<String>, Vec<IosAdmissionRefusal>> {
+) -> Result<PurposeAdvice, Vec<IosAdmissionRefusal>> {
     let app_error = |key, message, guidance| IosAdmissionRefusal {
         key,
         message,
@@ -39,11 +48,24 @@ pub fn check_ios_product(
     }
     let tier2 = !is_origin && selection::needs_tier2_text(plan);
     match build::check_worlds(app_dir, &manifest.json) {
-        Ok((rows, _)) => refusals.extend(
-            build::canvas_refusals(plan, &rows)
-                .into_iter()
-                .map(|message| app_error(Some("surfaces".into()), message, None)),
-        ),
+        Ok((mut rows, _)) => {
+            match build::apple_shaders(plan, app_dir, !is_origin) {
+                Ok(shaders) => rows.extend(shaders.rows()),
+                Err(why) => refusals.push(app_error(Some("shader".into()), why, None)),
+            }
+            if let Err(message) = build::capture_folders(plan, &manifest.json, &rows) {
+                refusals.push(app_error(
+                    Some("command.captureScreenshot".into()),
+                    message,
+                    None,
+                ));
+            }
+            refusals.extend(
+                build::canvas_refusals(plan, &rows)
+                    .into_iter()
+                    .map(|message| app_error(Some("surfaces".into()), message, None)),
+            );
+        }
         Err(finding) => {
             let mut error = app_error(finding.actual, finding.message, finding.expected);
             error.range = finding.range;
@@ -53,7 +75,7 @@ pub fn check_ios_product(
     if let Err(message) = build::queries::ios(app_dir, &manifest, plan, is_origin) {
         refusals.push(app_error(Some("rust.module.package".into()), message, None));
     }
-    let has_world = manifest.draws_in_rust();
+    let has_world = build::draws_with_gpu(&manifest, plan);
     let canvas = !has_world && selection::app_drawers_requested(plan, app_dir, false);
     let standalone = !is_origin && !canvas && !has_world;
     if let Err(message) = build::widgets::check(&manifest, plan, standalone) {
@@ -94,6 +116,9 @@ pub fn check_ios_product(
             refusals.push(app_error(Some(key.into()), message.into(), None));
         }
     };
+    if has_world && exact_core_plan::show_file_required(plan) {
+        check(Some(build::sharing::SHOW_FILE));
+    }
     check(build::sharing::command_refusal(plan, canvas, is_origin));
     if selection::tab_targets(plan).any(|id| {
         last_prop(plan, &plan.node(id), PropId::DropAccept)
@@ -102,12 +127,22 @@ pub fn check_ios_product(
     }) {
         check(Some(("dropAccept", "Put the file filter on a view. A native iOS tab takes only a local type such as `x-exact/card`.")));
     }
+    if !standalone {
+        check(classify::unlinked_list_strip(plan));
+    }
     if canvas || is_origin {
         check(selection::unlinked_file_drops(plan));
         check(classify::unlinked_list_placement(plan));
     }
+    if canvas {
+        if let Err(message) = uikit_motion(plan, canvas) {
+            check(Some(("animation", message)));
+        }
+        for refusal in selection::canvas_traits(plan) {
+            check(Some(refusal));
+        }
+    }
     if canvas || has_world {
-        check(selection::canvas_size_classes(plan).filter(|_| canvas));
         check(classify::unlinked_list_pins(plan));
         check(classify::unlinked_list_selection(plan));
         check(classify::unlinked_geometry(plan));
@@ -116,12 +151,16 @@ pub fn check_ios_product(
         check(classify::tier2_atom_faces(plan));
     }
     if !standalone {
+        if manifest.maps_spotlight() {
+            check(Some(("grants", "app.spotlight needs a standalone iOS app. Remove the provider or build without collections, Canvas or a world.")));
+        }
         check(classify::unlinked_wakelock(plan));
         check(classify::unlinked_sounds(plan));
         check(classify::unlinked_field_decorations(plan));
         check(classify::unlinked_atom_faces(plan));
         check(classify::unlinked_orientationlock(plan));
         check(classify::unlinked_pane_choice(plan));
+        check(classify::unlinked_sidebar(plan));
         check(classify::unlinked_reader(plan));
     }
     if is_origin {
@@ -198,7 +237,10 @@ pub fn check_ios_product(
     for (site, name) in styles {
         let action = touch_action_refusal(plan, site, name);
         let touch_binding = action.as_ref().map(|&(id, _)| id);
-        let style = name.replace('_', "-");
+        let style = match name {
+            "content_transition" => "-exact-content-transition".into(),
+            _ => name.replace('_', "-"),
+        };
         let binding = touch_binding.or_else(|| style_binding(plan, site, name));
         refusals.push(IosAdmissionRefusal {
             nodes: binding.map(|_| NodesId(site)).into_iter().collect(),
@@ -221,16 +263,20 @@ pub fn check_ios_product(
                     transition_guidance(plan, binding.map(|id| plan.binding(id)).into_iter())
                 }
                 "transform_origin" => SCALE_ORIGIN_HINT.into(),
+                "content_transition" => exact_apple_stamp::classify::NUMERIC_HINT.into(),
                 "overflow_wrap" => WRAP_HINT.into(),
                 _ => format!("remove `{style}` from this node"),
             }),
             ..Default::default()
         });
     }
-    let mut omitted = manifest.json["apple"]["permissions"]
-        .as_object()
-        .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
+    let mut advice = PurposeAdvice {
+        unused: manifest.json["apple"]["permissions"]
+            .as_object()
+            .map(|entries| entries.keys().cloned().collect())
+            .unwrap_or_default(),
+        short: Vec::new(),
+    };
     let mut requests = local::legacy_requests(plan, exact_module_schema::Target::Ios);
     if is_origin {
         requests.uses.clear();
@@ -249,6 +295,13 @@ pub fn check_ios_product(
     let named = refusals.get(first_mode).map(|r| r.message.clone());
     let is_new = |message: &String| named.as_ref() != Some(message);
     let background = modules::requests_background_audio(&manifest.json);
+    // `playback` stops at the background mode of a shared player.
+    if background && !standalone {
+        refusals.extend(
+            classify::unlinked_video_poster(plan)
+                .map(|(key, m)| app_error(Some(key.into()), m.into(), Some(m.into()))),
+        );
+    }
     let mode_error = match playback(plan, &manifest.json, standalone) {
         Err((_, message)) if background => Some(message.to_owned()),
         Err((key, message)) => {
@@ -268,7 +321,7 @@ pub fn check_ios_product(
         Ok(_) => None,
     }
     .filter(is_new);
-    let info_keys = modules::info_keys(&manifest.json, exact_module_schema::Target::Ios);
+    let info_keys = exact_apple_stamp::plist::ios_info_keys(&manifest.json);
     let invalid = [
         ("host.ios.backgroundModes", mode_error),
         ("host.ios.infoPlist", info_keys.err()),
@@ -295,7 +348,11 @@ pub fn check_ios_product(
         match local::check_with_requests(plan, app_dir, exact_module_schema::Target::Ios, requests)
         {
             Ok(mut packages) => {
-                if let Err(message) = build::widgets::check_shortcuts(&manifest, plan, &packages) {
+                if let Err(message) = build::widgets::check_shortcuts(
+                    &build::activities::for_plan(&manifest, plan, is_origin),
+                    plan,
+                    &packages,
+                ) {
                     refusals.push(app_error(Some("packages".into()), message, None));
                 }
                 if let Err(message) = packages.check_widget_product(&manifest) {
@@ -308,7 +365,10 @@ pub fn check_ios_product(
                 if let Err(message) = packages.select_share_claim(plan, &manifest.json, is_origin) {
                     refusals.push(app_error(Some("share_target.claim".into()), message, None));
                 }
-                omitted.retain(|key| !packages.purposes.contains_key(key));
+                advice
+                    .unused
+                    .retain(|key| !packages.purposes.contains_key(key));
+                advice.short = packages.short_purposes();
                 if packages.has_hatches() && !standalone {
                     refusals.push(app_error(
                         Some("host.ios.hatches.standalone".into()),
@@ -325,7 +385,9 @@ pub fn check_ios_product(
                 refusals.extend(errors.map(IosAdmissionRefusal::from));
             }
         }
-    } else if let Err(message) = modules::check_ios_background(&manifest.json, &BTreeSet::new()) {
+    } else if let Err(message) = modules::check_ios_background(&manifest.json, &BTreeSet::new())
+        .and_then(|()| modules::ios_remote_notification(&manifest.json, plan))
+    {
         if is_new(&message) {
             refusals.push(app_error(None, message, None));
         }
@@ -338,7 +400,7 @@ pub fn check_ios_product(
             refusals.push(app_error(Some("prop.atomFaces".into()), message, None));
         }
     }
-    return_if!(is_origin || !check_links => refusals.is_empty().then_some(omitted).ok_or(refusals));
+    return_if!(is_origin || !check_links => refusals.is_empty().then_some(advice).ok_or(refusals));
     let images = build::images::uses_images(plan) || selection::native(plan, "Svg");
     let scene_admission = selection::native(plan, "Head")
         || selection::landmarks(plan)
@@ -370,5 +432,5 @@ pub fn check_ios_product(
         refusals.push(app_error(key, message, guidance));
     }
 
-    refusals.is_empty().then_some(omitted).ok_or(refusals)
+    refusals.is_empty().then_some(advice).ok_or(refusals)
 }

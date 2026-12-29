@@ -58,10 +58,11 @@ const SHOWN: [[&str; 3]; 15] = [
 ];
 
 /// Commands that ask a host for something.
-const ASKED: [&str; 4] = [
+const ASKED: [&str; 5] = [
     "showPicker(\"file\")",
     "saveFile(\"n\", text=\"t\", suggestedName=\"a.md\")",
     "startTrace_EXPERIMENTAL()\n    stopTrace_EXPERIMENTAL()",
+    "showFile(\"app:/data/plan.pdf\", title=\"Plan\")",
     "let at = rangeFrame(\"field\", 0, 1)",
 ];
 
@@ -374,6 +375,12 @@ fn a_popover_sends_toggle_when_the_test_opens_and_closes_it() {
     log = `${log}panel:${e.oldState}-${e.newState};`
   action open:
     showPopover("panel")
+  action reading:
+    showPopover("panel", source="sentence", selectionStart=1, selectionEnd=3)
+  action word:
+    showPopover("panel", source="page", sourceRect=DOMRect(x=20, y=32, width=64, height=18))
+  action flip:
+    togglePopover("panel", source="page", sourceRect=DOMRect(x=20, y=32, width=64, height=18))
   action shut:
     hidePopover("panel")
   view:
@@ -385,6 +392,10 @@ fn a_popover_sends_toggle_when_the_test_opens_and_closes_it() {
       button "Close" popovertarget="panel" popovertargetaction="hide" testId="close"
       button "Open" press=open testId="open"
       button "Shut" press=shut testId="shut"
+      input id="sentence" value="read" aria-label="Sentence"
+      button "Read" press=reading testId="read"
+      button "Word" id="page" press=word testId="word"
+      button "Flip" press=flip testId="flip"
       column id="panel" popover="auto" toggle=panel:
         text "x"
       text log testId="log"
@@ -402,6 +413,16 @@ test "opening a panel closes the menu":
   tap "close"
   tap "close"
   expect text "log" == "menu:closed-open;menu:open-closed;panel:closed-open;panel:open-closed;"
+
+test "a range opens the named panel":
+  tap "read"
+  expect text "log" == "panel:closed-open;"
+
+test "a rectangle leaves both command targets intact":
+  tap "word"
+  expect text "log" == "panel:closed-open;"
+  tap "flip"
+  expect text "log" == "panel:closed-open;panel:open-closed;"
 
 test "a command opens and closes a panel once":
   tap "open"
@@ -821,6 +842,205 @@ test "scroll after a drag":
   scroll "low"
   expect layout "low" bottom == layout "box" bottom
   expect layout "sheet" left == layout "box" left - 30
+"#,
+    );
+}
+
+#[test]
+fn an_action_finds_what_shows_at_a_point_of_an_overlap_and_a_clip() {
+    let source = r#"component App:
+  state all = ""
+  action look(id: string, x: number, y: number):
+    let at = frame(id)
+    let one = (match elementFromPoint(at.x + x, at.y + y) { case some(id) => id, case none => "none" })
+    all = `${one}: ${elementsFromPoint(at.x + x, at.y + y).join(" ")}`
+  action ask:
+    showModal("ask")
+  view:
+    column:
+      view position="relative" height=40 id="pile":
+        view id="high" z-index=2 position="absolute" top=0 left=0 width=50 height=40
+        view id="low" position="absolute" top=0 left=0 width=50 height=40
+        view id="glass" pointer-events="none" z-index=3 position="absolute" top=0 left=0 width=50 height=40
+      column id="box" testId="box" overflow="auto" width=100 height=40:
+        column id="long" height=120 flex-shrink=0
+      button "Pile" testId="pile" press=look("pile", 5, 5)
+      button "Long" testId="long" press=look("box", 5, 35)
+      button "Past" testId="past" press=look("box", 5, 45)
+      button "Ask" testId="ask" press=ask
+      dialog id="ask" aria-label="Ask":
+        button "Behind" testId="behind" press=look("pile", 5, 5)
+"#;
+    passes(
+        source,
+        r#"test "points":
+  tap "pile"
+  expect state all == "high: high low pile"
+  tap "long"
+  expect state all == "long: long box"
+  tap "past"
+  expect state all == "none: "
+  tap "box" drag 0 -90
+  tap "pile"
+  expect state all == "high: high low pile"
+  tap "ask"
+  tap "behind"
+  expect state all == "ask: ask"
+"#,
+    );
+}
+
+/// A fixed box stands in the window and an open popover over the page.
+#[test]
+fn an_action_finds_a_fixed_box_and_an_open_popover_at_a_point() {
+    let source = r#"component App:
+  state all = ""
+  state shown = false
+  action look(id: string):
+    let at = frame(id)
+    all = elementsFromPoint(at.x + 5, at.y + 5).join(" ")
+  action turned(e: ToggleEvent):
+    shown = e.newState == "open"
+  view:
+    column id="page" width="100%" height="100%" position="relative":
+      view id="mark" position="absolute" right=0 bottom=0 width=80 height=40
+      column id="box" testId="box" overflow="auto" width=100 height=100:
+        column id="long" height=500 flex-shrink=0 inert=true:
+          view position="fixed" z-index=-1 right=0 bottom=0 width=80 height=40 pointer-events="auto"
+        column id="around" height=100 flex-shrink=0:
+          view position="fixed" right=0 bottom=0 width=80 height=40
+      button "Mark" testId="mark" press=look("mark")
+      button "Tip" testId="tip" press=look("tip")
+      button "Turn" testId="turn" popovertarget="tip"
+      view id="tip" popover="auto" toggle=turned width=100 height=50 position="absolute" top=0 left=0:
+        text "Tip"
+"#;
+    passes(
+        source,
+        r#"test "fixed":
+  tap "mark"
+  expect state all == "around mark page"
+  tap "box" drag 0 -90
+  tap "mark"
+  expect state all == "around mark page"
+test "popover":
+  tap "turn"
+  expect state shown == true
+  tap "tip"
+  expect state all == "tip box page"
+"#,
+    );
+}
+
+/// The scrollers and the boxes around the declaration do not move what is in the top layer.
+#[test]
+fn an_action_finds_a_popover_and_a_dialog_where_they_stand_in_a_scrolled_box() {
+    let source = r#"component App:
+  state all = ""
+  action look(x: number, y: number):
+    all = elementsFromPoint(x, y).join(" ")
+  action turned(e: ToggleEvent):
+    all = e.newState
+  action ask:
+    showModal("ask")
+  view:
+    column id="page" width="100%" height="100%" padding=20:
+      column id="box" testId="box" overflow="auto" width=100 height=100:
+        column id="long" height=500 flex-shrink=0:
+          view id="tip" popover="manual" toggle=turned width=100 height=30 position="absolute" top=300 left=200:
+            view id="word" width=20 height=20
+          dialog id="ask" aria-label="Ask" width=200 height=100:
+            view id="first" height=20
+            button "Look" testId="inside" press=look(5, 5)
+      button "Look" testId="look" press=look(205, 305)
+      button "Turn" testId="turn" popovertarget="tip"
+      button "Ask" testId="ask" press=ask
+"#;
+    passes(
+        source,
+        r#"test "popover":
+  tap "turn"
+  tap "look"
+  expect state all == "word tip page"
+  tap "box" drag 0 -60
+  tap "look"
+  expect state all == "word tip page"
+test "dialog":
+  tap "box" drag 0 -60
+  tap "ask"
+  tap "inside"
+  expect state all == "first ask"
+"#,
+    );
+}
+
+/// No scroll around the declaration of a dialog moves the elements in it.
+#[test]
+fn an_action_measures_a_dialog_where_it_stands_in_a_scrolled_box() {
+    let source = r#"component App:
+  state said = ""
+  action read:
+    let first = frame("first")
+    let row = frame("row")
+    said = `${first.x},${first.y} ${row.y}`
+  action ask:
+    showModal("ask")
+  view:
+    column width="100%" height="100%":
+      column testId="box" overflow="auto" width=100 height=100:
+        column height=500 flex-shrink=0:
+          view id="row" height=20
+          dialog id="ask" aria-label="Ask" width=200 height=100:
+            view id="first" height=20
+            button "Read" testId="inside" press=read
+      button "Ask" testId="ask" press=ask
+"#;
+    passes(
+        source,
+        r#"test "dialog":
+  tap "box" drag 0 -60
+  tap "ask"
+  tap "inside"
+  expect state said == "0,0 -60"
+"#,
+    );
+}
+
+/// `translate`, `rotate`, `scale` and `transform` move a box and what is in it, as in a browser.
+#[test]
+fn an_action_measures_and_finds_a_box_where_its_transform_shows_it() {
+    let source = r#"component App:
+  state said = ""
+  action look(id: string, x: number, y: number):
+    let at = frame(id)
+    said = `${round(at.x)},${round(at.y)} ${round(at.width)}x${round(at.height)} ${elementsFromPoint(x, y).join(" ")}`
+  view:
+    column width="100%" height="100%":
+      view position="absolute" top=0 left=0 id="moved" width=40 height=20 translate="100px 50%":
+        view id="inner" width=10 height=10
+      view position="absolute" top=100 left=0 id="turned" width=40 height=20 rotate="90deg"
+      view position="absolute" top=200 left=0 id="grown" width=40 height=20 scale=2 transform-origin="0 0"
+      view position="absolute" top=300 left=0 id="listed" width=40 height=20 transform="translate(30px, 0px) scale(0.5)"
+      column position="absolute" top=400 left=0:
+        button "Moved" testId="moved" press=look("inner", 105, 15)
+        button "Old" testId="old" press=look("moved", 5, 5)
+        button "Turned" testId="turned" press=look("turned", 20, 92)
+        button "Grown" testId="grown" press=look("grown", 75, 235)
+        button "Listed" testId="listed" press=look("listed", 45, 310)
+"#;
+    passes(
+        source,
+        r#"test "transforms":
+  tap "moved"
+  expect state said == "100,10 10x10 inner moved"
+  tap "old"
+  expect state said == "100,10 40x20 "
+  tap "turned"
+  expect state said == "10,90 20x40 turned"
+  tap "grown"
+  expect state said == "0,200 80x40 grown"
+  tap "listed"
+  expect state said == "40,305 20x10 listed"
 "#,
     );
 }

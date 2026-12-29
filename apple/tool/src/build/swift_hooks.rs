@@ -223,7 +223,9 @@ pub(super) enum DeliveryHooks {
     View,
     Origin,
     /// An account product's start, whose scene is the account origin's.
-    Account,
+    Account {
+        script: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -262,8 +264,19 @@ pub(super) fn sibling_scrolls(plan: &exact_plan::Plan) -> bool {
             Some(NodeType::ScrollView | NodeType::List)
         )
     };
+    // The parent sees a single position for a conditional. Within one arm,
+    // each call that mounts the component's root has its own position.
+    let mut calls = BTreeMap::new();
+    for site in &plan.component_uses {
+        if let (None, Some(arm)) = (site.parent, site.arm) {
+            calls
+                .entry(plan.component_def(site.def).arm)
+                .or_insert_with(Vec::new)
+                .push((arm, site.order));
+        }
+    }
     let mut first = BTreeMap::new();
-    let mut second = |parent, arm, order| *first.entry((parent, arm)).or_insert(order) != order;
+    let mut pending = Vec::new();
     let mut found = false;
     let mut cache = ComponentCache::default();
     let mounts = Mounts::new(plan, &mut cache);
@@ -286,18 +299,28 @@ pub(super) fn sibling_scrolls(plan: &exact_plan::Plan) -> bool {
         if found || !panes.contains(&child) || scroll(parent) {
             return;
         }
-        found = second(parent, None, order);
+        found = *first.entry((parent, None)).or_insert(order) != order;
         let node = plan.node(child);
-        let mut position = node.order;
-        let mut scope = node.arm.filter(|_| node.parent.is_none());
-        while let Some(arm) = scope {
+        if let (None, Some(arm)) = (node.parent, node.arm) {
+            pending.push((arm, node.order));
+        }
+        while let Some((arm, position)) = pending.pop() {
+            if let Some(before) = first.insert((parent, Some(arm)), position) {
+                found |= before != position;
+                continue;
+            }
             let region = plan.region(plan.arm(arm).region);
-            found |= region.kind == RegionKind::Each || second(parent, Some(arm), position);
-            if found || region.parent.is_some() {
+            found |= region.kind == RegionKind::Each;
+            if found {
                 break;
             }
-            position = region.order;
-            scope = region.arm;
+            if region.parent.is_none() {
+                if let Some(outer) = region.arm {
+                    pending.push((outer, region.order));
+                } else if let Some(sites) = calls.get(&arm) {
+                    pending.extend_from_slice(sites);
+                }
+            }
         }
     });
     found
@@ -397,6 +420,8 @@ pub(super) struct SwiftHooks {
     pub apple_backdrop: bool,
     pub popover_side: bool,
     pub popover_anchor: bool,
+    pub popover_rect: bool,
+    pub popover_range: bool,
     pub background_layers: bool,
     pub pane_choice: bool,
     pub menu_commands: bool,
@@ -404,17 +429,23 @@ pub(super) struct SwiftHooks {
     pub icon_rows: bool,
     /// `host.ios.infoPlist` gives that menu items of its own.
     pub icon_items: bool,
+    pub local_collection: bool,
     pub button_hints: bool,
     pub access_options: bool,
+    pub list_rotors: bool,
     pub accessibility_actions: bool,
     pub access_focus: bool,
+    /// The plan reads the other element of a focus move.
+    pub focus_pairs: bool,
     pub access_disabled: bool,
     pub textarea: bool,
     pub field_selection: bool,
+    pub paragraph_selection: bool,
     pub smart_typing: bool,
     pub writing_suggestions: bool,
     /// Buttons join the menu of selected text.
     pub selection_actions: bool,
+    pub keyboard_actions: bool,
     pub field_decorations: bool,
     /// A field with a `paste` handler. `paste_html` also reads the HTML of the paste.
     pub paste: bool,
@@ -450,7 +481,10 @@ pub(super) struct SwiftHooks {
     pub route_zoom: bool,
     /// An element flies between a page and the page beneath it.
     pub shared_elements: bool,
+    pub route_motion: bool,
     pub drag_links: bool,
+    pub link_moves: bool,
+    pub drag_results: bool,
     pub drag_files: bool,
     pub local_drops: bool,
     pub file_drops: bool,
@@ -469,10 +503,12 @@ pub(super) struct SwiftHooks {
     pub video: bool,
     pub playback: crate::admit::Playback,
     pub native_views: bool,
+    pub native_controllers: bool,
     pub hatches: bool,
     pub app_modules: bool,
     pub background_calls: bool,
     pub menu_interactions: bool,
+    pub button_menus: bool,
     pub select_control: bool,
     pub sized_select: bool,
     pub live_options: bool,
@@ -506,6 +542,7 @@ pub(super) struct SwiftHooks {
     pub transform: bool,
     pub uses_transform: bool,
     pub scroll_edge: bool,
+    pub scroll_zoom: bool,
     pub refresh: bool,
     pub motion: bool,
     pub shared_press: bool,
@@ -514,9 +551,13 @@ pub(super) struct SwiftHooks {
     pub drag_timelines: bool,
     pub native_tab_bar: bool,
     pub tab_placement: bool,
+    pub tab_customization: bool,
+    pub sidebar_content: bool,
+    pub compact_tabs: bool,
     pub remote_tab_icons: bool,
     pub custom_fonts: bool,
     pub font_lines: bool,
+    pub numerals: bool,
     pub face_options: bool,
     pub inset_clip: bool,
     /// A subtree stops the reader's text size from growing.
@@ -557,6 +598,9 @@ pub(super) struct SwiftHooks {
     pub chrome_readouts: bool,
     pub chrome_prominence: bool,
     pub header_default: bool,
+    pub bar_groups: bool,
+    pub bar_placement: bool,
+    pub bar_priority: bool,
     pub bar_axis: bool,
     pub back_display: bool,
     pub viewport: bool,
@@ -574,6 +618,8 @@ pub(super) struct SwiftHooks {
     pub world_selector: String,
     pub contact_surfaces: Vec<(String, u8)>,
     pub surfaces: bool,
+    pub shaders: bool,
+    pub canvas_capture: bool,
     pub surface_events: bool,
     pub sdui: bool,
     pub canvas_field_events: bool,
@@ -602,15 +648,19 @@ pub(super) struct SwiftHooks {
     pub nav_pop_acceptance: bool,
     pub native_callback_acceptance: bool,
     pub ibex_carrier: bool,
+    pub secret_unlocks: bool,
     pub rust_queries: bool,
     pub app_http: bool,
     pub app_upload: bool,
     pub app_download: bool,
+    pub app_socket: bool,
     pub delivery: DeliveryHooks,
     /// The sign-in hooks of an app whose manifest signs in, for its callback (`auth.rs`).
     pub auth: Option<String>,
     /// Declared `BGTaskScheduler` tasks registered before any scene opens (`background.rs`).
     pub background_tasks: Vec<exact_apple_stamp::plist::BackgroundTaskSpec>,
+    /// Each activity with buttons, and the app source that a press runs.
+    pub activity_presses: Vec<(String, String)>,
     pub gestures: bool,
     pub gesture_commits: bool,
     pub tap_positions: bool,
@@ -619,6 +669,8 @@ pub(super) struct SwiftHooks {
     pub gesture_cues: bool,
     pub layout_pan: Option<LayoutPan>,
     pub window_host: bool,
+    pub handoff: bool,
+    pub restoration_lookup: bool,
     pub back_history: bool,
     pub account_view: bool,
     pub account_windows: bool,
@@ -632,8 +684,12 @@ pub(super) struct SwiftHooks {
     pub route_sheet_sizes: Vec<(exact_plan::RoutesId, bool, Option<f64>)>,
     pub route_detents: Vec<(u32, Vec<String>)>,
     pub page_detents: Vec<(u32, Vec<String>)>,
+    pub report_stop: bool,
     pub selected_stop: bool,
     pub route_grabber: bool,
+    /// A page chooses among the stops of its sheet route.
+    pub sheet_stops: bool,
+    pub sheet_placements: Vec<(u32, String)>,
     pub sheet_options: Vec<(exact_plan::RouteSheetOptionsRow, Option<String>)>,
     pub window_split_acceptance: bool,
     pub tier2_text: bool,
@@ -699,7 +755,7 @@ pub(super) fn launch_hooks(
         out += "@inline(__always) func readLaunchAudit(_ view: SessionView) {}\n";
     }
     if !transport {
-        out += r#"@inline(__always) func prepareAppTransport(_ screen: ScreenController) {}
+        out += r#"@inline(__always) func prepareAppTransport(_ screen: ScreenController, restartingAt: String? = nil) {}
 @inline(__always) func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
 @inline(__always) func pumpAppTransport(_ view: SessionView) {}
 "#;
@@ -777,6 +833,16 @@ impl SwiftHooks {
             out.push_str(include_str!("../../../scroll/ChainScroll.swift"));
             scroll = "ChainScroll";
         }
+        if self.scroll_zoom {
+            let _ = writeln!(out, "typealias ZoomScrollBase = {scroll}");
+            scroll = "ZoomScroll";
+            if self.native_hints {
+                *out += super::scroll_zoom::DOUBLE_TAP;
+            }
+            if self.images {
+                *out += "@MainActor func zoomSource(_ view: UIView) -> String? { (view as? SceneImageView)?.symbolSource }\n";
+            }
+        }
         if self.scroll && self.viewport {
             let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
             scroll = "ViewportScroll";
@@ -826,7 +892,7 @@ impl SwiftHooks {
                     "beginSnapDrag(self, scroll)",
                 );
                 *out += "}\n";
-            } else if self.scroll_timelines {
+            } else if self.scroll_timelines || self.scroll_zoom {
                 *out += "extension SessionView: UIScrollViewDelegate {}\n";
             }
         }
@@ -840,9 +906,10 @@ impl SwiftHooks {
             && (self.owner.scroll_completion || self.owner.scroll_phase || universal)
         {
             scroll = "CompletionScroll";
-        } else if self.row_recycle && self.owner.scroll_changes {
+        } else if self.row_recycle && (self.owner.scroll_changes || self.owner.list_strip) {
             scroll = "ReportingScroll";
         }
+        out.when(self.owner.list_strip, "@MainActor func listAcross(_ scroll: UIScrollView) -> Bool { (scroll as? ReportingScroll)?.reportAxis == 1 }\n");
         let label = swift(self.button || self.field, "ControlLabel", "UILabel");
         let _ = writeln!(
             out,
@@ -900,6 +967,7 @@ struct HistoryPop {
 "#,
         );
         out.when(!self.pointer_events, "@inline(__always) func applyPointer(_: SessionView, _: Snapshot, _: UIView, _: UInt32, _: Bool) {}\n");
+        out.when(self.shaders, "@MainActor func isShaderCanvas(_ view: UIView) -> Bool { (view as? SurfaceView)?.isShader == true }\n");
         out.push_str("extension SessionView {\n");
         let field = [
             (self.field, "fieldFace(id);"),
@@ -952,6 +1020,10 @@ struct HistoryPop {
             out.when(
                 self.pointer_events,
                 "    if hasPointer(view) { return false }\n",
+            );
+            out.when(
+                self.selected_labels,
+                "    if showsSelection(view) { return false }\n",
             );
             out.when(controls, "    if view is InlineLabel { return false }\n");
             let interactive = swift(menu_interactions, "!hasMenuInteraction(view)", "true");
@@ -1019,7 +1091,11 @@ struct HistoryPop {
         }
         let transforms = super::motion::presents_transforms(self);
         let plain = "  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if v.frame != f { v.frame = f } }\n";
-        out.push_str(swift(transforms, TRANSFORM_FRAME_VIEW_HOOK, plain));
+        out.push_str(swift(
+            transforms || self.scroll_zoom,
+            TRANSFORM_FRAME_VIEW_HOOK,
+            plain,
+        ));
         out.push_str(&frame_layer_hook(
             self.viewport || self.growing_textarea,
             transforms,
@@ -1047,9 +1123,10 @@ struct HistoryPop {
             self.images, "refreshImages()";
             self.hover, "updateHover(_ view: UIView, _ node: ExactSceneNode)";
             self.visual_effects, "applyNativeAppearances(_ touched: Set<UInt32>, _ gates: Set<UInt32>)";
-            self.shortcuts || self.icon_rows, "updateShortcutMenu(_ revision: Revision, _ whole: Bool, _ generations: [UInt32], _ rootsChanged: Bool, _ reordered: [UInt32])" =>
+            self.shortcuts || self.icon_rows || self.keyboard_actions, "updateShortcutMenu(_ revision: Revision, _ whole: Bool, _ generations: [UInt32], _ rootsChanged: Bool, _ reordered: [UInt32])" =>
                 &[swift(self.menu_commands, "updatePlacedCommands(self, revision, whole || rootsChanged || !reordered.isEmpty || !generations.isEmpty)",
                     swift(self.shortcuts, "if whole || !generations.isEmpty || revision.tableMask & (1 << SceneTable.shortcut.rawValue) != 0, usesShortcutMenu { UIMenuSystem.main.setNeedsRebuild() }", "")),
+                  swift(self.keyboard_actions, "\n    refreshKeyboardActions()\n ", ""),
                   swift(self.icon_rows, "\n    updateIconMenu(self, revision, whole)\n ", "")].concat();
             self.document_head, "presentDocumentTitle()";
             self.document_head, "updateDocumentTitle(contextChanged: Bool, revision: Revision)";

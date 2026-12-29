@@ -1,11 +1,17 @@
+#[path = "again_tests.rs"]
+mod again_tests;
 #[path = "gradient_tests.rs"]
 mod gradients;
+#[path = "parts_tests.rs"]
+mod parts;
 #[path = "picture_tests.rs"]
 mod pictures;
 #[path = "shadow_tests.rs"]
 mod shadows;
 #[path = "tiles_tests.rs"]
 mod tiles;
+#[path = "whole_tests.rs"]
+mod whole;
 
 use crate::{
     atlas::{Atlas, MaskKey},
@@ -344,7 +350,11 @@ impl Host {
     const VIEW: Handle<TextureView> = Handle::new(90, 1);
 
     fn new() -> Self {
-        let mut table = ResourceTable::new(1, Capabilities::default());
+        Self::having(Capabilities::default())
+    }
+
+    fn having(capabilities: Capabilities) -> Self {
+        let mut table = ResourceTable::new(1, capabilities);
         let size = Size {
             width: 64,
             height: 64,
@@ -373,7 +383,7 @@ impl Host {
         );
         Self {
             table,
-            renderer: Renderer::new(ShaderKey([0; 32]), Format::Rgba8Unorm, 1),
+            renderer: Renderer::new(ShaderKey([0; 32]), Format::Rgba8Unorm, 1).on(capabilities),
         }
     }
 
@@ -420,6 +430,7 @@ fn page(items: Vec<Item>) -> Page {
         groups,
         fades,
         apart: vec![],
+        lacks: vec![],
     }
 }
 
@@ -484,6 +495,34 @@ fn drawn(frame: &Frame) -> Vec<(u32, u32)> {
 }
 
 #[test]
+fn a_box_draws_with_any_texture_and_the_instances_are_bound_once() {
+    let [box_, text] = [boxed(filled()), written("Hi", &FontStyle::default())];
+    let nodes = [
+        box_.clone(),
+        pictures::image((10., 20., 32., 32.), 1),
+        box_,
+        text,
+    ];
+    let known = pictures::having(&pictures::halves(4, 2));
+    let page = lower(&nodes, &[], &known, &Vectors::default(), Scheme::Light, 1.).unwrap();
+    let binds = |has: Capabilities| {
+        let mut host = Host::having(has);
+        host.show(&page, 0);
+        pictures::give(&mut host, 0);
+        let frame = host.draw(0);
+        [
+            count(&frame, |it| matches!(it, Command::SetBindGroup(..))),
+            count(&frame, |it| matches!(it, Command::SetVertexBuffer(..))),
+        ]
+    };
+    // Those of the picture and the text.
+    assert_eq!(binds(Capabilities::BASE_INSTANCE), [2, 1]);
+    let [textures, buffers] = binds(Capabilities::default());
+    assert_eq!(textures, 2);
+    assert!(buffers > 1);
+}
+
+#[test]
 fn a_page_shown_again_makes_nothing_and_draws_once() {
     for quads in [10, 1000] {
         let mut host = Host::new();
@@ -543,8 +582,9 @@ fn a_box_that_covers_the_screen_becomes_the_clear_colour() {
         change(&mut quad);
         quad
     };
-    let hidden = (vec![(2, 3)], [0., 0., 1.]);
-    let shown = (vec![(0, 3)], [1.; 3]);
+    // The first instance that is drawn, and the colour.
+    let hidden = (2, [0., 0., 1.]);
+    let shown = (0, [1.; 3]);
     for (cover, scrolled, expected) in [
         (cover, 0, &hidden),
         (cover, 1, &hidden),
@@ -574,7 +614,7 @@ fn a_box_that_covers_the_screen_becomes_the_clear_colour() {
             _ => None,
         });
         assert_eq!(
-            (drawn(&frame), clear.unwrap()),
+            (drawn(&frame)[0].0, clear.unwrap()),
             *expected,
             "{cover:?} {scrolled}"
         );
@@ -749,12 +789,12 @@ fn a_page_with_no_new_glyph_draws_and_uploads_none() {
     let style = FontStyle::default();
     let mut host = Host::new();
     let first = host.show(&page(text("one two one two", &style)), 0);
-    let kept = host.renderer.atlas.places.len();
+    let kept = host.renderer.atlas.masks.len();
     assert!((5..=kept).contains(&uploads(&first)));
     assert_eq!(uploads(&host.draw(0)), 0);
     let later = host.show(&page(text("one two one", &style)), 0);
     assert_eq!(
-        (uploads(&later), host.renderer.atlas.places.len()),
+        (uploads(&later), host.renderer.atlas.masks.len()),
         (0, kept)
     );
     // Only the new letter, though no frame drew the page before.
@@ -773,10 +813,12 @@ fn masks_on_the_atlas_never_overlap() {
             ..FontStyle::default()
         };
         let items = text("The quick brown fox, jumps: (over) @ the lazy dog!", &style);
-        assert!(atlas.add(&items).is_some());
+        for key in items.iter().filter_map(MaskKey::of) {
+            assert!(atlas.hold(key, &mut vec![]).is_some());
+        }
     }
     let mut taken = vec![false; 1024 * 1024];
-    for place in atlas.places.values().flatten() {
+    for place in atlas.masks.values().filter_map(|held| held.place) {
         for y in place.at[1]..place.at[1] + place.size[1] {
             for x in place.at[0]..place.at[0] + place.size[0] {
                 let texel = &mut taken[(y * 1024 + x) as usize];
@@ -804,7 +846,7 @@ fn a_full_atlas_grows_and_keeps_the_frame() {
             Item::Glyph(glyph) => host
                 .renderer
                 .atlas
-                .places
+                .masks
                 .contains_key(&MaskKey::Glyph(glyph.key)),
             _ => false,
         };
@@ -858,7 +900,7 @@ fn a_line_under_text_leaves_a_gap_around_each_letter_that_crosses_it() {
     ];
     // Chrome drew the text in Inter, which has the character.
     let style = FontStyle::default();
-    let font = BundledShaper::default().fallback("Ω", &style, Lang(0))[0].1;
+    let font = BundledShaper::default().fallback("ḥ", &style, Lang(0))[0].1;
     for (size, thickness, parts) in chrome {
         let style = FontStyle {
             font,
@@ -917,6 +959,44 @@ fn passes(drawings: &[Drawing]) -> (Page, usize) {
         matches!(command, Command::BeginRenderPass(_))
     });
     (page, passes)
+}
+
+/// A page keeps all but what a node of its own that is refused would draw, and says why once.
+#[test]
+fn what_is_refused_leaves_nothing_of_it_in_the_page() {
+    let control = Drawing {
+        node: 8,
+        drawn_by_role: Some(exact_painted::RoleDrawing {
+            role: Role::Checkbox,
+            flags: 0,
+        }),
+        ..boxed(filled())
+    };
+    let shadow = Drawing {
+        node: 9,
+        unread: Some(exact_painted::SHADOW),
+        ..boxed(filled())
+    };
+    // Its background is drawn before the border is refused.
+    let dashed = Drawing {
+        node: 10,
+        patterns: 1,
+        faded: faded(10, 0.5, None),
+        ..boxed(Paint {
+            background_light: 0x1122_33ff,
+            ..bordered(2.)
+        })
+    };
+    let (page, refused) = lower_rest(
+        vec![boxed(filled()), control, shadow, dashed],
+        &[],
+        &Pictures::default(),
+        &Vectors::default(),
+        Scheme::Light,
+        1.,
+    );
+    assert_eq!((page.items.len(), page.fades.len()), (2, 0));
+    assert!(matches!(&refused[..], [why] if why.starts_with("node 10:")));
 }
 
 #[test]

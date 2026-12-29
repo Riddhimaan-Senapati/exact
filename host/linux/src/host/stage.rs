@@ -99,8 +99,25 @@ impl<
         Ok(self.closed || !self.prevented)
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn request_desktop_close(&mut self) -> Result<(), String> {
+        if self.request_close()? {
+            self.closed = true;
+            return Ok(());
+        }
+        // The app may need an answer in a window that a status item hides.
+        #[cfg(feature = "kept-window")]
+        self.asked_window.get_or_insert(true);
+        Ok(())
+    }
+
     pub fn take_close(&mut self) -> bool {
         std::mem::take(&mut self.closed)
+    }
+
+    #[cfg(feature = "commands")]
+    pub fn take_unselect(&mut self) -> bool {
+        std::mem::take(&mut self.unselected)
     }
 
     /// `true` when the app wants its window in front, `false` when it wants it hidden.
@@ -340,6 +357,11 @@ impl<
                 }
             }
             ("preventDefault", _) => self.prevented = true,
+            #[cfg(feature = "commands")]
+            ("removeAllRanges", _) => {
+                self.unselected = true;
+                self.stale = true;
+            }
             ("close", None | Some("")) => self.closed = true,
             ("close", Some(_dialog)) => {
                 // The commit has already closed it, and a later command can have opened it again.
@@ -718,13 +740,39 @@ impl<
     /// attention.
     #[cfg(feature = "web-links")]
     pub fn on_browse(&mut self, browse: impl Fn(&str) + 'static) {
+        self.on_launch(move |request| {
+            if let Launch::Web(address) = request {
+                browse(address)
+            }
+        });
+    }
+
+    /// Receive web links and file previews. The viewer checks the read grant.
+    #[cfg(feature = "web-links")]
+    pub fn on_launch(&mut self, browse: impl Fn(Launch<'_>) + 'static) {
         self.browse = Some(Box::new(browse));
     }
 
     #[cfg(feature = "web-links")]
     pub(super) fn browse(&self, address: &str) {
         if let Some(browse) = self.browse.as_ref().filter(|_| crate::web_address(address)) {
-            browse(address);
+            browse(Launch::Web(address));
+        }
+    }
+
+    #[cfg(feature = "web-links")]
+    pub(super) fn preview_file(&self, commands: &[(String, Vec<Value>)]) {
+        let Some(launch) = &self.browse else { return };
+        let Some((_, args)) = commands.iter().find(|(name, _)| name == "showFile") else {
+            return;
+        };
+        if let [path, title] = args.as_slice() {
+            if let Some(path) = path.as_str() {
+                launch(Launch::File {
+                    path,
+                    title: title.as_str().unwrap_or_default(),
+                });
+            }
         }
     }
 
@@ -866,6 +914,19 @@ impl<
         effect: impl Fn(u32) -> Effect,
     ) -> Painted {
         self.stage_native_layers::<false>(pixels, native, None, effect)
+    }
+
+    /// How the `scale` of a node draws its box away from its layout.
+    #[cfg(feature = "poses")]
+    pub fn pose(&self, node: u32) -> Option<crate::paint::Pose> {
+        let node = self.snapshot.item(node)?.node;
+        let size = [node.width, node.height];
+        let scale = self.engine.painted_motion(node.node, size)?.1.scale?;
+        (scale != [1.; 2]).then(|| crate::paint::Pose {
+            shift: [0.; 2],
+            degrees: 0.,
+            scale: scale.map(f64::from),
+        })
     }
 
     pub fn stage_native_layers<const HARDWARE: bool>(

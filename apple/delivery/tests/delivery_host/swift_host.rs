@@ -2,7 +2,6 @@
 
 use super::*;
 
-#[cfg(target_os = "macos")]
 #[test]
 fn swift_delivery_host_streams_bounded_update_refuses_redirects_and_rolls_back() {
     use std::ffi::{c_char, c_void, CString};
@@ -56,6 +55,19 @@ fn swift_delivery_host_streams_bounded_update_refuses_redirects_and_rolls_back()
         "/redirect.json".to_string(),
         (302, Vec::new(), Some("/metadata.json".to_string())),
     );
+    let mut bad = v2_meta.clone();
+    bad.targets = flip_signature_nibble(&bad.targets);
+    bad.timestamp = Some(build_timestamp(&keys, 2, base_now + 100, &bad.targets));
+    routes.insert(
+        "/bad.json".into(),
+        (200, serde_json::to_vec(&bad).unwrap(), None),
+    );
+    for digest in v2.blobs.keys() {
+        routes.insert(
+            format!("/wrong/{digest}"),
+            (200, b"swift-x2".to_vec(), None),
+        );
+    }
     let server = MockServer::start(routes);
     let meta_url = format!("{}/metadata.json", server.base_url);
     let redir_url = format!("{}/redirect.json", server.base_url);
@@ -77,7 +89,8 @@ fn swift_delivery_host_streams_bounded_update_refuses_redirects_and_rolls_back()
         build_signed_bundle(&keys, 5, base_now + 110, b"unlinked"),
         build_release(&keys, 6, base_now + 110, b"linked", Some(b"good")),
         build_release(&keys, 7, base_now + 110, b"unlinked", Some(b"new")),
-        build_signed_bundle(&keys, 8, base_now + 110, b"without its file"),
+        build_release(&keys, 8, base_now + 110, b"new plan", Some(b"throws")),
+        build_signed_bundle(&keys, 9, base_now + 110, b"without its file"),
     ]
     .map(|update| {
         format!(
@@ -119,6 +132,11 @@ fn swift_delivery_host_streams_bounded_update_refuses_redirects_and_rolls_back()
             "-Xlinker",
             "dynamic_lookup",
         ])
+        .args(if cfg!(feature = "refusals") {
+            vec!["-D", "EXACT_UPDATE_REFUSALS"]
+        } else {
+            vec![]
+        })
         .args(["-import-objc-header", &s(&header)])
         .args(["-module-cache-path", &s(&cache), "-o", &s(&library)])
         .args([s(&swift_host), s(&harness)])
@@ -166,7 +184,6 @@ const SWIFT_SEED: &str = "EXACT_DELIVERY_SWIFT_SEED";
 /// Each mutation of the Swift host fails the harness above, run as a child so a trap ends only
 /// the child: deinit waiting on its own queue, a followed redirect, and a refused plan read
 /// that leaves its host attached.
-#[cfg(target_os = "macos")]
 #[test]
 fn seeded_swift_host_mutations_are_refused() {
     use std::os::unix::process::ExitStatusExt;
@@ -204,6 +221,17 @@ fn seeded_swift_host_mutations_are_refused() {
             "host.planFilesRefusal(h) ?? deliverySessionRefusal(data)",
             "deliverySessionRefusal(data)",
             Some(-66),
+        ),
+        (
+            "skips_loading_the_staged_script",
+            r#"            ?? deliveryScriptRefusal(
+              data,
+              {
+                files["app.ibc"] ?? (try? readAssets(h, ["app.ibc"]))?["app.ibc"]
+              })
+"#,
+            "",
+            Some(-67),
         ),
         (
             "latches_first_pixel_on_failure",
@@ -267,6 +295,9 @@ func exact_session_error(_ plan: Data, _ count: Int) -> String {
 func stringBytes(_ read: (Int) -> String) -> String { read(0) }
 func exact_session_free(_ session: Data) {}
 nonisolated(unsafe) var planFiles: [String] = []
+func deliveryScriptRefusal(_ plan: Data, _ script: () -> Data?) -> String? {
+  script() == Data("throws".utf8) ? "failed at load" : nil
+}
 func deliveryPlanFiles(_: DeliveryHost) -> [String] { planFiles }
 
 final class Box: @unchecked Sendable {
@@ -303,6 +334,16 @@ public func exactSwiftVerifyDelivery(
     if !error.localizedDescription.contains("InsufficientSignatures") { host1.close(); return -22 }
   }
   do { _ = try host1.fetchAndApplyUpdateSync(from: redir, nowUnixSeconds: nowSec); host1.close(); return -23 } catch {}
+  #if EXACT_UPDATE_REFUSALS
+    let base = url.deletingLastPathComponent()
+    guard host1.refusal() == ("network", 0) else { return -81 }
+    _ = try? host1.fetchAndApplyUpdateSync(from: base.appendingPathComponent("bad.json"), nowUnixSeconds: nowSec)
+    guard host1.refusal() == ("signature", 0) else { return -82 }
+    _ = try? host1.fetchAndApplyUpdateSync(from: url, blobsBaseURL: base.appendingPathComponent("wrong"), nowUnixSeconds: nowSec)
+    guard host1.refusal() == ("content", 2) else { return -83 }
+    _ = try? host1.fetchAndApplyUpdateSync(from: base.appendingPathComponent("absent"), nowUnixSeconds: nowSec)
+    guard host1.refusal() == ("content", 2) else { return -84 }
+  #endif
   // First pixel starts one background check of the configured origin, which streams v2.
   let box = Box()
   let updated = DispatchSemaphore(value: 0)
@@ -313,6 +354,9 @@ public func exactSwiftVerifyDelivery(
   host1.notifyFirstPixelAndScheduleHealth()
   host1.notifyFirstPixelAndScheduleHealth()
   guard updated.wait(timeout: .now() + 20) == .success, box.sequence == 2 else { host1.close(); return -3 }
+  #if EXACT_UPDATE_REFUSALS
+    guard host1.refusal() == ("", 0) else { return -85 }
+  #endif
   host1.close()
   // An origin start reads the active release's plan from a file before any view exists, and
   // the view it mounts takes the host, reports first pixel and exits cleanly.
@@ -418,7 +462,7 @@ public func exactSwiftVerifyDelivery(
     }
   }
   // A constructor refusal must switch both files before either reaches a window.
-  for (index, update) in updates[2..<5].enumerated() {
+  for (index, update) in updates[2..<6].enumerated() {
     guard let host = try? DeliveryHost(configJSON: cfg),
       (try? host.applyUpdate(bundleJSON: update, nowUnixSeconds: nowSec + 10)) != nil
     else { return -58 }
@@ -432,6 +476,10 @@ public func exactSwiftVerifyDelivery(
         DeliveryHost.attached(to: owner) === candidate
       else { return -63 }
       continue
+    }
+    if index == 3 {
+      guard DeliveryHost.loadPlan(attachedTo: owner, name: "app.plan") == Data("linked".utf8)
+      else { return -67 }
     }
     guard let pair = DeliveryHost.loadPlanAndAsset(
       attachedTo: owner, planName: "app.plan", assetName: "app.ibc"),
@@ -452,7 +500,7 @@ public func exactSwiftVerifyDelivery(
   }
   // A release without a file that its plan points into gives way to one that has both.
   guard let host = try? DeliveryHost(configJSON: cfg),
-    (try? host.applyUpdate(bundleJSON: updates[5], nowUnixSeconds: nowSec + 10)) != nil
+    (try? host.applyUpdate(bundleJSON: updates[6], nowUnixSeconds: nowSec + 10)) != nil
   else { return -65 }
   host.close()
   planFiles = ["app.ibc"]

@@ -31,6 +31,7 @@ pub(super) const DECLARATIONS: &[(&str, &str)] = declarations![
     "local-auth",
     "local-server",
     "location",
+    "login-item",
     "media",
     "notifications",
     "oauth",
@@ -38,6 +39,7 @@ pub(super) const DECLARATIONS: &[(&str, &str)] = declarations![
     "photos",
     "sign-in",
     "translation",
+    "vision",
     "webview",
 ];
 
@@ -143,6 +145,7 @@ mod tests {
             [
                 "hasProbableWebURL",
                 "writeHtml",
+                "writeImage",
                 "writePng",
                 "writeText",
                 "writeUrl"

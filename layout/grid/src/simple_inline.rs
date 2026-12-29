@@ -4,24 +4,27 @@
 mod patch;
 mod patch_env;
 mod placer;
+mod room;
 pub(crate) mod support;
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::sizing::finalize_simple_tracks;
+use crate::style::ContentAlign;
 use crate::tracks::{unit, Breadth, SmallBuf, Track, ONE_FR};
 use exact_layout::*;
 use placer::{search_cells, Cell, Placer};
+use room::{leaves_room, room_for_only_column};
 use support::{
     accumulate_simple_col, can_reuse_prebuilt, check_auto_min_col, col_span_area_x, fits_unwrapped,
     follows_content, grid_columns, grow_flexible_track, init_simple_cols,
-    insert_or_reuse_childless, is_simple_space, least_height, least_row_height, least_width,
-    max_content_sum, positioned_item_offset, record_grid_child_obs, room_for_only_column,
+    insert_or_reuse_childless, is_simple_space, knows_image_widths, least_height, least_row_height,
+    least_width, max_content_sum, positioned_item_offset, record_grid_child_obs,
     simple_item_geometry, solve_childless_item, widths_read, ItemNat, PlacedGridItem,
     PrebuiltGuard,
 };
-use support::{has_equal_columns, holds_empty_tiles, is_square_tile, tiles_fill_rows};
+use support::{by_order, has_equal_columns, is_square_tile, tiles_fill_rows, tiles_width};
 
 const MAX_SIMPLE_COLS: usize = 32;
 const MAX_SIMPLE_ITEMS: usize = 4096;
@@ -214,10 +217,10 @@ impl ItemSolvers {
             self.leaf
                 && (!style.uses_ratio() || ratio_gives_height(style))
                 && tree.text_style(node).properties.is_none()
-                && tree
-                    .leaf_source(node)
-                    .flatten()
-                    .is_some_and(|src| is_simple_leaf(style, src.as_ref()))
+                && tree.leaf_source(node).flatten().is_some_and(|src| {
+                    is_simple_leaf(style, src.as_ref())
+                        || is_image_of_given_width(style, src.as_ref())
+                })
         } else {
             solver
                 && (!style.uses_ratio() || matches!(style.display, Display::Block | Display::Flex))
@@ -251,7 +254,7 @@ impl ItemSolvers {
         }
         let solved = self.supports(tree, node, info)?;
         let auto = GridAlignment::default();
-        let alignments = if style.grid_item.justify_self == auto
+        let mut alignments = if style.grid_item.justify_self == auto
             && style.grid_item.align_self == auto
             && style.align_self == AlignSelf::Auto
         {
@@ -265,6 +268,15 @@ impl ItemSolvers {
         for (align, _) in alignments {
             if matches!(align, AlignSelf::Baseline | AlignSelf::LastBaseline) {
                 return None;
+            }
+        }
+        if style.leaf_sizing.is_replaced() && style.size[1].is_auto() {
+            match alignments[1].0 {
+                // The height of the row gives the image a width.
+                AlignSelf::Stretch => return None,
+                // Unlike other boxes, it keeps its height in a higher row (CSS Grid 2 §6.2).
+                AlignSelf::Normal => alignments[1].0 = AlignSelf::Start,
+                _ => {}
             }
         }
         Some((solved, alignments))
@@ -364,8 +376,7 @@ fn try_answer_cold_grid_intrinsic(
         geom.intrinsic_widths(s, input, raw, calc).ok()
     };
     let mut placer = Placer::new(s, ncols, kids.len(), any_auto_col);
-    let mut item_len = 0usize;
-    let mut empty_tiles = false;
+    let (mut item_len, mut order) = (0usize, i32::MIN);
     for &ch in kids {
         let cinfo = ctx.tree.node_info(ch);
         let cs = cinfo.style;
@@ -374,11 +385,12 @@ fn try_answer_cold_grid_intrinsic(
         }
         // A table is at least as wide as its cells, whatever its own width.
         if !plain_item(&cinfo)
-            || cs.order != 0
             || cs.display == Display::Table
             || cs.grid_container.projected_subgrid
             || cs.uses_intrinsic_keyword(0)
-            || cs.leaf_sizing.is_replaced() && !cs.has_given_sizes()
+            || cs.leaf_sizing.is_replaced()
+                && !cs.has_given_sizes()
+                && !knows_image_widths(ctx.tree, ch, s, cs)
             || matches!(
                 item_alignment(s, cs, 0).0,
                 AlignSelf::Baseline | AlignSelf::LastBaseline
@@ -386,13 +398,20 @@ fn try_answer_cold_grid_intrinsic(
         {
             return None;
         }
+        if cs.order < order {
+            let kids = &by_order(ctx.tree, kids);
+            return try_answer_cold_grid_intrinsic(
+                input, ctx, s, kids, geom, calc, enough, cold, budget,
+            );
+        }
+        order = cs.order;
         if row_dependent_ratio(cs, calc).ok()?.is_some() {
-            // An empty tile is as wide as its row is high: not at all.
-            empty_tiles = holds_empty_tiles(ctx.tree, ctx.node, s, kids, input);
-            if empty_tiles {
-                break;
+            let widest = tiles_width(ctx, s, kids, input, cols.first()?, cold)?;
+            for col in cols.iter_mut() {
+                col.limit = Some(widest.max(col.base));
             }
-            return None;
+            item_len = kids.len();
+            break;
         }
         let Cell::At(_, col_start, col_end) = placer.next(&cs.grid_item)? else {
             return None;
@@ -415,7 +434,7 @@ fn try_answer_cold_grid_intrinsic(
             break;
         }
     }
-    if item_len == 0 && !empty_tiles {
+    if item_len == 0 {
         return None;
     }
     let out = widths(cols)?;
@@ -623,7 +642,8 @@ pub(crate) fn try_answer_cold_grid(
             init_simple_cols(columns, Some(basis_x), calc, cols)?;
         }
     }
-    let tall = placer.spans_rows;
+    // Sorted by `order`, the items after the first that needs a search have not told the placer.
+    let tall = placer.spans_rows || searches && ordered && items.iter().any(|it| it.more_rows > 0);
     // The first and the last in row order (CSS Grid 2 §10.6).
     let baseline_items = if searches || placer.names_rows() {
         let cell = |&at: &usize| (items[at].row, items[at].col_start);
@@ -636,10 +656,19 @@ pub(crate) fn try_answer_cold_grid(
     };
 
     // Asked only now that no item is declined: the general solver would ask them again.
-    let mut ask = |cols: &mut [Track], items: &mut [PlacedGridItem], enough| {
+    // `takes`: the only automatic column takes the room `enough`.
+    let mut ask = |cols: &mut [Track], items: &mut [PlacedGridItem], enough, takes: bool| {
         for it in items {
             let cols = &mut cols[usize::from(it.col_start)..usize::from(it.col_end)];
             let cs = tree.style(it.node);
+            // The content width of a text or an image often saves its layout.
+            it.leaves_room = takes
+                && it.has_kids
+                && cols.iter().any(|col| col.max == Breadth::Auto)
+                && leaves_room(cs, enough, calc);
+            if it.leaves_room {
+                continue;
+            }
             let Some(read) =
                 accumulate_simple_col(ctx, it.node, cs, sp.env, enough, false, cold, budget, cols)
             else {
@@ -655,15 +684,17 @@ pub(crate) fn try_answer_cold_grid(
     let (mut fits, mut held) = (true, LayoutUnit::ZERO);
     if any_auto_col {
         if let Some(room) = room_for_only_column(cols, col_gap, basis_x) {
-            ask(cols, items, room)?;
+            let takes = geom.align[0] == ContentAlign::Stretch
+                && cols.iter().all(|col| col.min != Breadth::MinContent);
+            ask(cols, items, room, takes)?;
         } else if wide {
             // What an item over several columns adds to a flexible one follows from the exact
             // minimums of the others.
-            ask(cols, items, LayoutUnit::MIN)?;
+            ask(cols, items, LayoutUnit::MIN, false)?;
         } else {
             // The rows after one that does not fit are asked only once.
             for row in items.chunk_by_mut(|a, b| a.row == b.row) {
-                ask(cols, row, LayoutUnit::MAX)?;
+                ask(cols, row, LayoutUnit::MAX, false)?;
                 (fits, held) = fits_unwrapped(cols, col_gap, basis_x);
                 if !fits {
                     break;
@@ -681,7 +712,7 @@ pub(crate) fn try_answer_cold_grid(
     let is_held = |t: &Track| matches!(t.max, Breadth::Flex(_)) && t.base <= held;
     if !fits || held > LayoutUnit::ZERO && cols.iter().any(is_held) {
         init_simple_cols(columns, Some(basis_x), calc, cols)?;
-        ask(cols, items, LayoutUnit::MIN)?;
+        ask(cols, items, LayoutUnit::MIN, false)?;
         inner_x = finalize_simple_tracks(cols, col_gap, &geom, 0).0;
     }
 
@@ -948,6 +979,7 @@ pub(crate) fn try_answer_cold_grid(
     let mut scroll_content = s.is_scroll_container().then(ScrollContent::default);
     let mut baselines = Baselines::default();
     let mut proved = true;
+    let mut reads_height = None;
 
     for (idx, it) in items.iter_mut().enumerate() {
         let cinfo = tree.node_info(it.node);
@@ -999,7 +1031,7 @@ pub(crate) fn try_answer_cold_grid(
                     &cinfo,
                     probe_fixed_x,
                     &fgeo.space,
-                    it.nat_size[1],
+                    (it.nat_size[1], it.nat_proof),
                 ) =>
                 {
                     let child = ChildSummary {
@@ -1013,6 +1045,18 @@ pub(crate) fn try_answer_cold_grid(
                         ..Default::default()
                     };
                     let id = guard.take(idx).unwrap();
+                    #[cfg(debug_assertions)]
+                    cold.assert_stands(tree, it.node, &fgeo.space, id);
+                    // A grid that is laid out again asks for it again. One that reads no height from
+                    // around it seldom is, and what its plain items cost then is less than to keep
+                    // each now.
+                    if fgeo.space.fixed[1].is_some()
+                        && (!row_basis_independent(cinfo.deps)
+                            || *reads_height
+                                .get_or_insert_with(|| own_reads_block_basis(s, false, calc)))
+                    {
+                        cold.keep_layout(it.node, cs.display.child_solver(), id);
+                    }
                     (id, it.obs_serial, it.obs_reused_prev, child)
                 }
                 _ => {
@@ -1083,6 +1127,11 @@ pub(crate) fn try_answer_cold_grid(
         }
         if rec_obs {
             let reads_content = !matches!(it.nat, ItemNat::Unmeasured);
+            let widths = if it.leaves_room {
+                Some((None, false))
+            } else {
+                widths_read(it.widths, cs, col_w, calc)
+            };
             record_grid_child_obs(
                 ctx,
                 cold,
@@ -1092,7 +1141,7 @@ pub(crate) fn try_answer_cold_grid(
                 (c0, c1, reads_content),
                 (cid, child_run),
                 (fitted, keeps_run && in_slot),
-                widths_read(it.widths, cs, col_w, calc),
+                widths,
             );
         }
         placed.push_retained(
@@ -1137,7 +1186,7 @@ pub(crate) fn try_answer_cold_grid(
     let final_overflow = scroll
         .as_deref()
         .map_or(overflow, |sc| sc.border_overflow(total_size));
-    let proof = geom.height_proof(inner_y, fill, proved, false);
+    let proof = geom.height_proof(inner_y, fill, proved);
     let frag = Fragment {
         node,
         size: total_size,

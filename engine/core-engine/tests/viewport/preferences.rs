@@ -2,6 +2,45 @@ use super::*;
 use exact_engine_api::InsetViewport;
 
 #[test]
+fn window_turns_update_the_pair_even_at_a_fixed_size() {
+    let plan = compile(
+        r#"type Screen = { orientationType: string, orientationAngle: number, width: number }
+component App:
+  resource v = exactViewport() as shape Screen
+  view:
+    text `${v.orientationType} ${v.orientationAngle} ${v.width}` testId="screen"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(800., 600.).viewport())).unwrap();
+    let mut scene = Snapshot::default();
+    for (turn, width, expected) in [
+        (0, 800., "landscape-primary 0 800"),
+        (2, 800., "landscape-secondary 180 800"),
+        (1, 600., "portrait-secondary 90 600"),
+        (3, 600., "portrait-primary 270 600"),
+    ] {
+        let window = exact_engine_api::WindowInsets {
+            display: Some(exact_plan::orientation::screen(turn, true)),
+            ..Default::default()
+        };
+        let viewport = sample_at(width, 1400. - width).viewport();
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, Default::default(), window),
+            Verdict::Accepted
+        );
+        if turn == 0 {
+            engine.open("/").unwrap();
+        }
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "screen"), expected);
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, Default::default(), window),
+            Verdict::Idle
+        );
+    }
+}
+
+#[test]
 fn viewport_edges_follow_the_plain_inset_report_at_a_fixed_size() {
     let plan = compile(
         r#"type Viewport = { safeAreaTop: number, safeAreaRight: number, safeAreaBottom: number, safeAreaLeft: number }
@@ -314,5 +353,71 @@ component App:
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "reader"), expected);
         assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+    }
+}
+
+// AppKit does not report this preference.
+#[cfg(not(exact_host_appkit))]
+#[test]
+fn prefetch_uses_the_current_resource_preference_at_a_fixed_size() {
+    let plan = compile(
+        r#"
+type Media = { prefersReducedResourceUsage: bool, prefersReducedMotion: bool }
+component App:
+  resource media = exactViewport() as shape Media
+  state requests = 0
+  action prefetch:
+    if !media.prefersReducedResourceUsage:
+      requests = requests + 1
+  view:
+    column:
+      image "symbol:book" alt="Book cover" width=80 height=80 testId="cover"
+      list virtualized=true height=400 estimated-item-height=50 testId="pages":
+        for n in range(100) key=n:
+          row height=50:
+            text `${n}`
+      button "Next illustration" testId="next" press=prefetch
+      text `${media.prefersReducedResourceUsage}:${media.prefersReducedMotion}:${requests}` testId="facts"
+"#,
+    );
+    const REDUCED: u32 = 1 << 25;
+    let mut sample = sample_at(390., 844.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    sample.preferences = REDUCED;
+    assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let pages = node_id(&mut engine, "pages");
+    engine.post(exact_engine_api::Event::Scroll {
+        node: pages,
+        motion: exact_engine_api::ScrollMotion::Offset(700.),
+        position: None,
+    });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let cover = node_id(&mut engine, "cover");
+    let frame = node_frame(&mut engine, &scene, "cover");
+    let node = node_id(&mut engine, "next");
+    for (bits, expected) in [
+        (REDUCED, "true:false:0"),
+        (0, "false:false:1"),
+        (1, "false:true:2"),
+        (REDUCED | 1, "true:true:2"),
+    ] {
+        sample.preferences = bits;
+        engine.resize_with_sample(sample);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        engine.run();
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_id(&mut engine, "cover"), cover);
+        assert_eq!(node_frame(&mut engine, &scene, "cover"), frame);
+        assert_eq!(engine.probe_window_position(pages).unwrap().offset, 700.);
+        assert_eq!(node_text(&mut engine, &scene, "facts"), expected);
     }
 }

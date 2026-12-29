@@ -118,7 +118,7 @@ fn run_presenter<const MOTION: bool>(
     options.entry = entry;
     options.hint_delays = app.hint_delays;
     if MOTION {
-        options.motion = Some(motion::install);
+        options.play(plan.plan());
     }
     #[cfg(feature = "surfaces")]
     {
@@ -348,6 +348,8 @@ pub(super) struct Display {
     pub(super) asks: std::collections::VecDeque<tray::Ask>,
     pub(super) fill: Option<bool>,
     pub(super) closes: bool,
+    #[cfg(feature = "commands")]
+    pub(super) unselect: bool,
     /// The texts of `postMessage` from the turns up to the scene's revision.
     #[cfg(feature = "surfaces")]
     messages: Vec<exact_core_engine::SurfaceMessage>,
@@ -394,6 +396,10 @@ impl Backend for Device {
     fn take_close(&mut self) -> bool {
         std::mem::take(&mut self.view.closes)
     }
+    #[cfg(feature = "commands")]
+    fn take_unselect(&mut self) -> bool {
+        std::mem::take(&mut self.view.unselect)
+    }
     #[cfg(feature = "surfaces")]
     fn take_surface_messages(&mut self) -> Vec<exact_core_engine::SurfaceMessage> {
         std::mem::take(&mut self.view.messages)
@@ -401,11 +407,18 @@ impl Backend for Device {
     fn take_screen(&mut self) -> Option<bool> {
         self.view.fill.take()
     }
+    fn take_motions(&mut self) -> Vec<(u32, u32)> {
+        self.session.engine.0.take_awaited_motions()
+    }
     fn follow_window(&mut self, facts: WindowFacts) -> Result<(), String> {
         if facts.tell(&mut self.session.engine.0) {
             self.settle()?;
         }
         Ok(())
+    }
+
+    fn show_layers(&mut self, layers: Vec<exact_core_engine::ShownLayer>) {
+        self.session.engine.0.engine_mut().show_layers(layers);
     }
 
     fn stale(&self) -> bool {
@@ -515,20 +528,15 @@ impl Device {
         sent.retain(|call| !cancelled.contains(&Collecting::info(&call.capability).ticket));
         calls.retire(|capability| cancelled.contains(&Collecting::info(capability).ticket));
         let kind = |capability: &_| Some(Collecting::info(capability).kind);
-        #[cfg(all(feature = "clipboard", feature = "clipboard-read"))]
-        for (earlier, text) in engine.take_ordered_clipboard_writes(&mut sent) {
-            calls.dispatch(earlier, press, kind);
-            if press {
-                calls.write_text(&text);
-            }
+        #[cfg(feature = "providers")]
+        {
+            // Only a press copies a text.
+            let copied = script::copied(engine);
+            let copied = if press { copied } else { Vec::new() };
+            calls.send(copied, sent, |_| press, kind);
         }
-        #[cfg(all(feature = "clipboard", not(feature = "clipboard-read")))]
-        engine.take_clipboard_writes(|text| {
-            if press {
-                calls.write_text(text);
-            }
-        });
-        calls.dispatch(sent, press, kind);
+        #[cfg(not(feature = "providers"))]
+        calls.dispatch(sent, |_| press, kind);
     }
 }
 
@@ -832,6 +840,11 @@ impl Display {
                     crate::host::unformatted(&edit, crate::host::NO_MARKDOWN);
                 }
             }
+            #[cfg(feature = "commands")]
+            if engine.take_selection_clear() {
+                self.unselect = true;
+                self.dirty = true;
+            }
         }
         Ok(())
     }
@@ -985,6 +998,10 @@ impl Display {
             }
             #[cfg(feature = "surfaces")]
             Action::Drawn(event) => return event.apply(engine),
+            Action::Moved(ended) => {
+                engine.post(ended.event());
+                return Ok(());
+            }
             Action::Back(_) => {
                 let core = engine.engine();
                 let modal = self.companion.open_modals.last();
@@ -1023,6 +1040,7 @@ impl Display {
                 let (inside, ratio) = (seen.inside, seen.ratio);
                 return self.field(engine, t, FieldAction::Intersect { inside, ratio });
             }
+            Action::Resize(t) => return self.field(engine, t, FieldAction::Resize),
             #[cfg(feature = "context-menus")]
             Action::Dismiss(_, _, depth) => {
                 self.menus.dismiss(depth);
@@ -1120,12 +1138,24 @@ impl Display {
                 event
             }
             #[cfg(feature = "commands")]
+            Action::Check(t, release) => {
+                // Both inputs name the displayed mount. Core checks it again at delivery.
+                let toggle = FieldAction::Control(exact_engine_api::ControlEdit::Toggle);
+                self.shown_field(engine, t, toggle)?;
+                let press = release.map_or(Event::Press { node: t.node }, |r| r.press(t.node));
+                return self.shown(engine, t.generation, press);
+            }
+            #[cfg(feature = "commands")]
             Action::Control(t, edit) => {
                 return self.shown_field(engine, t, FieldAction::Control(edit));
             }
             #[cfg(feature = "commands")]
             Action::Contact(t, contact) => {
                 return self.shown_field(engine, t, FieldAction::Contact(contact));
+            }
+            #[cfg(feature = "commands")]
+            Action::Select(t, selection) => {
+                return self.shown_field(engine, t, FieldAction::Select(selection));
             }
             #[cfg(feature = "commands")]
             Action::Choose(t, _, choice) => {
@@ -1151,6 +1181,10 @@ impl Display {
                 return self.field(engine, t, FieldAction::Focus(other));
             }
             Action::Change(t, value) => return self.field(engine, t, FieldAction::Change(value)),
+            #[cfg(feature = "commands")]
+            Action::Formats(t, selection) => {
+                return self.field(engine, t, FieldAction::Formats(selection));
+            }
             Action::Editor(t, n, false, other)
                 if n == self.focus_serial
                     && self.editor.as_ref().is_some_and(|e| e.target == t) =>

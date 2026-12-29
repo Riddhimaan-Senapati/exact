@@ -1,10 +1,12 @@
 //! Boxes on their way to a new style, in a window whose clock the test steps.
 use super::*;
-use crate::desktop::motion::{player, Player};
+use crate::desktop::motion::{player, Motion, Moved, Player};
 use gtk4::{graphene::Point, PickFlags};
 
 #[path = "drags.rs"]
 mod drags;
+#[path = "motion_ends.rs"]
+mod ends;
 
 const CARD: &str = r##"component App:
   state open = false
@@ -44,7 +46,7 @@ impl Stage {
     fn show(frames: Vec<Frame>, target: Target, held: bool) -> Self {
         let mut state = super::semantics::button_window(mpsc::channel().0);
         state.window.set_default_size(400, 300);
-        let player = player(&state.window);
+        let player = player(&state.window, None);
         player.held.set(held);
         state.motion = Some(Box::new(player.clone()));
         state.gesture = Some(gesture::attach);
@@ -188,6 +190,57 @@ fn seeded_transition_moves_a_box_and_its_press_together() {
     stage.expect(start);
     assert_eq!(stage.player.step(20.5), None);
     assert_eq!(stage.state.fixed.child_transform(&stage.widget()), place);
+}
+
+/// The calculation of a `translate` takes bytes that these records have free without it.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_calculated_translate_adds_nothing_to_the_records_of_a_box() {
+    let style = size_of::<exact_core_engine::MotionStyle>();
+    assert_eq!(
+        [style, size_of::<Motion>(), size_of::<Moved>()],
+        [152, 304, 1000]
+    );
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_resized_window_moves_a_box_without_its_transition() {
+    let host = boot(
+        r##"component App:
+  state open = false
+  action toggle:
+    open = !open
+  view:
+    column:
+      button testId="card" press=toggle appearance="none" padding=0 width=100 height=40 background-color="#ff0000" translate=(open ? "0 0" : "0 min(50vh, 100px)") transition="translate 1s linear":
+        text "Card"
+"##,
+    );
+    let card = super::target(&host, "card");
+    let actions = [
+        Action::Presented(1),
+        Action::Size(400, 120),
+        Action::Presented(2),
+        Action::Press(card),
+        Action::End,
+    ];
+    let frames = replies_with::<true>(host, actions, Options::default());
+    assert_eq!(frames.len(), 3);
+    let mut stage = Stage::show(frames, card, true);
+    let at = |y| (1., [50., y], 100., 0xff0000ff);
+    stage.expect(at(120.));
+    stage.next();
+    stage.wait();
+    stage.expect(at(80.));
+    assert_eq!(stage.player.step(10.), None);
+    // The app's own change plays.
+    stage.next();
+    stage.wait();
+    stage.at(20.);
+    stage.expect(at(80.));
+    stage.at(20.5);
+    stage.expect(at(50.));
 }
 
 #[gtk4::test]
@@ -1293,6 +1346,52 @@ component App:
     assert_eq!(
         frames.iter().map(shown).collect::<Vec<_>>(),
         [(0.25, 10), (0.75, 20), (0.25, 10)]
+    );
+}
+
+#[test]
+fn seeded_a_device_that_leaves_takes_its_pointer_along() {
+    use exact_plan::pointers::{FINGER, MOUSE};
+    let source = r#"type Pointers = { pointer: string, hover: string, anyPointer: string[], anyHover: string }
+
+component App:
+  resource at = exactViewport() as shape Pointers
+  view:
+    text `${at.pointer} ${at.hover} ${at.anyPointer.join(",")} ${at.anyHover}` testId="at"
+"#;
+    let host = boot(source);
+    let target = target(&host, "at");
+    let system = |pointers| {
+        Action::Appearance(appearance::System {
+            pointers,
+            ..Default::default()
+        })
+    };
+    let actions = [
+        Action::Presented(1),
+        system(FINGER),
+        Action::Presented(2),
+        system(FINGER | MOUSE),
+        Action::Presented(3),
+        system(FINGER),
+        Action::Presented(4),
+        system(MOUSE),
+        Action::End,
+    ];
+    let frames = replies_with::<true>(host, actions, Options::default());
+    let shown = |f: &Frame| {
+        let c = f.controls.iter().find(|c| c.target == target).unwrap();
+        c.name.clone()
+    };
+    assert_eq!(
+        frames.iter().map(shown).collect::<Vec<_>>(),
+        [
+            "fine hover fine hover",
+            "coarse none coarse none",
+            "fine hover coarse,fine hover",
+            "coarse none coarse none",
+            "fine hover fine hover"
+        ]
     );
 }
 

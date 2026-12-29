@@ -4,11 +4,13 @@ pub use crate::paint::rotates;
 pub use crate::swipes::*;
 pub use crate::translate::UIKIT_GROUPED_ROW_INSET;
 
+mod css_transitions;
 mod gestures;
 pub mod literals;
 pub use crate::code::VIEWPORT_GUARD;
 use crate::sites::{enclosing, literal_prop, node_bindings, BindingKey};
 use crate::{code::scalar_choice, AdmissionHost, Declaration, StyleLink, BOUND_STYLE, GUARD_CALLS};
+pub use css_transitions::*;
 use exact_motion::{Property, Transition, TransitionProperty, Transitions};
 use exact_plan::{
     BindingKind, BindingsId, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId, Value,
@@ -256,118 +258,10 @@ pub fn planar_degrees(([x, y, z], angle): ([f32; 3], f32)) -> Option<f32> {
     (x == 0. && y == 0.).then_some(if z < 0. { -angle } else { angle })
 }
 
-/// Sorted by property after applying the last declaration for each property.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CssList(pub Cow<'static, [(u32, TransitionTiming)]>);
-
-// The literal parser rejects non-finite timing components.
-impl Eq for CssList {}
-
-impl CssList {
-    fn compatible(&self, other: &Self) -> bool {
-        let delays = |&(bit, timing): &(u32, TransitionTiming)| (bit, timing.delay);
-        self.0.iter().map(delays).eq(other.0.iter().map(delays))
-    }
-
-    pub fn apply(&self, policy: &mut Presentation) {
-        for &(bit, timing) in self.0.iter() {
-            match bit {
-                64 => policy.background = timing,
-                128 => policy.rotate = timing,
-                _ => policy.timing[bit.trailing_zeros() as usize] = timing,
-            }
-            policy.transitions |= bit;
-        }
-    }
-}
-
-pub(crate) fn transitions(text: &str) -> Option<Transitions> {
-    if !cfg!(exact_transitions) {
-        return None;
-    }
-    Transitions::parse(text).ok()
-}
-
-/// The flag of a property that a box can transition.
-fn box_transition(property: TransitionProperty) -> Option<u32> {
-    use TransitionProperty::Property as Named;
-    Some(match property {
-        Named(Property::Scale) => 1,
-        Named(Property::Opacity) => 2,
-        Named(Property::Translate) => 4,
-        Named(Property::Height) => 8,
-        Named(Property::BackgroundColor) => 64,
-        Named(Property::Rotate) => 128,
-        _ => return None,
-    })
-}
-
-fn is_svg_transition(property: TransitionProperty) -> bool {
-    matches!(property, TransitionProperty::Property(p) if p.is_svg())
-}
-
-pub fn css_declaration(_: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
-    let mut timings = BTreeMap::new();
-    for row in transitions(transition_text(value)?)?.0 {
-        // The box of an `svg` leaves these to its drawing. `names_svg` finds them on other boxes.
-        if is_svg_transition(row.property) {
-            continue;
-        }
-        let bit = box_transition(row.property)?;
-        timings.insert(bit, Presentation::timing(&row)?);
-    }
-    Some(Declaration::Transition(CssList(Cow::Owned(
-        timings.into_iter().collect(),
-    ))))
-}
-
-/// The CSS names in a refused transition that a box cannot transition. An `svg` can own the
-/// drawing properties, so they are named only when nothing else explains the refusal.
-pub fn refused_transitions(plan: &Plan, binding: &BindingsRow) -> Vec<&'static str> {
-    let (mut refused, mut drawing, mut timed) = (Vec::new(), Vec::new(), true);
-    crate::binding_closed_values(plan, binding, |value| {
-        for row in transitions(transition_text(&value)?)?.0 {
-            timed &= Presentation::timing(&row).is_some();
-            let names = match row.property {
-                p if is_svg_transition(p) => &mut drawing,
-                p if box_transition(p).is_none() => &mut refused,
-                _ => continue,
-            };
-            if !names.contains(&row.property.css_name()) {
-                names.push(row.property.css_name());
-            }
-        }
-        Some(())
-    });
-    if refused.is_empty() && timed {
-        return drawing;
-    }
-    refused
-}
-
-/// Whether a list that the binding can choose names a value of a drawing.
-pub(crate) fn names_svg(plan: &Plan, binding: &BindingsRow) -> bool {
-    names(plan, binding, Property::is_svg)
-}
-
-/// Whether a box animates its `height`.
-pub fn uses_height_transition(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.is_style(StyleId::Transition) && names(plan, &b, |p| matches!(p, Property::Height))
-    })
-}
-
-fn names(plan: &Plan, binding: &BindingsRow, wanted: impl Fn(Property) -> bool) -> bool {
-    let mut named = false;
-    crate::binding_closed_values(plan, binding, |value| {
-        let list = transitions(transition_text(&value)?)?;
-        named |= list
-            .0
-            .iter()
-            .any(|t| matches!(t.property, TransitionProperty::Property(p) if wanted(p)));
-        Some(())
-    });
-    named
+/// The matrix of a `transform` list.
+#[cfg(not(exact_core_product))]
+pub fn list_matrix(text: &str) -> Option<[f32; 6]> {
+    exact_motion::transform::TransformList::parse(text).map(|list| list.matrix())
 }
 
 impl Presentation {
@@ -749,9 +643,22 @@ fn grouped_count(b: &BindingsRow) -> bool {
     b.written && b.is_prop(PropId::GroupedRowSeparator)
 }
 
+fn section_button(plan: &Plan, id: NodesId) -> bool {
+    enclosing(plan, id).is_some_and(|header| crate::Site::section_header(plan, header))
+}
+
+pub fn has_section_disclosures(plan: &Plan) -> bool {
+    plan.nodes.iter().enumerate().any(|(i, node)| {
+        node_bindings(plan, &node).any(|b| b.is_prop(PropId::AccessibilityExpanded))
+            && section_button(plan, NodesId(i as u32))
+    })
+}
+
 pub fn has_grouped_counts(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| grouped_count(&b))
 }
+
+pub use crate::translate::grouped_margin;
 
 pub fn has_grouped_rows(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| grouped_row(&b))
@@ -804,6 +711,9 @@ fn readable(plan: &Plan, b: &BindingsRow) -> bool {
         && b.is_style(StyleId::PaddingRight)
         && b.direct_text(plan) == Some(exact_schema::metrics::READABLE_ROW_INSET)
 }
+
+/// Marks a section button whose disclosure follows the row direction.
+pub const SECTION_DISCLOSURE: u32 = 1 << 12;
 
 /// Marks the title that the separator under its grouped row starts at.
 pub const GROUPED_TITLE: u32 = 1 << 31;
@@ -874,6 +784,13 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
             row.grouped_edges = 8;
         }
         for b in node_bindings(plan, &node) {
+            if uikit
+                && b.is_prop(PropId::ListStyle)
+                && (b.direct_text(plan) == Some("sidebar")
+                    || !plan.route_inspectors.is_empty() && !plan.route_splits.is_empty())
+            {
+                row.grouped_edges |= 1 << 13;
+            }
             if uikit && readable(plan, &b) {
                 // The scroll owns the line. Its cell can be inside a wrapper or disclosure.
                 let cell = NodesId(i as u32);
@@ -889,7 +806,14 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
                     }
                 }
             }
-            if let Some(edges) = swipe_group(plan, &b) {
+            if matches!(
+                host,
+                AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::Portable
+            ) && b.is_prop(PropId::AccessibilityExpanded)
+                && section_button(plan, NodesId(i as u32))
+            {
+                row.grouped_edges |= SECTION_DISCLOSURE;
+            } else if let Some(edges) = swipe_group(plan, &b) {
                 row.grouped_edges |= edges;
             } else if matches!(
                 host,
@@ -923,7 +847,8 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
                 row.style(plan, &b, parse);
                 if ANDROID && canvas && b.is_style(StyleId::TouchAction) {
                     if let Some(open) = b.direct_text(plan).and_then(open_pans) {
-                        row.touch = pan_policy(open);
+                        // Bit 5 tells `pinch-zoom` from `none` for a `scroll` that zooms.
+                        row.touch = pan_policy(open) | u32::from(open == 0) << 5;
                     }
                 }
                 if canvas && b.is_style(StyleId::Transition) {
@@ -961,15 +886,6 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
                 .iter()
                 .any(|id| plan.handler(id).event == event)
         };
-        // UIKit reports where a revision leaves such a row. An authored group already has bit 256,
-        // where this bit is part of its policy.
-        if crate::SWIPE_TOGGLES
-            && host == AdmissionHost::UIKit
-            && hears(EventKind::Toggle)
-            && node_bindings(plan, &node).any(|b| generated_delete(plan, &b))
-        {
-            row.grouped_edges |= 512;
-        }
         if hears(EventKind::Pan) {
             row.touch |= 4;
             if hears(EventKind::Panrelease) {
@@ -1099,14 +1015,13 @@ pub fn field_graphemes(plan: &Plan, node: &NodesRow) -> bool {
 }
 
 pub fn uses_paragraph_links(plan: &Plan, host: AdmissionHost) -> bool {
-    plan.nodes.iter().enumerate().any(|(i, node)| {
-        crate::selectable_text::<{ u32::MAX }>(plan, NodesId(i as u32), host)
-            && node_bindings(plan, &node).any(|b| {
-                b.is_prop(PropId::Markup)
-                    && crate::native_tables::literal_string(plan, b.expr) != Some("none")
-            })
-            && dataset_key::<false>(plan, &node, MARKDOWN_LINKS, Some("true"))
-                != Some(DatasetKey::Absent)
+    crate::paragraph_readers::<{ u32::MAX }>(plan, host).any(|id| {
+        let node = plan.node(id);
+        node_bindings(plan, &node).any(|b| {
+            b.is_prop(PropId::Markup)
+                && crate::native_tables::literal_string(plan, b.expr) != Some("none")
+        }) && dataset_key::<false>(plan, &node, MARKDOWN_LINKS, Some("true"))
+            != Some(DatasetKey::Absent)
     })
 }
 
@@ -1224,7 +1139,8 @@ const ANDROID: bool = cfg!(any(not(exact_core_product), exact_android_canvas));
 
 /// The directions in which the page may scroll from an element with this `touch-action`: 1 for
 /// left, 2 for right, 4 for up and 8 for down. They name the way the page goes, so `pan-right` is
-/// a finger that moves left. None when the value names no direction. `pinch-zoom` narrows nothing.
+/// a finger that moves left. `pinch-zoom` alone leaves none. None when the value has no `pan-` word
+/// or `pinch-zoom`.
 pub fn open_pans(touch_action: &str) -> Option<u32> {
     let mut open = 0;
     for word in touch_action.split(' ') {
@@ -1238,7 +1154,7 @@ pub fn open_pans(touch_action: &str) -> Option<u32> {
             _ => 0,
         };
     }
-    (open != 0).then_some(open)
+    (open != 0 || touch_action == "pinch-zoom").then_some(open)
 }
 
 /// The bits of [`Presentation::touch`] for a set of [`open_pans`]. Bit 0 closes right, and bit 1

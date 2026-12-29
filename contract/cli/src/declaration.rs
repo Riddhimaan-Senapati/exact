@@ -98,6 +98,8 @@ pub(crate) fn read(
                 if !names.is_empty() {
                     file.uses.push(UseDecl {
                         names,
+                        namespace: None,
+                        uncalled: Vec::new(),
                         path: crate::module_targets::relative_source_root(dir, implementation)
                             .map(|relative| {
                                 let prefix = if relative.starts_with("..") { "" } else { "./" };
@@ -446,6 +448,7 @@ fn module(
         budget,
         handler: None,
         live: entry["live"] == true,
+        local_read: false,
         request: request.to_owned(),
         sync: entry["sync"]["name"].as_str().map(str::to_owned),
         data_only,
@@ -544,6 +547,7 @@ fn member_decl(
         budget: 0,
         handler: None,
         live: false,
+        local_read: false,
         request: "always".to_owned(),
         sync: None,
         data_only: true,
