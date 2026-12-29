@@ -1050,12 +1050,12 @@ const SCOPE_COMMIT_HOOKS: &[(&str, &str)] = &[
         RETIRE,
     ),
     (
-        "instances:new Map(Array.from(routeLocals,",
-        "bindingVersions:bindingVersions.slice(),instances:new Map(Array.from(routeLocals,",
+        "instances:[...routeLocals]",
+        "bindingVersions:bindingVersions.slice(),instances:[...routeLocals]",
     ),
     (
-        "routeLocals=saved.instances;",
-        "routeLocals=saved.instances;bindingVersions=saved.bindingVersions;",
+        "routeLocals=new Map(saved.instances);",
+        "routeLocals=new Map(saved.instances);bindingVersions=saved.bindingVersions;",
     ),
 ];
 pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {

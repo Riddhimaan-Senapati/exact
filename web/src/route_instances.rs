@@ -140,8 +140,8 @@ pub(crate) fn instances(
     }
     if !plan.component_def_timers.is_empty() {
         tail.patch(
-            "routeLocals=saved.instances;",
-            "routeLocals=saved.instances;clockDraft=new Map(clockRows);",
+            "routeLocals=new Map(saved.instances);",
+            "routeLocals=new Map(saved.instances);clockDraft=new Map(clockRows);",
         )?;
         runtime.patch(
             "routeLocals.set(identity,{value:",

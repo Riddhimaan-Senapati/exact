@@ -288,8 +288,8 @@ pub(super) fn checkpoint(
     if let Some(slots) = instances {
         locals.push_if(!local, ",");
         locals.push_if(slots.keeps(), "kept:keptBegin(),");
-        locals.push_str("instances:new Map(Array.from(routeLocals,([k,v])=>[k,{...v}]))");
-        rollback.push_str("routeLocals=saved.instances;");
+        locals.push_str("instances:[...routeLocals].map(([k,v])=>[k,{...v}])");
+        rollback.push_str("routeLocals=new Map(saved.instances);");
         rollback.push_if(slots.keeps(), "keptFinish(saved.kept,true);");
     }
     crate::control_emission::parts(
