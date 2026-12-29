@@ -200,9 +200,12 @@ for(const retained of [8,64]){
             );
             crate::tests::bun::run(&script)
         };
-        let bindings =
-            crate::active::events::replace_once(&bindings, "cacheEqual(x,y)", "measuredEqual(x,y)")
-                .unwrap();
+        let bindings = crate::active::events::replace_once(
+            &bindings,
+            "cacheEqual(a[i],b[i])",
+            "measuredEqual(a[i],b[i])",
+        )
+        .unwrap();
         let result = run(&bindings, &scopes, &leaf);
         assert!(
             result.status.success(),
@@ -233,8 +236,8 @@ for(const retained of [8,64]){
         refused(seed, "shared environment did not repaint");
         let excess = crate::active::events::replace_once(
             &bindings,
-            "measuredEqual(x,y)",
-            "(measuredEqual(x,y),measuredEqual(x,y))",
+            "measuredEqual(a[i],b[i])",
+            "(measuredEqual(a[i],b[i]),measuredEqual(a[i],b[i]))",
         )
         .unwrap();
         refused(
@@ -451,7 +454,7 @@ component App:
 
 #[test]
 fn a_changed_revision_skips_the_records_longer_list() {
-    let bindings = form(crate::bindings::RUNTIME, &["shaped"]);
+    let bindings = form(crate::bindings::RUNTIME, &["shaped", "nested"]);
     crate::tests::run_js(&format!(
         r#"{bindings}
 const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));

@@ -1073,10 +1073,30 @@ pub(crate) fn cache_runtime(
     // The only region returned a kept group. No other cache owns it.
     let single =
         root_only && shaped && plan.regions.len() == 1 && facts.fixed_text_range.get() && !viewport;
+    // A nested list can compare its enclosing record once per item.
+    let nested = shaped
+        && facts
+            .outer_item_reads
+            .borrow()
+            .iter()
+            .any(|&(parent, child)| {
+                plan.region(parent).kind == exact_plan::RegionKind::Each
+                    && plan.region(child).kind == exact_plan::RegionKind::Each
+            })
+        && plan.types.iter().any(|ty| {
+            use exact_plan::TypeKind::{Bool, List, Number, String};
+            let mut list = false;
+            ty.fields.iter().any(|id| {
+                let kind = plan.type_(plan.field(id).ty).kind;
+                list |= kind == List;
+                list && matches!(kind, Bool | Number | String)
+            })
+        });
     let cache = select(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            ("nested", nested),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),
