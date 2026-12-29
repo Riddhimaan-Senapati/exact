@@ -59,7 +59,7 @@ pub(crate) struct NavRoute {
 pub(crate) struct NavUpdate {
     pub(crate) props: NavProps,
     children: Option<Vec<u32>>,
-    pub(crate) route: Option<NavRoute>,
+    pub(crate) route: Option<Box<NavRoute>>,
     #[cfg(exact_route_flights)]
     pub(crate) shared: Option<String>,
 }
@@ -222,7 +222,7 @@ impl Navigation {
                 format!("navigationBar `{mode}` is unknown; use auto, none, transparent, clear or opaque")
             })?;
             let back = owned(StringProperty::NavigationBack)?;
-            Some(NavRoute {
+            Some(Box::new(NavRoute {
                 node,
                 key: key.and_then(|s| s.parse().ok()),
                 back,
@@ -234,7 +234,7 @@ impl Navigation {
                         _ => None,
                     }
                 }),
-            })
+            }))
         } else {
             None
         };
@@ -296,7 +296,7 @@ impl Navigation {
             held.children = children;
         }
         if let Some(route) = update.route {
-            self.routes.insert(node, route);
+            self.routes.insert(node, *route);
         } else {
             self.routes.remove(&node);
         }

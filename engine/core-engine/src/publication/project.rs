@@ -89,7 +89,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-                dialogs.apply(host.node, self.dialog_entry(core, &host, site_pair.1)?);
+                dialogs.insert(host.node, self.dialog_entry(core, &host, site_pair.1)?);
             }
             if SELECT & exact_core_plan::PAINT_ORDER != 0 {
                 if let Some(stacking) = &mut stacking {

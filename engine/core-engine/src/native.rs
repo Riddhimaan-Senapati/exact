@@ -77,7 +77,7 @@ pub(super) fn needs_dialogs(plan: &Plan) -> bool {
 /// authored close command can name it, and its authored part columns.
 #[derive(Clone)]
 pub(super) struct DialogEntry {
-    root: Option<DialogRoot>,
+    root: Option<Box<DialogRoot>>,
     id: Option<String>,
     part: Option<(Properties, bool)>,
     #[cfg(exact_popover_anchor)]
@@ -275,7 +275,7 @@ impl<const SELECT: u32> super::publication::Sites<SELECT> {
             } else {
                 1
             };
-            entry.root = Some(DialogRoot {
+            entry.root = Some(Box::new(DialogRoot {
                 id: props.string(StringProperty::Id),
                 label,
                 kind,
@@ -299,7 +299,7 @@ impl<const SELECT: u32> super::publication::Sites<SELECT> {
                     0
                 },
                 popover: has_popover,
-            });
+            }));
         }
         if links.is_some_and(|l| l.dialog_part.is_some())
             || invokers
@@ -321,8 +321,12 @@ impl Dialogs {
     /// The node's held facts replaced by its entry.
     pub fn apply(&mut self, node: u32, entry: DialogEntry) {
         self.remove(node);
+        self.insert(node, entry);
+    }
+
+    pub fn insert(&mut self, node: u32, entry: DialogEntry) {
         if let Some(root) = entry.root {
-            self.roots.insert(node, root);
+            self.roots.insert(node, *root);
         }
         if let Some(id) = entry.id {
             self.targets.entry(id.clone()).or_default().insert(node);
@@ -488,7 +492,7 @@ impl Dialogs {
     pub fn keeps_dialog(&self, scene: &Snapshot, node: u32, next: &DialogEntry) -> bool {
         cfg!(exact_host_appkit)
             && !self.turns(scene, node)
-            && self.roots.get(&node) == next.root.as_ref()
+            && self.roots.get(&node) == next.root.as_deref()
             && self.ids.get(&node) == next.id.as_ref()
             && self.parts.get(&node) == next.part.as_ref()
             && core::iter::successors(Some(node), |&x| scene.parent(x))

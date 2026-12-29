@@ -532,7 +532,12 @@ impl Built {
                 for &(_, node, _) in &self.removed {
                     last.dialogs.remove(node);
                 }
-                for (node, entry) in self.dialog_updates {
+                // All created nodes are staged before the rebuilt rows.
+                let mut updates = self.dialog_updates.into_iter();
+                for (node, entry) in updates.by_ref().take(self.fresh.len()) {
+                    last.dialogs.insert(node, entry);
+                }
+                for (node, entry) in updates {
                     last.dialogs.apply(node, entry);
                 }
                 if let Some(menus) = self.staged_menus {
