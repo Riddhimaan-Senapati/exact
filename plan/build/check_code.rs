@@ -33,6 +33,10 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         // entry and must still go through the empty body check.
         let key = (u64::from(c.offset) << 32) | u64::from(c.len);
         let slot = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 55) as usize;
+        // Keep a short expression from evicting a whole page of validated code.
+        // Use the adjacent slot for the short expression on a collision.
+        let page = crate::code_pool::PAGE_SIZE as u32;
+        let slot = if c.len < page && scratch.validated[slot] as u32 >= page { slot ^ 1 } else { slot };
         if key != 0 && scratch.validated[slot] == key {
             return Ok(());
         }

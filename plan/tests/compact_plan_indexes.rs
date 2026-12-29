@@ -507,21 +507,24 @@ fn validating_a_shared_body_again_fetches_no_page() {
     let allocations = |count: usize| {
         let mut b = PlanBuilder::new(1, 1);
         // Each body fills pages of its own, so fetching one after the other decompresses them.
-        let bodies = [1.0, 2.0].map(|n| {
+        let [first, second] = [1.0, 2.0].map(|n| {
             let mut a = Asm::new();
-            for _ in 0..4096 {
+            for _ in 0..4522 {
                 a.number(n).simple(Opcode::Pop);
             }
             a.simple(Opcode::Unit);
             b.code(a)
         });
+        // At 45,222 bytes per body, the short body maps to the same
+        // validation slot as the first body.
+        let bodies = [first, second, b.constant(&Value::Unit)];
         for i in 0..count {
-            b.action(&format!("choose{i}"), &[], &[], bodies[i % 2]);
+            b.action(&format!("choose{i}"), &[], &[], bodies[i % bodies.len()]);
         }
         let bytes = b.finish().unwrap().encode();
         let plan = Plan::decode_admitted::<ALL_MASK>(&bytes).unwrap();
         assert!(plan.is_code_paged());
         measure(|| plan.validate().unwrap()).1.total_allocs
     };
-    assert_eq!(allocations(2), allocations(64));
+    assert_eq!(allocations(3), allocations(63));
 }
