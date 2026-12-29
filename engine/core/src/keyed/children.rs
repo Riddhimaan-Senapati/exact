@@ -181,16 +181,18 @@ impl CoreSession {
         before: Option<&mut InsertPoint>,
     ) -> Result<(), CoreFault> {
         self.scratch.journal.before_keyed(&self.keyed)?;
-        if matches!(before.as_deref(),Some(InsertPoint::Before(anchor)) if *anchor == p)
-            && self.keyed.parents.get(p.bits()).is_none()
-        {
-            // The receipt appends each child to the source order just after mounting it.
-            let index = self.keyed.get(p).ok_or(CoreFault::InvalidPlan)?.order.len();
-            return self.stage_insert(p, index, id);
+        if let Some(InsertPoint::End(index)) = before {
+            if self.keyed.parents.get(p.bits()).is_none() {
+                // The source order is the rendered order until a second site joins it.
+                self.stage_insert(p, *index, id)?;
+                *index += 1;
+                return Ok(());
+            }
         }
         let order = self.keyed.children(p)?;
         let at = match before.as_deref() {
             Some(InsertPoint::Before(anchor)) => order.rank_logical(*anchor)?,
+            Some(InsertPoint::End(_)) => order.rank_logical(p)?,
             Some(InsertPoint::Next { at, .. }) => *at,
             None => order.len(),
         };

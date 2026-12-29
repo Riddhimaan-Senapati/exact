@@ -909,7 +909,7 @@ fn append_child<V>(
     let name = row.test_id.as_ref().map(text);
     let id = turn.mount_row(
         parent,
-        &mut InsertPoint::Before(parent),
+        &mut InsertPoint::End(ids.len() as u32),
         label,
         node.kind,
         None,

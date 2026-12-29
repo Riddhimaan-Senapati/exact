@@ -657,6 +657,7 @@ impl KeyedCollection {
 /// the same following box, even across a zero-width site marker.
 pub(crate) enum InsertPoint {
     Before(SlotId),
+    End(u32),
     Next { at: u32, following: Option<SlotId> },
 }
 
@@ -1030,7 +1031,8 @@ impl Turn<'_> {
                     let is_declared = c.binding.declared_kind.is_some();
                     let mut point = match prior {
                         Some((index, point)) if index == at => point,
-                        _ => InsertPoint::Before(c.order.select_logical(at).unwrap_or(p)),
+                        _ if at == n => InsertPoint::End(at),
+                        _ => InsertPoint::Before(c.order.select_logical(at)?),
                     };
                     let (kind, site) = if let Some(index) = c.binding.declared_kind {
                         let Some(Scalar::U32(tag)) = fields.get(usize::from(index)) else {
