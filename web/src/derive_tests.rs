@@ -710,7 +710,7 @@ fn changing_a_group_keeps_its_equal_rows() {
         r#"type Group = { cards: number[], stamp: number }
 component App:
   state stamp = 0
-  derive groups = range(2).map(g => Group(cards=[g, g * stamp], stamp=stamp))
+  derive groups = range(3).map(g => Group(cards=[g, g == 2 ? stamp : 0], stamp=g == 1 ? stamp : 0))
   action tick:
     stamp = stamp + 1
   view:
@@ -729,8 +729,9 @@ let s0=0;
 const before={expr};
 s0++;
 const after={expr};
-if(before[0][1]!==0||after[0][1]!==1||before[0][0]!==after[0][0])process.exit(1);
-if(before[1][0][1]!==0||after[1][0][1]!==1)process.exit(2);"#
+if(before[0]!==after[0])process.exit(1);
+if(before[1][1]!==0||after[1][1]!==1||before[1][0]!==after[1][0])process.exit(2);
+if(before[2][0][1]!==0||after[2][0][1]!==1)process.exit(3);"#
         ))
     };
     assert!(check(for_page(&plan, false, false, false)));
