@@ -349,3 +349,37 @@ fn chunk_api_fits_its_source_ceiling() {
         "LLP 1191 S3 limits the chunk API to 180 lines, found {lines}"
     );
 }
+
+#[test]
+fn shared_statement_arms_keep_the_callers_bindings() {
+    let mut functions = crate::shapes::ViewFunctions::default();
+    let mut run = String::new();
+    for n in [3, 7] {
+        let body = format!(
+            r#"
+            const $stores=[];
+            var l{n}={n};
+            if(k){{
+                const $arm=function(){{
+                    var callback{n}=[l{n}].map(a{n}=>a{n}+k);
+                    $stores.push(()=>write(l{n},callback{n}[0],"{}"));
+                }};$arm();
+            }}
+            l{n}++;
+            for(const store of $stores)store();
+        "#,
+            "x".repeat(HOIST_THRESHOLD_BYTES)
+        );
+        let (params, args, body) =
+            action_call(&body, &["k"], |p, b| functions.declare(p, b)).unwrap();
+        run.push_str(&format!("{}({args});", functions.declare(&params, &body)));
+    }
+    let definitions = functions.take();
+    assert_eq!(definitions.matches(".map(").count(), 1);
+    crate::tests::run_js(&format!(
+        r#"{definitions}
+        const writes=[], write=(n,v)=>writes.push(n,v);
+        for(const k of [0,2]){{{run}}}
+        if(String(writes)!=='4,5,8,9') throw Error(String(writes));"#
+    ));
+}

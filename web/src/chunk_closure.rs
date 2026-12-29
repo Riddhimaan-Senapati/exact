@@ -184,11 +184,114 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
     missing
 }
 
+/// The action printer already gave each large, independent branch a function
+/// scope. Use that boundary to share branches whose temporary numbers differ.
+/// The caller keeps the action's store queue and iteration budget.
+fn isolated(
+    source: &str,
+    semantic: &oxc_semantic::Semantic,
+    required: &[&str],
+    declare: &mut impl FnMut(&str, &str) -> String,
+) -> Vec<(usize, usize, Option<String>)> {
+    const HEAD: &str = "const $arm=function(){";
+    const END: &str = "};$arm();";
+    let mut sites = Vec::new();
+    if !source.contains(HEAD) || source.contains("$z") {
+        return sites;
+    }
+    let scope = semantic.scoping();
+    let nodes = semantic.nodes();
+    'arms: for (index, node) in nodes.iter().enumerate() {
+        let AstKind::Function(f) = node.kind() else {
+            continue;
+        };
+        let Some(block) = &f.body else { continue };
+        let start = block.span.start as usize + 1;
+        let end = block.span.end as usize - 1;
+        if !source[..start].ends_with(HEAD) || !source[end..].starts_with(END) {
+            continue;
+        }
+        let mut names = BTreeMap::new();
+        let mut params = Vec::new();
+        let mut args = Vec::new();
+        let mut text = String::with_capacity(end - start);
+        let mut at = start;
+        for child in nodes.iter().skip(index + 1) {
+            let kind = child.kind();
+            let span = kind.span();
+            if span.start as usize >= end {
+                break;
+            }
+            let mut lazy = false;
+            let (name, capture) = match kind {
+                AstKind::BindingIdentifier(id) => (id.name.as_str(), false),
+                AstKind::IdentifierReference(id) => {
+                    let reference = scope.get_reference(id.reference_id.get().unwrap());
+                    let name = id.name.as_str();
+                    let capture = match reference.symbol_id() {
+                        None if !required.contains(&name) => continue,
+                        None => true,
+                        Some(id) if block.span.contains_inclusive(scope.symbol_span(id)) => false,
+                        Some(id) => {
+                            // A queued write can observe a later assignment.
+                            lazy = scope.symbol_span(id).start >= block.span.start
+                                || scope.symbol_is_mutated(id)
+                                || !scope.symbol_redeclarations(id).is_empty();
+                            true
+                        }
+                    };
+                    if capture && reference.is_write() {
+                        continue 'arms;
+                    }
+                    (name, capture)
+                }
+                _ => continue,
+            };
+            let numbered = ["l", "m", "a", "callback"].iter().any(|prefix| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|n| n.parse::<usize>().is_ok())
+            });
+            let param = if numbered || lazy {
+                if (span.start as usize) < at
+                    || matches!(nodes.parent_kind(child.id()), AstKind::ObjectProperty(p) if p.shorthand)
+                {
+                    continue 'arms;
+                }
+                let next = names.len();
+                let alias = names.entry(name).or_insert_with(|| format!("$z{next}"));
+                text.push_str(&source[at..span.start as usize]);
+                text.push_str(alias);
+                if lazy {
+                    text.push_str("()");
+                }
+                at = span.end as usize;
+                alias.as_str()
+            } else {
+                name
+            };
+            if capture && !params.iter().any(|p| p == param) {
+                params.push(param.to_owned());
+                args.push(if lazy {
+                    format!("()=>{name}")
+                } else {
+                    name.to_owned()
+                });
+            }
+        }
+        text.push_str(&source[at..end]);
+        let function = declare(&params.join(","), &text);
+        let call = format!("{function}({});", args.join(","));
+        sites.push((start - HEAD.len(), end + END.len(), Some(call)));
+    }
+    sites
+}
+
 /// Share large routed actions across state slots. Move only literal addresses
 /// and diagnostic labels to the caller. The values and writes stay in order.
 pub(crate) fn action_call(
     body: &str,
     required: &[&str],
+    mut declare: impl FnMut(&str, &str) -> String,
 ) -> Result<(String, String, String), String> {
     use oxc_ast::ast::Argument;
     module(body, |semantic| {
@@ -202,7 +305,7 @@ pub(crate) fn action_call(
         }
         let scope = semantic.scoping();
         let nodes = semantic.nodes();
-        let mut sites = Vec::new();
+        let mut sites = isolated(body, semantic, required, &mut declare);
         for (name, refs) in scope.root_unresolved_references() {
             let position = match name.as_str() {
                 "routeLocal" | "routeWrite" => 0,
@@ -223,7 +326,7 @@ pub(crate) fn action_call(
                     (1, Some(Argument::StringLiteral(s))) if s.value.contains('#') => s.span,
                     _ => continue,
                 };
-                sites.push((span.start as usize, span.end as usize));
+                sites.push((span.start as usize, span.end as usize, None));
             }
         }
 
@@ -235,7 +338,16 @@ pub(crate) fn action_call(
         let mut slots = BTreeMap::new();
         let mut out = String::with_capacity(body.len());
         let mut from = 0;
-        for (start, end) in sites {
+        for (start, end, call) in sites {
+            if start < from {
+                continue;
+            }
+            if let Some(call) = call {
+                out.push_str(&body[from..start]);
+                out.push_str(&call);
+                from = end;
+                continue;
+            }
             let value = &body[start..end];
             if slots.len() >= 8 && !slots.contains_key(value) {
                 continue;
