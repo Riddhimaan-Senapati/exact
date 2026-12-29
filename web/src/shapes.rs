@@ -10,9 +10,6 @@ use std::{
     collections::{BTreeMap, HashMap},
 };
 
-#[path = "action_branches.rs"]
-mod branches;
-
 #[derive(Clone, Copy)]
 pub(crate) struct Site {
     pub level: usize,
@@ -140,11 +137,11 @@ impl ViewFunctions {
         if count < 2 && (!scope.flat || body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES) {
             return Ok(body);
         }
-        action_inputs(plan, scope, action, &body, |inputs, semantic| {
-            let body = branches::share(self, &body, &inputs, semantic);
-            let params = inputs.join(",");
-            format!("{}({params});", self.declare(&params, &body))
-        })
+        let names = action_names(plan, scope, action);
+        let required: Vec<_> = names.iter().map(String::as_str).collect();
+        let (params, args, body) =
+            crate::chunk_api::action_call(&body, &required, |p, b| self.declare(p, b))?;
+        Ok(format!("{}({args});", self.declare(&params, &body)))
     }
 
     pub fn callback(
@@ -230,18 +227,27 @@ impl ViewFunctions {
 }
 
 /// The lexical inputs an action would lose if moved out of the view.
-pub(crate) fn action_inputs<T>(
+pub(crate) fn action_inputs(
     plan: &Plan,
     scope: &crate::expr::Scope,
     action: &exact_plan::ActionsRow,
     js: &str,
-    read: impl FnOnce(Vec<String>, &oxc_semantic::Semantic) -> T,
-) -> Result<T, String> {
+) -> Result<Vec<String>, String> {
+    let names = action_names(plan, scope, action);
+    let required: Vec<_> = names.iter().map(String::as_str).collect();
+    crate::chunk_api::missing_session_helpers(js, &required)
+}
+
+fn action_names(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    action: &exact_plan::ActionsRow,
+) -> Vec<String> {
     let mut locals = environment(plan, scope);
     locals.extend((0..action.params.len).map(|i| format!("p{i}")));
-    let mut names = vec!["e", "k", "$ids", crate::window_mode::argument(plan)];
-    names.extend(locals.iter().map(String::as_str));
-    crate::chunk_api::with_session_helpers(js, &names, read)
+    let prefix = ["e", "k", "$ids", crate::window_mode::argument(plan)];
+    locals.extend(prefix.map(str::to_owned));
+    locals
 }
 
 pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String> {
@@ -266,8 +272,6 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
         Vec::new()
     } else if !crate::routes::joined(plan) {
         scope.values(plan)
-    } else if crate::expr::indexed(plan) {
-        vec!["items".into(), "indices".into()]
     } else {
         vec!["items".into()]
     }

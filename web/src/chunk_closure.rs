@@ -170,22 +170,105 @@ pub fn missing_session_helpers(
     module_source: &str,
     required: &[&str],
 ) -> Result<Vec<String>, String> {
-    with_session_helpers(module_source, required, |names, _| names)
+    module(module_source, |semantic| missing(semantic, required))
 }
 
-pub(crate) fn with_session_helpers<T>(
-    module_source: &str,
+fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (name, _) in semantic.scoping().root_unresolved_references() {
+        if required.contains(&name.as_str()) {
+            missing.push(name.as_str().to_owned());
+        }
+    }
+    missing.sort();
+    missing
+}
+
+#[path = "action_branches.rs"]
+mod branches;
+
+/// Share large routed actions across state slots. Move only literal addresses
+/// and diagnostic labels to the caller. The values and writes stay in order.
+pub(crate) fn action_call(
+    body: &str,
     required: &[&str],
-    read: impl FnOnce(Vec<String>, &oxc_semantic::Semantic) -> T,
-) -> Result<T, String> {
-    module(module_source, |semantic| {
-        let mut missing = Vec::new();
-        for (name, _) in semantic.scoping().root_unresolved_references() {
-            if required.contains(&name.as_str()) {
-                missing.push(name.as_str().to_owned());
+    declare: impl FnMut(&str, &str) -> String,
+) -> Result<(String, String, String), String> {
+    use oxc_ast::ast::Argument;
+    module(body, |semantic| {
+        let mut params = missing(semantic, required);
+        let unchanged = || {
+            let params = params.join(",");
+            (params.clone(), params, body.to_owned())
+        };
+        if body.len() < super::HOIST_THRESHOLD_BYTES {
+            return unchanged();
+        }
+        let scope = semantic.scoping();
+        let nodes = semantic.nodes();
+        let mut sites = Vec::new();
+        for (name, refs) in scope.root_unresolved_references() {
+            let position = match name.as_str() {
+                "routeLocal" | "routeWrite" => 0,
+                "finite" => 1,
+                _ => continue,
+            };
+            for &id in refs {
+                let node = scope.get_reference(id).node_id();
+                let AstKind::CallExpression(call) = nodes.parent_kind(node) else {
+                    continue;
+                };
+                if call.callee.span() != nodes.kind(node).span() {
+                    continue;
+                }
+                let span = match (position, call.arguments.get(position)) {
+                    (0, Some(Argument::NumericLiteral(n))) => n.span,
+                    // Shared state has one label. Lifted locals have names such as count#2.
+                    (1, Some(Argument::StringLiteral(s))) if s.value.contains('#') => s.span,
+                    _ => continue,
+                };
+                sites.push(span);
             }
         }
-        missing.sort();
-        read(missing, semantic)
+
+        // Use first occurrence order so the same pattern shares one body. No other
+        // generated name is a dollar and a digit, and a name this short rarely
+        // costs a handler without a twin any bytes.
+        sites.sort_unstable_by_key(|site| site.start);
+        let mut args = params.clone();
+        let mut slots = BTreeMap::new();
+        let mut edits = Vec::new();
+        for site in sites {
+            let value = site.source_text(body);
+            if slots.len() >= 8 && !slots.contains_key(value) {
+                continue;
+            }
+            let at = slots.len();
+            let name = slots.entry(value).or_insert_with(|| {
+                let name = format!("${at}");
+                params.push(name.clone());
+                args.push(value.to_owned());
+                name
+            });
+            edits.push((site, name.clone()));
+        }
+        let calls = branches::share(body, &params, semantic, &edits, declare);
+        if !calls.is_empty() {
+            edits.extend(calls);
+            edits.sort_unstable_by_key(|(site, _)| site.start);
+        }
+        let mut out = String::with_capacity(body.len());
+        let mut from = 0;
+        for (site, replacement) in edits {
+            // A shared arm has already taken its state slots as arguments.
+            if (site.start as usize) < from {
+                continue;
+            }
+            out.push_str(&body[from..site.start as usize]);
+            out.push_str(&replacement);
+            from = site.end as usize;
+        }
+        out.push_str(&body[from..]);
+        (params.join(","), args.join(","), out)
     })
 }

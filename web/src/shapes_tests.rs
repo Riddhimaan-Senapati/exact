@@ -34,26 +34,54 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn live_choices_share_their_colours_across_different_conditions() {
+    let mut source = String::from(
+        r#"component App:
+  state query = ""
+  action edit(next: string):
+    query = next
+  view:
+    column:
+      input type="text" value=query input=edit aria-label="Filter"
+      for i in range(1) key=i:
+        text query
+"#,
+    );
+    for i in 0..48 {
+        source.push_str(&format!(
+            "      text \"Row {i}\" color=(query == \"k{i}\" ? \"#113355\" : \"#bbccdd\")\n"
+        ));
+    }
+    let page = document(&app(&source), false);
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert_eq!(js.matches("color:#113355").count(), 1);
+    assert_eq!(js.matches("color:#bbccdd").count(), 1);
+    assert!(js.contains("\"k47\""));
+    assert!(!page.contains('\0'));
+}
+
+#[test]
 fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
     let source = r#"component App:
   state label = ""
-  action pick(row: number, event: MouseEvent):
-    label = `Press v or k to change rows. Selected ${row} with ${event.detail} clicks.`
+  action pick(row: number, suffix: string, event: MouseEvent):
+    label = `Press v or k to change rows. Selected ${row} with ${event.detail} clicks${suffix}`
   view:
     main:
       text label
       for i in range(3) key=i:
         column:
-          button "Pick" press=pick(i)
-          button "Next" press=pick(i + 1)
+          button "Pick" press=pick(i, "!")
+          button "Next" press=pick(i + 1, "!")
 "#;
     let page = document(&app(source), false);
     assert_eq!(page.matches("Press v or k").count(), 1);
-    assert_eq!(page.matches("(e,p0);})(").count(), 2);
+    assert_eq!(page.matches("(e,p0,p1);").count(), 2);
 
     let single = source.split_once("          button \"Next\"").unwrap().0;
     let page = document(&app(single), false);
-    assert!(page.contains("((p0)=>{const p1="));
+    assert!(page.contains("const p0="));
+    assert!(page.contains(r#",p1="!";const p2="#));
 }
 
 #[test]
@@ -354,6 +382,43 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
 }
 
 #[test]
+fn routed_handlers_share_code_without_sharing_state() {
+    let padding = "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
+    let page = document(
+        &app(&format!(
+            r#"routes nav:
+  home "/":
+    detail "/studio/:id"
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      if top(nav).name == "home":
+        First()
+        Second()
+{counters}"#,
+            counters = ["First", "Second"]
+                .map(|name| format!(
+                    r#"component {name}:
+  state label = "Ready"
+  state count = 0
+  action mark:
+    count = count + 1
+    label = label == "Ready" ? "routeWrite(42,k,{padding}" : "Ready"
+  view:
+    button label press=mark
+"#
+                ))
+                .concat()
+        )),
+        false,
+    );
+    assert_eq!(page.matches("routeWrite(42,k,").count(), 1);
+    assert!(page.contains(r#"(k,1,"count#1",0);"#) && page.contains(r#"(k,3,"count#2",2);"#));
+}
+
+#[test]
 fn buttons_on_a_page_without_regions_share_the_action_but_keep_their_arguments() {
     let source = r#"type Saved = { name: string }
 source save(name: string) -> Saved:
@@ -427,10 +492,9 @@ fn an_action_arm_must_leave_live_locals_in_the_handler() {
         "for(let i=0;i<5;i++)if(p){later(()=>i);}",
     ] {
         let js = statements.replacen('{', &format!("{{{padding}"), 1);
-        crate::chunk_api::with_session_helpers(&js, &["p"], |names, semantic| {
-            assert_eq!(branches::share(&mut view, &js, &names, semantic), js);
-        })
-        .unwrap();
+        let (_, _, body) =
+            crate::chunk_api::action_call(&js, &["p"], |p, b| view.declare(p, b)).unwrap();
+        assert_eq!(body, js);
     }
     assert!(view.bodies.is_empty());
 }
@@ -444,14 +508,37 @@ fn shared_arm_reads_each_rows_inputs_and_keeps_queued_writes_in_order() {
         let js = format!(
             "var {variable}={value};if({variable}){{{padding}let t={variable}+p;queue.push(()=>t);}}"
         );
-        crate::chunk_api::with_session_helpers(&js, &["p"], |names, semantic| {
-            calls.push_str(&branches::share(&mut view, &js, &names, semantic));
-        })
-        .unwrap();
+        let (_, _, body) =
+            crate::chunk_api::action_call(&js, &["p"], |p, b| view.declare(p, b)).unwrap();
+        calls.push_str(&body);
     }
     assert_eq!(view.bodies.len(), 1);
     let script = format!(
         "const queue=[],p=7;{}{calls}if(queue.map(read=>read()).join()!=='9,12')throw Error('writes');",
+        view.bodies[0]
+    );
+    let result = crate::tests::bun::run(&script);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn a_shared_arm_takes_its_own_state_slot() {
+    let mut view = ViewFunctions::default();
+    let padding = " ".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
+    let mut calls = String::new();
+    for slot in [2, 5] {
+        let js = format!("if(p){{{padding}routeWrite({slot},p);}}routeWrite({slot},p+1);");
+        let (params, args, body) =
+            crate::chunk_api::action_call(&js, &["p"], |p, b| view.declare(p, b)).unwrap();
+        calls.push_str(&format!("(function({params}){{{body}}})({args});"));
+    }
+    assert_eq!(view.bodies.len(), 1);
+    let script = format!(
+        "const writes=[],p=7,routeWrite=(s,x)=>writes.push(s,x);{}{calls}if(writes.join()!=='2,7,2,8,5,7,5,8')throw Error('slots');",
         view.bodies[0]
     );
     let result = crate::tests::bun::run(&script);

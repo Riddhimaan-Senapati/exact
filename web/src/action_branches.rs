@@ -1,20 +1,20 @@
 //! Repeated action calls appear inline inside larger handlers. Give a large
 //! conditional arm its own function when it can take its lexical inputs by value.
-use super::ViewFunctions;
 use oxc_ast::AstKind;
 use oxc_semantic::Semantic;
-use oxc_span::GetSpan;
-use std::{borrow::Cow, collections::HashMap};
+use oxc_span::{GetSpan, Span};
+use std::collections::HashMap;
 
-pub(super) fn share<'a>(
-    view: &mut ViewFunctions,
-    source: &'a str,
+pub(super) fn share(
+    source: &str,
     params: &[String],
     semantic: &Semantic,
-) -> Cow<'a, str> {
+    slots: &[(Span, String)],
+    mut declare: impl FnMut(&str, &str) -> String,
+) -> Vec<(Span, String)> {
     let threshold = crate::chunk_api::HOIST_THRESHOLD_BYTES;
     if source.len() <= threshold || source.contains("$$") {
-        return Cow::Borrowed(source);
+        return Vec::new();
     }
 
     let nodes = semantic.nodes();
@@ -50,10 +50,10 @@ pub(super) fn share<'a>(
                 }
                 continue;
             }
-            AstKind::AwaitExpression(_) => return Cow::Borrowed(source),
+            AstKind::AwaitExpression(_) => return Vec::new(),
             AstKind::IdentifierReference(i) => {
                 if i.name == "arguments" {
-                    return Cow::Borrowed(source);
+                    return Vec::new();
                 }
                 let reference = scope.get_reference(i.reference_id.get().unwrap());
                 let id = reference.symbol_id();
@@ -64,10 +64,10 @@ pub(super) fn share<'a>(
             }
             AstKind::BindingIdentifier(i) => ((i.name.as_str(), i.symbol_id.get()), true),
             // Renaming shorthand would also change the object's property.
-            AstKind::BindingProperty(p) if p.shorthand => return Cow::Borrowed(source),
-            AstKind::ObjectProperty(p) if p.shorthand => return Cow::Borrowed(source),
+            AstKind::BindingProperty(p) if p.shorthand => return Vec::new(),
+            AstKind::ObjectProperty(p) if p.shorthand => return Vec::new(),
             AstKind::AssignmentTargetPropertyIdentifier(_) | AstKind::ThisExpression(_) => {
-                return Cow::Borrowed(source)
+                return Vec::new();
             }
             _ => continue,
         };
@@ -83,6 +83,17 @@ pub(super) fn share<'a>(
             };
         }
         uses.push((span, symbol));
+    }
+
+    if arms.is_empty() {
+        return Vec::new();
+    }
+    // Slot arguments replace literal spans. Give them the same treatment
+    // as immutable parameters when the arm moves into a function.
+    for &(site, ref name) in slots {
+        let id = (name.as_str(), None);
+        bounds.entry(id).or_insert((site, 0));
+        uses.push((site, id));
     }
 
     // Prefer the innermost large arm. Leave the smaller decisions around it
@@ -126,20 +137,9 @@ pub(super) fn share<'a>(
         if args.len() > 128 {
             continue;
         }
-        let name = view.declare(&inputs.join(","), &body);
+        let name = declare(&inputs.join(","), &body);
         edits.push((arm, format!("{{{name}({});}}", args.join(","))));
         last = arm.start;
     }
-    if edits.is_empty() {
-        return Cow::Borrowed(source);
-    }
-    let mut out = String::new();
-    let mut at = 0;
-    for (s, call) in edits.into_iter().rev() {
-        out.push_str(&source[at..s.start as usize]);
-        out.push_str(&call);
-        at = s.end as usize;
-    }
-    out.push_str(&source[at..]);
-    Cow::Owned(out)
+    edits
 }
