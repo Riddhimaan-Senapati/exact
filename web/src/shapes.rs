@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     collections::{hash_map::Entry, BTreeMap, HashMap},
-    fmt::Write,
 };
 
 #[derive(Clone, Copy)]
@@ -35,7 +34,7 @@ pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     // The map owns each unnamed function until emission. An empty slot in bodies
     // records its position among constants and named declarations.
-    interned: HashMap<String, usize>,
+    interned: HashMap<String, (usize, String)>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -99,14 +98,15 @@ impl ViewFunctions {
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
         // Reserve the name as well, so emission can reuse the key's allocation.
-        let name = format!("j{}", self.bodies.len());
+        let digits = usize::MAX.ilog10() as usize + 1;
         let mut source =
-            String::with_capacity(params.len() + body.len() + "function (){}".len() + name.len());
-        write!(source, "({params}){{{body}}}").unwrap();
+            String::with_capacity(params.len() + body.len() + "function j(){}".len() + digits);
+        source.extend(["(", params, "){", body, "}"]);
         match self.interned.entry(source) {
-            Entry::Occupied(found) => format!("j{}", found.get()),
+            Entry::Occupied(found) => found.get().1.clone(),
             Entry::Vacant(slot) => {
-                slot.insert(self.bodies.len());
+                let name = format!("j{}", self.bodies.len());
+                slot.insert((self.bodies.len(), name.clone()));
                 // Only marked literals need a writable copy before emission.
                 if self.literals && body.contains('\0') {
                     self.declare_named(&name, params, body);
@@ -238,9 +238,9 @@ impl ViewFunctions {
             interned,
             ..
         } = std::mem::take(self);
-        for (mut source, index) in interned {
+        for (mut source, (index, name)) in interned {
             if bodies[index].is_empty() {
-                source.insert_str(0, &format!("function j{index}"));
+                source.insert_str(0, &format!("function {name}"));
                 bodies[index] = source;
             }
         }
