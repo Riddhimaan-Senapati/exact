@@ -62,19 +62,18 @@ impl StaticStart {
 }
 
 impl Columns {
-    // Forced breaks can reverse the order of column offsets. Index the
-    // last piece of each sibling once, then read static anchors in tree order.
+    // A forced break can reverse the order of column offsets. Even an
+    // unforced break can leave a static position in the unused space
+    // after its preceding sibling.
     pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
         let mut starts = StaticStarts::new();
-        if !self.forced
-            || self.segments.len() != 1
-            || (self.placed_containers.is_empty()
-                && ctx
-                    .arena
-                    .borrow(self.content.unwrap())
-                    .out_of_flow
-                    .is_empty())
-        {
+        let direct = self.forced
+            && !ctx
+                .arena
+                .borrow(self.content.unwrap())
+                .out_of_flow
+                .is_empty();
+        if self.segments.len() != 1 || !direct && self.placed_containers.is_empty() {
             return starts;
         }
         let mut last = std::collections::HashMap::new();
@@ -85,20 +84,27 @@ impl Columns {
                 last.insert(f.node, (column, c.fragment));
             }
         };
-        for (k, r) in self.record.iter().enumerate() {
-            for c in &r.pieces {
-                note(k as u32, c);
-                let parent = ctx.arena.borrow(c.fragment);
-                if self.flow_containers.contains_key(&parent.node) {
-                    for p in parent.children.iter() {
-                        note(k as u32, p);
-                    }
+        if direct {
+            for (k, r) in self.record.iter().enumerate() {
+                for c in &r.pieces {
+                    note(k as u32, c);
                 }
             }
         }
-        for parent in std::iter::once(ctx.node).chain(self.flow_containers.keys().copied()) {
+        for &(index, column) in &self.placed_containers {
+            let parent = ctx.arena.borrow(self.children[index].fragment);
+            for p in parent.children.iter() {
+                note(column, p);
+            }
+        }
+        for parent in direct
+            .then_some(ctx.node)
+            .into_iter()
+            .chain(self.flow_containers.keys().copied())
+        {
             let mut previous = None;
-            for &node in ctx.tree.children(parent) {
+            let mut children = BoxChildren::measured(parent);
+            for node in std::iter::from_fn(|| children.step(ctx.tree)).flatten() {
                 if let Some(&entry) = last.get(&node) {
                     previous = Some(entry);
                 } else if exact_layout_block::positioned(ctx.tree.style(node)) {

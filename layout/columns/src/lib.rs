@@ -760,7 +760,8 @@ impl Columns {
                     y: anchor.y + local.y,
                 };
             } else if auto(0, 2) || auto(1, 3) {
-                // A static position exactly at a break belongs to the preceding column.
+                // An unanchored static position at an unforced break
+                // belongs to the preceding column.
                 let direct = tree.parent(e.node) == Some(ctx.node);
                 let plain =
                     direct && tree.children(e.node).is_empty() && tree.text(e.node).is_empty();

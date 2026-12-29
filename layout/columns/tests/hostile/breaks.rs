@@ -227,6 +227,49 @@ fn static_positions_follow_the_sibling_that_forced_the_break() {
 }
 
 #[test]
+fn an_automatic_inset_follows_flow_past_an_early_column_break() {
+    for (top, y, contents) in [
+        (LengthValue::Auto, 25, false),
+        (LengthValue::Auto, 25, true),
+        (LengthValue::Px(45.), 15, false),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(30.), ColumnFill::Auto));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let parent = if contents {
+            let mut ancestor = block(None);
+            ancestor.display = Display::Contents;
+            tree.insert(Some(parent), ancestor)
+        } else {
+            parent
+        };
+        tree.insert(Some(parent), block(Some(20.)));
+        let mut child = block(Some(5.));
+        child.position = Position::Absolute;
+        child.size[0] = LengthValue::Px(10.);
+        let before = tree.insert(Some(parent), child.clone());
+        let mut middle = block(Some(20.));
+        middle.overflow = [Overflow::Hidden; 2];
+        tree.insert(Some(parent), middle);
+        tree.insert(Some(parent), block(Some(5.)));
+        child.inset[0] = top;
+        let node = tree.insert(Some(parent), child);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, before),
+            [(0, 0, 20 * 64, 10 * 64, 5 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, 200 * 64, y * 64, 10 * 64, 5 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_definite_inset_uses_the_column_height_across_forced_breaks() {
     for margin in [-40., 0., 15.] {
         let mut tree = SimpleTree::default();

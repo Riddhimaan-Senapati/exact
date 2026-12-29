@@ -475,7 +475,7 @@ mod breaks;
 mod containment;
 
 #[test]
-fn each_positioned_column_piece_searches_once() {
+fn a_definite_inset_needs_no_column_start_reads() {
     for count in [16u16, 128] {
         for positioned in [false, true] {
             let mut t = SimpleTree::default();
@@ -538,7 +538,8 @@ fn each_positioned_column_piece_searches_once() {
                 let pieces = if positioned { 2 } else { 0 };
                 let bound = pieces * (count.ilog2() + 1);
                 println!("{count} columns, positioned {positioned}, {parts} pieces, {probes} probes, {:?}",start.elapsed());
-                assert!(parts == pieces && probes <= bound);
+                assert_eq!(parts, pieces);
+                assert_eq!(probes, 0);
                 if positioned {
                     // A scan through the row for each output reads every prior
                     // cut even though only two positioned pieces changed.
