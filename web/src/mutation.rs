@@ -449,6 +449,7 @@ pub(crate) fn script(
         &f.covered_regions,
         &f.member_collection,
         &f.member_version,
+        &f.row_versions,
         &f.visit_resource_inputs,
     ] {
         flag.set(false);

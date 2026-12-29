@@ -527,6 +527,7 @@ pub(crate) fn subtree_inputs(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version<'a> {
     Full,
+    Row(exact_plan::RegionsId),
     Text,
     Membership(&'a [String]),
     Resource,
@@ -534,7 +535,7 @@ enum Version<'a> {
 
 impl Version<'_> {
     fn is_view(self) -> bool {
-        matches!(self, Self::Full | Self::Text)
+        matches!(self, Self::Full | Self::Row(_) | Self::Text)
     }
 }
 
@@ -709,7 +710,15 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
-                        format!("$bv[{index}]")
+                        // The nearest enclosing loop defines the complete instance key.
+                        // Outside that loop one input must cover every instance.
+                        if matches!(kind, Version::Row(row) if plan.repeat_regions(plan.slots[id as usize].owner).next() == Some(row))
+                        {
+                            plan.facts.row_versions.set(true);
+                            format!("$lv({index},k)")
+                        } else {
+                            format!("$bv[{index}]")
+                        }
                     } else if count
                         && plan.slots[id as usize].owner.is_none()
                         && plan.type_(plan.slots[id as usize].ty).kind == TypeKind::List
@@ -757,7 +766,7 @@ fn version_inputs(
                     .enclosing_kept
                     .as_deref()
                     .is_some_and(|parent| narrow.clone().all(|field| parent.contains(&field))),
-                Version::Full | Version::Resource => true,
+                Version::Full | Version::Row(_) | Version::Resource => true,
             };
             if project {
                 values.extend(narrow);
@@ -805,8 +814,21 @@ fn visit_inputs(
     scope: &Scope,
     all: Vec<Code>,
 ) -> Result<VersionInputs, String> {
-    let version = if plan.node(node).node_type == exact_kernel_style::NodeType::Text as u8 {
+    let item = plan.node(node);
+    let version = if item.node_type == exact_kernel_style::NodeType::Text as u8 {
         Version::Text
+    } else if scope.instances
+        && scope.qualified_keys
+        && !plan.facts.development
+        && scope.component_def.is_none()
+        && scope.visit.is_none()
+        && item.parent.is_none()
+        && !plan.in_keyed_fill(item.arm)
+        && !crate::admission::auth::declared(plan)
+    {
+        plan.repeat_regions(item.arm)
+            .next()
+            .map_or(Version::Full, Version::Row)
     } else {
         Version::Full
     };

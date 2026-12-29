@@ -89,6 +89,19 @@ pub(crate) fn instances(
     let own = slots.keeps();
     let graph = plan.facts.binding_graph.get();
     let observers = !plan.conditional_mutations().is_empty();
+    if graph && plan.facts.row_versions.get() {
+        // A condition can hide the local. Looking up its version must never initialize it
+        // or extend its lifetime. Each qualified row key is already a JSON array.
+        runtime.patch(
+            "local.value=value;$bv[slot]++;",
+            "local.value=value;local.version=++$bv[slot];",
+        )?;
+        head.push_str("function $lv(slot,key){");
+        if own {
+            head.push_str("if(routeOwn[slot]!==undefined)return $bv[slot];");
+        }
+        head.push_str("return $bv[slot]&&(routeLocals.get('['+slot+','+key+']')?.version||0);}");
+    }
     if graph {
         runtime = crate::bindings::scope_runtime(plan, &runtime, snapshot.then_some(reached.len()));
         if observers {

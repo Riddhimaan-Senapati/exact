@@ -239,3 +239,56 @@ component App:
     assert_eq!(elides(&scope, true), [false; 5]);
     assert_eq!(elides(&scope, false), [true, true, true, true, false]);
 }
+
+#[test]
+fn a_nested_local_edit_keeps_other_rows() {
+    use crate::component_factories::component_dom;
+
+    let page = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column:
+      for n in range(2) key=n:
+        column:
+          Product(number=n)
+
+component Product(number: number):
+  state open = false
+  action toggle:
+    open = !open
+  view:
+    column:
+      button "Units" press=toggle
+      if open:
+        Quantity(start=number)
+
+component Quantity(start: number):
+  state units = start
+  action add:
+    units = units + 1
+  view:
+    button press=add:
+      text units.toString()
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const [first, second] = buttons(root);
+const other = first.parentElement.parentElement;
+const before = other._row;
+assert.ok(before);
+second.onclick(ev());
+assert.deepEqual(walk(root), ['Units', 'Units', '1']);
+buttons(root)[2].onclick(ev());
+assert.deepEqual(walk(root), ['Units', 'Units', '2']);
+assert.equal(other._row, before);
+second.onclick(ev());
+assert.deepEqual(walk(root), ['Units', 'Units']);
+second.onclick(ev());
+assert.deepEqual(walk(root), ['Units', 'Units', '1']);
+"#,
+    );
+}
