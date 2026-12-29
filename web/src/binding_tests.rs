@@ -59,7 +59,17 @@ component App:
     let deps = |codes| inputs(&plan, codes, &Scope::default()).unwrap();
     let products = plan.regions[0].parent;
     assert_eq!(deps(codes(&plan, products, None).0), ["s0?.[1]"]);
-    assert_eq!(deps(codes(&plan, None, None).0), ["s0"]);
+    let view = deps(codes(&plan, None, None).0);
+    assert_eq!(view, ["s0"]);
+    let members = version_inputs(
+        &plan,
+        vec![plan.regions[0].subject],
+        &Scope::default(),
+        Version::Membership(&view),
+        false,
+    )
+    .unwrap();
+    assert_eq!(members.values, view);
     let label = plan
         .nodes
         .iter()

@@ -488,10 +488,10 @@ pub(crate) fn subtree_inputs(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Version {
+enum Version<'a> {
     Full,
     Text,
-    Membership,
+    Membership(&'a [String]),
     Resource,
 }
 
@@ -504,7 +504,7 @@ fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
     scope: &Scope,
-    kind: Version,
+    kind: Version<'_>,
     navigation: bool,
 ) -> Result<VersionInputs, String> {
     let mut values = BTreeSet::new();
@@ -543,7 +543,7 @@ fn version_inputs(
                 continue;
             }
             if crate::active::uses_resource(i.op) {
-                if kind != Version::Membership {
+                if !matches!(kind, Version::Membership(_)) {
                     pending.extend(crate::active::resource_inputs(
                         plan,
                         &plan.resources[id as usize],
@@ -595,9 +595,16 @@ fn version_inputs(
             values.insert(value);
         }
     }
-    values.extend(slots.into_iter().map(|(index, field)| match field {
-        Some(field) => format!("s{index}?.[{field}]"),
-        None => format!("s{index}"),
+    values.extend(slots.into_iter().map(|(index, field)| {
+        let slot = format!("s{index}");
+        // The covered comparison uses the tail of the visible inputs.
+        // Reuse the record if the visible view already compares it.
+        match field {
+            Some(key) if !matches!(kind, Version::Membership(view) if view.contains(&slot)) => {
+                format!("{slot}?.[{key}]")
+            }
+            _ => slot,
+        }
     }));
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller
