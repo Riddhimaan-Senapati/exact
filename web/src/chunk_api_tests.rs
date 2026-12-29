@@ -6,6 +6,31 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
+fn a_shared_action_keeps_the_slot_address_across_a_local_write() {
+    let source = r#"var $0=routeLocal(7,k).value+1;
+        {const $1=$2;routeWrite(7,k,finite($0,"count#1")+$1)}"#;
+    let padded = format!("{source}/*{}*/", "x".repeat(HOIST_THRESHOLD_BYTES));
+    let (params, args, body) = action_call(&padded, &["k"]).unwrap();
+    let script = format!(
+        r#"const k="row",$2=3,routeLocal=()=>({{value:4}}),finite=n=>n;
+        const writes=[],routeWrite=(...args)=>writes.push(args);
+        function shared({params}){{{body}}}
+        shared({args});
+        if(JSON.stringify(writes)!=='[[7,"row",8]]')throw Error("wrong write");"#
+    );
+    let run = |s: &str| crate::tests::bun::run(s);
+    let result = run(&script);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let address = params.split(',').nth(1).unwrap();
+    let broken = script.replace(address, "$0");
+    assert!(String::from_utf8_lossy(&run(&broken).stderr).contains("wrong write"));
+}
+
+#[test]
 fn seeded_nested_closure_above_4096_and_body_span_above_225_are_refused() {
     let pct = check_chunk_ratchets(
         10_000,

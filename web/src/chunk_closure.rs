@@ -227,9 +227,24 @@ pub(crate) fn action_call(
             }
         }
 
-        // Use first occurrence order so the same pattern shares one body. No other
-        // generated name is a dollar and a digit, and a name this short rarely
-        // costs a handler without a twin any bytes.
+        if sites.is_empty() {
+            return unchanged();
+        }
+        // Parallel assignments can store their results in names such as $0. A
+        // parameter must neither shadow a free name nor be shadowed at a use.
+        let free = scope
+            .root_unresolved_references()
+            .keys()
+            .map(|id| id.as_str());
+        let taken: BTreeSet<_> = scope
+            .symbol_names()
+            .chain(free)
+            .filter(|s| s.starts_with('$'))
+            .collect();
+        let mut names = (0..)
+            .map(|i| format!("${i}"))
+            .filter(|name| !taken.contains(name.as_str()));
+        // Use first occurrence order so the same pattern shares one body.
         sites.sort_unstable();
         let mut args = params.clone();
         let mut slots = BTreeMap::new();
@@ -240,9 +255,8 @@ pub(crate) fn action_call(
             if slots.len() >= 8 && !slots.contains_key(value) {
                 continue;
             }
-            let at = slots.len();
             let name = slots.entry(value).or_insert_with(|| {
-                let name = format!("${at}");
+                let name = names.next().unwrap();
                 params.push(name.clone());
                 args.push(value.to_owned());
                 name
