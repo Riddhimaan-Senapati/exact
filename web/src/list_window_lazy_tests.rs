@@ -211,7 +211,7 @@ if(table.bytes!==limit)throw Error('exact key budget');
 }
 
 #[test]
-fn stateless_virtual_list_admits_lazy_and_recycle_while_controls_refuse_recycle() {
+fn stateless_virtual_list_recycles_buttons_but_keeps_checkbox_controls() {
     let routed = r##"
 routes nav:
   tab feed "/"
@@ -252,6 +252,8 @@ component Row:
             .find_map(|i| crate::list_window::pitch(&plan, exact_plan::NodesId(i as u32)))
             .expect("window admitted")
     };
+    let native = routed.replace("button appearance=\"none\"", "button");
+    assert!(window(&native).recycle, "native buttons can reuse a row");
     let targets = routed.replace("text item.title", "text item.title id=item.id");
     for (source, fragments) in [(routed, false), (targets.as_str(), true)] {
         let w = window(source);
@@ -293,7 +295,7 @@ component Clock:
     }
 
     // Seeded check: adding a native checkbox control disables slot recycling while keeping lazy evaluation.
-    let with_control = routed.replace(
+    let with_control = native.replace(
         "text item.title",
         "input type=\"checkbox\" checked=active aria-label=\"Check\"\n      text item.title",
     );

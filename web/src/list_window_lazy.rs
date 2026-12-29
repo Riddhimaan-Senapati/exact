@@ -39,10 +39,15 @@ pub(super) fn classify(
 }
 
 pub(super) fn special(plan: &Plan, node: &NodesRow) -> bool {
-    !matches!(
-        NodeType::from_wire(node.node_type),
-        Some(NodeType::View | NodeType::Text | NodeType::Pressable | NodeType::Image)
-    ) || node.handlers.len > 1
+    let reusable = match NodeType::from_wire(node.node_type) {
+        Some(NodeType::View | NodeType::Text | NodeType::Pressable | NodeType::Image) => true,
+        Some(NodeType::Control) => {
+            crate::projection::nodes::plan_element(plan, node).is_ok_and(|(tag, _)| tag == "button")
+        }
+        _ => false,
+    };
+    !reusable
+        || node.handlers.len > 1
         || plan.events(node).any(|event| event != EventKind::Press)
         || crate::active::events::form(plan, node)
         || plan.facts.drawings.admits(plan, node)
