@@ -178,7 +178,23 @@ pub(super) fn lower_ops(
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
-    let mut deferred_stores: Vec<String> = Vec::new();
+    let mut deferred_stores = String::new();
+    let mut emit = |out: &mut String, store: &str| {
+        if straight_stores {
+            deferred_stores.push_str(store);
+        } else if defer_writes {
+            out.push_str(&format!("$stores.push(()=>{{{store}}});"));
+        } else {
+            out.push_str(store);
+        }
+    };
+    let plain = |i| analysis::plain_write(plan, code, i);
+    let mut batch = printer::WriteBatch::default();
+    // Three sites pay for the longer drain.
+    let stage = transactional
+        && defer_writes
+        && !straight_stores
+        && ops.iter().filter(|i| plain(i)).nth(2).is_some();
     // Both arms can use the same function-scoped variables. At a join reserve
     // the larger range so later assignments cannot overwrite a captured value.
     let next = std::cell::Cell::new(0usize);
@@ -229,6 +245,7 @@ pub(super) fn lower_ops(
                     .last()
                     .is_some_and(|j| j.end == i.pc && j.callbacks == callbacks.len())
                 {
+                    batch = Default::default();
                     let join = joins.pop().unwrap();
                     let no_used = next.get();
                     next.set(no_used.max(join.used));
@@ -353,6 +370,7 @@ pub(super) fn lower_ops(
                         statements.push_str(&condition.branch(&yes_statements, &no_statements));
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
+                    batch = Default::default();
                     check.take(); // A callback owns its own checks.
                     let (_, caller, call, start, filter) = callbacks.pop().unwrap();
                     let body = pop(&mut stack)?;
@@ -389,6 +407,9 @@ pub(super) fn lower_ops(
             }
         };
         close_branches()?;
+        if stage && (fns::target(i.op) || matches!(i.op, Opcode::BindLocal | Opcode::DropLocal)) {
+            batch = Default::default();
+        }
         if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
             if let Some((mut value, refuses)) =
                 shared.print(plan, &locals, ordered, counted, &mut each, traps)?
@@ -1209,13 +1230,11 @@ pub(super) fn lower_ops(
                     } else {
                         format!("nav={}", value.js)
                     };
-                    if straight_stores {
-                        deferred_stores.push(format!("{store};"));
-                    } else if defer_writes {
-                        statements.push_str(&format!("$stores.push(()=>{store});"));
-                    } else {
-                        statements.push_str(&format!("{store};"));
-                    }
+                    emit(&mut statements, &format!("{store};"));
+                    None
+                }
+                Opcode::StoreSlot if stage && plain(i) => {
+                    batch.push(&mut statements, state()?, &pop(&mut stack)?.js);
                     None
                 }
                 Opcode::StoreSlot => {
@@ -1235,32 +1254,20 @@ pub(super) fn lower_ops(
                         true => crate::web_persist::forget(plan, &ops[at + 1..], state()?, value),
                         false => value,
                     };
-                    let store = match transactional {
-                        _ if plan
-                            .conditional_mutations()
-                            .get(&id)
-                            .is_some_and(|&i| plan.mutation_status(i).is_some()) =>
-                        {
-                            let index = plan.conditional_mutations()[&id];
-                            format!("write(~mutationInstance({index},k),{value});")
-                        }
-                        _ if (scope.instances || scope.component_def.is_some())
-                            && plan.instance_value(id) =>
-                        {
-                            format!("routeWrite({},k,{value});", state()?)
-                        }
-                        false => format!("s{}={value};", state()?),
-                        true => format!("write({},{value});", state()?),
-                    };
-                    if defer_writes {
-                        if straight_stores {
-                            deferred_stores.push(store);
-                        } else {
-                            statements.push_str(&format!("$stores.push(()=>{{{store}}});"));
-                        }
+                    let mutation = plan.conditional_mutations().get(&id);
+                    let instance = scope.instances || scope.component_def.is_some();
+                    let store = if let Some(index) =
+                        mutation.filter(|&&i| plan.mutation_status(i).is_some())
+                    {
+                        format!("write(~mutationInstance({index},k),{value});")
+                    } else if instance && plan.instance_value(id) {
+                        format!("routeWrite({},k,{value});", state()?)
+                    } else if transactional {
+                        format!("write({},{value});", state()?)
                     } else {
-                        statements.push_str(&store);
-                    }
+                        format!("s{}={value};", state()?)
+                    };
+                    emit(&mut statements, &store);
                     None
                 }
                 Opcode::Return => None,
@@ -1470,14 +1477,8 @@ pub(super) fn lower_ops(
             // each required check before a local can discard its value.
             (true, 0) if action && (ordered || !needs_order()) => Ok(entry(String::new(), false)),
             (true, 1) => Ok(stack.pop().unwrap()),
-            (false, 0) if straight_stores => {
-                statements.push_str(&deferred_stores.concat());
-                Ok(entry(statements, false))
-            }
-            (false, 0) if defer_writes => Ok(entry(
-                format!("const $stores=[];{statements}for(const $store of $stores)$store();"),
-                false,
-            )),
+            (false, 0) if straight_stores => Ok(entry(statements + &deferred_stores, false)),
+            (false, 0) if defer_writes => Ok(entry(printer::drain(statements, stage), false)),
             (false, 0) => Ok(entry(statements, false)),
             (false, 1) if ordered || !callback_reads.is_empty() => {
                 let mut result = stack.pop().unwrap();

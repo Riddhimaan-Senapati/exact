@@ -11,6 +11,40 @@ use exact_plan::bytecode::{
 };
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, Value};
 
+/// Consecutive plain writes in one branch can share an array push.
+/// A statement changes the end offset. Control flow and local bindings
+/// can move statements between buffers, so their boundaries reset the batch.
+#[derive(Default)]
+pub(super) struct WriteBatch {
+    end: usize,
+    count: usize,
+}
+
+impl WriteBatch {
+    pub(super) fn push(&mut self, out: &mut String, slot: usize, value: &str) {
+        // Bound the argument list even for actions with thousands of stores.
+        if self.count > 0 && self.count < 16 && self.end == out.len() {
+            out.truncate(self.end - 2);
+            out.push(',');
+        } else {
+            out.push_str("$stores.push(");
+            self.count = 0;
+        }
+        out.push_str(&format!("{slot},{value});"));
+        self.count += 1;
+        self.end = out.len();
+    }
+}
+
+pub(super) fn drain(body: String, pairs: bool) -> String {
+    let apply = if pairs {
+        "for(let j=0;j<$stores.length;){const i=$stores[j++];if(typeof i==='number')write(i,$stores[j++]);else i()}"
+    } else {
+        "for(const $store of $stores)$store();"
+    };
+    format!("const $stores=[];{body}{apply}")
+}
+
 /// `form` with `{0}`, `{1}` and `{2}` replaced by the arguments, in one pass.
 pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
     let mut out = String::new();

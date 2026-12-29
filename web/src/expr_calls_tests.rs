@@ -135,6 +135,8 @@ fn seeded_straight_line_deferred_stores_keep_evaluation_and_write_order() {
 component App
   state count = 0
   state seen = 0
+  state label = "Ink"
+  state prior = ""
   action step
     let next = count + 1
     count = next
@@ -146,11 +148,15 @@ component App
     count = next + 1
     nav = push(nav, path("item", `${next}`))
   action branch
+    let oldLabel = label
     let was = count
     let next = count + 1
     count = next
     if was == 0
       count = 2
+      label = "New"
+      prior = oldLabel
+      label = "Done"
     nav = push(nav, path("item", `${next}`))
   view
     main
@@ -176,12 +182,16 @@ component App
         branch.contains("const $stores=[];"),
         "a branching action with deferred stores must keep the $stores list: {branch}"
     );
+    assert!(
+        branch.contains(r#"$stores.push(2,"New",3,s2,2,"Done");"#),
+        "{branch}"
+    );
     let probe = format!(
         r#"
-let s0 = 0, s1 = 0, nav = null;
+let s0 = 0, s1 = 0, s2 = "Ink", s3 = "", nav = null;
 const log = [];
 const finite = v => v;
-const write = (slot, v) => {{ log.push(['w', slot, v]); if (slot === 0) s0 = v; if (slot === 1) s1 = v; }};
+const write = (slot, v) => {{ log.push(['w', slot, v]); if (slot === 0) s0 = v; if (slot === 1) s1 = v; if (slot === 2) s2 = v; if (slot === 3) s3 = v; }};
 const routeMove = (op, _live, url) => (log.push(['nav', op, url]), url);
 {straight}
 if (s0 !== 1 || s1 !== 1 || nav !== '/items/1')
@@ -197,9 +207,15 @@ const expectedSame = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 0, 2]];
 if (JSON.stringify(log) !== JSON.stringify(expectedSame))
   throw Error('wrong same-slot write sequence: ' + JSON.stringify(log));
 s0 = 0; s1 = 0; nav = null; log.length = 0;
-{branch}
-if (s0 !== 2 || nav !== '/items/1')
-  throw Error('wrong branching result: ' + JSON.stringify({{ s0, nav, log }}));
+const step = () => {{ {branch} }};
+step();
+const expectedBranch = [['nav','push','/items/1'],['w',0,1],['w',0,2],['w',2,'New'],['w',3,'Ink'],['w',2,'Done']];
+if (JSON.stringify(log) !== JSON.stringify(expectedBranch) || s2 !== 'Done' || s3 !== 'Ink')
+  throw Error('wrong branching sequence: ' + JSON.stringify(log));
+log.length = 0;
+step();
+if (JSON.stringify(log) !== JSON.stringify([['nav','push','/items/3'],['w',0,3]]))
+  throw Error('inactive branch wrote: ' + JSON.stringify(log));
 "#
     );
     crate::tests::run_js(&probe);

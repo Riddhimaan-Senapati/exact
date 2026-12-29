@@ -39,6 +39,21 @@ pub(super) fn defer_writes(
     ordered && checked && ops.iter().any(|i| super::printer::can_refuse(plan, i))
 }
 
+// Plain journal writes need only the slot and its input. Every other
+// target keeps the operation and its checks in the queued callback.
+pub(super) fn plain_write(plan: &Plan, code: Code, i: &exact_plan::bytecode::Instruction) -> bool {
+    if i.op != Opcode::StoreSlot {
+        return false;
+    }
+    let id = i.args[0] as u32;
+    let slot = &plan.slots[id as usize];
+    slot.owner.is_none()
+        && !slot.persist
+        && plan.router.is_none_or(|r| r.0 != id)
+        && !crate::list_maximum::contains(plan, slot.ty)
+        && !finite_writes::store_checked(plan, slot.ty, finite_writes::Site::Store(code, i.pc))
+}
+
 pub(crate) fn capture_thunk(plan: &Plan, derive: &exact_plan::DerivesRow) -> bool {
     derive.unsettled
         && crate::active::numeric(plan, derive.ty)
