@@ -525,10 +525,8 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
         let sync_handler_codes = crate::active::handler_roots(plan, |e| {
             matches!(e, EventKind::Press | EventKind::Submit)
         });
-        crate::active::visit(plan, sync_handler_codes, |ops, _| {
-            seen.activation_gated_handler =
-                seen.activation_gated_handler || ops.iter().any(|op| gated(plan, op));
-        });
+        seen.activation_gated_handler =
+            plan.any_instruction(sync_handler_codes, |op| gated(plan, op));
         seen
     })
 }
