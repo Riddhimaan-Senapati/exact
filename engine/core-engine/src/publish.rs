@@ -499,10 +499,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     next_covered.difference(prior).copied().collect(),
                 )
             };
-            if session
-                .set_navigation_coverage(&leaving, &entering, bars)
-                .map_err(|error| format!("navigation coverage: {error:?}"))?
-            {
+            let (changed, resized) = session
+                .set_navigation_coverage_with_resize(&leaving, &entering, bars)
+                .map_err(|error| format!("navigation coverage: {error:?}"))?;
+            if changed {
                 self.view.covered_headers = next_covered;
                 if retry {
                     return Err("navigation coverage did not settle".into());
@@ -510,14 +510,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
                 // Covering a header only changes layout. A controller resize can also
                 // restyle the pane, so rebuild from the pending edits in that case.
-                let owned = || {
-                    sides.entries.values().any(|(entry, _)| {
-                        numbers
-                            .resolve(&reader, entry.node)
-                            .is_some_and(|id| session.has_content_owner(id))
-                    })
-                };
-                let Some(mut updates) = (allowed && self.view.last.is_some() && !owned())
+                let Some(mut updates) = (allowed && self.view.last.is_some() && !resized)
                     .then(|| session.reader().layout_updates_since(&reader))
                     .flatten()
                 else {
