@@ -387,7 +387,7 @@ mod rows {
 
     impl<R: Row> Iterator for RowsIter<'_, R> {
         type Item = R;
-        #[inline]
+        #[inline(always)]
         fn next(&mut self) -> Option<R> {
             match self {
                 RowsIter::Owned(rows) => rows.next().copied(),
