@@ -245,6 +245,61 @@ test('a recycled shelf keeps the books from a component shared with the header',
   });
 }, 30000);
 
+test('a recycled row takes focus from its own button', async () => {
+  await publications(`component App:
+  action aim:
+    focus("open")
+  view:
+    list listStyle="none" virtualized=true height=200 estimated-item-height=40 testId="rows":
+      for i in range(200) key=i:
+        row height=40:
+          button "Open" id="open" testId=\`open-\${i}\`
+          button "Aim" testId=\`aim-\${i}\` press=aim
+`, {}, async (page, url) => {
+    await page.goto(url);
+    const list = page.getByTestId('rows');
+    const slots = await list.evaluateHandle(node => new Set(node.querySelectorAll('[role=listitem]')));
+    for (const row of [100, 0]) {
+      await list.evaluate((node, y) => { node.scrollTop = y; }, row * 40);
+      const aim = page.getByTestId(`aim-${row}`);
+      await aim.waitFor();
+      expect(await aim.evaluate((node, slots) => slots.has(node.closest('[role=listitem]')), slots)).toBe(true);
+      await aim.click();
+      expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe(`open-${row}`);
+    }
+  });
+}, 30000);
+
+test('a recycled row names its own note', async () => {
+  await publications(`component App:
+  view:
+    list listStyle="none" virtualized=true height=200 estimated-item-height=40 testId="rows":
+      for i in range(200) key=i:
+        row height=40:
+          button "Details" testId=\`details-\${i}\` aria-describedby="note" aria-labelledby=\`name-\${i}\`
+          text \`Row \${i}\` id=\`name-\${i}\`
+          if i % 6 == 0:
+            text \`Note \${i}\` id="note"
+`, {web_mounted_references:true}, async (page, url) => {
+    await page.goto(url);
+    const list = page.getByTestId('rows');
+    // The window holds one note or two, so a note's public ID comes and goes.
+    for (const row of [144, 90, 186, 84, 31, 66, 0]) {
+      await list.evaluate((node, y) => { node.scrollTop = y; }, row * 40);
+      await page.getByTestId(`details-${row}`).waitFor();
+      const wrong = await list.evaluate(node => [...node.querySelectorAll('[data-testid^=details-]')].filter(button => {
+        const row = button.dataset.testid.slice(8);
+        const [name] = button.ariaLabelledByElements ?? [], [note] = button.ariaDescribedByElements ?? [];
+        if (name?.textContent !== 'Row ' + row) return true;
+        // A note's ID is the authored one while it is the only note, and otherwise carries its row's key.
+        return row % 6 === 0 && (note?.textContent !== 'Note ' + row ||
+          note.id !== 'note' && !note.id.includes(encodeURIComponent(`"${row}:`)));
+      }).map(button => button.dataset.testid));
+      expect(wrong, `row ${row}`).toEqual([]);
+    }
+  });
+}, 30000);
+
 test('keyboard and display listeners survive a cached hide and retire without an abort error', async () => {
   await publications(`type Viewport = { keyboardHeight: number, displayMode: string }
 component App:

@@ -1104,6 +1104,14 @@ pub(crate) fn wire_recycling(
     }
     let artwork = crate::projection::nodes::reused_artwork(plan, rows);
     windows.patch("/*list.artwork*/", artwork)?;
+    // The focus registry and the public ID belong to the row that the element showed before.
+    let mut release = String::new();
+    release.push_if(plan.facts.mounted_refs, "scopedIds.delete(node);");
+    release.push_if(
+        crate::commands::selected(plan).focus,
+        "rememberFocusRow(node,row);",
+    );
+    windows.after("function windowReuse(node,row){", &release)?;
     if !crate::expr::Helper::Custom.needed(plan) {
         return Ok(());
     }
