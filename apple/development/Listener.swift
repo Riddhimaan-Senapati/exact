@@ -6,7 +6,7 @@ import UIKit
 func sizeOpeningScene(_ host: SessionView) throws {
   guard !host.viewportCover else { return }
   var size = host.bounds.size
-  let plan = MainActor.assumeIsolated { liveDevPlan(for: host) }
+  let plan = MainActor.assumeIsolated { liveDevPlan(for: host.window?.rootViewController) }
   if try (plan ?? loadBundledPlan()).withUnsafeBytes({
     exact_host_routes($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
   }) {

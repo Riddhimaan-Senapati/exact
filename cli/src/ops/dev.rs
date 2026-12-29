@@ -621,6 +621,14 @@ impl IosRunner {
         if self.active_sim.is_none() {
             return Ok(());
         }
+        // The HTTP client owns automatic reloads. A manual rebuild clears running.
+        if self.current.is_some()
+            && self.running.is_some()
+            && Resident::live_server(self.preview.is_some()).is_some()
+            && self.launched_pid.is_some_and(pid_alive)
+        {
+            return Ok(());
+        }
         if let Some(result) = self.reload_app_code(changed) {
             return result;
         }
@@ -783,7 +791,11 @@ impl IosRunner {
         }
         let (default_url, accepts_edits) = interactive::launch_details(&self.app, &bundle)?;
         let url = restart_url.unwrap_or(default_url);
-        let listener = make_listener(cfg!(unix) && publication.is_some())?;
+        let listener = make_listener(
+            cfg!(unix)
+                && publication.is_some()
+                && Resident::live_server(self.preview.is_some()).is_none(),
+        )?;
         let socket = listener_socket(&listener);
         interactive::boot_and_raise(&sim)?;
         let pid =

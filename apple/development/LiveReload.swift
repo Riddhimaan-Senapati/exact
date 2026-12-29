@@ -3,22 +3,14 @@ import ObjectiveC
 import UIKit
 
 /// One complete iOS development revision: a plan paired with any required bytecode.
-struct LiveDevRevision: Equatable {
+struct LiveDevRevision {
   let id: String
   let plan: Data
-  let sites: Data?
+  let sites: Data
   let ibc: Data?
-
-  init(id: String, plan: Data, sites: Data? = nil, ibc: Data?) {
-    self.id = id
-    self.plan = plan
-    self.sites = sites
-    self.ibc = ibc
-  }
 }
 
 /// Polls a local Exact dev server for paired iOS plan and bytecode revisions.
-/// State hangs off the owning `ScreenController` rather than a process-wide singleton (P12).
 @MainActor
 final class LiveDevReloader {
   private static let key = unsafeBitCast(LiveDevReloader.self, to: UnsafeRawPointer.self)
@@ -101,7 +93,7 @@ final class LiveDevReloader {
   private struct Manifest: Decodable {
     let revision: String
     let plan: String
-    let sites: String?
+    let sites: String
     let ibc: String?
   }
 
@@ -117,36 +109,25 @@ final class LiveDevReloader {
     return data
   }
 
-  private func resolvePath(_ base: URL, _ path: String) -> URL? {
-    guard path.hasPrefix("/") else { return nil }
-    return URL(string: "\(base.absoluteString)\(path)")
-  }
-
   /// Fetch one complete revision (manifest, plan, and any required bytecode).
   /// Returns nil without mutating `active` if any required artifact is missing, mismatched, or invalid.
   func fetchCompleteRevision(base: URL, expectedRevision: String) async -> LiveDevRevision? {
-    guard
-      let encoded = expectedRevision.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-      let manifestURL = URL(
-        string: "\(base.absoluteString)/__exact_dev/ios/\(encoded)/manifest.json"),
-      let manifestBytes = await fetchBytes(manifestURL),
+    let prefix = "/__exact_dev/ios/\(expectedRevision)/"
+    func artifact(_ name: String, magic: [UInt8]? = nil) async -> Data? {
+      guard let url = URL(string: base.absoluteString + prefix + name) else { return nil }
+      return await fetchBytes(url, magic: magic)
+    }
+    guard let manifestBytes = await artifact("manifest.json"),
       let manifest = try? JSONDecoder().decode(Manifest.self, from: manifestBytes),
       manifest.revision == expectedRevision,
-      let planURL = resolvePath(base, manifest.plan),
-      let plan = await fetchBytes(planURL, magic: Self.planMagic)
+      manifest.plan == prefix + "ios.plan", manifest.sites == prefix + "ios.sites",
+      let plan = await artifact("ios.plan", magic: Self.planMagic),
+      let sites = await artifact("ios.sites", magic: Self.sitesMagic)
     else { return nil }
-
-    var sites: Data? = nil
-    if let sitesPath = manifest.sites {
-      guard let sitesURL = resolvePath(base, sitesPath),
-        let bytes = await fetchBytes(sitesURL, magic: Self.sitesMagic)
-      else { return nil }
-      sites = bytes
-    }
-    var ibc: Data? = nil
-    if let ibcPath = manifest.ibc {
-      guard let ibcURL = resolvePath(base, ibcPath),
-        let bytes = await fetchBytes(ibcURL, magic: Self.ibcMagic)
+    var ibc: Data?
+    if let path = manifest.ibc {
+      guard path == prefix + "ios.ibc",
+        let bytes = await artifact("ios.ibc", magic: Self.ibcMagic)
       else { return nil }
       ibc = bytes
     }
@@ -182,13 +163,15 @@ final class LiveDevReloader {
   }
 
   private func pollLoop(base: URL) async {
-    while !Task.isCancelled {
+    while !Task.isCancelled && screen != nil {
       _ = await pollOnce(base: base) { [weak self] revision in
-        guard let screen = self?.screen else { return false }
+        guard !Task.isCancelled, let screen = self?.screen, screen.reloadLiveDevSessions() else {
+          return false
+        }
         NSLog(
           "Exact live dev: loaded revision %@ (plan=%ld bytes, ibc=%ld bytes)",
           revision.id, revision.plan.count, revision.ibc?.count ?? 0)
-        return screen.reloadLiveDevSessions()
+        return true
       }
       try? await Task.sleep(nanoseconds: 400_000_000)
     }
@@ -205,39 +188,27 @@ final class LiveDevReloader {
   LiveDevReloader.detach(from: screen)
 }
 
-@MainActor func liveDevPlan(for screen: ScreenController?) -> Data? {
-  screen.flatMap { LiveDevReloader.attached(to: $0)?.currentRevision?.plan }
+@MainActor private func liveRevision(_ controller: UIViewController?) -> LiveDevRevision? {
+  guard let screen = controller as? ScreenController else { return nil }
+  return LiveDevReloader.attached(to: screen)?.currentRevision
 }
 
-@MainActor private func liveDevScreen(for view: SessionView) -> ScreenController? {
-  view.window?.rootViewController as? ScreenController
-    ?? UIApplication.shared.connectedScenes
-    .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController as? ScreenController }
-    .first
+@MainActor func liveDevPlan(for controller: UIViewController?) -> Data? {
+  liveRevision(controller)?.plan
 }
 
-@MainActor func liveDevPlan(for view: SessionView) -> Data? {
-  liveDevPlan(for: liveDevScreen(for: view))
-}
-
-@MainActor func liveDevSites(for view: SessionView) -> Data? {
-  liveDevScreen(for: view).flatMap { LiveDevReloader.attached(to: $0)?.currentRevision?.sites }
-}
-
-@MainActor func liveDevIbc(for screen: ScreenController?) -> Data? {
-  screen.flatMap { LiveDevReloader.attached(to: $0)?.currentRevision?.ibc }
+@MainActor func liveDevSites(for controller: UIViewController?) -> Data? {
+  liveRevision(controller)?.sites
 }
 
 extension ScreenController {
   @MainActor func reloadLiveDevSessions() -> Bool {
     let previous = sessions
     sessions.removeAll()
-    #if TRANSPORT
-      prepareAppTransport(self, restartingAt: location)
-    #endif
+    prepareAppTransport(self, restartingAt: location)
     view.setNeedsLayout()
     view.layoutIfNeeded()
-    let ready = !sessions.isEmpty && sessions.allSatisfy { $0.session != nil }
+    let ready = !sessions.isEmpty && sessions.allSatisfy { $0.session != nil && $0.failure == nil }
     if ready {
       for s in previous {
         s.dispose()

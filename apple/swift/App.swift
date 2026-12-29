@@ -327,7 +327,8 @@ class ScreenController: WindowScreen {
       let sessionId = appDelegate?.allocateSessionId() ?? UInt64(i + 1)
       let session = SessionView(
         frame: frame(i), identity: sessionId, openAtCreation: false,
-        exactApp: sharedApp, isPrimary: isPrimaryScene && i == 0, rooted: rootedLaunch)
+        exactApp: sharedApp, isPrimary: isPrimaryScene && i == 0, rooted: rootedLaunch, screen: self
+      )
       recordSession(&sessions, i, session)
       #if ACCEPTANCE
         session.prepareAcceptanceTraitsOnMount()

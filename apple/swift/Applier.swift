@@ -485,7 +485,8 @@ final class SessionView: UIView {
   #endif
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
-    exactApp: UnsafeMutableRawPointer? = nil, isPrimary: Bool = true, rooted: Bool = false
+    exactApp: UnsafeMutableRawPointer? = nil, isPrimary: Bool = true, rooted: Bool = false,
+    screen: UIViewController? = nil
   ) {
     self.identity = identity
     super.init(frame: frame)
@@ -506,7 +507,7 @@ final class SessionView: UIView {
             openImmediately)
         }
         if raw == nil {
-          let bytes = try loadDeliveryPlan(self) ?? liveDevPlan(for: self) ?? loadBundledPlan()
+          let bytes = try loadDeliveryPlan(self) ?? liveDevPlan(for: screen) ?? loadBundledPlan()
           #if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS || AUTHORED_INERT)
             let flags = bytes.withUnsafeBytes {
               exact_session_plan_flags($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
@@ -533,11 +534,7 @@ final class SessionView: UIView {
         enableListPlacement(raw)
         try prepareButtonMetrics(self, raw, openAtCreation)
         #if DEVELOPMENT
-          if let liveSites = liveDevSites(for: self) {
-            try Self.installDevelopmentSites(raw, table: liveSites)
-          } else if liveDevPlan(for: self) == nil {
-            try Self.installDevelopmentSites(raw)
-          }
+          try Self.installDevelopmentSites(raw, table: liveDevSites(for: screen))
         #endif
         #if NOTES && !RESIDENT
           if !CommandLine.arguments.contains("--notes-suite") {
@@ -1092,8 +1089,8 @@ private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
 private func prepareDeliveryHost(_: some UIView) {}
 
 private func loadDeliveryPlan(_: some UIView) -> Data? { nil }
-@MainActor private func liveDevPlan(for _: some UIView) -> Data? { nil }
-@MainActor private func liveDevSites(for _: some UIView) -> Data? { nil }
+@MainActor private func liveDevPlan<T: UIViewController>(for _: T?) -> Data? { nil }
+@MainActor private func liveDevSites<T: UIViewController>(for _: T?) -> Data? { nil }
 
 /// `Moments.swift` has the functions of this kind for what an app links.
 private func closeLinkedHosts(_: some UIView) {}

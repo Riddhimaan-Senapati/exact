@@ -29,6 +29,17 @@ pub struct InteractivePreview {
 
 pub struct Resident;
 impl Resident {
+    /// Only an interactive app root can follow the dev server's revisions.
+    pub fn live_server(preview: bool) -> Option<String> {
+        if preview {
+            return None;
+        }
+        std::env::var("EXACT_IOS_LIVE_SERVER")
+            .ok()
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
+    }
+
     pub(crate) fn accepts_edits(plan: &exact_plan::Plan, bundle: &Path) -> bool {
         !super::has_shader(plan)
             && !publication::supports_multiple_scenes(plan)

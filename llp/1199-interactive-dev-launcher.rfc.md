@@ -4,7 +4,7 @@
 **Status:** Accepted (implemented), 2026-11-25
 **Systems:** `cli/`, `diag/`, `apple/tool/`, `apple/swift/`, `apple/development/`
 **Related:** LLP 1172.010, LLP 1172.025, LLP 1177, LLP 1185.005
-**Governs:** `cli/tables/operations.toml`, `cli/src/ops/`, `apple/tool/src/`, `apple/swift/App.swift`, `apple/development/Listener.swift`
+**Governs:** `cli/tables/operations.toml`, `cli/src/ops/`, `apple/tool/src/`, `apple/swift/App.swift`, `apple/development/Listener.swift`, `apple/development/LiveReload.swift`
 
 ## Properties
 
@@ -129,6 +129,8 @@ Add a dedicated interactive simulator module in `exact-apple-tool`, keeping `app
 
 ### D3 — Interactive live mode on the prebuilt iOS development host
 
+- For a web and iOS app, run `EXACT_DEV_EMIT_IOS=1 exact dev web` and set `EXACT_IOS_LIVE_SERVER` to the printed server origin when running `exact dev ios`. The interactive resident host then follows HTTP revisions. One save has one publisher, so the launcher skips socket edits and automatic restamps for that host. Press `r` to rebuild the bundle when its resources change. Named previews and automated sessions keep their own inputs.
+- The server retains four iOS revisions. Each manifest names the plan, development sites and any required bytecode under one revision path. A screen keeps its previous session until the replacement opens. In `cargo test -p exact-apple-tool --test live_reload -- --ignored`, the simulator must accept revision 1, refuse revision 2 when its bytecode returns 404 and accept revision 3.
 - The Core and Calls residents share one clock policy. On interactive launch or `exact open ios <url> --live`, a plan that reads `exactTime()` samples the device date, time zone and locale before the first frame. An ordinary socket-driven launch keeps the fixed epoch, UTC and default locale so the same drive gives the same result on every simulator (LLP 1172.005 E13).
 - **Shared opening sequence in `apple/swift/App.swift` and `apple/development/Listener.swift`:**
   - Interactive launch and the socket listener share `sizeOpeningScene`. A root that declares cover uses its mounted view directly. For other routed plans, a temporary navigation controller measures the space below the bar.

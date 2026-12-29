@@ -522,18 +522,18 @@ fn ios_revisions_serve_immutable_paired_plan_and_bytecode_and_refuse_unknown_rev
     let state = ActiveState {
         revision: "run-2".into(),
         ios_revisions: vec![
-            IosRevision {
+            Arc::new(IosRevision {
                 revision: "run-1".into(),
                 plan: b"EXPL-plan-1".to_vec(),
-                sites: Some(b"XST\x01-sites-1".to_vec()),
+                sites: b"XST\x01-sites-1".to_vec(),
                 ibc: Some(b"IBC0-code-1".to_vec()),
-            },
-            IosRevision {
+            }),
+            Arc::new(IosRevision {
                 revision: "run-2".into(),
                 plan: b"EXPL-plan-2".to_vec(),
-                sites: Some(b"XST\x01-sites-2".to_vec()),
+                sites: b"XST\x01-sites-2".to_vec(),
                 ibc: Some(b"IBC0-code-2".to_vec()),
-            },
+            }),
         ],
         ..ActiveState::default()
     };
@@ -547,6 +547,11 @@ fn ios_revisions_serve_immutable_paired_plan_and_bytecode_and_refuse_unknown_rev
     };
     assert_eq!(manifest1["revision"], "run-1");
     assert_eq!(manifest1["plan"], "/__exact_dev/ios/run-1/ios.plan");
+    assert_eq!(manifest1["sites"], "/__exact_dev/ios/run-1/ios.sites");
+    assert!(matches!(
+        resolve_request(&state, "/__exact_dev/ios/run-1/ios.sites"),
+        Resolved::Inline(200, _, body) if body == b"XST\x01-sites-1"
+    ));
     assert_eq!(manifest1["ibc"], "/__exact_dev/ios/run-1/ios.ibc");
 
     assert!(matches!(
@@ -591,11 +596,36 @@ fn compile_ios_revision_pairs_plan_and_bytecode_and_refuses_broken_app_ts() {
     )
     .unwrap();
 
-    let mut compiler = contract::CompileSession::new();
-    let ok1 = compile_ios_revision(&mut compiler, root, "rev-1").expect("valid iOS revision");
-    assert_eq!(ok1.revision, "rev-1");
+    let mut server = DevServer::bind(root.into(), Some(0), false).unwrap();
+    server.ios_compiler = Some(Box::new(contract::CompileSession::new()));
+    let first = server.refresh();
+    assert!(first.passed, "{}", first.summary);
+    let manifest = |server: &DevServer, revision: &str| {
+        request(
+            server,
+            "GET",
+            &format!("/__exact_dev/ios/{revision}/manifest.json"),
+            "",
+        )
+        .0
+    };
+    assert_eq!(manifest(&server, &first.revision), 200);
+    let latest = |server: &DevServer| {
+        server
+            .state
+            .active
+            .lock()
+            .unwrap()
+            .ios_revisions
+            .last()
+            .unwrap()
+            .clone()
+    };
+    let ok1 = latest(&server);
+    assert_eq!(ok1.revision, first.revision);
     assert!(ok1.plan.starts_with(b"EXPL"));
-    let ibc1 = ok1.ibc.expect("expected compiled ios.ibc");
+    assert!(ok1.sites.starts_with(b"XST\x01"));
+    let ibc1 = ok1.ibc.as_ref().expect("expected compiled ios.ibc");
     assert!(ibc1.starts_with(b"IBC0"));
 
     // Breaking app.ts must not publish a partial plan without bytecode.
@@ -604,7 +634,12 @@ fn compile_ios_revision_pairs_plan_and_bytecode_and_refuses_broken_app_ts() {
         "export const shout = (word: string): number => word;\n",
     )
     .unwrap();
-    assert!(compile_ios_revision(&mut compiler, root, "rev-2").is_none());
+    assert!(
+        compile_ios_revision(server.ios_compiler.as_deref_mut().unwrap(), root, "bad").is_none()
+    );
+    let broken = server.refresh();
+    assert_eq!(manifest(&server, &broken.revision), 404);
+    assert_eq!(latest(&server).revision, first.revision);
 
     // Fixing app.ts publishes a complete third revision with updated bytecode.
     fs::write(
@@ -612,10 +647,13 @@ fn compile_ios_revision_pairs_plan_and_bytecode_and_refuses_broken_app_ts() {
         "export const shout = (word: string): string => word + \"!\";\n",
     )
     .unwrap();
-    let ok3 = compile_ios_revision(&mut compiler, root, "rev-3").expect("recovered iOS revision");
-    assert_eq!(ok3.revision, "rev-3");
+    let third = server.refresh();
+    assert!(third.passed, "{}", third.summary);
+    assert_eq!(manifest(&server, &first.revision), 200);
+    let ok3 = latest(&server);
+    assert_eq!(ok3.revision, third.revision);
     assert!(ok3.plan.starts_with(b"EXPL"));
-    let ibc3 = ok3.ibc.expect("expected recovered ios.ibc");
+    let ibc3 = ok3.ibc.as_ref().expect("expected recovered ios.ibc");
     assert!(ibc3.starts_with(b"IBC0"));
     assert_ne!(ibc1, ibc3);
 }
