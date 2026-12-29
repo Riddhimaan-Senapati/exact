@@ -277,13 +277,13 @@ fn share_fields(inputs: &mut [String]) -> bool {
         let (first, rest) = group.split_first_mut().unwrap();
         let Some(read) = record(first) else { continue };
         // Each repeat saves the reader minus a one-byte local.
-        if rest.len() * (read.len() - 1) < "($=>)()($=)".len() {
+        if rest.len() * (read.len() - 1) < "(R=>)()(R=)".len() {
             continue;
         }
         for field in rest {
-            field.replace_range(..read.len(), "$");
+            field.replace_range(..read.len(), "R");
         }
-        first.replace_range(..read.len(), &format!("($={read})"));
+        first.replace_range(..read.len(), &format!("(R={read})"));
         shared = true;
     }
     shared
@@ -294,8 +294,9 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
         deps.extend(environment(plan, scope));
     }
     // Development charges each read against the list-step budget.
+    // Keep $ free for the shared library of a split route.
     if !plan.facts.development && share_fields(&mut deps) {
-        format!("($=>[{}])()", deps.join(","))
+        format!("(R=>[{}])()", deps.join(","))
     } else {
         format!("[{}]", deps.join(","))
     }
