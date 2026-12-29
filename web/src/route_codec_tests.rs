@@ -492,9 +492,14 @@ if (nav.tab !== 'home' || routeTop()[2] !== '/') throw Error('missed redirect');
 if (before.stack.length !== (deep ? 4 : 2)) throw Error('changed previous navigation snapshot');
 const retained = routeTab(nav.tabs, 'library')[1];
 if (retained.length !== keep || retained.some((entry, i) => entry !== before.stack[i])) throw Error('stale library history');
+const home = nav;
 nav = routeMove('select', nav, 'library');
+if (nav.tabs !== home.tabs) throw Error('copied unchanged tab histories');
 routeGuardEnforce();
 if (routeTop() !== lastAllowed || routeTop()[2] !== expected) throw Error('lost first selection');
+const root = routeMove('select', nav, 'library');
+if (root.stack.length !== 1 || nav.stack.length !== keep) throw Error('reselection changed prior history');
+if (routeTab(root.tabs, 'home') !== routeTab(home.tabs, 'home')) throw Error('copied inactive tab');
 "#,
     );
 }

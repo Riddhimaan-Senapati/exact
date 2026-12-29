@@ -534,11 +534,7 @@ fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
     let loader = include_str!("../tests/route-loading/loader-law.mjs");
     // Verify O(1) tab lookup across 8, 64, and 512 routes using the actual route-session.js source.
     let session_src = include_str!("route-session.js");
-    let tab_block = session_src
-        .strip_prefix("/*tabs{*/")
-        .and_then(|rest| rest.split_once("/*}else{*/"))
-        .map(|(yes, _)| yes)
-        .expect("route-session.js tabs block");
+    let tab_block = crate::tx_opt::tab_block();
     assert!(
         tab_block.contains("routeTabIndex") && tab_block.contains("routeTab("),
         "route-session.js must define indexed O(1) tab lookup"

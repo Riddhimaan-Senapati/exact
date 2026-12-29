@@ -934,9 +934,7 @@ pub(crate) fn stack_parent(plan: &Plan) -> impl Fn(&RoutesRow) -> Option<u32> + 
 }
 
 /// The routes that start a stack, in the order of `nav.tabs`.
-pub(crate) fn stacks<'p>(
-    plan: &'p Plan,
-) -> impl Iterator<Item = (usize, &'p RoutesRow)> + Clone + 'p {
+pub(crate) fn stacks<'p>(plan: &'p Plan) -> impl Iterator<Item = (usize, &'p RoutesRow)> + Clone {
     let parent = stack_parent(plan);
     (plan.routes.iter().enumerate()).filter(move |(_, r)| !r.notfound && parent(r).is_none())
 }
@@ -1195,7 +1193,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "development", plan.facts.development);
     // Back or Forward can make a visit again with a new ID. A saved path then needs its loop.
     let visits = crate::active::visit_loop(plan);
-    let source = crate::tx_opt::tab_index(plan, source);
+    let source = crate::tx_opt::tab_index(plan, source, false);
     let pages = plan.nodes.iter().filter(|node| entry_frame(plan, node));
     let mut rows = pages
         .filter_map(|node| plan.repeat_regions(node.arm).next())

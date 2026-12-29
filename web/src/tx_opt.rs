@@ -505,14 +505,23 @@ fn tab_entries(plan: &Plan) -> String {
     )
 }
 
+/// The session and the deferred router share the same stack setter.
+pub(crate) fn tab_block() -> &'static str {
+    include_str!("route-session.js")
+        .strip_prefix("/*tabs{*/")
+        .and_then(|rest| rest.split_once("/*}else{*/"))
+        .map(|(yes, _)| yes)
+        .expect("route-session.js tabs block")
+}
+
 /// Small tab tables cost less to print than to reconstruct at startup.
-pub(crate) fn tab_index(plan: &Plan, mut source: String) -> String {
+pub(crate) fn tab_index(plan: &Plan, mut source: String, cold: bool) -> String {
     if let Some(index) = source
         .lines()
         .find(|line| line.starts_with("const routeTabIndex="))
     {
         let table = format!("const routeTabIndex={{{}}};", tab_entries(plan));
-        if table.len() < index.len() {
+        if cold || table.len() < index.len() {
             source = source.replacen(index, &table, 1);
         }
     }
@@ -533,12 +542,10 @@ pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, S
     let paint = pick(plan.facts.route_blur.get(), "routePaint();");
     let expanded = crate::routes::expanded(plan);
     let tabs_helpers = if expanded {
-        format!(
-            "const routeTabIndex={{{}}};\
-const routeTab=(t,k)=>{{const i=routeTabIndex[k];return i!==undefined&&t[i]?.[0]===k?t[i]:t.find(x=>x[0]===k);}};\
-function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return routeTab(this.tabs,this.tab)?.[1]||[];}},set(x){{routeTab(this.tabs,this.tab)[1]=x;}},enumerable:true}},0:{{get(){{return this.tab;}}}},1:{{get(){{return this.tabs;}}}},2:{{get(){{return this.next;}}}}}});}}",
-            tab_entries(plan)
-        )
+        tab_index(plan, tab_block().into(), true)
+            .lines()
+            .map(str::trim)
+            .collect()
     } else {
         String::new()
     };
