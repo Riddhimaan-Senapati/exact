@@ -39,12 +39,19 @@ impl Scope {
         self.frames.last_mut().expect("a region adds a frame").3 = Some(region);
         self
     }
-    pub(crate) fn owner(&self, plan: &Plan, owner: Option<exact_plan::ArmsId>) -> Checked<Self> {
+    pub(crate) fn owner_shift(
+        &self,
+        plan: &Plan,
+        owner: Option<exact_plan::ArmsId>,
+    ) -> Checked<u32> {
         let frames = plan
             .owner_frames(self.visible_frames(), owner, |f| f.3)
             .ok_or("derive owner is outside its lexical scope")?;
+        Ok((self.frames.len() - frames.len()) as u32)
+    }
+    pub(crate) fn owner(&self, plan: &Plan, owner: Option<exact_plan::ArmsId>) -> Checked<Self> {
         Ok(Self {
-            shift: (self.frames.len() - frames.len()) as u32,
+            shift: self.owner_shift(plan, owner)?,
             timer_clock: false,
             ..self.clone()
         })

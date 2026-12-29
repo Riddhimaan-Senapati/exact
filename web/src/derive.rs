@@ -311,7 +311,6 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     if let Some(flat) = page_derive(plan, id as usize) {
         return Ok(format!("{}.value", field_view(flat)));
     }
-    let owner = scope.owner(plan, d.owner)?;
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
@@ -321,17 +320,20 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             return Ok(format!("d{id}()"));
         }
     }
-    let joined = d.owner.is_some() && crate::routes::joined(plan);
-    let args = if joined {
-        let offset = owner.shift();
+    let call = if d.owner.is_none() {
+        format!("d{id}('')")
+    } else if crate::routes::joined(plan) {
+        let offset = scope.owner_shift(plan, d.owner)?;
         let slice = optional(offset != 0, || format!(".slice({offset})"));
         if crate::expr::indexed(plan) {
-            format!("items{slice},indices{slice}")
+            format!("d{id}(k,items{slice},indices{slice})")
         } else {
-            format!("items{slice}")
+            format!("d{id}(k,items{slice})")
         }
     } else {
-        owner.values(plan).join(",")
+        let args = scope.owner(plan, d.owner)?.values(plan).join(",");
+        let comma = if args.is_empty() { "" } else { "," };
+        format!("d{id}(k{comma}{args})")
     };
     if !functions.borrow().contains_key(&id) {
         if let Some(pending) = &scope.pending_derives {
@@ -340,11 +342,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             define(plan, id)?;
         }
     }
-    Ok(format!(
-        "d{id}({}{}{args})",
-        if d.owner.is_none() { "''" } else { "k" },
-        if args.is_empty() { "" } else { "," }
-    ))
+    Ok(call)
 }
 
 // A body needs only the names of its callees. Queue them in read order so
