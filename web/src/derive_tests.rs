@@ -653,6 +653,11 @@ for (const value of [[800,600], [800,900], [640,900], [-0,900], [0,900]]) {{
     if (!Object.is(d1(''), value[0]/2)) throw Error("stale width");
 }}
 if (reads !== 4) throw Error("width reads " + reads);
+resources[0].value = [Infinity,900];
+try {{ d1(''); throw Error("accepted"); }}
+catch (error) {{ if (!error.message.includes("width")) throw error; }}
+resources[0].value = [800,600];
+if (d1('') !== 400) throw Error("stale after refusal");
 "#,
         prelude(&plan),
         runtime(false, false, false)

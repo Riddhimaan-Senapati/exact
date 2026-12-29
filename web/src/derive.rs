@@ -273,7 +273,9 @@ pub(crate) fn binding_inputs(
 // Check the field on a cache hit. A miss still runs the original reader.
 fn resource_number(plan: &Plan, id: u32) -> bool {
     let d = &plan.derives[id as usize];
-    d.owner.is_none()
+    !plan.facts.development
+        && !plan.facts.test_hooks
+        && d.owner.is_none()
         && !d.unsettled
         && plan.type_(d.ty).kind == exact_plan::TypeKind::Number
         && instructions(plan.code(d.body))
