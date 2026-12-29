@@ -947,3 +947,40 @@ component Dot(name: string, tone: string):
     ];
     assert_eq!(found, expected);
 }
+
+#[test]
+fn a_local_write_reuses_the_other_keyed_rows() {
+    use crate::component_factories::component_dom;
+
+    let page = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column:
+      for n in range(3) key=n:
+        Counter(start=n)
+
+component Counter(start: number):
+  state count = start
+  action add:
+    count = count + 1
+  view:
+    button press=add:
+      text count.toString()
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const [a,b,c] = buttons(root);
+const first=a._row, last=c._row;
+assert.ok(first && last);
+b.onclick(ev());
+assert.deepEqual(walk(root), ['0','2','2']);
+const after = buttons(root);
+assert.equal(after[0]._row, first);
+assert.equal(after[2]._row, last);
+"#,
+    );
+}

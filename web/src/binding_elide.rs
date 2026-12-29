@@ -330,7 +330,28 @@ pub(crate) fn row_with(
     if !plan.facts.binding_graph.get() || rp.dominated {
         return Ok(row);
     }
-    let RowPlan { deps, fast, .. } = rp;
+    let RowPlan { mut deps, fast, .. } = rp;
+    // The arm initializes these slots before drawing its roots. Each root sees
+    // only its own instance. Its ancestors still need the revision of all rows.
+    let node = plan.node(exact_plan::NodesId(id as u32));
+    if let Some(arm) = node.arm.filter(|_| {
+        !census.development
+            && fast.is_empty()
+            && scope.instances
+            && node.parent.is_none()
+            && plan.repeated(node.arm)
+    }) {
+        for &(index, slot) in plan.local_slots(arm) {
+            let kind = plan.type_(plan.slots[slot as usize].ty).kind;
+            if !matches!(kind, TypeKind::Number | TypeKind::Bool | TypeKind::String) {
+                continue;
+            }
+            let version = format!("bindingVersions[{index}]");
+            if let Some(input) = deps.iter_mut().find(|s| **s == version) {
+                *input = scope.slot(plan, slot, index);
+            }
+        }
+    }
     let id = format!("'n{id}'");
     if fast.is_empty() {
         let body = if scope.flat { row } else { format!("({row})") };
