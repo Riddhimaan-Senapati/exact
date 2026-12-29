@@ -434,6 +434,9 @@ pub struct ColumnRecord {
     pub content: FragmentId,
     pub column_width: LayoutUnit,
     pub block_size: LayoutUnit,
+    /// A change to the height limit can move a constrained block to
+    /// another column even when the balanced height stays the same.
+    pub constrained_maximum: Option<LayoutUnit>,
     pub columns: Vec<RecordedColumn>,
 }
 

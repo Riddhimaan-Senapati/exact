@@ -5,7 +5,7 @@ use super::*;
 pub(crate) struct ConstrainedBlock {
     node: NodeKey,
     outer: PlacedChild,
-    maximum: U,
+    pub(crate) maximum: U,
     /// Distance from the start of the row to the specified or minimum border end.
     bound: U,
     fixed: Option<FixedStart>,

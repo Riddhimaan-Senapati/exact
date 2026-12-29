@@ -486,8 +486,8 @@ impl Columns {
         if self.segments.len() == 1 {
             let content = ctx.arena.borrow(self.content.unwrap());
             let width = self.tracks.as_ref().unwrap().width;
-            self.retained =
-                record::Retained::new(ctx, &content, width, block, self.row_block.is_some());
+            let maximum = self.row_block.as_ref().map(|b| b.maximum);
+            self.retained = record::Retained::new(ctx, &content, width, block, maximum);
         }
         FrameStep::Continue
     }
@@ -938,6 +938,7 @@ impl Columns {
             content: self.content.unwrap(),
             column_width: self.tracks.as_ref().unwrap().width,
             block_size: self.available_block,
+            constrained_maximum: self.row_block.as_ref().map(|b| b.maximum),
             columns: std::mem::take(&mut self.record),
         });
         // The record is this frame's own and names only fragments it holds.

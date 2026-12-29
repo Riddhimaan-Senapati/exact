@@ -63,6 +63,47 @@ fn changing_column_fill_restarts_the_constrained_block() {
 }
 
 #[test]
+fn changing_the_column_height_limit_matches_a_fresh_cut() {
+    let columns = |limit| {
+        let mut style = container(5, None, ColumnFill::Balance);
+        style.max_size[1] = LengthValue::Px(limit);
+        style
+    };
+    let scene = |limit| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, columns(limit));
+        let mut wrapper = block(Some(19.));
+        wrapper.padding[2] = LengthValue::Px(10.);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut child = block(Some(0.));
+        child.size_containment_mut();
+        child.margin[0] = LengthValue::Px(20.);
+        let empty = tree.insert(Some(parent), child);
+        let job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        (job, root, parent, empty)
+    };
+    for (before, after) in [(20., 30.), (30., 20.)] {
+        let (mut job, root, parent, child) = scene(before);
+        run(&mut job, root).0.unwrap();
+        assert_eq!(
+            job.write(move |tree| tree.set_style(root, columns(after))),
+            WriteDisposition::Applied
+        );
+        let updated = run(&mut job, root).0.unwrap();
+        let (mut cold, cold_root, cold_parent, cold_child) = scene(after);
+        let fresh = run(&mut cold, cold_root).0.unwrap();
+        assert_eq!(
+            geometry(&job, updated, parent),
+            geometry(&cold, fresh, cold_parent)
+        );
+        assert_eq!(
+            geometry(&job, updated, child),
+            geometry(&cold, fresh, cold_child)
+        );
+    }
+}
+
+#[test]
 fn size_containment_stops_break_propagation_at_the_box() {
     for force_on_box in [false, true] {
         let mut tree = SimpleTree::default();
