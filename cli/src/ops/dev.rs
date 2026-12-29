@@ -212,7 +212,9 @@ pub fn run(request: &Request) -> Outcome {
                 Err(_) => break,
             }
         } else {
-            thread::sleep(interval.min(Duration::from_millis(200)));
+            // Keep the pause after a slow rebuild, but reach the next poll in one sleep.
+            let pause = interval.min(Duration::from_millis(200));
+            thread::sleep(pause.max(interval.saturating_sub(last_poll.elapsed())));
         }
 
         if manual || last_poll.elapsed() >= interval {
