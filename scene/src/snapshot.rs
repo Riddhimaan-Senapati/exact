@@ -984,8 +984,6 @@ fn tree(
             links.entry(c).or_default().after.add(Some(p));
         }
     }
-    #[cfg(test)]
-    scene.work.count(|sample| sample.listings += links.len());
     let mut parents = Vec::new();
     if walk_all || held_items.is_empty() || items.len() > 16 {
         parents.reserve(items.len());
@@ -1042,10 +1040,17 @@ fn tree(
     if walk_all {
         starts.small_sort();
     }
+    let share = starts.len() > 1;
     for c in starts {
         let mut at = c;
         loop {
-            let link = links.entry(at).or_default();
+            // With one walk only a listed edge can close the cycle.
+            let mut unlisted = Links::default();
+            let link = if share {
+                links.entry(at).or_default()
+            } else {
+                links.get_mut(&at).unwrap_or(&mut unlisted)
+            };
             if let Some(start) = link.seen_from {
                 if start == c {
                     return Err(format!("node {c} is its own ancestor; publish one tree"));
@@ -1065,6 +1070,8 @@ fn tree(
             }
         }
     }
+    #[cfg(test)]
+    scene.work.count(|sample| sample.listings += links.len());
     Ok(parents)
 }
 

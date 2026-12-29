@@ -302,6 +302,14 @@ fn nested_list_rows_share_the_walk_to_the_root() {
         let (next, work) = apply_edit(&after, &delta, ApplySeed::None);
         assert_eq!(next.parent(depth + 3), Some(depth + 4));
         assert!(work.parent_reads <= depth as usize + 128);
+
+        // A single walk has no shared path to remember.
+        let from = node_item(depth + 4, 1, 0., 0, vec![]);
+        let to = node_item(depth + 2, 1, 0., 0, vec![depth + 65, depth + 3]);
+        let items = [&from, &to, next.item(depth + 3).unwrap()];
+        let delta = encode(header(4, 0), &[1], &items, &Sides::default(), vec![]).unwrap();
+        let (_, work) = apply_edit(&next, &delta, ApplySeed::None);
+        assert_eq!(work.listings, 4);
     }
     assert_growth(reads, 100).unwrap();
 }
