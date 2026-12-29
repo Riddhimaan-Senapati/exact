@@ -1296,6 +1296,17 @@ fn macos_field_decorations_select_the_scene_rows_and_reader_together() {
 #[test]
 fn only_selection_roles_link_window_emphasis() {
     let cfg = MacosAppConfig::defaults_for("Selection");
+    let folder = contract::compile(
+        r#"component App:
+  state on = true
+  view:
+    button aria-label="Folder" color=(on ? "SelectedItemText" : "black"):
+      svg width=20 height=20:
+        rect width=20 height=20 fill="currentColor"
+"#,
+    )
+    .unwrap();
+    assert!(select_for_plan(&folder, &cfg, true).vector_colours);
     for (attribute, expected) in [
         (
             r#"background-color="Highlight" color="HighlightText""#,
