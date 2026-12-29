@@ -1712,6 +1712,7 @@ dependencies = [
  "exact-store-api",
  "exact-store-file-host",
  "getrandom 0.4.4",
+ "serde_json",
  "tempfile",
  "ureq",
  "url",
@@ -1951,6 +1952,7 @@ dependencies = [
  "exact-apple-images-shown",
  "exact-apple-session",
  "exact-apple-stamp",
+ "exact-auth-oauth",
  "exact-auth-test-idp",
  "exact-canvas",
  "exact-collection-api",
@@ -2976,6 +2978,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml",
+ "tz-rs",
  "url",
 ]
 
@@ -3368,6 +3371,7 @@ dependencies = [
  "exact-core-eval",
  "exact-core-link",
  "exact-core-plan",
+ "exact-core-route",
  "exact-engine-api",
  "exact-engine-slice",
  "exact-kernel-style",
@@ -4139,6 +4143,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tz-rs",
  "tzdb",
  "ureq",
 ]
