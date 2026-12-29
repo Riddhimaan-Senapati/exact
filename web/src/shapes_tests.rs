@@ -352,3 +352,47 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
         assert_eq!(html.contains("exactoffset"), reads, "{body}");
     }
 }
+
+#[test]
+fn shared_inputs_read_the_current_route_and_row() {
+    let source = include_str!("../tests/workloads/routes.contract")
+        .replace("for i in", "for i, index in")
+        .replace("row ${i}", "row ${i} at ${index}");
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = crate::expr::Scope::default();
+    scope.flat = true;
+    let mut census = Census::default();
+    let deps = [
+        "read(k,items[0],indices[0])",
+        "state",
+        "nav",
+        "resources[0].value",
+    ];
+    let inputs = deps.join(",");
+    let row = crate::bindings::keep(
+        &plan,
+        &scope,
+        "1",
+        deps.map(str::to_owned).into(),
+        "state",
+        &mut census,
+    );
+    let mut view = format!("[{row},{row},{row}]");
+    census.view_functions.share_literals(&mut view);
+    let code = census.view_functions.take();
+    assert_eq!(code.matches(&inputs).count(), 1);
+    crate::tests::run_js(&format!(
+        r#"
+{code}
+let state=1,nav=3,resources=[{{value:5}}];
+const read=(k,item,index)=>k+item+index,kept=(_,k,args)=>args;
+const render=(k,items,indices)=>{view};
+const first=render(10,[2],[4]);
+state=9;
+const next=render(11,[1],[7]);
+if(first[0]===first[1]||first[1][0]!==16||first[1][1]!==1||next[2][0]!==19||next[2][1]!==9)
+  throw Error('stale input');
+"#
+    ));
+}

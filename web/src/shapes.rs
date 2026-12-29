@@ -39,7 +39,8 @@ pub(crate) struct ViewFunctions {
 }
 
 impl ViewFunctions {
-    // Quoted JS strings escape NUL, so only a marked argument can delimit a literal.
+    // Quoted JS strings escape NUL. A marked input list carries its parameters
+    // in a comment so it still parses as a read of the enclosing row.
     pub fn literal(&mut self, value: &str) -> String {
         self.literals = true;
         format!("\0{value}\0")
@@ -60,7 +61,19 @@ impl ViewFunctions {
         let mut declarations = Vec::new();
         for (value, count) in counts {
             let name = format!("j{}", self.bodies.len() + declarations.len());
-            if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
+            if let Some((args, inputs)) = value.strip_prefix("/*").and_then(|s| s.split_once("*/"))
+            {
+                // Share the code, keeping each read and its fresh array at the call site.
+                let call = format!("{name}{args}");
+                let declaration = format!("function {call}{{return {inputs}}}");
+                let replacement = if count * inputs.len() > declaration.len() + count * call.len() {
+                    declarations.push(declaration);
+                    call
+                } else {
+                    inputs.to_owned()
+                };
+                names.insert(value.to_owned(), replacement);
+            } else if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
                 declarations.push(format!("const {name}={value};"));
                 names.insert(value.to_owned(), name);
             }

@@ -764,6 +764,20 @@ pub(crate) fn keep(
 ) -> String {
     let deps = crate::shapes::inputs(plan, scope, deps);
     if scope.flat {
+        // A call for a short list can cost more compressed bytes than it saves.
+        let deps = if deps.len() >= 64
+            && !plan.facts.development
+            && scope.uses_route_frames(plan)
+            && !scope.root_text
+            && scope.visit.is_none()
+        {
+            let args = crate::shapes::environment(plan, scope).join(",");
+            census
+                .view_functions
+                .literal(&format!("/*(k,{args})*/{deps}"))
+        } else {
+            deps
+        };
         let compute = census
             .view_functions
             .callback(plan, scope, &census.css_sheet, body);
