@@ -440,3 +440,36 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn an_eager_input_feeds_its_reader_on_a_cache_miss() {
+    let compiled = contract::compile(
+        r#"component App:
+  state n = 1
+  derive odd = n % 2
+  derive twice = odd + odd
+  view:
+    text twice.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 1, &Scope::default()).unwrap();
+    let definitions = plan.facts.derive_functions.borrow();
+    let caller = &definitions[&1];
+    assert_eq!(caller.matches("d0('')").count(), 1, "{caller}");
+    let plain = runtime(false, false, false);
+    let script = format!(
+        r#"{}{plain}
+let s0=1;
+if({read}!==2) throw Error('initial');
+s0=2;
+if({read}!==0) throw Error('changed');
+s0=4;
+if({read}!==0) throw Error('unchanged');
+"#,
+        prelude(&plan)
+    );
+    assert!(execute(&script));
+}

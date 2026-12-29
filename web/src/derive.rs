@@ -10,7 +10,14 @@ use exact_plan::bytecode::{
 use exact_plan::{Code, Opcode, Stdlib};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub(crate) type Pending = std::rc::Rc<std::cell::RefCell<VecDeque<u32>>>;
+#[derive(Default)]
+pub(crate) struct Reads {
+    queue: VecDeque<u32>,
+    inputs: Vec<String>,
+    shared: bool,
+}
+
+pub(crate) type Pending = std::rc::Rc<std::cell::RefCell<Reads>>;
 
 pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
@@ -333,27 +340,38 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     } else {
         owner.values(plan).join(",")
     };
-    if !functions.borrow().contains_key(&id) {
-        if let Some(pending) = &scope.pending_derives {
-            pending.borrow_mut().push_back(id);
-        } else {
-            define(plan, id)?;
-        }
-    }
-    Ok(format!(
+    let read = format!(
         "d{id}({}{}{args})",
         if d.owner.is_none() { "''" } else { "k" },
         if args.is_empty() { "" } else { "," }
-    ))
+    );
+    let missing = !functions.borrow().contains_key(&id);
+    if let Some(pending) = &scope.pending_derives {
+        let mut reads = pending.borrow_mut();
+        if missing {
+            reads.queue.push_back(id);
+        }
+        // An exact match in the sorted inputs means the whole value is
+        // already available. A field or a version cannot replace this read.
+        if !plan.facts.development {
+            if let Ok(i) = reads.inputs.binary_search(&read) {
+                reads.shared = true;
+                return Ok(format!("$in[{i}]"));
+            }
+        }
+    } else if missing {
+        define(plan, id)?;
+    }
+    Ok(read)
 }
 
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
     let pending = Pending::default();
-    pending.borrow_mut().push_back(root);
+    pending.borrow_mut().queue.push_back(root);
     let mut definitions = BTreeMap::new();
-    for id in std::iter::from_fn(|| pending.borrow_mut().pop_front()) {
+    for id in std::iter::from_fn(|| pending.borrow_mut().queue.pop_front()) {
         let std::collections::btree_map::Entry::Vacant(entry) = definitions.entry(id) else {
             continue;
         };
@@ -369,7 +387,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             || instructions(plan.code(d.body)).any(|i| {
                 i.is_ok_and(|i| i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32))
             });
-        let mut body = crate::expr::lower(plan, d.body, &declared)?;
         let thunk = crate::expr::capture_thunk(plan, d);
         let trivial_tx = (plan.facts.tx_split || plan.facts.release_single_session)
             && !plan.facts.development
@@ -389,6 +406,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined, "const v=items[0];");
         if trivial_tx {
+            let body = crate::expr::lower(plan, d.body, &declared)?;
             definition.push_str(&format!("return {body};"));
         } else {
             // A plain row projection reads one value, even in a deeply nested scope.
@@ -404,12 +422,17 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
-            let deps = if direct {
+            if !direct {
+                pending.borrow_mut().inputs = inputs(plan, d.body, &declared)?;
+            }
+            let mut body = crate::expr::lower(plan, d.body, &declared)?;
+            let mut reads = pending.borrow_mut();
+            let mut deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
                 "[$input]".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                crate::shapes::inputs(plan, &declared, std::mem::take(&mut reads.inputs))
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.
@@ -419,6 +442,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
                     }
                 }
+            }
+            if std::mem::take(&mut reads.shared) {
+                definition.push_str(&format!("const $in={deps};"));
+                deps = "$in".into();
             }
             // Without the counter, neither this derive nor one it reads takes a list step.
             if crate::expr::Helper::ListSteps.needed(plan) {
