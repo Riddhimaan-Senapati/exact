@@ -6,6 +6,8 @@ use exact_scene::{Font, Item, Kind, Node, Tables, Text, TextColour, TextStyle};
 
 #[cfg(exact_accent_roles)]
 pub(crate) mod accents;
+#[cfg(exact_translate_math)]
+pub(crate) mod offsets;
 mod project;
 mod sites;
 mod structure;
@@ -74,6 +76,19 @@ impl<const SELECT: u32> Sites<SELECT> {
             .then(|| row.properties.carried())
             .flatten();
         let carried_ref = carried.as_deref();
+        #[cfg(all(exact_native, exact_route_motion))]
+        if let Some(data) = carried_ref.and_then(|set| carried::column_text(set, PropId::Dataset)) {
+            let texts = data.with_str(exact_core_plan::page_motion::page_motion);
+            if texts.iter().any(Option::is_some) {
+                let [enter, exit] = crate::page_motion::resolve(&self.plan, node, texts)
+                    .map(|part| part.unwrap_or_default().1);
+                insert(
+                    sides,
+                    exact_scene::RouteMotion::new(node),
+                    format!("{enter}\n{exit}"),
+                );
+            }
+        }
         #[cfg(all(exact_native, exact_list_rotors))]
         if let Some(name) = carried_ref.and_then(|set| carried::column_text(set, PropId::ListRotor))
         {
@@ -146,6 +161,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(paint) = &mut paint {
             self.round(core, row, paint);
         }
+        #[cfg(exact_translate_math)]
+        self.know_offset(row.id, paint.as_ref().and_then(|paint| paint.offset));
         #[cfg(exact_accent_roles)]
         let accented = self.accent(core, row, paint.as_mut());
         #[cfg(exact_accent_roles)]
@@ -487,11 +504,16 @@ impl<const SELECT: u32> Sites<SELECT> {
         // A menu stacks the two texts of a row unless its author wrote a horizontal direction.
         // The image placement cannot say so: a block with a trailing symbol has one too.
         #[cfg(exact_native)]
-        if self.dialogs
+        if self.has_dialogs()
             && (crate::native::UIKIT_BAR_MENUS || cfg!(exact_host_appkit))
             && matches!(kind, Kind::Button | Kind::Pressable)
             && computed_style.as_deref().is_some_and(helpers::written_row)
-            && helpers::in_popover(core, row.id)
+            && core.any_parent(row, |parent| {
+                parent
+                    .properties
+                    .carried()
+                    .is_some_and(|c| c.get(PropId::Popover as u16).is_some())
+            })
         {
             let (face, _) = sides.button_faces.entry(u64::from(node)).or_default();
             face.node = node;
@@ -705,7 +727,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             || cfg!(any(exact_mac_focus, exact_key_routes))
                 && flags & exact_scene::flag::FOCUSABLE != 0
         {
-            crate::submit::focus_flags(self, core, row.id, flags)
+            crate::submit::focus_flags(self, core, row, site, flags)
         } else {
             flags
         };
@@ -755,16 +777,27 @@ impl<const SELECT: u32> Sites<SELECT> {
                     &self.plan.node(exact_plan::NodesId(site.declaration)),
                     exact_plan::EventKind::Error,
                 );
-            let switch_press = cfg!(any(not(exact_core_product), exact_switch_control))
-                && kind == Kind::Switch
-                && site.press;
-            if SELECT & exact_core_plan::CARRIED != 0 || cancel || file_error || switch_press {
+            let toggle_press = site.press
+                && (cfg!(any(not(exact_core_product), exact_switch_control))
+                    && kind == Kind::Switch
+                    || cfg!(any(not(exact_core_product), exact_checkbox_control))
+                        && kind == Kind::Checkbox);
+            if SELECT & exact_core_plan::CARRIED != 0 || cancel || file_error || toggle_press {
                 if let Some(mut fc) =
                     crate::carried::form_control_row(node, kind, &row.properties, &mut state)
                 {
                     fc.flags |= (u32::from(cancel) << 6)
-                        | (u32::from(switch_press) << 7)
+                        | (u32::from(toggle_press) << 7)
                         | (u32::from(file_error) << 8);
+                    #[cfg(any(not(exact_core_product), exact_file_photos))]
+                    if kind == Kind::File
+                        && exact_core_plan::photo_input(
+                            &self.plan,
+                            &self.plan.node(exact_plan::NodesId(site.declaration)),
+                        )
+                    {
+                        fc.flags |= 1 << 10;
+                    }
                     #[cfg(exact_slider_limits)]
                     if kind == Kind::Range {
                         if let Some((low, high)) = crate::carried::slider_limits(&row.properties) {
@@ -1069,7 +1102,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         let placed = false;
         if authored.is_some() || state.0 != 0 || placed {
             #[cfg(exact_native)]
-            if (cfg!(exact_host_appkit) || crate::native::UIKIT_BAR_MENUS)
+            if (cfg!(any(exact_host_appkit, exact_bar_groups)) || crate::native::UIKIT_BAR_MENUS)
                 && role == exact_scene::Role::Group as u32
             {
                 use exact_core::style_ir::{Display, FlexDirection};
@@ -1077,6 +1110,12 @@ impl<const SELECT: u32> Sites<SELECT> {
                     style.display == Display::Flex && style.flex_direction == FlexDirection::Row
                 }) {
                     state.0 |= exact_scene::state::HORIZONTALGROUP;
+                    if carried_ref
+                        .and_then(|s| carried::column_text(s, PropId::ToolbarPlacement))
+                        .is_some_and(|s| s.with_str(|word| word == "menu"))
+                    {
+                        state.0 |= exact_scene::state::COMPACTGROUP;
+                    }
                 }
             }
             if helpers::custom_segments::<SELECT>(role, row) {
@@ -1240,7 +1279,10 @@ impl<const SELECT: u32> Sites<SELECT> {
                     let displayed = pieces.into_iter().map(|piece| piece.text).collect();
                     text = displayed;
                 }
-                #[cfg(exact_typography)]
+                #[cfg(any(
+                    exact_typography,
+                    not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+                ))]
                 if let Some(row) = extended {
                     let hyphens = crate::viewport::paragraph_hyphens(row.typography.hyphens);
                     text = hyphens.shown(text.into()).into_owned();
@@ -1334,7 +1376,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             if kind == Kind::Text {
                 let [underline, through] =
                     (computed_style.as_deref()).map_or([None; 2], |s| s.line_inks());
-                let lines = u32::from(underline.is_some()) | u32::from(through.is_some()) << 1;
+                let offset = computed_style.as_deref().and_then(|s| s.underline_offset());
+                let lines = u32::from(underline.is_some())
+                    | u32::from(through.is_some()) << 1
+                    | u32::from(offset.is_some()) << 2;
                 if lines != 0 {
                     let [underline_light, underline_dark] = underline.unwrap_or_default();
                     let [through_light, through_dark] = through.unwrap_or_default();
@@ -1347,6 +1392,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                             underline_dark,
                             through_light,
                             through_dark,
+                            underline_offset: offset.unwrap_or_default(),
                         },
                     );
                 }

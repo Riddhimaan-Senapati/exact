@@ -488,3 +488,42 @@ fn dev_watch_wakes_for_atomic_and_in_place_saves() {
     fs::remove_file(backup).unwrap();
     assert!(!wait(Duration::ZERO));
 }
+
+#[test]
+fn a_build_learns_which_inputs_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let (code, shared, env) = (app.join("app.rs"), root.join("shared.rs"), app.join(".env"));
+    for file in [&code, &shared, &env] {
+        fs::write(file, "one").unwrap();
+    }
+    let mut watch = InputWatch::new(&app);
+    let outside = vec![shared.clone(), env.clone()];
+    // A build follows for the new inputs, because they were written so recently.
+    let mut builds = Vec::new();
+    watch.rebuild(true, |watch| {
+        builds.push(watch.changed().cloned());
+        watch.observe(SourceTarget::Ios, outside.clone(), true);
+    });
+    assert_eq!(builds[0], None);
+    for files in [vec![&code], vec![&shared], vec![&env, &code]] {
+        for file in &files {
+            let text = fs::read_to_string(file).unwrap() + "more";
+            fs::write(file, text).unwrap();
+        }
+        let mut seen = None;
+        watch.rebuild(false, |watch| seen = watch.changed().cloned());
+        assert_eq!(seen, Some(files.into_iter().cloned().collect()));
+    }
+    // The same length in the same step of the clock.
+    let time = fs::metadata(&code).unwrap().modified().unwrap();
+    let text = fs::read_to_string(&code).unwrap().replace('m', "n");
+    fs::write(&code, text).unwrap();
+    let file = fs::File::options().write(true).open(&code).unwrap();
+    file.set_modified(time).unwrap();
+    let mut seen = None;
+    watch.rebuild(false, |watch| seen = watch.changed().cloned());
+    assert_eq!(seen, Some(BTreeSet::from([code])));
+}

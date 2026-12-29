@@ -529,6 +529,78 @@ fn compact_tabs(file: &File, host: Option<&str>) -> Result<(), contract_lower::L
     Ok(())
 }
 
+fn window_toolbar(file: &File, host: Option<&str>) -> Result<(), contract_lower::LowerError> {
+    use contract_syntax::{Expr, Node};
+    let app = file.names.vnext().and_then(|v| v.app.as_ref());
+    let root = file
+        .components
+        .iter()
+        .find(|c| app.is_none_or(|a| c.name == a.root))
+        .and_then(|c| c.view.first());
+    let mut found = false;
+    for node in file.components.iter().flat_map(|c| Node::walk(&c.view)) {
+        let Node::Element {
+            tag,
+            attrs,
+            children,
+            ..
+        } = node
+        else {
+            continue;
+        };
+        // Selection folds page.platform before the target check. The whole-file
+        // check still sees both arms of that expression.
+        let Some(attr) = attrs.iter().find(|a| {
+            a.name == "toolbarPlacement"
+                && (host.is_some() || matches!(a.value, Expr::Str(..)))
+                && a.value
+                    .walk()
+                    .any(|e| matches!(e, Expr::Str(s, _) if s == "window"))
+        }) else {
+            continue;
+        };
+        let mut ids = std::collections::BTreeSet::new();
+        let direct =
+            root.is_some_and(|root| root.child_lists().flatten().any(|n| std::ptr::eq(n, node)));
+        let fix = if !matches!(host, None | Some("macos")) {
+            "requires macOS. Put these buttons in a route header on this host."
+        } else if word(attrs, "toolbarPlacement") != Some("window") {
+            "needs a literal placement on macOS. Use page.platform to choose the placement for each host."
+        } else if found
+            || !direct
+            || tag != "row"
+            || word(attrs, "role") != Some("toolbar")
+            || word(attrs, "id").is_none_or(|s| s.trim().is_empty())
+        {
+            "needs one row with role=\"toolbar\" and a literal id directly under the window root."
+        } else if children.is_empty()
+            || !children.iter().all(|child| {
+                matches!(child, Node::Element {tag, attrs, ..} if tag == "button"
+                && attrs.iter().any(|a| a.name == "press")
+                && word(attrs, "id").is_some_and(|s| !s.trim().is_empty() && ids.insert(s)))
+            })
+        {
+            "needs direct button children with press handlers and distinct literal ids."
+        } else {
+            found = true;
+            continue;
+        };
+        return Err(contract_lower::LowerError {
+            id: "lower-attr-value",
+            message: format!(r#"toolbarPlacement="window" {fix}"#),
+            span: attr.span,
+        });
+    }
+    Ok(())
+}
+
+fn sidebar_sections_only(nodes: &[contract_syntax::Node]) -> bool {
+    nodes.iter().all(|node| match node {
+        contract_syntax::Node::Element { tag, .. } => tag == "section",
+        _ => node.child_lists().all(sidebar_sections_only),
+    })
+}
+
 /// A host without a native sidebar refuses the literal placement. A value that follows
 /// `page.platform` can name it for another host.
 pub(super) fn sidebar_tabs(
@@ -536,10 +608,17 @@ pub(super) fn sidebar_tabs(
     host: Option<&str>,
 ) -> Result<(), contract_lower::LowerError> {
     compact_tabs(file, host)?;
+    window_toolbar(file, host)?;
     use contract_syntax::Node;
     let mut editable = std::collections::BTreeSet::new();
     for node in (file.components.iter()).flat_map(|c| Node::walk(&c.view)) {
-        let Node::Element { tag, attrs, .. } = node else {
+        let Node::Element {
+            tag,
+            attrs,
+            children,
+            ..
+        } = node
+        else {
             continue;
         };
         let Some(placement) = word(attrs, "toolbarPlacement") else {
@@ -589,8 +668,13 @@ pub(super) fn sidebar_tabs(
         ) {
             continue;
         } else if placement != "sidebar-adaptable" {
-            if !matches!(host, None | Some("ios")) {
-                "requires iOS 18 or later. Remove the placement and show ordinary links on this host."
+            if !matches!(host, None | Some("ios" | "macos")) {
+                "requires iOS 18 or later or macOS. Remove the placement and show ordinary links on this host."
+            } else if host == Some("macos")
+                && placement == "sidebar"
+                && !sidebar_sections_only(children)
+            {
+                "on macOS supports sections only. Move the header, footer or bottom toolbar into the page."
             } else if !matches!(
                 (tag.as_str(), placement),
                 ("column", "sidebar") | ("section", "sidebar-collapsed")
@@ -629,7 +713,9 @@ pub(super) fn multiple_selects(
     let mut nodes = (file.components.iter()).flat_map(|c| Node::walk(&c.view));
     let word = nodes.find_map(|node| match node {
         Node::Element { tag, attrs, .. } if tag == "select" => {
-            if host == Some("ios") && word(attrs, "toolbarPlacement") == Some("search") {
+            if matches!(host, Some("ios" | "macos"))
+                && word(attrs, "toolbarPlacement") == Some("search")
+            {
                 return None;
             }
             attrs.iter().find(|a| a.name == "multiple")
@@ -639,8 +725,8 @@ pub(super) fn multiple_selects(
     word.map_or(Ok(()), |a| {
         Err(contract_lower::LowerError {
             id: "lower-attr-tag",
-            message: if host == Some("ios") {
-                r#"`select multiple` on iOS needs `toolbarPlacement="search"` and `aria-controls` naming the search field beside it. For a list, write an `input type="checkbox" switch` for each choice"#
+            message: if matches!(host, Some("ios" | "macos")) {
+                r#"`select multiple` on iOS and macOS needs `toolbarPlacement="search"` and `aria-controls` naming the search field beside it. For a list, write an `input type="checkbox" switch` for each choice"#
             } else {
                 r#"`select multiple` as a list works only on the web. On this host, write an `input type="checkbox" switch` for each choice, with `checked=` and `change=`, or a `select` of one value"#
             }.into(),
