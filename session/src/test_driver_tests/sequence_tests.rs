@@ -130,6 +130,13 @@ component App:
   action swap:
     playSound("assets/beat.wav", at=performanceNow() + 200, playbackRate=2, pan=-0.5, group="swap")
     playSound("assets/beat.wav", at=performanceNow() + 200, gain=0.25, group="swap")
+  action takeBack:
+    playSound("assets/pad.wav", group="back")
+    playSound("assets/hat.wav", at=performanceNow() + 40, group="back")
+    stopSounds(group="back")
+  action takeOver:
+    playSound("assets/hat.wav", at=performanceNow() + 40, group="pad")
+    stopSounds(group="pad")
   sequence click when playing:
     play(tracks, bpm=120)
   view:
@@ -140,6 +147,8 @@ component App:
       button "Hush" press=hush testId="hush"
       button "Hush pad" press=hushPad testId="hushPad"
       button "Swap" press=swap testId="swap"
+      button "Take back" press=takeBack testId="takeBack"
+      button "Take over" press=takeOver testId="takeOver"
 "#,
     )
     .unwrap();
@@ -171,13 +180,23 @@ component App:
   expect sound missing "assets/beat.wav" at 260 gain 0.25 pan -0.5
   reload
   expect sound missing "assets/hat.wav"
+test "a stop after a group cut in one action"
+  tap "toggle"
+  tap "takeBack"
+  expect sound has "assets/pad.wav" at 0 by cancelled ends 0
+  expect sound has "assets/hat.wav" at 40 by cancelled ends 40
+  tap "pad"
+  clock +60
+  tap "takeOver"
+  expect sound has "assets/pad.wav" at 0 by stop ends 60
+  expect sound has "assets/hat.wav" at 100 by cancelled ends 100
 "#,
     )
     .unwrap();
     let outcome = exact_test(&dir.0, "app.test.contract");
     assert_eq!(
         outcome.text,
-        "1 tests, 0 failed",
+        "2 tests, 0 failed",
         "{:?}",
         failures(&outcome)
     );
