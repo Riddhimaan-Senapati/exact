@@ -303,14 +303,12 @@ pub(super) fn instances(
     startup: bool,
     slots: &InstanceSlots<'_>,
 ) -> String {
-    let positions = slots
-        .kept
-        .iter()
-        .enumerate()
-        .map(|(position, slot)| (slot.index, position))
-        .collect::<BTreeMap<_, _>>();
+    let indices = slots.kept.iter().map(|slot| slot.index);
+    let positions = indices.zip(0usize..).collect::<BTreeMap<_, _>>();
     let graph = plan.facts.binding_graph.get();
-    let source = select_template(include_str!("route-instances.js"), "graph", graph);
+    let siblings = crate::bindings::sibling_inputs(plan);
+    let source = select_template(include_str!("route-instances.js"), "siblings", siblings);
+    let source = select_template(&source, "graph", graph);
     let source = select_template(&source, "mixed-kept", slots.ordinary);
     let source = select_template(&source, "owner-kept", slots.keeps());
     if !slots.keeps() {

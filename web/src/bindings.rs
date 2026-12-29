@@ -933,6 +933,21 @@ pub(crate) fn field_runtime(plan: &Plan, scopes: bool) -> String {
     )
 }
 
+// Pointer movement can write one local per row crossed. Keep the extra
+// path checks out of pages without hover or writable repeated locals.
+pub(crate) fn sibling_inputs(plan: &Plan) -> bool {
+    let facts = &plan.facts;
+    facts.release_single_session
+        && facts.flat_view.get()
+        && facts.cache_journal.get()
+        && plan.router.is_some()
+        && plan.visit_inputs.is_empty()
+        && crate::active::events::hover(plan)
+        && crate::active::writable(plan)
+            .iter()
+            .any(|&id| plan.repeated(plan.slots[id as usize].owner))
+}
+
 /// The cache of the view. A deferred view can supply the caller of a region, which `shared` says.
 pub(crate) fn cache_runtime(
     plan: &Plan,
@@ -963,6 +978,7 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            ("siblings", sibling_inputs(plan)),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),

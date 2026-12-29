@@ -167,3 +167,62 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
         }
     }
 }
+
+#[test]
+fn local_writes_keep_siblings_and_refresh_ancestors_and_descendants() {
+    let source = include_str!("../tests/fixtures/covered-owned-version.contract")
+        .replace(
+            "  action toggle:",
+            "  action point(over: bool):\n    enabled = over\n  action toggle:",
+        )
+        .replace("button press=toggle", "button hover=point press=toggle");
+    let compiled = contract::compile(&source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.binding_graph.set(true);
+    plan.facts.cache_journal.set(true);
+    plan.facts.flat_view.set(true);
+    let instances = crate::tests::form(
+        include_str!("route-instances.js"),
+        &["route-locals", "ordinary-local", "graph", "siblings"],
+    );
+    let runtime =
+        cache_runtime(&plan, true, false, false, true) + &scope_runtime(&plan, &instances, Some(1));
+    let probe = r#"
+const routeDepth=[2],read=()=>[0];
+const a='[[1,"x:0"],[2,"y:0"]]', b='[[1,"x:0"],[2,"y:1"]]';
+const parent='[[1,"x:0"]]',child='[[1,"x:0"],[2,"y:0"],[3,"z:0"]]';
+let count=0;
+const row=(key,n=0)=>kept('n1',key,[bindingVersions[0],n],()=>++count);
+const check=(expected,actual)=>{if(expected!==actual)throw Error(expected+' != '+actual)};
+cacheUndo=[];
+row(parent);row(a);row(child);row(b);
+routeWrite(0,child,1);
+check(4,row(b));
+check(5,row(parent));
+check(6,row(a));
+check(7,row(child));
+const saved=bindingVersions.slice();
+cacheUndo=[];
+routeWrite(0,a,2);
+check(4,row(b));
+cacheRefuse();
+bindingVersions=saved;
+check(4,row(b));
+cacheUndo=[];
+routeWrite(0,b,3);
+routeWrite(0,a,4);
+check(8,row(b));
+routeWrite(0,a,5);
+check(9,row(b,1));
+bindingVersions=bindingVersions.map(v=>v+1);
+check(10,row(b,1));
+const fill='[[1,"x:0"],["u",2],["s",0]]';
+check(11,row(fill));
+check(12,row(""));
+routeWrite(0,a,6);
+check(13,row(fill));
+check(14,row(""));
+"#;
+    crate::tests::run_js(&format!("{EQUALITY}{runtime}{probe}"));
+}
