@@ -174,6 +174,25 @@ impl InlineStr {
     }
 }
 
+impl Value {
+    /// Append two inline texts in place when the result also fits inline.
+    /// Both inputs are UTF-8 and the unused bytes stay zero for equality and hashing.
+    #[inline]
+    pub fn try_append_inline(&mut self, other: &Value) -> bool {
+        let (Value::InlineStr(left), Value::InlineStr(right)) = (self, other) else {
+            return false;
+        };
+        let start = left.len();
+        let end = start + right.len();
+        if end > InlineStr::CAP {
+            return false;
+        }
+        left.bytes[start..end].copy_from_slice(right.as_bytes());
+        left.len = end as u8;
+        true
+    }
+}
+
 impl fmt::Debug for InlineStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self.as_str(), f)

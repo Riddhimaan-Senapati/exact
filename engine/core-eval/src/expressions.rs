@@ -76,6 +76,9 @@ pub fn concat(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
 
 /// Apply the plan's concatenation to a pair of template operands.
 pub fn join_text(top: &mut Value, b: Value, pc: usize) -> Result<(), Trap> {
+    if top.try_append_inline(&b) {
+        return Ok(());
+    }
     if !top.is_str() || !b.is_str() {
         return Err(Trap::TypeMismatch {
             pc,

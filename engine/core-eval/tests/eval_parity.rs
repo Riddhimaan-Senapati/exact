@@ -281,6 +281,14 @@ fn concat_equality_and_order_keep_string_and_number_semantics() {
         Value::str(&format!("{long_a}{long_b}"))
     );
 
+    // The final scalar fits exactly in the inline buffer, then crosses it.
+    for left in ["1234567890", "12345678901"] {
+        let joined = eval_concat(Value::str(left), Value::str("😀")).unwrap();
+        let expected = Value::str(&format!("{left}😀"));
+        assert_eq!(joined, expected);
+        assert_eq!(joined.str_strong_count(), expected.str_strong_count());
+    }
+
     let inline_s = Value::str("short");
     let shared_s = Value::str_shared_for_tests("short");
     assert_eq!(equal(&inline_s, &shared_s), Some(true));
