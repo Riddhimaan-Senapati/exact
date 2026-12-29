@@ -1050,8 +1050,8 @@ const SCOPE_COMMIT_HOOKS: &[(&str, &str)] = &[
         RETIRE,
     ),
     (
-        "instances:structuredClone(routeLocals)",
-        "instances:structuredClone(routeLocals),bindingVersions:bindingVersions.slice()",
+        "instances:new Map(Array.from(routeLocals,",
+        "bindingVersions:bindingVersions.slice(),instances:new Map(Array.from(routeLocals,",
     ),
     (
         "routeLocals=saved.instances;",
