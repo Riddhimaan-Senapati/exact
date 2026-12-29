@@ -7,10 +7,10 @@
 
 use crate::components::{router_read, ContextKey, SiteContexts};
 use crate::tags::{self, AttrTarget};
-use crate::values::{check_style_value, reads_scheme, scheme_colour};
+use crate::values::{check_style_value, reads_scheme, scheme_colour, style_syntax, StyleSyntax};
 use crate::{err, LowerError, Lowerer, Ref, Ty};
 use contract_syntax::inline::{is_popover, resolved_derives, subst_values};
-use contract_syntax::{Attr, Component, Expr, Node, Owner, Span, VisitSpans};
+use contract_syntax::{Attr, BinOp, Component, Expr, Node, Owner, Span, TemplatePart, VisitSpans};
 use contract_types::Scope;
 use exact_plan::SlotsId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +77,42 @@ fn same(a: &Attr, b: &Attr) -> bool {
 fn strings(value: &Expr, out: &mut Vec<Expr>) {
     for result in crate::components_frames::style_results(value) {
         out.extend(constant_string(result));
+    }
+}
+
+/// The strings that `value` can be, with each way that the choices inside a template can go.
+fn choices(value: &Expr, out: &mut Vec<Expr>) {
+    for result in crate::components_frames::style_results(value) {
+        match constant_string(result) {
+            Some(text) => out.push(text),
+            None => {
+                let texts = crate::shorthands::texts(result, &|_| None, &|_| false);
+                let texts = texts.into_iter().flatten();
+                out.extend(texts.map(|text| Expr::Str(text, result.span())));
+            }
+        }
+    }
+}
+
+/// The strings that `value` is composed of. Another part can be known only at run time.
+fn pieces(value: &Expr, out: &mut Vec<Expr>) {
+    for result in crate::components_frames::style_results(value) {
+        match result {
+            Expr::Str(..) => out.push(result.clone()),
+            Expr::Template(parts, span) => {
+                for part in parts {
+                    match part {
+                        TemplatePart::Text(text) => out.push(Expr::Str(text.clone(), *span)),
+                        TemplatePart::Expr(value) => pieces(value, out),
+                    }
+                }
+            }
+            Expr::Binary(BinOp::Add, left, right, _) => {
+                pieces(left, out);
+                pieces(right, out);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -478,7 +514,8 @@ impl<'a> Lowerer<'a> {
                     let mut supplied = false;
                     for value in inner.values_mut() {
                         let next = first(value);
-                        supplied |= !new_strings(value, &next).is_empty()
+                        supplied |= !new_strings(value, &next, strings).is_empty()
+                            || !new_strings(value, &next, pieces).is_empty()
                             || (reads_scheme(&next) && !reads_scheme(value));
                         *value = next;
                     }
@@ -493,7 +530,7 @@ impl<'a> Lowerer<'a> {
                 let folded = contract_syntax::state::state_of(&a.name)
                     .filter(|(state, _)| contract_syntax::state::folded(state));
                 let name = folded.map_or(a.name.as_str(), |(_, row)| row);
-                let Some(AttrTarget::Styles(rows)) = tags::attr(name) else {
+                let Some(target @ AttrTarget::Styles(rows)) = tags::attr(name) else {
                     continue;
                 };
                 let row = |value| Attr {
@@ -504,7 +541,18 @@ impl<'a> Lowerer<'a> {
                 if folded.is_none() {
                     scheme_colour(&row(given(&a.value)), rows)?;
                 }
-                for value in new_strings(&a.value, &first(&a.value)) {
+                let next = first(&a.value);
+                let motion = matches!(
+                    style_syntax(&target),
+                    StyleSyntax::Motion | StyleSyntax::Grid
+                );
+                if motion {
+                    for piece in new_strings(&a.value, &next, pieces) {
+                        self.check_tokens(&row(piece))?;
+                    }
+                }
+                let strings = if motion { choices } else { strings };
+                for value in new_strings(&a.value, &next, strings) {
                     let span = value.span();
                     let shapes = &self.types.shapes;
                     let given = row(value);
@@ -521,11 +569,11 @@ impl<'a> Lowerer<'a> {
     }
 }
 
-/// The strings that `next` can be and `written`, from which it is substituted, cannot.
-fn new_strings(written: &Expr, next: &Expr) -> Vec<Expr> {
+/// The strings that `of` finds in `next` and not in `written`, from which it is substituted.
+fn new_strings(written: &Expr, next: &Expr, of: fn(&Expr, &mut Vec<Expr>)) -> Vec<Expr> {
     let (mut before, mut after) = (Vec::new(), Vec::new());
-    strings(written, &mut before);
-    strings(next, &mut after);
+    of(written, &mut before);
+    of(next, &mut after);
     after.retain(|value| !before.contains(value));
     after
 }

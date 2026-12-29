@@ -498,7 +498,8 @@ pub(crate) fn shared_inputs<'a>(
 }
 
 /// Whether a box shorthand has one value for every side, whichever way its choices go. A string
-/// that the caller supplies can hold several, which only expansion splits.
+/// that the caller supplies can hold several, which only expansion splits. A number that is not
+/// constant must be the whole length: the web prints no other template at run time.
 fn one_side(
     value: &Expr,
     file: &contract_syntax::File,
@@ -519,11 +520,20 @@ fn one_side(
         return false;
     }
     let body = |name: &str| Some(&file.fns.iter().find(|f| f.name == name)?.body);
-    let texts = crate::shorthands::texts(&value, &body, &|e| e.is_some_and(number));
-    texts.is_some_and(|all| {
-        let one = |text: &String| sides::values(text).len() == 1 && !sides::elliptical(text);
-        all.iter().all(one)
-    })
+    let one = |text: &String| sides::values(text).len() == 1 && !sides::elliptical(text);
+    // `texts` spells a live number as `x`.
+    let length = |text: &String| {
+        let unit = text.strip_prefix('-').unwrap_or(text).strip_prefix('x');
+        unit.is_some_and(|unit| unit == "%" || unit.bytes().all(|b| b.is_ascii_alphabetic()))
+    };
+    let mut results = style_results(&value);
+    results.all(
+        |result| match crate::shorthands::texts(result, &body, &|_| false) {
+            Some(constant) => constant.iter().all(one),
+            None => crate::shorthands::texts(result, &body, &|e| e.is_some_and(number))
+                .is_some_and(|live| live.iter().all(length)),
+        },
+    )
 }
 
 /// Whether an element has a `transform`, whose rows depend on what its `transition` names.

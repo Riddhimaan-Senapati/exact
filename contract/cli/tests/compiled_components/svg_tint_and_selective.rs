@@ -769,7 +769,16 @@ fn a_shorthand_that_a_derive_supplies_shares_the_body_when_lowering_can_split_it
             "border-radius=t",
             false,
         ),
+        (
+            N,
+            "",
+            "border-radius=(on ? `${v}%` : \"calc(1ch + 2px)\")",
+            true,
+        ),
         (N, "", "padding=`${v}px 2px`", false),
+        // The web prints no other template with a live number.
+        (N, "", "padding=`calc(${v}rem + 1px)`", false),
+        (N, "", "padding=`1${v}px`", false),
         // A shared page stops at a padding below zero, and an expanded one ignores it.
         (("number", "-1", "2"), "", "padding=`${v}px`", false),
         (S, "", "padding=v", false),
@@ -946,12 +955,34 @@ fn a_call_with_a_key_supplies_motion_and_tracks() {
         (
             "duration.fast",
             svg,
-            Some(("lower-attr-value", "Write \"opacity 120ms\"")),
+            Some(("lower-attr-value", "Write \"120ms\"")),
         ),
         (
             "minmax(card-min, 1fr)",
             "column display=\"grid\" grid-template-columns=v\n      text \"x\"",
             Some(("lower-attr-value", "Write \"minmax(90px, 1fr)\"")),
+        ),
+        // A call can choose the part of a template that its component writes.
+        (r#"(wide ? "90ms" : "120ms")"#, svg, None),
+        (
+            r#"(wide ? "120ms" : "duration.fast")"#,
+            svg,
+            Some(("lower-attr-value", "Write \"120ms\"")),
+        ),
+        (
+            "duration.fast",
+            "column transition=`opacity ${v} linear ${wait}ms`\n      text \"x\"",
+            Some(("lower-attr-value", "Write \"120ms\"")),
+        ),
+        (
+            "minmax(card-min, 1fr)",
+            "column display=\"grid\" grid-template-columns=`${v} ${wait}px`\n      text \"x\"",
+            Some(("lower-attr-value", "Write \"minmax(90px, 1fr)\"")),
+        ),
+        (
+            r#"(wide ? "fade" : "nofade")"#,
+            "column animation=`${v} 1s`\n      text \"x\"",
+            Some(("lower-animation-name", "keyframes nofade")),
         ),
         // `transform` lowers to rows that depend on what the `transition` names.
         (
@@ -960,8 +991,16 @@ fn a_call_with_a_key_supplies_motion_and_tracks() {
             Some(("lower-component-key", "")),
         ),
     ] {
-        let one = format!("{one:?}");
-        let source = two_cards(("string", &one, &one), "", view);
+        let one = if one.starts_with('(') {
+            one.to_owned()
+        } else {
+            format!("{one:?}")
+        };
+        let source = two_cards(("string", &one, &one), "  state wait = 40\n", view).replacen(
+            "  view\n",
+            "  state wide = true\n  view\n",
+            1,
+        );
         let lower = |source: &str| {
             let mut file = parse_with_design(source, Some(design));
             file.names.vnext_mut().keep_keyed_calls = true;
@@ -991,6 +1030,48 @@ fn a_call_with_a_key_supplies_motion_and_tracks() {
             (keyed, _) => panic!("{one} {view}: {:?}", keyed.map(|_| ())),
         }
     }
+}
+
+/// A call with a key keeps its frame when a derive chooses how a box is placed or clipped.
+#[test]
+fn a_call_with_a_key_keeps_a_box_that_a_derive_chooses() {
+    let mut compared = 0;
+    for (row, yes, no) in [
+        ("position", "absolute", "relative"),
+        ("overflow-x", "scroll", "hidden"),
+        ("overflow-y", "hidden", "visible"),
+        ("display", "none", "flex"),
+    ] {
+        for word in [format!("{yes:?}"), format!("on ? {yes:?} : {no:?}")] {
+            let source = two_cards(
+                ("number", "1", "2"),
+                &format!("  derive word = {word}\n"),
+                &format!("column {row}=word\n      text \"x\""),
+            );
+            let lower = |source: &str| {
+                let mut file = parse_with_design(source, None);
+                file.names.vnext_mut().keep_keyed_calls = true;
+                lower_file(file)
+            };
+            let keyed = source
+                .replace("on=true)", "on=true) key=1")
+                .replace("on=false)", "on=false) key=2");
+            let keyed = lower(&keyed)
+                .0
+                .unwrap_or_else(|e| panic!("{row}={word}: {e}"));
+            assert_eq!(keyed.component_uses.len(), 2, "{row}={word}");
+            // The core that these tests boot refuses to compute some of these rows.
+            if let Ok(keyed) = boot(keyed) {
+                compared += 1;
+                assert_eq!(
+                    snap_tree(&keyed),
+                    snap_tree(&boot(lower(&source).1.unwrap()).unwrap()),
+                    "{row}={word}"
+                );
+            }
+        }
+    }
+    assert!(compared > 0);
 }
 
 #[test]
