@@ -6,12 +6,14 @@ pub(super) fn lower_ops(
     code: Code,
     ops: &[exact_plan::bytecode::Instruction],
     calls: &[fns::Call],
-    mut locals: Vec<Entry>,
+    locals: Vec<Entry>,
     scope: &Scope,
     mut errors: Option<&mut Vec<CollectedError>>,
     traps: &mut bool,
     mut navigation: Option<&mut Navigation<'_>>,
 ) -> Checked<Entry> {
+    use std::rc::Rc;
+    let mut locals = Rc::new(locals);
     let mut stack = Vec::<Entry>::new();
     let mut send_key = None;
     let mut choices: Vec<(Entry, _, _, _, _)> = vec![];
@@ -26,7 +28,7 @@ pub(super) fn lower_ops(
         statements: String,
         prefix: usize,
         stack: Vec<Entry>,
-        locals: Vec<Entry>,
+        locals: Rc<Vec<Entry>>,
     }
     let mut joins: Vec<Join> = vec![];
     // Open callbacks remember the caller's stack and the start of their statements.
@@ -79,15 +81,17 @@ pub(super) fn lower_ops(
                     let mut yes_statements = join.statements;
                     let pure = yes_statements.is_empty() && no_statements.is_empty();
                     let staged = ordered && !pure;
-                    for (prefix, values, saved) in [
-                        ("l", &mut locals[..], join.locals),
-                        ("b", &mut stack[..base], join.stack),
-                    ] {
+                    let mut merge = |prefix: &str, values: &mut [Entry], saved: &[Entry]| {
                         let name = || format!("{prefix}{}_", i.pc);
                         let arms =
                             staged.then(|| (&mut yes_statements, &mut no_statements, name()));
-                        merge_entries(values, saved, &condition, arms, scope)?;
+                        merge_entries(values, saved, &condition, arms, scope)
+                    };
+                    // Both arms inherit the same locals until one binds or drops a name.
+                    if !Rc::ptr_eq(&locals, &join.locals) {
+                        merge("l", Rc::make_mut(&mut locals).as_mut_slice(), &join.locals)?;
                     }
+                    merge("b", &mut stack[..base], &join.stack)?;
                     let statement_branch = join.value.is_none();
                     match join.value {
                         Some(mut yes) => {
@@ -154,7 +158,7 @@ pub(super) fn lower_ops(
                     let item = &locals[at];
                     let style_type = if filter { item } else { &body }.style_type;
                     let empty = item.empty || filter && body.value == Some(Value::Bool(false));
-                    locals.truncate(at);
+                    Rc::make_mut(&mut locals).truncate(at);
                     stack = caller;
                     let result = if !scope.page
                         && statements.len() == start
@@ -232,11 +236,11 @@ pub(super) fn lower_ops(
                             value.js = name;
                         }
                     }
-                    locals.push(value);
+                    Rc::make_mut(&mut locals).push(value);
                     None
                 }
                 Opcode::DropLocal => {
-                    let local = locals.pop().ok_or("resource local")?;
+                    let local = Rc::make_mut(&mut locals).pop().ok_or("resource local")?;
                     if let Some((argument, start)) = local.binding {
                         if let Some(body) = stack.last_mut() {
                             body.js = format!("(({})=>{})({argument})", local.js, body.js);
@@ -363,12 +367,12 @@ pub(super) fn lower_ops(
                         format!("{list}.map(")
                     };
                     let at = locals.len();
-                    locals.push(Entry {
+                    Rc::make_mut(&mut locals).push(Entry {
                         style_type: source.style_type,
                         empty: source.empty,
                         ..entry(format!("a{at}"), false)
                     });
-                    locals.push(Entry {
+                    Rc::make_mut(&mut locals).push(Entry {
                         style_type: Some(StyleType::Number),
                         ..entry(format!("a{}", at + 1), true)
                     });

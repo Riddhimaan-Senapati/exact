@@ -96,3 +96,34 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn one_arm_can_replace_an_inherited_local() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder};
+
+    let mut builder = PlanBuilder::new(0, 1);
+    let mut code = Asm::new();
+    let keep = code.label();
+    let read = code.label();
+    code.number(1.)
+        .bind_local()
+        .bool(true)
+        .jump_if_false(keep)
+        .drop_local()
+        .number(2.)
+        .bind_local()
+        .number(3.)
+        .jump(read)
+        .place(keep)
+        .number(4.)
+        .place(read)
+        .op(Opcode::Pop, &[])
+        .load_local(0)
+        .drop_local();
+    let code = builder.code(code);
+    let plan = builder.finish().unwrap();
+    assert_eq!(
+        crate::expr::expr(&Plan::new(&plan), code).unwrap(),
+        "(true?2:1)"
+    );
+}

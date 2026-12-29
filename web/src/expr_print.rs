@@ -147,7 +147,7 @@ pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> S
 
 pub(super) fn merge_entries(
     no: &mut [Entry],
-    yes: Vec<Entry>,
+    yes: &[Entry],
     test: &Condition,
     mut arms: Option<(&mut String, &mut String, String)>,
     scope: &super::Scope,
@@ -160,7 +160,7 @@ pub(super) fn merge_entries(
     }
     for (index, (no, yes)) in no.iter_mut().zip(yes).enumerate() {
         no.needs_resource_projection |= yes.needs_resource_projection;
-        let (yes_js, no_js) = (source(&yes), source(no));
+        let (yes_js, no_js) = (source(yes), source(no));
         if yes_js != no_js {
             scope.spend(test.printed_len() + yes_js.len() + no_js.len())?;
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
