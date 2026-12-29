@@ -209,7 +209,7 @@ impl Modules {
         let reached = contract::reached_module_slices(plan);
         let mut loaders = BTreeMap::new();
         let mut local_grants = BTreeSet::new();
-        // The folders whose WebAssembly and worker the page's policy admits.
+        // The files and folders whose WebAssembly and worker the page's policy admits.
         let mut in_rust = Vec::new();
         let mut configs = BTreeMap::new();
         let mut modules = Self::default();
@@ -499,11 +499,12 @@ impl Modules {
                 .map_err(|e| Refused::build(e, |e| format!("app.ts [{}]: {e}", e.code())))?;
                 if files.contains_key("exact-rust.wasm") {
                     modules.workers.verified = true;
-                    // The page's policy admits the worker of the Rust sources, not one that
-                    // app.ts starts from an address.
+                    in_rust.push(format!("{APP_FILES}exact-rust.wasm"));
+                    // The entry starts the worker of the Rust sources. The policy refuses one that
+                    // the app starts from an address, there or in another file.
                     let index = String::from_utf8_lossy(&files["index.mjs"]);
                     if index.matches("Worker").count() == 1 {
-                        in_rust.push(APP_FILES.to_owned());
+                        in_rust.push(format!("{APP_FILES}index.mjs"));
                     }
                 }
                 for (name, bytes) in files {
@@ -626,7 +627,7 @@ impl Modules {
             let page = path.starts_with("exact-pkg/local/") && !split::generated(path)
                 || providers.contains(path)
                 || path.starts_with(APP_FILES) && loaders.contains_key("app");
-            let verified = in_rust.iter().any(|folder| path.starts_with(folder));
+            let verified = in_rust.iter().any(|at| path.starts_with(at));
             page && beyond_policy(
                 path,
                 js,

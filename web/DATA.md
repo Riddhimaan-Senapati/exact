@@ -129,7 +129,7 @@ The web import supports file uploads and returns a browser `Response`. It sends 
 
 #### Send the parts from Rust
 
-A [Rust data crate](../docs/site/pages/rust-data.md) can answer sources in the same app. Keep `"modules": ["app-sources"]` in `app.json`, name the crate with `"rust": {"module": {"package": "upload-logic"}}` and put it in `logic/`. The sources that `app.ts` exports by name stay in TypeScript, and the crate answers the others. The build refuses `export *` in `app.ts` then, because it hides the names. The build compiles it to a WebAssembly module. The page loads it at the first call to a Rust source and runs it in a worker, so a slow source leaves the page responsive.
+A [Rust data crate](../docs/site/pages/rust-data.md) can answer sources in the same app. Keep `"modules": ["app-sources"]` in `app.json`, name the crate with `"rust": {"module": {"package": "upload-logic"}}` and put it in `logic/`. The sources that `app.ts` exports by name stay in TypeScript, and the crate answers the others. The build refuses `export *` in `app.ts` then, because it hides the names. It compiles the crate to a WebAssembly module. The page loads it at the first call to a Rust source and runs it in a worker, so a slow source leaves the page responsive.
 
 `app.ts` keeps `pickFiles`, which needs the browser, and the `grants` for both languages:
 
@@ -200,13 +200,13 @@ impl DataSource for Upload {
 exact_logic_abi::export!(Upload, Upload);
 ```
 
-Declare it in Contract as you would a TypeScript source: `mutation sent as shape number`, then `send sent = sendPart(path, start, end)`. The checks, the redirects and the retry are those of the TypeScript sender above. A refused range or path reaches `parse` as `Outcome::Failed`, and nothing is sent.
+Declare it in Contract as you would a TypeScript source: `mutation sent as shape number`, then `send sent = sendPart(path, start, end)`. The checks, the redirects and the retry are those of the TypeScript sender above. A path without a grant or a range past the end of the file reaches `parse` as `Outcome::Failed`. A range that ends before it starts or a path outside `app:/` fails the call before `parse`. Neither sends anything.
 
 - **Use the compiler of the clone.** Run `cp ../exact/rust-toolchain.toml .` in the app folder. It also names the `wasm32-unknown-unknown` target, which the build needs. The build runs `cargo` in `logic/`. The code can be in that crate, as here, or in one that it depends on, as in [live queries](../docs/site/pages/rust-data.md#live-queries).
-- **A Rust source can answer at once or ask for an ordinary HTTP request.** `Request::get` and a body in memory work too. A stream, a WebSocket, a long poll, storage, a kept secret, a preload and an upload's progress fail with a message that names them.
+- **A Rust source can answer at once or ask for an ordinary HTTP request.** `Request::get` and a body in memory work too. `CacheMode::OnlyIfCached` finds replies from the page's own origin. A stream, a WebSocket, a long poll, storage, a kept secret, a preload and an upload's progress fail with a message that names them.
 - **Requests go out one at a time** in the order that they were asked. To send parts side by side, set `request.http` to `HttpScheduling::Independent` with the largest reply to accept, from 1 byte to 64 MiB.
 - **A reply holds up to 16 MiB,** less its headers and the source's arguments. A larger one reaches `parse` as `Outcome::Failed`.
-- **Exact calls `activate`, `answer` and `parse`,** one call at a time. It does not call `bind` or `grants`. The source keeps its fields until the page reloads.
+- **Exact calls `activate`, `answer` and `parse`,** one call at a time. It never calls `bind`. It calls `grants` before `answer` and `parse`, but the page takes its permissions from `app.ts`. The source keeps its fields until the page reloads.
 - **A panic ends the module,** and so does an error from `activate` or a call that takes 60 seconds while the page shows. That call and the later ones fail until the page reloads. Return a `DataError` for a problem that the app can recover from.
 - **The crate gets no browser functions** and at most 256 MiB of memory. The build refuses a module that imports anything, so turn off a dependency's `js` feature.
 - **Test it with `exact test web`.** `exact test` runs without a page and needs every source in `app.ts`.

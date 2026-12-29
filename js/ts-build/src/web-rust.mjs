@@ -1,6 +1,6 @@
 // Calls the app's Rust sources in a worker and makes the HTTP requests they return. A slow source
 // leaves the page responsive (LLP 1177.023 D1). The bytes of a call are those of `logic/abi/src/lib.rs`.
-import { checkHeaders, checkOrigin, filePart, send } from './__exact_http.mjs';
+import { checkOrigin, fetch as sendFile } from './__exact_http.mjs';
 
 const ABI = 12;
 const MAX_MESSAGE = 16 * 1024 * 1024;
@@ -44,8 +44,8 @@ class Writer {
       for (const [name, field] of type[1]) this.value(field, value[name]);
     }
   }
-  finish() {
-    if (this.size > MAX_MESSAGE) throw new RangeError('A call to a Rust source holds at most 16 MiB');
+  finish(spare = 0) {
+    if (this.size + spare > MAX_MESSAGE) throw new RangeError('A call to a Rust source holds at most 16 MiB');
     const bytes = new Uint8Array(this.size);
     let at = 0;
     for (const chunk of this.chunks) { bytes.set(chunk, at); at += chunk.length; }
@@ -114,7 +114,10 @@ function ask(message) {
     reject = refuse;
     worker.onmessage = ({data}) => data.ended === undefined ? resolve(data.output) : stop(data.ended);
     worker.postMessage(message, [message.buffer ?? message]);
-  }).finally(() => clearInterval(clock));
+  }).finally(() => {
+    clearInterval(clock);
+    reject = undefined;
+  });
 }
 
 function dispatch(input) {
@@ -130,7 +133,10 @@ async function open() {
   /*login*/__exactLogin.signal.throwIfAborted();/*login*/
   const text = URL.createObjectURL(new Blob([__EXACT_RUST_WORKER__], {type: 'text/javascript'}));
   try { worker = new Worker(text); } finally { URL.revokeObjectURL(text); }
-  worker.onerror = event => stop(event.message || 'its worker cannot start');
+  worker.onerror = event => {
+    event.preventDefault();
+    stop(event.message || 'its worker cannot start');
+  };
   /*login*/__exactLogin.signal.addEventListener('abort', () => stop('the person signed out'), {once: true});/*login*/
   try {
     if (await dispatch(bytes) !== ABI) throw new Error('build the crate with the Exact release that publishes it');
@@ -143,6 +149,8 @@ async function open() {
     throw stopped;
   }
 }
+
+const cannot = work => new Error('The web cannot run ' + work + ' for a Rust source');
 
 /** The value of a reply, or the request that it asks for. */
 function answer(bytes, kind, type) {
@@ -170,9 +178,7 @@ function answer(bytes, kind, type) {
     if (reply.u8()) request.file.end = reply.u64();
     tag = reply.u8();
   }
-  if (tag !== 1 && tag !== 6) {
-    throw new Error('The web cannot run ' + (OTHER_WORK[tag] ?? 'this work') + ' for a Rust source');
-  }
+  if (tag !== 1 && tag !== 6) throw cannot(OTHER_WORK[tag] ?? 'this work');
   request.ordered = tag === 1;
   request.limit = request.ordered ? MAX_MESSAGE : reply.u32();
   if (request.limit === 0 || request.limit > 64 * 1024 * 1024) {
@@ -184,48 +190,75 @@ function answer(bytes, kind, type) {
   request.url = reply.string();
   request.headers = Array.from({length: reply.u32()}, () => [reply.string(), reply.string()]);
   request.body = reply.bytes();
+  // An ordered stream has the tag of an ordinary request and adds the names of its protocols.
+  if (reply.at < bytes.length) throw cannot(OTHER_WORK[9]);
+  if (request.url === 'exact-native:') throw cannot('a native call');
+  if (request.url === 'exact-process:') throw cannot('a process');
   return {request};
 }
 
+/** The bytes of the reply, or nothing when it has more than `limit`. */
 async function readBody(response, limit) {
   const chunks = [], reader = response.body?.getReader();
   let size = 0;
-  while (reader) {
-    const {done, value} = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > limit) {
-      reader.cancel().catch(() => {});
-      throw Object.assign(new RangeError(`The reply is larger than ${limit} bytes`), {refused: true});
-    }
+  while (size <= limit) {
+    const {done, value} = await reader?.read() ?? {done: true};
+    if (done) return new Uint8Array(await new Blob(chunks).arrayBuffer());
     chunks.push(value);
+    size += value.length;
   }
-  return new Uint8Array(await new Blob(chunks).arrayBuffer());
+  reader?.cancel().catch(() => {});
+}
+
+async function sendBytes(url, {method, headers, body}, send) {
+  const target = new URL(url, location.href);
+  checkOrigin(target);
+  const fields = new Headers(headers);
+  if (fields.has('content-length')) throw new TypeError('The browser sets Content-Length');
+  const response = await send(target, {
+    method, headers: fields, body: body.length ? body : undefined, credentials: 'omit',
+    /*login*/signal: __exactLogin.signal,/*login*/
+  });
+  checkOrigin(new URL(response.url));
+  return response;
 }
 
 /** Make the request and return its outcome, encoded for the next call, which has `room` for it. */
 async function perform({method, url, headers, body, file, cache, limit}, room) {
+  const NETWORK = 1, REFUSED = 2, NOT_FOUND = 10, LENGTH = 4;
   let outcome = new Writer();
-  let sent = false;
+  let failure = REFUSED;
+  const send = async (target, init) => {
+    failure = NETWORK;
+    // Fetch takes `only-if-cached` in this mode alone.
+    const mode = cache === 'only-if-cached' ? 'same-origin' : undefined;
+    const response = await globalThis.fetch(target, {...init, cache, mode});
+    failure = REFUSED;
+    return response;
+  };
   try {
-    const target = checkOrigin(new URL(url, location.href));
-    const init = {method, headers: checkHeaders(headers), cache};
-    if (file) init.body = await filePart(method, file);
-    else if (body.length) init.body = body;
-    sent = true;
-    const response = await send(target, init);
+    const response = file ? await sendFile(url, {method, headers, exactBodyFrom: file}, send)
+      : await sendBytes(url, {method, headers, body}, send);
     outcome.u8(0);
     outcome.number('Uint16', 2, response.status);
     const fields = [...response.headers];
     outcome.u32(fields.length);
     for (const field of fields) field.forEach(text => outcome.string(text));
-    const LENGTH = 4;
-    outcome.bytes(await readBody(response, Math.min(limit, room - outcome.size - LENGTH)));
+    const most = Math.min(limit, room - outcome.size - LENGTH);
+    failure = NETWORK;
+    const bytes = await readBody(response, most);
+    failure = REFUSED;
+    if (!bytes) {
+      throw new RangeError(most < 0 ? 'No room is left for the reply' : `The reply is larger than ${most} bytes`);
+    }
+    outcome.bytes(bytes);
   } catch (error) {
     outcome = new Writer();
-    const NETWORK = 1, REFUSED = 2, NOT_FOUND = 10;
-    outcome.u8(error.name === 'NotFoundError' ? NOT_FOUND : sent && !error.refused ? NETWORK : REFUSED);
-    outcome.string(String(error.message ?? error));
+    outcome.u8(error.name === 'NotFoundError' ? NOT_FOUND : failure);
+    // A message that is too long ends after the last character that fits.
+    const message = String(error.message ?? error);
+    const text = new Uint8Array(Math.min(3 * message.length, room - 1 - LENGTH));
+    outcome.bytes(text.subarray(0, encoder.encodeInto(message, text).written));
   }
   /*login*/__exactLogin.signal.throwIfAborted();/*login*/
   return outcome.finish();
@@ -235,6 +268,7 @@ async function perform({method, url, headers, body, file, cache, limit}, room) {
 let lane = Promise.resolve();
 
 export async function run(source, args) {
+  /*login*/__exactLogin.signal.throwIfAborted();/*login*/
   const [params, type] = sources[source];
   const call = new Writer();
   call.string(source);
@@ -243,15 +277,15 @@ export async function run(source, args) {
   params.forEach((param, i) => call.value(param, args[i]));
   // The module gets no target and no secrets.
   call.raw(new Uint8Array(9));
-  const asked = call.finish();
+  // A call adds ten bytes to its question and the outcome. A failure without a message takes five.
+  const asked = call.finish(15);
+  const room = MAX_MESSAGE - asked.length - 10;
   const loading = opening ??= open();
   await loading.catch(error => {
     // A failed download is made again.
     if (opening === loading && !stopped) opening = undefined;
     throw error;
   });
-  // A call holds ten more bytes than its question and the outcome.
-  const room = MAX_MESSAGE - asked.length - 10;
   for (let outcome; ;) {
     const input = new Writer();
     input.u32(ABI);

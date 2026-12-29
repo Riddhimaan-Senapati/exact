@@ -459,6 +459,15 @@ fn web_uploads_follow_runtime_http_imports() {
             .to_string();
         assert!(error.contains("exact HTTP origin"), "{error}");
     }
+    // Beside the file store, the sender is the one function that calls the browser's `fetch`.
+    let functions = |import: &str, used: &str| {
+        let code = format!("{import}\nObject.assign(globalThis, {{ used: [{used}] }});");
+        let files = bundle("org.exact.test", &code, "net.fetch self").unwrap();
+        let text = std::str::from_utf8(&files["index.mjs"]).unwrap();
+        text.matches("async function").count()
+    };
+    let store = functions("", "import.meta.storage");
+    assert_eq!(functions(http, "import.meta.storage, fetch"), store + 1);
     let typed = "import type { fetch } from 'exact:http'";
     assert_eq!(bundle("", typed, wildcard).unwrap(), plain);
 }

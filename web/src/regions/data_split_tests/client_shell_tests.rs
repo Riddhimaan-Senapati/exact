@@ -307,12 +307,16 @@ fn a_client_shell_splits_beside_rust_sources() {
     let manifest = "[workspace]\n[package]\nname = \"answers\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"cdylib\"]\n";
     std::fs::write(logic.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(logic.join("src/lib.rs"), "").unwrap();
+    let helper = "export const start = () => new Worker('/own.js');";
+    std::fs::write(app.path().join("helper.ts"), helper).unwrap();
     for (code, whole) in [
         ("export {}", false),
         (
             "export const own = new Worker('/own.js'); own.onerror = null;",
             true,
         ),
+        // The bundler puts the helper in a file of its own.
+        ("export const own = () => import('./helper')", true),
     ] {
         std::fs::write(app.path().join("app.ts"), code).unwrap();
         let dir = app.path().to_str().unwrap();

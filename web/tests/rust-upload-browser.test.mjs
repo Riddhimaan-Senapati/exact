@@ -222,12 +222,16 @@ test('a Rust source sends a range of a picked file', async () => {
 const FULL = 16 * 1024 * 1024;
 const WORK = {
   get: ['get().independent_http(9)', '200 9', true],
+  cached: ['Request::get("/get").cache(exact_data_seam::CacheMode::OnlyIfCached)', '200 9', false],
   post: ['post()', '200 9', true],
   long: ['get().independent_http(8)', 'Refused: The reply is larger than 8 bytes', true],
   full: ['get()', 'Refused: The reply is larger than 167', true],
   none: ['get().independent_http(0)', 'from 1 byte to 64 MiB', false],
   far: ['Request::post_json("/far", "").body_from("app:/data/clip").body_range((1 << 53) + 1, None)', 'start must be a whole number', false],
   stream: ['{ let mut request = get().independent_http(9); request.stream = true; request }', 'cannot run a stream', false],
+  ordered: ['{ let mut request = get(); request.stream = true; request }', 'cannot run a stream', false],
+  native: ['Request::native(vec![])', 'cannot run a native call', false],
+  process: ['Request::process(vec![], false, 100)', 'cannot run a process', false],
   socket: ['Request::socket("wss://example.com/")', 'cannot run a WebSocket', false],
   storage: ['Request::storage(vec![1])', 'cannot run storage', false],
   topic: ['{ store.observe_topic("news"); get() }', 'cannot watch a topic', false],
@@ -267,11 +271,13 @@ impl DataSource for Work {
         Err(DataError::UnknownSource(source.into()))
     }
     fn answer(&mut self, store: &mut Store, _: &str, args: &[Value]) -> Result<Answer, DataError> {
-        let kind = args[0].as_str().unwrap();
+        let kind = args[0].as_str().unwrap().trim_end();
         let get = || Request::get(&format!("/{kind}"));
         let post = || Request::post_json(&format!("/{kind}"), "{}");
         Ok(Answer::Later(match kind {
 ${Object.entries(WORK).map(([kind, [request]]) => `            "${kind}" => ${request},`).join('\n')}
+            "bare" | "body" => get(),
+            "error" => Request::get(&format!("https://{}.example.com", "x".repeat(60))),
             _ => unreachable!(),
         }))
     }
@@ -300,7 +306,8 @@ test('a Rust source makes other HTTP requests, and the page names the work it ca
         await Bun.sleep(300);
         open[kind]--;
       }
-      return new Response(new Uint8Array(kind === 'full' ? FULL : 9));
+      const headers = kind === 'get' ? {'cache-control': 'max-age=600'} : {'x-large': 'x'.repeat(200)};
+      return new Response(kind === 'bare' ? null : new Uint8Array(kind === 'full' ? FULL : 9), {headers});
     });
     try {
       const page = await browser.newPage();
@@ -317,6 +324,21 @@ test('a Rust source makes other HTTP requests, and the page names the work it ca
         expect(received).toEqual(sent);
       }
       expect(most).toEqual({lane: 1, apart: 2});
+
+      // The first size leaves 73 bytes for an outcome, and the second leaves too few for any.
+      const [entry] = new Bun.Glob('exact-app-modules/*/index.mjs').scanSync(published.site);
+      const told = await page.evaluate(async ([entry, sizes]) => {
+        const {tell} = await import('/' + entry);
+        const told = [];
+        for (const [kind, size] of sizes) told.push(await tell(kind.padEnd(size)).catch(String));
+        return told;
+      }, [entry, [['bare', FULL - 110], ['body', FULL - 110], ['error', FULL - 110], ['post', FULL - 41]]]);
+      expect(told).toEqual([
+        'Refused: No room is left for the reply', 'Refused: No room is left for the reply',
+        'Refused: ' + ('Grant net.fetch for https://' + 'x'.repeat(60)).slice(0, 68),
+        'RangeError: A call to a Rust source holds at most 16 MiB',
+      ]);
+      expect(received).toEqual([...sent, ['bare', 'GET', ''], ['body', 'GET', '']]);
     } finally {
       server.stop(true);
     }
@@ -340,6 +362,22 @@ test('a Rust module that cannot start leaves no worker', async () => {
       }
       expect(workers.length).toBe(1);
       if (page.workers().length) await workers[0].waitForEvent('close');
+
+      // The page answers for the error of a worker whose script fails.
+      const [entry] = new Bun.Glob('exact-app-modules/*/index.mjs').scanSync(published.site);
+      const failed = await page.evaluate(async entry => {
+        let fault;
+        window.Worker = class extends Worker {
+          constructor() {
+            super(URL.createObjectURL(new Blob(["throw Error('no script')"])));
+            this.addEventListener('error', event => { fault = event; });
+          }
+        };
+        const {tell} = await import('/' + entry + '?script');
+        const told = await Promise.all(['get', 'post'].map(kind => tell(kind).catch(error => error.message)));
+        return [fault.defaultPrevented, ...told.map(text => text.includes('no script'))];
+      }, entry);
+      expect(failed).toEqual([true, true, true]);
     } finally {
       server.stop(true);
     }

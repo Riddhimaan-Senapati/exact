@@ -300,13 +300,14 @@ pub fn bundle_app_sources(
             return Err(bundle_error(format!("Set app.id before using {feature}")));
         }
         let database = serde_json::json!(format!("exact:app-files:{app_id}")).to_string();
-        let for_login = |source: &str| {
+        let select = |source: &str, mark: &str, keep: bool| {
             source
-                .split("/*login*/")
+                .split(mark)
                 .enumerate()
-                .filter_map(|(i, part)| (account || i % 2 == 0).then_some(part))
+                .filter_map(|(i, part)| (keep || i % 2 == 0).then_some(part))
                 .collect::<String>()
         };
+        let for_login = |source: &str| select(source, "/*login*/", account);
         let source = for_login(include_str!("web-storage.mjs"))
             .replace("__EXACT_DATABASE_NAME__", &database);
         fs::write(stage.join("__exact_storage.mjs"), source)?;
@@ -314,7 +315,8 @@ pub fn bundle_app_sources(
             bundler.arg("--inject:./__exact_storage.mjs");
         }
         if http {
-            let source = for_login(include_str!("web-http.mjs")).replace(
+            let source = for_login(include_str!("web-http.mjs"));
+            let source = select(&source, "/*rust*/", module.is_some()).replace(
                 "__EXACT_UPLOAD_GRANTS__",
                 &upload_grants(&stage)?.to_string(),
             );
