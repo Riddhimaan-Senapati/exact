@@ -31,7 +31,56 @@ fn displaced_empty_scroller(
 }
 
 impl Pieces<'_, '_> {
-    pub(super) fn supported_percentage(&self, frag: &Fragment, parent: NodeKey) -> bool {
+    pub(super) fn check_unforced_cut(
+        &self,
+        frag: &Fragment,
+        style: &BoxStyle,
+        parent: NodeKey,
+        bounds: std::ops::Range<U>,
+    ) -> Result<(), LayoutRefusal> {
+        if style.display == Display::Flex
+            && !self.ctx.tree.text(frag.node).is_empty()
+            && !self.empty_flex_tail(frag, parent)
+            && !self.shares_line_cut(frag, style)
+        {
+            return Err(refuse("anonymous flex paragraph across a column break"));
+        }
+        if !positioned(style)
+            && style.size[1].is_percentage_in(self.ctx.tree.calc_table())
+            && !self.supported_percentage(frag, parent)
+        {
+            return Err(refuse("percentage block size across a column break"));
+        }
+        let Some(at) = self
+            .stop_at
+            .filter(|at| at.owner == frag.node && frag.lines.is_some())
+        else {
+            return Ok(());
+        };
+        let normal = self.ctx.tree.text_style(frag.node).white_space == WhiteSpace::Normal;
+        if at.ordinal == 0 {
+            if self.stop == Some(bounds.start) && bounds.start > self.start && normal
+                || self.stop.is_some_and(|stop| stop >= self.end)
+                || style.size[1] != LengthValue::Auto
+            {
+                return Err(refuse("column break before the first paragraph line"));
+            }
+        } else if at.ordinal != u32::MAX && normal {
+            if style.size[1] != LengthValue::Auto {
+                return Err(refuse(
+                    "line break within a paragraph of independent block size",
+                ));
+            }
+            if bounds.end <= self.end {
+                return Err(refuse(
+                    "interior line break in a paragraph that fits the column",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn supported_percentage(&self, frag: &Fragment, parent: NodeKey) -> bool {
         if parent != self.ctx.node {
             return false;
         }
@@ -79,7 +128,7 @@ impl Pieces<'_, '_> {
 
     /// A block-end opportunity is past the last line or child. The
     /// single-item flex box has no parallel row to divide independently.
-    pub(super) fn empty_flex_tail(&self, frag: &Fragment, parent: NodeKey) -> bool {
+    fn empty_flex_tail(&self, frag: &Fragment, parent: NodeKey) -> bool {
         self.purpose == CutPurpose::PlaceDefiniteSequential
             && parent == self.ctx.node
             && frag.children.len() == 1
@@ -89,7 +138,7 @@ impl Pieces<'_, '_> {
             })
     }
 
-    pub(super) fn shares_line_cut(&self, frag: &Fragment, style: &BoxStyle) -> bool {
+    fn shares_line_cut(&self, frag: &Fragment, style: &BoxStyle) -> bool {
         if style.flex_direction != FlexDirection::Column
             || style.size[1] != LengthValue::Auto
             || !self.stop_perfect

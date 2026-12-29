@@ -393,48 +393,7 @@ impl Pieces<'_, '_> {
             return Err(refuse("a cloned box decoration across a column boundary"));
         }
         if self.purpose.placing() && continues && !self.stop_forced {
-            if style.display == Display::Flex
-                && !self.ctx.tree.text(frag.node).is_empty()
-                && !self.empty_flex_tail(&frag, parent)
-                && !self.shares_line_cut(&frag, style)
-            {
-                return Err(refuse("anonymous flex paragraph across a column break"));
-            }
-            if !absolute
-                && style.size[1].is_percentage_in(self.ctx.tree.calc_table())
-                && !self.supported_percentage(&frag, parent)
-            {
-                return Err(refuse("percentage block size across a column break"));
-            }
-            if frag.lines.is_some()
-                && self.ctx.tree.text_style(frag.node).white_space == WhiteSpace::Normal
-                && self.stop_at.is_some_and(|at| {
-                    at.owner == frag.node && at.ordinal > 0 && at.ordinal != u32::MAX
-                })
-            {
-                if style.size[1] != LengthValue::Auto {
-                    return Err(refuse(
-                        "line break within a paragraph of independent block size",
-                    ));
-                }
-                if bottom <= self.end {
-                    return Err(refuse(
-                        "interior line break in a paragraph that fits the column",
-                    ));
-                }
-            }
-            if frag.lines.is_some()
-                && (self.stop == Some(top)
-                    && top > self.start
-                    && self.ctx.tree.text_style(frag.node).white_space == WhiteSpace::Normal
-                    || self.stop.is_some_and(|stop| stop >= self.end)
-                    || style.size[1] != LengthValue::Auto)
-                && self
-                    .stop_at
-                    .is_some_and(|at| at.owner == frag.node && at.ordinal == 0)
-            {
-                return Err(refuse("column break before the first paragraph line"));
-            }
+            self.check_unforced_cut(&frag, style, parent, top..bottom)?;
         }
         // Recursive cuts insert fragments, so release the arena borrow first.
         let piece = (*frag).clone();
