@@ -1056,6 +1056,24 @@ fn capped_pieces(wrapper: BoxStyle, children: &[f32]) -> Vec<(f64, f64, usize)> 
 }
 
 #[test]
+fn an_empty_child_leaves_the_minimum_height_to_divide() {
+    let mut wrapper = block(None);
+    wrapper.min_size[1] = LengthValue::Px(1.);
+    assert_eq!(
+        balanced_pieces(2, wrapper, [0.; 3], &[0.], [10., 0.]),
+        (10.5, vec![(0., 10., 0.5, 1), (60., 0., 0.5, 0)])
+    );
+}
+
+#[test]
+fn an_empty_child_moves_with_the_only_decorated_edge() {
+    let mut wrapper = block(Some(0.));
+    wrapper.margin[0] = LengthValue::Px(35.);
+    wrapper.padding[2] = LengthValue::Px(10.);
+    assert_eq!(capped_pieces(wrapper, &[0.]), [(10., 10., 1)]);
+}
+
+#[test]
 fn capped_columns_account_for_the_size_of_each_indivisible_child() {
     for (height, padding, children, expected) in [
         (70., 10., &[90., 10.][..], &[(80., 10., 1), (0., 0., 1)][..]),

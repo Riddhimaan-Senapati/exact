@@ -106,8 +106,8 @@ impl ConstrainedBlock {
         let margin = outer.offset.y - origin;
         let edge = block.padding.top + block.border.top;
         let decoration = block.padding.bottom + block.border.bottom;
-        let fixed = !style.size[1].is_auto();
-        let size = if fixed {
+        let specified = !style.size[1].is_auto();
+        let size = if specified {
             style.size[1]
         } else if style.min_size[1].is_auto() {
             LengthValue::Px(0.)
@@ -117,7 +117,7 @@ impl ConstrainedBlock {
         let Some(length) = resolve_length(size, None, ctx.tree.calc_table())? else {
             return Ok(None);
         };
-        let bound = if fixed {
+        let bound = if specified {
             block.size.height
         } else {
             style.box_sizing.border_size(length, edge + decoration)
@@ -154,7 +154,10 @@ impl ConstrainedBlock {
             return Ok(None);
         }
         let last_end = outer.offset.y + end;
-        let collapsed = !fixed && decoration == Z && bound <= end;
+        let collapsed = !specified && decoration == Z && bound <= end;
+        // With no content extent the minimum alone fixes the border box.
+        let empty = first.end == margin && second_end.is_none() && after == Z;
+        let fixed = specified || empty && bound > decoration;
         Ok(Some(Self {
             node: block.node,
             outer: *outer,
@@ -202,7 +205,11 @@ impl ConstrainedBlock {
         let start = self.outer.offset.y;
         let margin = start - from.start;
         let block = ctx.arena.borrow(self.outer.fragment);
-        let edge = block.padding.top + block.border.top;
+        let edge = if block.size.height == self.decoration && self.last_end - from.start <= limit {
+            self.decoration
+        } else {
+            block.padding.top + block.border.top
+        };
         let fits = margin + edge <= limit && (margin < limit || block.size.height == Z);
         if margin <= Z || fits {
             return None;
