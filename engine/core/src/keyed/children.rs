@@ -49,6 +49,53 @@ fn cut(index: u32, remove: u32) -> SpliceEdit {
         insert: Vec::new(),
     }
 }
+// Batches for the same parent must reach the composer in journal order.
+// A large mount usually varies in only the low bytes of the slot number.
+fn parent_order(batches: &[SpliceBatch]) -> Result<Vec<(u64, usize)>, CoreFault> {
+    let mut order = Vec::new();
+    order.try_reserve_exact(batches.len())?;
+    order.extend(
+        batches
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.parent.bits(), i)),
+    );
+    if order.len() < 128 {
+        order.small_sort();
+    } else if !order.is_sorted() {
+        let mut scratch = Vec::new();
+        scratch.try_reserve_exact(order.len())?;
+        scratch.resize(order.len(), (0, 0));
+        let mut bits = order
+            .iter()
+            .fold(0, |bits, &(key, _)| bits | (order[0].0 ^ key));
+        // Each stable pass keeps the less significant bits in order. Include
+        // the generation when different generations of slots are present.
+        while bits != 0 {
+            let shift = bits.trailing_zeros();
+            let digit = |key: u64| (key >> shift) as u8 as usize;
+            let mut offsets = [0usize; 256];
+            for &(key, _) in &order {
+                offsets[digit(key)] += 1;
+            }
+            let mut start = 0;
+            for n in &mut offsets {
+                let next = start + *n;
+                *n = start;
+                start = next;
+            }
+            for &entry in &order {
+                let at = &mut offsets[digit(entry.0)];
+                scratch[*at] = entry;
+                *at += 1;
+            }
+            core::mem::swap(&mut order, &mut scratch);
+            bits &= !(255u64 << shift);
+        }
+    }
+    Ok(order)
+}
+
 impl CoreSession {
     fn stage_children<const N: usize>(
         &mut self,
@@ -92,15 +139,7 @@ impl CoreSession {
             }
             _ => {}
         }
-        let mut order = Vec::new();
-        order.try_reserve_exact(batches.len())?;
-        order.extend(
-            batches
-                .iter()
-                .enumerate()
-                .map(|(i, b)| (b.parent.bits(), i)),
-        );
-        order.small_sort();
+        let order = parent_order(batches)?;
         let mut slices: Vec<&[SpliceEdit]> = Vec::new();
         for group in order.chunk_by(|a, b| a.0 == b.0) {
             let parent = batches[group[0].1].parent;
@@ -128,15 +167,7 @@ impl CoreSession {
         if self.seeds.splices_change {
             return Ok(!batches.is_empty());
         }
-        let mut parents = Vec::new();
-        parents.try_reserve_exact(batches.len())?;
-        parents.extend(
-            batches
-                .iter()
-                .enumerate()
-                .map(|(i, b)| (b.parent.bits(), i)),
-        );
-        parents.small_sort();
+        let parents = parent_order(batches)?;
         for group in parents.chunk_by(|a, b| a.0 == b.0) {
             let grows = |&(_, i): &(u64, usize)| {
                 let grows = |e: &SpliceEdit| match e {
@@ -431,4 +462,20 @@ fn a_lone_child_edit_stays_in_the_turn_buffer() {
     assert!(!s.scratch.reset_step(start, 1));
     assert!((0..5).any(|_| s.scratch.reset_step(start, 1)));
     assert!(s.scratch.splices.is_empty());
+}
+
+#[test]
+fn interleaved_child_edits_keep_their_order_within_each_parent_generation() {
+    let mut session = CoreSession::new(1);
+    let mut expected = Vec::new();
+    for i in 0..512 {
+        let parent = SlotId {
+            slot: [1, 257, 0, 65535][i % 4],
+            generation: [u32::MAX, 0, 1][i % 3],
+        };
+        session.stage_children(parent, [cut(0, 1)]).unwrap();
+        expected.push((parent.bits(), i));
+    }
+    expected.sort_unstable();
+    assert_eq!(parent_order(&session.scratch.splices).unwrap(), expected);
 }
