@@ -21,7 +21,7 @@ pub(super) enum Read {
 struct Batch {
     plan: *const Plan,
     patches: Vec<Option<Patch>>,
-    misses: u16,
+    budget: u16,
     /// The tuple of modes the pass reads now, and the table of each it has read.
     now: (usize, Read),
     tables: Vec<((usize, Read), theme::Table)>,
@@ -47,7 +47,7 @@ pub(crate) fn enter(plan: &Plan) -> Option<Guard> {
         now: Default::default(),
         tables: Vec::new(),
         patches: Vec::new(),
-        misses: 0,
+        budget: 512,
     };
     (!ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|b| std::ptr::eq(b.plan, plan))))
         .then(|| Guard(ACTIVE.replace(Some(batch()))))
@@ -84,9 +84,9 @@ pub(super) fn patch(plan: &Plan, binding: &BindingsRow, value: &Value) -> Result
         let Some(batch) = active.as_mut().filter(|b| std::ptr::eq(b.plan, plan)) else {
             return read();
         };
-        // Stop paying for lookups on runs of distinct values. Two full
-        // tables give a repeated row a chance to return before we stop.
-        if batch.misses == 512 {
+        // A miss spends one lookup and a hit earns one. Allow two full
+        // tables of misses before giving up on a pass with little reuse.
+        if batch.budget == 0 {
             return read();
         }
         let scalar = key(value);
@@ -103,11 +103,11 @@ pub(super) fn patch(plan: &Plan, binding: &BindingsRow, value: &Value) -> Result
         let slot = &mut batch.patches[hash.finish() as usize % slots];
         if let Some(hit) = slot {
             if hit.id == binding.id && hit.written == binding.written && key(&hit.value) == scalar {
-                batch.misses = 0;
+                batch.budget = batch.budget.saturating_add(1);
                 return Ok(hit.rows.clone());
             }
         }
-        batch.misses += 1;
+        batch.budget -= 1;
         // An unthemed plan can still read a base length from the platform.
         let (result, names) = theme::recorded(read);
         if !names.is_empty() {
