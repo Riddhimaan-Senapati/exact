@@ -86,6 +86,8 @@ On account pages, avoid the name `then` for trusted sources. JavaScript calls th
 
 Avoid background work that outlives a named `app.ts` call. Named exports have no cleanup hook. If a source needs one, return a `destroy()` method from `implementation()` in `modules/web/index.mjs`. Use it to clear timers, unregister listeners, terminate workers and abort pending work when Exact retires the instance.
 
+To keep a client with sockets and timers between calls, name its sources in [`dataActor`](../docs/site/pages/typescript.md#keep-a-client-on-the-web). A navigation reset then ends the client.
+
 ```ts
 export async function queueNote(text: string) {
   const { fs } = import.meta.storage
@@ -98,7 +100,119 @@ export async function queueNote(text: string) {
 
 Use one filename directly under `fs.directories.data` or `fs.directories.cache`. Both directories persist across reloads. To read an attachment, call `await fs.readFile(path)` for an `ArrayBuffer`. A missing file rejects with `NotFoundError`. Use `readdir(directory)` for sorted names and `rm(path)` to remove a file.
 
-`writeFile` and `atomicWriteFile` replace one file. `appendFile` creates it if absent and serializes concurrent appends. Each accepts an `ArrayBuffer` or `Uint8Array` and resolves after its transaction commits. Keep queues bounded because appending copies the current file. Handle quota and permission failures before reporting success. Browser storage can be cleared or evicted. Keep credentials out of them.
+`writeFile` and `atomicWriteFile` replace one file. `appendFile` creates it if absent and serializes concurrent appends. Each accepts a `Blob` (including a picked `File`), `ArrayBuffer` or `Uint8Array` and resolves after its transaction commits. Handle quota and permission failures before reporting success. Browser storage can be cleared or evicted. Keep credentials out of them.
+
+To upload a file in parts, save the `File` directly in `pickFiles`. This example keeps one file. Give each upload its own path if several can run at once.
+
+```ts
+import { fetch } from "exact:http"
+
+export const grants = "net.fetch self\nfs.read app:/data/clip"
+
+export async function pickFiles(files: File[]) {
+  const path = "app:/data/clip"
+  const [file] = files
+  if (!file) return []
+  await import.meta.storage.fs.writeFile(path, file)
+  return [{path, name: file.name, type: file.type, size: file.size}]
+}
+
+export async function sendPart(path: string, start: number, end: number) {
+  const reply = await fetch("/part?start=" + start, {
+    method: "PUT", exactBodyFrom: {path, start, end}
+  })
+  return reply.status
+}
+```
+
+Call `sendPart` from a mutation. The browser sends bytes from `start` up to but excluding `end`. Omit `end` for the rest of the file or pass just the path for the whole file. The browser sets the length. Supply a `Content-Type` header if needed. After a failed part, repeat that call. To resume after reload, keep the upload ID and the first unacknowledged offset or ask the server for them.
+
+The web import supports file uploads and returns a browser `Response`. It sends no cookies. Grant `net.fetch self` for the page origin or name an exact HTTP or HTTPS origin per line. The browser follows redirects and replays the part on 307 and 308. Exact checks the initial and final origins. Use a trusted endpoint because the browser can send the body before Exact sees the final URL.
+
+#### Send the parts from Rust
+
+A [Rust data crate](../docs/site/pages/rust-data.md) can answer sources in the same app. Keep `"modules": ["app-sources"]` in `app.json`, name the crate with `"rust": {"module": {"package": "upload-logic"}}` and put it in `logic/`. The sources that `app.ts` exports by name stay in TypeScript, and the crate answers the others. The build refuses `export *` in `app.ts` then, because it hides the names. It compiles the crate to a WebAssembly module. The page loads it at the first call to a Rust source and runs it in a worker, so a slow source leaves the page responsive.
+
+`app.ts` keeps `pickFiles`, which needs the browser, and the `grants` for both languages:
+
+```ts
+export const grants = "net.fetch self\nfs.read app:/data/clip"
+
+export async function pickFiles(files: File[]) {
+  const path = "app:/data/clip"
+  const [file] = files
+  if (!file) return []
+  await import.meta.storage.fs.writeFile(path, file)
+  return [{path, name: file.name, type: file.type, size: file.size}]
+}
+```
+
+`logic/Cargo.toml` takes two crates from a clone of the Exact repository, here beside the app:
+
+```toml
+[package]
+name = "upload-logic"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+exact-data-seam = { path = "../../exact/data/seam" }
+exact-logic-abi = { path = "../../exact/logic/abi" }
+```
+
+`logic/src/lib.rs` returns the request from `answer` and reads the reply in `parse`:
+
+```rust
+use exact_data_seam::{Answer, DataError, DataSource, Outcome, Request, Store, Value};
+
+struct Upload;
+
+impl DataSource for Upload {
+    fn query(&mut self, source: &str, _args: &[Value]) -> Result<Value, DataError> {
+        Err(DataError::UnknownSource(source.into()))
+    }
+
+    fn answer(&mut self, _: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {
+        let ("sendPart", [path, start, end]) = (source, args) else {
+            return self.query(source, args).map(Answer::Now);
+        };
+        let (Some(path), Some(start), Some(end)) = (path.as_str(), start.as_number(), end.as_number()) else {
+            return Err(DataError::BadArguments("expected a path and two offsets".into()));
+        };
+        let mut request = Request::post_json(&format!("/part?start={start}"), "")
+            .body_from(path)
+            .body_range(start as u64, end as u64);
+        request.method = "PUT".into();
+        request.headers.clear();
+        Ok(Answer::Later(request))
+    }
+
+    fn parse(&mut self, _: &mut Store, _: &str, _: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+        match outcome {
+            Outcome::Response(reply) => Ok(Answer::Now(Value::Number(reply.status.into()))),
+            Outcome::Failed { message, .. } => Err(DataError::Unavailable(message)),
+            _ => Err(DataError::Unavailable("unexpected reply".into())),
+        }
+    }
+}
+
+exact_logic_abi::export!(Upload, Upload);
+```
+
+Declare it in Contract as you would a TypeScript source: `mutation sent as shape number`, then `send sent = sendPart(path, start, end)`. The checks, the redirects and the retry are those of the TypeScript sender above. A path without a grant or a range past the end of the file reaches `parse` as `Outcome::Failed`. A range that ends before it starts or a path outside `app:/` fails the call before `parse`. Neither sends anything.
+
+- **Use the compiler of the clone.** Run `cp ../exact/rust-toolchain.toml .` in the app folder. It also names the `wasm32-unknown-unknown` target, which the build needs. The build runs `cargo` in `logic/`. The code can be in that crate, as here, or in one that it depends on, as in [live queries](../docs/site/pages/rust-data.md#live-queries).
+- **A Rust source can answer at once or ask for an ordinary HTTP request.** `Request::get` and a body in memory work too. `CacheMode::OnlyIfCached` finds replies from the page's own origin. A stream, a WebSocket, a long poll, storage, a kept secret, a preload and an upload's progress fail with a message that names them.
+- **Requests go out one at a time** in the order that they were asked. To send parts side by side, set `request.http` to `HttpScheduling::Independent` with the largest reply to accept, from 1 byte to 64 MiB.
+- **A reply holds up to 16 MiB,** less its headers and the source's arguments. A larger one reaches `parse` as `Outcome::Failed`.
+- **Exact calls `activate`, `answer` and `parse`,** one call at a time. It never calls `bind`. It calls `grants` before `answer` and `parse`, but the page takes its permissions from `app.ts`. The source keeps its fields until the page reloads.
+- **A panic ends the module,** and so does an error from `activate` or a call that takes 60 seconds while the page shows. That call and the later ones fail until the page reloads. Return a `DataError` for a problem that the app can recover from.
+- **The crate gets no browser functions** and at most 256 MiB of memory. The build refuses a module that imports anything, so turn off a dependency's `js` feature.
+- **Test it with `exact test web`.** `exact test` runs without a page and needs every source in `app.ts`.
+- **On the web only.** Android, iOS, Linux, macOS and Windows do not make the HTTP requests of a Rust source. Send the part there with [`exactBodyFrom` in `app.ts`](../docs/site/pages/typescript.md#send-an-app-file).
 
 To supply a separate web implementation, export `implementation()` from `modules/web/index.mjs` and return an object with a method for each app source. The presence of `modules/web` disables the `app.ts` bundle. An `index.js` page module alone cannot provide app sources. Return any `pickFiles`, `saveFile` and `shareFiles` handlers on the same object as the source methods. To use the TypeScript bundle instead, move `modules/web` outside the app and export the handlers and sources by name from `app.ts`.
 
@@ -200,6 +314,17 @@ A browser opens its share sheet only [shortly after a press](https://developer.m
 
 `canShareFiles` is true where the browser shares a text file. It can still refuse another type or a large file. When it does, nothing opens and the console says why.
 
+### Show a file
+
+`showFile("app:/data/7", title="Report")` asks the same `shareFiles` for one `File`. The `type` of the `File` decides where it goes:
+
+- PDF, plain text, PNG, JPEG, GIF, WebP, AVIF, BMP, audio and video open in a new tab.
+- HTML, SVG, XML and every other type are saved as a download. In a tab they could run scripts as your site.
+
+`title=` names a download. Exact adds the extension of the `File` if the title lacks it. Without a title, the download has the `name` of the `File`.
+
+Call `showFile` directly from a press and have the file ready, as above. If the press has expired when the file arrives, or the browser blocks the tab, the file is saved instead.
+
 ### Offline data on the web
 
 This section covers the app's data. The site itself opens without a connection with [`"host": {"web": {"offline": true}}`](REFERENCE.md#open-without-a-connection) in `app.json`.
@@ -209,8 +334,8 @@ Run `exact check web app.contract --json` in the app directory before porting a 
 | Target | [Local fixture](../apps/notes/fixtures/local/app.contract) (local rows) | [Notes release](../apps/notes/release/app.contract) (account rows) |
 | --- | --- | --- |
 | Static web | Refused | Refused |
-| Android | Refused | Refused |
-| iOS | Qualification build only | Admitted by the account build |
+| Android | Admitted by the native host | Refused |
+| iOS | Admitted by the standalone build | Admitted by the account build |
 | macOS | Admitted by the native host | Admitted by the account build (unverified for distribution) |
 | Linux | Admitted by the native host | Admitted by the account build |
 | Windows | Refused | Refused |
@@ -219,7 +344,7 @@ A static web build cannot open a collection. Both `exact check web` and `exact -
 
 For a small preference or draft, declare a root slot such as `state draft = "" persist`. The page keeps it in localStorage under `app.id` and the state's name, so a later publication on the same origin still reads it. If the saved value no longer fits the state's type, the state starts from its declared value. Any change to the fields of a saved record does this. Renaming the state or changing `app.id` also starts it again. The JSON save limit is 65,536 UTF-16 code units.
 
-List a state in `web_settings.slots` to import a value from an older key, share it with another app on the origin or start it again with a new `version`. To keep a choice in the current tab across reloads, declare the state with [`restore`](../docs/site/pages/data.md#keep-a-value-with-its-window) instead of listing it. A listed `persist` state can do the same with `"draft": {"scope": "window"}`, for example to import an older sessionStorage key. Listing a state gives it a new key, so its earlier value stays behind. Each listed value must fit in 16 KiB of UTF-8 JSON. Both forms support scalars, optional scalars and scalar lists.
+List a state in `web_settings.slots` to import a value from an older key, share it with another app on the origin or start it again with a new `version`. To keep a choice in the current tab across reloads, declare the state with [`restore`](../docs/site/pages/data.md#keep-a-value-with-its-window) instead of listing it. A listed `persist` state can do the same with `"draft": {"scope": "window"}`, for example to import an older sessionStorage key. Listing a state gives it a new key, so its earlier value stays behind. Each listed value must fit in 16 KiB of UTF-8 JSON and accepts any `persist` type, including records. `restore` accepts only a number, string, bool, string enum or ID, or one option or list of those.
 
 Open tabs that share a localStorage key pick up each other's changes without reloading. Removing the key or clearing localStorage restores the default each other tab evaluated when it opened. `forget draft` in an action removes the key and evaluates the default again in this tab. If the slot has `from` entries, the page then also keeps an empty value under its key with `:import` added, so that the next start does not import the older value again. Invalid values leave the current setting alone. A page saves only values that differ from what it loaded, last saved or received from another tab. When a value is over its limit or the browser refuses it, the last saved value stays and a console warning names the key. The page retries a failed save on its next accepted turn. If the browser refuses to remove a key during `forget`, the page tries to save the declared default over the old value on the next accepted turn.
 
@@ -445,7 +570,7 @@ A button takes one row field as its action argument. Its label, `aria-expanded` 
 
 A client-routed page can read a transcript from a serving source, even with no buttons or editor. Use a resource gate to wait for startup. An event stream needs an app without routes, or one whose pages are [documents of their own](AUTHORING.md#when-a-page-ships-script). There, each page that shows what the stream changes opens its own connection. Snapshots and fragments exclude both the live reader and event streams.
 
-The publisher includes the shared Rust reader only for a changing binding. In a release of an app with routes and without `client_shell`, the pages load it from one file, `/assets/reader.<hash>.wasm`, so the browser fetches it once if the host lets it keep `/assets/`. A policy with `connect-src` or `default-src` must allow `'self'`. The bundled server uses the recorded script digests and `'wasm-unsafe-eval'` on this page. On an external host use its recorded `reader_policies` header. If the reader is unavailable the original text stays visible. The reader formats up to 16 KiB of UTF-8. In a longer text, the lines after the last one that fits show their source. A link or an image in the part that fits keeps the whole text literal. To format a text with links, set [`data-markdown-links="true"`](#edit-a-markdown-document) on it. Use typed runs for feeds.
+The publisher includes the shared Rust reader only for a changing binding. In a release of an app with routes and without `client_shell`, the pages load it from one file, `/assets/reader.<hash>.wasm`, so the browser fetches it once if the host lets it keep `/assets/`. A policy with `connect-src` or `default-src` must allow `'self'`. The bundled server uses the recorded script digests and `'wasm-unsafe-eval'` on this page. On an external host use its recorded `reader_policies` header. If the reader is unavailable the original text stays visible. The reader formats up to 64 KiB of UTF-8, where a curly quote or a dash takes three bytes. In a longer text, the lines after the last one that fits show their source. A link or an image in the part that fits keeps the whole text literal, `##` and `**` included, and a development page says so in the console. To format a text with links, set [`data-markdown-links="true"`](#links-tables-and-previews) on it. Use typed runs for feeds.
 
 ### Quote across a Markdown preview
 
@@ -553,6 +678,15 @@ Each shortcut or menu action swaps the block containing the caret or selection w
 
 On iOS and macOS every `format` command edits the native text area, and VoiceOver hears which block a move passed or why nothing moved. On both, a result longer than `maxlength` leaves the field unchanged. If a block move does not fit, only iOS announces that the limit stopped it.
 
+In a standalone Android app, the field styles headings, bold, italic, code, strikethrough, links and quotes, and shows the Markdown marks in paler ink. Each `format` command that changes the text is one step of Undo. A block moves only in the field that has the focus, and TalkBack hears which block it passed.
+
+On Android, a command that does not apply, or whose result is longer than `maxlength`, leaves the text unchanged and writes the reason to the log. Unless it moves a block, such a command can still give the field the focus.
+
+`exact check android` refuses `format` in an app where no `textarea` can have `markup="markdown"`. It also refuses these on a Markdown `textarea`:
+
+- `-exact-block-handles=true`. Remove it, and call `format` with `"moveBlockUp"` or `"moveBlockDown"` instead.
+- `atoms` and `atomFaces`. Remove both to keep the Markdown styles, or remove `markup` to keep the pills of `prefix` tokens. [Atoms](../docs/site/pages/contract-grammar.md#atoms) lists the other limits.
+
 With `-exact-block-handles=true` on iOS and macOS, VoiceOver offers both moves as actions, and the menu of the text has a Move Block submenu. macOS also shows the handle at the left of the text, with the same menu and drag as on the web. It keeps 28 points free for it. If the field has `field-sizing="content"`, set that padding yourself. iOS shows no handle.
 
 Set `"web_styled_markdown": true` to hide Markdown syntax in fields mounted on the client. Each field uses the reader's styles, keeps Markdown in its value and reports source offsets. The field formats up to 64 KiB of UTF-8. The lines after the last one that fits show their source and stay editable. Undo and redo stay with that field and reset when a new value replaces the draft. Server-rendered fields and browsers without plaintext editing support retain a native textarea.
@@ -572,9 +706,11 @@ A styled field with `maxlength` refuses an edit, `format` or `setRangeText` comm
 
 Declare `markdown-paragraphs` in the manifest's `data` list and set `data-markdown-paragraphs="true"` on the field to start a new paragraph with Enter. Shift+Enter inserts a line break. In a list or quote, both keys continue the block.
 
-With `web_live_markdown` enabled and no static page enumeration, an editor page can also preview changing text in keyed rows and routes. The reader formats up to 64 KiB of UTF-8 when the links, tables or plain preview below are active, and 16 KiB otherwise. Its `selectionchange` handler receives UTF-16 source offsets, even inside a table cell.
+With `web_live_markdown` enabled and no static page enumeration, an editor page can also preview changing text in keyed rows and routes. Its `selectionchange` handler receives UTF-16 source offsets, even inside a table cell.
 
-Declare any of the following data keys in the app manifest and set the attribute to `"true"` on the Markdown text.
+### Links, tables and previews
+
+These options work on every page with `web_live_markdown`, with or without a field. Declare any of the following data keys in the app manifest and set the attribute to `"true"` on the Markdown text.
 
 - `data-markdown-links` enables HTTP, HTTPS and root-relative links. They open in a new tab without an opener or referrer. Without it, a text that holds a link shows its source, `##` and `**` included.
 - `data-markdown-tables` draws pipe tables with column headers.

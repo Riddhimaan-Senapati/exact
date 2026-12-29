@@ -104,10 +104,11 @@ fn an_address_beside_a_component_with_a_symbol_carries_no_symbol_table() {
     shown = "/b.svg"
   view:
     column:
+      image (shown == "symbol:add" ? "/a.svg" : "/b.svg") alt="First"
+      image (shown == "symbol:more" ? "/b.svg" : "/a.svg") alt="Second"
       Mark(name="symbol:add")
       button "Step" press=step
       image shown alt=""
-      image shown alt="Preview"
 component Mark(name: string):
   view:
     image name alt=""

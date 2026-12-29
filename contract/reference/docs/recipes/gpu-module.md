@@ -9,7 +9,7 @@ macOS, Android, Windows, [Linux](#build-for-linux), [the web](#build-for-the-web
 support app surfaces.
 
 On Windows x64, build from an Exact checkout with Cargo, the Windows SDK and the
-C++ build tools. Put `spirv-val` from SPIRV-Tools 2025.1 on the path and run
+C++ build tools. Put `spirv-val` from SPIRV-Tools 2025.1 or later on the path and run
 `exact build windows`. Distribute `surface.dll` beside the program and `app.exact`.
 Each canvas needs a Vulkan driver even when the window paints in software.
 Use `error=` to tell the person when the device cannot open. Windows draws glyphs from
@@ -159,8 +159,8 @@ Add `context-menus` to the features if the app has `contextmenu` or `contextPopo
 An app with [its own modules](../../../../modules/AUTHORING.md) needs no other presenter, because its build
 links one.
 
-The build checks your shaders with `spirv-val` of SPIRV-Tools 2025.1. Put it on the `PATH` or its path in
-`EXACT_SPIRV_VAL`. On Ubuntu 24.04, this installs that version for one shell, from your Exact checkout:
+The build checks your shaders with `spirv-val` of SPIRV-Tools 2025.1 or later. Put it on the `PATH` or its path in
+`EXACT_SPIRV_VAL`. On Ubuntu 24.04, this installs 2025.1 for one shell, from your Exact checkout:
 
 ```sh
 eval "$(bun gpu/scripts/vulkan-environment.mjs)"
@@ -507,12 +507,21 @@ whole document that runs scripts: a build with `--embed` refuses `surfaces`.
 [secure pages](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API) alone: HTTPS or
 `localhost`.
 
+**After a lost connection** a file of the surface can be missing, and `error=` hears the browser's
+own words for that. They differ between browsers, so show your own text. To load the files again,
+remove the canvas and mount it again. The word `WebGPU` tells the two cases apart:
+
 ```text
 if failure == "":
   canvas surface=meter(level=level) error=failed width=320 height=48
-else:
+elif failure.includes("WebGPU"):
   text `Level ${level}`
+else:
+  text "The meter could not load."
+  button "Try again" press=again
 ```
+
+Here `failed` stores its message in `failure`, and `again` sets `failure` to `""`.
 
 **Fonts:** `cx.glyphs()` draws with the browser's fonts and with each `font` of your Contract. A
 browser does not say that no font has a character, so such a character draws as the browser's box.
@@ -608,7 +617,10 @@ that `device` makes everything again.
 - Choose either `surfaces` or `worlds`. An app with surfaces cannot use Android signed updates.
 - `exact check android` checks the manifest and canvas names. The build links the surface crate
   and checks the names and types of the arguments against `ARGS`.
-- The build needs SPIRV-Tools 2025.1. Set `EXACT_SPIRV_VAL` to its `spirv-val`.
+- The build needs `spirv-val` of SPIRV-Tools 2025.1 or later on the `PATH`, or its path in
+  `EXACT_SPIRV_VAL`. On a Mac, `brew install spirv-tools` installs it, and `exact setup` in the app's
+  folder says whether the build will find it. The one in the NDK is older, and accepts some invalid
+  shaders.
 
 ## When the build refuses
 

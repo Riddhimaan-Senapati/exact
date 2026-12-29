@@ -265,6 +265,25 @@ test('destroying the page reader cancels pending and later calls', async () => {
   await expect(open()).rejects.toThrow('Cancelled');
 });
 
+test('sign-out retires the clipboard before another login makes a call', async () => {
+  let login = new AbortController();
+  const retired = [];
+  const host = modules({}, {
+    clipboard: async () => ({implementation() {
+      const owner = login;
+      return { writeText() {}, destroy() { retired.push(owner); } };
+    }}),
+  }, {}, {}, { login: () => login });
+  await host.call('clipboard', 'writeText', [{text: 'first'}]);
+  login.abort();
+  expect(retired).toEqual([login]);
+  login = new AbortController();
+  await host.call('clipboard', 'writeText', [{text: 'second'}]);
+  host.destroy();
+  expect(retired).toHaveLength(2);
+  expect(retired[1]).toBe(login);
+});
+
 test('modules.js drops a queued call that its caller gave up on, and passes the signal to one that runs', async () => {
   const ran = [];
   let release;
@@ -329,7 +348,7 @@ test('modules.js command tells its caller that a loader rejects permanently (REQ
 });
 
 test('modules.rs inline moduleCommand catches rejected $modReady without unhandled rejection (REQ-L3-14.1)', async () => {
-  expect(commands).toHaveLength(2);
+  expect(commands).toHaveLength(3);
   let unhandled = null;
   const onUnhandled = (reason) => {
     unhandled = reason;
@@ -338,8 +357,9 @@ test('modules.rs inline moduleCommand catches rejected $modReady without unhandl
   try {
     const $modReady = Promise.reject(new Error('network reset loading exact-modules.mjs'));
     for (const source of commands) {
-      const command = new Function('$modReady', 'accountGen', 'accountHold', `return ${source}`)($modReady, 0, false);
+      const command = new Function('$modReady', '$pageSources', 'accountGen', 'accountHold', `return ${source}`)($modReady, () => $modReady, 0, false);
       command(['share', 'share', []]);
+      command(['app', 'saveFile', []]);
     }
     await new Promise((r) => setTimeout(r, 20));
     expect(unhandled).toBeNull();

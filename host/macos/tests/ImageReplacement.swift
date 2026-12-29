@@ -10,7 +10,12 @@ enum MacMarkdownPaste {
   static func read(_ board: NSPasteboard, type: NSPasteboard.PasteboardType) -> String? { nil }
 }
 
-struct MacMarkdownStyle {
+extension NSAttributedString.Key {
+  static let markdownCode = NSAttributedString.Key("ExactMarkdownCode")
+  static let markdownRule = NSAttributedString.Key("ExactMarkdownRule")
+}
+
+struct MarkdownStyle {
   let spans: [(NSRange, Int)]
   init?(_ text: String, _ other: Any?) {
     let matches = try! NSRegularExpression(pattern: #"!\[i\]\(image\)"#)
@@ -59,6 +64,24 @@ MainActor.assumeIsolated {
   area.applyControlledValue("")
   area.applyControlledValue(prefix + "Tail")
   precondition(area.selectedRange() == NSRange(location: 8, length: 0), "an empty field")
+  // The parser answers later. Until then, text that stays keeps its style.
+  let (tiny, face) = (NSFont.systemFont(ofSize: 0.01), NSFont.systemFont(ofSize: 14))
+  area.authoredStyle = (face, .labelColor)
+  @MainActor func size(_ offset: Int) -> CGFloat {
+    (area.textStorage!.attribute(.font, at: offset, effectiveRange: nil) as! NSFont).pointSize
+  }
+  area.applyControlledValue("")
+  area.applyControlledValue("## Sea 🌊")
+  area.textStorage!.addAttribute(.font, value: tiny, range: NSRange(0..<3))
+  // The two pictures share their first UTF-16 unit.
+  for (value, end) in [("## Seal 🌊", 7), ("## Seal 🌋", 8), ("## Sea", 5), ("## Bay", 5)] {
+    area.applyControlledValue(value)
+    precondition(area.string == value, "\(value) became \(area.string)")
+    precondition(size(0) < 1 && size(3) == 14 && size(end) == 14, "\(value) lost its style")
+  }
+  area.applyControlledValue(prefix + "Tail")
+  precondition(area.string == rendered + "Tail", "images return")
+  area.setSelectedRange(NSRange(location: 8, length: 0))
   let index = UInt32(prefix.utf16.count)
   @MainActor func replace(_ start: UInt32, _ end: UInt32, _ text: String, _ mode: UInt32) {
     var pending: TextReplacement?

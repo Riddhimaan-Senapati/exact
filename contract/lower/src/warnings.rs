@@ -26,12 +26,12 @@ mod counts;
 pub(crate) mod described;
 pub(crate) mod first_page;
 mod fixed_beside;
+mod fixed_text;
 mod geometry;
 mod header_bar;
 mod idle_button;
 mod launch;
 pub(crate) mod line_height;
-mod live_held;
 mod live_page;
 mod lowest_param;
 mod miswiring;
@@ -79,11 +79,17 @@ pub const MAX_WARNINGS: usize = 20;
 pub(crate) fn refusals_view(
     file: &contract_syntax::File,
     expanded: &contract_syntax::Expanded,
-    platform: Option<&str>,
+    cx: &crate::cx::LowerCx,
 ) -> (Vec<LowerError>, Vec<described::Finding>) {
     let (mut refused, described) = names::refusals(file, expanded);
-    refused.extend(required_header::refusals(&expanded.root.view, file));
-    refused.extend(crate::grouped::count::refusals(expanded, file, platform));
+    let mut view = std::borrow::Cow::Borrowed(expanded.root.view.as_slice());
+    cx.ios_hints.apply(&mut view);
+    refused.extend(required_header::refusals(&view, file));
+    refused.extend(crate::grouped::count::refusals(
+        expanded,
+        file,
+        cx.shortcut_platform,
+    ));
     (refused, described)
 }
 
@@ -118,14 +124,15 @@ pub(crate) fn with_text_styles(
     let controlled = roles::controlled(&root.view);
     let outlet = contract_syntax::inline::routes::declared_router(checked.file).is_some();
     let ios = crate::icons::concerns_ios(cx);
+    let mut view = std::borrow::Cow::Borrowed(root.view.as_slice());
+    cx.ios_hints.apply(&mut view);
     if ios {
-        routeless_header::check(checked, &mut out);
+        routeless_header::check(checked, &view, &mut out);
     }
     // Track the navigation root (the outermost `navigationKey`) and its `navigationBack`.
     crate::menu_rows::notes(&root.view, &mut out);
     crate::symbols::tints(&root.view, checked.file, lowered, &mut out);
-    let mut stack: Vec<_> = root
-        .view
+    let mut stack: Vec<_> = view
         .iter()
         .enumerate()
         .rev()
@@ -274,9 +281,6 @@ pub(crate) fn with_text_styles(
     if cx.named_host != Some("web") {
         live_page::check(checked, &mut out);
     }
-    if matches!(cx.named_host, Some("ios" | "macos" | "android")) {
-        live_held::check(checked, &mut out);
-    }
     signed_out_answer::check(checked, &mut out);
     first_page::check(checked, &mut out);
     saved_size::check(checked, &mut out);
@@ -284,6 +288,7 @@ pub(crate) fn with_text_styles(
     unheard_failure::check(checked, &mut out);
     unshown_app::check(checked, &mut out);
     byte_bound::check(checked, &mut out);
+    fixed_text::check(checked, cx.named_host, &mut out);
     shared_then::check(checked, &mut out);
     shared_twice::check(&root.view, &checked.file.styles, &mut out);
     lowest_param::check(checked, &mut out);
@@ -420,6 +425,11 @@ fn styled_attrs(tag: &str, attrs: &[Attr], styles: &[StyleDecl]) -> Option<Vec<A
             .chain(attrs.iter().filter(|a| a.name != "class").cloned())
             .collect(),
     )
+}
+
+fn bar_heading(tag: &str, attrs: &[Attr]) -> bool {
+    (tag == "text" && literal(attrs, "role") == Some("heading"))
+        || (tag == "input" && literal(attrs, "toolbarPlacement") == Some("title"))
 }
 
 /// An attribute's value when it is a string literal (the last one written).

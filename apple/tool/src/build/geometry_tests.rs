@@ -868,6 +868,7 @@ fn routed_grouped_lists_read_controller_margins_without_custom_insets() {
         ("plain", "", false),
         ("grouped", "", true),
         ("grouped", "loop", true),
+        ("grouped", "header", true),
         ("grouped compact", "loop", true),
         ("inset-grouped", "", true),
         ("inset-grouped", "margin-top=12", true),
@@ -887,7 +888,9 @@ component App:
           list id="places" listStyle="STYLE" height=300:
             BODY
 "#;
-        let body = if section == "loop" {
+        let body = if section == "header" {
+            "section:\n              header:\n                text \"Nearby\"\n              row height=52".into()
+        } else if section == "loop" {
             "for n in range(2) key=n:\n              section:\n                row height=52".into()
         } else {
             format!("section {section}:\n              row height=52")
@@ -903,6 +906,7 @@ component App:
     let standalone = contract::compile(
         "component App:\n  view:\n    list listStyle=\"inset-grouped\":\n      section:\n        row height=52\n",
     ).unwrap();
+    assert!(selection::fold_env(&standalone));
     assert!(!owner_policy(&standalone).reports_owners());
     assert!(!exact_apple_session::inset_readers::inset_readers(&standalone).controller);
 }
@@ -950,11 +954,7 @@ component App:
     };
     let nonreader = source.replace(query, "true");
     preflight(&nonreader).unwrap();
-    let err = preflight(source).unwrap_err().to_string();
-    assert!(
-        err.contains("splitCollapsed") && err.contains("standalone"),
-        "{err}"
-    );
+    preflight(source).unwrap();
     let plain = contract::compile(&nonreader).unwrap();
     let reader = contract::compile(source).unwrap();
     let plan = Plan::decode(&reader.encode()).unwrap();
@@ -1026,6 +1026,7 @@ fn size_class_observers_link_only_for_local_traits() {
     for field in [
         "horizontalSizeClass: string?",
         "verticalSizeClass: string?",
+        "tabAccessoryEnvironment: string?",
         "available: bool",
     ] {
         let plan = contract::compile(&format!(
@@ -1039,12 +1040,79 @@ fn size_class_observers_link_only_for_local_traits() {
             ..Default::default()
         };
         hooks.emit(&mut out);
-        let reads = field.contains("SizeClass");
+        let classes = field.contains("SizeClass");
+        let accessory = field.contains("tabAccessoryEnvironment");
+        let reads = classes || accessory;
         assert_eq!(
             hooks.worker_engine_enabled(std::path::Path::new("."), true, false, false),
             !reads
         );
-        assert_eq!(out.contains("class SizeClassReader"), reads);
+        assert_eq!(out.contains("class SizeClassReader"), classes);
+        assert!(!out.contains("class AccessoryReader"));
         assert_eq!(out.contains("exact_session_next_view_geometry("), reads);
+        let mut hooks = hooks;
+        for (tabs, reloadable, expected) in [(true, false, accessory), (false, true, true)] {
+            hooks.native_tab_bar = tabs;
+            hooks.owner.reloadable = reloadable;
+            out.clear();
+            hooks.emit(&mut out);
+            assert_eq!(out.contains("class AccessoryReader"), expected);
+        }
     }
+}
+
+#[test]
+fn embedded_host_refuses_tab_readings_by_name() {
+    for (field, ty) in [
+        ("tabAccessoryEnvironment", "string"),
+        ("tabBarPlacement", "string"),
+        ("isTabBarShowingSections", "bool"),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"type Box = {{ {field}: {ty}? }}
+component App:
+  resource box = exactGeometry("card") as shape Box
+  view:
+    column id="card":
+      text (match box.{field} {{ case some(v) => "present", case none => "absent" }})
+"#
+        ))
+        .unwrap();
+        let error = crate::build::native_session::Host::default()
+            .native_hints()
+            .viewport()
+            .fold_env()
+            .emit(&plan)
+            .err()
+            .expect("embedded host accepted a tab reader");
+        assert!(error.to_string().contains(field), "{error}");
+    }
+}
+
+#[test]
+fn visible_keys_keep_the_worker_without_native_scroll_samples() {
+    let plan = contract::compile(
+        r#"type Port = { visibleKeys: number[] }
+type Seen = { scroll: Port? }
+component App:
+  resource seen = exactGeometry("words", threshold=0.5) as shape Seen
+  view:
+    list id="words" virtualized=true height=100 estimated-item-height=40:
+      for n in range(100) key=n:
+        text n.toString()
+"#,
+    )
+    .unwrap();
+    let hooks = SwiftHooks {
+        row_recycle: true,
+        text_styles: true,
+        scroll: true,
+        owner: owner_policy(&plan),
+        ..Default::default()
+    };
+    let mut out = String::new();
+    hooks.emit(&mut out);
+    assert!(!hooks.owner.scroll_geometry);
+    assert!(!out.contains("exact_session_update_scroll_geometry("));
+    assert!(hooks.worker_engine_enabled(std::path::Path::new("."), true, false, false));
 }

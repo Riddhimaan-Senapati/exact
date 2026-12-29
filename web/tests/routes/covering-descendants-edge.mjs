@@ -303,6 +303,43 @@ export function coveringDescendantEdgeTests({
     }
   }
 
+  test('a list stays interactive on push and the measured detail keeps its style on update', async () => {
+    await observe('decl-split-discrete', 'release', '/', {
+      prepare: page => size(page, 1024),
+      check: async page => {
+        const changes = await page.evaluate(`(() => {
+          const list = ${node('home-btn')}.closest('[data-exact-visit]');
+          const observer = new MutationObserver(() => {});
+          observer.observe(list, { attributeFilter: ['inert'] });
+          ${node('push-detail')}.click();
+          const writes = observer.takeRecords().length;
+          observer.disconnect();
+          return [list.hasAttribute('data-route-list'), writes];
+        })()`);
+        assert.deepEqual(changes, [true, 0]);
+        await fixtureReady(page, 'push-detail', 'location.pathname==="/detail"');
+        await page.evaluate(settle);
+        const result = await page.evaluate(`(() => {
+          const pane = ${node('strip')}.closest('[data-route-top=true]');
+          const bump = () => ${node('home-btn')}.click();
+          bump();
+          bump();
+          const changed = getComputedStyle(pane).opacity;
+          bump();
+          const observer = new MutationObserver(() => {});
+          observer.observe(pane, { attributeFilter: ['style'] });
+          bump();
+          const writes = observer.takeRecords().length;
+          observer.disconnect();
+          pane.style.opacity = '0.25';
+          bump();
+          return [changed, writes, getComputedStyle(pane).opacity, ${node('home-hits')}.textContent];
+        })()`);
+        assert.deepEqual(result, ['0.5', 0, '1', '5']);
+      },
+    });
+  });
+
   for (const mode of modes) {
     test(`Tab skips the column behind a fold until it reopens (${mode})`, async () => {
       for (const cold of [true, false]) await observe('folded-links', mode, '/book', {

@@ -15,6 +15,7 @@
 }
 -keep class exact.android.ChildOrder
 -keep class exact.android.ShareKt
+-keep class exact.android.ShowFileKt
 -keep class exact.android.MaterialBackdrop
 -keep class exact.android.BoundShapes
 -keep class exact.android.BoundDashes
@@ -72,6 +73,9 @@
     public static native <methods>;
 }
 -keep class exact.android.ScreenTurnNative {
+    public static native <methods>;
+}
+-keep class exact.android.PointersNative {
     public static native <methods>;
 }
 -keep class exact.android.MotionNative {
@@ -175,6 +179,7 @@
     private void onNativeStatus(java.lang.String);
     private void onNativeRecord(java.lang.String);
     private void onNativeHapticsAvailable();
+    private void onNativeShakeWanted(boolean);
     private byte[] onNativeShapeLine(java.lang.String, float, boolean);
     private byte[] onNativeRasterizeGlyph(int, int, float);
 }

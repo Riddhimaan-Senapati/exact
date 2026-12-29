@@ -1,8 +1,9 @@
 //! App-owned packages (LLP 1172.008.003 D2–D5).
-use super::calls::{at_class, swift_errors};
+use super::calls::{at_class, declares_controller, swift_errors};
 use super::library::Library;
 use super::sdk::captures_source_location;
 use crate::build::swift_link::{self, SimulatorJobs};
+pub use crate::build::widgets::own::Files as WidgetFiles;
 use crate::{root, strings};
 pub use exact_apple_stamp::plist::APPLE_SIGN_IN;
 use exact_apple_stamp::{plist::Entitlements, SdkTarget};
@@ -44,6 +45,7 @@ pub struct Packages {
     pub picked_files: bool,
     pub playback_level: bool,
     documents: bool,
+    launch_file: bool,
     safari_services: bool,
     pub apple_sign_in: bool,
     /// The domain whose passkeys the app may use.
@@ -68,15 +70,18 @@ pub struct Packages {
     live_activities: bool,
     /// A server starts a Live Activity of the app by push.
     push_start: bool,
+    pub mac_widgets: Option<Box<WidgetFiles>>,
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
     pub(super) installed_abi: bool,
     pub(super) resident: bool,
+    pub slots: bool,
     pub views: bool,
     pub calls: bool,
     pub background_calls: bool,
     /// A notification tap can open a page.
     pub reminder_paths: bool,
+    notification_clicks: bool,
     /// Swift that runs the providers granted `app.launch`.
     launch: String,
     /// The only package allowed to resolve a Spotlight selection.
@@ -120,6 +125,10 @@ pub(crate) fn views(plan: &Plan) -> impl Iterator<Item = &exact_plan::ViewsRow> 
 
 pub fn has_calls(plan: &Plan) -> bool {
     calls(plan).next().is_some()
+}
+
+pub fn has_view_commands(plan: &Plan) -> bool {
+    calls(plan).any(|row| plan.str(row.declared).contains('.'))
 }
 
 pub fn has_views(plan: &Plan) -> bool {
@@ -291,12 +300,33 @@ pub(crate) fn check_with_requests(
     }
     let mut result = Packages {
         calls: has_calls(plan),
+        slots: exact_core_link::plan_uses_native_slots(plan),
         routes: protocol_routes(app).map_err(general)?,
         lock: app.join("modules/Package.resolved"),
         views: has_views(plan) || !uses.is_empty(),
-        reminder_paths: local::routed_reminders(plan),
+        reminder_paths: local::routed_reminders(plan) || local::notification_clicks(plan),
+        notification_clicks: local::notification_clicks(plan),
         ..Packages::default()
     };
+    if target == Target::Macos {
+        // The macOS host accepts an app.json without an `app` and reports one it cannot parse.
+        let json = fs::read(app.join("app.json")).ok();
+        let json = json.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        if let Some(value) = json
+            .as_ref()
+            .and_then(|j| j.pointer("/host/macos/widgetBundle"))
+        {
+            let name = value.as_str().ok_or_else(|| {
+                general("Set host.macos.widgetBundle to the Swift source folder.".into())
+            })?;
+            if result.routes.contains_key("exact3") {
+                return Err(general("host.macos.widgetBundle uses exact3. Choose another scheme in protocol_handlers.".into()));
+            }
+            let files = crate::build::widgets::own::sources(app, name, "macos")
+                .map_err(|e| general(e.to_string()))?;
+            result.mac_widgets = Some(Box::new(files));
+        }
+    }
     if !uses.is_empty() || !reachable_hatches.is_empty() {
         let legacy = super::discover_swift_sources(app).map_err(general)?;
         if !legacy.is_empty() {
@@ -324,7 +354,16 @@ pub(crate) fn check_with_requests(
                 .collect());
         }
     }
-    resolve_packages(plan, app, target, result).map_err(|error| vec![error])
+    let result = resolve_packages(plan, app, target, result).map_err(|error| vec![error])?;
+    if result.mac_widgets.is_some()
+        && result
+            .callbacks
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case("exact3"))
+    {
+        return Err(general("host.macos.widgetBundle uses exact3. Choose another callback scheme in host.macos.urlSchemes.".into()));
+    }
+    Ok(result)
 }
 
 // Collection plans keep the public package ID because they have no Swift call provider.
@@ -456,6 +495,34 @@ enum Composition<'a> {
 }
 
 impl Packages {
+    /// The app.json field and a warning for each HealthKit purpose that may end the app.
+    /// A short purpose has done so during authorization. The length is a heuristic.
+    pub(crate) fn short_purposes(&self) -> Vec<(String, String)> {
+        [
+            "NSHealthShareUsageDescription",
+            "NSHealthUpdateUsageDescription",
+        ]
+        .into_iter()
+        .filter(|key| {
+            self.purposes
+                .get(*key)
+                .is_some_and(|purpose| purpose.trim().chars().count() < 20)
+        })
+        .map(|key| {
+            let field = format!("apple.permissions.{key}");
+            let message = format!("app.json {field} is very short. HealthKit may end the app when it asks for access. Write a full sentence explaining how the app uses the data.");
+            (field, message)
+        })
+        .collect()
+    }
+
+    /// For a build, which reports no findings. `exact check ios` reports the same warnings.
+    pub(crate) fn warn_short_purposes(&self) {
+        for (_, message) in self.short_purposes() {
+            eprintln!("warning: {message}");
+        }
+    }
+
     pub(crate) fn check_widget_product(&self, manifest: &contract::Manifest) -> Result<(), String> {
         if let Some(name) = crate::build::widgets::own::product(manifest) {
             self.graph.widget(name)?;
@@ -470,8 +537,9 @@ impl Packages {
         args: &mut Vec<String>,
     ) -> Result<(), String> {
         let mut graph = self.graph.widget(name)?;
-        let search = graph.build(ctx, &self.lock, args)?;
+        let (search, plugins) = graph.build(ctx, &self.lock, args)?;
         args.extend(search);
+        args.extend(plugins);
         graph.copy_bundles(ctx.resources)
     }
 
@@ -541,6 +609,9 @@ impl Packages {
             writeln!(registry, "let exactPushRoutes = {}", plan.router.is_some()).unwrap();
             writeln!(registry, "let exactPushNotFound: UInt32? = {fallback}").unwrap();
         }
+        if self.notification_clicks {
+            sources.push(folder.join("NotificationClicks.swift"));
+        }
         if self.reminder_paths {
             sources.push(folder.join("ReminderTap.swift"));
             // `ModuleLaunch.swift` has the one launch method of the app delegate.
@@ -580,9 +651,9 @@ impl Packages {
         if self.providers.is_empty() {
             return Ok(Err("the app has no Swift module".into()));
         }
-        if !self.can_register() {
+        if !self.can_register() || self.launches() {
             let uses =
-                "app.launch, app.spotlight, notifications that open a page, background tasks, temporary files or the playback level";
+                "slot, app.launch, app.spotlight, notifications that open a page, background tasks, launch files, temporary files or the playback level";
             return Ok(Err(format!("a module uses {uses}")));
         }
         if let Some(shader) = self.graph.shaders.first() {
@@ -684,7 +755,7 @@ impl Packages {
     /// object and links the two SDK archives once in the final executable.
     pub fn attach_installed(&self, ctx: &Build<'_>, sdk_dir: &Path) -> Result<Vec<String>, String> {
         reject_if!(!self.can_register() =>
-            "the installed host supports only local providers without background tasks, temporary files, app.launch or app.spotlight");
+            "the installed host supports only local providers without slot, background tasks, launch files, temporary files, reminder paths, playback levels or app.spotlight");
         fs::create_dir_all(ctx.out).map_err(|e| e.to_string())?;
         let mode = Composition::Installed(sdk_dir);
         let mut flags = development_flags(ctx.sdk_name, ctx.cache, "");
@@ -744,13 +815,49 @@ impl Packages {
     }
 
     /// Whether a provider runs at launch.
-    pub(in crate::build) fn launches(&self) -> bool {
+    pub fn launches(&self) -> bool {
         !self.launch.is_empty()
+    }
+
+    pub(in crate::build) fn local_auth(&self) -> bool {
+        self.providers
+            .iter()
+            .any(|p| p.package == local::local_auth::PACKAGE_ID)
     }
 
     fn reads_hinge(&self) -> bool {
         let mut packages = self.providers.iter().map(|p| p.package.as_str());
         packages.any(|name| name == local::sensors::PACKAGE_ID)
+    }
+
+    pub fn rust_streams(&self) -> bool {
+        self.providers
+            .iter()
+            .any(|provider| provider.library.as_ref().is_some_and(Library::has_streams))
+    }
+
+    /// A binary or macro can supply the override. The graph adds frameworks and
+    /// legacy SDK packages at compile time, after the host hooks are selected.
+    pub(in crate::build) fn may_embed_controller(&self) -> bool {
+        self.views
+            && (self.installed_abi
+                || self.has_swift_packages()
+                || self
+                    .legacy_root
+                    .iter()
+                    .any(|root| root.join("SDK").is_dir())
+                || self
+                    .providers
+                    .iter()
+                    .map(|p| &p.directory)
+                    .chain(&self.legacy_root)
+                    .any(|root| root.join("Frameworks").is_dir())
+                || self
+                    .providers
+                    .iter()
+                    .flat_map(|p| &p.sources)
+                    .chain(&self.legacy)
+                    .any(|path| fs::read_to_string(path).map_or(true, |s| declares_controller(&s))))
     }
 
     pub fn local_views(&self) -> bool {
@@ -871,17 +978,18 @@ impl Packages {
     }
 
     pub fn can_reuse_host(&self) -> bool {
-        !self.providers.is_empty() && self.can_register()
+        !self.providers.is_empty() && self.can_register() && !self.launches()
     }
 
     fn can_register(&self) -> bool {
-        !self.temporary_files
+        !self.slots && self.mac_widgets.is_none() && !self.temporary_files
+            && !self.launch_file
             && !self.playback_level
             // The host imports the provider for the path of a tap.
             && !self.reminder_paths
             // The app links the coordinator that this module reaches.
             && !self.has_module("ExactBackground")
-            && self.launch.is_empty()
+            && !self.has_module("ExactLoginItem")
             && self.spotlight.is_none()
             && self.legacy.is_empty()
             && self.legacy_root.is_none()
@@ -978,18 +1086,18 @@ impl Packages {
         let mut graph = self.graph.clone();
         let readable = |error| swift_errors(error, &self.lock);
         let mut args = Vec::new();
-        let mut search = Vec::new();
         if let Some(root) = &self.legacy_root {
             graph.select(root)?;
             graph.frameworks(root, ctx.sdk_name)?;
         }
         if self.providers.is_empty() && !matches!(mode, Composition::Installed(_)) {
-            search.extend(graph.build(ctx, &self.lock, &mut args).map_err(readable)?);
+            let (search, _) = graph.build(ctx, &self.lock, &mut args).map_err(readable)?;
             args.extend_from_slice(&search);
             graph.link(ctx.resources, ctx.triple, &mut args)?;
             graph.shade(ctx.resources, ctx.sdk_name, ctx.triple)?;
             return Ok((args, search));
         }
+        let mut search = Vec::new();
         let separate = !matches!(mode, Composition::Embedded);
         let product = if let Composition::Installed(sdk) = mode {
             search.extend(["-I".into(), sdk.display().to_string()]);
@@ -1014,7 +1122,8 @@ impl Packages {
         let deps = &self.dependency_build(ctx);
         #[cfg(not(target_os = "macos"))]
         let deps = ctx;
-        search.extend(graph.build(deps, &self.lock, &mut libs).map_err(readable)?);
+        let (paths, plugins) = graph.build(deps, &self.lock, &mut libs).map_err(readable)?;
+        search.extend(paths);
         for provider in &self.providers {
             if let Some(library) = &provider.library {
                 let built = library.build(&provider.module, deps)?;
@@ -1035,7 +1144,15 @@ impl Packages {
                 .flatten()
                 .cloned(),
         );
-        let inputs = self.provider_inputs(ctx, mode, &search)?;
+        // The provider and its editor need the Mac executables only during compilation.
+        let plugin_inputs = if flags.iter().any(|arg| arg == "-cache-compile-job") {
+            super::reuse::plugin_inputs(&plugins)?
+        } else {
+            String::new()
+        };
+        let imports = search.len();
+        search.extend(plugins);
+        let inputs = self.provider_inputs(ctx, mode, &search, &plugin_inputs)?;
         let compile = |(provider, files): &(&Provider, Vec<PathBuf>)| {
             let options = provider.compiler_flags(ctx, flags)?;
             ctx.compile(&provider.module, files, &search, product, &options)
@@ -1072,6 +1189,7 @@ impl Packages {
         }
         args.extend(libs);
         args.extend(frameworks);
+        search.truncate(imports);
         Ok((args, search))
     }
 
@@ -1101,13 +1219,21 @@ impl Packages {
             }
             registry.push_str("  }\n}\n");
         }
-        if !self.launch.is_empty() {
+        if installed || self.installed_abi || self.launches() {
+            let visibility = if separate {
+                "@inline(never) public "
+            } else {
+                ""
+            };
             writeln!(
                 registry,
-                "@MainActor func launchAppModules(_ host: AppModuleHost) {{\n{}}}",
+                "@MainActor {visibility}func launchRegisteredModules(_ resolve: @MainActor (ExactModule.Type) -> ExactModule?) {{\n{}}}",
                 self.launch
             )
             .unwrap();
+            if !separate {
+                registry.push_str(LAUNCH_HOST);
+            }
         }
         if let Some(module) = &self.spotlight {
             writeln!(registry, "@MainActor func appSpotlightRoute(_ id: String) -> String {{ {module}SpotlightRoute(id) }}").unwrap();
@@ -1139,11 +1265,14 @@ impl Packages {
         if self.calls {
             sources.push(host.join("NativeCalls.swift"));
         }
-        if !self.launch.is_empty() {
+        if sdk != "macosx" && (self.installed_abi || self.launches()) {
             sources.push(host.join("ModuleLaunch.swift"));
         }
         if self.views {
             sources.push(host.join("NativeMount.swift"));
+            if self.slots {
+                sources.push(host.join("NativeSlots.swift"));
+            }
         }
         if !self.legacy.is_empty() && sdk != "macosx" {
             sources.push(host.join("ExactHatchProvider.swift"));
@@ -1167,6 +1296,10 @@ impl Packages {
             let path = ctx.out.join("ProtocolRoutes.swift");
             fs::write(&path, swift).map_err(|e| e.to_string())?;
             sources.push(path);
+        }
+        if self.notification_clicks && ctx.sdk_name == "macosx" {
+            sources
+                .push(root().join("modules/packages/notifications/swift/NotificationClicks.swift"));
         }
         if self.reminder_paths && ctx.sdk_name == "macosx" {
             sources.push(root().join("modules/packages/notifications/swift/MacReminderTap.swift"));
@@ -1218,6 +1351,9 @@ impl Packages {
             ];
             // The published SDK must support later grants, independent of the
             // example app. Each service checks the current call and manifest.
+            if self.slots {
+                runtime.push(sdk.join("ExactSlotted.swift"));
+            }
             if self.needs_capture_permission() {
                 runtime.push(sdk.join("ExactCapturePermission.swift"));
                 #[cfg(test)]
@@ -1229,6 +1365,9 @@ impl Packages {
             if self.temporary_files {
                 runtime.push(sdk.join("ExactTemporaryFiles.swift"));
             }
+            if self.picked_files || self.launch_file {
+                runtime.push(sdk.join("ExactFileSnapshot.swift"));
+            }
             if self.picked_files {
                 runtime.push(sdk.join("ExactPickedFiles.swift"));
                 runtime.push(root().join("apple/image-pipeline/ExactAppFiles.swift"));
@@ -1237,8 +1376,14 @@ impl Packages {
             if self.reads_hinge() || self.installed_abi && !mac {
                 runtime.push(sdk.join("ExactHinge.swift"));
             }
+            if !mac && (self.local_auth() || self.installed_abi) {
+                runtime.push(sdk.join("ExactSecrets.swift"));
+            }
             if self.playback_level {
                 runtime.push(sdk.join("ExactPlayback.swift"));
+            }
+            if self.launch_file {
+                runtime.push(sdk.join("ExactLaunchFile.swift"));
             }
             if self.documents {
                 runtime.push(sdk.join("ExactDocuments.swift"));
@@ -1275,6 +1420,21 @@ impl Packages {
             if self.calls {
                 registry.push_str(super::calls::HOST);
             }
+            if self.installed_abi {
+                registry.push_str(LAUNCH_HOST);
+            }
+        }
+        if self.has_module("ExactLoginItem") {
+            registry.push_str(
+                r#"
+import AppKit
+import ExactLoginItem
+@MainActor func waitsForLoginItem(_: ExactMacAppDelegate) -> Bool { true }
+@MainActor func captureLoginItemLaunch(_: ExactMacAppDelegate) {
+  recordLoginItemLaunch(NSApp, NSAppleEventManager.shared().currentAppleEvent)
+}
+"#,
+            );
         }
         let path = ctx.out.join("AppModules.swift");
         fs::write(&path, registry).map_err(|e| e.to_string())?;
@@ -1291,3 +1451,5 @@ mod tests;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "registration_tests.rs"]
 mod registration_tests;
+
+const LAUNCH_HOST: &str = "@MainActor func launchAppModules(_ host: AppModuleHost) { launchRegisteredModules(host.module) }\n";

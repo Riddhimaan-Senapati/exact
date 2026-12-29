@@ -185,7 +185,7 @@ mod gradients;
 ))]
 pub mod hover;
 pub use exact_schema::gradient as shape;
-pub use gradients::{paints_layers, Gradient, LinearFill, Ramps, LAYERS};
+pub use gradients::{paints, Gradient, LinearFill, Ramps, LAYERS};
 
 /// The authored pivot of a scale, relative to the centre of the mounted box.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -858,6 +858,7 @@ fn reads_body_cold<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
 fn is_paint_style<const ROWS: u32>(b: BindingsRow) -> bool {
     use crate::support::{binding, unread_style, Lower};
     b.kind == BindingKind::Style
+        && !crate::support::browser_only(&b)
         && !unread_style::<ROWS>(b.id)
         && !matches!(binding(b.kind, b.id), Some(Lower::Style(_)))
 }
@@ -1135,6 +1136,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
 /// The core and the fixed operands shared by its mounted rows. A snapshot holds its
 /// own bound choices, so reading it can never observe a later edit's operand.
 pub struct Reader<'a> {
+    pub(crate) geometry: Option<&'a crate::state::geometry::Samples>,
     pub(crate) windows: Option<crate::state::WindowReader<'a>>,
     pub(crate) core: &'a CoreSession,
     pub(crate) plan: &'a Plan,

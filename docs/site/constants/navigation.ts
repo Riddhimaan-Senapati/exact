@@ -299,7 +299,7 @@ export const sections: NavSection[] = [
         route: 'signIn',
         path: '/docs/learn/sign-in',
         source: 'site/pages/sign-in.md',
-        description: 'Sign in with OAuth on iOS or a cookie session on the web, and send a token with a request.',
+        description: 'Sign in through a browser, a password dialog or a web cookie session and send authenticated requests.',
       },
     ],
   },
@@ -324,7 +324,7 @@ export const sections: NavSection[] = [
         route: 'navigation',
         path: '/docs/learn/navigation',
         source: 'site/pages/navigation.md',
-        description: 'Add native bars, tabs, sheets and a list beside its detail screen, and see what each host draws for them.',
+        description: 'Show a choice in a native header, add a bottom toolbar or tab accessory, and navigate between screens in tabs, sheets and split views.',
       },
       {
         route: 'forms',

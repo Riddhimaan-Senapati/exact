@@ -13,7 +13,8 @@
 //! the final link. It refuses `format`, since it does not bind the Markdown editor.
 //!
 //! Compile the presenters with [Bindings::required_sources] and
-//! [Bindings::required_flags].
+//! [Bindings::required_flags]. For a plan with drawings, embed [Bindings::vectors] as
+//! `vectors.bin` and select the vector catalogue in the session archive and scene headers.
 //!
 //! ```
 //! # fn example(plan: &exact_plan::Plan) -> exact_apple_tool::Result<()> {
@@ -54,6 +55,8 @@ pub struct Host {
 pub struct Bindings {
     /// Append these declarations to your bridging header.
     pub header: String,
+    /// The baked UIKit drawings for the bundle, absent when the plan has none.
+    pub vectors: Option<Vec<u8>>,
     /// Compile this file alongside your session view and registry.
     pub swift: String,
     /// Include these C declarations where the gesture bridge sees them.
@@ -162,6 +165,14 @@ impl Host {
 
     /// What the plan needs from this host, and what its presenters need from each other.
     fn needs(&self, plan: &Plan) -> Result<(impl IntoIterator<Item = Need>, Commands, SwiftFlags)> {
+        if selection::tab_presentation(plan) {
+            return Err(Failure::check("Read `tabBarPlacement` and `isTabBarShowingSections` in a standalone app or always show the page shortcuts."));
+        }
+        if selection::accessory_environment(plan) {
+            return Err(Failure::check(
+                "Read `tabAccessoryEnvironment` in a standalone UIKit app or omit the field and use an accessory layout that fits both placements.",
+            ));
+        }
         if exact_core_plan::snap_changes(plan) {
             return Err(Failure::check(sharing::SNAP_CHANGE_REFUSAL));
         }
@@ -201,6 +212,19 @@ impl Host {
                 "command.showPicker requires the iOS product builder to link the native picker controls",
             ));
         }
+        if commands.canvas_capture {
+            return Err(Failure::check(
+                "command.captureScreenshot requires the iOS product builder to link the surface and PNG writer",
+            ));
+        }
+        if commands.restart {
+            return Err(Failure::check("command.restartSession requires the iOS product builder to replace the window session"));
+        }
+        if commands.motion_results {
+            return Err(Failure::check(
+                "command.motion.then requires the iOS product builder to link motion completion",
+            ));
+        }
         if exact_core_plan::any_command(plan, |name, _| name == "format") {
             return Err(Failure::check(
                 "command.format requires the product builder, which links the Markdown editor",
@@ -230,9 +254,12 @@ impl Host {
         };
 
         need.images = selection::native(plan, "Image");
-        need.hover = selection::listens(plan, Hover);
+        need.hover = exact_core_plan::hover_looks(plan) || selection::listens(plan, Hover);
         need.clock = selection::clock(plan);
-        need.viewport = selection::viewport(plan) || need.fold_env || owner.scroll_geometry;
+        need.viewport = exact_core_plan::uses_display_corner(plan)
+            || selection::viewport(plan)
+            || need.fold_env
+            || owner.scroll_geometry;
         need.visual_effects = selection::visual_effects(plan);
         need.test_identifiers = selection::test_identifiers(plan);
         need.row_recycle = selection::reports(plan);
@@ -366,11 +393,14 @@ impl Host {
         hooks.destructive_button = exact_core_link::plan_uses_destructive_button(plan);
         hooks.field_length = selection::field_length(plan);
         hooks.vertical_input = exact_core_link::plan_uses_vertical_input(plan);
+        hooks.list_rotors = exact_core_plan::list_rotors(plan);
         hooks.keyboard_context = selection::keyboard_context(plan);
         hooks.select_typing(plan, false);
         hooks.middle_ellipsis = selection::middle_ellipsis(plan);
         hooks.line_room = selection::line_room(plan);
+        hooks.numerals = selection::numerals(plan);
         hooks.face_options = selection::face_options(plan);
+        hooks.scroll_zoom = exact_core_plan::max_zoom(plan);
         let scroll_clip = exact_core_plan::scroll_clip_margin(plan);
         hooks.inset_clip = exact_core_plan::inset::inset_clip(plan);
         hooks.accessibility_actions = exact_core_plan::accessibility_actions(plan);
@@ -388,10 +418,22 @@ impl Host {
         hooks.captured_shown = carrier.shown;
         hooks.captured_clock = hooks.clock;
         hooks.frame_timers = selection::frame_timers(plan);
+        hooks.popover_rect = selection::popover_rect(plan);
+        hooks.popover_side = hooks.popover_rect;
+        hooks.popover_range = exact_core_plan::native_tables::popover_range(plan);
+        let mut sources = Vec::new();
+        super::system_colours::attach_colours(hooks, plan, false, false, &mut sources);
+        let mut selected = Selected::default();
+        let vectors = selected
+            .vector_data(plan, false, false)
+            .map_err(Failure::check)?;
+        hooks.vectors = vectors.is_some();
+        let number = hooks.field && selection::number_field(plan);
         let mut bindings = Bindings {
+            vectors,
             header: String::new(),
             swift: String::from("import UIKit\n"),
-            required_sources: Vec::new(),
+            required_sources: sources,
             required_flags: swift_defines(swift_link::host_defines(hooks, &flags))
                 .chain(swift_defines([
                     (hooks.field && flags.field_change, "FIELD_CHANGE"),
@@ -401,17 +443,29 @@ impl Host {
                 ]))
                 .collect(),
             required_cfgs: [
+                (
+                    exact_core_plan::lists::uses_tile_reorder(plan),
+                    "exact_tile_reorder",
+                ),
                 (commands.share_results, "exact_share_results"),
+                (commands.url_results, "exact_url_results"),
                 (commands.share_html, "exact_share_html"),
                 (hooks.destructive_button, "exact_destructive_button"),
                 (hooks.apple_backdrop, "exact_apple_backdrop"),
+                (hooks.popover_side, "exact_popover_side"),
+                (hooks.popover_rect, "exact_popover_rect"),
                 (scroll_clip, "exact_scroll_clip"),
+                (exact_core_plan::hover_looks(plan), "exact_hover_look"),
+                (hooks.scroll_zoom, "exact_scroll_zoom"),
                 (hooks.inset_clip, "exact_inset_clip"),
                 (hooks.accessibility_actions, "exact_accessibility_actions"),
                 (selection::access_disabled(plan), "exact_access_disabled"),
                 (hooks.text_size_limit, "exact_text_size_limit"),
                 (hooks.vertical_input, "exact_vertical_input"),
+                (hooks.list_rotors, "exact_list_rotors"),
                 (hooks.keyboard_context, "exact_keyboard_context"),
+                (hooks.focus_pairs, "exact_focus_pairs"),
+                (number, "exact_number_field"),
                 (
                     exact_core_plan::presentation::conditional_pan(plan),
                     "exact_layout_pan",
@@ -423,10 +477,12 @@ impl Host {
             gesture_header: link_or(hooks.gestures, GESTURE_BRIDGE_C_HEADER, ""),
         };
         for (selected, flag) in [
+            (hooks.vectors, SWIFT_VECTORS),
             (hooks.images, SWIFT_IMAGES),
             (hooks.native_hints, SWIFT_NATIVE_HINTS),
             (flags.scene_admission, SWIFT_SCENE_ADMISSION),
             (hooks.apple_backdrop, SWIFT_APPLE_BACKDROP),
+            (hooks.popover_side, &["-Xcc", "-DEXACT_POPOVER_SIDE"]),
         ] {
             if selected {
                 bindings.required_flags.extend(strings(flag));
@@ -435,6 +491,31 @@ impl Host {
         let header = &mut bindings.header;
         let swift = &mut bindings.swift;
         let files = &mut bindings.required_sources;
+        let display_corner = exact_core_plan::uses_display_corner(plan);
+        files.swift(display_corner, "display-corner/DisplayCorner");
+        if hooks.vectors {
+            selected.select_vector_features(plan);
+            let uikit = &selected.config.uikit;
+            files.swift(true, "vectors/Host");
+            files.group("vectors/swift", &["VectorRecord", "VectorView"]);
+            files.swift(uikit.vector_gradients, "vectors/swift/VectorGradients");
+            files.swift(hooks.vector_loops, "vectors/swift/VectorLoops");
+            if hooks.vector_motion {
+                files.group("vectors/swift", &["VectorMotion", "VectorDashes"]);
+                files.swift(true, "vectors/Timing");
+                files.swift(true, "transform/TransitionTiming");
+            }
+            let colours = !hooks.vector_colours.is_empty();
+            if colours {
+                *swift += &super::system_colours::swift(&hooks.vector_colours);
+            }
+            bindings.required_flags.extend(swift_defines([
+                (uikit.vector_clips, "VECTOR_CLIPS"),
+                (uikit.vector_gradients, "VECTOR_GRADIENTS"),
+                (hooks.vector_motion, "VECTOR_DASHES"),
+                (colours, "VECTOR_SYSTEM_COLOURS"),
+            ]));
+        }
         files.swift(self.title_sizing, "embedding/TitleSurface");
         files.swift(self.title_sizing, "embedding/TitleFit");
         files.swift(self.title_sizing, "swift/FittingWidth");
@@ -449,6 +530,7 @@ impl Host {
         files.swift(hooks.button, "swift/BoxlessControl");
         files.applier_sources(hooks, false);
         files.swift(hooks.alerts, "swift/AlertUpdate");
+        hooks.link_popover_sources(files);
         files.swift(selection::modal_panels(plan), "controls/ModalPanels");
         files.swift(hooks.line_room, "fonts/LineRoom");
         files.swift(hooks.inset_clip, "clip/InsetClip");
@@ -461,10 +543,29 @@ impl Host {
         }
         hooks.gesture_companions(plan, false, files);
         files.element_actions();
+        files.swift(hooks.list_rotors, "accessibility/ListRotors");
         let scroll_policy = hooks.gestures || hooks.layout_pan.is_some() || flags.back_guards;
         files.swift(scroll_policy, "swift/GestureScroll");
         self.links.native = hooks.native_hints;
         carrier.emit(header, swift, self.links);
+        if hooks.scroll_zoom {
+            super::scroll_zoom::emit(false, header, swift);
+            files.swift(true, "scroll/ScrollZoom");
+        }
+        if hooks.scroll_zoom || display_corner {
+            let sources = [
+                hooks
+                    .scroll_zoom
+                    .then_some(include_str!("../../../scroll/ScrollZoom.swift")),
+                display_corner
+                    .then_some(include_str!("../../../display-corner/DisplayCorner.swift")),
+            ];
+            *swift += &super::moments::moments(sources.into_iter().flatten());
+        }
+        if exact_core_plan::hover_looks(plan) {
+            super::hover_look::emit(false, header, swift);
+            files.swift(true, "hover/HoverLook");
+        }
         if scroll_clip {
             super::scroll_clip::emit(false, header, swift);
             files.swift(true, "clip/ScrollPaint");
@@ -482,10 +583,28 @@ impl Host {
         }
         let disclosures = selection::disclosures(plan);
         files.disclosure(disclosures, hooks.field || key_surface);
+        files.swift(
+            disclosures && exact_core_plan::presentation::has_section_disclosures(plan),
+            "panes/SectionDisclosure",
+        );
         let keys = selection::window_keys(plan) || separator;
         let receiver = hooks.gesture_commits || hooks.layout_pan.is_some();
-        let receivers = [flags.field_policy, submit, keys, hooks.hover, receiver];
-        captured_inputs::emit_installers(header, swift, carrier.prefix(), false, receivers);
+        let receivers = [
+            flags.field_policy,
+            submit,
+            keys,
+            selection::listens(plan, Hover),
+            receiver,
+        ];
+        let elapsed = !hooks.clock && exact_engine_origin::reads_elapsed_clock(plan);
+        captured_inputs::emit_session_installers(
+            header,
+            swift,
+            carrier.prefix(),
+            false,
+            receivers,
+            elapsed.then_some("session"),
+        );
         if hooks.test_identifiers {
             carrier.emit_identifiers(header, swift, false);
         }
@@ -506,7 +625,8 @@ impl Host {
         let answers = commands.reveal_results
             || commands.selection_results
             || commands.text_ranges
-            || commands.share_results;
+            || commands.share_results
+            || commands.url_results;
         sharing::emit(Some(carrier), commands, files, header, swift);
         let composition =
             hooks.field && captured_inputs::add_composition_sources(files, plan, false);
@@ -519,6 +639,7 @@ impl Host {
             || answers
             || hooks.paste;
         captured_inputs::add_event_sources(files, plan, hooks.field, false, native);
+        files.swift(hooks.focus_pairs && hooks.field, "focus/FocusPairs");
         if hooks.field {
             files.swift(hooks.field_length, "controls/FieldLength");
             let refuses = hooks.field_length || selection::field_refuses(plan);
@@ -529,6 +650,7 @@ impl Host {
                 selected: Some(carrier),
                 submit,
                 next: selection::next_on_pad(plan),
+                number,
                 completion: selection::field_completion(plan),
                 commands: self.command_drain,
                 autofocus: selection::autofocus(plan),
@@ -541,6 +663,8 @@ impl Host {
         hooks.select_menus(swift, files, false, false, false);
         haptics::Patterns::default().link(None, hooks.gestures, header, swift, files);
 
+        // The file starts with UIKit. Presenters also import it when built alone.
+        *swift = swift.replace("\nimport UIKit\n", "\n");
         Ok(bindings)
     }
 }

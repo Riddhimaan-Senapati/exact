@@ -119,11 +119,7 @@ pub(super) fn check_provider_requirements(
                 .into(),
         );
     }
-    for (capability, base) in [
-        (RECORDING, Some("geolocation")),
-        (CALLS, Some("media.microphone")),
-        (LAUNCH, None),
-    ] {
+    for (capability, base) in [(RECORDING, "geolocation"), (CALLS, "media.microphone")] {
         if !requires(capability) {
             continue;
         }
@@ -139,11 +135,17 @@ pub(super) fn check_provider_requirements(
                 target.as_str()
             ));
         }
-        if let Some(base) = base.filter(|base| !requires(base)) {
+        if !requires(base) {
             return Err(format!(
                 "Declare requires {base} alongside requires {capability} in module.contract."
             ));
         }
+    }
+    if requires(LAUNCH) && !matches!(target, Target::Ios | Target::Macos | Target::Android) {
+        return Err(format!(
+            "{LAUNCH} requires iOS, macOS or Android. On {}, select a module without {LAUNCH}.",
+            target.as_str()
+        ));
     }
     if requires(SPOTLIGHT) && !matches!(target, Target::Ios | Target::Macos) {
         return Err(format!(
@@ -542,10 +544,16 @@ pub fn apple_access(
     for grant in required {
         if let GrantSpec::Capability { name } = grant {
             if picked_file_grant(target, name) {
-                if !permits_temporary_files(&manifest, name) {
+                let viewer =
+                    target == Target::Macos && name == "fs.read" && permits_launch_file(&manifest);
+                if viewer {
+                    result.names.push("fs.read doc:/".into());
+                }
+                if permits_temporary_files(&manifest, name) {
+                    result.names.push(name.clone());
+                } else if !viewer {
                     return Err(format!("{id} requires {name} app:/tmp in app.json grants").into());
                 }
-                result.names.push(name.clone());
                 continue;
             }
         }
@@ -789,7 +797,8 @@ pub fn apple_provider(
             .ok_or_else(|| format!("No browser provider for {}", target.as_str()))?;
         let sources = paths.iter().map(|path| folder.join(path)).collect();
         (schema, folder, sources)
-    } else if let package @ (background::PACKAGE_ID
+    } else if let package @ (app_icon::PACKAGE_ID
+    | background::PACKAGE_ID
     | clipboard::PACKAGE_ID
     | contacts::PACKAGE_ID
     | device::PACKAGE_ID
@@ -797,6 +806,7 @@ pub fn apple_provider(
     | bluetooth::PACKAGE_ID
     | sensors::PACKAGE_ID
     | calls::PACKAGE_ID
+    | login_item::PACKAGE_ID
     | dictionary::PACKAGE_ID
     | local_auth::PACKAGE_ID
     | local_network::PACKAGE_ID
@@ -806,6 +816,7 @@ pub fn apple_provider(
     | photos::PACKAGE_ID) = provider_interface(id)
     {
         let schema = match package {
+            app_icon::PACKAGE_ID => app_icon_provider(plan, id),
             background::PACKAGE_ID => background_provider(plan, id, background_schema()),
             clipboard::PACKAGE_ID => clipboard_provider(plan, id, clipboard_schema(), target),
             contacts::PACKAGE_ID => contacts_provider(plan, id, contacts_schema()),
@@ -820,18 +831,22 @@ pub fn apple_provider(
                 &[("core", &["callEvents"])],
                 include_bytes!("../../../registry/declarations/calls.json"),
             ),
+            login_item::PACKAGE_ID => linked_slice(
+                plan,
+                id,
+                login_item::schema(),
+                &[(
+                    "core",
+                    &["loginItem", "setLoginItem", "openLoginItemSettings"],
+                )],
+                include_bytes!("../../../registry/declarations/login-item.json"),
+            ),
             dictionary::PACKAGE_ID => dictionary_provider(plan, id),
             local_auth::PACKAGE_ID => local_auth_provider(plan, id, local_auth_schema()),
             local_network::PACKAGE_ID => local_network_provider(plan, id, local_network_schema()),
             location::PACKAGE_ID => location_provider(plan, id, location_schema()),
             photos::PACKAGE_ID => photos_provider(plan, id, photos_schema()),
-            SIGN_IN => linked_slice(
-                plan,
-                id,
-                sign_in_schema(),
-                &[("apple", &["signInWithApple", "getAppleCredentialState"])],
-                include_bytes!("../../../registry/declarations/sign-in.json"),
-            ),
+            SIGN_IN => sign_in_provider(plan, id, sign_in_schema(), target),
             _ => passkeys_provider(plan, id, passkeys_schema()),
         }?;
         let name = &package["@exact/".len()..];
@@ -844,10 +859,10 @@ pub fn apple_provider(
             sources.extend(paths.iter().map(|path| folder.join(path)));
         }
         (schema, folder, sources.into_iter().collect())
-    } else if target == Target::Ios && id == SCANNER_PROVIDER {
+    } else if matches!(target, Target::Ios | Target::Macos) && id == SCANNER_PROVIDER {
         let schema = scanner::linked(plan)?;
         let folder = root.join("modules/packages/barcode-scanner");
-        let sources = scanner::sources(&schema);
+        let sources = scanner::sources(&schema, target);
         let sources = sources.into_iter().map(|name| folder.join(name)).collect();
         (schema, folder, sources)
     } else if matches!(target, Target::Ios | Target::Macos)
@@ -984,6 +999,25 @@ pub fn apple_provider(
         .iter()
         .flat_map(|s| s.grants.iter().cloned())
         .collect();
+    if target == Target::Macos {
+        let version = |s: &str| {
+            let mut parts = s.split('.').map(|n| n.parse::<u32>().unwrap_or_default());
+            [(); 3].map(|_| parts.next().unwrap_or_default())
+        };
+        for support in schema.providers.iter().flat_map(|p| &p.targets) {
+            if support.target != target || !support.supported {
+                continue;
+            }
+            if let Some(required) = &support.min_os {
+                let manifest = release::read_manifest(app)?;
+                if let Some(os) = manifest["host"]["macos"]["minimumOS"].as_str() {
+                    if version(os) < version(required) {
+                        return Err(format!("{} requires macOS {required} or later. Raise host.macos.minimumOS from {os} to {required} or remove the import.", schema.package_id).into());
+                    }
+                }
+            }
+        }
+    }
     let access = apple_access(app, &schema.package_id, target, &grants)?;
     let mut implementations = BTreeMap::new();
     if !app_owned(id) && id != MAPS_PROVIDER {

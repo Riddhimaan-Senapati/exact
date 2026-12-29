@@ -62,14 +62,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private func activityLocation(_ activity: NSUserActivity) -> String? {
     if let raw = activity.userInfo?["exactUrl"] as? String, !raw.isEmpty { return raw }
-    guard let web = activity.webpageURL,
-      let parts = URLComponents(url: web, resolvingAgainstBaseURL: true)
-    else { return nil }
-    var path = parts.percentEncodedPath
-    if path.isEmpty { path = "/" }
-    if let query = parts.percentEncodedQuery, !query.isEmpty { path += "?\(query)" }
-    if let fragment = parts.percentEncodedFragment, !fragment.isEmpty { path += "#\(fragment)" }
-    return path
+    // The engine reads a web address by the web's rule only while it has its scheme.
+    return activity.webpageURL?.absoluteString
   }
   // A launch by URL carries it here, never to scene(_:openURLContexts:).
   func scene(
@@ -149,11 +143,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     guard let screen = window?.rootViewController as? ScreenController else { return }
     refreshWallClock(screen)
     screen.sessions.forEach { $0.syncWindowAuthFence() }
+    resumeRestoration(screen, scene)
     observeLaunchForeground(screen)
     receiveSharedText(screen, foreground: true)
     askForMicrophone(screen)
   }
   func sceneDidDisconnect(_ scene: UIScene) {
+    suspendRestoration(window?.rootViewController as? ScreenController)
     (window?.rootViewController as? ScreenController)?.sessions.forEach { $0.dispose() }
   }
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
@@ -254,6 +250,7 @@ private func returningSheetTop(_: some UIView, _: UIView, _: CGRect) -> CGFloat?
 {
   false
 }
+@MainActor private func readyForClicks(_: some UIView) {}
 @MainActor private func reminderLocation<T>(_: some UIScene, _: T) -> String? { nil }
 @MainActor private func quickActionLocation(
   _: some UIViewController, _: UIScene.ConnectionOptions
@@ -319,17 +316,17 @@ class ScreenController: WindowScreen {
     openSessions(in: area)
   }
 
-  /// Called at each layout that finds no session.
-  func openSessions(in area: CGRect) {
-    count = CommandLine.arguments.contains("--two") ? 2 : 1
+  @inline(__always) final func mountSessions(
+    _ indices: Range<Int>, location: String, frame: (Int) -> CGRect
+  ) {
     let appDelegate = UIApplication.shared.delegate as? AppDelegate
     let sharedApp = appDelegate?.sharedExactApp()
-    for i in 0..<count {
+    for i in indices {
       let sessionId = appDelegate?.allocateSessionId() ?? UInt64(i + 1)
       let session = SessionView(
-        frame: slot(i, of: area), identity: sessionId, openAtCreation: false,
+        frame: frame(i), identity: sessionId, openAtCreation: false,
         exactApp: sharedApp, isPrimary: isPrimaryScene && i == 0, rooted: rootedLaunch)
-      sessions.append(session)
+      recordSession(&sessions, i, session)
       #if ACCEPTANCE
         session.prepareAcceptanceTraitsOnMount()
       #endif
@@ -346,8 +343,15 @@ class ScreenController: WindowScreen {
           restorationActivity = nil
           _ = session.restoreWindowActivity(activity)
         }
+        readyForClicks(session)
       #endif
     }
+  }
+
+  /// Called at each layout that finds no session.
+  func openSessions(in area: CGRect) {
+    count = CommandLine.arguments.contains("--two") ? 2 : 1
+    mountSessions(0..<count, location: location) { slot($0, of: area) }
     #if RESIDENT
       if let first = sessions.first, first.session != nil, let path = argument("--host-socket") {
         do { listener = try ResidentListener(first, path) } catch {
@@ -576,6 +580,11 @@ class ScreenController: WindowScreen {
 #endif
 
 @inline(__always)
+private func recordSession<T>(_ sessions: inout [T], _: Int, _ session: T) {
+  sessions.append(session)
+}
+
+@inline(__always)
 private func ownsScene(_ session: some AnyObject) -> Bool { true }
 
 @inline(__always)
@@ -603,6 +612,8 @@ private func observedKeyboardOverlap<V: UIView>(_: V) -> CGRect? { nil }
 @inline(__always) private func sceneLocation<T: UIViewController>(
   _ controller: T, _ raw: String, _ entries: @autoclosure () -> Int
 ) -> String? { raw }
+@MainActor private func resumeRestoration(_: some UIViewController, _: UIScene) {}
+@MainActor private func suspendRestoration<T: UIViewController>(_: T?) {}
 private func supportsWindowRestoration(_: some UIViewController) -> Bool { false }
 
 @inline(__always) private func freshWindowLocation<T: UIViewController>(_: T) -> String {

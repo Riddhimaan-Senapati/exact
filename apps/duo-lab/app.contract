@@ -6,7 +6,7 @@ use Feedback from "./feedback.contract"
 use Captures from "./captures.contract"
 use ExtendedLayout from "./extended-layout.contract"
 use DocumentScreen, DocumentLayers from "./dialog.contract"
-use PopoverScreen, PopoverPanel, AdaptivePanel from "./popover.contract"
+use PopoverScreen, PopoverPanel, AdaptivePanel, SentencePanel, ReadingPanel from "./popover.contract"
 use ExtendScreen from "./extend.contract"
 use EdgeArt, IgnoreEdges, PaddingScreen, AdditionalScreen, GeometryScreen, KeyboardList, KeyboardResize, KeyboardEdges, edgeNames, KeyboardTracking, Composer, Ancestors, AncestorSheet, FittedPanes, Camera, Segments, Strip, Carousel, VerticalBar, BottomToolbar, InlineTitle, LargeTitle, PushedTitle, HeaderSearch, More, StatusBar, FullScreen, FullScreenCover, NestedSheets, OuterSheet, InnerSheet, PageScreen, PageSheet, FittedScreen, FittedSheet, FormScreen, FormSheet, ResultsSheet, DetentScreen, DetentSheet from "./safe-areas.contract"
 use ScrollPolicies, MovingEdge, Margins from "./scroll-policies.contract"
@@ -45,7 +45,7 @@ routes nav:
       page-cover "/safe-areas/sheet-page/sheet" modal sizing="page" detents="large"
     sheet-detents "/safe-areas/sheet-detents":
       custom-cover "/safe-areas/sheet-detents/sheet" modal detents="300 large" undimmed="300" edgeAttached=true scrollExpands=false widthFollowsPreferredContentSize=true
-      medium-cover "/safe-areas/sheet-detents/medium" modal detents="medium large" edgeAttached=true
+      medium-cover "/safe-areas/sheet-detents/medium" modal detents="medium large" -exact-sheet-placement="trailing" edgeAttached=true
     sheet-fitted "/safe-areas/sheet-fitted":
       fitted-cover "/safe-areas/sheet-fitted/sheet" modal detents="fit-content"
     sheet-form "/safe-areas/sheet-form":
@@ -910,6 +910,8 @@ component DuoLab:
           text "Arrange"
       PopoverPanel()
       AdaptivePanel()
+      SentencePanel()
+      ReadingPanel()
       DocumentLayers()
 
 component Facts:

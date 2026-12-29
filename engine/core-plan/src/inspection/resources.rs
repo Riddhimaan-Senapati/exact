@@ -113,9 +113,7 @@ pub(super) fn inspect<const SELECT: u32>(
             }
             // An installed host refuses the unknown fields themselves.
             #[cfg(not(any(exact_core_product, exact_android_delivery)))]
-            if matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit)
-                && host_facts::reads_refusal(p, r)
-            {
+            if host == AdmissionHost::AppKit && host_facts::reads_refusal(p, r) {
                 missing_resource("resources.delivery-refusal");
             }
         }
@@ -210,6 +208,14 @@ pub(super) fn completions(
         if state::geometry::wants(p, r, "scroll", "phase") {
             site(AdmissionSite::Resource(res_id), support::SCROLL_PHASE);
             record(support::SCROLL_PHASE, 1);
+        }
+        if state::geometry::geometry_tab_presentation(p, r) {
+            site(AdmissionSite::Resource(res_id), support::TAB_PRESENTATION);
+            record(support::TAB_PRESENTATION, 1);
+        }
+        if state::geometry::geometry_tab_accessory(p, r) {
+            site(AdmissionSite::Resource(res_id), support::TAB_ACCESSORY);
+            record(support::TAB_ACCESSORY, 1);
         }
         if state::geometry::geometry_size_classes(p, r) {
             site(AdmissionSite::Resource(res_id), support::SIZE_CLASSES);

@@ -644,7 +644,7 @@ fn distinguishes_computed_touch_action_from_other_computed_styles() {
 }
 
 #[test]
-fn native_checks_warn_about_settings_that_only_the_web_uses() {
+fn shortcut_warnings_follow_host_support() {
     let source = br#"routes nav:
   home "/"
 component App:
@@ -660,7 +660,8 @@ component App:
       "file_handlers": []
     }"#;
     let files: super::Files = &[("app.contract", source), ("app.json", manifest)];
-    for host in ["ios", "android", "macos"] {
+    assert!(run("exact check ios", files).0.findings.is_empty());
+    for host in ["android", "macos"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
         let [warning] = out.findings.as_slice() else {
@@ -670,6 +671,51 @@ component App:
         assert_eq!(warning.actual.as_deref(), Some("shortcuts"));
     }
     assert!(run("exact check web", files).0.findings.is_empty());
+
+    let manifest = br#"{
+      "app": {"id":"org.example.reader","name":"Reader"},
+      "file_handlers":[{"action":"/","accept":{"application/epub+zip":[".epub"]}}],
+      "launch_handler":{"client_mode":"navigate-new"},
+      "grants":["fs.read doc:/"]
+    }"#;
+    let files: Files = &[("app.contract", source), ("app.json", manifest)];
+    assert!(run("exact check macos", files).0.findings.is_empty());
+    for cmd in [
+        "exact build macos --plan --host-pack pack",
+        "exact build macos --plan --export-host-pack",
+        "exact check macos --host-pack pack",
+    ] {
+        let (pack, _) = run(cmd, files);
+        assert_ne!(pack.exit_code, 0, "{cmd}");
+        assert!(
+            pack.findings
+                .iter()
+                .any(|f| f.actual.as_deref() == Some("file_handlers")
+                    && f.message.contains("standalone")),
+            "{cmd}: {:?}",
+            pack.findings
+        );
+    }
+    let web = br#"{
+      "app": {"id":"org.example.reader","name":"Reader"},
+      "file_handlers":[{"action":"/","accept":{"image/png":[".png"]}}],
+      "launch_handler":{"client_mode":"navigate-existing"}
+    }"#;
+    let shared: Files = &[("app.contract", source), ("app.json", web)];
+    assert_eq!(run("exact check web", shared).0.exit_code, 0);
+    for cmd in ["exact check macos", "exact build macos --plan"] {
+        let (out, _) = run(cmd, shared);
+        let finding = &out.findings[0];
+        assert_eq!(finding.actual.as_deref(), Some("file_handlers"));
+        assert!(finding.message.contains("navigate-new"));
+        assert_eq!(finding.range.as_ref().unwrap().file, "app.json");
+    }
+    assert_eq!(
+        run("exact check ios", files).0.findings[0]
+            .actual
+            .as_deref(),
+        Some("file_handlers")
+    );
 }
 
 #[test]
@@ -1138,6 +1184,48 @@ fn contacts_answer_on_supported_hosts_without_a_permission() {
 }
 
 #[test]
+fn a_dictionary_check_follows_the_word_and_a_look_up_waits_for_a_press() {
+    let entry = include_str!("../../../modules/packages/dictionary/tests/reader/app.contract");
+    let manifest = include_bytes!("../../../modules/packages/dictionary/tests/reader/app.json");
+    let tests =
+        include_bytes!("../../../modules/packages/dictionary/tests/reader/app.test.contract");
+    let files = [
+        ("app.json", &manifest[..]),
+        ("app.contract", entry.as_bytes()),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in ["exact check ios", "exact check macos", "exact test"] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    let shown = entry.replace("= hasDefinition(", "= lookUp(");
+    let (out, _) = run(
+        "exact check ios",
+        &[files[0], ("app.contract", shown.as_bytes())],
+    );
+    let refusal = finding(&out, "[contract-module-kind]").unwrap();
+    assert!(refusal.message.contains("send m = lookUp"), "{refusal:?}");
+    let sent = entry
+        .replace(
+            "resource known = hasDefinition(term=word) as",
+            "mutation known as",
+        )
+        .replace(
+            "    word = next\n",
+            "    word = next\n    send known = hasDefinition(term=next)\n",
+        );
+    let (out, _) = run(
+        "exact check ios",
+        &[files[0], ("app.contract", sent.as_bytes())],
+    );
+    let refusal = finding(&out, "[contract-module-kind]").unwrap();
+    assert!(
+        refusal.message.contains("resource r = hasDefinition"),
+        "{refusal:?}"
+    );
+}
+
+#[test]
 fn location_answers_on_supported_hosts() {
     let entry = include_bytes!("../../../modules/packages/location/tests/nearby/app.contract");
     let manifest = include_bytes!("../../../modules/packages/location/tests/nearby/app.json");
@@ -1319,4 +1407,78 @@ fn linux_formats_markdown_in_a_plain_and_a_collection_app() {
         .replace("    draft = v", r#"    format("draft", "moveBlockUp")"#);
     let out = check(&origin);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
+}
+
+#[test]
+fn the_reason_of_a_refused_update_is_admitted_only_where_the_host_gives_it() {
+    let source = br#"type Release = { refusedReason: string, refusedSeq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `${release.refusedSeq} ${release.refusedReason}`
+"#;
+    let manifest = serde_json::json!({"app":{"id":"test.app","name":"Example"}}).to_string();
+    let files: &[(&str, &[u8])] = &[("app.contract", source), ("app.json", manifest.as_bytes())];
+    for host in ["android", "linux", "ios"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(out.exit_code, 0, "{host} {:?}", out.findings);
+    }
+    let (mac, _) = run("exact check macos", files);
+    assert_ne!(mac.exit_code, 0);
+    assert!(
+        mac.findings.iter().any(|finding| {
+            ["refusedReason", "refusedSeq", "buildNumber"]
+                .iter()
+                .all(|name| finding.message.contains(name))
+        }),
+        "{:?}",
+        mac.findings
+    );
+    let (web, _) = run("exact check web", files);
+    assert_ne!(web.exit_code, 0);
+}
+
+#[test]
+fn apple_collections_refuse_page_scroll_without_command_delivery() {
+    let local = r#"type Note = { id: string, title: string }
+collection notes: Note key id origin:
+  order (id)
+component App:
+  view:
+    column:
+      list virtualized=true height=384 estimated-item-height=48:
+        for n in notes:
+          text n.title
+"#;
+    let account = include_str!("../../../contract/tests/fixtures/account/app.contract");
+    let account_manifest = include_bytes!("../../../contract/tests/fixtures/account/app.json");
+    for (entry, manifest) in [
+        (
+            local,
+            br#"{"app":{"name":"Notes","id":"dev.exact.notes"}}"#.as_slice(),
+        ),
+        (account, account_manifest.as_slice()),
+    ] {
+        let source = entry.replace(
+            "  view:\n    column:",
+            r#"  action down:
+    scrollBy(0, 120)
+  view:
+    column:
+      button "Down" press=down
+      scroll document height=100:
+        text "Body" height=500 flex-shrink=0"#,
+        );
+        let files = [("app.contract", source.as_bytes()), ("app.json", manifest)];
+        for host in ["ios", "macos"] {
+            let (out, _) = run(&format!("exact check {host}"), &files);
+            assert!(
+                out.findings
+                    .iter()
+                    .any(|f| f.message.contains("scrollBy(x, y)")),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
+    }
 }

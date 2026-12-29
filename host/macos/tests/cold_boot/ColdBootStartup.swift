@@ -6,7 +6,14 @@ func macSystemTextWeight(_ font: CTFont, _ weight: UInt32) -> CTFont {
   return font
 }
 
+let macScrollerFlags: [String] = []
 let macAccessory = false
+let macAutomatic = false
+extension ExactMacAppDelegate {
+  func watchMacActivation() { fatalError() }
+  func updateMacActivation() { fatalError() }
+}
+let macosCanHideButtons = true
 let macosHasHiddenTitle = true
 let macosHasWindowBackground = true
 let macosUsesOrigin = false
@@ -101,6 +108,7 @@ func macAppMenuTitle(_ verb: String) -> String { verb }
 @MainActor func addMacListDelete(to menu: NSMenu) {}
 @MainActor func addMacPlainPaste(to menu: NSMenu) {}
 @MainActor func closeMacUpdates(_ app: ExactMacAppDelegate) {}
+@MainActor func finishMacStreams() {}
 @MainActor func reviewMacQuit(_ completion: @escaping @MainActor (Bool) -> Void)
   -> NSApplication.TerminateReply
 {
