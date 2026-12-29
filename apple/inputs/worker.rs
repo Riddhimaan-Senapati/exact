@@ -158,6 +158,8 @@ enum WorkerSignal {
     Page {
         focused: bool,
         hidden: bool,
+        #[cfg(not(exact_core_product))]
+        stop_sequence: bool,
     },
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
@@ -354,9 +356,14 @@ impl WorkerCore {
                     Err(_) => Verdict::CommitRefused,
                 },
                 #[cfg(any(exact_page, test))]
-                Some(WorkerSignal::Page { focused, hidden }) => {
+                Some(WorkerSignal::Page {
+                    focused,
+                    hidden,
                     #[cfg(not(exact_core_product))]
-                    self.voices.set_sequence_hidden(hidden);
+                    stop_sequence,
+                }) => {
+                    #[cfg(not(exact_core_product))]
+                    self.voices.set_sequence_hidden(stop_sequence);
                     let engine = &mut self.loaded.engine;
                     match engine.set_window_visibility(focused, hidden) {
                         Ok(true) => self.run(),
