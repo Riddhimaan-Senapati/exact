@@ -454,15 +454,26 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && local, "const v=items[0];");
-        let predicate = joined
-            && local
-            && !trivial_tx
+        let uncached = !trivial_tx
             && !plan.facts.development
             && !plan.facts.test_hooks
-            && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
-            && row_predicate(plan.code(d.body));
-        if trivial_tx || predicate {
-            if predicate {
+            && match plan.type_(d.ty).kind {
+                exact_plan::TypeKind::Bool => joined && local && row_predicate(plan.code(d.body)),
+                // Checking the cache already reads the entire result.
+                exact_plan::TypeKind::Number => {
+                    d.owner.is_none()
+                        && !declared.page
+                        && crate::routes::joined(plan)
+                        && instructions(plan.code(d.body)).map(|i| i.unwrap().op).eq([
+                            Opcode::LoadResource,
+                            Opcode::Field,
+                            Opcode::Return,
+                        ])
+                }
+                _ => false,
+            };
+        if trivial_tx || uncached {
+            if uncached {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             definition.push_str(&format!("return {body};"));

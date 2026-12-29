@@ -624,3 +624,37 @@ if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
         assert!(execute(&script), "{script}");
     }
 }
+
+#[test]
+fn a_numeric_resource_field_reads_the_current_number_without_a_cache_entry() {
+    let compiled = contract::compile(
+        r#"type Window = { width: number }
+component App:
+  resource screen = exactViewport() as shape Window
+  derive width = screen.width
+  derive half = screen.width / 2
+  view:
+    text `${width} ${half}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 0).unwrap();
+    define(&plan, 1).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const resources=[{{value:[800]}}];
+if(d0('')!==800||deriveCache.size) throw Error('field');
+resources[0].value=[320];
+if(d0('')!==320||d1('')!==160||deriveCache.size!==1) throw Error('resize');
+resources[0].value=[-0];
+if(!Object.is(d0(''),-0)) throw Error('sign');
+resources[0].value=[Infinity];
+try {{d0('');throw Error('accepted')}} catch(e) {{if(!e.message.includes('NonFiniteValue'))throw e}}
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
