@@ -39,19 +39,35 @@ impl Bodies {
         }
     }
 
+    fn cached(&self, code: Code) -> Option<Rc<[Step]>> {
+        self.cache
+            .borrow()
+            .by_span
+            .get(&(code.offset, code.len))
+            .cloned()
+    }
+
     pub fn resolve(&self, plan: &Plan, code: Code) -> Result<Rc<[Step]>, String> {
-        Ok(match self.body(plan, code)? {
+        if let Some(steps) = self.cached(code) {
+            return Ok(steps);
+        }
+        Ok(match self.miss(plan, code)? {
             Body::Shared(steps) => steps,
             Body::Owned(steps) => steps.into(),
         })
     }
 
+    #[inline]
     pub fn body(&self, plan: &Plan, code: Code) -> Result<Body, String> {
+        if let Some(steps) = self.cached(code) {
+            return Ok(Body::Shared(steps));
+        }
+        self.miss(plan, code)
+    }
+
+    fn miss(&self, plan: &Plan, code: Code) -> Result<Body, String> {
         let key = (code.offset, code.len);
         let cache = self.cache.borrow();
-        if let Some(steps) = cache.by_span.get(&key) {
-            return Ok(Body::Shared(steps.clone()));
-        }
         let bytes = plan.code_at(code);
         let hash = bytes.digest();
         let shared = cache
