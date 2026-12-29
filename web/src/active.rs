@@ -956,18 +956,18 @@ pub(crate) fn access(plan: &Plan, code: Code, wanted: Opcode) -> BTreeSet<u32> {
     }
     let mut ids = BTreeSet::new();
     let mut indirect = false;
-    visit(plan, vec![code], |ops, work| {
-        // The first body can start with its sole dependency's complete set.
-        // Merging sets on every edge would revisit shared descendants.
-        if !indirect && !work.is_empty() {
-            indirect = true;
-            if wanted == Opcode::LoadSlot && work.len() == 1 {
-                let input = work[0];
+    visit_bodies(plan, vec![code], |ops, inputs, work| {
+        indirect |= !inputs.is_empty();
+        // A single dependency can supply the starting set without merging trees.
+        match inputs {
+            [input] if wanted == Opcode::LoadSlot && ids.is_empty() => {
                 if let Some(slots) = cache.borrow().get(&(input.offset, input.len)) {
                     ids = slots.clone();
-                    work.clear();
+                } else {
+                    work.push(*input);
                 }
             }
+            _ => work.extend_from_slice(inputs),
         }
         for i in ops.iter().filter(|i| i.op == wanted) {
             ids.insert(i.args[0] as u32);
