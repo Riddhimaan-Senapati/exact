@@ -137,12 +137,17 @@ fn collect_commands<'a, T>(
     if !plan.strings.iter().any(candidate) {
         return Some(commands);
     }
+    // Each instruction offset is visited once. A bit per byte marks the
+    // jump targets ahead of us, and one buffer serves all the actions.
+    let mut joins = alloc::vec::Vec::new();
     for row in plan.actions.iter() {
-        let mut joins = alloc::collections::BTreeSet::new();
         let mut args = [None; 2];
-        for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {
+        let body = plan.code_at(row.body);
+        joins.clear();
+        joins.resize(body.len().div_ceil(64), 0u64);
+        for ins in exact_plan::bytecode::instructions(&body) {
             let ins = ins.ok()?;
-            if joins.remove(&ins.pc) {
+            if joins[ins.pc / 64] & (1 << (ins.pc % 64)) != 0 {
                 args = [None; 2];
             }
             let word = || plan.str(StrId(ins.args[0] as u32));
@@ -152,7 +157,10 @@ fn collect_commands<'a, T>(
                     continue;
                 }
                 Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone => {
-                    joins.insert(ins.args[0] as usize);
+                    let target = ins.args[0] as usize;
+                    if let Some(word) = joins.get_mut(target / 64) {
+                        *word |= 1 << (target % 64);
+                    }
                 }
                 Opcode::Command if (!ranges_only || ins.args[1] == 4) && candidate(word()) => {
                     #[cfg(not(exact_core_product))]
