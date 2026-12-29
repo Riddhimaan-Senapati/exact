@@ -464,14 +464,23 @@ pub(crate) fn value(
         return Ok(value);
     }
     let inputs = crate::derive::inputs(plan, code, scope)?;
-    Ok(keep(
-        plan,
-        scope,
-        &format!("\"binding:{}\"", runtime_id(plan, id)),
-        inputs,
-        &value,
-        census,
-    ))
+    let id = format!("\"binding:{}\"", runtime_id(plan, id));
+    // Joined views keep the two row arrays at the end of every input vector.
+    // Let one reader unpack them on a miss, with the value function as its site.
+    if scope.flat
+        && !scope.root_text
+        && scope.uses_route_frames(plan)
+        && crate::expr::indexed(plan)
+        && value.contains("items")
+        && value.contains("indices")
+    {
+        let deps = crate::shapes::inputs(plan, scope, inputs);
+        let functions = &mut census.view_functions;
+        let read = functions.declare("f,k,a", "return f(k,a.at(-2),a.at(-1))");
+        let site = functions.declare("k,items,indices", &format!("return {value}"));
+        return Ok(format!("kept({id},k,{deps},{read},{site})"));
+    }
+    Ok(keep(plan, scope, &id, inputs, &value, census))
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
