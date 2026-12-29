@@ -271,6 +271,24 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
 }
 
 #[test]
+fn comparing_a_record_covers_its_fields_and_keeps_siblings() {
+    let compiled = contract::compile(
+        r#"type Size = { width: number, height: number }
+type Card = { size: Size, label: string }
+component App:
+  state card = Card(size=Size(width=1, height=2), label="new")
+  derive textLabel = card.size == Size(width=1, height=2) ? card.label : `${card.size.width} x ${card.size.height}`
+  view:
+    text textLabel
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let deps = inputs(&plan, plan.derives[0].body, &Scope::default()).unwrap();
+    assert_eq!(deps, ["s0?.[0]", "s0?.[1]"]);
+}
+
+#[test]
 fn literal_membership_only_depends_on_the_selection() {
     let compiled = contract::compile(
         r#"component App:

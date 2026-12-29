@@ -175,7 +175,17 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
     if !scope.flat && (scope.pending_derives.is_none() || !share_across_rows(plan, code)) {
         inputs.extend(scope.values(plan));
     }
-    Ok(inputs.into_iter().collect())
+    let mut inputs: Vec<_> = inputs.into_iter().collect();
+    // A record already compares all its fields. In sorted order a run of
+    // projections can follow that record. Keep development list charges intact.
+    if !plan.facts.development {
+        inputs.dedup_by(|field, record| {
+            field
+                .strip_prefix(record.as_str())
+                .is_some_and(|suffix| suffix.starts_with(FIELD))
+        });
+    }
+    Ok(inputs)
 }
 
 // A refusing input stays at the body read. Its declared dependencies still
@@ -249,6 +259,8 @@ fn check_read(plan: &Plan, id: u32) -> bool {
             && lower_scalar().map_or(true, |lowered| !lowered.value.finite_by_construction())
 }
 
+const FIELD: &str = "?.[";
+
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
 fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> String {
@@ -263,7 +275,7 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
         rest = &rest[1..];
     }
     for i in rest.iter().take_while(|i| i.op == Opcode::Field) {
-        value.push_str(&format!("?.[{}]", i.args[0]));
+        value.push_str(&format!("{FIELD}{}]", i.args[0]));
     }
     value
 }
