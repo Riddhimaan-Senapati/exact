@@ -420,6 +420,85 @@ impl<'a, 'b> Cutter<'a, 'b> {
         result
     }
 
+    fn scan_lines(
+        &mut self,
+        frag: &Fragment,
+        lines: LinesId,
+        top: U,
+        avoid: bool,
+    ) -> Result<(), LayoutRefusal> {
+        let ctx = self.ctx;
+        // An inline placeholder can leave a zero-height line and a
+        // positioned child on its containing block. Only the line
+        // participates in the cut.
+        let records = ctx.arena.lines(lines);
+        let empty = frag.size.height == Z
+            && records
+                .iter()
+                .all(|line| line.height == Z && line.glyphs.is_empty());
+        for c in frag.children.iter() {
+            let node = ctx.arena.borrow(c.fragment).node;
+            let style = ctx.tree.style(node);
+            if empty && positioned(style) {
+                self.check(node, frag)?;
+            } else if !is_inline(style) {
+                return Err(refuse("lines beside a block across columns"));
+            }
+        }
+        let text = ctx.tree.text_style(frag.node);
+        let [orphans, widows] = [text.orphans, text.widows].map(|n| usize::from(n.0.get()));
+        let boxes = line_output::line_boxes(&records);
+        self.tallest = boxes.iter().fold(self.tallest, |t, &(_, h)| t.max(h));
+        if let Some(&(first_top, first_height)) = boxes.first() {
+            self.tallest = self.tallest.max(first_top + first_height);
+        }
+        // A paragraph too short to keep `orphans` lines before a break
+        // and `widows` after it keeps `orphans`: a break with as many
+        // before it is no violation, as the pinned browser balances.
+        let unsatisfiable = boxes.len() < orphans + widows;
+        let first = boxes.partition_point(|&(y, _)| top + y < self.start);
+        let content_top = top + frag.border.top + frag.padding.top;
+        for j in first..boxes.len() {
+            let (before, after) = (j - first, boxes.len() - j);
+            // Before the first line the content before the break is the
+            // box's own block-start edge.
+            let fit = match j.checked_sub(1) {
+                Some(previous) => top + boxes[previous].0 + boxes[previous].1,
+                None => content_top,
+            };
+            let appeal = if j == 0 {
+                LAST_RESORT
+            } else if avoid {
+                VIOLATES_AVOID
+            } else if before < orphans || (after < widows && !unsatisfiable) {
+                VIOLATES_LINES
+            } else {
+                PERFECT
+            };
+            let at = Break {
+                owner: frag.node,
+                ordinal: j as u32,
+                forced: false,
+            };
+            self.push(
+                Candidate {
+                    pos: top + boxes[j].0,
+                    fit,
+                    appeal,
+                    forced: false,
+                    at,
+                },
+                false,
+            );
+            if self.done {
+                return Ok(());
+            }
+        }
+        let last = boxes.last().map_or(content_top, |&(y, h)| top + y + h);
+        self.block_end(frag, top, last, avoid);
+        Ok(())
+    }
+
     fn scan_box(
         &mut self,
         frag: &Fragment,
@@ -429,75 +508,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
     ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         if let Some(lines) = frag.lines {
-            // An inline placeholder can leave a zero-height line and a
-            // positioned child on its containing block. Only the line
-            // participates in the cut.
-            let records = ctx.arena.lines(lines);
-            let empty = frag.size.height == Z
-                && records
-                    .iter()
-                    .all(|line| line.height == Z && line.glyphs.is_empty());
-            for c in frag.children.iter() {
-                let node = ctx.arena.borrow(c.fragment).node;
-                let style = ctx.tree.style(node);
-                if empty && positioned(style) {
-                    self.check(node, frag)?;
-                } else if !is_inline(style) {
-                    return Err(refuse("lines beside a block across columns"));
-                }
-            }
-            let text = ctx.tree.text_style(frag.node);
-            let [orphans, widows] = [text.orphans, text.widows].map(|n| usize::from(n.0.get()));
-            let boxes = line_output::line_boxes(&records);
-            self.tallest = boxes.iter().fold(self.tallest, |t, &(_, h)| t.max(h));
-            if let Some(&(first_top, first_height)) = boxes.first() {
-                self.tallest = self.tallest.max(first_top + first_height);
-            }
-            // A paragraph too short to keep `orphans` lines before a break
-            // and `widows` after it keeps `orphans`: a break with as many
-            // before it is no violation, as the pinned browser balances.
-            let unsatisfiable = boxes.len() < orphans + widows;
-            let first = boxes.partition_point(|&(y, _)| top + y < self.start);
-            let content_top = top + frag.border.top + frag.padding.top;
-            for j in first..boxes.len() {
-                let (before, after) = (j - first, boxes.len() - j);
-                // Before the first line the content before the break is the
-                // box's own block-start edge.
-                let fit = match j.checked_sub(1) {
-                    Some(previous) => top + boxes[previous].0 + boxes[previous].1,
-                    None => content_top,
-                };
-                let appeal = if j == 0 {
-                    LAST_RESORT
-                } else if avoid {
-                    VIOLATES_AVOID
-                } else if before < orphans || (after < widows && !unsatisfiable) {
-                    VIOLATES_LINES
-                } else {
-                    PERFECT
-                };
-                let at = Break {
-                    owner: frag.node,
-                    ordinal: j as u32,
-                    forced: false,
-                };
-                self.push(
-                    Candidate {
-                        pos: top + boxes[j].0,
-                        fit,
-                        appeal,
-                        forced: false,
-                        at,
-                    },
-                    false,
-                );
-                if self.done {
-                    return Ok(());
-                }
-            }
-            let last = boxes.last().map_or(content_top, |&(y, h)| top + y + h);
-            self.block_end(frag, top, last, avoid);
-            return Ok(());
+            return self.scan_lines(frag, lines, top, avoid);
         }
         if frag.children.is_empty() {
             // An empty content box has no break between its two decorated edges.
