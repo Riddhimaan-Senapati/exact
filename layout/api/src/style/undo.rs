@@ -676,7 +676,7 @@ impl SimpleTree {
             refusing_children: Default::default(),
             parent,
             keyword_children: KeywordUses::default(),
-            children: vec![],
+            children: Default::default(),
             ordinal: Default::default(),
             anonymous: core::cell::OnceCell::new(),
             unread: core::cell::Cell::new(Unread::NEVER_NOTED),
@@ -1036,7 +1036,7 @@ impl SimpleTree {
     /// walking ancestor epochs. Returns the removed node's former children.
     pub fn remove_one_local(&mut self, k: NodeKey, crossed: &mut Vec<NodeKey>) -> Vec<NodeKey> {
         self.detach_parent(k, Some(&mut |anc| crossed.push(anc)));
-        let children = self.retire_node_slot(k).children;
+        let children: Vec<_> = self.retire_node_slot(k).children.into();
         for &c in &children {
             self.set_parent(c, None);
             self.touch_local(c);
@@ -1408,7 +1408,7 @@ impl SimpleTree {
     /// turn's epoch, and returns them.
     pub(crate) fn orphan_children<'a>(&mut self, removed: &'a mut RemovedNode) -> &'a [NodeKey] {
         let from = removed.child_epochs.len();
-        let children = &removed.node.children[from..];
+        let children = &removed.node.child_slice()[from..];
         let children = &children[..children.len().min(64)];
         for &c in children {
             let child = self.node(c);

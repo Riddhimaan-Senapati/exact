@@ -1167,7 +1167,7 @@ fn blank_text(text: &[u8], newline: bool) -> bool {
 
 struct TreeNode {
     parent: Option<NodeKey>,
-    children: Vec<NodeKey>,
+    children: alloc::collections::VecDeque<NodeKey>,
     ordinal: order::Ordinal,
     /// Shared by every node handed the same style: the rows of a list hold one.
     style: alloc::rc::Rc<BoxStyle>,
@@ -1191,6 +1191,13 @@ struct TreeNode {
     unread: core::cell::Cell<u64>,
 }
 impl TreeNode {
+    /// Inserts leave one slice. Deleting a child cannot split it.
+    fn child_slice(&self) -> &[NodeKey] {
+        let (children, rest) = self.children.as_slices();
+        debug_assert!(rest.is_empty());
+        children
+    }
+
     fn text(&self) -> &str {
         self.text.as_deref().map_or("", |text| text.bytes.as_str())
     }

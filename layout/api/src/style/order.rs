@@ -142,7 +142,9 @@ impl SimpleTree {
         let list = self.children(parent);
         let end = list.len();
         let tail = list.last().map(|&last| self.group(last));
-        self.node_mut(parent).children.push(child);
+        let children = &mut self.node_mut(parent).children;
+        children.push_back(child);
+        children.make_contiguous();
         if let Some(tail) = tail.filter(|group| group.len() < GROUP) {
             self.extend_group(parent, tail.start, end, child);
         } else {
@@ -160,16 +162,24 @@ impl SimpleTree {
         let i = self.child_index(child).unwrap();
         let group = self.group(child);
         let end = self.children(parent).len();
-        let next = if group.len() <= GROUP / 2 && group.end < end {
+        // The first group can shrink to zero. Merging the next group into it
+        // would renumber children that are about to leave in source order.
+        let next = if i != 0 && group.len() <= GROUP / 2 && group.end < end {
             Some(self.group(self.children(parent)[group.end]))
         } else {
             None
         };
         self.edit_bitmap(parent, BitmapOperation::Remove(i, end - 1), undo);
-        let removed = self.node_mut(parent).children.remove(i);
+        let removed = self.node_mut(parent).children.remove(i).unwrap();
         debug_assert_eq!(removed, child);
         let stop = next.as_ref().map_or(group.end, |next| next.end) - 1;
-        if i != group.start && next.is_none() {
+        // Keep a short leading group for successive removals from the front.
+        // The remainder must still be at least half full unless it is last.
+        const FRONT: usize = GROUP / 8;
+        if i == 0 && stop > FRONT && (stop == end - 1 || stop >= GROUP / 2 + FRONT) {
+            self.number_group(parent, 0..FRONT);
+            self.number_group(parent, FRONT..stop);
+        } else if i != group.start && next.is_none() {
             let anchor = self.children(parent)[group.start];
             self.node_mut(anchor).ordinal.length -= 1;
             #[cfg(test)]
@@ -199,7 +209,9 @@ impl SimpleTree {
             return;
         }
         let group = self.group(self.children(parent)[i]);
-        self.node_mut(parent).children.insert(i, child);
+        let children = &mut self.node_mut(parent).children;
+        children.insert(i, child);
+        children.make_contiguous();
         if i != group.start && group.len() < GROUP {
             self.extend_group(parent, group.start, i, child);
             self.shift_offsets(parent, group.start, i + 1..group.end + 1);
@@ -225,7 +237,7 @@ impl SimpleTree {
         let target = self.group(self.children(parent)[to]);
         let (start, end) = (from.min(to), from.max(to) + 1);
         self.edit_bitmap(parent, BitmapOperation::Move(from, to), undo);
-        let items = &mut self.node_mut(parent).children[start..end];
+        let items = &mut self.node_mut(parent).children.make_contiguous()[start..end];
         if from < to {
             items.rotate_left(1);
         } else {
@@ -365,6 +377,30 @@ mod tests {
                 start.elapsed()
             );
         }
+    }
+
+    #[test]
+    fn removing_the_first_group_leaves_the_next_group_in_place() {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, BoxStyle::default());
+        let mut children: Vec<_> = (0..2 * GROUP)
+            .map(|_| tree.insert(Some(root), BoxStyle::default()))
+            .collect();
+        let second = tree.children(root)[GROUP..].as_ptr();
+        let before = tree.ordinal_writes;
+        for child in children.drain(..GROUP) {
+            tree.remove_one_local(child, &mut Vec::new());
+        }
+        assert!(tree.ordinal_writes - before <= GROUP * GROUP / 4);
+        assert_eq!(tree.children(root).as_ptr(), second);
+        for _ in 0..GROUP {
+            children.push(tree.insert(Some(root), BoxStyle::default()));
+        }
+        assert_eq!(tree.children(root), children);
+        assert!(children
+            .iter()
+            .enumerate()
+            .all(|(i, &child)| tree.child_index(child) == Some(i)));
     }
 
     #[test]
