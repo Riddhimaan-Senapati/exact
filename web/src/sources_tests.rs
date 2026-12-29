@@ -176,9 +176,43 @@ component App:
         refuses({{id:1n}},'field `id`: expected a string, got a bigint');
         refuses(()=>1,'expected an object, got a function');"#,
         super::helpers(&plan),
-        super::engine_words(&plan, super::APP_FIELDS.into()),
+        super::app_fields(&plan),
     );
     crate::tests::run_js(&script);
+}
+
+#[test]
+fn plain_app_fields_only_need_the_general_reader_for_errors() {
+    let source = r#"type Point = { name: string, value: number, valid: bool }
+component App:
+  resource item = load() as shape Point
+  view:
+    text `${item.name} ${match failure(item) { case some(f) => f.message, case none => "" }}`
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let decode = super::decode_app(&plan, plan.resources[0].ty, "item", Some("1")).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+        const read=v=>{decode}, general=$scalar;
+        let calls=0;
+        $scalar=(...args)=>{{calls++;return general(...args)}};
+        const p={{name:'origin',value:-0,valid:false}};
+        const [name,value,valid]=read(p);
+        if(name!=='origin'||!Object.is(value,-0)||valid!==false||calls)throw Error(calls);
+        for(const [change,reason] of [
+          [{{name:null}},'field `name`: expected a string, got null'],
+          [{{value:NaN}},'field `value`: a number out of range'],
+          [{{value:Infinity}},'field `value`: a number out of range'],
+          [{{valid:1}},'field `valid`: expected a bool, got a number']
+        ]){{
+          let message;
+          try{{read({{...p,...change}})}}catch(e){{message=e.message}}
+          if(message!==reason)throw Error(message);
+        }}"#,
+        super::helpers(&plan),
+        super::app_fields(&plan),
+    ));
 }
 
 /// A page takes the larger script only when it can show the message of a failure.

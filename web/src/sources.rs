@@ -129,7 +129,19 @@ pub(crate) fn decode_app(
 /// `$fields` reads the records of app.ts as a native app does, in the order of their type. Only a
 /// field with a default must be the record's own. JSON has no other fields: a name that every
 /// object inherits, such as `constructor`, is missing from it.
-pub(crate) const APP_FIELDS: &str = "function $fields(value,fields,app,scalar){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));return fields(value,(v,n,d)=>{try{return typeof d==='string'?scalar(v,d):d(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}},(n,kind)=>{const v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');return v})}";
+pub(crate) fn app_fields(plan: &Plan) -> String {
+    const FIELDS: &str = "function $fields(value,fields,app){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));return fields(value,$field,(n,kind)=>{const v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');return v})}";
+    const FIELD: &str = "function $field(v,n,d,t){try{return d(v,t)}catch(error){throw Error('field `'+n+'`: '+error.message)}}";
+    // Keep the three common checks outside the record loop. The general
+    // reader supplies the same field path and diagnostic on a mismatch.
+    const SCALARS: &str = concat!(
+        "function $fs(v,n){return typeof v==='string'?v:$field(v,n,$scalar,'string')}",
+        "function $fn(v,n){return Number.isFinite(v)?v:$field(v,n,$scalar,'number')}",
+        "function $fb(v,n){return typeof v==='boolean'?v:$field(v,n,$scalar,'boolean')}",
+    );
+    let checks = pick(extended(plan), SCALARS);
+    engine_words(plan, format!("{FIELD}{FIELDS}{checks}"))
+}
 
 /// The test for a resource that app.ts answers. A package operation answers with JSON.
 pub(crate) fn app_reply(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<&'static str> {
@@ -269,11 +281,12 @@ fn decode_reply(
                             };
                             let plain =
                                 strict && !page && default.is_none() && field.fields.is_empty();
-                            let read = match form(field.kind) {
-                                Form::Scalar(t) if plain => format!("'{t}'"),
-                                _ => format!("{param}=>{decode}"),
-                            };
-                            format!("f({input},{name},{read})")
+                            match field.kind {
+                                TypeKind::String if plain => format!("$fs({input},{name})"),
+                                TypeKind::Number if plain => format!("$fn({input},{name})"),
+                                TypeKind::Bool if plain => format!("$fb({input},{name})"),
+                                _ => format!("f({input},{name},{param}=>{decode})"),
+                            }
                         } else if strict {
                             let optional = plan.type_(f.ty).kind == TypeKind::Option;
                             format!("[{name},{param}=>{decode},{optional}]")
@@ -286,8 +299,7 @@ fn decode_reply(
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
                 let record = if let Some(app) = app {
-                    let scalar = pick(strict, ",$scalar");
-                    let record = format!("$fields({value},(v,f,g)=>[{fields}],{app}{scalar})");
+                    let record = format!("$fields({value},(v,f,g)=>[{fields}],{app})");
                     if page {
                         format!("(charge({}),{record})", row.fields.len)
                     } else {
