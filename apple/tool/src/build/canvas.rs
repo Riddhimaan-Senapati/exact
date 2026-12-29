@@ -43,6 +43,7 @@ pub(super) struct Configuration {
     pub(super) modal_panels: bool,
     pub(super) popover_side: bool,
     pub(super) popover_anchor: bool,
+    pub(super) popover_rect: bool,
     pub(super) background_layers: bool,
     pub(super) text_language: bool,
     pub(super) box_edges: bool,
@@ -134,6 +135,7 @@ impl Configuration {
             modal_panels: resident || crate::selection::modal_panels(plan),
             popover_side: resident || crate::selection::popover_side(plan),
             popover_anchor: resident || crate::selection::popover_anchor(plan),
+            popover_rect: resident || crate::selection::popover_rect(plan),
             background_layers: resident || crate::selection::background_layers(plan),
             text_language: resident || exact_core_plan::text_language(plan),
             box_edges: resident || crate::selection::box_edges(plan),
@@ -348,15 +350,16 @@ impl Shim {
             Host::Resident(_) => ("exact-apple-development", "apple/development", features),
             Host::Standalone { .. } => ("exact-apple-inputs", "apple/inputs", &[][..]),
         };
+        let mut crates = vec![
+            ("exact-apple-session", "apple", session_features),
+            support,
+            ("exact-engine-api", "engine/api", &[]),
+        ];
+        crates.extend(queries::hosts(queries));
         let generated = Generated {
             head: "[package]\nname = \"exact-canvas-product\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\
                    [lib]\npath = \"link.rs\"\ncrate-type = [\"staticlib\"]\n",
-            crates: &[
-                ("exact-apple-session", "apple", session_features),
-                support,
-                ("exact-engine-api", "engine/api", &[]),
-                ("exact-engine-carrier", "engine/carrier", &[]),
-            ],
+            crates: &crates,
         };
         let inputs = Inputs::checkout(&data, &package, &root(), &generated)?;
         fs::write(shim.join("Cargo.toml"), inputs.manifest())?;
