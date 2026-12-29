@@ -1345,19 +1345,19 @@ pub fn column_in(
     let band = block.map(|b| b.band(ctx, resume, limit));
     cutter.band = band;
     cutter.scan(content, Z, false, None)?;
-    // A negative margin can put the whole column above the row's origin.
-    // Earlier in-flow siblings have finished, but a float can continue.
+    // A negative margin can lift this column above a finished sibling.
+    // Use the same first child for fitting and placement, including floats.
     let first = resume.first_child(ctx, content).unwrap_or(0);
     let content_end = content
         .children
         .iter()
         .enumerate()
+        .skip(first)
         .filter(|(i, _)| segment.contains(i))
-        .filter_map(|(i, c)| {
+        .filter_map(|(_, c)| {
             let child = ctx.arena.borrow(c.fragment);
             let style = ctx.tree.style(child.node);
-            (!positioned(style) && (i >= first || style.float != FloatSide::None))
-                .then(|| cutter.fit_end(&child, c.offset.y))
+            (!positioned(style)).then(|| cutter.fit_end(&child, c.offset.y))
         })
         .max()
         .unwrap_or(start)

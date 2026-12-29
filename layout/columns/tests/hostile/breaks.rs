@@ -98,6 +98,33 @@ fn a_float_that_fits_stays_whole_beside_a_sibling_break() {
 }
 
 #[test]
+fn a_finished_float_cannot_push_siblings_past_a_forced_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(100.), ColumnFill::Auto));
+    let mut float = block(Some(80.));
+    float.float = FloatSide::Left;
+    float.size[0] = LengthValue::Px(40.);
+    let floated = tree.insert(Some(root), float);
+    let mut first = block(Some(45.));
+    first.margin[2] = LengthValue::Px(-70.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(root), first);
+    let second = tree.insert(Some(root), block(Some(10.)));
+    let last = tree.insert(Some(root), block(Some(10.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(geometry(&job, id, floated), [(0, 0, 0, 40 * 64, 80 * 64)]);
+    assert_eq!(
+        geometry(&job, id, second),
+        [(0, 200 * 64, 0, 200 * 64, 10 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, 200 * 64, 10 * 64, 200 * 64, 10 * 64)]
+    );
+}
+
+#[test]
 fn a_lifted_float_follows_its_sibling_across_a_forced_break() {
     for (height, margin, row) in [(15, 0, 20), (15, 12, 20), (50, 0, 30), (50, 12, 42)] {
         let mut tree = SimpleTree::default();
