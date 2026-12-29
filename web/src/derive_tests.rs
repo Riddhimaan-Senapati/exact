@@ -141,6 +141,42 @@ fn a_cached_derive_reads_a_visit_draft_once() {
 }
 
 #[test]
+fn a_row_supplies_its_nested_record_without_a_second_cache() {
+    let compiled = contract::compile(
+        r#"type Item = { name: string }
+type Row = { id: string, item: Item }
+component App:
+  state rows = [Row(id="a", item=Item(name="one"))]
+  view:
+    column:
+      for row in rows key=row.id:
+        Label(item=row.item)
+component Label(item: Item):
+  view:
+    text item.name
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let scope = Scope::at_arm(&plan, plan.derives[0].owner.unwrap()).with(None, None, false);
+    let expr = call(&plan, 0, &scope).unwrap();
+    assert_eq!(expr, "items[1][1]");
+    let text = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_kernel_style::PropId::Text as u16
+        })
+        .unwrap();
+    assert!(crate::binding_elide::is_proven_o1_scalar_leaf(
+        &plan, text.expr
+    ));
+}
+
+#[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let plain = runtime(false, false, false);
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";

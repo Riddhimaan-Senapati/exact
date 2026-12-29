@@ -268,6 +268,20 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
     value
 }
 
+// A component argument that reads a record or list field already has the
+// row's immutable value. Reading it adds no computation or numeric check.
+pub(crate) fn row_field(plan: &Plan, id: u32) -> bool {
+    use exact_plan::TypeKind::{List, Record};
+    let d = &plan.derives[id as usize];
+    !plan.facts.development
+        && d.unsettled
+        && d.owner.is_some()
+        && matches!(plan.type_(d.ty).kind, Record | List)
+        && crate::routes::joined(plan)
+        && crate::plan::pair(plan, d.body)
+            .is_some_and(|[row, field]| row.op == Opcode::LoadItem && field.op == Opcode::Field)
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -312,6 +326,9 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         return Ok(format!("{}.value", field_view(flat)));
     }
     let owner = scope.owner(plan, d.owner)?;
+    if row_field(plan, id) {
+        return crate::expr::lower(plan, d.body, &owner);
+    }
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {

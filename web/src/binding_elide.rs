@@ -116,6 +116,11 @@ fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
                     TypeKind::Number | TypeKind::Bool | TypeKind::String
                 ));
             }
+            Opcode::LoadDerive if crate::derive::row_field(plan, id as u32) => {
+                // The inlined item and field cost one more step than the read.
+                remaining = remaining.checked_sub(1)?;
+                stack.push(false);
+            }
             Opcode::LoadItem | Opcode::LoadParam | Opcode::LoadBound => stack.push(false),
             // A record field or an optional payload can be composite.
             Opcode::Field | Opcode::Some | Opcode::Unwrap => *stack.last_mut()? = false,
