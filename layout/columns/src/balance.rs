@@ -18,6 +18,37 @@ use super::*;
 /// The most heights one row's search tries before it refuses.
 pub const MAX_PASSES: u32 = 64;
 
+/// A negative margin can lift the whole row above its origin. The browser
+/// still gives each sliced border and padding edge room in the column.
+pub(super) fn lifted_edges(ctx: &StepContext<'_>, mut id: FragmentId) -> Result<U, LayoutRefusal> {
+    for _ in 0..cut::MAX_DEPTH {
+        let f = ctx.arena.borrow(id);
+        let s = ctx.tree.style(f.node);
+        if s.display != Display::Block
+            || s.float != FloatSide::None
+            || exact_layout_block::positioned(s)
+        {
+            return Ok(ZERO);
+        }
+        let edge = (f.border.top + f.padding.top).max(f.border.bottom + f.padding.bottom);
+        if edge > ZERO
+            || f.children.len() != 1
+            || f.lines.is_some()
+            || cut::monolithic(ctx.tree, f.node)
+        {
+            return Ok(edge);
+        }
+        let child = f.children.get(0).unwrap();
+        if child.offset.y != ZERO || ctx.arena.borrow(child.fragment).size.height != f.size.height {
+            return Ok(ZERO);
+        }
+        id = child.fragment;
+    }
+    Err(LayoutRefusal::UnsupportedFragmentation(
+        "boxes nested deeper than a cut visits",
+    ))
+}
+
 enum Stage {
     /// Finding the runs between forced breaks, from `at`.
     Runs {

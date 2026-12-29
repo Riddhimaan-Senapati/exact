@@ -363,16 +363,14 @@ impl Columns {
         Ok(self.ask_content(ctx))
     }
 
-    /// The column block size of a row when it needs no search: none for
-    /// an empty row, the height left when the last row fills in sequence.
-    /// Otherwise the balancer that searches for it.
+    /// Returns the row height or starts a search for it in `self.balancer`.
     fn row_block_size(
         &mut self,
         ctx: &StepContext<'_>,
         content: &Fragment,
         segment: &std::ops::Range<usize>,
         start: &Resume,
-    ) -> Result<U, balance::Balancer> {
+    ) -> Result<Option<U>, LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
         let end = content
             .children
@@ -407,7 +405,7 @@ impl Columns {
             })
             .max();
         let Some(end) = end else {
-            return Ok(ZERO);
+            return Ok(Some(ZERO));
         };
         let natural = (end - start.start()).max(ZERO);
         let cap = self.metrics.clamp(1, U::MAX) - self.metrics.edges[1] - self.row;
@@ -420,22 +418,30 @@ impl Columns {
         if style.column_style().fill == ColumnFill::Auto && last {
             self.sequential_extent =
                 (remaining.is_none() || alignment_divisor(style) != 0).then_some(ZERO);
-            return Ok(match remaining {
+            return Ok(Some(match remaining {
                 Some(remaining) => remaining.max(pixel),
                 None if natural < pixel => natural,
                 None => natural.min(cap).max(pixel),
-            });
+            }));
         }
+        let maximum = remaining.unwrap_or(cap).max(pixel);
         if natural == ZERO {
-            return Ok(ZERO);
+            let mut edges = ZERO;
+            for (i, c) in content.children.iter().enumerate() {
+                if segment.contains(&i) && c.offset.y < start.start() {
+                    edges = edges.max(balance::lifted_edges(ctx, c.fragment)?);
+                }
+            }
+            return Ok(Some(edges.min(maximum)));
         }
-        Err(balance::Balancer::new(
+        self.balancer = Some(balance::Balancer::new(
             segment.clone(),
             start.clone(),
             end,
-            remaining.unwrap_or(cap).max(pixel),
+            maximum,
             self.tracks.as_ref().unwrap().count,
-        ))
+        ));
+        Ok(None)
     }
 
     /// Starts the current row: its first continuation and block size.
@@ -452,12 +458,12 @@ impl Columns {
         let sized = self.row_block_size(ctx, &content, &segment, &start);
         drop(content);
         match sized {
-            Ok(block) => self.begin_columns(ctx, block, start),
-            Err(balancer) => {
-                self.balancer = Some(balancer);
+            Ok(Some(block)) => self.begin_columns(ctx, block, start),
+            Ok(None) => {
                 self.phase = Phase::Balance;
                 FrameStep::Continue
             }
+            Err(reason) => FrameStep::Refuse(reason),
         }
     }
 

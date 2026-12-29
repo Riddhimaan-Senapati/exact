@@ -828,6 +828,48 @@ fn lifted_contents_leave_their_enclosing_decoration_in_the_column() {
 }
 
 #[test]
+fn a_fully_lifted_block_still_needs_room_for_each_decoration() {
+    for (depth, start, end, expected) in [
+        (1, 14., 11., Some(14)),
+        (8, 0., 22., Some(22)),
+        (1, 0., 0., Some(0)),
+        (72, 0., 22., None),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.margin[0] = LengthValue::Px(-70.);
+        let mut parent = tree.insert(Some(root), wrapper);
+        for _ in 1..depth {
+            parent = tree.insert(Some(parent), block(None));
+        }
+        let mut inner = block(None);
+        inner.padding[0] = LengthValue::Px(start);
+        inner.padding[2] = LengthValue::Px(end);
+        let inner = tree.insert(Some(parent), inner);
+        let mut child = block(Some(17.));
+        child.size_containment_mut();
+        tree.insert(Some(inner), child);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if let Some(height) = expected {
+            assert_eq!(
+                job.arena().get(result.unwrap()).size.height.raw(),
+                height * 64
+            );
+        } else {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "boxes nested deeper than a cut visits"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
 fn size_containment_overflow_can_share_space_with_an_outer_edge() {
     for (height, maximum, padding, expected) in [
         (None, LengthValue::Px(50.), 20., 80),
