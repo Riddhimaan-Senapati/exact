@@ -806,3 +806,33 @@ try {{
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn only_an_inherited_field_can_check_the_source_of_a_record_update() {
+    let compiled = contract::compile(
+        r#"type Size = { width: number, height: number }
+component App:
+  resource size = exactViewport() as shape Size
+  derive side = size.width
+  derive panel = size with { height: side }
+  derive wide = panel.width > 800
+  derive tall = panel.height > 800
+  derive ratio = size.width / size.height
+  derive unsafePanel = size with { height: ratio }
+  derive checked = unsafePanel.width > 800
+  derive fixed = size with { width: 10 }
+  derive high = fixed.height > 500
+  view:
+    text `${wide} ${tall} ${checked} ${high}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let reads = |i: usize| inputs(&plan, plan.derives[i].body, &Scope::default()).unwrap();
+    assert_eq!(reads(2), ["resources[0].value?.[0]"]);
+    assert_eq!(reads(3), ["d1('')?.[1]"]);
+    assert_eq!(reads(6), ["d5('')?.[0]"]);
+    assert_eq!(reads(8), ["resources[0].value?.[1]"]);
+}

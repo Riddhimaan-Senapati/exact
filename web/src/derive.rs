@@ -184,7 +184,11 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                         pending.push((body, offset));
                         continue;
                     }
-                    call(plan, id, scope)?
+                    if let Some(resource) = copied_from(plan, id, ops.get(at + 1)) {
+                        resource_input(plan, resource)
+                    } else {
+                        call(plan, id, scope)?
+                    }
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
@@ -212,7 +216,67 @@ fn lazy_input(plan: &Plan, id: u32) -> bool {
 #[derive(Default)]
 pub(crate) struct BodyChecks {
     read: std::cell::OnceCell<bool>,
+    update: std::cell::OnceCell<Option<(u32, Vec<bool>)>>,
     candidate: std::cell::OnceCell<bool>,
+}
+
+// An unchanged field has the same value in the source and the update.
+// Check the source only if skipping the other fields cannot hide a refusal.
+fn copied_from(plan: &Plan, id: u32, next: Option<&Instruction>) -> Option<u32> {
+    let field = next.filter(|i| i.op == Opcode::Field)?.args[0] as usize;
+    if plan.facts.development || plan.facts.test_hooks || !settled_root(plan, id as usize) {
+        return None;
+    }
+    let (source, copied) = checks(plan, id)
+        .update
+        .get_or_init(|| record_update(plan, plan.derives[id as usize].body))
+        .as_ref()?;
+    copied.get(field)?.then_some(*source)
+}
+
+fn record_update(plan: &Plan, body: Code) -> Option<(u32, Vec<bool>)> {
+    use Opcode::{
+        BindLocal, Bool, DropLocal, Field, LoadDerive, LoadLocal, LoadResource, Number, Record,
+        Return, Str,
+    };
+    let ops = crate::plan::guard_ops(plan, body)?;
+    let [(LoadResource, source), (BindLocal, _), fields @ .., (Record, _), (DropLocal, _), (Return, _)] =
+        ops.as_slice()
+    else {
+        return None;
+    };
+    let source = *source as u32;
+    if plan.pagination(exact_plan::ResourcesId(source)).is_some() {
+        return None;
+    }
+    let mut copied = Vec::new();
+    let mut fields = fields.iter();
+    while let Some(&(op, arg)) = fields.next() {
+        let same = match op {
+            LoadLocal if arg == 0 => {
+                let &(Field, index) = fields.next()? else {
+                    return None;
+                };
+                index == copied.len() as u64
+            }
+            Number | Str | Bool => false,
+            LoadDerive if settled_root(plan, arg as usize) => {
+                let child = crate::plan::guard_ops(plan, plan.derives[arg as usize].body)?;
+                let [(LoadResource, r), (Field, _), (Return, _)] = child.as_slice() else {
+                    return None;
+                };
+                if plan.str(plan.resources[*r as usize].source)
+                    != exact_plan_analysis::viewport::SOURCE
+                {
+                    return None;
+                }
+                false
+            }
+            _ => return None,
+        };
+        copied.push(same);
+    }
+    Some((source, copied))
 }
 
 /// Cache only checks of the declared body. Route selection still decides if it validates.
