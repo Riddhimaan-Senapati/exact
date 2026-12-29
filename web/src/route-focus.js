@@ -27,18 +27,15 @@ function routeArrive(visit/*split-editor{*/,field/*}else{*//*}split-editor*/){
         const arrival=historyEntry(),events=new AbortController(),{signal}=events;
         const cancel=()=>{r._routeFallback=null;events.abort();};
         r._routeFallback=leaving=>{
-          if(leaving||historyEntry()!==arrival||routeTop()!==visit)cancel();
-          else if(!node.isConnected){
-            if(!pane.querySelector('[autofocus]:not(:disabled)'))return cancel();
-            queueMicrotask(()=>{
-              if(signal.aborted)return;
-              cancel();
-              if(!node.isConnected&&historyEntry()===arrival){
-                fallback=pane;
-                land();
-              }
-            });
-          }
+          if(leaving||historyEntry()!==arrival||routeTop()!==visit)return cancel();
+          if(node.isConnected||fallback)return;
+          if(!pane.querySelector('[autofocus]:not(:disabled)'))return cancel();
+          fallback=pane;
+          queueMicrotask(()=>{
+            if(signal.aborted)return;
+            cancel();
+            if(!node.isConnected&&historyEntry()===arrival)land();
+          });
         };
         for(const type of ['focusin','keydown','pointerdown','wheel','beforeinput','compositionstart'])
           r.addEventListener(type,cancel,{capture:true,passive:true,signal});

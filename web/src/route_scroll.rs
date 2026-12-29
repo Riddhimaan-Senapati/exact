@@ -1,7 +1,8 @@
 use crate::control_emission::{choose, disabled_guard, optional, pick};
 use crate::events::Template;
-use crate::routes::back_or_select;
 use crate::{expr::Scope, mode::dom_parent, plan::Place, plan::Plan};
+use crate::{projection::props, routes::back_or_select};
+use exact_kernel_style::PropId::ScrollRestoration;
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{ArmsId, Code, NodesId, Opcode, RegionKind, RegionsId, Stdlib};
 
@@ -118,7 +119,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             && crate::routes::joined(plan)
             && (crate::routes::split::selected(plan) || !crate::regions::eligible(plan))
             && crate::routes::multiple_roots(plan)
-            && !scroll_kinds(plan).is_empty()
+            && boxes(plan, false).next().is_some()
             && (0..plan.regions.len()).any(|i| entries(plan, RegionsId(i as u32), true).is_some())
     })
 }
@@ -132,10 +133,8 @@ pub(crate) fn frame(plan: &Plan, code: Code, scope: &Scope) -> Option<u64> {
 
 pub(crate) fn entry_depth(plan: &Plan, code: Code) -> Option<u64> {
     let mut ops = instructions(plan.code(code));
-    let entry = ops.next()?.ok()?;
-    let id = ops.next()?.ok()?;
-    let stringify = ops.next()?.ok()?;
-    let end = ops.next()?.ok()?;
+    let mut next = || ops.next()?.ok();
+    let (entry, id, stringify, end) = (next()?, next()?, next()?, next()?);
     (entry.op == Opcode::LoadItem
         && id.op == Opcode::Field
         && id.args[0] == 0
@@ -261,12 +260,9 @@ r.addEventListener('load',retryScroll,true);
 
 pub(crate) fn admit(plan: &Plan, census: &mut crate::census::Census) {
     use crate::projection::props::{direct, has_prop};
-    use exact_kernel_style::PropId::ScrollRestoration;
     for site in (0..plan.nodes.len()).filter(|&site| has_prop(plan, site, ScrollRestoration)) {
-        if !matches!(
-            direct(plan, site, ScrollRestoration),
-            Some("auto" | "manual")
-        ) {
+        let mode = direct(plan, site, ScrollRestoration);
+        if !matches!(mode, Some("auto" | "manual")) {
             census.refuse(format!("node:{site}"), "scroll-restoration is \"auto\" (Back and Forward put the box where it was) or \"manual\" (the app places it)");
         }
     }
@@ -282,29 +278,25 @@ pub(crate) fn scrolls(plan: &Plan) -> bool {
 /// window to the browser, which places it as soon as it steps back. A fade shows the page after
 /// that, and the page that leaves can be too short for the offset.
 pub(crate) fn places(plan: &Plan) -> bool {
-    plan.facts.route_options.page_fade || !scroll_kinds(plan).is_empty()
+    plan.facts.route_options.page_fade || boxes(plan, false).next().is_some()
 }
 
 /// The scroll boxes that a session saves and places.
 pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
-    boxes(plan, false)
+    boxes(plan, false).collect()
 }
 
 /// The scroll boxes that the app places itself, or the others.
-fn boxes(plan: &Plan, manual: bool) -> Vec<usize> {
-    let id = exact_kernel_style::PropId::ScrollRestoration;
-    let word = |site| crate::projection::props::direct(plan, site, id);
+fn boxes<'a>(plan: &'a Plan, manual: bool) -> impl Iterator<Item = usize> + 'a {
     let nodes = plan.nodes.iter().enumerate();
-    nodes
-        .filter(|(site, node)| {
-            (word(*site) == Some("manual")) == manual && is_scroller(plan, *site, node)
-        })
-        .map(|(site, _)| site)
-        .collect()
+    nodes.filter_map(move |(site, node)| {
+        let own = props::direct(plan, site, ScrollRestoration) == Some("manual");
+        (own == manual && is_scroller(plan, site, &node)).then_some(site)
+    })
 }
 
 pub(crate) fn is_scroller(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
-    use crate::{mode::style, projection::props, routes::split::literal_value};
+    use crate::{mode::style, routes::split::literal_value};
     use exact_kernel_style::{NodeType, Overflow, PropId, StyleId};
     if NodeType::from_wire(node.node_type).is_some_and(NodeType::scrolls_by_default) {
         return true;
@@ -340,10 +332,8 @@ pub(crate) fn mounted_path_keys(
 ) -> std::collections::BTreeSet<exact_core_engine::SsrViewId> {
     let mut keys = std::collections::BTreeSet::new();
     for view in crate::routes::split::visible_views(plan, runner) {
-        let Some(site) = runner.view_site(view) else {
-            continue;
-        };
-        if scrollers.binary_search(&(site.0 as usize)).is_err() {
+        let site = runner.view_site(view).map(|id| id.0 as usize);
+        if !site.is_some_and(|id| scrollers.binary_search(&id).is_ok()) {
             continue;
         }
         let path = std::iter::successors(Some(view), |&id| runner.view_node(id)?.parent);
@@ -361,8 +351,7 @@ pub(crate) fn mounted_path_keys(
 fn names_parts(plan: &Plan) -> bool {
     use exact_kernel_style::PropId::{Hatch, Id, Markup};
     let names = [Id, Markup, Hatch];
-    let has = |site, id| crate::projection::props::has_prop(plan, site, id);
-    (0..plan.nodes.len()).any(|site| names.iter().any(|&id| has(site, id)))
+    (0..plan.nodes.len()).any(|site| names.iter().any(|&id| props::has_prop(plan, site, id)))
 }
 
 /// Keep the rest of each scroll path in case a static block skips its descendants.
@@ -370,7 +359,7 @@ pub(crate) fn path_sites(plan: &Plan) -> std::collections::BTreeSet<u32> {
     use crate::mode::{ancestry, parent};
     let quiet = |id: NodesId| plan.node(id).handlers.is_empty();
     let unkeyed = |id: &NodesId| parent(plan, &plan.node(*id)).is_some_and(quiet);
-    let boxes = scroll_kinds(plan).into_iter().map(|i| NodesId(i as u32));
+    let boxes = boxes(plan, false).map(|i| NodesId(i as u32));
     let single = boxes.filter(|id| !plan.repeated(plan.node(*id).arm));
     let paths = single.flat_map(|id| ancestry(plan, Some(id)).take_while(unkeyed));
     paths.map(|id| id.0).collect()
@@ -423,6 +412,9 @@ const MIN_SCROLL_GROUP: usize = 5;
 // Test a common prefix before the alternatives that imply it. The browser
 // can then reject a branch without trying every scroll box in that branch.
 fn scroll_keys(keys: &[(String, String)], depth: usize) -> String {
+    if keys.is_empty() {
+        return ":not(*)".into();
+    }
     let mut selectors = Vec::new();
     for group in keys.chunk_by(|a, b| a.0.get(..depth) == b.0.get(..depth)) {
         match group[0].0.get(..depth) {
@@ -451,18 +443,14 @@ pub(crate) fn scroll_selector(plan: &Plan, kinds: &[usize], literal: bool) -> St
             format!(r#"[data-k=n{id}],[data-k^="n{id}["]{slot}"#)
         };
         keys.push((format!("n{id}"), selector));
-        if crate::projection::props::has_prop(plan, id, exact_kernel_style::PropId::Markup) {
+        if props::has_prop(plan, id, exact_kernel_style::PropId::Markup) {
             keys.push((format!("m{id}"), format!("[data-k^=m{id}-]")));
         }
     }
     if keys.len() >= MIN_SCROLL_GROUP {
         keys.sort_unstable();
     }
-    let selector = if keys.is_empty() {
-        ":not(*)".to_owned()
-    } else {
-        scroll_keys(&keys, 2)
-    };
+    let selector = scroll_keys(&keys, 2);
     if literal {
         format!(":is({selector}):not([hidden],[inert],:scope :is([hidden],[inert]) *)")
     } else {
@@ -492,7 +480,7 @@ pub(crate) fn scroll_session(
     });
     let single = matches!(kinds, [id] if !split && !retained && !svg
         && crate::control::unconditional(plan, &plan.node(NodesId(*id as u32)))
-        && !crate::projection::props::has_prop(plan, *id, exact_kernel_style::PropId::Markup));
+        && !props::has_prop(plan, *id, exact_kernel_style::PropId::Markup));
     // A second pass corrects the placement made in the traversal task.
     // Resetting the saved owner first would publish a second scroll event.
     let direct = single && task && !keep_rows && !document_window;
@@ -507,7 +495,7 @@ pub(crate) fn scroll_session(
     let scroll = format!(
         "(fields??={{}}).scroll={{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}};"
     );
-    let places = places(plan);
+    let places = plan.facts.route_options.page_fade || !kinds.is_empty();
     let (runtime, capture, restore, commit) = if !places {
         (
             String::new(),
@@ -516,21 +504,19 @@ pub(crate) fn scroll_session(
             "if(published&&moved&&traversing!==true/*native-pop{*/&&!target/*}else{*//*}native-pop*/)scrollTo({left:0,top:0,behavior:'instant'});",
         )
     } else {
+        let literal = !split && !retained;
+        let name = choose(literal, "routeScrollQuery", "scrollers");
+        let selector = scroll_selector(plan, kinds, literal);
+        let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
+        let key = pick(keep_rows, "const key=historyEntry().key;");
+        let ready = choose(keep_rows, "routeScrollWaiting!==key", "!scrollWait()");
+        let capture = match keep_rows {
+            true => format!("{{{scroll}}}"),
+            false => scroll,
+        };
         (
-            {
-                let literal = !split && !retained;
-                let name = choose(literal, "routeScrollQuery", "scrollers");
-                let selector = scroll_selector(plan, kinds, literal);
-                let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
-                crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?
-            },
-            if keep_rows {
-                format!(
-                    "let fields=focus.length?{FOCUS}:null;const key=historyEntry().key;if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/routeScrollWaiting!==key){{{scroll}}}if(fields){SAVE}(fields);"
-                )
-            } else {
-                format!("let fields=focus.length?{FOCUS}:null;if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/!scrollWait()){scroll}if(fields){SAVE}(fields);")
-            },
+            crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?,
+            format!("let fields=focus.length?{FOCUS}:null;{key}if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/{ready}){capture}if(fields){SAVE}(fields);"),
             "routeScrollRestore(/*continuation{*/sameVisit?'same':/*}else{*//*}continuation*/true);",
             if task {
                 // A first link installs the continuation before later panes can mount.
@@ -541,8 +527,8 @@ pub(crate) fn scroll_session(
         )
     };
     let carry = split && task && carry;
-    let offsets = !kinds.is_empty()
-        && (crate::projection::props::offsets(plan) || crate::scroll_start::SCRIPT.selected(plan));
+    let offsets =
+        !kinds.is_empty() && (props::offsets(plan) || crate::scroll_start::SCRIPT.selected(plan));
     let runtime = select_template(&runtime, "bound-offsets", offsets);
     let runtime = select_template(&runtime, "no-parts", !names_parts(plan));
     let runtime = crate::page_scroll::session(plan, &runtime);
@@ -627,7 +613,7 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let shared = shared_paths(plan, (&places, shown));
     let indexed = retained && (split || shown > 1) || shared;
     // A gesture on a box that the app places leaves the others to their restore.
-    let own = boxes(plan, true);
+    let own: Vec<_> = boxes(plan, true).collect();
     let more = optional(!own.is_empty(), || {
         format!("+',{}'", scroll_selector(plan, &own, !split && !retained))
     });

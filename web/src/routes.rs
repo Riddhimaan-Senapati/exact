@@ -190,14 +190,9 @@ pub(crate) fn hint_routes(
     plan: &Plan,
     addresses: BTreeSet<String>,
 ) -> Result<BTreeSet<String>, String> {
-    let fallback = plan
-        .routes
-        .iter()
-        .find(|r| r.notfound)
-        .map(|r| plan.str(r.name));
-    location_table(plan, |table| {
-        Ok(table.match_route_names(&addresses, fallback))
-    })
+    let fallback = plan.routes.iter().find(|r| r.notfound);
+    let fallback = fallback.map(|r| plan.str(r.name));
+    location_table(plan, |t| Ok(t.match_route_names(&addresses, fallback)))
 }
 
 pub(crate) fn is_scheme_relative(trimmed: &str) -> bool {
@@ -282,16 +277,14 @@ fn navigation_helpers(
         ("tx-split", plan.facts.tx_split),
         ("deferred", deferred),
     ];
+    // `closest` also reaches a form, which can have a `target` of its own.
+    let native = NATIVE_LINK
+        .replace("[target]", "a[target]")
+        .replace("[download]", "a[download]");
     let mut js = crate::bindings::hooks(
         select(include_str!("route-links.js"), &choices).trim_end(),
         &[
-            // `closest` also reaches a form, which can have a `target` of its own.
-            (
-                "/*native-link*/",
-                &NATIVE_LINK
-                    .replace("[target]", "a[target]")
-                    .replace("[download]", "a[download]"),
-            ),
+            ("/*native-link*/", &native),
             ("/*external*/", &external_guard(plan, "a?.closest('a')")),
             ("/*undrawn*/", &crate::regions::skip_undrawn(plan)[0]),
             ("/*owner*/", link_owner(authored)),
@@ -711,11 +704,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
                 links(false)?
             };
             if census.split_regions {
-                page.region_edits.push(crate::regions::Edit::at(
-                    body.len(),
-                    &helpers,
-                    links(true)?,
-                ));
+                let edit = crate::regions::Edit::at(body.len(), &helpers, links(true)?);
+                page.region_edits.push(edit);
             }
             page.boot.links = helpers.len();
             page.boot.extend_tail(helpers.len());
@@ -731,27 +721,23 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     let [open, fragment, stamp, follow] =
         own.map_or_else(own_location, crate::route_embed::own_address);
     let reads_depth = reached(plan).depth;
+    let reserved = reads_depth && plan.facts.route_options.reserve_literals;
     let choices = [
         ("own", own.is_none()),
-        (
-            "reserved",
-            reads_depth && plan.facts.route_options.reserve_literals,
-        ),
+        ("reserved", reserved),
         ("depth", reads_depth),
         ("tabs", expanded(plan)),
     ];
     let mut js = crate::expr::SCRIPT_START.to_owned();
     js.push_script(&select(include_str!("route-page.js"), &choices));
     // The prelude holds text that the author wrote, so it comes in last.
+    let prelude = prelude(plan, page.covered, split::active(plan, census));
     let mut js = js
         .replace("/*route.ancestor*/", ROUTE_ANCESTOR)
         .replace("/*embed.open*/", &open)
         .replace("/*embed.fragment*/", &fragment)
         .replace("/*embed.stamp*/", &stamp)
-        .replace(
-            "/*prelude*/",
-            &prelude(plan, page.covered, split::active(plan, census)),
-        );
+        .replace("/*prelude*/", &prelude);
     let mut regions = plan.regions.iter();
     let repeats = regions.any(|r| r.kind == exact_plan::RegionKind::Each);
     let helper = choose(repeats, "function each(", "function patch(");
@@ -1009,19 +995,16 @@ pub(crate) fn tab_contexts(plan: &Plan) -> bool {
 }
 
 pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
-    let (root, _) = plan
-        .nodes_at(None, None)
-        .next()
-        .ok_or("route landing needs a root node")?;
+    let mut roots = plan.nodes_at(None, None);
+    let (root, _) = roots.next().ok_or("route landing needs a root node")?;
     let root = format!("r.querySelector('[data-k=n{root}]')");
     let adaptive = !plan.route_splits.is_empty();
-    let frames = plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| visit_row(plan, node).is_some() || single_visit(plan, node))
-        .map(|(site, _)| format!("[data-k^='n{site}[']"))
-        .collect::<Vec<_>>();
+    let mut frames = Vec::new();
+    for (site, node) in plan.nodes.iter().enumerate() {
+        if !adaptive && (visit_row(plan, &node).is_some() || single_visit(plan, &node)) {
+            frames.push(format!("[data-k^='n{site}[']"));
+        }
+    }
     let query = |selector: &str| format!("r.querySelector(`{selector}`)||{root}");
     let key = r#"[data-k$=',"${visit[0]}:0"]]']"#;
     let pane = match frames.as_slice() {
@@ -1128,8 +1111,9 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "answers", sources::drops_answers(plan));
     let source = select_template(&source, "router-store", ops.store);
     let source = select_template(&source, "project-router", ops.capture_on_write);
-    let source = select_template(&source, "guard-reset", refusable_tabs(plan));
-    let source = select_template(&source, "refusable-tabs", ops.reset && refusable_tabs(plan));
+    let refused = refusable_tabs(plan);
+    let source = select_template(&source, "guard-reset", refused);
+    let source = select_template(&source, "refusable-tabs", ops.reset && refused);
     let source = select_template(&source, "fence-calls", fence_calls(plan));
     // A guard drops the refused visit before it opens the page that it names.
     let back = ops.back || split::has_route_modal(plan) || guarded;
@@ -1139,8 +1123,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let drop = plan.facts.route_options.restored.as_deref();
     let restored = drop.is_some();
     let source = select_template(&source, "stays", asks || restored);
-    let asked = options.data_module && plan.facts.route_options.client_shell;
-    let source = select_template(&source, "asked", asked);
+    let source = select_template(&source, "asked", options.data_module && shell);
     let fresh = plan.facts.route_options.fresh.is_some();
     let source = select_template(&source, "fresh", fresh);
     let source = select_template(&source, "restored", restored);
@@ -1192,11 +1175,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "frame-walk", framed);
     let headings = crate::resource_heading::possible(plan);
     let source = select_template(&source, "headings", headings);
-    let source = select_template(
-        &source,
-        "late-heading",
-        shell && autofocus && headings && !embed,
-    );
+    let late = shell && autofocus && headings && !embed;
+    let source = select_template(&source, "late-heading", late);
     let framed = framed || visits.is_some();
     let source = select_template(&source, "frame-record", plan.facts.development || framed);
     let source = select_template(&source, "visit-frame", framed);
