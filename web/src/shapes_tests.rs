@@ -473,3 +473,31 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn repeated_changes_probe_the_last_position_but_still_check_equal_inputs() {
+    let script = r#"
+let reads=0;
+const cacheEqual=(a,b)=>{reads++;return Object.is(a,b)};
+const row=Array(256).fill(0), draw=(_,key,inputs)=>inputs;
+function paint(){
+  reads=0;
+  return kept('view','',row.slice(),draw);
+}
+paint();
+row[255]++;
+const previous=paint();
+if(paint()!==previous||reads!==256)throw Error('hit work');
+row[255]++;
+if(paint()[255]!==2||reads!==1)throw Error('late change');
+row[0]++;
+if(!paint()[0])throw Error('early change');
+"#;
+    let runtime = form(crate::bindings::RUNTIME, &["shaped", "wide"]);
+    let result = crate::tests::bun::run(&format!("{runtime}{script}"));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}

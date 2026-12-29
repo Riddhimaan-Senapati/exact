@@ -796,6 +796,9 @@ fn version_inputs(
         values.insert(index, "nav".into());
         index
     });
+    if scope.flat && kind.is_view() && values.len() >= 128 {
+        plan.facts.wide_inputs.set(true);
+    }
     Ok(VersionInputs { values, router })
 }
 
@@ -1189,6 +1192,9 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            // A repeated edit often changes the same input. Probe it first, then
+            // check every other input before reusing the row.
+            ("wide", shaped && facts.wide_inputs.get()),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),
