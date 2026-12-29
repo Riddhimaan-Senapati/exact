@@ -133,6 +133,8 @@ function routeSplitSyncRail(host,activeCols,w,fold){
       sep.addEventListener('dblclick',()=>resize(col.spec[0]));
       routeSplitRail.insertBefore(sep,[...stale][0]??null);
     }
+    const label=col.column?'Second pane width':'Sidebar width';
+    if(sep.ariaLabel!==label)sep.ariaLabel=label;
     sep._visit=col.visit;
     sep._curW=col.curW;
     sep._otherSum=col.otherSum;
@@ -343,7 +345,7 @@ function routeSplitPlace(root,host,stack,w,fold){
       style.setProperty('--exact-col-offset',offset+'px');
       style.setProperty('--exact-col-width',colW+'px');
       offset+=colW;
-      /*split-resize{*/if(!modal&&spec[3]/*split-asks{*/&&routeSplitAsks.get(stack[i][0])===undefined/*}else{*//*}split-asks*/)activeCols.push({visit:stack[i][0],name,spec,curW:colW,otherSum:others.get(i),endOffset:offset});/*}else{*//*}split-resize*/
+      /*split-resize{*/if(!modal&&spec[3]/*split-asks{*/&&routeSplitAsks.get(stack[i][0])===undefined/*}else{*//*}split-asks*/)activeCols.push({column:c,visit:stack[i][0],name,spec,curW:colW,otherSum:others.get(i),endOffset:offset});/*}else{*//*}split-resize*/
       if(!folded)routeSplitPanes.push(node);
     }else if(isTop)style.setProperty('--exact-detail-offset',offset+'px');
     routeSplitInert(node,!!modal||folded||!list&&!isTop);

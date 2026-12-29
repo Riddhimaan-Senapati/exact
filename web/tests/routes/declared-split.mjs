@@ -395,7 +395,8 @@ export function declaredSplitTests({ test, afterAll }) {
 
   // The engine's test `dragging_the_outer_split_can_shrink_the_inner_split_to_its_minimum` expects these widths too.
   regressionTest('split-dividers', 1000, 'grows the first list until the second has its minimum', async (page, url, errors) => {
-    const first = page.getByRole('separator').first(), second = page.getByRole('separator').nth(1);
+    const first = page.getByRole('separator', { name: 'Sidebar width', exact: true });
+    const second = page.getByRole('separator', { name: 'Second pane width', exact: true });
     const check = async (widths, cause) => {
       await frames(page);
       assert.deepEqual((await columns(page)).map(([, width]) => width), widths, cause);
