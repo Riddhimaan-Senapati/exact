@@ -75,6 +75,9 @@ impl Scope {
             } else {
                 format!("routeLocal({index},k).value")
             }
+        } else if self.reply_slot == Some(id) {
+            // A quoted string escapes NUL. Only a read of this slot can leave one.
+            "\0".into()
         } else {
             format!("s{index}")
         }

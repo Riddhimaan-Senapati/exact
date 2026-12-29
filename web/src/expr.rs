@@ -115,6 +115,8 @@ pub(crate) struct Scope {
     pub(crate) fixed_fields: bool,
     pub(crate) range_reads: Option<RangeReads>,
     pub(crate) instances: bool,
+    /// Mark reads of this mutation's result until its handler has a caller.
+    pub(crate) reply_slot: Option<u32>,
     /// The visit whose own state a request reads, by name.
     pub(crate) visit: Option<&'static str>,
     pub(crate) qualified_keys: bool,

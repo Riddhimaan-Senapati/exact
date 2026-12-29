@@ -40,7 +40,7 @@ impl Entry {
             && self
                 .js
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_$.[]".contains(c))
+                .all(|c| c.is_ascii_alphanumeric() || "_$.[]\0".contains(c))
     }
 }
 
