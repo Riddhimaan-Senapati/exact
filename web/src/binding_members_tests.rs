@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn growing_and_shrinking_scopes_visit_the_larger_set_once() {
+    let source = crate::tests::form(include_str!("scope-retire.js"), &["large", "binding-only"]);
+    let checks = r#"
+let visits=0;
+class Keys extends Set {
+  *[Symbol.iterator]() { for(const k of super.values()){ visits++; yield k; } }
+}
+const cacheRefs=new Map(),bindingCache=new Map();
+const row=(...names)=>({entries:new Keys(names.map(n=>'b|'+n))});
+const small=row('a','b'),big=row('c','b','a'),changed=row('b','d','e');
+scopeRetire(null,small);
+visits=0;
+scopeRetire(small,big);
+scopeRetire(big,small);
+if(visits!==6)throw Error('expected six key visits, got '+visits);
+scopeRetire(small,changed);
+if(cacheRefs.size!==3||['b','d','e'].some(k=>cacheRefs.get('b|'+k)!==1))
+  throw Error('lost or retained the wrong owner');
+"#;
+    crate::tests::run_js(&format!("{source}{checks}"));
+}
+
+#[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let compiled = contract::compile(include_str!(
         "../../apps/web-fixture/navigation-shell/app.contract"
