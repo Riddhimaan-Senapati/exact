@@ -36,6 +36,7 @@ pub(super) fn lower_ops(
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
     let action = plan.is_action_body(code);
+    let specialize = action && !scope.alternatives && !scope.page;
     let format_numbers = !scope.gesture
         && ops
             .iter()
@@ -74,9 +75,32 @@ pub(super) fn lower_ops(
                     let join = joins.pop().unwrap();
                     let base = join.stack.len();
                     let test = join.test;
-                    let condition = test.condition();
                     let mut no_statements = statements.split_off(join.prefix);
                     let mut yes_statements = join.statements;
+                    // An expanded action can test a literal argument. Check both arms
+                    // before carrying just the chosen arm into the next instruction.
+                    if specialize && matches!(test.js.as_str(), "true" | "false") {
+                        let statement = join.value.is_none();
+                        reject_if(
+                            stack.len() != base + usize::from(join.value.is_some())
+                                || locals.len() != join.locals.len(),
+                            "resource branch result shape",
+                        )?;
+                        let selected = if test.js == "true" {
+                            stack = join.stack;
+                            stack.extend(join.value);
+                            locals = join.locals;
+                            yes_statements
+                        } else {
+                            no_statements
+                        };
+                        // Keep an empty action recognizable as a statement.
+                        if !selected.is_empty() || statement && statements.is_empty() {
+                            statements.push_str(&format!("{{{selected}}}"));
+                        }
+                        continue;
+                    }
+                    let condition = test.condition();
                     let pure = yes_statements.is_empty() && no_statements.is_empty();
                     let staged = ordered && !pure;
                     for (prefix, values, saved) in [
@@ -508,7 +532,13 @@ pub(super) fn lower_ops(
                         printer::check_list(plan, &mut list);
                         materialize(format!("$v{}", i.pc), &mut list, &mut statements);
                     }
-                    if scope.string_choices
+                    // A known local prints in place at each use, so bound its size.
+                    let literal_record = specialize
+                        && i.op == Opcode::Record
+                        && list.js.len() <= FOLD_CONCAT_MAX
+                        && values.iter().all(|v| v.literal_argument().is_some());
+                    if literal_record
+                        || scope.string_choices
                         || scope.credential_alternatives.is_some()
                         || (scope.finite_items
                             || matches!(scope.authored_data, dataset::Scope::NativeView))
@@ -669,6 +699,13 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Eq | Opcode::Ne => {
                     let (b, a) = (pop(&mut stack)?, pop(&mut stack)?);
+                    if specialize {
+                        if let (Some(left), Some(right)) =
+                            (a.literal_argument(), b.literal_argument())
+                        {
+                            return Ok(known(Value::Bool((left == right) == (i.op == Opcode::Eq))));
+                        }
+                    }
                     let scalar = plan.mutations.is_empty() && (a.scalar || b.scalar);
                     if !scalar {
                         Helper::Equal.require(plan);
@@ -715,6 +752,11 @@ pub(super) fn lower_ops(
                             }
                             value
                         })
+                    } else if specialize
+                        && op == Opcode::Not
+                        && matches!(args[0].js.as_str(), "true" | "false")
+                    {
+                        return Ok(known(Value::Bool(args[0].js == "false")));
                     } else if scope.string_choices && op == Opcode::Not {
                         match &args[0].negates {
                             Some(positive) => Entry {
@@ -779,6 +821,13 @@ pub(super) fn lower_ops(
                     let record = pop(&mut stack)?;
                     if record.failure && id == 1 && !crate::resource::sources::has_messages(plan) {
                         return Err("the page has no message for this failure".into());
+                    }
+                    if specialize {
+                        if let Some(Value::Record(fields)) = &record.value {
+                            if let Some(value) = fields.get(id as usize).cloned().and_then(known) {
+                                return Ok(Some(value));
+                            }
+                        }
                     }
                     let printed = record.project(plan, id);
                     let project = record.value.is_some() || scope.credential_alternatives.is_some();
@@ -1230,4 +1279,12 @@ pub(super) fn lower_ops(
         }
     };
     finish()
+}
+
+impl Entry {
+    /// An expression can have a known result and still need a runtime check.
+    fn literal_argument(&self) -> Option<&Value> {
+        let value = self.value.as_ref()?;
+        (literal(value)? == self.js).then_some(value)
+    }
 }

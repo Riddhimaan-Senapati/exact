@@ -13,6 +13,28 @@ fn short_circuit_chains_print_each_operand_once() {
 }
 
 #[test]
+fn a_literal_action_argument_selects_its_branch() {
+    let html = crate::expr_tests::build(
+        r#"type Item = { kind: string }
+component App:
+  state label = "Ready"
+  action pick(item: Item):
+    if item.kind != "wood":
+      label = "Metal"
+    else:
+      label = label == "Ready" ? "Oak" : "Pine"
+  action choose:
+    pick(Item(kind="wood"))
+  view:
+    button label press=choose
+"#,
+    )
+    .unwrap();
+    assert!(!html.contains("Metal"));
+    assert!(html.contains("Oak") && html.contains("Pine"));
+}
+
+#[test]
 fn badge_ink_tests_presence_without_structural_equality() {
     let html = crate::expr_tests::build(
         r#"component App:
