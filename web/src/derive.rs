@@ -138,6 +138,8 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         for (at, i) in ops.iter().enumerate() {
             let id = i.args[0] as u32;
             let depth = || i.args[0] + u64::from(offset);
+            let collection = direct && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive);
+            let mut add = |v| inputs.insert(projected(&ops[at + 1..], v, collection));
             let value = match i.op {
                 Opcode::LoadIndex if rows => scope.index(plan, depth()).ok_or("derive index")?,
                 Opcode::LoadItem | Opcode::LoadBound if rows => {
@@ -183,20 +185,18 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                         };
                         pending.push((body, offset));
                         continue;
+                    } else if let Some(resource) = copied_from(plan, id, ops.get(at + 1)) {
+                        add(resource_input(plan, resource));
+                        continue;
                     }
-                    if let Some(resource) = copied_from(plan, id, ops.get(at + 1)) {
-                        resource_input(plan, resource)
-                    } else {
-                        call(plan, id, scope)?
-                    }
+                    call(plan, id, scope)?
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
                     None => continue,
                 },
             };
-            let collection = direct && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive);
-            inputs.insert(projected(&ops[at + 1..], value, collection));
+            add(value);
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
