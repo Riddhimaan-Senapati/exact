@@ -278,12 +278,11 @@ fn live_native_props_lower_dynamic_keys_and_omit_null_values() {
     let mut b = PlanBuilder::new(0, 1);
     let text = b.primitive(TypeKind::String);
     let opt_text = b.option(text);
-    let init_key = b.constant(&Value::str("mode"));
+    let key = b.resource("propKey", "name", &[], text, None);
     let init_val = b.constant(&Value::some(Value::str("grid")));
-    let key_slot = b.slot("propKey", text, init_key);
     let val_slot = b.slot("propVal", opt_text, init_val);
     let mut body = Asm::new();
-    body.load_slot(key_slot).load_slot(val_slot).native_props(1);
+    body.load_resource(key).load_slot(val_slot).native_props(1);
     let code = b.code(body);
     b.derive("props", text, code);
     let plan = b.finish().unwrap();
@@ -296,13 +295,22 @@ fn live_native_props_lower_dynamic_keys_and_omit_null_values() {
         .definitions(&web_plan, false, false)
         .unwrap();
 
-    let run = |s0: &str, s1: &str| {
-        let script = format!("{defs}const s0={s0},s1={s1};console.log(JSON.stringify({js}))");
-        String::from_utf8(crate::tests::run_js(&script))
-            .unwrap()
-            .trim()
-            .to_owned()
-    };
-    assert_eq!(run("'mode'", "'grid'"), r#"{"mode":"grid"}"#);
-    assert_eq!(run("'mode'", "null"), "{}");
+    let script = format!(
+        r#"{defs}
+let reads=0,key='mode';
+const resources=[{{get value(){{reads++;return key;}}}}];
+const props=s0=>{js};
+const first=props('grid');
+key='__proto__';
+console.log(JSON.stringify([first,props('list'),props(null),reads]));
+key=5;
+let error;
+try{{props('grid')}}catch(e){{error=e.message}}
+if(error!=='native view prop name needs text')throw Error('expected a text key');"#
+    );
+    let result = crate::tests::run_js(&script);
+    assert_eq!(
+        String::from_utf8(result).unwrap().trim(),
+        r#"[{"mode":"grid"},{"__proto__":"list"},{},3]"#
+    );
 }

@@ -360,7 +360,11 @@ pub(crate) fn script(
         if !persisted_slots.is_empty() && adoption_inputs.defaults.contains(id) {
             write!(published, "s{i}={init};").unwrap();
         }
-        let init = crate::web_persist::wrap_init(&persisted_slots, i, init);
+        let init = if plan.delayed_slot(*id as usize) {
+            init
+        } else {
+            crate::web_persist::wrap_init(&persisted_slots, i, init)
+        };
         let declaration = format!("let s{i}={init};");
         if census.split_regions {
             page.region_edits.push(Edit::at(
@@ -373,7 +377,7 @@ pub(crate) fn script(
         }
         js.push_str(&declaration);
     }
-    let initializers = crate::resource::sources::root_initializers(plan, census);
+    let initializers = sources::root_initializers(plan, census, &persisted_slots);
     let late = initializers.is_some();
     if let Some(initializers) = initializers {
         js.push_str(&initializers);

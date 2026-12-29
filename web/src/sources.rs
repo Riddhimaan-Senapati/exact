@@ -1032,25 +1032,6 @@ pub(crate) fn constant(plan: &Plan, slot: &exact_plan::SlotsRow) -> bool {
         })
     })
 }
-fn needs_delay(plan: &Plan, slot: &exact_plan::SlotsRow) -> bool {
-    let index = plan
-        .slots
-        .iter()
-        .position(|s| s.name == slot.name)
-        .unwrap_or(0) as u64;
-    exact_plan::bytecode::instructions(plan.code(slot.init)).any(|i| {
-        i.is_ok_and(|i| match i.op {
-            exact_plan::Opcode::LoadResource | exact_plan::Opcode::LoadDerive => true,
-            exact_plan::Opcode::LoadSlot => {
-                i.args[0] >= index && plan.router.is_none_or(|r| r.0 as u64 != i.args[0])
-            }
-            _ => false,
-        })
-    })
-}
-pub(crate) fn delayed(plan: &Plan, slot: &exact_plan::SlotsRow) -> bool {
-    (slot.owner.is_some() || slot.late || needs_delay(plan, slot)) && !constant(plan, slot)
-}
 fn state<'a>(plan: &'a Plan, index: u32) -> Checked<&'a exact_plan::SlotsRow> {
     use exact_plan::Opcode::*;
     #[cfg(test)]
@@ -1071,13 +1052,14 @@ fn state<'a>(plan: &'a Plan, index: u32) -> Checked<&'a exact_plan::SlotsRow> {
         let i = instruction.map_err(|e| format!("source state initializer instruction: {e:?}"))?;
         let allowed = match i.op {
             LoadSlot => {
-                let target = &plan.slots[i.args[0] as usize];
-                ((slot.late || slot.owner.is_some()) && target.owner.is_none() && !target.late)
-                    || i.args[0] < index as u64
-                    || plan.router.is_some_and(|r| r.0 as u64 == i.args[0])
-                    || (target.owner.is_none() && constant(plan, target))
+                let input = i.args[0] as usize;
+                let target = &plan.slots[input];
+                input < index as usize
+                    || plan.router.is_some_and(|r| r.0 as usize == input)
+                    || (target.owner.is_none()
+                        && (constant(plan, target)
+                            || (slot.late || slot.owner.is_some()) && !plan.delayed_slot(input)))
             }
-            LoadResource => true,
             LoadItem | LoadBound | LoadIndex => slot.owner.is_some(),
             // A validated arithmetic body can read only the arguments checked here.
             CallFn => true,
@@ -1098,10 +1080,6 @@ fn state<'a>(plan: &'a Plan, index: u32) -> Checked<&'a exact_plan::SlotsRow> {
                     "reads state `{}`",
                     plan.str(plan.slots[i.args[0] as usize].name)
                 ),
-                LoadResource => format!(
-                    "reads source `{}`",
-                    plan.str(plan.resources[i.args[0] as usize].source)
-                ),
                 op => format!("uses {op:?}"),
             };
             return Err(format!("source state initializer `{}` {read} before its input is available; read earlier state, route inputs, or a resource in an activated component", plan.str(slot.name)));
@@ -1116,7 +1094,7 @@ pub(crate) fn initial(plan: &Plan, id: u32, census: &mut crate::census::Census) 
             census.refuse(site, why);
             "null".into()
         }
-        Ok(slot) if delayed(plan, slot) => "null".into(),
+        Ok(_) if plan.delayed_slot(id as usize) => "null".into(),
         Ok(slot) => crate::list_maximum::admit(
             plan,
             slot.ty,
@@ -1125,22 +1103,33 @@ pub(crate) fn initial(plan: &Plan, id: u32, census: &mut crate::census::Census) 
         ),
     }
 }
-pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census) -> Option<String> {
-    let body = crate::resource::slots(plan)
+pub(super) fn delayed_roots<'a>(plan: &'a Plan) -> impl Iterator<Item = (usize, u32)> + 'a {
+    crate::resource::slots(plan)
         .iter()
+        .copied()
         .enumerate()
-        .filter_map(|(i, id)| {
-            let slot = &plan.slots[*id as usize];
-            (slot.owner.is_none() && delayed(plan, slot)).then(|| {
-                let value = census.expression(
-                    plan,
-                    slot.init,
-                    &crate::expr::Scope::default(),
-                    &format!("slot:{id}"),
-                );
-                let value = crate::list_maximum::admit(plan, slot.ty, value, plan.str(slot.name));
-                format!("s{i}={value};")
-            })
+        .filter(|&(_, id)| {
+            plan.slots[id as usize].owner.is_none() && plan.delayed_slot(id as usize)
+        })
+}
+
+pub(crate) fn root_initializers(
+    plan: &Plan,
+    census: &mut crate::census::Census,
+    persisted: &[(usize, u32)],
+) -> Option<String> {
+    let body = delayed_roots(plan)
+        .map(|(i, id)| {
+            let slot = &plan.slots[id as usize];
+            let value = census.expression(
+                plan,
+                slot.init,
+                &crate::expr::Scope::default(),
+                &format!("slot:{id}"),
+            );
+            let value = crate::list_maximum::admit(plan, slot.ty, value, plan.str(slot.name));
+            let value = crate::web_persist::wrap_init(persisted, i, value);
+            format!("s{i}={value};")
         })
         .collect::<String>();
     (!body.is_empty()).then(|| {

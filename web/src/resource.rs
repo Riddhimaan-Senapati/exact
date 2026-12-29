@@ -156,7 +156,8 @@ fn transactional_fact(plan: &Plan) -> bool {
         || plan
             .slots
             .iter()
-            .any(|s| s.owner.is_some() && sources::delayed(plan, s))
+            .enumerate()
+            .any(|(id, s)| s.owner.is_some() && plan.delayed_slot(id))
         || plan.view_handlers().any(|h| {
             use exact_plan::EventKind::{Navigate, Reachend};
             matches!(h.event, Reachend | Navigate)
@@ -1240,12 +1241,7 @@ fn finish(
     let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
     let initializers = if let Some(owner) = arm.filter(|_| parent.is_none()) {
         view_arms::initializers(plan, owner, census, scope)
-    } else if root
-        && plan
-            .slots
-            .iter()
-            .any(|s| s.owner.is_none() && sources::delayed(plan, s))
-    {
+    } else if root && sources::delayed_roots(plan).next().is_some() {
         vec!["initialize()".into()]
     } else {
         Vec::new()
@@ -1300,7 +1296,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         let init = sources::initial(plan, *index, census);
         js.push_str(&format!("let s{id}={init};"));
     }
-    if let Some(initializers) = sources::root_initializers(plan, census) {
+    if let Some(initializers) = sources::root_initializers(plan, census, &[]) {
         js.push_str(&initializers);
     }
     if extended {

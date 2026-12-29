@@ -293,32 +293,35 @@ fn lower_native(plan: &Plan, pairs: Vec<Entry>) -> Checked<Entry> {
             ));
             continue;
         }
-        if let Some(raw_key) = key.value.as_ref().and_then(Value::as_str) {
-            let quoted_key = quote(raw_key);
-            match value.value {
-                Some(v) => match format::text(&v) {
-                    Some(Some(text)) => fields.push(format!("{quoted_key}:{}", quote(&text))),
-                    Some(None) => {}
-                    None => {
-                        return Err(format!(
-                            "native view prop `{raw_key}` needs text, a number or a boolean without NUL"
-                        ));
-                    }
-                },
-                None => {
-                    Helper::Data.require(plan);
-                    fields.push(format!(
-                        "...((v)=>v===null?{{}}:{{{quoted_key}:v}})($dataValue({quoted_key},{}))",
-                        value.js
-                    ));
-                }
-            }
-        } else {
+        let Some(key_name) = key.value else {
             Helper::Data.require(plan);
             fields.push(format!(
-                "...((k,v)=>v===null?{{}}:{{[k]:v}})(String({}),$dataValue(String({}),{}))",
-                key.js, key.js, value.js
+                "...((k,v)=>{{if(v===null)return {{}};if(typeof k!=='string')throw Error('native view prop name needs text');return {{[k]:$dataValue(k,v)}}}})({},{})",
+                key.js, value.js
             ));
+            continue;
+        };
+        let raw_key = key_name
+            .as_str()
+            .ok_or("native view prop name needs text")?;
+        let quoted_key = quote(raw_key);
+        match value.value {
+            Some(v) => match format::text(&v) {
+                Some(Some(text)) => fields.push(format!("{quoted_key}:{}", quote(&text))),
+                Some(None) => {}
+                None => {
+                    return Err(format!(
+                        "native view prop `{raw_key}` needs text, a number or a boolean without NUL"
+                    ));
+                }
+            },
+            None => {
+                Helper::Data.require(plan);
+                fields.push(format!(
+                    "...((v)=>v===null?{{}}:{{{quoted_key}:v}})($dataValue({quoted_key},{}))",
+                    value.js
+                ));
+            }
         }
     }
     Ok(entry(format!("({{{}}})", fields.join(",")), false))

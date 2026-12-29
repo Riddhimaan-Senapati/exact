@@ -1,4 +1,73 @@
 #[test]
+fn root_initializers_read_ready_inputs_once_in_declaration_order() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, TypeKind, Value};
+
+    let mut b = PlanBuilder::new(0, 1);
+    let number = b.primitive(TypeKind::Number);
+    let source = b.resource("answer", "load", &[], number, None);
+    let mut read = Asm::new();
+    read.load_resource(source);
+    let answer = b.code(read);
+    let snapshot = b.slot("snapshot", number, answer);
+    b.set_slot_persist(snapshot, true);
+    let mut read = Asm::new();
+    read.load_slot(snapshot);
+    let copy = b.code(read);
+    b.slot("copy", number, copy);
+    let derive = b.derive("current", number, answer);
+    let mut read = Asm::new();
+    read.load_derive(derive);
+    let derived = b.code(read);
+    b.slot("derived", number, derived);
+    let literal = b.constant(&Value::Number(7.0));
+    let forward = b.slot("forward", number, literal);
+    let later = b.slot("later", number, literal);
+    let mut read = Asm::new();
+    read.load_slot(later);
+    let read = b.code(read);
+    b.set_slot_init(forward, read);
+
+    let mut compiled = b.finish().unwrap();
+    let unused = crate::plan::Plan::new(&compiled);
+    let mut census = crate::census::Census::default();
+    assert!(super::root_initializers(&unused, &mut census, &[]).is_none());
+    let view = crate::resource::view(&unused, None, None, &mut census, false).unwrap();
+    assert!(!view.contains("initialize()"), "{view}");
+
+    // Test hooks make all root slots visible on the same page.
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.facts.test_hooks = true;
+    let mut census = crate::census::Census::default();
+    let reached = crate::resource::slots(&plan);
+    let persisted = crate::web_persist::eligible_slots(&plan, &census, reached);
+    let mut js = String::from(
+        "let restored=[]; function persistHydrate(i,v){restored.push([i,v]);return 23;}",
+    );
+    for &id in reached {
+        let init = super::initial(&plan, id, &mut census);
+        js.push_str(&format!("let s{id}={init};"));
+    }
+    assert!(census.refusals.is_empty(), "{:?}", census.refusals);
+    js.push_str(&super::root_initializers(&plan, &mut census, &persisted).unwrap());
+    let view = crate::resource::view(&plan, None, None, &mut census, false).unwrap();
+    assert!(census.refusals.is_empty(), "{:?}", census.refusals);
+    js.push_str(&format!(
+        "const resources=[{{value:42}}],view=()=>{view};
+         view();
+         resources[0].value=9;
+         view();
+         console.log(JSON.stringify([s0,s1,s2,s3,s4,restored]));"
+    ));
+    let output = String::from_utf8(crate::tests::run_js(&js)).unwrap();
+    assert_eq!(output.trim(), "[23,23,42,7,7,[[0,42]]]");
+
+    compiled.slots[later.0 as usize].init = answer;
+    let invalid = crate::plan::Plan::new(&compiled);
+    let refusal = super::state(&invalid, forward.0).unwrap_err();
+    assert!(refusal.contains("reads state `later`"), "{refusal}");
+}
+
+#[test]
 fn seeded_keyed_resource_hooks_require_exactly_one_anchor() {
     let plan = contract::compile(include_str!(
         "../../apps/web-fixture/src3-items/app.contract"
