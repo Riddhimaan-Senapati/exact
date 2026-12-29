@@ -109,6 +109,45 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 }
 
 #[test]
+fn repeated_root_reads_share_a_lookup_only_while_building_one_scope() {
+    let compiled = contract::compile(include_str!(
+        "../../apps/web-fixture/navigation-shell/app.contract"
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    let derives = runtime(true, false, false);
+    let equality = crate::bindings::EQUALITY;
+    let check = r#"
+let calls=0,lookups=0;
+const read=(x,key='')=>derived(0,key,[x],()=>{calls++;return x});
+const get=deriveCache.get.bind(deriveCache);
+deriveCache.get=key=>{lookups++;return get(key)};
+const group=scopeCapture('group',()=>{
+  if(read(1)!==1||read(1)!==1||lookups!==1)throw Error('repeated lookup');
+  if(read(2)!==2||read(3,'row')!==3||read(2)!==2)throw Error('different input');
+  const before=lookups;
+  const child=scopeCapture('child',()=>read(2));
+  if(child.value!==2||read(2)!==2||lookups!==before)throw Error('nested lookup');
+  if(child.scope.reads)throw Error('retained child index');
+}).scope;
+if(group.reads||calls!==3)throw Error('scope lifetime');
+scopeRetire(null,group);
+const child=group.children.get('child');
+scopeRetire(group,child);
+if(deriveCache.size!==1)throw Error('child ownership');
+scopeRetire(child,null);
+if(deriveCache.size||cacheRefs.size)throw Error('retired values');
+if(read(2)!==2||calls!==4)throw Error('expired read');
+try{scopeCapture('refused',()=>{read(2);throw Error('stop')})}catch(e){
+  if(e.message!=='stop'||routeSeen.children.get('refused').reads)throw e;
+}
+"#;
+    crate::tests::run_js(&format!("{equality}{scopes}{derives}{check}"));
+}
+
+#[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
     let plain = runtime(false, false, false);
     let bindings = crate::bindings::tests::plain_runtime();

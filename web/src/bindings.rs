@@ -1256,6 +1256,8 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
             ("narrow", facts.member_version.get()),
             ("flat", facts.flat_view.get()),
             ("locals", locals),
+            // Nested rows share root lookups until the outer capture returns or throws.
+            ("reads", facts.derive_cache.get()),
             (
                 "fast",
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),

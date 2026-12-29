@@ -11,4 +11,25 @@ const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal
   }
   return same?a:out??b;
 }
-/*}else{*//*}groups*/function derived(id,key,inputs,compute/*groups{*/,groups/*}else{*//*}groups*/){const identity=/*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value});return value;}
+/*}else{*//*}groups*/function derived(id,key,inputs,compute/*groups{*/,groups/*}else{*//*}groups*/){
+  /*scoped{*/const reads=key===''&&routeSeen.reads,hit=reads&&reads.get(id);
+  if(hit&&cacheEqual(hit.entry.inputs,inputs)){
+    if(hit.scope!==routeSeen){
+      (routeSeen.entries??=new Set()).add(hit.tag);
+      hit.scope=routeSeen;
+    }
+    hit.entry.inputs=inputs;
+    return hit.entry.value;
+  }
+  /*}else{*//*}scoped*/const identity=/*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);
+  if(old&&cacheEqual(old.inputs,inputs)){
+    old.inputs=inputs;
+    /*scoped{*/if(reads)reads.set(id,{entry:old,scope:routeSeen,tag:'d|'+identity});
+    /*}else{*//*}scoped*/return old.value;
+  }
+  const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;
+  /*scoped{*/const entry={inputs,value};
+  deriveCache.set(identity,entry);
+  if(reads)reads.set(id,{entry,scope:routeSeen,tag:'d|'+identity});
+  /*}else{*/deriveCache.set(identity,{inputs,value});/*}scoped*/return value;
+}
