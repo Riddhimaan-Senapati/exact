@@ -223,6 +223,21 @@ fn an_edit_beside_native_bars_costs_the_same_in_a_page_of_any_length() {
     assert!(work[0][0] > 0 || !cfg!(debug_assertions));
 }
 
+#[test]
+fn a_nested_insertion_resizes_the_page_without_copying_its_history() {
+    let source = BARS.replace(
+        "          button \"Open\"",
+        "          column\n            if reply != \"a\"\n              text \"Preview\"\n          button \"Open\"",
+    );
+    let work = [40, 400].map(|rows| {
+        let plan = contract::compile(&source.replace("ROWS", &rows.to_string())).unwrap();
+        let (mut delta, mut whole) = (booted(&plan), booted(&plan));
+        whole.engine.tests.seed = Seed::FullProjection;
+        compare(&mut delta, &mut whole, "type-home")
+    });
+    assert_eq!(work[0], work[1]);
+}
+
 /// A caption's alignment also republishes the button around it. Without a router that button can
 /// be the visit, and its bar has to stay.
 #[test]
