@@ -424,7 +424,7 @@ async function commandWork(siblings, selection, seed = html => html) {
     })`);
   }, {seed:html => {
     if (command === 'focus') {
-      const refresh = 'function refreshFocusTarget(node){';
+      const refresh = 'function refreshFocusTarget(node,inside){';
       html = replaceOnce(html, refresh, refresh +
         'if(globalThis.focusWork)focusWork.refreshes++;else globalThis.initialVisits=(globalThis.initialVisits||0)+1;');
       for (const lookup of ['const row=rows.get(key);', 'const parent=rows.get(JSON.stringify(path));']) {

@@ -1,9 +1,9 @@
 const focusRows=new WeakMap(), focusEntries=new WeakMap(), focusTargets=new Map();
 
-function refreshFocusTarget(node){
+function refreshFocusTarget(node,inside){
   const row=focusRows.get(node);
   const domId=node.id;
-  const id=domId&&r.contains(node)?row?.[0]??domId:null;
+  const id=domId&&(inside||r.contains(node))?row?.[0]??domId:null;
   const old=focusEntries.get(node);
   if(old&&old.id===id&&old.key===row?.[1])return;
   if(old){
@@ -42,16 +42,24 @@ function rememberFocusRow(node,row){
 function refreshFocusTree(root){
   if(root.id)refreshFocusTarget(root);
   if(!root.firstElementChild)return;
-  for(const node of root.querySelectorAll('[id]'))refreshFocusTarget(node);
+  const inside=r.contains(root);
+  for(const node of root.querySelectorAll('[id]'))refreshFocusTarget(node,inside);
 }
 
 function refreshFocusRecords(records){
+  // A move reports removal and insertion. Both records see the same final subtree.
+  let previous;
+  const visit=node=>{
+    if(node.nodeType!==1||node===previous)return;
+    previous=node;
+    refreshFocusTree(node);
+  };
   for(const record of records){
     if(record.type==='attributes'){
       refreshFocusTarget(record.target);
     }else{
-      for(const node of record.removedNodes)if(node.nodeType===1)refreshFocusTree(node);
-      for(const node of record.addedNodes)if(node.nodeType===1)refreshFocusTree(node);
+      record.removedNodes.forEach(visit);
+      record.addedNodes.forEach(visit);
     }
   }
 }
