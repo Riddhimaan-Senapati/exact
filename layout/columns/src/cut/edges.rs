@@ -234,6 +234,52 @@ pub(super) fn attached_end(
     Ok(Some((index, end)))
 }
 
+/// A final absolute child keeps a place after a forced break even
+/// when its fragment lives on an ancestor. A definite height or
+/// trailing space can leave more than an empty continuation.
+pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, before: FragmentId) -> bool {
+    let tree = ctx.tree;
+    if node == ctx.node {
+        return false;
+    }
+    let Some(&last) = tree.children(node).last() else {
+        return false;
+    };
+    let style = tree.style(last);
+    let positioned_last = match style.display {
+        Display::Contents | Display::None => {
+            let mut children = BoxChildren::measured(node);
+            std::iter::from_fn(|| children.step(tree))
+                .flatten()
+                .last()
+                .is_some_and(|child| tree.style(child).position == Position::Absolute)
+        }
+        _ => style.position == Position::Absolute,
+    };
+    if !positioned_last || !tree.style(ctx.arena.borrow(before).node).margin[2].is_zero_px() {
+        return false;
+    }
+    let mut current = node;
+    while let Some(parent) = tree.parent(current) {
+        let s = tree.style(current);
+        if s.display != Display::Contents
+            && (s.display != Display::Block
+                || !s.size[1].is_auto()
+                || !s.min_size[1].is_auto()
+                || !s.max_size[1].is_auto()
+                || !s.padding[2].is_zero_px()
+                || s.border.bottom != Z)
+        {
+            return false;
+        }
+        if parent == ctx.node {
+            return crate::positioned_flow::can_place(s, tree.style(parent));
+        }
+        current = parent;
+    }
+    false
+}
+
 /// The break property a box carries at its block-start (`side` 0) or
 /// block-end edge, with what its first or last in-flow child carries there
 /// (CSS Fragmentation 3 §3.1): a forced value wins, then avoid.
@@ -291,6 +337,9 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
             edge.map(|c| c.fragment)
         };
         if let Some(id) = edge {
+            if side == 1 && trailing_position(ctx, node, id) {
+                break;
+            }
             frag = ctx.arena.borrow(id);
             current = Some(frag.node);
         }

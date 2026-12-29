@@ -48,7 +48,8 @@ pub struct Resume {
 /// A break's identity, which its position alone does not give when boxes
 /// have no block size: the box it is inside, the index of the child (or
 /// line) after it, `u32::MAX` for a division of the box's own block size,
-/// and whether it is the forced break that keeps the next margin.
+/// and whether the break is forced. A forced division leaves only
+/// the static position of a trailing absolute child in the next piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Break {
     pub owner: NodeKey,
@@ -750,6 +751,26 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 if edge_break(ctx, p.0, 1) == ColumnBreak::Force {
                     *p = (c.fragment, p.1, self.started);
                 }
+            }
+        }
+        if let Some((id, fit, holds_content)) = previous {
+            if edges::trailing_position(ctx, frag.node, id)
+                && edge_break(ctx, id, 1) == ColumnBreak::Force
+            {
+                self.push(
+                    Candidate {
+                        pos: fit,
+                        fit,
+                        appeal: PERFECT,
+                        forced: true,
+                        at: Break {
+                            owner: frag.node,
+                            ordinal: u32::MAX,
+                            forced: true,
+                        },
+                    },
+                    holds_content,
+                );
             }
         }
         self.block_end(frag, top, content_end, avoid);

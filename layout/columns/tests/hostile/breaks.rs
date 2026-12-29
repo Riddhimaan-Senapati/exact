@@ -567,6 +567,48 @@ fn a_split_containing_block_counts_each_positioned_box_in_its_run() {
 }
 
 #[test]
+fn a_positioned_child_alone_can_follow_a_forced_break() {
+    for (following, boxless) in [(true, false), (false, false), (false, true)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let mut first = block(Some(10.));
+        first.size_containment_mut();
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let owner = if boxless {
+            let mut contents = block(None);
+            contents.display = Display::Contents;
+            tree.insert(Some(parent), contents)
+        } else {
+            parent
+        };
+        let mut absolute = block(Some(50.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        let child = tree.insert(Some(owner), absolute);
+        let sibling = following.then(|| tree.insert(Some(root), block(Some(8.))));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.to_f64(), 25.);
+        let w = 200 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 0)]
+        );
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, w, 0, 20 * 64, 25 * 64), (1, 2 * w, 0, 20 * 64, 25 * 64)]
+        );
+        if let Some(sibling) = sibling {
+            assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 8 * 64)]);
+        }
+    }
+}
+
+#[test]
 fn the_sibling_forcing_a_break_selects_the_run_for_positioned_overflow() {
     for (after, height, x, y) in [(true, 70, 300, 0), (false, 85, 0, 15)] {
         let mut tree = SimpleTree::default();

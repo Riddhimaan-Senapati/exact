@@ -381,7 +381,11 @@ impl Pieces<'_, '_> {
         } else {
             top.max(self.start)
         };
-        let piece_bottom = if continues {
+        let ends_here = self.stop == Some(bottom)
+            && self
+                .stop_at
+                .is_some_and(|at| at.forced && at.ordinal == u32::MAX);
+        let piece_bottom = if continues && !ends_here {
             self.end.max(piece_top)
         } else {
             bottom.max(piece_top)
