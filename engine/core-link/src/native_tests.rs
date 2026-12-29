@@ -1180,6 +1180,13 @@ fn a_product_links_shared_values_only_for_a_derive_that_can_keep_one() {
         (root, false),
         (child, true),
         (sum, false),
+        (
+            once.replace(
+                "    text",
+                "    column:\n      text `${ids.length}`\n      text",
+            ),
+            true,
+        ),
         (once.into(), false),
         (
             once.replace("ids.length", "range(2).map(i => ids.length + i).length"),

@@ -42,22 +42,39 @@ fn repeatable(call: Stdlib) -> bool {
 /// A lone load in an ordinary binding cannot reuse its result. A load in
 /// a callback, an arm or another derive can run again at the same site.
 fn readers(plan: &Plan) -> Vec<Option<bool>> {
-    use exact_plan::bytecode::instructions_of;
+    use exact_plan::{bytecode::instructions, Code};
+    // A repeat cannot affect eligibility once every derive in the body
+    // has multiple readers. A collision just makes us scan it again.
+    let mut done = [Code::default(); 512];
+    let slot = |body: Code| (body.offset.wrapping_mul(0x9e37_79b9) >> 23) as usize;
     let mut loads = alloc::vec![0u8; plan.derives.len()];
     plan.each_step_body(&mut |body| {
-        for step in instructions_of(plan.code_at(body)).flatten() {
+        if done[slot(body)] == body {
+            return;
+        }
+        let mut single = false;
+        for step in instructions(&plan.code_at(body)).flatten() {
             if step.op == Opcode::LoadDerive {
                 if let Some(n) = loads.get_mut(step.args[0] as usize) {
                     *n = n.saturating_add(1);
+                    single |= *n == 1;
                 }
             }
+        }
+        if !single {
+            done[slot(body)] = body;
         }
     });
     for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
         for id in node.bindings.iter() {
-            let code = plan.code_at(plan.binding(id).expr);
+            let body = plan.binding(id).expr;
+            if done[slot(body)] == body {
+                continue;
+            }
+            // This pass only clears lone loads, so visiting once suffices.
+            done[slot(body)] = body;
             let mut end = 0;
-            for step in instructions_of(code).flatten() {
+            for step in instructions(&plan.code_at(body)).flatten() {
                 if matches!(step.op, Opcode::Map | Opcode::Filter) {
                     end = end.max(step.args[0] as usize);
                 } else if step.op == Opcode::LoadDerive && step.pc >= end {
