@@ -517,13 +517,7 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         hint: Default::default(),
         #[cfg(feature = "shell")]
         sidebar: exact_core_link::plan_uses_custom_sidebar(app.program.app().plan())
-            .then(|| {
-                #[cfg(feature = "system-theme")]
-                let dark = targets.dark.load(std::sync::atomic::Ordering::Acquire);
-                #[cfg(not(feature = "system-theme"))]
-                let dark = false;
-                sidebar::Sidebar::new(hwnd, dark)
-            })
+            .then(|| sidebar::Sidebar::new(hwnd))
             .transpose()?,
         hwnd,
         targets: targets.clone(),

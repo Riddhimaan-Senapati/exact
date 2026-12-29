@@ -765,27 +765,6 @@ fn node<'scene, const HARDWARE: bool>(
     #[cfg(feature = "app-surfaces")]
     let source = canvas.as_deref().or(source);
     let picture = source.and_then(|key| view.pictures.get(key).filter(|_| alpha != 0));
-    if navigation.inspectors.contains(&id)
-        && fill.is_none_or(|p| p.background_light & 255 == 0)
-        && !moving
-    {
-        finish::<HARDWARE>(&mut out.frame, batch, native);
-        let area = grid.rect(rect);
-        let clip = grid.clip(from.clip);
-        let bg = if palette.dark {
-            0x2020_24eb
-        } else {
-            0xf3f3_f3eb
-        };
-        let border = if palette.dark {
-            0x3838_3eff
-        } else {
-            0xe0e0_e0ff
-        };
-        out.frame.fill(area, SQUARE, clip, bg);
-        let edge = Rect::new(area.x, area.y, 1.min(area.w), area.h);
-        out.frame.fill(edge, SQUARE, clip, border);
-    }
     let mut background = 0;
     if let Some(p) = fill.filter(|_| !moving && !navigation.transparent(id)) {
         let mut paint = palette.resolve(snapshot, id, *p);

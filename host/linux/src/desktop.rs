@@ -851,17 +851,10 @@ async fn session(
     #[cfg(not(feature = "commands"))]
     let (input, events) = mpsc::channel();
     let visit = Rc::new(Cell::new(None));
-    let (back, sidebar_toggle) = entry::header_controls(
-        &window,
-        options.system_titlebar,
-        options.custom_sidebar,
-        input.clone(),
-        visit.clone(),
-    );
-    let sidebar_toggle_keys = sidebar_toggle.clone();
+    let back = entry::back_button(&window, options.system_titlebar, input.clone(), visit.clone());
     let sidebar = options
         .custom_sidebar
-        .then(|| sidebar::SidebarPane::new(&scroll, sidebar_toggle, input.clone()));
+        .then(|| sidebar::SidebarPane::new(&scroll, input.clone()));
     if let Some(pane) = &sidebar {
         root.set_child(Some(&pane.paned));
     } else {
@@ -906,15 +899,6 @@ async fn session(
     let weak = window.downgrade();
     keys.connect_key_pressed(move |_, key, _, mods| {
         let mask = mods & gtk4::accelerator_get_default_mod_mask();
-        let toggle_sidebar = key == gdk::Key::F9 && mask.is_empty()
-            || matches!(key, gdk::Key::s | gdk::Key::S)
-                && mask == (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
-        if toggle_sidebar {
-            if let Some(btn) = &sidebar_toggle_keys {
-                btn.set_active(!btn.is_active());
-                return glib::Propagation::Stop;
-            }
-        }
         if (key == gdk::Key::Escape && modal.is_open())
             || key == gdk::Key::Left && mask == gdk::ModifierType::ALT_MASK
         {

@@ -14,20 +14,17 @@ extension ExactMacAppDelegate {
     let full = window.contentLayoutRect.width
     window.layoutIfNeeded()
 
-    let right: () -> CGFloat = {
-      sidebar.splitViewItems.count > 2 ? sidebar.splitViewItems[2].viewController.view.frame.width : 0
-    }
     expect(
       macCustomSidebarPane(host) != nil && test.edge >= 160
-        && abs(host.bounds.width - (full - test.edge - right())) <= 2,
-      "custom sidebar did not mount: edge=\(test.edge), right=\(right()), host=\(host.bounds), full=\(full)")
+        && abs(host.bounds.width - (full - test.edge)) <= 2,
+      "custom sidebar did not mount: edge=\(test.edge), host=\(host.bounds), full=\(full)")
     RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     expect(
       macCustomSidebarPane(host) != nil && !sidebar.splitViewItems[0].isCollapsed
-        && test.edge >= 160 && abs(host.bounds.width - (full - test.edge - right())) <= 2,
-      "custom sidebar retired after update_owner: edge=\(test.edge), right=\(right()), host=\(host.bounds)")
-    let bar: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator]
-    expect(test.items == bar, "toolbar items \(test.items)")
+        && !sidebar.splitViewItems[0].canCollapse
+        && test.edge >= 160 && abs(host.bounds.width - (full - test.edge)) <= 2,
+      "custom sidebar retired after update_owner: edge=\(test.edge), host=\(host.bounds)")
+    expect(test.items.isEmpty, "unexpected forced toolbar items \(test.items)")
     guard let pane = macCustomSidebarPane(host) else { fatalError("missing custom pane") }
     guard let navHome = test.view("nav-Home") else { fatalError("missing nav-Home") }
     expect(navHome.isDescendant(of: pane), "nav-Home is not inside native sidebar pane")
@@ -35,7 +32,6 @@ extension ExactMacAppDelegate {
     expect(
       topInPane >= pane.safeAreaInsets.top,
       "sidebar content overlaps titlebar safe area: minY=\(topInPane), safeTop=\(pane.safeAreaInsets.top)")
-    expect(test.view("inspector-panel") != nil, "missing native inspector panel")
     expect(test.view("figures-canvas") != nil, "missing figures canvas")
 
     if let root = window.contentView {
@@ -53,23 +49,6 @@ extension ExactMacAppDelegate {
     expect(
       macCustomSidebarPane(host) != nil && !sidebar.splitViewItems[0].isCollapsed,
       "sidebar collapsed unexpectedly")
-
-    sidebar.toggleSidebar(nil)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-    window.layoutIfNeeded()
-    let collapsedFull = window.contentLayoutRect.width
-    expect(
-      sidebar.splitViewItems[0].isCollapsed
-        && abs(host.bounds.width - (collapsedFull - right())) <= 2,
-      "collapse failed: width=\(host.bounds.width), collapsedFull=\(collapsedFull), right=\(right())")
-    sidebar.toggleSidebar(nil)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-    window.layoutIfNeeded()
-    let restoredFull = window.contentLayoutRect.width
-    expect(
-      !sidebar.splitViewItems[0].isCollapsed
-        && abs(host.bounds.width - (restoredFull - test.edge - right())) <= 2,
-      "restore failed: width=\(host.bounds.width), restoredFull=\(restoredFull)")
     window.close()
     exit(0)
   }

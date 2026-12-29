@@ -140,11 +140,6 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             if !sidebar.separated {
                 let grid = native.grid();
                 let pane_w = (sw - 1).max(0);
-                let bg = if palette.dark {
-                    0x2020_24ff
-                } else {
-                    0xf3f3_f3ff
-                };
                 let divider = if palette.dark {
                     0x3838_3eff
                 } else {
@@ -152,30 +147,13 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                 };
                 let pane_rect = grid.rect(Rect::new(0, 0, pane_w, sh));
                 let div_rect = grid.rect(Rect::new(pane_w, 0, 1, sh));
-                if let Some(quads) = batch.as_mut() {
-                    if pane_w > 0 {
-                        quads.push(Quad {
-                            rect: pane_rect,
-                            clip: pane_rect,
-                            radius: 0,
-                            glyph: None,
-                            rgba: bg,
-                        });
-                    }
-                    quads.push(Quad {
-                        rect: div_rect,
-                        clip: div_rect,
-                        radius: 0,
-                        glyph: None,
-                        rgba: divider,
-                    });
-                } else {
-                    if pane_w > 0 {
-                        out.frame.fill(pane_rect, SQUARE, Clip::to(pane_rect), bg);
-                    }
-                    out.frame
-                        .fill(div_rect, SQUARE, Clip::to(div_rect), divider);
+                finish::<HARDWARE>(&mut out.frame, &mut batch, native);
+                if pane_w > 0 {
+                    // Clear to transparent black (0x00000000) so Windows 11 DWM Mica shows through.
+                    out.frame.clear(pane_rect, SQUARE, Clip::to(pane_rect));
                 }
+                out.frame
+                    .fill(div_rect, SQUARE, Clip::to(div_rect), divider);
             }
             let clip_w = if sidebar.separated {
                 sw

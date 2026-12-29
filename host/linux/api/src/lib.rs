@@ -1271,7 +1271,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | NavigationBar
                         | NavigationKey
                         | NavigationBack
-                        | NavigationPresentation
                         | FontShorthand
                         | MenuRemove
                         | MenuKeys

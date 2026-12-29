@@ -119,9 +119,11 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
       break
     }
     let old = tabs
+    let wasTabs = hasTabs
     let wasActive = hasSidebar
     tabs = next
     customActive = macSyncCustomSidebar(self, snapshot)
+    let nowTabs = hasTabs
     let nowActive = hasSidebar
     list.setAccessibilityLabel(label)
     list.inert = IndexSet(next.indices.filter { next[$0].inert })
@@ -136,19 +138,25 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
       let changed = IndexSet(next.indices.filter { old[$0] != next[$0] })
       if !changed.isEmpty { list.reloadData(forRowIndexes: changed, columnIndexes: [0]) }
     }
-    if wasActive != nowActive {
-      showButton(nowActive)
+    if wasTabs != nowTabs {
+      showButton(nowTabs)
+    }
+    if wasActive != nowActive || wasTabs != nowTabs {
       if !nowActive {
-        closed = side.isCollapsed
+        if wasTabs { closed = side.isCollapsed }
         // AppKit saves what the person chose, and not that this page has no tabs.
         splitView.autosaveName = nil
+        side.canCollapse = true
         side.isCollapsed = true
       } else {
         reachTop()
+        side.canCollapse = true
         side.isCollapsed = false
         splitView.autosaveName = saved
         // The saved state can be older than what this window last showed.
-        if let closed { side.isCollapsed = closed }
+        if nowTabs, let closed { side.isCollapsed = closed }
+        // Custom sidebars match Inspector.swift: visibility is owned by the app, not AppKit collapse.
+        side.canCollapse = nowTabs
         if customActive { macCustomSidebarPane(host)?.needsLayout = true }
       }
     }
@@ -213,7 +221,7 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
   private static let items: [NSToolbarItem.Identifier] = [
     .toggleSidebar, .sidebarTrackingSeparator,
   ]
-  var toolbarItems: [NSToolbarItem.Identifier]? { hasSidebar ? Self.items : nil }
+  var toolbarItems: [NSToolbarItem.Identifier]? { hasTabs ? Self.items : nil }
 
   override func splitView(
     _ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
@@ -304,7 +312,7 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
       return super.validateUserInterfaceItem(item)
     }
     (item as? NSMenuItem)?.title = macMenuTitle(side.isCollapsed ? "Show Sidebar" : "Hide Sidebar")
-    return hasSidebar
+    return hasTabs
   }
 
   func outlineView(_ list: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {

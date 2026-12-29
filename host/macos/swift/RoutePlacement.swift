@@ -6,7 +6,7 @@ extension SessionView {
       snapshot.node(id.node)?.generation == id.generation,
       snapshot.entries.contains(where: {
         $0.node == id.node
-          && (pane.splitOwner == nil ? $0.modal_group != 0 : $0.modal_group == 0)
+          && (pane.splitOwner == nil ? $0.modal_group != 0 : $0.modal_group == 0 && $0.column > 0)
       })
     else { return false }
     if let current = routeOwners.pane(id.node, id.generation), current !== pane { return false }
