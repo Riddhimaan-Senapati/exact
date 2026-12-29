@@ -116,23 +116,61 @@ pub(crate) fn cancellation_refreshes(plan: &Plan) -> bool {
     })
 }
 
-/// Slot writes invalidate pending work only when the plan declares mutations.
-pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
-    if plan.mutations.is_empty() {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);}"
-    } else if !plan.conditional_mutations().is_empty() && cancellation_refreshes(plan) {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'&&withdraw(m))ended.add(writes[i]);}}"
-    } else if !plan.conditional_mutations().is_empty() {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')withdraw(m);}}"
-    } else if newest_only_no_resources(plan, development) {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;m.active=[];}}"
-    } else if no_resources(plan, development)
-        || !plan.mutation_failures.is_empty() && !cancellation_refreshes(plan)
-    {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')m.active=[];}}"
-    } else {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}"
+// A full snapshot still crosses the turn boundary. Within the turn each
+// buffered write only has to read and replace one small group of slots.
+const BLOCK: usize = 64;
+
+pub(crate) fn block_slots(plan: &Plan, development: bool) -> bool {
+    !development && !plan.mutations.is_empty() && crate::resource::slots(plan).len() >= 256
+}
+
+pub(crate) fn slot_access(count: usize, blocks: bool) -> String {
+    let names = |start, end| crate::resource::comma((start..end).map(|i| format!("s{i}")));
+    if !blocks {
+        let slots = names(0, count);
+        return format!("const read=()=>[{slots}],restore=v=>{{[{slots}]=v}}");
     }
+    let blocks = crate::resource::comma((0..count).step_by(BLOCK).map(|start| {
+        let slots = names(start, count.min(start + BLOCK));
+        format!("v=>v?([{slots}]=v):[{slots}]")
+    }));
+    format!("const $blocks=[{blocks}],read=()=>[].concat(...$blocks.map(f=>f())),restore=v=>{{for(let i=0;i<$blocks.length;i++)$blocks[i](v.slice(i*{BLOCK},(i+1)*{BLOCK}))}}")
+}
+
+/// Slot writes invalidate pending work only when the plan declares mutations.
+pub(crate) fn apply_write(plan: &Plan, development: bool) -> String {
+    let mut js = String::from("function applyWrite(i,v){");
+    if block_slots(plan, development) {
+        write!(
+            js,
+            "const f=$blocks[Math.floor(i/{BLOCK})],a=f();a[i%{BLOCK}]=v;f(a);"
+        )
+        .unwrap();
+    } else {
+        js.push_str("const a=read();a[i]=v;restore(a);");
+    }
+    if !plan.mutations.is_empty() {
+        js.push_str("if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;");
+        let cancel = if !plan.conditional_mutations().is_empty() {
+            choose(
+                cancellation_refreshes(plan),
+                "if(m.mode==='newest'&&withdraw(m))ended.add(writes[i]);",
+                "if(m.mode==='newest')withdraw(m);",
+            )
+        } else if newest_only_no_resources(plan, development) {
+            "m.active=[];"
+        } else if no_resources(plan, development)
+            || !plan.mutation_failures.is_empty() && !cancellation_refreshes(plan)
+        {
+            "if(m.mode==='newest')m.active=[];"
+        } else {
+            "if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}"
+        };
+        js.push_str(cancel);
+        js.push('}');
+    }
+    js.push('}');
+    js
 }
 
 /// The function that reads a mutation's answer. app.ts and HTTP can answer the same mutation, so

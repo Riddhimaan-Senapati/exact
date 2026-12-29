@@ -1328,3 +1328,39 @@ fn routed_key_uses_the_current_row_and_the_parent_frame() {
          if(key([7,2],['', ['b',1]])!=='b/1/7/2')throw Error('row key');"
     ));
 }
+
+#[test]
+fn a_wide_turn_copies_only_the_edited_block_and_can_restore_every_slot() {
+    let mut source = String::from("component App:\n  mutation saved as shape number\n");
+    for i in 0..256 {
+        source.push_str(&format!("  state cell{i} = {i}\n"));
+    }
+    source.push_str("  action revise:\n    cell255 = cell0\n  view:\n    column:\n      button \"Revise\" press=revise\n      text pending(saved).toString()\n");
+    for i in 0..256 {
+        source.push_str(&format!("      text cell{i}.toString()\n"));
+    }
+    let compiled = contract::compile(&source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let count = crate::resource::slots(&plan).len();
+    assert_eq!(count, 257);
+    let helper = super::apply_write(&plan, false);
+    let access = super::slot_access(count, super::block_slots(&plan, false));
+    let cells = crate::resource::comma((0..count).map(|i| format!("s{i}={i}")));
+    crate::tests::run_js(&format!(
+        r#"let {cells};
+        {access};
+        const saved=read(),expected=saved.slice(),writes=[0],ended=new Set();
+        const mutations=[{{mode:'newest',active:[1],failure:true}}];
+        function change(){{
+            function read(){{throw Error("copied the whole page")}}
+            {helper}
+            for(const i of [0,63,64,128,256,64])applyWrite(i,expected[i]+=7);
+        }}
+        change();
+        const assert=require("node:assert/strict");
+        assert.deepEqual(read(),expected);
+        assert.deepEqual(mutations[0],{{mode:'newest',active:[],failure:null}});
+        restore(saved);
+        assert.deepEqual(read(),saved);"#
+    ));
+}

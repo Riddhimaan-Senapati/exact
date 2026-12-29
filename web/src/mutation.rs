@@ -354,6 +354,8 @@ pub(crate) fn script(
         crate::viewport_list::select(plan, !persisted_slots.is_empty(), page.window_baked);
     let mut published = String::new();
     let initial = js.len();
+    let blocks = crate::tx_opt::block_slots(plan, development);
+    let join = blocks && !census.split_regions;
     for (i, id) in reached.iter().enumerate() {
         census.record(format!("slot {id}"), "script");
         let init = crate::resource::sources::initial(plan, *id, census);
@@ -361,7 +363,14 @@ pub(crate) fn script(
             write!(published, "s{i}={init};").unwrap();
         }
         let init = crate::web_persist::wrap_init(&persisted_slots, i, init);
-        let declaration = format!("let s{i}={init};");
+        // A split region needs a separate replacement span for each initializer.
+        let prefix = if join && i > 0 { "," } else { "let " };
+        let end = if join && i + 1 < reached.len() {
+            ""
+        } else {
+            ";"
+        };
+        let declaration = format!("{prefix}s{i}={init}{end}");
         if census.split_regions {
             page.region_edits.push(Edit::at(
                 js.len(),
@@ -380,13 +389,7 @@ pub(crate) fn script(
     }
     let mut early_equality = js[initial..].contains("equal(");
     use std::fmt::Write;
-    for pre in ["const read=()=>[", "],restore=v=>{["] {
-        js.push_str(pre);
-        for s in 0..reached.len() {
-            let _ = write!(js, "{}s{s}", if s > 0 { "," } else { "" });
-        }
-    }
-    js.push_str("]=v}");
+    js.push_str(&crate::tx_opt::slot_access(reached.len(), blocks));
     if !plan.mutations.is_empty() {
         js.push_str(",writes=[");
         for (i, id) in reached.iter().enumerate() {
@@ -416,7 +419,7 @@ pub(crate) fn script(
         js.push_str(&helpers);
     }
     let write_start = js.len();
-    js.push_str(crate::tx_opt::apply_write(plan, development));
+    js.push_str(&crate::tx_opt::apply_write(plan, development));
     let write_span = write_start..js.len();
     let direct = routed && !launch && crate::routes::requests::scalar_reads(plan);
     reply_source |= crate::tx_opt::emit_source_tables(
