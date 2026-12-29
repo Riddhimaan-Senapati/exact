@@ -7,6 +7,10 @@ function routeSplitAsk(visit,value){
 }
 function routeSplitSpec(visit){return routeSplitAsks.get(visit[0])===0?undefined:routeSplits[visit[1]];}
 /*}else{*//*}split-asks*/const routeSplitNodes=new Map(),routeSplitPanes=[];let routeSplitHostEl=null,routeSplitMeasuredW=null,routeSplitRo=null;
+function splitAttr(node,name,value){
+  const text=String(value);
+  if(node.getAttribute(name)!==text)node.setAttribute(name,text);
+}
 function routeSplitObserve(host){
   if(host===routeSplitHostEl)return;
   routeSplitRo?.disconnect();
@@ -136,9 +140,9 @@ function routeSplitSyncRail(host,activeCols,w,fold){
     sep._visit=col.visit;
     sep._curW=col.curW;
     sep._otherSum=col.otherSum;
-    sep.setAttribute('aria-valuemin',String(col.spec[2]));
-    sep.setAttribute('aria-valuemax',String(routeSplitClamp(Infinity,col.spec,w,col.otherSum)));
-    sep.setAttribute('aria-valuenow',String(Math.round(col.curW)));
+    splitAttr(sep,'aria-valuemin',col.spec[2]);
+    splitAttr(sep,'aria-valuemax',routeSplitClamp(Infinity,col.spec,w,col.otherSum));
+    splitAttr(sep,'aria-valuenow',Math.round(col.curW));
     sep.style.insetInlineStart=col.endOffset+'px';
   }
   for(const sep of stale)sep.remove();
@@ -324,11 +328,11 @@ function routeSplitPlace(root,host,stack,w,fold){
       routeSplitInert(node,i!==stack.length-1);
       continue;
     }/*}else{*//*}split-overlay*/
-    node.dataset.routeCol=String(c);
+    splitAttr(node,'data-route-col',c);
     const colW=widths.get(i),list=colW!==undefined;
     if(list||!modal&&isTop&&spec&&hasEmpty){
-      node.dataset.routeList=String(spec[0]);
-      node.dataset.routeMin=String(spec[1]);
+      splitAttr(node,'data-route-list',spec[0]);
+      splitAttr(node,'data-route-min',spec[1]);
     }else{
       delete node.dataset.routeList;
       delete node.dataset.routeMin;
@@ -336,7 +340,7 @@ function routeSplitPlace(root,host,stack,w,fold){
     const folded=list&&fold&&cols.at(-1)>=2&&c===0;
     if(folded)node.dataset.routeSplitFoldHide='';
     else delete node.dataset.routeSplitFoldHide;
-    /*split-resize{*/if(isTop&&!list&&offset&&!fold)node.dataset.routeSplitDetail=String(detailMin);
+    /*split-resize{*/if(isTop&&!list&&offset&&!fold)splitAttr(node,'data-route-split-detail',detailMin);
     else if(isTop||list)delete node.dataset.routeSplitDetail;
     /*}else{*//*}split-resize*/const style=splitStyle(node);
     if(list){

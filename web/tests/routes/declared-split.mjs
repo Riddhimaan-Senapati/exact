@@ -683,7 +683,17 @@ export function declaredSplitTests({ test, afterAll }) {
         const other = page.locator('#panel-' + (name === 'one' ? 'two' : 'one'));
         assert.equal(await other.getByTestId('press').isVisible(), false, 'the other tab paints nothing');
         assert.deepEqual(await activePanels(page), ['panel-' + name, 'panel-' + name], 'one panel takes input and holds the separator');
+        const changes = await counter.evaluateHandle(node => {
+          const writes = [];
+          const observer = new MutationObserver(records => writes.push(...records.map(r => r.attributeName)));
+          observer.observe(node.closest('[role=tabpanel]'), {subtree: true, attributeFilter: [
+            'data-route-col', 'data-route-list', 'data-route-min', 'data-route-split-detail',
+            'aria-valuemin', 'aria-valuemax', 'aria-valuenow',
+          ]});
+          return () => { observer.disconnect(); return writes; };
+        });
         await counter.click({ timeout: 5000 });
+        assert.deepEqual(await changes.evaluate(read => read()), [], 'a count change leaves the split and its separator alone');
         if (await counter.evaluate(node => node.localName === 'button')) assert.equal(await counter.textContent(), count);
         else assert.ok(await counter.evaluate(node => node === document.activeElement));
       }
@@ -708,6 +718,7 @@ export function declaredSplitTests({ test, afterAll }) {
         const before = await width(name);
         await page.keyboard.press('ArrowRight');
         assert.equal(await width(name), before + 16, 'the keyboard resizes the active list');
+        assert.equal(await page.getByRole('separator').getAttribute('aria-valuenow'), String(before + 16));
         const { x, y, height } = await page.getByRole('separator').boundingBox();
         await page.mouse.move(x + 1, y + height / 2);
         await page.mouse.down();
