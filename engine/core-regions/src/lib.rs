@@ -298,19 +298,25 @@ impl Scope for ComponentFrame<'_> {
                 }
                 // A header, key and row can share the value but subscribe separately.
                 if let Some((value, reads)) = &cache[index] {
-                    if let Some(cells) = self.outer.reads() {
-                        cells.extend(reads);
+                    if !reads.is_empty() {
+                        if let Some(cells) = self.outer.reads() {
+                            cells.extend(reads);
+                        }
                     }
                     return Ok(Some(value.clone()));
                 }
                 if depth >= exact_core_eval::MAX_CALL_DEPTH {
                     return Err(Trap::CallDepth { pc });
                 }
-                let prior = self.outer.reads().map(core::mem::take);
-                let mut caller = Item::inputs(&self.context, self.outer, None);
-                let value = args[index].run_at_depth(plan, &mut caller, depth + 1);
-                let reads = finish_reads(self.outer, prior);
-                let value = value?;
+                let (value, reads) = if let template::ExecBody::Literal(code) = args[index] {
+                    (template::eval_literal(plan, code)?, BTreeSet::new())
+                } else {
+                    let prior = self.outer.reads().map(core::mem::take);
+                    let mut caller = Item::inputs(&self.context, self.outer, None);
+                    let value = args[index].run_at_depth(plan, &mut caller, depth + 1);
+                    let reads = finish_reads(self.outer, prior);
+                    (value?, reads)
+                };
                 cache[index] = Some((value.clone(), reads));
                 Ok(Some(value))
             }
