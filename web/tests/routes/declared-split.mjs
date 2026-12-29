@@ -85,6 +85,7 @@ export function declaredSplitTests({ test, afterAll }) {
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
       await check(page, errors);
+      assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   }
 
@@ -99,7 +100,7 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   }
 
-  regressionTest('split-reader', 699, 'reads splitCollapsed from the outlet', async (page, url, errors) => {
+  regressionTest('split-reader', 699, 'reads splitCollapsed from the outlet', async (page, url) => {
     const list = page.getByRole('button', { name: 'Book list' });
     const check = async wide => {
       assert.equal(await list.count(), 1, 'one visible list');
@@ -144,10 +145,9 @@ export function declaredSplitTests({ test, afterAll }) {
     await frames(page);
     await check(true);
     assert.equal(await separator.getAttribute('aria-valuenow'), '300');
-    assert.deepEqual(errors, []);
   }, engines);
 
-  regressionTest('split-embed', 980, 'reads splitCollapsed in separate mounts', async (page, url, errors) => {
+  regressionTest('split-embed', 980, 'reads splitCollapsed in separate mounts', async (page, url) => {
     await page.goto(new URL('/mount', url).href);
     const initial = await page.evaluate(async () => {
       const { mount } = await import('/index.js');
@@ -180,7 +180,6 @@ export function declaredSplitTests({ test, afterAll }) {
       return urls;
     });
     assert.deepEqual(retired, ['/', '/'], 'a retired split cannot navigate or start observing again');
-    assert.deepEqual(errors, []);
   }, engines);
 
   regressionTest('split-embed', 980, 'cancels splitCollapsed before activation and after refusal', async (page, url, errors) => {
@@ -202,7 +201,7 @@ export function declaredSplitTests({ test, afterAll }) {
   }, engines);
 
   for (const width of [900, 550]) {
-    regressionTest('split-covered', width, `keeps the split below a sheet at ${width}px`, async (page, url, errors) => {
+    regressionTest('split-covered', width, `keeps the split below a sheet at ${width}px`, async (page, url) => {
       await page.goto(url.href);
       const panel = page.locator('#panel-one');
       const list = panel.locator('[data-exact-visit]').first();
@@ -224,11 +223,10 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.equal(await list.evaluate(node => getComputedStyle(node).clipPath), 'none');
         assert.equal(await list.evaluate(node => node.inert), covered);
       }
-      assert.deepEqual(errors, []);
     });
   }
 
-  regressionTest('split-covered', 700, 'measures splitCollapsed on the first frame after reset', async (page, url, errors) => {
+  regressionTest('split-covered', 700, 'measures splitCollapsed on the first frame after reset', async (page, url) => {
     await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
       const visit = document.querySelector('#panel-one [data-exact-visit]');
       window.firstPane = [visit.dataset.exactVisit, visit.parentElement.clientWidth, visit.textContent];
@@ -239,10 +237,9 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.notEqual(id, '0');
     await page.reload();
     assert.deepEqual(await page.evaluate(() => firstPane), [id, 560, 'true']);
-    assert.deepEqual(errors, []);
   }, engines);
 
-  regressionTest('split-covered', 900, 'reads splitCollapsed in the tab switch itself', async (page, url, errors) => {
+  regressionTest('split-covered', 900, 'reads splitCollapsed in the tab switch itself', async (page, url) => {
     await page.goto(url.href);
     await page.addStyleTag({ content: '#panel-two{width:520px!important}' });
     for (const tab of ['Two', 'One', 'Two', 'Renew']) {
@@ -254,10 +251,9 @@ export function declaredSplitTests({ test, afterAll }) {
       const narrow = tab === 'Two';
       assert.deepEqual(result, [narrow ? 'panel-two' : 'panel-one', String(narrow), !narrow]);
     }
-    assert.deepEqual(errors, []);
   }, engines);
 
-  regressionTest('split-covered', 550, 'defers splitCollapsed updates in covered panes', async (page, url, errors) => {
+  regressionTest('split-covered', 550, 'defers splitCollapsed updates in covered panes', async (page, url) => {
     await page.goto(url.href);
     const reading = page.locator('#panel-one').getByTestId('press');
     for (const button of ['Two', 'Open', 'Other']) {
@@ -271,7 +267,6 @@ export function declaredSplitTests({ test, afterAll }) {
       await frames(page);
       assert.equal(await reading.textContent(), 'false', 'the primary catches up when shown');
     }
-    assert.deepEqual(errors, []);
   }, engines);
 
   const lefts = page => page.evaluate(() => ['list', 'detail'].map(id => {
@@ -279,7 +274,7 @@ export function declaredSplitTests({ test, afterAll }) {
     return getComputedStyle(pane).visibility === 'visible' && !pane.inert ? [box.left, box.width] : null;
   }));
 
-  regressionTest('split-live', 1024, 'moves its columns when a pane asks for another width', async (page, url, errors) => {
+  regressionTest('split-live', 1024, 'moves its columns when a pane asks for another width', async (page, url) => {
     const check = async (width, cause) => {
       await frames(page);
       assert.deepEqual(await lefts(page), width ? [[0, width], [width, 1024 - width]] : [null, [0, 1024]], cause);
@@ -311,10 +306,9 @@ export function declaredSplitTests({ test, afterAll }) {
       await page.setViewportSize({ width: 1024, height });
       await check(height < 500 ? 0 : 320, 'window');
     }
-    assert.deepEqual(errors, []);
   }, ['chromium', 'firefox']);
 
-  regressionTest('split-live-bounded', 1024, 'bounds the width a pane asks for', async (page, url, errors) => {
+  regressionTest('split-live-bounded', 1024, 'bounds the width a pane asks for', async (page, url) => {
     await page.goto(url.href);
     await page.getByRole('button', { name: 'Open' }).click();
     for (const [value, width] of [['0', 320], ['50', 200], ['900', 400], ['280', 280], ['1', 320]]) {
@@ -330,14 +324,13 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.deepEqual(await lefts(page), [null, [0, width]]);
       assert.equal(await page.getByTestId('room').textContent(), room);
     }
-    assert.deepEqual(errors, []);
   });
 
   // The engine's `two_panes_share_the_room_for_the_widths_they_ask_for` has the same rule.
   for (const [name, widths] of [
     ['split-live-nested', { 0: [320, 200], 300: [300, 300], 700: [700, 323], 2000: [1022, 1] }],
     ['split-live-nested-bounded', { 300: [300, 300], 900: [900, 123] }],
-  ]) regressionTest(name, 1024, `keeps every column in the window (${name})`, async (page, url, errors) => {
+  ]) regressionTest(name, 1024, `keeps every column in the window (${name})`, async (page, url) => {
     await page.goto(url.href);
     await page.getByRole('button', { name: 'Open' }).click();
     const slider = page.getByRole('slider', { includeHidden: true });
@@ -356,7 +349,6 @@ export function declaredSplitTests({ test, afterAll }) {
     await frames(page);
     assert.deepEqual(await lefts(page), [null, [200, 824]]);
     assert.equal(await page.getByTestId('middle').evaluate(pane => pane.getBoundingClientRect().width), 200);
-    assert.deepEqual(errors, []);
   });
 
   // The panes that paint, from left to right, as [left, width].
@@ -365,7 +357,7 @@ export function declaredSplitTests({ test, afterAll }) {
     .map(pane => pane.getBoundingClientRect()).map(box => [box.left, box.width]).sort(([a], [b]) => a - b));
 
   // The engine's test `a_split_opens_beside_the_pages_already_in_its_column` expects these widths too.
-  regressionTest('split-revisit', 1024, 'opens a split beside the pages already in its column', async (page, url, errors) => {
+  regressionTest('split-revisit', 1024, 'opens a split beside the pages already in its column', async (page, url) => {
     await page.goto(url.href);
     const two = [[0, 320], [320, 704]], three = [[0, 320], [320, 320], [640, 384]];
     for (const [press, expected] of [[null, two], ['Detail', two], ['Home', three], ['Detail', three], ['Home', three]]) {
@@ -376,10 +368,9 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.deepEqual(await page.getByRole('separator').evaluateAll(all => all.map(sep => parseFloat(sep.style.insetInlineStart))),
         expected.slice(1).map(([left]) => left), 'each list has a separator at its edge');
     }
-    assert.deepEqual(errors, []);
   }, engines);
 
-  regressionTest('split-revisit-fixed', 600, 'fits two visits to one fixed list', async (page, url, errors) => {
+  regressionTest('split-revisit-fixed', 600, 'fits two visits to one fixed list', async (page, url) => {
     await page.goto(url.href);
     for (const name of ['Detail', 'Home', 'Detail']) await page.getByRole('button', { name }).last().click();
     for (const [width, expected] of [
@@ -390,11 +381,10 @@ export function declaredSplitTests({ test, afterAll }) {
       await resizeAndPaint(page, width);
       assert.deepEqual(await columns(page), expected, `outlet width ${width}`);
     }
-    assert.deepEqual(errors, []);
   }, engines);
 
   // The engine's test `dragging_the_outer_split_can_shrink_the_inner_split_to_its_minimum` expects these widths too.
-  regressionTest('split-dividers', 1000, 'grows the first list until the second has its minimum', async (page, url, errors) => {
+  regressionTest('split-dividers', 1000, 'grows the first list until the second has its minimum', async (page, url) => {
     const first = page.getByRole('separator').first(), second = page.getByRole('separator').nth(1);
     const check = async (widths, cause) => {
       await frames(page);
@@ -420,10 +410,9 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.mouse.up();
     await second.press('End');
     await check([240, 420, 340], 'the second list');
-    assert.deepEqual(errors, []);
   }, engines);
 
-  regressionTest('split-hide-first', 1024, 'keeps the divider in use when another list closes', async (page, url, errors) => {
+  regressionTest('split-hide-first', 1024, 'keeps the divider in use when another list closes', async (page, url) => {
     // A press from script leaves the focus and the pointer where they are, as a timer or shortcut does.
     const press = async name => {
       await page.getByRole('button', { name, exact: true }).last().evaluate(button => button.click());
@@ -456,10 +445,9 @@ export function declaredSplitTests({ test, afterAll }) {
     await frames(page);
     assert.equal(await width(), 360, 'the drag goes on');
     await page.mouse.up();
-    assert.deepEqual(errors, []);
   }, engines);
 
-  regressionTest('split-empty-reader', 699, 'reads splitCollapsed from the empty pane', async (page, url, errors) => {
+  regressionTest('split-empty-reader', 699, 'reads splitCollapsed from the empty pane', async (page, url) => {
     await page.goto(url.href);
     const nothing = page.getByTestId('nothing');
     for (const width of [699, 700, 699, 900]) {
@@ -468,10 +456,9 @@ export function declaredSplitTests({ test, afterAll }) {
       if (width >= 700) assert.equal(await nothing.textContent(), 'Nothing false');
       else assert.equal(await page.getByRole('button', { name: 'Book list' }).isVisible(), true);
     }
-    assert.deepEqual(errors, []);
   });
 
-  regressionTest('split-crowded', 900, 'fits declared columns that are wider than the window', async (page, url, errors) => {
+  regressionTest('split-crowded', 900, 'fits declared columns that are wider than the window', async (page, url) => {
     for (const path of ['/book?cold', '/book']) {
       await page.goto(new URL(path, url).href);
       for (const [width, middle] of [[900, 400], [700, 299]]) {
@@ -483,10 +470,9 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.deepEqual(boxes, [[0, 400], [400, middle], [400 + middle, width - 400 - middle]], path);
       }
     }
-    assert.deepEqual(errors, []);
   });
 
-  regressionTest('split-widths', 900, 'keeps both live columns through history traversal', async (page, url, errors) => {
+  regressionTest('split-widths', 900, 'keeps both live columns through history traversal', async (page, url) => {
     const positions = (...offsets) => page.locator('[data-testid$="-scroll"]:visible').evaluateAll((nodes, offsets) =>
       nodes.map((node, i) => {
         if (offsets.length) node.scrollTop = offsets[i];
@@ -502,8 +488,7 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.goForward();
     await frames(page);
     assert.deepEqual(await positions(), [140, 240, 320]);
-    assert.deepEqual(errors, []);
-  });
+  }, engines);
 
   regressionTest('split-widths', 900, 'reads splitCollapsed for independent split routes', async (page, url, errors, engine) => {
     const layout = page.getByTestId('layout');
@@ -543,7 +528,6 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal((await listeners()).length, 1);
     await page.evaluate(() => document.body.dispatchEvent(new Event('exact-retire')));
     assert.equal((await listeners()).length, 0, 'the retired reader releases its display listener');
-    assert.deepEqual(errors, []);
   }, engines);
 
   regressionTest('viewport', 900, `activates a viewport document`, async (page, url, errors) => {
@@ -680,11 +664,10 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.reload();
     await frames(page);
     assert.equal((await form.boundingBox()).width, 256, 'the form keeps its width on reload');
-    assert.deepEqual(errors, []);
   }, engines);
 
   for (const variant of ['empty-tabs', 'shared-detail', 'field-tab', 'guarded-tab']) {
-    regressionTest(variant, 900, `gives the active tab its input and separator (${variant})`, async (page, url, errors) => {
+    regressionTest(variant, 900, `gives the active tab its input and separator (${variant})`, async (page, url) => {
       let admit;
       const admitted = new Promise(resolve => { admit = resolve; });
       await page.route('https://session.example/check', async route => {
@@ -711,12 +694,11 @@ export function declaredSplitTests({ test, afterAll }) {
         await press(page, 'Open');
         assert.deepEqual(await activePanels(page), ['panel-two', 'panel-two'], 'the form stays beside its detail');
       }
-      assert.deepEqual(errors, []);
     });
   }
 
   for (const variant of ['empty-tabs', 'authored-tabs']) {
-    regressionTest(variant, 900, `resizes the active tab's split (${variant})`, async (page, url, errors) => {
+    regressionTest(variant, 900, `resizes the active tab's split (${variant})`, async (page, url) => {
       await page.goto(url.href);
       const width = name => page.locator(`#panel-${name}>[data-route-top=false]`)
         .evaluate(node => node.getBoundingClientRect().width);
@@ -743,11 +725,10 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.equal(await page.locator('[role=separator]').count(), 1, 'one panel holds the separator');
         await press(page, 'Back');
       }
-      assert.deepEqual(errors, []);
     });
   }
 
-  regressionTest('fixed-tab', 900, 'ends a resize when the next tab has a fixed list', async (page, url, errors) => {
+  regressionTest('fixed-tab', 900, 'ends a resize when the next tab has a fixed list', async (page, url) => {
     await page.goto(url.href);
     const list = page.locator('#panel-one').getByTestId('press');
     const width = async () => (await list.boundingBox()).width;
@@ -771,7 +752,6 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.reload();
     await frames(page);
     assert.equal(await width(), 380, 'the saved width survives a reload');
-    assert.deepEqual(errors, []);
   }, engines);
 
   regressionTest('flat-tabs', 900, `releases the list of the tab it leaves`, async (page, url) => {
@@ -1229,7 +1209,7 @@ export function declaredSplitTests({ test, afterAll }) {
       () => waitingScroll(engine, profile), 45_000);
 
     test(`declared split follows the narrow model/${engine}/${profile}`, () =>
-      withPage(engine, 899, async (page, errors) => {
+      withPage(engine, 899, async (page) => {
         await page.goto(servers.get(profile).url.href);
         await page.getByTestId('first-link').click();
         await frames(page);
@@ -1255,11 +1235,10 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.equal(await page.title(), 'first');
         assert.equal(await page.locator('meta[name=description]').getAttribute('content'), 'first description');
         assert.equal(await page.getByTestId('authored-marker').textContent(), '/*split-top{*/');
-        assert.deepEqual(errors, []);
       }), 45_000);
 
     test(`declared split widens only the selected list/${engine}/${profile}`, () =>
-      withPage(engine, 899, async (page, errors) => {
+      withPage(engine, 899, async (page) => {
         page.setDefaultTimeout(3500);
         const first = new URL('/first', servers.get(profile).url);
         await page.goto(first.href);
@@ -1329,11 +1308,10 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.deepEqual(await paneFacts(page), cold, 'activation preserves cold pane facts');
         const paints = await page.evaluate(() => window.listPaints);
         assert.ok(paints.length >= 2 && paints.every(shown => shown === 'visible'), 'the list paints through activation without being covered');
-        assert.deepEqual(errors, []);
       }), 45_000);
 
     for (const width of [899, 900]) test(`declared split settles focus and scroll/${engine}/${profile}/${width}`, () =>
-      withPage(engine, width, async (page, errors) => {
+      withPage(engine, width, async (page) => {
         page.setDefaultTimeout(3500);
         const focus = () => page.evaluate(() => document.activeElement.dataset.testid);
         const scroll = (id, value) => (id === 'detail-scroll'
@@ -1373,7 +1351,6 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.equal(new URL(page.url()).pathname, '/');
         assert.equal(await focus(), 'first-link', 'Back restores the list control');
         if (width === 900) assert.equal(await scroll('list-scroll'), 134, 'the returning list keeps its still-shown scroller');
-        assert.deepEqual(errors, []);
       }), 45_000);
   }
 }
