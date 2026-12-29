@@ -2,6 +2,25 @@ use super::*;
 use crate::selection::OriginCollection;
 
 #[test]
+fn only_a_translated_account_uses_the_session_clock_for_collection_languages() {
+    for piece in ["origin", "account-origin"] {
+        for localized in [false, true] {
+            let flags = origin_product::target_flags(&CoreArchivePlan {
+                appkit_host: true,
+                localized,
+                piece: piece.into(),
+                catalogue: "rust-native".into(),
+                ..Default::default()
+            });
+            assert_eq!(
+                flags.contains(&"exact_wall_clock"),
+                localized && piece == "account-origin"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_a_persisted_state_selects_the_preference_store() {
     for (root_settings, piece, kept) in [
         (true, "origin", true),
@@ -192,6 +211,7 @@ fn origin_archive_matches_the_swift_readers() {
             pointer_samples: context_events,
             context_events,
             access_focus,
+            focus_pairs: access_focus,
             background_layers,
             alerts: true,
             apple_backdrop,
@@ -288,6 +308,8 @@ fn origin_archive_matches_the_swift_readers() {
             ("-context", context_events),
             ("exact_access_focus", access_focus),
             ("-access-focus", access_focus),
+            ("exact_focus_pairs", access_focus),
+            ("-focus-pairs", access_focus),
             ("exact_background_layers", background_layers),
             ("-background-layers", background_layers),
             ("exact_apple_backdrop", apple_backdrop),

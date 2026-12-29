@@ -172,7 +172,7 @@ pub const FORMAT_HOURS: bool = cfg!(exact_format_hours);
 pub const FIRST_DAY: bool = cfg!(exact_first_day);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
-    any_command, app_source_names, app_sources, back_guards_required, binds_dialog,
+    any_command, app_source_names, app_sources, back_guards_required, binds_dialog, calls_command,
     closes_bound_dialog, delivery_check_key, dialog_commands_required,
     direct_dialog_commands_required, document_command, document_commands_required, frame_command,
     haptic_commands_required, has_app_sources, has_focus_stops, hears_paste, list_seek_required,
@@ -843,8 +843,17 @@ impl Links {
         self.with_provider(links::SURFACE_ERRORS, linked)
     }
 
-    pub const fn with_windows_fields(self, linked: bool) -> Self {
-        self.with_provider(links::WINDOWS_FIELDS, linked)
+    pub const fn with_windows_events(self) -> Self {
+        self.with_provider(links::WINDOWS_EVENTS, true)
+    }
+
+    pub const fn windows_events(self) -> bool {
+        self.property_mask & links::WINDOWS_EVENTS != 0
+    }
+
+    pub fn windows_display(self) -> bool {
+        self.native
+            .is_some_and(|tables| tables.windows_display.is_some())
     }
 
     pub const fn with_clipboard_writer(self, linked: bool) -> Self {
@@ -1046,8 +1055,10 @@ impl Links {
                 return Some(Lower::Metadata);
             }
             let selected = SELECT & self.property_mask;
-            let windows_fields =
-                host == AdmissionHost::Portable && self.property_mask & links::WINDOWS_FIELDS != 0;
+            let windows_fields = host == AdmissionHost::Portable
+                && self
+                    .native
+                    .is_some_and(|tables| tables.windows_display == Some(true));
             if windows_fields
                 && matches!(
                     key,
@@ -1164,7 +1175,7 @@ impl Links {
                 .or_else(|| metadata(support::FRAME_ROWS && host == AdmissionHost::AndroidCanvas && matches!(key,
                     "handlers.event.currententrychange" | "handlers.event.navigatesuccess" | "handlers.event.navigateerror" | "handlers.event.newwindow")))
                 .or_else(|| metadata(support::LOST_ROWS && appkit && key == "handlers.event.navigateerror"))
-                .or_else(|| metadata(support::CAPTURE_ROWS && host == AdmissionHost::AndroidCanvas && key == "handlers.event.capture"))
+                .or_else(|| metadata(support::CAPTURE_ROWS && (apple || host == AdmissionHost::AndroidCanvas) && key == "handlers.event.capture"))
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| metadata(players
                     && (native_tables::PLAYER_EVENTS.iter().any(|row| row.1 == key)
@@ -1183,10 +1194,10 @@ impl Links {
                 .or_else(|| metadata(selected & HOST_COMMANDS != 0 && match key {
                     "command.saveFile.text" => appkit && MAC_TEXT_EXPORT,
                     "command.fastSeek" => (apple && AUDIO_REPORTS) || (support::SEEK_ROWS && host == AdmissionHost::AndroidCanvas),
-                    "command.captureScreenshot" => support::CAPTURE_ROWS && host == AdmissionHost::AndroidCanvas,
+                    "command.captureScreenshot" => support::CAPTURE_ROWS && (apple || host == AdmissionHost::AndroidCanvas),
                     "command.showFile" => support::SHOW_ROWS && host == AdmissionHost::AndroidCanvas,
                     "command.motion" => support::MOTION_ROWS && (apple || host == AdmissionHost::AndroidCanvas),
-                    "command.motion.then" => support::motion_results(apple),
+                    "command.motion.then" => support::motion_results(apple, host == AdmissionHost::Gtk),
                     "command.requestPictureInPicture" | "command.exitPictureInPicture" => (apple || host == AdmissionHost::AndroidCanvas) && VIDEO_PICTURE,
                     "command.share" => matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) || (support::SHARE_ROWS && host == AdmissionHost::AndroidCanvas),
                     "command.scrollIntoView.then" => (apple || host == AdmissionHost::AndroidCanvas) && REVEAL_RESULTS,
@@ -1207,6 +1218,9 @@ impl Links {
                             || (support::PICKER_ROWS && host == AdmissionHost::AndroidCanvas)
                     }
                     "command.canOpenURL" | "command.openURL.reply" => uikit && cfg!(any(not(exact_core_product), exact_url_results)),
+                    "command.restartSession" => cfg!(any(not(exact_core_product), exact_restart_session))
+                        && matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit)
+                        && self.native.is_some_and(|t| t.restart_session),
                     "command.openURL" => url_opener(host, apple, preview),
                     _ => appkit && key.strip_prefix("command.").is_some_and(appkit_command),
                 }))
