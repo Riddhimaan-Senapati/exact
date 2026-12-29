@@ -467,8 +467,7 @@ impl<V: Clone + Default> Siblings<V> {
             return;
         };
         let children = core::mem::replace(&mut self.parts, frame.parents);
-        let own_reads = core::mem::replace(reads, frame.earlier);
-        let shared = (!own_reads.is_empty()).then(|| {
+        let shared = (!reads.is_empty()).then(|| {
             let prior = self.parts[index].reads.as_ref();
             let prev = index
                 .checked_sub(1)
@@ -476,9 +475,10 @@ impl<V: Clone + Default> Siblings<V> {
             prior
                 .into_iter()
                 .chain(prev)
-                .find(|r| r.as_ref() == &own_reads)
+                .chain(children.first().and_then(|child| child.reads.as_ref()))
+                .find(|r| r.as_ref() == reads)
                 .cloned()
-                .unwrap_or_else(|| Rc::new(own_reads))
+                .unwrap_or_else(|| Rc::new(core::mem::take(reads)))
         });
         let part = &mut self.parts[index];
         part.first_else = first_else;
@@ -486,7 +486,12 @@ impl<V: Clone + Default> Siblings<V> {
         part.children = (!children.is_empty()).then(|| children.into());
         part.leaves = None;
         part.reads = shared;
-        part.merge_reads(reads);
+        // Sharing leaves the row's reads in place. With no earlier reads,
+        // that set already contains everything the parent needs.
+        if !frame.earlier.is_empty() || reads.is_empty() {
+            *reads = frame.earlier;
+            part.merge_reads(reads);
+        }
         part.flat = frame.flat;
         part.rows = if part.flat {
             part.child_slice().iter().map(|row| row.rows).sum()

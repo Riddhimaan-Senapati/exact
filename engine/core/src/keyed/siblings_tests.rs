@@ -13,24 +13,33 @@ fn repeated_sibling_rows_share_read_sets_and_preserve_merged_parent_reads() {
 
     let mut reads = BTreeSet::new();
     for (i, path) in paths.iter().enumerate() {
+        let start = (i, i * 8, 0);
+        let end = (i + 1, (i + 1) * 8, 0);
         assert!(sib
-            .begin(i, path, &mut reads, (i, i * 8, 0), 10_000, false, |_| true)
+            .begin(i, path, &mut reads, start, 10_000, false, |_| true)
             .is_none());
-        reads.insert(2);
-        reads.insert(7);
+        let child = format!("{path}/0");
+        assert!(sib
+            .begin(0, &child, &mut reads, start, 10_000, false, |_| true)
+            .is_none());
+        reads.extend([2, 7]);
+        sib.finish(0, &mut reads, end, false);
         if i == 8 {
             reads.insert(99);
         }
-        sib.finish(i, &mut reads, (i + 1, (i + 1) * 8, 0), false);
+        sib.finish(i, &mut reads, end, false);
     }
     assert_eq!(reads, BTreeSet::from([2, 7, 99]));
-    // Identical consecutive siblings share the same Rc<BTreeSet<usize>> allocation.
+    // The first row reads only what its child reads. Row 8 adds its own dependency.
     let first = sib.parts[0].reads.as_ref().expect("row 0 reads");
+    let child = |i: usize| sib.parts[i].child_slice()[0].reads.as_ref().unwrap();
+    assert!(Rc::ptr_eq(first, child(0)));
+    assert_eq!(**child(8), BTreeSet::from([2, 7]));
+    assert_eq!(**sib.parts[8].reads.as_ref().unwrap(), reads);
     for i in 1..8 {
         let cur = sib.parts[i].reads.as_ref().expect("row reads");
         assert!(Rc::ptr_eq(first, cur), "row {i} should share Rc with row 0");
     }
-    assert!(!Rc::ptr_eq(first, sib.parts[8].reads.as_ref().unwrap()));
 
     // Reuse turn must still reconstruct the exact union of all rows' reads.
     subs = Subscriptions::new(reads, Some(sib));
