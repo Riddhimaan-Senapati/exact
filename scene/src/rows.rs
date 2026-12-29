@@ -642,17 +642,24 @@ impl<R> Rows<R> {
         }
     }
 
-    /// Make room in a full block and return the new place. A row after the last one
-    /// starts a block of its own; any other splits the block in half.
+    /// Only a key inside a full block splits it. At its left edge, fill any space
+    /// in the preceding block before starting another one.
     #[inline(never)]
     fn split(&mut self, block: usize, at: usize) -> (usize, usize)
     where
         R: Clone,
     {
         let c = self.chunked(3);
-        if at == CHUNK_CAP {
-            c.chunks.insert(block + 1, Chunk::new_live(0, Vec::new()));
-            return (block + 1, 0);
+        if at == 0 && block > 0 {
+            let left = c.chunks[block - 1].len();
+            if left < CHUNK_CAP {
+                return (block - 1, left);
+            }
+        }
+        if at == 0 || at == CHUNK_CAP {
+            let next = block + usize::from(at == CHUNK_CAP);
+            c.chunks.insert(next, Chunk::new_live(0, Vec::new()));
+            return (next, 0);
         }
         c.divide(block, CHUNK_CAP / 2);
         if at <= CHUNK_CAP / 2 {

@@ -157,3 +157,17 @@ fn a_departure_leaves_the_other_blocks_shared() {
     // The first and the last block change, and each joins its neighbour.
     assert_eq!(shared_after(vec![0, ROWS - 2]), 16);
 }
+
+#[test]
+fn filling_a_gap_keeps_the_full_block_after_it_shared() {
+    let n = CHUNK_CAP as u32;
+    let mut rows = numbered(n * 3);
+    rows.remove_runs(&GoneSet::from_sorted((n..n * 2).collect()));
+    let before = rows.clone();
+    for node in n..n * 2 {
+        rows.insert(node.into(), (Text { node, ..Text::default() }, node.to_string()));
+    }
+    assert_eq!(rows.blocks(), 3);
+    assert_eq!(rows.span(2).address, before.span(1).address);
+    assert!(rows.iter().eq(numbered(n * 3).iter()));
+}
