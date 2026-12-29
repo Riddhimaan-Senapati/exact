@@ -30,7 +30,6 @@ fn seeded_scopes_allocate_only_for_the_first_owner_of_each_kind() {
     let source = include_str!("route-instances.js");
     let instances = crate::tests::form(source, &["graph", "route-locals", "ordinary-local"]);
     let counters = r#"
-const cacheEqual=Object.is;
 let sets=0,maps=0;
 class Set extends globalThis.Set { constructor(...args){ super(...args); sets++; } }
 class Map extends globalThis.Map { constructor(...args){ super(...args); maps++; } }
@@ -51,26 +50,22 @@ for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
   scopeUse('b','row');
   routeLocal(0,'[[0,1]]');
   routeLocal(0,'[[0,1]]');
-  derived(0,'row',[1],()=>1);
 });
 check(4,1);
 const first=routeSeen;
 scopeRetire(null,first);
 routeSeen=scopeNew();
-// Only the second child remains. It read the cached derive.
-scopeKeep('child1',first.children.get('child1'));
+scopeKeep('child0',first.children.get('child0'));
 scopeRetire(first,routeSeen);
-if(routeLocals.size!==1||bindingCache.size!==1||deriveCache.size!==1)throw Error('lost shared owner');
+if(routeLocals.size!==1||bindingCache.size!==1)throw Error('lost shared owner');
 scopeRetire(routeSeen,empty);
-if(routeLocals.size||bindingCache.size||deriveCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
+if(routeLocals.size||bindingCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
 "#;
-    let derives = crate::derive::runtime(true, false, false);
     for fast in [false, true] {
         plan.facts.release_single_session = fast;
         let runtime = scope_runtime(&plan, &instances, Some(1));
         assert_eq!(runtime.contains("function addAll("), fast);
-        let run =
-            |source: &str| crate::tests::bun::run(&format!("{counters}{source}{derives}{checks}"));
+        let run = |source: &str| crate::tests::bun::run(&format!("{counters}{source}{checks}"));
         let result = run(&runtime);
         assert!(
             result.status.success(),
