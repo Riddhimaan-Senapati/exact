@@ -210,13 +210,13 @@ impl CompletionDoor {
         class: CapabilityClass,
         journal: &mut crate::journal::TxnJournal,
     ) -> Result<CapabilityRecord, CoreFault> {
-        journal.reserve_one()?;
+        journal.reserve_saved()?;
         let slot = self.free.unwrap_or(self.next);
         let image = self.preimage(slot);
         let had_page = image.old.is_some();
         let result = self.issue(self.ui_scope(), class);
         if result.is_ok() || (!had_page && self.tickets.get(slot).is_some()) {
-            journal.record(crate::journal::Undo::Ticket(image));
+            journal.record_saved(crate::journal::Saved::Ticket(image));
         }
         result
     }
@@ -226,8 +226,10 @@ impl CompletionDoor {
         journal: &mut crate::journal::TxnJournal,
     ) -> Result<(), CoreFault> {
         let current = self.current(cap).map_err(|_| CoreFault::StaleScope)?;
-        journal.reserve_one()?;
-        journal.record(crate::journal::Undo::Ticket(self.preimage(cap.ticket_slot)));
+        journal.reserve_saved()?;
+        journal.record_saved(crate::journal::Saved::Ticket(
+            self.preimage(cap.ticket_slot),
+        ));
         self.close(current);
         Ok(())
     }

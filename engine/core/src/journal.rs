@@ -28,9 +28,13 @@ impl<T> Pages<T> {
         Ok(())
     }
 }
-pub(crate) enum Undo {
+// A ticket or the saved collection order would otherwise set the size of
+// every record in a large layout edit. Keep their payloads in replay order.
+pub(crate) enum Saved {
     Ticket(crate::door::TicketPreimage),
     Keyed(Collections, TouchStamp),
+}
+pub(crate) enum Undo {
     /// A node's entry in the index of text bindings, which a removal took out.
     Binding(u64, Vec<CellId>),
     Demand(CellId, TouchStamp),
@@ -60,6 +64,7 @@ pub(crate) enum Undo {
 pub struct TxnJournal {
     records: Vec<Undo>,
     cells: Vec<CellState>,
+    saved: Vec<(usize, Saved)>,
     /// Each layout row a turn first touches, and whether it stood before the turn. The
     /// rows that stood are kept apart, in the same order: a row the turn mounts has no
     /// preimage and takes none's room.
@@ -176,6 +181,12 @@ impl TxnJournal {
         self.record(Undo::Demand(id, previous));
         Ok(())
     }
+    pub(crate) fn reserve_saved(&mut self) -> Result<(), CoreFault> {
+        Ok(self.saved.try_reserve(1)?)
+    }
+    pub(crate) fn record_saved(&mut self, image: Saved) {
+        self.saved.push((self.records.len(), image));
+    }
     pub(crate) fn reserve_one(&mut self) -> Result<(), CoreFault> {
         Ok(self.records.try_reserve(1)?)
     }
@@ -193,15 +204,15 @@ impl TxnJournal {
     // A caller can inspect a refused turn before replay. Its partially edited
     // order is no longer readable; the retained collection is.
     pub(crate) fn original_keyed(&self) -> Option<&Collections> {
-        self.records.iter().find_map(|undo| match undo {
-            Undo::Keyed(original, _) => Some(original),
+        self.saved.iter().find_map(|(_, undo)| match undo {
+            Saved::Keyed(original, _) => Some(original),
             _ => None,
         })
     }
     pub(crate) fn before_keyed(&mut self, old: &Collections) -> Result<(), CoreFault> {
         if self.keyed_mark != self.stamp {
-            self.reserve_one()?;
-            self.record(Undo::Keyed(old.clone(), self.keyed_mark));
+            self.reserve_saved()?;
+            self.record_saved(Saved::Keyed(old.clone(), self.keyed_mark));
             self.keyed_mark = self.stamp;
         }
         Ok(())
@@ -348,10 +359,24 @@ impl TxnJournal {
         self.layout_rows[index].0
     }
     pub(crate) fn records_len(&self) -> usize {
-        self.records.len()
+        self.records.len() + self.saved.len()
     }
-    pub(crate) fn pop_record(&mut self) -> Option<Undo> {
-        self.records.pop()
+    // A snapshot follows the ordinary records that preceded it. Several
+    // snapshots at the same depth come off in reverse insertion order.
+    fn pop_saved(&mut self) -> Option<Saved> {
+        self.saved
+            .pop_if(|(depth, _)| *depth == self.records.len())
+            .map(|(_, image)| image)
+    }
+    pub(crate) fn discard_record(&mut self) -> Option<Collections> {
+        match self.pop_saved() {
+            Some(Saved::Keyed(old, _)) => Some(old),
+            Some(Saved::Ticket(_)) => None,
+            None => {
+                self.records.pop();
+                None
+            }
+        }
     }
     pub(crate) fn before_node(
         &mut self,
@@ -395,16 +420,24 @@ impl TxnJournal {
         session: &mut CoreSession,
         limit: usize,
     ) -> Result<(bool, u64), CoreFault> {
-        let len = self.records.len();
+        let len = self.records_len();
         if start > len {
             return Err(CoreFault::OutOfBounds);
         }
         let mut replayed = 0usize;
-        while self.records.len() > start && replayed < limit {
-            let undo = self.records.pop().ok_or(CoreFault::InvalidPlan)?;
+        while self.records_len() > start && replayed < limit {
             replayed += 1;
-            match undo {
-                Undo::Ticket(old) => session.door.restore(old)?,
+            if let Some(saved) = self.pop_saved() {
+                match saved {
+                    Saved::Ticket(old) => session.door.restore(old)?,
+                    Saved::Keyed(old, previous) => {
+                        session.keyed = old;
+                        self.keyed_mark = previous;
+                    }
+                }
+                continue;
+            }
+            match self.records.pop().ok_or(CoreFault::InvalidPlan)? {
                 Undo::Layout(slot, previous) => {
                     let (_, stood) = self.layout_rows.pop().ok_or(CoreFault::InvalidPlan)?;
                     let old = match stood {
@@ -438,10 +471,6 @@ impl TxnJournal {
                     self.cells.pop().ok_or(CoreFault::InvalidPlan)?,
                     previous,
                 )?,
-                Undo::Keyed(old, previous) => {
-                    session.keyed = old;
-                    self.keyed_mark = previous;
-                }
                 Undo::Binding(key, entry) => session.text_bindings.put(key, entry),
                 Undo::Heads(h, previous) => {
                     session.arena.heads = h;
@@ -463,7 +492,7 @@ impl TxnJournal {
         let count = replayed as u64;
         #[cfg(not(debug_assertions))]
         let count = 0;
-        Ok((self.records.len() <= start, count))
+        Ok((self.records_len() <= start, count))
     }
 }
 pub(crate) enum Write {
@@ -565,12 +594,13 @@ pub(crate) struct Watermark {
     pub touched: usize,
     pub records: usize,
     cells: usize,
+    saved: usize,
     pub layout_rows: usize,
     layout_preimages: usize,
 }
 impl TurnScratch {
     pub fn mark(&mut self) -> Watermark {
-        let start = self.journal.records.len();
+        let start = self.journal.records_len();
         let previous_scope = core::mem::replace(&mut self.journal.stamp.watermark, start);
         Watermark {
             previous_scope,
@@ -582,8 +612,9 @@ impl TurnScratch {
             text_memos: self.text_memos.len(),
             effects: self.effects.len(),
             touched: self.touched.len(),
-            records: self.journal.records.len(),
+            records: start,
             cells: self.journal.cells.len(),
+            saved: self.journal.saved.len(),
             layout_rows: self.journal.layout_rows.len(),
             layout_preimages: self.journal.layout_preimages.len(),
         }
@@ -595,8 +626,9 @@ impl TurnScratch {
                 *budget -= 1;
             }
         }
-        pop_vec(&mut self.journal.records, w.records, &mut budget);
+        pop_vec(&mut self.journal.records, w.records - w.saved, &mut budget);
         pop_vec(&mut self.journal.cells, w.cells, &mut budget);
+        pop_vec(&mut self.journal.saved, w.saved, &mut budget);
         pop_vec(&mut self.journal.layout_rows, w.layout_rows, &mut budget);
         while self.journal.layout_preimages.len() > w.layout_preimages && budget > 0 {
             self.journal.layout_preimages.pop();
@@ -642,8 +674,9 @@ impl TurnScratch {
         self.text_memos.truncate(w.text_memos);
         self.touched.truncate(w.touched);
         self.effects.truncate(w.effects);
-        self.journal.records.truncate(w.records);
+        self.journal.records.truncate(w.records - w.saved);
         self.journal.cells.truncate(w.cells);
+        self.journal.saved.truncate(w.saved);
         self.journal.layout_rows.truncate(w.layout_rows);
         self.journal.layout_preimages.truncate(w.layout_preimages);
         // An emptied scratch list keeps what an ordinary turn uses, so a recurring turn
@@ -665,6 +698,7 @@ impl TurnScratch {
         let j = &mut self.journal;
         trim_to(&mut j.records, limit);
         trim_to(&mut j.cells, limit);
+        trim_to(&mut j.saved, limit);
         trim_to(&mut j.layout_rows, limit);
         trim_to(&mut self.touched, limit);
         trim_to(&mut self.writes, limit);

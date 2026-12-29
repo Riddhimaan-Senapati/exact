@@ -120,6 +120,26 @@ fn failed_first_touch_and_replay_can_record_again_in_the_same_turn() {
 }
 
 #[test]
+fn replay_stops_between_saved_tickets_and_collection_order() {
+    let mut s = CoreSession::new(1);
+    let mut j = TxnJournal::default();
+    j.begin(DedupStamp(1));
+    let cap = s
+        .door
+        .issue_ui(crate::door::CapabilityClass::Timer, &mut j)
+        .unwrap();
+    j.before_keyed(&s.keyed).unwrap();
+    j.before_heads(s.arena.heads).unwrap();
+    s.door.cancel_in_turn(cap, &mut j).unwrap();
+    for (live, keyed) in [(1, true), (1, true), (1, false), (0, false)] {
+        j.replay_step(0, &mut s, 1).unwrap();
+        assert_eq!(s.door.live_timers(), live);
+        assert_eq!(j.original_keyed().is_some(), keyed);
+    }
+    assert_eq!(j.records_len(), 0);
+}
+
+#[test]
 fn missing_preimages_and_missing_reserved_record_return_faults() {
     let mut s = crate::CoreSession::new(1);
     let mut j = TxnJournal::default();

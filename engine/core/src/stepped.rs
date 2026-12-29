@@ -504,7 +504,7 @@ async fn reset_scratch_async(
     }
     let mut popped = 0usize;
     while scratch.journal.records_len() > mark.records {
-        if let Some(crate::journal::Undo::Keyed(old, _)) = scratch.journal.pop_record() {
+        if let Some(old) = scratch.journal.discard_record() {
             old.drop_async().await;
         }
         popped += 1;
