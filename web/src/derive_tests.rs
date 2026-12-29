@@ -166,6 +166,49 @@ if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
 }
 
 #[test]
+fn a_row_expression_tracks_its_fields_and_index() {
+    let compiled = contract::compile(
+        r#"type Row = { id: number, label: string, count: number }
+component App:
+  view:
+    column:
+      for name in ["a", "b"] key=name:
+        Group(prefix=name + "!")
+component Group(prefix: string):
+  state rows = [Row(id=1, label="one", count=0)]
+  view:
+    column:
+      for row, i in rows key=row.id:
+        Label(value=i == 0 ? prefix + row.label : row.label)
+component Label(value: string):
+  view:
+    text value
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.indexed.set(true).unwrap();
+    define(&plan, 1).unwrap();
+    let script = format!(
+        r#"{}{}
+const $work={{derives:{{}}}};
+function read(prefix, label, count, index) {{
+    return d1("key", [[1,label,count],prefix], [index,0]);
+}}
+const values = [read('a','A',0,0),read('a','A',1,0),read('b','A',1,0),
+                read('b','A',1,1),read('b','B',1,1)];
+if (values.join() !== 'a!A,a!A,b!A,A,B' || $work.derives[1] !== 4) process.exit(1);
+"#,
+        prelude(&plan),
+        runtime(false, false, false),
+    );
+    assert!(execute(&script), "{script}");
+}
+
+#[test]
 #[ignore = "hourly: field paths and conservative reads keep their outcomes"]
 fn field_paths_and_conservative_reads_keep_their_outcomes() {
     let plain = runtime(false, false, false);
