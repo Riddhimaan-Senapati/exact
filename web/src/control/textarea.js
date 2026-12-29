@@ -13,11 +13,13 @@ function writeTextarea(n,value){
     a=a<end?b:a-end+to
   }
   // A new character can span an end of the selection. Put the caret after it.
-  if(Intl.Segmenter)for(const p of [a,b]){
-    const c=new Intl.Segmenter().segment(value).containing(p);
+  let segments;
+  if(Intl.Segmenter)for(const p of a===b?[a]:[a,b])if(p&&p<value.length){
+    segments??=new Intl.Segmenter().segment(value);
+    const c=segments.containing(p);
     if(c?.index<p)a=b=c.index+c.segment.length
   }
 /*atoms{*/  if(n._styled)return n._styled.rewrite(value,a,b);
-/*}else{*//*}atoms*/  n.setRangeText(value.slice(i,to),i,end);
+/*}else{*//*}atoms*/  n.setRangeText(i===to?'':value.slice(i,to),i,end);
   n.setSelectionRange(a,b,selectionDirection)
 }
