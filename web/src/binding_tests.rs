@@ -1154,8 +1154,12 @@ fn a_list_count_does_not_retain_the_items() {
     .unwrap();
     let plan = Plan::new(&compiled);
     let read = |ids: &[usize]| {
-        let codes = ids.iter().map(|&i| plan.derives[i].body).collect();
-        inputs(&plan, codes, &Scope::default()).unwrap()
+        let codes = || ids.iter().map(|&i| plan.derives[i].body).collect();
+        let scope = Scope::default();
+        let view = inputs(&plan, codes(), &scope).unwrap();
+        let text = version_inputs(&plan, codes(), &scope, Version::Text, false).unwrap();
+        assert_eq!(text.values, view);
+        view
     };
     assert_eq!(read(&[0, 1]), ["s0?.length"]);
     assert_eq!(read(&[0, 2]), ["s0"]);

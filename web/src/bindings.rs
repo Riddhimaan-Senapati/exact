@@ -635,7 +635,7 @@ fn version_inputs(
         while let Some(i) = ops.next() {
             callback |= matches!(i.op, Opcode::Map | Opcode::Filter);
             let id = i.args[0] as u32;
-            let count = kind == Version::Full
+            let count = kind.is_view()
                 && !callback
                 && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive)
                 && ops.peek().is_some_and(|next| {
