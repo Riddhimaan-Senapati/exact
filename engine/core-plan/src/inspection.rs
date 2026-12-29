@@ -161,14 +161,16 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
-    let binding_gap = |paint: bool, closed: bool| {
+    let binding_gap = |paint: bool, b: &exact_plan::BindingsRow, closed: Option<bool>| {
         if SELECT & BOUND_STYLE == 0 || links.product.is_none() {
             "style-binding.computed"
         } else if paint && styles.and_then(|s| s.paint?.bind).is_none() {
             "paint.binding-unlinked"
         } else if !paint && styles.and_then(|s| s.bind).is_none() {
             "style.binding-unlinked"
-        } else if closed {
+        } else if closed
+            .unwrap_or_else(|| code::guarded_values::<SELECT>(p, b, |_| Some(())).is_some())
+        {
             "style.value-unlinked"
         } else {
             "style-binding.computed"
@@ -391,10 +393,15 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                             || *placed_grid
                             || styles.and_then(|unit| (unit.grid?.tracks)(p, &b)).is_none());
                     let (mut block, mut none, mut other_display) = (false, false, false);
-                    // Only filters need the choices of a paint binding before it binds.
-                    // A fixed product also uses them to explain a missing value reader.
+                    // Open styles and paints can go straight to the binder unless
+                    // the environment or another admission check needs the choices.
+                    let open = style.is_some_and(computed::open_style_supported);
+                    let needs_choices = filter
+                        || unchecked_environment.is_some()
+                        || matches!(style, Some(P::DISPLAY | P::POSITION))
+                        || style.is_some() && !open;
                     let closed = SELECT & BOUND_STYLE != 0
-                        && (style.is_some() || filter || paint && links.product.is_some())
+                        && needs_choices
                         && code::guarded_values::<SELECT>(p, &b, |v| {
                             if style == Some(P::DISPLAY) {
                                 let word = v.as_str()?;
@@ -442,9 +449,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                         && (!block || (!other_display && block_guard.is_some()))
                         && !grid_missing
                         && SELECT & BOUND_STYLE != 0
-                        && (style.is_some_and(|prop| {
-                            closed || crate::computed::open_style_supported(prop)
-                        }) || paint_ready)
+                        && (open || style.is_some() && closed || paint_ready)
                         && styles.is_some_and(|unit| {
                             unit.prepare(p, &b, paint, None, links.style_column)
                                 .is_some()
@@ -473,7 +478,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                     if const { links::positions(SELECT) } && style == Some(P::POSITION) && !closed {
                         // Defer this finding until the box pass can name its node.
                     } else if !c.computed && matches!(style, Some(P::OVERFLOW_X | P::OVERFLOW_Y)) {
-                        let gap = binding_gap(false, closed);
+                        let gap = binding_gap(false, &b, needs_choices.then_some(closed));
                         c.refused_axis = Some(gap);
                         refused_axes.insert(id, gap);
                     } else if !c.computed && (masked || controls_need_style) {
@@ -507,7 +512,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                             _ => emit(if edge_missing {
                                 "style.border-binding-unlinked"
                             } else if paint || style.is_some() {
-                                binding_gap(paint, closed)
+                                binding_gap(paint, &b, needs_choices.then_some(closed))
                             } else {
                                 "style-binding.computed"
                             }),
