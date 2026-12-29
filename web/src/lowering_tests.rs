@@ -171,6 +171,23 @@ fn only_stored_text_carries_the_size_check() {
     }
 }
 
+#[test]
+fn stored_suffixes_share_one_expression_and_keep_each_length_check() {
+    let source = r#"component App:
+  state name = ""
+  action edit(value: string):
+    name = value + "/" + name + "/"
+  view:
+    column:
+      input value=name input=edit aria-label="Name"
+      text name
+"#;
+    let html = build(&format!("{BUILD_ROUTE}{source}")).unwrap();
+    let join = crate::expr::checked_concat;
+    let path = join(&join(&join("p0", r#""/""#), "s0"), r#""/""#);
+    assert!(html.contains(&path), "{html}");
+}
+
 pub(crate) const CONSTANT_BUTTON: &str = r#"data ROWS: number = 6
 
 component App:

@@ -752,11 +752,23 @@ pub(super) fn lower_ops(
                             *traps = true;
                             value.value = None;
                             value.js = checked_concat(&args[0].js, &args[1].js);
-                            // An immediate store evaluates its input once, at this point in the turn.
-                            if !ops
-                                .get(at + 1)
-                                .is_some_and(|next| next.op == Opcode::StoreSlot)
-                            {
+                            // A store or another join with a simple right operand consumes this
+                            // check once, in order. Keep long chains shallow and proof budgets
+                            // independent of the script's spelling.
+                            use Opcode::{LoadLocal, LoadParam, LoadSlot, Str};
+                            let inline = match &ops[at + 1..] {
+                                [next, ..] if next.op == Opcode::StoreSlot => true,
+                                [rhs, join, ..] if join.op == Opcode::Concat => {
+                                    matches!(rhs.op, Str | LoadParam | LoadLocal | LoadSlot)
+                                        && value.js.len() < 128
+                                        && scope.budget.is_none()
+                                        && joins.last().is_none_or(|j| j.end > join.pc)
+                                        && callbacks.last().is_none_or(|c| c.0 > join.pc)
+                                        && fns::Call::at(plan, calls, rhs.pc).is_none()
+                                }
+                                _ => false,
+                            };
+                            if !inline {
                                 materialize(format!("c{}", i.pc), &mut value, &mut statements);
                             }
                         }
