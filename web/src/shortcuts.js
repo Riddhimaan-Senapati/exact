@@ -16,6 +16,30 @@ function matches(chord, event) {
   if (!key || parts.some(name => !Object.hasOwn(modifiers, name))) return false;
   return (key === 'Space' ? ' ' : key === 'Plus' ? '+' : key.toLowerCase()) === event.key.toLowerCase();
 }
+
+// The browser keeps this list in document order, including dialogs outside the app.
+const dialogs = document.getElementsByTagName('dialog');
+let buttons;
+const changes = new MutationObserver(forget);
+function forget(records) {
+  if (records.some(r => r.type === 'attributes' ||
+      [...r.addedNodes, ...r.removedNodes].some(n => n.nodeType === 1))) {
+    buttons = undefined;
+    changes.disconnect();
+  }
+}
+function candidates(modal) {
+  const selector = 'button[aria-keyshortcuts]/*links{*/,a[href][aria-keyshortcuts]/*}else{*//*}links*/';
+  if (modal) return modal.querySelectorAll(selector);
+  // A key handler can change the buttons before the observer runs.
+  forget(changes.takeRecords());
+  if (!buttons) {
+    buttons = Array.from(root.querySelectorAll(selector));
+    changes.observe(root, {subtree:true, childList:true, attributeFilter:['aria-keyshortcuts'/*links{*/,'href'/*}else{*//*}links*/]});
+  }
+  return buttons;
+}
+
 function claim(event) {
   if (event.key == null || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.getModifierState('AltGraph')) return;
   const target = event.target;
@@ -33,13 +57,13 @@ function claim(event) {
         native.getAttribute('data-exact-press') !== 'link'/*}else{*//*}press-keys*/)) return;
   const modal = target.closest('dialog:modal') ?? document.activeElement?.closest('dialog:modal');
   /*modal-keys{*/if (event._keyModal && event._keyModal !== modal) return;
-  /*}else{*//*}modal-keys*/if (!modal && document.querySelector('dialog:modal')) return;
+  /*}else{*//*}modal-keys*/if (!modal && [...dialogs].some(d => d.matches(':modal'))) return;
   let hidden;
   function activate(button, chord) {
     event.preventDefault();
     if (!event.repeat || policy.repeat.includes(chord)) button.click();
   }
-  for (const button of (modal ?? root).querySelectorAll('button[aria-keyshortcuts]/*links{*/,a[href][aria-keyshortcuts]/*}else{*//*}links*/')) {
+  for (const button of candidates(modal)) {
     const chord = button.getAttribute('aria-keyshortcuts').split(/\s+/).find(chord => matches(chord, event));
     if (!chord || field && !policy.in_editors.includes(chord) || !root.contains(button) ||
         button.matches(':disabled,[aria-disabled=true]') || button.closest('[inert]')) continue;

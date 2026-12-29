@@ -195,6 +195,25 @@ export async function explicitLink(build, visit) {
     await page.getByRole('link').evaluate(node => node.onclick = e => { e.preventDefault(); node.textContent += '!'; });
     for (const key of ['Meta+k','/']) await page.keyboard.press(key);
     expect(await page.getByRole('link').textContent()).toBe('Help!!');
+    // The next key can arrive before the browser reports a change to the document.
+    expect(await page.getByRole('link').evaluate(link => {
+      const hits = [], button = document.createElement('button');
+      const press = () => document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'/', bubbles:true, cancelable:true}));
+      link.onclick = e => { e.preventDefault(); hits.push('link'); };
+      button.onclick = () => hits.push('button');
+      button.textContent = 'Search';
+      link.before(button);
+      press();
+      button.setAttribute('aria-keyshortcuts', '/');
+      press();
+      button.before(link);
+      press();
+      link.removeAttribute('href');
+      press();
+      button.removeAttribute('aria-keyshortcuts');
+      press();
+      return hits;
+    })).toEqual(['link', 'button', 'link', 'button']);
   });
 }
 
