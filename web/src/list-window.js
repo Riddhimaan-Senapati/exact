@@ -59,10 +59,12 @@ function windowRows(node,row){
   const before=state.next||[],keys=state.keys,changed=[];
   // With no old keys or measured heights, the first rows need only the key index.
   const fill=!before.length/*measured{*/&&!state.heights?.size/*}else{*//*}measured*/;
+  // Read ordinary rows in order. Indexing an old page can create a row.
+  const compareRows=Array.isArray(before)&&keys.size===before.length;
   /*discovers{*/if(!(rows._same&&before._same===rows._same)){/*}else{*//*}discovers*/for(let i=/*pages{*/rows._publish?.(before)??/*}else{*//*}pages*/0;i<rows.length;i++){
     /*work{*/node.windowRowWork.discovered++;/*}else{*//*}work*/
     if(fill)keys.set(rows[i].key,i);
-    else if(keys.get(rows[i].key)!==i)changed.push(i);
+    else if(compareRows?before[i]?.key!==rows[i].key:keys.get(rows[i].key)!==i)changed.push(i);
   }
   for(let i=rows.length;i<before.length;i++)changed.push(i);
   for(const i of changed)if(i<before.length)keys.delete(before[i].key);
