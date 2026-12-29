@@ -116,8 +116,10 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
-    let conditional = instructions(plan.code(code))
-        .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    let conditional = std::cell::LazyCell::new(|| {
+        instructions(plan.code(code))
+            .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)))
+    });
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut pending = vec![code];
@@ -126,10 +128,8 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         if !seen.insert((code.offset, code.len)) {
             continue;
         }
-        let ops = instructions(plan.code(code))
-            .map(Result::unwrap)
-            .collect::<Vec<_>>();
-        for (at, i) in ops.iter().enumerate() {
+        let mut ops = instructions(plan.code(code)).map(Result::unwrap).peekable();
+        while let Some(i) = ops.next() {
             let id = i.args[0] as u32;
             let value = match i.op {
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
@@ -149,7 +149,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     format!("$p[{}]", id - start)
                 }
                 Opcode::LoadDerive
-                    if !conditional
+                    if !*conditional
                         && page_derive(plan, id as usize).is_none()
                         && !lazy_input(plan, id)
                         && scope.component_def.is_none() =>
@@ -168,7 +168,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     None => continue,
                 },
             };
-            inputs.insert(projected(&ops[at + 1..], value));
+            inputs.insert(projected(&mut ops, value));
         }
     }
     // A lexical frame is an explicit input, including a row and its index.
@@ -251,19 +251,22 @@ fn check_read(plan: &Plan, id: u32) -> bool {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> String {
-    let mut rest = ops;
+fn projected(
+    ops: &mut std::iter::Peekable<impl Iterator<Item = Instruction>>,
+    mut value: String,
+) -> String {
+    use std::fmt::Write;
     if value == "nav"
-        && rest.first().is_some_and(|i| {
-            i.op == Opcode::Call
-                && exact_plan::Stdlib::from_wire(i.args[0] as u8) == Some(exact_plan::Stdlib::Top)
-        })
+        && ops
+            .next_if(|i| {
+                i.op == Opcode::Call && Stdlib::from_wire(i.args[0] as u8) == Some(Stdlib::Top)
+            })
+            .is_some()
     {
         value = "routeTop()".into();
-        rest = &rest[1..];
     }
-    for i in rest.iter().take_while(|i| i.op == Opcode::Field) {
-        value.push_str(&format!("?.[{}]", i.args[0]));
+    while let Some(i) = ops.next_if(|i| i.op == Opcode::Field) {
+        write!(value, "?.[{}]", i.args[0]).unwrap();
     }
     value
 }
