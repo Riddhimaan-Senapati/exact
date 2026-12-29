@@ -433,9 +433,14 @@ impl Pieces<'_, '_> {
             records
         });
         let piece_bottom = if ends_here {
-            // Only the static position continues. A negative margin
-            // cannot consume the end decoration of the finished piece.
-            bottom.max(piece_top + frag.padding.bottom + frag.border.bottom)
+            // Earlier columns can consume part of a definite height's
+            // end padding. The unbounded estimate still needs the full edge.
+            let edge = if self.purpose == CutPurpose::Measure || style.size[1].is_auto() {
+                frag.padding.bottom + frag.border.bottom
+            } else {
+                Z
+            };
+            bottom.max(piece_top + edge)
         } else {
             let end = if continues { self.end } else { bottom };
             self.piece_end(

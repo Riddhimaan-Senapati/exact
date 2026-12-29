@@ -752,6 +752,38 @@ fn the_last_static_position_can_start_its_own_run() {
 }
 
 #[test]
+fn a_definite_height_can_consume_part_of_the_end_padding() {
+    for (height, tail) in [(11., 3), (16., 8)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let mut relative = block(Some(height));
+        relative.padding[2] = LengthValue::Px(12.);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let mut first = block(Some(23.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let mut absolute = block(Some(6.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        let child = tree.insert(Some(parent), absolute);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, w, 20 * 64),
+                (1, w, 0, w, tail * 64),
+                (2, 2 * w, 0, w, 0)
+            ]
+        );
+        assert_eq!(geometry(&job, id, child), [(0, 2 * w, 0, 20 * 64, 6 * 64)]);
+    }
+}
+
+#[test]
 fn positioned_overflow_after_a_break_belongs_to_the_following_run() {
     for (fixed, padding, count, height) in [(true, 0., 3, 15), (false, 6., 2, 21)] {
         let mut tree = SimpleTree::default();
