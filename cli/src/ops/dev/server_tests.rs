@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn public_url_override_trims_and_falls_back_to_loopback() {
+    assert_eq!(public_url_for(8444, None), "http://127.0.0.1:8444/");
+    assert_eq!(public_url_for(8444, Some("   ")), "http://127.0.0.1:8444/");
+    assert_eq!(
+        public_url_for(8444, Some("  https://localhost:8888/  ")),
+        "https://localhost:8888/"
+    );
+}
+
+#[test]
 fn dev_binds_loopback_by_default_and_checks_peers_on_the_wildcard_listener() {
     let private = Ipv4Addr::new(172, 31, 0, 1);
     let link_local = Ipv4Addr::new(169, 254, 1, 2);
