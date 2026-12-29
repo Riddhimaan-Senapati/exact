@@ -562,8 +562,11 @@ fn classify(plan: &Plan) -> Admission {
                 replayed.extend(action.writes.iter().map(|w| plan.write(w).slot.0));
             }
             for code in active::handler_codes(plan, &handler) {
+                // Slot reads include every reachable derive, so a disjoint set rules them all out.
+                let slots = reads(code);
                 if !owners.is_empty()
                     && !facts.contains_key("derived")
+                    && slots.iter().any(|s| owners.contains_key(s))
                     && active::access(plan, code, Opcode::LoadDerive)
                         .iter()
                         .any(|&id| {
@@ -574,7 +577,7 @@ fn classify(plan: &Plan) -> Admission {
                 {
                     facts.insert("derived", Source::Handler(site, handler.event));
                 }
-                read.extend(reads(code));
+                read.extend(slots);
             }
         }
     }
