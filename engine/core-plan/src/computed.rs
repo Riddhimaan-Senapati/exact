@@ -334,6 +334,7 @@ pub fn guard_calls(p: &Plan) -> u32 {
 pub(crate) struct Alternatives {
     none: Option<Declaration>,
     numbers: BTreeMap<u64, Declaration>,
+    words: Vec<(Value, Declaration)>,
     strings: BTreeMap<String, Declaration>,
 }
 
@@ -1130,6 +1131,7 @@ impl Alternatives {
         match value {
             Value::Option(None) => self.none.as_ref(),
             Value::Number(n) => self.numbers.get(&n.to_bits()),
+            v if self.strings.is_empty() => self.words.iter().find(|(w, _)| w == v).map(|(_, d)| d),
             v => v.as_str().and_then(|s| self.strings.get(s)),
         }
         .ok_or(CoreFault::InvalidPlan)
@@ -1234,6 +1236,22 @@ impl Alternatives {
         match v {
             Value::Option(None) => self.none.replace(d),
             Value::Number(n) => self.numbers.insert(n.to_bits(), d),
+            s if s.is_str() && self.strings.is_empty() => {
+                // A conditional usually has just two words. Preserve link order
+                // without copying them into separate string allocations.
+                let text = s.text();
+                match self.words.binary_search_by(|(w, _)| w.text().cmp(text)) {
+                    Ok(index) => self.words[index].1 = d,
+                    Err(index) if self.words.len() < 4 => self.words.insert(index, (s, d)),
+                    Err(_) => {
+                        for (v, d) in core::mem::take(&mut self.words) {
+                            self.strings.insert(v.text().to_owned(), d);
+                        }
+                        self.strings.insert(text.to_owned(), d);
+                    }
+                }
+                return Some(());
+            }
             s => self.strings.insert(s.as_str()?.to_owned(), d),
         };
         Some(())
@@ -1265,7 +1283,11 @@ pub(crate) fn alternatives<const SELECT: u32>(
 /// the generated links ask of each binding, and no product does.
 pub(crate) fn names_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> bool {
     alternatives::<GUARD_CALLS>(p, b, parse).is_some_and(|a| {
-        let mut all = a.numbers.values().chain(a.strings.values());
+        let mut all = a
+            .numbers
+            .values()
+            .chain(a.words.iter().map(|(_, d)| d))
+            .chain(a.strings.values());
         all.any(|d| matches!(d, Declaration::Set(v) if v.named_font().is_some()))
     })
 }
@@ -1283,12 +1305,16 @@ pub fn guarded_forms<const SELECT: u32>(
     parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Vec<(Value, Declaration)>> {
     let a = alternatives::<SELECT>(p, b, parse)?;
+    if a.numbers.is_empty() && a.strings.is_empty() && a.none.is_none() {
+        return Some(a.words);
+    }
     let numbers = a
         .numbers
         .into_iter()
         .map(|(n, d)| (Value::Number(f64::from_bits(n)), d));
     Some(
         numbers
+            .chain(a.words)
             .chain(a.strings.into_iter().map(|(s, d)| (Value::str(&s), d)))
             .chain(a.none.map(|d| (Value::Option(None), d)))
             .collect(),
