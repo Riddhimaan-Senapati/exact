@@ -27,6 +27,7 @@ pub(crate) struct Operations {
     pub(super) shorten: bool,
     pub(super) saved: bool,
     pub(super) store: bool,
+    pub(crate) capture_on_write: bool,
 }
 
 // A running session supports the declared navigation verbs. Its activation
@@ -40,7 +41,9 @@ pub(crate) fn declared<'a>(plan: &'a Plan) -> &'a Operations {
                 .flatten()
                 .collect::<Vec<_>>();
             let calls = instructions.iter().filter(|op| op.op == Opcode::Call);
+            let mut moves = false;
             for f in calls.filter_map(|op| Stdlib::from_wire(op.args[0] as u8)) {
+                moves |= moves_router(f);
                 ops.back |= f == Stdlib::Back;
                 ops.replace |= f == Stdlib::Replace;
                 ops.select |= f == Stdlib::Select;
@@ -56,8 +59,13 @@ pub(crate) fn declared<'a>(plan: &'a Plan) -> &'a Operations {
                 ops.shorten |=
                     !ops.shorten && stores_live(plan, &instructions, router, false).is_none();
                 ops.saved |= !ops.saved && stores_live(plan, &instructions, router, true).is_none();
+            } else {
+                ops.capture_on_write |= moves;
             }
         });
+        // Reads and indirect writes can compute routers that never become live.
+        ops.capture_on_write =
+            ops.store && !plan.facts.tx_split && (ops.capture_on_write || ops.saved);
         ops
     })
 }

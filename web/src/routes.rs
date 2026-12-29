@@ -800,6 +800,7 @@ pub(crate) fn call(
 ) -> Result<String, String> {
     use exact_plan::Stdlib::*;
     let pop = |s: &mut Vec<String>| s.pop().ok_or("route argument".to_string());
+    let step = choose(declared(plan).capture_on_write, "routeNext", "routeMove");
     Ok(match f {
         EncodeRouteSegment => {
             plan.facts.route_encode.set(true);
@@ -808,9 +809,9 @@ pub(crate) fn call(
         Select => {
             let name = pop(stack)?;
             let nav = pop(stack)?;
-            format!("routeMove('select',{nav},{name})")
+            format!("{step}('select',{nav},{name})")
         }
-        Back => format!("routeMove('back',{},'')", pop(stack)?),
+        Back => format!("{step}('back',{},'')", pop(stack)?),
         Stack => format!("{}.stack", pop(stack)?),
         Depth | Top => {
             let router = pop(stack)?;
@@ -836,7 +837,7 @@ pub(crate) fn call(
                 Reset => "reset",
                 _ => "open",
             };
-            format!(r#"routeMove("{verb}", {nav}, {url})"#)
+            format!(r#"{step}("{verb}", {nav}, {url})"#)
         }
         Fragment => format!("{}[5]", pop(stack)?),
         _ => return Err(format!("route {f:?} standard function")),
@@ -1142,6 +1143,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let has_id_queries = plan.route_params.iter().any(|p| p.is_query && p.identity);
     let source = select_template(&source, "id-queries", has_id_queries);
     let source = select_template(&source, "answers", sources::drops_answers(plan));
+    let source = select_template(&source, "project-router", ops.capture_on_write);
     let source = select_template(&source, "guard-reset", refusable_tabs(plan));
     let source = select_template(&source, "refusable-tabs", ops.reset && refusable_tabs(plan));
     let source = select_template(&source, "fence-calls", fence_calls(plan));

@@ -886,3 +886,41 @@ assert.deepEqual(lines(), ['home 0', 'home 0']);
         );
     }
 }
+
+#[test]
+fn previewing_another_tab_leaves_history_to_the_navigation_write() {
+    let app = r#"routes nav:
+  tab home "/" render=build
+  tab about "/about" render=build
+component App:
+  state title = ""
+  action preview:
+    title = top(select(nav, "about")).name
+  action visit:
+    nav = go(select(nav, "about"), "/about")
+  view:
+    column:
+      button "Preview" press=preview
+      button "Visit" press=visit
+      text title
+"#;
+    let script = page(app, "/", false).replace(
+        "replaceState(){}",
+        "replaceState(state){if(state.focus)globalThis.captures++;}",
+    );
+    component_dom::run(
+        &script,
+        r#"
+const assert = require('node:assert/strict');
+globalThis.captures=0;
+document.activeElement={dataset:{k:"preview"},blur(){}};
+buttons(root)[0].onclick(ev());
+assert.deepEqual(walk(root), ['Preview','Visit','about']);
+assert.equal(address.pathname,'/');
+assert.equal(captures,0);
+buttons(root)[1].onclick(ev());
+assert.equal(address.pathname,'/about');
+assert.equal(captures,1);
+"#,
+    );
+}
