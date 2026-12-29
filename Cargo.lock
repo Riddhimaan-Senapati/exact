@@ -1619,6 +1619,7 @@ dependencies = [
  "exact-scene",
  "exact-schema",
  "exact-svg-parse",
+ "tempfile",
 ]
 
 [[package]]

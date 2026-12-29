@@ -15,15 +15,18 @@ fn main() -> ExitCode {
         eprintln!("usage: exact-android-symbols <template.svg> ...");
         return ExitCode::from(2);
     }
+    // Print nothing unless every file encodes.
+    let mut vectors = String::new();
     for file in files {
         let file = Path::new(&file);
         match vector(file) {
-            Ok(spec) => println!("{spec}"),
+            Ok(spec) => vectors += &(spec + "\n"),
             Err(error) => {
                 eprintln!("{}: {error}", file.display());
                 return ExitCode::FAILURE;
             }
         }
     }
+    print!("{vectors}");
     ExitCode::SUCCESS
 }
