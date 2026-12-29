@@ -154,6 +154,10 @@ pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
             .any(|b| b.is_style(exact_kernel_style::StyleId::ContentTransition)),
         accent_roles: predicates::follows_accent(plan),
         theme_modes: changes_colours(plan),
+        confirm_leave: exact_core_plan::binds_column(
+            plan,
+            exact_core_plan::vocab::PropId::ConfirmLeave as u16,
+        ),
         dials: plan.has_dials(),
     }
 }
@@ -305,12 +309,20 @@ fn link_product<const EMIT: bool>(
     }
     let public_account = host == AdmissionHost::AndroidCanvas && p.account_call().is_some();
     if matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
+        use plan::native_tables::NativeTables;
+        base_links.native = match (host == AdmissionHost::AppKit, product.restart_session) {
+            (true, true) => Some(
+                &const {
+                    NativeTables::DYNAMIC
+                        .with_vertical_text()
+                        .with_session_restart()
+                },
+            ),
+            (true, false) => Some(&const { NativeTables::DYNAMIC.with_vertical_text() }),
+            (false, true) => Some(&const { NativeTables::DYNAMIC.with_session_restart() }),
+            (false, false) => base_links.native,
+        };
         base_links = split_readers(base_links, false);
-        if product.restart_session {
-            base_links.native = Some(
-                &const { exact_core_plan::native_tables::NativeTables::DYNAMIC.with_session_restart() },
-            );
-        }
     } else if p.reads_split() {
         return Err(Plan::SPLIT_REMEDY.into());
     } else if public_account {
@@ -412,6 +424,9 @@ fn link_product<const EMIT: bool>(
     }
     if any || p.has_http_context() {
         out.push_str(exact_plan::code_links::REREADS);
+    }
+    if any || has("prop.confirmLeave") {
+        out.push_str(exact_plan::code_links::CONFIRM_LEAVE);
     }
     if any || has("table.route_results") {
         out.push_str(exact_plan::code_links::ROUTE_RESULTS);
@@ -687,22 +702,27 @@ fn link_product<const EMIT: bool>(
         selection && exact_core_plan::uses_selection_group(p, host == AdmissionHost::UIKit);
     let native_mask = native_mask | u8::from(groups) * plan::native_tables::PRESENTATION;
     let restart = has("command.restartSession");
-    let native = if native_mask == 0 && !paragraphs && !groups && !sheet_headers && !restart {
-        "None".to_owned()
-    } else {
-        let mut tables =
-            format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
-        if restart {
-            tables.push_str(".with_session_restart()");
-        }
-        if paragraphs || groups {
-            write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
-        }
-        if sheet_headers {
-            tables.push_str(".with_sheet_headers()");
-        }
-        format!("Some(const {{ &{tables} }})")
-    };
+    let vertical = host == AdmissionHost::AppKit && (any || has("style.writing_mode"));
+    let native =
+        if !restart && !vertical && native_mask == 0 && !paragraphs && !groups && !sheet_headers {
+            "None".to_owned()
+        } else {
+            let mut tables =
+                format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
+            if restart {
+                tables.push_str(".with_session_restart()");
+            }
+            if vertical {
+                tables.push_str(".with_vertical_text()");
+            }
+            if paragraphs || groups {
+                write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
+            }
+            if sheet_headers {
+                tables.push_str(".with_sheet_headers()");
+            }
+            format!("Some(const {{ &{tables} }})")
+        };
     // The text and field paint that only this plan's own link can hold.
     let mut own = String::new();
     let canvas = host == AdmissionHost::AndroidCanvas;

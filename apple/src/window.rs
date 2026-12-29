@@ -510,7 +510,7 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         #[cfg(exact_motion_transaction)]
         HostCommand::StillTransitions => unreachable!("the revision owns its transition policy"),
         #[cfg(exact_motion_results)]
-        HostCommand::AwaitMotion(..) => unreachable!("no Apple host admits `then=` of `motion`"),
+        HostCommand::AwaitMotion(ticket, node) => fixed(112..=113, ticket, &[node]),
         #[cfg(any(not(exact_core_product), exact_audio_reports))]
         HostCommand::SeekMedia(node, bits) => {
             fixed(80..=82, node, &[bits as u32, (bits >> 32) as u32])
@@ -521,8 +521,8 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::FloatVideo(None) => (85, 0),
         #[cfg(any(not(exact_core_product), exact_restart_session))]
         HostCommand::RestartSession(url) => {
-            parts.extend(url.chars().map(|c| (113, u32::from(c))));
-            (112, url.chars().count() as u32)
+            parts.extend(url.chars().map(|c| (115, u32::from(c))));
+            (114, parts.len() as u32)
         }
         HostCommand::OpenUrl(url) => encode_url(&mut parts, &url, 0, false),
         #[cfg(any(not(exact_core_product), exact_url_results))]
