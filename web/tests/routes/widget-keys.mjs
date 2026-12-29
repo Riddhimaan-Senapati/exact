@@ -35,6 +35,19 @@ export const widgetKeys = ({node, focus, key, canceled, settle, walk}) => {
       await moves(p, ['ArrowDown', 'brush'], ['ArrowDown', 'pen'], ['ArrowUp', 'brush'], ['Home', 'pen']);
       assert.equal(await canceled(p, 'ArrowRight', 'pen'), false);
     },
+    async 'revealing a toolbar inside another restores its Tab stop'(p) {
+      await p.evaluate(`(()=>{
+        const tools=${node('pen')}.closest('[role=toolbar]');
+        const wrapper=document.createElement('div');
+        wrapper.hidden=true;
+        wrapper.append(tools);
+        ${node('bold')}.closest('[role=toolbar]').append(wrapper);
+      })()`);
+      await focus(p, 'fruit');
+      await key(p, 'Tab', 'day-4');
+      await p.evaluate(`${node('pen')}.closest('[role=toolbar]').parentNode.hidden=false`);
+      await moves(p, ['Tab', 'pen', 8], ['ArrowDown', 'brush']);
+    },
     async 'a toolbar button that disappears or is disabled gives its focus to the next'(p) {
       await focus(p, 'italic');
       await key(p, 'Enter', 'wrap');
