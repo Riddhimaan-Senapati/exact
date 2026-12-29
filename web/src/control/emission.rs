@@ -296,9 +296,16 @@ impl RowHooks {
     }
 
     pub(crate) fn runtime(&self, input: &str, click: &str, inert: &str) -> Result<String, String> {
+        // Capturing the loop variable would allocate a scope even for a row
+        // that keeps its press handler. Capture the node only on mount.
+        let held = self.holds_leaving && self.control_dispatch == Some(true);
+        let door = "e=>r.contains(node)&&node._press?/*control.press*/:'Dropped'";
+        let factory = optional(held, || format!("function rowDoor(node){{return {door}}}"));
         parts(
             include_str!("../mutation-dom.js"),
             &[
+                ("factory", &factory),
+                ("door", choose(held, "rowDoor(node)", door)),
                 ("press", self.press),
                 ("input", input),
                 ("mount", self.mount),
