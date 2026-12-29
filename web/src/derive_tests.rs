@@ -283,9 +283,12 @@ component App:
 "#,
     )
     .unwrap();
-    let plan = Plan::new(&compiled);
+    let mut plan = Plan::new(&compiled);
     let deps = inputs(&plan, plan.derives[0].body, &Scope::default()).unwrap();
     assert_eq!(deps, ["s0?.[0]", "s0?.[1]"]);
+    plan.facts.development = true;
+    let deps = inputs(&plan, plan.derives[0].body, &Scope::default()).unwrap();
+    assert_eq!(deps.len(), 4);
 }
 
 #[test]
