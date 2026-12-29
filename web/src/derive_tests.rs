@@ -248,6 +248,7 @@ const slots={{a:{{value:1}},b:{{value:2}}}};
 function routeLocal(_,k){{return slots[k]}}
 function read(k){{return {value}}}
 if(read('a')!==2 || read('b')!==4) throw Error('wrong instance');
+if(deriveCache.get('{id}|a').inputs!==1) throw Error('wrapped input');
 slots.a.value=3;
 if(read('a')!==6 || read('b')!==4 || deriveCache.size!==2) throw Error('stale slot');"#,
         runtime(false, false, false),
@@ -350,7 +351,7 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
         let script = format!("{prelude}{initial}const $work={{derives:{{}}}};{plain}const values=[{expr}];s0=[[1],10,[3,5],false];values.push({expr});s0=[[2],10,[7,4,1],false];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", serde_json::to_string(&expected).unwrap());
         assert!(execute(&script), "{body}: {script}");
         if body == "box.inner.value" {
-            let seed = script.replace("[s0?.[0]?.[0]]", "[]");
+            let seed = script.replace(",s0?.[0]?.[0],", ",0,");
             assert_ne!(script, seed);
             assert!(!execute(&seed));
         }

@@ -639,7 +639,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let mut deps = inputs(plan, d.body, &declared)?;
+                // This reader always compares the same number of inputs.
+                if !declared.flat && deps.len() == 1 {
+                    deps.pop().unwrap()
+                } else {
+                    crate::shapes::inputs(plan, &declared, deps)
+                }
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
