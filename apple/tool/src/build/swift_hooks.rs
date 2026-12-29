@@ -422,6 +422,7 @@ pub(super) struct SwiftHooks {
     pub popover_anchor: bool,
     pub popover_rect: bool,
     pub popover_range: bool,
+    pub box_transforms: bool,
     pub background_layers: bool,
     pub pane_choice: bool,
     pub menu_commands: bool,
@@ -431,6 +432,7 @@ pub(super) struct SwiftHooks {
     pub icon_items: bool,
     pub local_collection: bool,
     pub button_hints: bool,
+    pub pointer_titles: bool,
     pub access_options: bool,
     pub list_rotors: bool,
     pub accessibility_actions: bool,
@@ -457,6 +459,7 @@ pub(super) struct SwiftHooks {
     pub field_atom_checks: bool,
     pub atom_press_checks: bool,
     pub run_checks: bool,
+    pub tip_checks: bool,
     pub fit_checks: bool,
     pub leaving_checks: bool,
     pub language_checks: bool,
@@ -505,6 +508,7 @@ pub(super) struct SwiftHooks {
     pub playback: crate::admit::Playback,
     pub native_views: bool,
     pub native_controllers: bool,
+    pub widget_back: bool,
     pub hatches: bool,
     pub app_modules: bool,
     pub background_calls: bool,
@@ -531,6 +535,8 @@ pub(super) struct SwiftHooks {
     pub switch_control: bool,
     pub control_label: bool,
     pub file_picker: bool,
+    pub file_folders: bool,
+    pub file_photos: bool,
     pub picked_files: bool,
     pub file_cancel: bool,
     pub file_error: bool,
@@ -563,6 +569,7 @@ pub(super) struct SwiftHooks {
     pub inset_clip: bool,
     /// A subtree stops the reader's text size from growing.
     pub text_size_limit: bool,
+    pub text_line_ink: bool,
     pub symbol_variants: bool,
     pub app_fonts: Vec<String>,
     pub app_accent: Option<[u32; 2]>,
@@ -619,6 +626,7 @@ pub(super) struct SwiftHooks {
     pub world_selector: String,
     pub contact_surfaces: Vec<(String, u8)>,
     pub surfaces: bool,
+    pub surface_colours: bool,
     pub shaders: bool,
     pub canvas_capture: bool,
     pub surface_events: bool,
@@ -649,6 +657,8 @@ pub(super) struct SwiftHooks {
     pub nav_pop_acceptance: bool,
     pub native_callback_acceptance: bool,
     pub ibex_carrier: bool,
+    pub app_code: bool,
+    pub app_code_loaded: bool,
     pub secret_unlocks: bool,
     pub rust_queries: bool,
     pub app_http: bool,
@@ -666,10 +676,11 @@ pub(super) struct SwiftHooks {
     pub gesture_commits: bool,
     pub tap_positions: bool,
     pub percent_knees: bool,
-    pub swipe_haptics: bool,
+    pub changes_swipes: bool,
     pub gesture_cues: bool,
     pub layout_pan: Option<LayoutPan>,
     pub window_host: bool,
+    pub state_only_scene: bool,
     pub handoff: bool,
     pub restoration_lookup: bool,
     pub back_history: bool,
@@ -771,6 +782,24 @@ pub(super) fn launch_hooks(
 }
 
 impl SwiftHooks {
+    /// The hooks of a host that has no plan of its own. A resident host opens every app, so it
+    /// keeps each feature that an app can turn on.
+    pub(super) fn without_a_plan(typography: bool, native_hints: bool, resident: bool) -> Self {
+        Self {
+            typography,
+            native_hints,
+            document_head: resident,
+            colour_scopes: resident,
+            alerts: resident,
+            visual_effects: resident,
+            snap: resident,
+            scrolls_left: resident,
+            hrefs: resident,
+            viewport: resident,
+            ..Self::default()
+        }
+    }
+
     fn acceptance_suites(&self) -> impl Iterator<Item = &'static str> {
         macro_rules! suites {
             ($($flag:ident, $name:literal, $class:literal;)+) => {
@@ -792,6 +821,7 @@ impl SwiftHooks {
             field_atom_checks, "field-atoms", "FieldAtomChecks";
             atom_press_checks, "press-atoms", "AtomPressChecks";
             run_checks, "runs", "RunChecks";
+            tip_checks, "pointer-tips", "TipChecks";
             fit_checks, "fitting", "FitChecks";
             leaving_checks, "leaving", "LeavingChecks";
             language_checks, "languages", "LanguageChecks";
@@ -1134,10 +1164,13 @@ struct HistoryPop {
             self.accessibility, "presentAccess(_ view: UIView, _ id: UInt32, inert: @autoclosure () -> Bool? = nil)";
             self.accessibility, "retireAccess(_ id: UInt32)";
             self.button_hints, "controlHint(_ id: UInt32, _ scene: Snapshot) -> String?" =>
-                swift(self.access_options, "accessAdvice(scene, id).hint", r"
+                swift(self.access_options, "accessAdvice(scene, id).hint", swift(self.pointer_titles, r"
+    let row = stringBytes { exact_snapshot_side_text(scene.raw, SceneTable.advisorytitle.rawValue, UInt64(id), $0) }
+    return spokenHint(row[...])
+  ", r"
     let hint = stringBytes { exact_snapshot_side_text(scene.raw, SceneTable.advisorytitle.rawValue, UInt64(id), $0) }
     return hint.isEmpty ? nil : hint
-  "), "nil";
+  ")), "nil";
             self.button_hints, "applyControlHint(_ view: NSObject, _ node: ExactSceneNode, _ scene: Snapshot)" =>
                 swift(self.access_options, "applyAccessAdvice(view, node, scene)", r"
     if node.kind != SceneKind.nativeview.rawValue {

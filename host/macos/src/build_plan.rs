@@ -1,6 +1,133 @@
 //! What `exact build macos --plan` checks without building.
 use super::*;
 
+/// The App Store sandbox rules out the grant even when the app makes no calls.
+pub fn store_grant_refusal(manifest: &serde_json::Value) -> Option<&'static str> {
+    let mut grants = manifest["grants"]
+        .as_array()?
+        .iter()
+        .filter_map(|g| g.as_str());
+    grants
+        .any(|line| line.split_whitespace().next() == Some(exact_module_schema::local::PROCESS_RUN))
+        .then_some("The Mac App Store sandbox restricts child programs. Remove process.run or build with --profile direct.")
+}
+
+/// The app's settings with the options that replace them.
+pub(super) fn configured(
+    app_dir: &Path,
+    options: &MacosBuildOptions,
+) -> Result<MacosAppConfig, BuildError> {
+    let refused = |mut refusal: crate::MacosAdmissionRefusal| {
+        refusal.range = fs::read_to_string(app_dir.join("app.json"))
+            .ok()
+            .and_then(|text| {
+                crate::workspace::manifest_range("app.json", &text, refusal.key.as_deref()?)
+            });
+        BuildError::from(refusal)
+    };
+    let mut config = MacosAppConfig::load_mapped(app_dir, None).map_err(refused)?;
+    if app_store(options) {
+        config.mcp_relay = false;
+        reject_if!(app_dir.join("delivery.json").exists() => BuildError::Admission(
+            "Remove delivery.json or use --profile direct. The Mac App Store supplies updates.".into()));
+        let manifest = contract::Manifest::read(app_dir).map_err(BuildError::Admission)?;
+        if let Some(reason) = store_grant_refusal(&manifest.json) {
+            return Err(BuildError::Admission(reason.into()));
+        }
+    }
+    if let Some(id) = &options.bundle_id_override {
+        config.bundle_id = id.clone();
+    }
+    if let Some(v) = &options.version_override {
+        config.version = v.clone();
+    }
+    if let Some(b) = &options.build_number_override {
+        config.build_number = b.clone();
+    }
+    config.validate().map_err(BuildError::Admission)?;
+    config
+        .check_containers(app_dir)
+        .map_err(|e| refused(crate::admit::keyed("host.macos.manifest", e)))?;
+    Ok(config)
+}
+
+pub(super) fn app_store(options: &MacosBuildOptions) -> bool {
+    options.profile == Some(exact_toolchain_api::DistributionProfile::AppStore)
+}
+
+pub(super) fn app_http(
+    config: &MacosAppConfig,
+    manifest: &contract::Manifest,
+    ibc: Option<&[u8]>,
+) -> bool {
+    exact_apple_tool::build::app_http(ibc) || (config.app_code && app_code::sends(&manifest.json))
+}
+
+/// Selected providers already contribute device permissions, including camera and microphone.
+pub(super) fn sandbox(
+    packages: &mut local::Packages,
+    plan: &Plan,
+    config: &MacosAppConfig,
+    manifest: &contract::Manifest,
+    ibc: Option<&[u8]>,
+    online: bool,
+) {
+    let app = &manifest.json;
+    let grants = app["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g.as_str());
+    // The Apple HTTP carrier listens on loopback to connect URLSession to the approved address.
+    let http = app_http(config, manifest, ibc);
+    let mut server = http || app.pointer("/host/macos/mcpHttp").is_some();
+    let mut client = http
+        || online
+        || !plan.fetches.is_empty()
+        || contract::needs_network_source(plan)
+        || exact_apple_tool::build::app_socket(ibc, &manifest.data_actor());
+    for grant in grants {
+        match grant.split_whitespace().next() {
+            Some("net.fetch" | "net.websocket") => client = true,
+            Some("net.listen" | "net.listen.loopback") => server = true,
+            _ => {}
+        }
+    }
+    let files = config.workspace.is_some()
+        || !config.documents.is_empty()
+        || exact_core_plan::file_inputs(plan).next().is_some()
+        || local::approves(app, "fs.read doc:/")
+        || local::approves(app, "fs.write doc:/");
+    let keys = &mut packages.entitlements;
+    keys.insert("com.apple.security.app-sandbox");
+    if client {
+        keys.insert("com.apple.security.network.client");
+    }
+    if server {
+        keys.insert("com.apple.security.network.server");
+    }
+    if files {
+        keys.insert("com.apple.security.files.user-selected.read-write");
+    }
+}
+
+pub(super) fn store_category(
+    config: &mut MacosAppConfig,
+    manifest: &contract::Manifest,
+) -> Result<(), &'static str> {
+    let key = "LSApplicationCategoryType";
+    let category = exact_apple_stamp::plist::application_category(manifest).ok_or(
+        r#"Set categories in app.json to include an Apple category, for example ["productivity"]."#,
+    )?;
+    // macOS reads LSApplicationCategoryType-macos in place of the plain key.
+    let written = config.info_keys.keys().any(|k| k.starts_with(key));
+    config.info_keys.insert(key.into(), category.into());
+    if written {
+        return Err("Remove LSApplicationCategoryType and its platform variants from infoPlist and use categories in app.json.");
+    }
+    Ok(())
+}
+
 fn permits_helper(options: &MacosBuildOptions) -> bool {
     use exact_toolchain_api::DistributionProfile::Direct;
     !options.unsigned && matches!(options.profile, None | Some(Direct))
@@ -68,8 +195,7 @@ pub fn record_signing_plan(
     blockers: &mut Vec<String>,
 ) -> Result<Option<&'static str>, BuildError> {
     let app_dir = &resolve(app_dir)?;
-    let config = configured(app_dir, options)?;
-    result["info_plist"] = serde_json::json!(config.info_keys);
+    let mut config = configured(app_dir, options)?;
     // Plans inspect destinations without opening any resource files.
     if let Some(reason) = crate::resources::helper_blocker(
         app_dir,
@@ -100,7 +226,7 @@ pub fn record_signing_plan(
     config
         .admit_document(&plan, standalone)
         .map_err(|r| presentation(plan.clone(), map.clone(), vec![r]))?;
-    let (manifest, _) = admit_manifest(
+    let (manifest, streams) = admit_manifest(
         mapped_manifest(app_dir, Some(&map)).map_err(BuildError::Admission)?,
         &plan,
         standalone,
@@ -108,6 +234,12 @@ pub fn record_signing_plan(
         options.release,
     )
     .map_err(BuildError::Admission)?;
+    if app_store(options) {
+        if let Err(reason) = store_category(&mut config, &manifest) {
+            blockers.push(reason.into());
+        }
+    }
+    result["info_plist"] = serde_json::json!(config.info_keys);
     if use_pack && crate::calls::live_queries(&plan, app_dir, &config) {
         return Err(BuildError::Admission(
             exact_apple_tool::build::queries::MAC_STANDALONE.into(),
@@ -120,8 +252,27 @@ pub fn record_signing_plan(
     if use_pack && config.store {
         crate::calls::store_package(app_dir, &config, use_pack).map_err(BuildError::Admission)?;
     }
-    let packages =
+    let mut packages =
         local::macos_mapped(&plan, app_dir, Some(&map)).map_err(BuildError::Admission)?;
+    if app_store(options) {
+        let calls = crate::calls::compile_mapped(
+            &plan,
+            app_dir,
+            Some(&map),
+            &config,
+            origin,
+            options.release,
+            packages.declared_widgets(),
+        )?;
+        sandbox(
+            &mut packages,
+            &plan,
+            &config,
+            &manifest,
+            calls.ibc.as_deref(),
+            account.is_some() || !streams.is_empty(),
+        );
+    }
     let unused = (&mut String::new(), &mut Vec::new());
     admit_updates(
         app_dir,
@@ -136,12 +287,20 @@ pub fn record_signing_plan(
         .map_err(BuildError::Admission)?;
     let widget_group = widgets::group(&manifest, &packages, &config.bundle_id);
     let groups = app_groups(&manifest, widget_group.as_deref());
-    if let Err(error) = check_signing(options, &packages, account.is_some())
-        .and_then(|_| check_groups(&groups, options, &packages))
-    {
+    let missing_profile = app_store(options) && options.provisioning_profile.is_none();
+    let signing = if missing_profile {
+        check_nested(&groups, options, &packages)
+    } else {
+        check_signing(options, &packages, account.is_some())
+            .and_then(|_| check_groups(&groups, options, &packages))
+    };
+    if let Err(error) = signing {
         blockers.push(error.to_string());
     }
-    if packages.needs_profile() || !groups.is_empty() {
+    if missing_profile {
+        blockers.push(STORE_SIGNING.into());
+    }
+    if app_store(options) || packages.needs_profile() || !groups.is_empty() {
         result["entitlements"] = crate::plist::module_entitlements(
             &packages,
             &config.bundle_id,
@@ -179,16 +338,21 @@ pub(super) fn check_signing(
 ) -> Result<(), BuildError> {
     check_widget_signing(options, packages)?;
     let identity = options.signing_identity.is_some();
+    if app_store(options) && (!options.release || options.unsigned) {
+        return Err(BuildError::Admission(
+            "Use --release without --unsigned for a sandboxed Mac App Store build.".into(),
+        ));
+    }
     if options.provisioning_profile.is_some() {
         if !options.release
-            || !permits_helper(options)
+            || (!app_store(options) && !permits_helper(options))
             || matches!(
                 package::identity(options.signing_identity.as_deref()),
                 None | Some("-")
             )
         {
             return Err(BuildError::Admission(
-                "Use --provisioning-profile with a signed direct Mac release.".into(),
+                "Use --provisioning-profile with a signed direct or app-store Mac release.".into(),
             ));
         }
         return Ok(());
@@ -220,15 +384,14 @@ pub(super) fn provisioned(groups: &[&str]) -> bool {
     groups.iter().any(|id| id.starts_with("group."))
 }
 
-pub(super) fn check_groups(
+/// What no signing option of this build can satisfy.
+fn check_nested(
     groups: &[&str],
     options: &MacosBuildOptions,
     packages: &local::Packages,
 ) -> Result<(), BuildError> {
-    let widgets = packages.declared_widgets();
-    let Some(first) = groups.first() else {
-        return Ok(());
-    };
+    reject_if!(app_store(options) && packages.mac_widgets.is_some() =>
+        BuildError::Admission("A Mac App Store widget needs its own provisioning profile. Remove the widget declaration (widgets or host.macos.widgetBundle) or sign the app and widget separately outside Exact.".into()));
     let mut teams = groups
         .iter()
         .filter(|id| !id.starts_with("group."))
@@ -240,16 +403,33 @@ pub(super) fn check_groups(
             ));
         }
     }
+    Ok(())
+}
+
+pub(super) fn check_groups(
+    groups: &[&str],
+    options: &MacosBuildOptions,
+    packages: &local::Packages,
+) -> Result<(), BuildError> {
+    check_nested(groups, options, packages)?;
+    let widgets = packages.declared_widgets();
+    let Some(first) = groups.first() else {
+        return Ok(());
+    };
     let identity = package::identity(options.signing_identity.as_deref());
     if let Some(group) = groups.iter().find(|id| id.starts_with("group.")) {
         if widgets.is_some_and(|w| w.saves_values()) && options.provisioning_profile.is_some() {
-            return Err(BuildError::GroupProfile(format!("Sharing saved widget values in a build with App Group {group} needs two profiles. Build with --release --unsigned and sign both bundles externally.")));
+            return Err(BuildError::GroupProfile(format!(
+                "Sharing saved widget values in a build with App Group {group} needs two profiles. Build with --release --unsigned and sign both bundles externally."
+            )));
         }
         if widgets.is_some_and(|w| w.saves_values())
             && !groups.iter().any(|id| !id.starts_with("group."))
             && (!options.unsigned || identity.is_some())
         {
-            return Err(BuildError::GroupProfile(format!("Mac widgets need a shared App Group. Set host.macos.appGroups to include a team-prefixed group and sign with that team, or build with --release --unsigned and sign both bundles with profiles for {group}.")));
+            return Err(BuildError::GroupProfile(format!(
+                "Mac widgets need a shared App Group. Set host.macos.appGroups to include a team-prefixed group and sign with that team, or build with --release --unsigned and sign both bundles with profiles for {group}."
+            )));
         }
         if options.provisioning_profile.is_some()
             && matches!(
@@ -278,11 +458,7 @@ fn identity_required(group: &str) -> BuildError {
 
 pub(super) fn verify_team(group: &str, output: &str) -> Result<(), BuildError> {
     let team = group.split_once('.').unwrap().0;
-    if output
-        .lines()
-        .find_map(|line| line.strip_prefix("TeamIdentifier="))
-        == Some(team)
-    {
+    if package::signing_team(output) == Some(team) {
         Ok(())
     } else {
         Err(identity_required(group))
