@@ -1,9 +1,4 @@
-check = '''
-set -e
-cargo test -p exact-cli --test all build_ios::dev::dev_ios_once_builds_hello_and_refuses_a_repeated_override -- --exact --ignored --nocapture
-EXACT_DEV_EMIT_IOS=1 cargo test -p exact-cli --lib live_ios_server_keeps_the_installed_rust_library -- --ignored --nocapture
-cargo test -p exact-apple-tool --test live_reload -- --ignored --test-threads=1
-'''
+check = "EXACT_DEV_EMIT_IOS=1 cargo test -p exact-cli -p exact-apple-tool --lib --test all --test live_reload -- --exact --include-ignored --test-threads=1 --nocapture build_ios::dev::dev_ios_once_builds_hello_and_refuses_a_repeated_override ops::dev::server::tests::live_ios_server_keeps_the_installed_rust_library build::swift_hooks::tests::ibex_carrier_hooks_are_empty_stubs_until_opted_in live_reload_refuses_partial_revision_and_recovers_on_complete_revision stamped_resident_host_live_reloads_refuses_partial_and_recovers"
 
 builds = "The command builds the development app in a Cargo directory of its own."
 
