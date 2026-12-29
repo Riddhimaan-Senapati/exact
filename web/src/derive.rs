@@ -16,10 +16,11 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool, steps: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
+            ("steps", steps),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
@@ -420,14 +421,15 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     }
                 }
             }
-            // Without the counter, neither this derive nor one it reads takes a list step.
-            if crate::expr::Helper::ListSteps.needed(plan) {
-                definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
-                body = format!("$run(()=>{body}))");
+            // The cached value and its step count retire and roll back together.
+            definition.push_str("return ");
+            let end = if crate::expr::Helper::ListSteps.needed(plan) {
+                definition.push_str(&format!("$derive({},$run=>", d.unsettled));
+                ",$run)"
             } else {
-                definition.push_str("return ");
-            }
-            definition.push_str(&format!("derived({id},k,{deps},()=>{body});"));
+                ""
+            };
+            definition.push_str(&format!("derived({id},k,{deps},()=>{body}{end});"));
         }
         definition.push('}');
         entry.insert(definition);

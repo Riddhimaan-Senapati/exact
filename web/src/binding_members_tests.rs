@@ -113,7 +113,7 @@ fn every_choice_in_the_cache_scripts_has_a_selection() {
         for script in [
             cache_runtime(&plan, on, false, true, on),
             scope_runtime(&plan, "", on.then_some(1)),
-            crate::derive::runtime(on, on, false),
+            crate::derive::runtime(on, on, false, on),
         ] {
             assert!(!script.contains("{*/"), "{script}");
         }
