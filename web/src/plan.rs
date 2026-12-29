@@ -634,6 +634,16 @@ pub(crate) struct ColdRegion {
 pub(crate) use exact_plan_analysis::arguments::stack_effect;
 
 impl<'p> Plan<'p> {
+    pub(crate) fn multiple_lists(&self) -> bool {
+        *self.facts.multiple_lists.get_or_init(|| {
+            self.regions
+                .iter()
+                .filter(|r| r.kind == RegionKind::Each)
+                .nth(1)
+                .is_some()
+        })
+    }
+
     pub(crate) fn route_entry_type(&self) -> Option<TypesId> {
         self.types
             .iter()

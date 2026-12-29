@@ -250,6 +250,12 @@ fn split_navigation_omits_the_row_index_only_when_active() {
           row:
             text (i == picked ? "Selected" : "Available")
             button `Pick ${i}` press=pick(i)
+      column:
+        for name in ["Pen","Ink"] key=name:
+          button name press=rename
+      column:
+        for name in ["Paper","Book"] key=name:
+          button name press=rename
       for visit in stack"#,
         );
     let (_temp, mut request) = crate::regressions_tests::fixture(&source);
@@ -258,6 +264,15 @@ fn split_navigation_omits_the_row_index_only_when_active() {
         request.fragment = fragment.then(|| "mount".into());
         let site = crate::prepare(&request).unwrap();
         let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        if fragment {
+            // A compared list keeps its row index. Plain lists share the other constructor.
+            assert!(html.matches("viewportList(").count() >= 4);
+            assert_eq!(
+                html.matches("children.every(row=>row.inert===true)")
+                    .count(),
+                2
+            );
+        }
         assert!(html.contains("Pick 1"));
         assert_eq!(html.contains("function viewportList("), fragment);
         assert_eq!(html.contains("function viewportEach("), fragment);

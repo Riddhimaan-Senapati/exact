@@ -265,17 +265,28 @@ pub(crate) fn region(
     let top = optional(crate::routes::split::active(plan, census), || {
         format!(",top:children.some(row=>{TOP})")
     });
-    let (children, metadata) = if plan.facts.compared_rows.borrow().contains_key(&id) {
-        (
-            format!("compared={rows},children=compared.children"),
-            ",compared",
-        )
-    } else if plan.facts.display_rows.borrow().contains(&id) {
-        (format!("children={rows}"), ",display:true")
-    } else {
-        (format!("children={rows}"), "")
+    let descriptor = |key: &str, metadata: &str| {
+        format!("return {{group:true,key:{key},inert:children.every(row=>{inert}){top}{metadata},children}};")
     };
-    let compute = format!("const {children};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}){top}{metadata},children}};");
+    let compared = plan.facts.compared_rows.borrow().contains_key(&id);
+    let display = plan.facts.display_rows.borrow().contains(&id);
+    let compute = if scope.flat && !compared && !display && plan.multiple_lists() {
+        let group = census
+            .view_functions
+            .declare("id,k,children", &descriptor("'viewport-list:'+id+k", ""));
+        format!("return {group}({id},k,{rows})")
+    } else {
+        let (children, metadata) = if compared {
+            (
+                format!("compared={rows},children=compared.children"),
+                ",compared",
+            )
+        } else {
+            (format!("children={rows}"), pick(display, ",display:true"))
+        };
+        let body = descriptor(&format!("'viewport-list:{id}'+k"), metadata);
+        format!("const {children};{body}")
+    };
     if scope.flat {
         let name = census
             .view_functions
