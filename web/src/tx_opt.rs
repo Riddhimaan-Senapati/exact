@@ -1,5 +1,5 @@
 //! Specialize initial documents and sibling modules for a shared route session.
-use crate::control_emission::{choose, pick};
+use crate::control_emission::{choose, pick, select_template};
 use crate::events::Template;
 use crate::{active, plan::Plan, route_scroll};
 use exact_plan::{bytecode::Instruction, Opcode, Stdlib};
@@ -509,23 +509,27 @@ fn tab_entries(plan: &Plan) -> String {
 pub(crate) fn tab_block() -> &'static str {
     include_str!("route-session.js")
         .strip_prefix("/*tabs{*/")
-        .and_then(|rest| rest.split_once("/*}else{*/"))
+        .and_then(|rest| rest.split_once("/*}else{*//*}tabs*/"))
         .map(|(yes, _)| yes)
         .expect("route-session.js tabs block")
 }
 
-/// Small tab tables cost less to print than to reconstruct at startup.
+/// Use the fallback alone for up to three stacks. For larger sets, print a
+/// table when it costs less than building one or the rows load on demand.
 pub(crate) fn tab_index(plan: &Plan, mut source: String, cold: bool) -> String {
     if let Some(index) = source
         .lines()
         .find(|line| line.starts_with("const routeTabIndex="))
     {
+        if crate::routes::stacks(plan).nth(3).is_none() {
+            return select_template(&source.replacen(index, "", 1), "tab-index", false);
+        }
         let table = format!("const routeTabIndex={{{}}};", tab_entries(plan));
         if cold || table.len() < index.len() {
             source = source.replacen(index, &table, 1);
         }
     }
-    source
+    select_template(&source, "tab-index", true)
 }
 
 /// Emit the minimal inline cold route-session core (~1.1 KB raw / ~530 B br) that preserves
