@@ -22,8 +22,9 @@ impl ReaderProjection {
     pub(super) fn is_member(&self, set: Members, slot: u32) -> bool {
         self.sets.as_ref().is_some_and(|s| s.contains(set, slot))
     }
-    /// Visit the nodes that [`Properties::navigates`] accepts.
-    pub(crate) fn for_each_pane(&self, f: impl FnMut(&TextNode)) {
+    /// Borrow navigation rows in slot order. Keep snapshots alive and do not
+    /// write to the session during the visit.
+    pub fn for_each_pane(&self, f: impl FnMut(&TextNode)) {
         self.for_each_in(Members::Pane, f);
     }
     /// Visit the nodes with an `id`.
@@ -37,7 +38,9 @@ impl ReaderProjection {
             });
         }
     }
-    pub(crate) fn prior_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
+    /// Borrow a mounted row without cloning it. As in [`Self::with_resolved`],
+    /// keep snapshots alive and do not write to the session while reading.
+    pub fn with_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
         self.nodes.at(id.slot, |h| {
             let cur = self.nodes.read_row(h);
             (cur.id == id).then(|| read(&cur))
@@ -215,10 +218,7 @@ impl ReaderProjection {
         } else {
             *self.numbers.get(number.into())?
         };
-        self.nodes.at(id.slot, |h| {
-            let row = self.nodes.read_row(h);
-            (row.id == id).then(|| read(&row))
-        })?
+        self.with_row(id, read)
     }
     pub fn node_at(&self, index: u32) -> Option<TextNode> {
         self.nodes.select(index)

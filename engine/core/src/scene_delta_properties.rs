@@ -166,6 +166,11 @@ impl Properties {
     pub fn heading_level(&self) -> Option<u32> {
         self.0.as_ref()?.read(|f| f.own()?.level)
     }
+    /// The visit named by this row, if its navigation key is a number.
+    pub fn navigation_key(&self) -> Option<u64> {
+        self.with_string(StringProperty::NavigationKey, str::parse)?
+            .ok()
+    }
     pub fn navigation_mode(text: &str) -> Result<u32, CoreFault> {
         match text {
             "auto" => Ok(0),
@@ -882,10 +887,7 @@ impl Turn<'_> {
             .reader
             .for_each_pane(&mut |node: &super::TextNode| {
                 if node.properties.flag(column) == Some(true) {
-                    if let Some(Ok(id)) = node
-                        .properties
-                        .with_string(StringProperty::NavigationKey, str::parse)
-                    {
+                    if let Some(id) = node.properties.navigation_key() {
                         visit(id);
                     }
                 }
@@ -918,10 +920,7 @@ impl Turn<'_> {
         };
         let mut outlets = BTreeSet::<SlotId>::new();
         let mut read = |node: &super::TextNode| {
-            if let Some(Ok(visit)) = node
-                .properties
-                .with_string(StringProperty::NavigationKey, str::parse::<u64>)
-            {
+            if let Some(visit) = node.properties.navigation_key() {
                 keyed.insert(node.id, visit);
             }
             if node.properties.has_string(StringProperty::NavigationBack) {
@@ -947,7 +946,7 @@ impl Turn<'_> {
                 PropertyWrite::String(StringProperty::NavigationKey, Some(_)),
             ) = write
             {
-                reader.prior_row(*id, &mut read);
+                reader.with_row(*id, &mut read);
             }
         }
         for write in &self.session.scratch.writes {

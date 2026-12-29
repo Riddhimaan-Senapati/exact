@@ -106,6 +106,28 @@ fn history_refuses_stale_or_foreign_traversals_and_checks_each_departing_visit()
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn back_before_publication_skips_other_pages_contents() {
+    let reads = |n| {
+        let source = HISTORY
+            .replace("main width", "main navigationKey=`${top(nav).id}` width")
+            .replace("button press=show", r#"button id="back" press=show"#)
+            .replace(
+                r#"text "Detail screen""#,
+                &format!("for i in range({n}) key=i:\n              text \"Detail screen\""),
+            );
+        let mut h = Host::new(&contract::compile(&source).unwrap());
+        h.engine.open("/").unwrap();
+        push_history(&mut h.engine);
+        let core = h.engine.session.as_ref().unwrap().core();
+        let before = core.counters().reader_row_reads;
+        assert!(h.engine.find_active_back_guard().is_some());
+        core.counters().reader_row_reads - before
+    };
+    assert_eq!(reads(1), reads(128));
+}
+
 #[test]
 fn history_obeys_back_controls_shared_by_the_outlet() {
     for disabled in [true, false] {

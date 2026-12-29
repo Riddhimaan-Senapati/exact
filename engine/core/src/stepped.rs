@@ -272,7 +272,7 @@ impl CoreSession {
                 extended = self.scene.reader.extended(id);
             }
         }
-        let same = self.scene.reader.prior_row(id, |prior| {
+        let same = self.scene.reader.with_row(id, |prior| {
             new.as_mut().is_some_and(|node| {
                 if !changed {
                     node.layout = prior.layout;
