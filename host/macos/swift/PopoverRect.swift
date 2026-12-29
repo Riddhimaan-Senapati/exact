@@ -73,15 +73,22 @@ private final class MacRectAnchor: NSObject {
     return true
   }
 
-  func watch() {
+  func watch(editingEnded: Bool = false) {
     guard let source else { return }
-    let editor = isRange ? macPopoverEditor(source) : nil
-    if let editor {
+    if isRange, let field = source as? NSTextField {
+      for event in [
+        NSControl.textDidBeginEditingNotification, NSControl.textDidEndEditingNotification,
+      ] {
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(editingChanged), name: event, object: field)
+      }
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(move), name: NSControl.textDidChangeNotification, object: field)
+    } else if isRange, let editor = macPopoverEditor(source) {
       NotificationCenter.default.addObserver(
         self, selector: #selector(move), name: NSText.didChangeNotification, object: editor)
-      NotificationCenter.default.addObserver(
-        self, selector: #selector(move), name: NSText.didEndEditingNotification, object: editor)
     }
+    let editor = isRange && !editingEnded ? macPopoverEditor(source) : nil
     for view in sequence(first: editor as NSView? ?? source, next: \.superview) {
       if let reset = MacRectNotifications.enable(view) { restore.append(reset) }
       for event in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
@@ -89,6 +96,12 @@ private final class MacRectAnchor: NSObject {
           self, selector: #selector(move), name: event, object: view)
       }
     }
+  }
+
+  @objc private func editingChanged(_ event: Notification) {
+    stop()
+    watch(editingEnded: event.name == NSControl.textDidEndEditingNotification)
+    move()
   }
 
   deinit { stop() }

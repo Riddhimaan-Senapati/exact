@@ -9,8 +9,8 @@ func macTextSegments(
     let end = content.location(start, offsetBy: range.length),
     var span = NSTextRange(location: start, end: end)
   else { return [] }
-  // A shared field editor can report an empty viewport after its control scrolls back.
-  if firstVisible && editor.isFieldEditor {
+  // Scrolling or reflow can move the range into view before the viewport catches up.
+  if firstVisible {
     layout.ensureLayout(for: span)
   } else if let viewport = layout.textViewportLayoutController.viewportRange,
     !viewport.contains(span)

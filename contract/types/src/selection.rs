@@ -868,9 +868,17 @@ pub(super) fn popover_args(
                     [] => true,
                     [Expr::NamedArg(a, start, _), Expr::NamedArg(b, end, _)]
                         if name == "showPopover"
-                            && a == "selectionStart"
-                            && b == "selectionEnd" =>
+                            && matches!(
+                                (a.as_str(), b.as_str()),
+                                ("selectionStart", "selectionEnd")
+                                    | ("selectionEnd", "selectionStart")
+                            ) =>
                     {
+                        let (start, end) = if a == "selectionStart" {
+                            (start, end)
+                        } else {
+                            (end, start)
+                        };
                         let offset = |e: &Expr| match e {
                             Expr::Number(n, _) => {
                                 n.fract() == 0. && (0.0..=u32::MAX as f64).contains(n)

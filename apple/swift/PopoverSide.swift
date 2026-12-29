@@ -48,7 +48,10 @@ class AnchoredPanel: DialogHost.ContentController {
     if isBeingDismissed || presentingViewController == nil { stop() }
   }
 
+  func reposition() { place?(preferredContentSize) }
+
   func stop() {
+    watchPopoverEdits(self, nil)
     observations.removeAll()
     place = nil
   }
@@ -81,11 +84,9 @@ class AnchoredPanel: DialogHost.ContentController {
         popover.sourceItem = anchor
       }
     }
-    place?(preferredContentSize)
-    let moved = { [weak self] in
-      guard let self else { return }
-      self.place?(self.preferredContentSize)
-    }
+    watchPopoverEdits(self, anchor)
+    reposition()
+    let moved = { [weak self] in self?.reposition() }
     observations.append(container.observe(\.safeAreaInsets) { _, _ in moved() })
     for view in sequence(first: anchor, next: \.superview) {
       observations.append(view.layer.observe(\.bounds) { _, _ in moved() })
@@ -119,3 +120,5 @@ class AnchoredPanel: DialogHost.ContentController {
   -> Bool
 { false }
 @MainActor @inline(__always) private func followNamedBox(_: some AnchoredPanel) {}
+
+@MainActor @inline(__always) private func watchPopoverEdits(_: some AnyObject, _: UIView?) {}

@@ -94,6 +94,25 @@ pub fn panel_commands(
     plan: &Plan,
     #[cfg(not(exact_core_product))] modals: bool,
 ) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+    collect_commands(
+        plan,
+        #[cfg(not(exact_core_product))]
+        modals,
+        false,
+    )
+}
+
+/// AppKit only needs to prove the identities of range anchors.
+#[cfg(not(exact_core_product))]
+pub fn range_commands(plan: &Plan) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+    collect_commands(plan, false, true)
+}
+
+fn collect_commands(
+    plan: &Plan,
+    #[cfg(not(exact_core_product))] modals: bool,
+    ranges_only: bool,
+) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
     let mut commands = alloc::vec::Vec::new();
     let candidate = |name: &str| matches!(name, "showPopover" | "togglePopover" | "hidePopover");
     #[cfg(not(exact_core_product))]
@@ -118,7 +137,7 @@ pub fn panel_commands(
                 Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone => {
                     joins.insert(ins.args[0] as usize);
                 }
-                Opcode::Command if candidate(word()) => {
+                Opcode::Command if (!ranges_only || ins.args[1] == 4) && candidate(word()) => {
                     #[cfg(not(exact_core_product))]
                     if modals && args[1].is_none() {
                         continue;

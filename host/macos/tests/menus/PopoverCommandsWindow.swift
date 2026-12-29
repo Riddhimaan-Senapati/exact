@@ -220,6 +220,40 @@ extension ExactMacAppDelegate {
     host.views[sentence] = NSScrollView()
     followAppNamedBoxes(host, host.snapshot!)
     precondition(readingPanel() == nil)
+    area.string = String(repeating: "abc def ghi\n", count: 300)
+    area.scrollToEndOfDocument(nil)
+    window.layoutIfNeeded()
+    area.textLayoutManager!.textViewportLayoutController.layoutViewport()
+    scroll.contentView.scroll(to: .zero)
+    let range = CGRect(x: 5, y: 7, width: -CGFloat.infinity, height: 0)
+    precondition(macPopoverFragment(scroll, range, surface) != nil)
+
+    let field = NSTextField(string: "iiiiiAB")
+    let other = NSTextField(string: "other")
+    for (index, control) in [field, other].enumerated() {
+      control.frame = CGRect(x: 20, y: 150 + 40 * index, width: 160, height: 32)
+      host.addSubview(control)
+    }
+    host.views[sentence] = field
+    precondition(window.makeFirstResponder(other))
+    dialogs.applyDialogCommands([
+      MacDialogCommand(
+        target: reading, action: 4, generation: scene.node(reading)!.generation,
+        source: sentence, sourceGeneration: scene.node(sentence)!.generation, sourceRect: range)
+    ])
+    let idle = readingPanel()!.frame.minX
+    precondition(window.makeFirstResponder(field))
+    let shared = field.currentEditor() as! NSTextView
+    let all = NSRange(location: 0, length: 7)
+    shared.insertText("WWWWWAB", replacementRange: all)
+    precondition(readingPanel()!.frame.minX > idle)
+    precondition(window.makeFirstResponder(other))
+    precondition(other.currentEditor() === shared)
+    shared.insertText("x", replacementRange: NSRange(location: 0, length: 5))
+    precondition(readingPanel() != nil)
+    precondition(window.makeFirstResponder(field))
+    shared.insertText("x", replacementRange: all)
+    precondition(readingPanel() == nil)
     host.views[sentence] = scroll
     window.resignKey()
     precondition(menu() == nil)

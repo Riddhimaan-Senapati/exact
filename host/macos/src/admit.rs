@@ -250,20 +250,13 @@ pub(super) fn plan_refusals(
 
     let mut refusals = std::collections::BTreeMap::new();
     if exact_core_plan::native_tables::popover_range(plan) {
-        use exact_apple_stamp::popovers::{plain_editor, single_constant_word};
-        let valid =
-            exact_core_plan::native_tables::panel_commands(plan, false).is_some_and(|commands| {
-                commands.into_iter().filter(|c| c.range).all(|c| {
-                    let mut editors = plan.nodes.iter().filter(|node| {
-                        last_prop(plan, node, PropId::Id)
-                            .and_then(|id| single_constant_word(plan, &id))
-                            .as_deref()
-                            == c.source
-                    });
-                    editors.next().is_some_and(|node| plain_editor(plan, &node))
-                        && editors.next().is_none()
-                })
-            });
+        use exact_apple_stamp::popovers::unique_range_source;
+        let valid = exact_core_plan::native_tables::range_commands(plan).is_some_and(|commands| {
+            commands.into_iter().all(|c| {
+                c.source
+                    .is_some_and(|source| source != c.target && unique_range_source(plan, source))
+            })
+        });
         if !valid {
             let key = "command.showPopover";
             refusals.insert(key.to_owned(), keyed(key, "For selectionStart and selectionEnd on showPopover, give a plain text input or textarea a unique constant id and name it as source. Otherwise omit both offsets."));

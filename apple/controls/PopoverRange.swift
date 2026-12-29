@@ -16,8 +16,29 @@ import UIKit
     let range = input.textRange(from: first, to: last)
   else { return nil }
   for part in input.selectionRects(for: range) {
-    let clip = part.rect.intersection(view.bounds)
+    guard !part.rect.isEmpty else { continue }
+    let local = view.convert(part.rect, from: input.textInputView)
+    let clip = local.intersection(view.bounds)
     if let visible = DialogHost.visibleRect(clip, of: view, in: window) { return visible.0 }
   }
   return nil
+}
+
+extension AnchoredPanel {
+  @objc fileprivate func editedRangeSource() { reposition() }
+}
+
+@MainActor func watchPopoverEdits(_ panel: AnchoredPanel, _ view: UIView?) {
+  let center = NotificationCenter.default
+  guard let view else {
+    center.removeObserver(panel, name: UITextView.textDidChangeNotification, object: nil)
+    center.removeObserver(panel, name: UITextField.textDidChangeNotification, object: nil)
+    return
+  }
+  guard (panel.opener as? RectOpener)?.isRange == true else { return }
+  let event =
+    view is UITextView
+    ? UITextView.textDidChangeNotification : UITextField.textDidChangeNotification
+  center.addObserver(
+    panel, selector: #selector(AnchoredPanel.editedRangeSource), name: event, object: view)
 }

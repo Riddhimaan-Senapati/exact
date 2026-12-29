@@ -120,6 +120,55 @@
   guard await require("selection retired", { !dialogs.stands(2) && !dialogs.moving }) else {
     return
   }
+  sentence.contentOffset = .zero
+  let input = UITextField(frame: sentence.frame)
+  host.addSubview(input)
+  for source in [sentence as UIView, input] {
+    host.views[name] = source
+    input.text = "iiiiiAB"
+    dialogs.show(2, animated: false, fromRect: rectOpener(pageTarget, selection))
+    guard let pop = dialogs.controllers[2]?.popoverPresentationController,
+      await require("edit panel", { dialogs.stands(2) && !dialogs.moving })
+    else { return }
+    let original = pop.sourceRect
+    func edit(_ text: String) {
+      if source === input {
+        input.text = text
+        NotificationCenter.default.post(name: UITextField.textDidChangeNotification, object: input)
+      } else {
+        sentence.text = text
+        NotificationCenter.default.post(
+          name: UITextView.textDidChangeNotification, object: sentence)
+      }
+    }
+    edit("WWWWWAB")
+    check(
+      pop.sourceRect.minX > original.minX, source === input ? "edit moved field" : "edit moved area"
+    )
+    edit("short")
+    guard await require("edit retired", { !dialogs.stands(2) && !dialogs.moving }) else { return }
+  }
+  input.text = ""
+  check(input.becomeFirstResponder(), "scroll field")
+  input.insertText(String(repeating: "W", count: 40))
+  input.layoutIfNeeded()
+  let last = input.position(from: input.endOfDocument, offset: -2)!
+  let tail = input.textRange(from: last, to: input.endOfDocument)!
+  func tailRect() -> CGRect { input.convert(input.firstRect(for: tail), from: input.textInputView) }
+  guard
+    await require(
+      "field scroll", { input.bounds.contains(tailRect()) && tailRect().midX > input.bounds.midX })
+  else { return }
+  let local = tailRect()
+  let target = CGRect(x: 38, y: 40, width: -CGFloat.infinity, height: 0)
+  let fragment = popoverFragment(target, input, window)
+  frames.append(
+    "field raw \(input.firstRect(for: tail)) local \(local) fragment \(String(describing: fragment))"
+  )
+  check(
+    local.midX > input.bounds.midX
+      && fragment == input.convert(local.intersection(input.bounds), to: window), "scrolled field")
+  input.removeFromSuperview()
   sentence.removeFromSuperview()
   host.views[name] = page
   let word = CGRect(x: 20, y: 32, width: 64, height: 18)

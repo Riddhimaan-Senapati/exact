@@ -75,3 +75,27 @@ fn invoker_toggle_and_imperative_delivery_link_independently() {
         assert_eq!(selected.toggle_events, !event.is_empty());
     }
 }
+
+#[test]
+fn range_admission_ignores_other_targets() {
+    let app = tempfile::tempdir().unwrap();
+    let mixed = APP.replace("showPopover(\"search\")", "showPopover(focusPair)");
+    exact_macos::admit_plan(&contract::compile(&mixed).unwrap(), app.path(), false).unwrap();
+}
+
+#[test]
+fn range_admission_refuses_an_ambiguous_source() {
+    let app = tempfile::tempdir().unwrap();
+    for source in [
+        APP.replace(r#"showPopover("reading""#, r#"showPopover("sentence""#),
+        APP.replace("button \"Reading\"", "button \"Reading\" id=focusPair"),
+        APP.replace(
+            "button \"Reading\"",
+            r#"button "Reading" id=(mirrored ? "sentence" : "other")"#,
+        ),
+    ] {
+        let plan = contract::compile(&source).unwrap();
+        let errors = exact_macos::admit_plan(&plan, app.path(), false).unwrap_err();
+        assert!(errors.iter().any(|r| r.message.contains("selectionStart")));
+    }
+}

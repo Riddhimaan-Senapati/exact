@@ -1406,7 +1406,7 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
         seed_apps.push((tag, expected, prod?));
     }
 
-    let sim = create_ephemeral_simulator(&format!("s-popover-range-{pid}"), pad)?
+    let sim = create_ephemeral_simulator(&format!("dialog-lifecycle-{pid}"), pad)?
         .ok_or("no available iOS simulator runtime")?;
     let run_one =
         |prod: &exact_apple_tool::build::Product| -> exact_apple_tool::Result<Vec<String>> {

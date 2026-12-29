@@ -68,8 +68,16 @@ pub fn placement_seeds(read: impl Fn(&str) -> String) -> Vec<(&'static str, Seed
     let fragments = read(range);
     let ranges = [
         (
+            "fieldEdit",
+            fragments.replace(
+                ": UITextField.textDidChangeNotification",
+                ": UITextView.textDidChangeNotification",
+            ),
+            "edit moved field",
+        ),
+        (
             "editor",
-            fragments.replace("part.rect.intersection(view.bounds)", "view.bounds"),
+            fragments.replace("local.intersection(view.bounds)", "view.bounds"),
             "second occurrence",
         ),
         (

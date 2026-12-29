@@ -1204,6 +1204,26 @@ pub fn has_panel(plan: &Plan) -> bool {
     panel_nodes(plan).is_some_and(|nodes| !nodes.is_empty())
 }
 
+pub fn unique_range_source(plan: &Plan, source: &str) -> bool {
+    let mut found = false;
+    for node in plan.nodes.iter() {
+        let Some(id) = last_prop(plan, &node, PropId::Id) else {
+            continue;
+        };
+        if single_constant_word(plan, &id).as_deref() == Some(source) {
+            if found || !plain_editor(plan, &node) {
+                return false;
+            }
+            found = true;
+        } else if !all_closed_words(plan, &id, |word| word != source)
+            && pattern_may_match(&open_id_pattern(plan, &id), source)
+        {
+            return false;
+        }
+    }
+    found
+}
+
 pub fn plain_editor(plan: &Plan, node: &NodesRow) -> bool {
     exact_core_plan::hears_paste(plan, node)
         && last_prop(plan, node, PropId::Atoms).is_none()
