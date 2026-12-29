@@ -132,6 +132,7 @@ helpers! {
     ListSteps => include_str!("list-steps.js"),
     // Maps or filters a list in an action that counts its steps. `s` is the action's `$step`.
     ActionEach => "function $ae(s,a,f,g){const r=[];for(let i=0;i<a.length;i++){s(1);const v=g(a[i],i);if(f&&!v)continue;r.push(f?a[i]:v)}return r}",
+    ActionAppend => "function $ap(s,a,b){s(a.length+1);if(!a.length)return b;a.push(b[0]);return a}",
     // A component call appends its step to the parent's key, a JSON array. The first step has no comma.
     UseKey => "function $uk(k,u){return(k?.length>2?k.slice(0,-1)+',':'[')+'[\"u\",'+u+']]'}",
     // Adding a day to a positive remainder can round a fractional offset up to the next minute.

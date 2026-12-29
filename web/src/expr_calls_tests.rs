@@ -794,7 +794,8 @@ fn counted_actions_share_one_list_loop_and_keep_their_own_budgets() {
     let page = crate::expr_tests::build(source).unwrap();
     assert_eq!(page.matches("function $ae(").count(), 1);
     assert_eq!(page.matches("$ae($step,").count(), 3);
-    assert_eq!(page.matches("a.push(b[0])").count(), 1);
+    assert_eq!(page.matches("function $ap(").count(), 1);
+    assert_eq!(page.matches("$ap($step,").count(), 1);
 
     let compiled = contract::compile(source).unwrap();
     let plan = Plan::new(&compiled);

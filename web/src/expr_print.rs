@@ -610,7 +610,8 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
         Sum => "$step(a.length);return a.reduce((s,x)=>s+x,0)",
         Concat if !page && args[0].fresh == Some(FreshList::Each)
             && args[1].fresh == Some(FreshList::One) => {
-            "$step(a.length+1);if(!a.length)return b;a.push(b[0]);return a"
+            Helper::ActionAppend.require(plan);
+            return Ok(entry(format!("$ap($step,{},{})", args[0].js, args[1].js), false));
         }
         Concat => "$step(a.length+b.length);return a.concat(b)",
         Flat => "$step(a.length);for(const list of a)$step(list.length);return a.flat()",
