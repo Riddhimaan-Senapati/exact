@@ -23,7 +23,9 @@ pub(super) fn attached_end(ctx: &StepContext<'_>, frag: &Fragment) -> Option<(Fr
     let natural = style.size[1] == LengthValue::Auto
         && style.min_size[1] == LengthValue::Auto
         && style.aspect_ratio.is_none();
-    (natural || end == frag.padding.bottom + frag.border.bottom).then_some((id, end.max(Z)))
+    // Overflow can occupy some or all of an ancestor's trailing edge.
+    // Keep the signed distance until the whole path has been measured.
+    (natural || end <= frag.padding.bottom + frag.border.bottom).then_some((id, end))
 }
 
 /// The break property a box carries at its block-start (`side` 0) or

@@ -587,6 +587,37 @@ fn size_containment_keeps_only_the_outer_edges_on_each_piece() {
 }
 
 #[test]
+fn size_containment_overflow_can_share_space_with_an_outer_edge() {
+    for (height, maximum, padding, expected) in [
+        (None, LengthValue::Px(50.), 20., 80),
+        (None, LengthValue::Px(50.), 40., 90),
+        (Some(50.), LengthValue::Auto, 40., 90),
+        (Some(0.), LengthValue::Auto, 40., 80),
+        (Some(81.), LengthValue::Auto, 40., 80),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut outer = block(None);
+        outer.padding[2] = LengthValue::Px(padding);
+        let parent = tree.insert(Some(root), outer);
+        let mut inner = block(height);
+        inner.max_size[1] = maximum;
+        let inner = tree.insert(Some(parent), inner);
+        let mut child = block(Some(80.));
+        child.size_containment_mut();
+        tree.insert(Some(inner), child);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            job.arena().get(id).size.height.raw(),
+            expected * 64,
+            "{height:?} {maximum:?} {padding}"
+        );
+    }
+}
+
+#[test]
 fn size_containment_keeps_in_flow_margins_but_not_the_wrappers_free_space() {
     for (height, min_height, expected) in [
         (None, LengthValue::Auto, 70),

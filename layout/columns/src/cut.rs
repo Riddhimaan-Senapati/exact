@@ -611,8 +611,13 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let [lead, trail] = kept
                     .filter(|_| style.size_containment().is_some())
                     .unwrap_or([Z; 2]);
-                self.tallest = self.tallest.max(lead.max(Z) + child.size.height + trail);
-            } else if child_bottom > self.start {
+                self.tallest = self
+                    .tallest
+                    .max(lead.max(Z) + child.size.height + trail.max(Z));
+            } else if child_bottom > self.start
+                || (kept.is_some()
+                    && child_top + child.overflow.y + child.overflow.height > self.start)
+            {
                 // Balancing takes a box that avoids breaks inside for one
                 // that has none.
                 if style.column_style().avoid_inside {
