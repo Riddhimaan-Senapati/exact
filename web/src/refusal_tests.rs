@@ -118,6 +118,12 @@ component Mark(name: string):
     let site = crate::prepare(&request).unwrap();
     let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
     assert!(!html.contains("$symbols"), "{html}");
+    // A symbol assigned in the action requires the table on its own.
+    let action = source.replace(r#"shown = "/b.svg""#, r#"shown = "symbol:more""#);
+    let compiled = contract::compile(&action).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    assert!(crate::projection::props::artwork::data_symbols(&plan));
+    assert_eq!(plan.facts.publication_work.image_data_checks.get(), 0);
 }
 
 #[test]

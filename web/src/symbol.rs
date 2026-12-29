@@ -52,6 +52,8 @@ impl Sources {
 
     /// Whether the image takes a name from data and not from a choice in its own source.
     fn in_data(plan: &Plan, node: &NodesRow, code: Code) -> bool {
+        #[cfg(test)]
+        crate::census::record_visit(&plan.facts.publication_work.image_data_checks);
         let mut found = Self {
             live: true,
             ..Self::default()
@@ -521,13 +523,13 @@ pub(crate) fn data_symbols(plan: &Plan) -> bool {
     }
     // Only code that names a symbol can require the page's table. Most
     // images read a URL or a template, so avoid proving all their choices.
-    let mut candidates = BTreeSet::new();
+    let mut candidates = BTreeMap::new();
     plan.each_code(&mut |body| {
         if exact_plan::bytecode::instructions(plan.code(body))
             .flatten()
             .any(|op| op.op == Opcode::Str && symbol(op.args[0] as usize))
         {
-            candidates.insert(body.offset);
+            candidates.insert(body.offset, Vec::new());
         }
     });
     for id in plan.component_uses.iter().flat_map(|site| site.args.iter()) {
@@ -539,20 +541,27 @@ pub(crate) fn data_symbols(plan: &Plan) -> bool {
             candidates.remove(&b.expr.offset);
         }
     }
+    if candidates.is_empty() {
+        return false;
+    }
     for (_, node) in plan.view_nodes() {
-        if candidates.is_empty() {
-            return false;
-        }
         if node.node_type != NodeType::Image as u8 {
             continue;
         }
         if let Some(b) = crate::plan::first_prop(plan, &node, PropId::ImageSource) {
-            if candidates.contains(&b.expr.offset) && !Sources::in_data(plan, &node, b.expr) {
-                candidates.remove(&b.expr.offset);
+            if let Some(sites) = candidates.get_mut(&b.expr.offset) {
+                sites.push((node, b.expr));
             }
         }
     }
-    !candidates.is_empty()
+    // An occurrence outside image sources already requires the table.
+    // Otherwise one closed use can account for a shared expression.
+    candidates.values().any(Vec::is_empty)
+        || candidates.values().any(|sites| {
+            sites
+                .iter()
+                .all(|(node, code)| Sources::in_data(plan, node, *code))
+        })
 }
 
 pub(super) fn live_source(

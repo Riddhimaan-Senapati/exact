@@ -31,6 +31,7 @@ pub(crate) fn record_visit(counter: &std::cell::Cell<usize>) {
 
 #[derive(Default)]
 pub(crate) struct PublicationWork {
+    pub(crate) image_data_checks: std::cell::Cell<usize>,
     pub(crate) asset_indexes: std::cell::Cell<usize>,
     pub(crate) location_checks: std::cell::Cell<usize>,
     pub(crate) rebuild_location_table: bool,
