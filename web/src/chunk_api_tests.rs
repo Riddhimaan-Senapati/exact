@@ -349,3 +349,45 @@ fn chunk_api_fits_its_source_ceiling() {
         "LLP 1191 S3 limits the chunk API to 180 lines, found {lines}"
     );
 }
+
+#[test]
+fn share_only_the_result_of_repeated_checked_choices() {
+    let marker = "p".repeat(HOIST_THRESHOLD_BYTES);
+    let choose = |test, temp, result| {
+        format!(
+            "if(l{test}==='go'){{var l{temp}=$concat('{marker}l1',l0,10000);\
+             var l{result}=l{temp};}}else{{var l{result}='stay';}}"
+        )
+    };
+    let a = choose(1, 2, 3);
+    let b = choose(4, 5, 6);
+    let emit = |extra: &str| {
+        let body = format!("var l0=s0,l1=s1,l4=s2;{a}{b}{extra}write(l3,l6);");
+        let mut view = crate::shapes::ViewFunctions::default();
+        let (_, _, action) = action_call(&body, &[], &mut view).unwrap();
+        view.take() + &action
+    };
+    let shared = emit("");
+    assert_eq!(shared.matches(&marker).count(), 1);
+    assert_eq!(emit("write(l2,l5);").matches(&marker).count(), 2);
+    assert_eq!(emit("l1=l4;").matches(&marker).count(), 2);
+    assert_eq!(emit("var l2=l5;").matches(&marker).count(), 2);
+    crate::tests::run_js(&format!(
+        r#"const long='{marker}l1';
+for (const s1 of ['go','stop']) for (const s2 of ['go','stop']) {{
+    let calls=0;
+    const $concat=(a,b)=>{{calls++; if(b==='bad') throw Error('refused');return a+b;}};
+    const replies=[];
+    const write=(...args)=>replies.push(...args);
+    const run=s0=>{{{shared}}};
+    run('ok');
+    const expect=[s1,s2].map(s=>s==='go'?long+'ok':'stay');
+    if(JSON.stringify(replies)!==JSON.stringify(expect))throw Error('wrong result');
+    if(calls!==[s1,s2].filter(s=>s==='go').length)throw Error('evaluation order');
+    if(calls){{
+        try{{run('bad');throw Error('expected failure')}}catch(e){{if(e.message!=='refused')throw e}}
+        if(replies.length!==2)throw Error('partial write');
+    }}
+}}"#
+    ));
+}

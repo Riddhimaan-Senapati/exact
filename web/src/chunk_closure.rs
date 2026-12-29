@@ -185,10 +185,12 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
 }
 
 /// Share large routed actions across state slots. Move only literal addresses
-/// and diagnostic labels to the caller. The values and writes stay in order.
+/// and diagnostic labels to the caller. Each repeated choice still runs at
+/// its original site, so checks and writes stay in order.
 pub(crate) fn action_call(
     body: &str,
     required: &[&str],
+    view: &mut crate::shapes::ViewFunctions,
 ) -> Result<(String, String, String), String> {
     use oxc_ast::ast::Argument;
     module(body, |semantic| {
@@ -223,10 +225,11 @@ pub(crate) fn action_call(
                     (1, Some(Argument::StringLiteral(s))) if s.value.contains('#') => s.span,
                     _ => continue,
                 };
-                sites.push((span.start as usize, span.end as usize));
+                sites.push((span.start as usize, span.end as usize, None));
             }
         }
 
+        share_choices(semantic, body, &mut sites, view);
         // Use first occurrence order so the same pattern shares one body. No other
         // generated name is a dollar and a digit, and a name this short rarely
         // costs a handler without a twin any bytes.
@@ -235,7 +238,13 @@ pub(crate) fn action_call(
         let mut slots = BTreeMap::new();
         let mut out = String::with_capacity(body.len());
         let mut from = 0;
-        for (start, end) in sites {
+        for (start, end, replacement) in sites {
+            if let Some(call) = replacement {
+                out.push_str(&body[from..start]);
+                out.push_str(&call);
+                from = end;
+                continue;
+            }
             let value = &body[start..end];
             if slots.len() >= 8 && !slots.contains_key(value) {
                 continue;
@@ -254,4 +263,190 @@ pub(crate) fn action_call(
         out.push_str(&body[from..]);
         (params.join(","), args.join(","), out)
     })
+}
+
+struct Choice {
+    params: String,
+    code: String,
+    result: String,
+    args: String,
+}
+
+/// A large value choice may occur in several arms of one action. Only share
+/// trees of checked expressions with a single result. Number the temporaries
+/// by first use so two copies need not use the same range of slots.
+fn choice(
+    semantic: &oxc_semantic::Semantic,
+    body: &str,
+    at: usize,
+    span: oxc_span::Span,
+) -> Option<Choice> {
+    use oxc_ast::ast::VariableDeclarationKind;
+    use std::fmt::Write;
+    let nodes = semantic.nodes();
+    let scope = semantic.scoping();
+    let mut names = BTreeMap::new();
+    let mut writes = BTreeSet::new();
+    let mut code = String::new();
+    let mut from = span.start as usize;
+    let mut skip = 0;
+    for node in nodes.iter().skip(at) {
+        let part = node.kind().span();
+        if !span.contains_inclusive(part) {
+            break;
+        }
+        if part.start < skip {
+            continue;
+        }
+        let id = match node.kind() {
+            AstKind::IfStatement(_)
+            | AstKind::BlockStatement(_)
+            | AstKind::VariableDeclarator(_)
+            | AstKind::ParenthesizedExpression(_)
+            | AstKind::ComputedMemberExpression(_)
+            | AstKind::StringLiteral(_)
+            | AstKind::NumericLiteral(_) => continue,
+            AstKind::BinaryExpression(b) if b.operator.is_equality() => continue,
+            AstKind::VariableDeclaration(d) if d.kind == VariableDeclarationKind::Var => continue,
+            AstKind::CallExpression(c) => {
+                let callee = c.callee.without_parentheses().span();
+                match callee.source_text(body) {
+                    "equal" | "$checkedText" | "$concat" => {}
+                    crate::routes::ENCODE_SEGMENT
+                        if scope
+                            .find_binding(node.scope_id(), "urlEncode".into())
+                            .is_none() =>
+                    {
+                        skip = callee.end;
+                    }
+                    _ => return None,
+                }
+                continue;
+            }
+            AstKind::BindingIdentifier(b) => {
+                let id = b.symbol_id.get()?;
+                writes.insert(id);
+                id
+            }
+            AstKind::IdentifierReference(r) => {
+                let binding = scope.get_reference(r.reference_id.get()?).symbol_id();
+                if binding.is_none()
+                    && matches!(r.name.as_str(), "equal" | "$concat" | "$checkedText")
+                {
+                    continue;
+                }
+                binding?
+            }
+            _ => return None,
+        };
+        scope
+            .symbol_name(id)
+            .strip_prefix('l')?
+            .parse::<usize>()
+            .ok()?;
+        let next = names.len();
+        let slot = names.entry(id).or_insert(next);
+        code.push_str(&body[from..part.start as usize]);
+        write!(code, "l{slot}").unwrap();
+        from = part.end as usize;
+    }
+    code.push_str(&body[from..span.end as usize]);
+    let mut output = None;
+    let mut params = Vec::new();
+    for (id, slot) in names {
+        // A var read is safe even when the branch using it is not taken.
+        if !scope.symbol_flags(id).is_function_scoped_declaration() || scope.symbol_is_mutated(id) {
+            return None;
+        }
+        if !writes.contains(&id) {
+            params.push((slot, scope.symbol_name(id)));
+            continue;
+        }
+        // No value on entry. Every other use except the result stays local.
+        if scope
+            .symbol_declarations(id)
+            .any(|n| !span.contains_inclusive(nodes.kind(n).span()))
+        {
+            return None;
+        }
+        if scope
+            .get_resolved_reference_ids(id)
+            .iter()
+            .any(|&r| !span.contains_inclusive(nodes.kind(scope.get_reference(r).node_id()).span()))
+            && output.replace((slot, scope.symbol_name(id))).is_some()
+        {
+            return None;
+        }
+    }
+    let (slot, result) = output?;
+    if params.len() > 32 {
+        return None;
+    }
+    params.sort_unstable();
+    let args = params.iter().map(|p| p.1).collect::<Vec<_>>().join(",");
+    let params = params
+        .iter()
+        .map(|p| format!("l{}", p.0))
+        .collect::<Vec<_>>()
+        .join(",");
+    write!(code, "return l{slot};").unwrap();
+    Some(Choice {
+        params,
+        code,
+        result: result.to_owned(),
+        args,
+    })
+}
+
+fn share_choices(
+    semantic: &oxc_semantic::Semantic,
+    body: &str,
+    edits: &mut Vec<(usize, usize, Option<String>)>,
+    view: &mut crate::shapes::ViewFunctions,
+) {
+    let mut copies = BTreeMap::<_, Vec<_>>::new();
+    if body.len() < 2 * super::HOIST_THRESHOLD_BYTES {
+        return;
+    }
+    let mut end = 0;
+    for (at, node) in semantic.nodes().iter().enumerate() {
+        let AstKind::IfStatement(branch) = node.kind() else {
+            continue;
+        };
+        let span = branch.span;
+        if span.start < end || (span.size() as usize) < super::HOIST_THRESHOLD_BYTES {
+            continue;
+        }
+        // Function-scoped locals can carry values between iterations.
+        if semantic
+            .nodes()
+            .ancestor_kinds(node.id())
+            .any(|k| k.is_iteration_statement())
+        {
+            continue;
+        }
+        if let Some(Choice {
+            params,
+            code,
+            result,
+            args,
+        }) = choice(semantic, body, at, span)
+        {
+            copies
+                .entry((params, code))
+                .or_default()
+                .push((span, result, args));
+            end = span.end;
+        }
+    }
+    for ((params, code), sites) in copies {
+        if sites.len() < 2 {
+            continue;
+        }
+        let name = view.declare(&params, &code);
+        for (span, result, args) in sites {
+            let call = format!("var {result}={name}({args});");
+            edits.push((span.start as usize, span.end as usize, Some(call)));
+        }
+    }
 }

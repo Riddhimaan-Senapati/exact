@@ -793,6 +793,8 @@ fn query_param(entry: &str, name: &str) -> String {
     format!("((u,k)=>new URLSearchParams(u.split('#',1)[0].replace(/^[^?]*/,'')).get(k)??'')({entry}[2],{name})")
 }
 
+pub(crate) const ENCODE_SEGMENT: &str = "(v)=>{if(!v||v==='.'||v==='..'||/[\\/\\\\\\0]/.test(v))throw Error('PathParameter: Use a path segment without separators or NUL');return urlEncode(v)}";
+
 pub(crate) fn call(
     plan: &Plan,
     f: exact_plan::Stdlib,
@@ -805,7 +807,7 @@ pub(crate) fn call(
     Ok(match f {
         EncodeRouteSegment => {
             plan.facts.route_encode.set(true);
-            format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\\\0]/.test(v))throw Error('PathParameter: Use a path segment without separators or NUL');return urlEncode(v)}})({first})")
+            format!("({ENCODE_SEGMENT})({first})")
         }
         Select => format!("{}('select',{first},{})", step(), arg(1)?),
         Back => format!("{}('back',{first},'')", step()),

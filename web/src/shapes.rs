@@ -139,7 +139,7 @@ impl ViewFunctions {
         }
         let names = action_names(plan, scope, action);
         let required: Vec<_> = names.iter().map(String::as_str).collect();
-        let (params, args, body) = crate::chunk_api::action_call(&body, &required)?;
+        let (params, args, body) = crate::chunk_api::action_call(&body, &required, self)?;
         Ok(format!("{}({args});", self.declare(&params, &body)))
     }
 
