@@ -1277,8 +1277,15 @@ during lowering, whether labels repeat or are distinct.
 
 The mounted argument cache holds at most 256 spans and 4,096 lowered
 steps. Evict the oldest spans first. A body larger than the step limit
-runs without displacing cached bodies. A direct load can select a record
-field using the evaluator’s field check and byte offset. Compare resource
+runs without displacing cached bodies. A session keeps the two most
+recent large actions separately, up to 98,304 steps together. Drop
+the older action if the pair would exceed that limit. An action that
+exceeds the limit on its own runs without replacing either entry.
+The cache holds code only. Each event reads the current arguments
+and state (`alternating_large_actions_lower_once_and_read_the_current_state`).
+
+A direct load can select a record field using the evaluator’s field
+check and byte offset. Compare resource
 loads and their status reads with the evaluator in
 `direct_field_and_resource_ops_match_evaluator_without_growing_exec_body`.
 

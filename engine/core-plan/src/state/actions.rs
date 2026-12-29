@@ -1,5 +1,7 @@
 //! Evaluate an action against the committed snapshot and stage its intents together.
 use super::*;
+use alloc::rc::Rc;
+use exact_plan::Code;
 
 /// Contract MouseEvent fields in declaration order. A non-pointer press uses zeroes.
 pub fn mouse_record(flags: u8, x: f64, y: f64, detail: f64, offset: [f64; 2]) -> Value {
@@ -248,14 +250,45 @@ impl<'a> Call<'a> {
     }
 }
 
+pub(super) type LargeActions = core::cell::RefCell<Vec<(Code, Rc<[Step]>)>>;
+
+impl State {
+    fn action_steps(&self, plan: &Plan, body: Code) -> Result<Rc<[Step]>, String> {
+        use exact_core_regions::mounted::BODY_CACHE_STEP_LIMIT;
+        const LIMIT: usize = 96 * 1024;
+        // Even the shortest instruction occupies one byte.
+        if body.len as usize <= BODY_CACHE_STEP_LIMIT {
+            return self.bodies.resolve(plan, body);
+        }
+        // A key can run a window handler and then a field handler. Keep
+        // both without evicting the small expressions their views read.
+        let mut recent = self.large_actions.borrow_mut();
+        if let Some(index) = recent.iter().position(|(key, _)| *key == body) {
+            recent[..=index].reverse();
+            return Ok(recent[0].1.clone());
+        }
+        let steps = self.bodies.resolve(plan, body)?;
+        if (BODY_CACHE_STEP_LIMIT + 1..=LIMIT).contains(&steps.len()) {
+            recent.truncate(1);
+            if recent
+                .first()
+                .is_some_and(|(_, last)| last.len() + steps.len() > LIMIT)
+            {
+                recent.clear();
+            }
+            recent.insert(0, (body, steps.clone()));
+        }
+        Ok(steps)
+    }
+}
+
 impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
     pub(super) fn evaluate(&mut self, plan: &'a Plan, input: Call<'a>) -> Result<(), ActionError> {
         let Call(id, params) = input;
         let state = self.state;
         let row = plan.action(id);
         let body = state
-            .bodies
-            .resolve(plan, row.body)
+            .action_steps(plan, row.body)
             .map_err(|_| ActionError::Trap(Trap::Malformed { pc: 0 }))?;
         self.params = params;
         self.allowed = Some((plan, row.writes));

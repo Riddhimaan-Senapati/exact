@@ -53,3 +53,41 @@ fn a_cached_argument_reads_the_current_slot_on_every_press() {
         assert_eq!(s.slot(SlotsId(0)), Some(&Value::Number(expected)));
     }
 }
+
+#[test]
+fn alternating_large_actions_lower_once_and_read_the_current_state() {
+    use exact_plan::{ActionsId, Opcode};
+    use std::cell::Cell;
+
+    let mut plan = contract::compile(SOURCE).unwrap();
+    for action in &mut plan.actions {
+        let code = plan.code.to_mut();
+        let start = action.body.offset as usize;
+        let offset = code.len();
+        for _ in 0..2048 {
+            code.extend([Opcode::Unit as u8, Opcode::Pop as u8]);
+        }
+        code.extend_from_within(start..start + action.body.len as usize);
+        action.body.offset = offset as u32;
+        action.body.len += 4096;
+    }
+    thread_local!(static LOWERS: Cell<usize> = const { Cell::new(0) });
+    let mut links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web);
+    links.body.lower = |wire| {
+        if wire.len() > 4096 {
+            LOWERS.set(LOWERS.get() + 1);
+        }
+        exact_core_eval::lower(wire)
+    };
+    let mut session =
+        exact_core_plan::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    let go = session.target("go").unwrap();
+    LOWERS.set(0);
+    for expected in [2., 202., 202.] {
+        session.dispatch(go, EventKind::Press, None).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(expected)));
+        session.action(ActionsId(1), &[]).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(100.)));
+    }
+    assert_eq!(LOWERS.get(), 2);
+}
