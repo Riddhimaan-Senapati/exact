@@ -153,6 +153,16 @@ Protected system windows can still cover the panel. The `route_panels`
 check sends a key press and release with the main window hidden, samples
 the capsule and its corners, then dismisses a second panel on a timer.
 
+The [panel example](../host/macos/tests/package/modules/desktop-window/README.md)
+keeps placement in the provider. An edge centers the outer frame on that
+side of the display’s visible frame. A corner applies the inset to both
+sides. Start on the owning window’s screen when available. A change in
+size, chrome or work area reapplies the anchor by display ID. If that
+display disappears, track the primary display from then on. A drag
+releases placement until the request changes so route updates preserve
+the drop position. `route_panels` checks a 12-point right inset as the
+width changes from 200 to 300 points and back.
+
 The macOS CLI checks the SDK in `DEVELOPER_DIR`, then the selected developer directory
 when no override is set. An explicit selection takes precedence over the default Xcode bundle.
 The iOS readiness check and the Mac development snapshot follow the same rule.
@@ -284,7 +294,7 @@ client writes after the app stops reading.
 
 `host.macos.mcpHttp` lets the store open an
 [HTTP listener](1213.002-progressive-stdio-mcp-operation-bridge.rfc.md#local-clients-over-http)
-at the URL it names. The build requires a store and adds nothing to the app.
+at the URL it names. The build requires a store. A Mac App Store build grants the listener incoming network access without adding the MCP relay.
 Check with `cargo test -p exact-macos --lib mcp_relay`. This covers
 ordinary Mac apps. A team-signed App Sandbox build remains unverified.
 
@@ -2194,6 +2204,8 @@ A burst of scripted reveals inside the quiet range reports the final offset once
 When a selected local provider has the app’s `signin.apple` grant, or the app calls `@exact/passkeys` (LLP 1133.011 D4), require a profile for signing. A signed release takes `--provisioning-profile` (LLP 1258.002 D3). For external signing use `--unsigned`. [Developer ID cannot authorize Sign in with Apple](https://developer.apple.com/help/account/reference/supported-capabilities-macos/).
 
 A selected provider with `device.cloudkit` or `device.icloud-documents` uses the same profile options. Write the selected entitlements of LLP 1172.008.003 using the named container or `iCloud.` followed by the Mac bundle ID. The build uses `app.id` unless `--bundle-id` overrides it. Request `Production` for a release and `Development` otherwise. The signer verifies and embeds the matching profile.
+
+The Mac App Store release enables App Sandbox and uses the container's Application Support directory. The plan and signature derive client and server network access independently, preserve device grants from selected providers and allow user-selected files for file inputs and document access. The Apple HTTP transport needs both network permissions because it opens a loopback listener for URLSession. Omit the MCP relay and refuse mapped helpers, child processes and direct updates. Check with `cargo test -p exact-macos --lib store_sandbox`.
 
 Replace or retire the generated entitlements plist only when its contents match the recorded digest. Never follow a symlink at either path. The build must generate the entitlements required by the selected providers.
 

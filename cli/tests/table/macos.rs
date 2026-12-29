@@ -107,6 +107,16 @@ component App:
             );
         }
     }
+    let (store, _) = run(
+        "exact build macos --release --plan --profile app-store",
+        files,
+    );
+    assert_eq!(store.result["state"], "blocked");
+    let blockers = store.result["blockers"].to_string();
+    assert!(
+        blockers.contains("--installer-identity") && !blockers.contains("--unsigned"),
+        "{blockers}"
+    );
     let (plan, _) = run("exact build macos --release --plan --sign-identity Example --provisioning-profile Probe.provisionprofile", files);
     assert_eq!(plan.result["state"], "prepared", "{plan:?}");
     assert!(plan.result["entitlements"]
@@ -441,7 +451,7 @@ fn check_says_what_each_host_leaves_out_of_a_backdrop() {
     ];
     for (host, line) in [
         ("linux", Some(6)),
-        ("windows", Some(6)),
+        ("windows", None),
         ("ios", Some(5)),
         ("macos", Some(5)),
         ("android", None),
