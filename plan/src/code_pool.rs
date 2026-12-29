@@ -358,9 +358,9 @@ impl<'a> CodeSlice<'a> {
         }
     }
 
-    /// Fast 64-bit word-at-a-time digest of the underlying bytecode bytes.
+    /// A lookup hint for bytecode caches. Compare the bytes before sharing a body.
     #[inline]
-    fn digest(&self) -> u64 {
+    pub fn digest(&self) -> u64 {
         let bytes = self.as_slice();
         let mut h = (bytes.len() as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
         let mut chunks = bytes.chunks_exact(8);
