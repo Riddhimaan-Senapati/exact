@@ -22,7 +22,7 @@ allocationChanges.observe(allocationRoot, {
 });
 
 function routeAllocation(node, row) {
-  const id = row.attrs?.['data-exact-visit'] ?? row.allocation;
+  const id = row.allocation ?? row.attrs?.['data-exact-visit'];
   if (id == null) {
     if (allocatedRoutes.has(node)) routeAllocationRemove(node);
     return;
@@ -34,7 +34,10 @@ function routeAllocation(node, row) {
 }
 
 function routeAllocationRemove(node) {
-  if (allocatedRoutes.delete(node)) allocationSize.unobserve(node);
+  for (const pane of allocatedRoutes.keys()) if (node.contains(pane)) {
+    allocatedRoutes.delete(pane);
+    allocationSize.unobserve(pane);
+  }
   scheduleAllocation();
 }
 

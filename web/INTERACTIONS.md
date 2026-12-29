@@ -151,9 +151,7 @@ Use this on live standalone pages with no canvas, declared worlds or account sig
 
 To let the browser measure visits, set `web_routes.report_visible_visits` to `true` in `app.json`. Read the record in your routed app.
 
-The page must have a pane for a visit. Use a named page in an `outlet` or
-an element with `navigationKey`. A URL router that only switches the text
-in its view gives the browser no pane to measure.
+The page must have a pane for a visit. Use a named page in an `outlet` or an element with `navigationKey`. A URL router that only switches the text in its view gives the browser no pane to measure.
 
 ```contract
 type Pane = { id: string, interactive: bool, width: number }
@@ -166,9 +164,7 @@ component PaneSizes:
 
 Leave the setting off if your host already supplies `exact.navigation`. When it is on, calls to `surfaceRecord` cannot replace or clear the browser’s measurement. Your host can still supply other records.
 
-Entries are in stack order. The width is the pane’s full width in CSS pixels. When a sheet opens, the pane behind it can still be visible and report its width while `interactive` is false.
-A `fullscreen` presentation starts a layer. Earlier visits are left out of
-the record until that layer closes, even if its background is transparent.
+Entries are in stack order. The width is the pane’s full width in CSS pixels. When a sheet opens, the pane behind it can still be visible and report its width while `interactive` is false. A `fullscreen` presentation starts a layer. Earlier visits are left out of the record until that layer closes, even if its background is transparent.
 
 The first measurement arrives after layout. Match its ID to the visit you want to measure. An entry marked `interactive` can still contain a disabled button.
 

@@ -1449,8 +1449,9 @@ export async function upload() {
   });
 }, 30000);
 
-async function openReadingRoom(app, browser, fixture, measured) {
+async function openReadingRoom(app, browser, fixture, measured, settings = {}) {
   const manifest = {
+    ...settings,
     app: {id: 'dev.example.placements', name: 'Reading desk'},
     modules: ['app-sources'],
     web_routes: {client_shell: true, ...(measured ? {report_visible_visits: true} : {})},
@@ -1552,4 +1553,28 @@ test('a chapter keeps its visit ID and its settings dialog can take a click', ()
     await page.mouse.click(x, y);
     await page.getByTestId('sheet-pane').waitFor({state: 'hidden'});
     await check({home: true});
+  }), 30000);
+
+test('a pane reports its visit whatever its key is, and a removed pane is no longer measured', () =>
+  withBrowserApp('pane-keys', async (app, browser) => {
+    const {page, check} = await openReadingRoom(app, browser, './support/pane-keys.contract', true,
+      {web_mounted_references: true});
+    await check({home: true});
+    await page.evaluate(() => {
+      globalThis.detachedPanes = 0;
+      const observe = IntersectionObserver.prototype.observe;
+      IntersectionObserver.prototype.observe = function (node) {
+        if (!node.isConnected) globalThis.detachedPanes++;
+        observe.call(this, node);
+      };
+    });
+    await page.getByTestId('tab-library').click();
+    await check({library: true});
+    await page.getByTestId('tab-home').click();
+    await check({home: true});
+    await page.getByTestId('open-detail').click();
+    await check({detail: true});
+    await page.getByTestId('open-sheet').click();
+    await check({detail: false, sheet: true});
+    expect(await page.evaluate(() => globalThis.detachedPanes)).toBe(0);
   }), 30000);

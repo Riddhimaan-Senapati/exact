@@ -622,21 +622,30 @@ impl<'a> NodeContext<'a> {
                             Some(id) => (id, "routeTop()[0]"),
                             None => (value.as_str(), outlet),
                         };
+                        let covered = format!("{key}!=={top}");
                         let report = plan.facts.worlds.reports_navigation();
-                        let visit_attribute = crate::routes::slide::names_page(plan, node_site)
+                        let names_visit = crate::routes::slide::names_page(plan, node_site)
                             || split::asks_over_loops(plan, node_site)
                                 && (!split || plan.route_splits.is_empty());
-                        if report || visit_attribute {
+                        if report || names_visit {
                             // The key can be another text than the visit's id, such as its URL.
-                            let entry = split::visit_entry(plan, scope, node.arm);
-                            let id = entry.map_or_else(|| key.into(), |item| format!("{item}[0]"));
-                            if visit_attribute {
-                                attrs.push(format!("'data-exact-visit':{id}"));
-                            } else {
+                            let entry = split::visit_entry(plan, scope, node.arm)
+                                .map(|item| format!("{item}[0]"));
+                            let marked = names_visit || split && !plan.route_splits.is_empty();
+                            if report && (entry.is_none() || !marked) {
+                                // Outside the stack's loop, the pane whose key is the outlet's
+                                // shows the top visit.
+                                let id = match &entry {
+                                    Some(id) => id.clone(),
+                                    None => format!("{covered}?{key}:routeTop()[0]"),
+                                };
                                 route_frame.push_str(&format!(",allocation:{id}"));
                             }
+                            if names_visit {
+                                let id = entry.as_deref().unwrap_or(key);
+                                attrs.push(format!("'data-exact-visit':{id}"));
+                            }
                         }
-                        let covered = format!("{key}!=={top}");
                         inert = format!(",inert:{covered}");
                         always_shown = outlet_literal
                             .is_some_and(|key| split::literal_value(plan, b.expr) == Some(key));
