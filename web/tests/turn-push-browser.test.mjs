@@ -30,7 +30,7 @@ function instrument(source) {
   source = once(source, /function scopeCapture\([^)]*\)\{/, count('capture'));
   source = once(source, /function walk\(a,b\)\{/, count('retire'));
   source = once(source, /function kept\([^)]*\)\{/, count('reads'));
-  source = once(source, /bindingCache.set\(identity,\{inputs,value,scope:captured.scope\}\);/, count('writes'));
+  source = once(source, /bindingCache.set\(identity,\{inputs,value,entry,scope\}\);/, count('writes'));
   source = once(source, /for\(const row of rows\)\{(?=let node=old\.get\(row.key\);|\$work\.patchRows\+\+;if\(row\.group\)\{let unit=old\.get\(row.key\);)/, count('compares'));
   return once(source, /const next=members\([^)]*\),live=new Set\(next\),removed=old.members.filter\(key=>!live.has\(key\)\);/,
     match => match + 'r.pushWork.members+=old.members.length+next.length;');
