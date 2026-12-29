@@ -3,6 +3,10 @@
 use super::publication::Projection;
 use super::*;
 use exact_core::SlotId;
+#[cfg(exact_native)]
+use exact_core::{scene_delta::PendingChange, scene_names::NodeNumbers};
+#[cfg(exact_native)]
+use exact_core_plan::paint::Reader;
 
 #[cfg(exact_native)]
 pub(super) fn scroll_binding(
@@ -373,42 +377,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             self.view.numbers = numbers_cell.into_inner();
                             return self.finish_native_delta(published?);
                         }
-                        let mut numbers = self.view.numbers.clone();
-                        let mut next = last.clone();
-                        core.table_work()
-                            .count(|c| c.bytes_copied += last.tables.extent().1);
-                        built.install::<SELECT>(core, &mut numbers, &mut next, pushed, plan)?;
-                        let tables = &mut next.tables;
-                        let items = Some(tables.items.as_slice());
-                        sites.publish_scene_wide(core, &numbers, items, &mut tables.sides);
-                        if let Some(nav) = native::with_bar::<SELECT, _>(next.nav.as_ref()) {
-                            sites.publish_tab_bars(&core.reader(), &numbers, tables, nav.tabbed);
-                        }
-                        if let Some(fresh) = fresh_stacking {
-                            sites.update_stacking_inputs(&mut next, &removed_slots, fresh);
-                        } else {
-                            let removed = stand.then_some(&*removed_slots);
-                            sites.restack(core, &numbers, &mut next, removed)?;
-                        }
-                        (next, numbers)
+                        self.view.project_structure(
+                            core,
+                            last,
+                            built,
+                            &removed_slots,
+                            stand,
+                            fresh_stacking,
+                        )?
                     }
                     None => self.view.project::<EDITS>(core)?,
                 }
             }
             (Some(change), Some(last), _) if !structural => {
-                let mut numbers = self.view.numbers.clone();
-                let kept =
-                    sites.check_stacking_updates(core, Some(&numbers), last, &change.updated);
-                let mut next = sites.update(core, &mut numbers, last, change.updated, entries)?;
-                if publication::Sites::<SELECT>::MOVES {
-                    next.tables.sides.merge(moves);
-                }
-                if let Some(changed) = kept {
-                    sites.update_stacking_inputs(&mut next, &[], changed);
-                } else {
-                    sites.restack(core, &numbers, &mut next, None)?;
-                }
-                (next, numbers)
+                self.view.project_updates(core, last, change, moves)?
             }
             _ => self.view.project::<EDITS>(core)?,
         };
@@ -771,5 +753,63 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
         core.table_work().count(|c| c.entries_compared += compared);
         self.update_stacking_inputs(next, removed.unwrap_or_default(), fresh);
         Ok(())
+    }
+}
+
+#[cfg(exact_native)]
+impl<const SELECT: u32> PublicationState<SELECT> {
+    pub(super) fn project_structure(
+        &self,
+        core: &Reader<'_>,
+        last: &Projection,
+        built: publication::Built,
+        removed_slots: &[SlotId],
+        stand: bool,
+        fresh_stacking: Option<Vec<(SlotId, stacking::Inputs)>>,
+    ) -> Result<(Projection, NodeNumbers), String> {
+        let sites = &self.sites;
+        let pushed = &self.entries.pushed;
+        let plan = &sites.plan;
+        let mut numbers = self.numbers.clone();
+        let mut next = last.clone();
+        core.table_work()
+            .count(|c| c.bytes_copied += last.tables.extent().1);
+        built.install::<SELECT>(core, &mut numbers, &mut next, pushed, plan)?;
+        let tables = &mut next.tables;
+        let items = Some(tables.items.as_slice());
+        sites.publish_scene_wide(core, &numbers, items, &mut tables.sides);
+        if let Some(nav) = native::with_bar::<SELECT, _>(next.nav.as_ref()) {
+            sites.publish_tab_bars(&core.reader(), &numbers, tables, nav.tabbed);
+        }
+        if let Some(fresh) = fresh_stacking {
+            sites.update_stacking_inputs(&mut next, removed_slots, fresh);
+        } else {
+            let removed = stand.then_some(removed_slots);
+            sites.restack(core, &numbers, &mut next, removed)?;
+        }
+        Ok((next, numbers))
+    }
+
+    pub(super) fn project_updates(
+        &self,
+        core: &Reader<'_>,
+        last: &Projection,
+        change: PendingChange,
+        moves: exact_scene::Sides,
+    ) -> Result<(Projection, NodeNumbers), String> {
+        let sites = &self.sites;
+        let entries = &self.entries;
+        let mut numbers = self.numbers.clone();
+        let kept = sites.check_stacking_updates(core, Some(&numbers), last, &change.updated);
+        let mut next = sites.update(core, &mut numbers, last, change.updated, entries)?;
+        if publication::Sites::<SELECT>::MOVES {
+            next.tables.sides.merge(moves);
+        }
+        if let Some(changed) = kept {
+            sites.update_stacking_inputs(&mut next, &[], changed);
+        } else {
+            sites.restack(core, &numbers, &mut next, None)?;
+        }
+        Ok((next, numbers))
     }
 }

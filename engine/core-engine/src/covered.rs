@@ -174,8 +174,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
         }
         let core = session.style_reader();
-        let (projection, _) = view.project::<EDITS>(&core).ok()?;
-        let tables = projection.tables;
+        let tables = self
+            .input_tables(&core)
+            .or_else(|| view.project::<EDITS>(&core).ok().map(|(p, _)| p.tables))?;
         core.table_work()
             .count(|c| c.pending_projected += tables.items.len() as u64);
         let mut scene = Box::new(Producer::new(view.scene.session(), view.generation).ok()?);
@@ -187,6 +188,54 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let result = read(scene.snapshot());
         cache.set(Some((base.head, scene)));
         Some(result)
+    }
+
+    /// Stage the pending rows on a copy. An input can precede the revision
+    /// that shows a change and must not advance the publication base.
+    #[cfg(exact_native)]
+    fn input_tables(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+    ) -> Option<exact_scene::Tables> {
+        let view = &self.view;
+        let last = view.last.as_ref()?;
+        if !view.delta_allowed(
+            EDITS,
+            #[cfg(test)]
+            self.tests.seed,
+        ) || core.pending_edit_count() as usize * 2 >= last.tables.items.len()
+        {
+            return None;
+        }
+        #[cfg(exact_positions)]
+        if core.pending_positions().is_some() {
+            return None;
+        }
+        let pending = view.pending_projection::<EDITS>(core, &view.numbers, true);
+        let change = pending.change?;
+        let (next, _) = if pending.structural {
+            let removed = change.removed.clone();
+            let mut built = view
+                .sites
+                .structure(core, &view.numbers, last, change, &view.entries.rows)
+                .ok()??;
+            if publication::Sites::<SELECT>::MOVES {
+                built.add_rows(pending.moves);
+            }
+            view.project_structure(core, last, built, &removed, pending.stand, pending.stacking)
+        } else {
+            view.project_updates(core, last, change, pending.moves)
+        }
+        .ok()?;
+        // A dialog replacement can change a Back guard on a retained entry.
+        #[cfg(exact_invokers)]
+        if view.sites.back_guards
+            && view.sites.modal_back
+            && last.tables.sides.invocations != next.tables.sides.invocations
+        {
+            return None;
+        }
+        Some(next.tables)
     }
 
     pub(super) fn slot_inert(

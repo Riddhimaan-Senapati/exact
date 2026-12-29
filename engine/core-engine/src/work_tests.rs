@@ -442,10 +442,11 @@ fn scrolls_against_one_held_revision_share_one_projection() {
     assert!(held.windows(2).all(|pair| pair[0] == pair[1]), "{held:?}");
 }
 
-/// Declared in the awaited record (`host.shown-route-walk`): after an unpublished route
-/// change a shown input's target is checked against a fresh projection of every node.
+/// The native check can stage the route change without reading retained
+/// text from the core. Other hosts still walk it (`host.shown-route-walk`).
 #[test]
-fn a_shown_input_after_an_unpublished_route_change_reads_every_node() {
+fn shown_input_reads_after_an_unpublished_route_change() {
+    let mut first = None;
     for nodes in [8, 64] {
         let source = format!(
             "routes nav\n  home \"/\"\n  detail \"/items/:id\"\ncomponent App\n  state v = \"\"\n  action edit(x: string)\n    v = x\n  view\n    view\n      input value=v input=edit aria-label=\"field\" testId=\"field\"\n{}",
@@ -483,7 +484,11 @@ fn a_shown_input_after_an_unpublished_route_change_reads_every_node() {
         assert_eq!(host.run(), Verdict::Accepted);
         let reads = observed_reads(&host) - before;
         println!("{nodes} nodes, shown input after a route change: {reads} rows read");
-        assert!(reads >= nodes as u64, "{reads}");
+        if cfg!(exact_native) {
+            assert_eq!(*first.get_or_insert(reads), reads);
+        } else {
+            assert!(reads >= nodes as u64, "{reads}");
+        }
     }
 }
 

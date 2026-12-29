@@ -9,6 +9,8 @@ pub(crate) mod accents;
 mod project;
 mod sites;
 mod structure;
+#[cfg(exact_native)]
+pub(super) use structure::Built;
 mod update;
 pub(super) use sites::Sites;
 

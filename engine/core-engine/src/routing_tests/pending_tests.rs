@@ -101,7 +101,7 @@ fn pending_input_tracks_modal_route_inert_and_generation() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn navigation_and_scroll_share_one_walk_and_sidebar_keeps_other_records() {
+fn navigation_and_scroll_share_the_pending_sidebar_update() {
     let plan = contract::compile(ROUTED).unwrap();
     for seed in [false, true] {
         let (mut h, _) = host(&plan);
@@ -112,18 +112,22 @@ fn navigation_and_scroll_share_one_walk_and_sidebar_keeps_other_records() {
             assert_eq!(h.apply(&Op::Press("toggle")), "(Queued, Accepted)");
             let before = projected(&h);
             assert!(h.engine.navigable(rows, NativeEvent::Key).is_some());
-            let full = projected(&h) - before;
-            assert!(full >= nodes);
+            let updated = projected(&h) - before;
+            assert!(
+                (1..nodes).contains(&updated),
+                "projected {updated} of {nodes} sites"
+            );
             if seed {
                 h.engine.view.covered.forget();
                 h.engine.tests.seed = Seed::FullProjection;
             }
             assert_eq!(h.apply(&Op::Scroll("rows")), "(Queued, Accepted)");
             assert!(h.engine.navigable(rows, NativeEvent::Key).is_some());
-            assert_eq!(projected(&h) - before == full, !seed);
+            assert_eq!(projected(&h) - before == updated, !seed);
             let before = projected(&h);
             assert!(h.apply(&Op::Present).starts_with("taken"));
             assert_eq!(projected(&h) - before < nodes, !seed);
+            h.engine.tests.seed = Seed::None;
             let session = h.engine.session.as_ref().unwrap();
             let cold = h
                 .engine
