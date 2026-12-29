@@ -502,10 +502,12 @@ entry stores the survivor inline
 A move within a small order rotates the affected slice in place. It returns the rendered
 offsets before and after the move, including across zero-width markers
 (`moving_a_small_row_in_place_preserves_rendered_widths`).
-The first row shares one allocation with its slot key. Through six
-rows a lookup scans the keys in any order. The order tree alone
-determines display order. The seventh row moves the keys and rows
-into a directory (`small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation`).
+A fresh parent with one child stores its row and slot key together
+in one shared allocation. For two through six children it reserves
+the exact number of entries and scans the keys in any order. The
+order tree determines display order. A larger set of children uses
+a directory from the start. A growing set moves into one at seven
+rows (`small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation`).
 Removing the last entry releases the order arena and the keyed row
 directory. A snapshot keeps its own rows and order until it drops.
 
