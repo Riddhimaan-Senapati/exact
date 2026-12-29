@@ -292,6 +292,11 @@ const DOM_HOOKS:&[(&str,&str)]=&[
         ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
         ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
         ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
+        // A control can already have attributes from its mount hook.
+        (
+            "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
+            "if((fresh&&!row.control)||node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
+        ),
     ];
 pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<String> {
     if !enabled(plan) {
@@ -363,22 +368,16 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         }
     }
     runtime.push_if(moved, "function viewportHolds(start,node){return node&&start.compareDocumentPosition(node)&4&&start._viewportEdge.compareDocumentPosition(node)&2;}\n");
-    if !plan.facts.compared_rows.borrow().is_empty() {
-        use crate::resource::range_rows::{ATTRIBUTE_KEYS, PRESS, WRITE_KEY};
+    use crate::resource::range_rows::{ATTRIBUTE_KEYS, OWN_ATTRIBUTES, PRESS, WRITE_KEY};
+    let compare = !plan.facts.compared_rows.borrow().is_empty();
+    source.patch(
+        ATTRIBUTE_KEYS.0,
+        choose(compare, OWN_ATTRIBUTES, ATTRIBUTE_KEYS.1),
+    )?;
+    if compare {
         source.patch_all(&[
-            (
-                ATTRIBUTE_KEYS.0,
-                crate::resource::range_rows::OWN_ATTRIBUTES,
-            ),
             WRITE_KEY,
-            (
-                "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
-                "if((fresh&&!row.control)||node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
-            ),
-            (
-                "patch(unit,row.children);",
-                "viewportGroup(unit,row);",
-            ),
+            ("patch(unit,row.children);", "viewportGroup(unit,row);"),
         ])?;
         // A different event door can carry control, lifecycle or component work.
         let mut compared = compared_rows(plan.facts.filtered_rows.get())?;
