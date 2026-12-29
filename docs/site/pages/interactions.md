@@ -1603,20 +1603,20 @@ component Words:
 
 ### Restore a virtualized list after opening a row
 
-Save the first visible row's key and the offset within it. The key still identifies the same row when earlier rows are inserted. On Linux and the web, a `resize` action can place the saved row once the list has a height.
+A list under a [pushed screen](navigation.md) stays mounted and keeps its position. A list that an `if` removes starts again at the top. To bring it back to the same row, save the key of the first visible row and the offset within it. The key still names that row when others arrive above it.
 
 ```contract
 component Entries:
-  state keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24].map(i => `entry-${i}`)
+  state keys: string[100] = range(24).map(i => `entry-${i + 1}`)
   state inserted = 0
   state detail = ""
-  state anchor: string? = none
+  state anchor = ""
   state within = 0
   state restoring = false
 
   action remember(x: number, y: number, e: ScrollEvent):
     if !restoring:
-      anchor = e.firstVisibleKey
+      anchor = e.firstVisibleKey ?? ""
       within = e.firstVisibleOffset
 
   action openEntry(key: string):
@@ -1625,15 +1625,14 @@ component Entries:
   action back:
     let next = inserted + 1
     inserted = next
-    keys = [`new-${next}`].concat(keys)
+    keys = [`new-${next}`].concat(keys).slice(0, 100)
     restoring = true
     detail = ""
 
   action restore(width: number, height: number):
     if restoring && height > 0:
-      let key = match anchor { case some(saved) => saved, case none => "" }
-      if keys.includes(key):
-        scrollIntoView("entries", key, block="start", offset=within, behavior="instant")
+      if keys.includes(anchor):
+        scrollIntoView("entries", anchor, block="start", offset=within, behavior="instant")
       restoring = false
 
   view:
@@ -1647,7 +1646,10 @@ component Entries:
         button "Back and add a row" press=back
 ```
 
-Scroll partway into a row, open a visible entry, then press Back and add a row. The list returns to the saved row and offset even though a new row is above it. While placement is pending, ignore the scroll events from mounting the list. If the saved key has been removed, the newly mounted list opens at the start.
+- The new list has a height when `resize` runs, so `restore` can place the row there.
+- `restoring` keeps the scroll events of the new list from replacing the saved row before it is in place.
+- If the saved row is gone, or nobody has scrolled, the list opens at its start.
+- `exact check windows` refuses this example. The other hosts accept it, with the [limits of `resize` on iOS](contract-grammar.md#scrolling-and-layout).
 
 ### Let people swipe a card to delete it
 
