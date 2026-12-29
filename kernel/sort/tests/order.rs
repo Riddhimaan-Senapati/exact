@@ -79,10 +79,13 @@ fn ordered_and_nearly_ordered_rows_avoid_repeated_comparisons() {
     assert_eq!(calls(&mut rows), 100);
     rows.reverse();
     assert_eq!(calls(&mut rows), 99);
+    // One row moved to the end is placed by halving, not by comparing it with every row.
+    rows.rotate_left(1);
+    assert_eq!(calls(&mut rows), 107);
     // A tie ends the descent, and only the rows after it are left to place.
     rows.reverse();
     rows[99] = 1;
-    assert_eq!(calls(&mut rows), 198);
+    assert_eq!(calls(&mut rows), 108);
     // Two batches merge as they stand. An insertion first would split the second one.
     let mut rows: Vec<_> = (50..100).chain(0..50).collect();
     assert_eq!(calls(&mut rows), 151);

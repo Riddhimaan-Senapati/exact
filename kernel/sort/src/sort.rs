@@ -94,16 +94,26 @@ fn order(v: &mut dyn Elements) {
         // Inserting `first` moves the element before it to `first`.
         let next =
             (first + 1..len).find(|&i| v.less(i, if i == first + 1 { first - 1 } else { i - 1 }));
-        let mut further = first > 1 && v.less(first, first - 2);
-        match next {
-            Some(next) if further && len > 16 => break next,
-            _ => v.swap(first, first - 1),
+        let (mut low, mut high) = (first - 1, first - 1);
+        if high > 0 && v.less(first, high - 1) {
+            if let Some(next) = next
+                && len > 16
+            {
+                break next;
+            }
+            (low, high) = (0, high - 1);
         }
-        let mut at = first - 1;
-        while further {
-            v.swap(at, at - 1);
-            at -= 1;
-            further = at > 0 && v.less(at, at - 1);
+        // A long slice is searched by halves, because the element may belong far back.
+        while low < high {
+            let middle = if len > 16 { (low + high) / 2 } else { high - 1 };
+            if v.less(first, middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        for at in (low..first).rev() {
+            v.swap(at, at + 1);
         }
         let Some(next) = next else {
             return;
