@@ -251,3 +251,52 @@ footer { position: fixed; inset: auto 0 0; height: 10px }
         false,
     );
 }
+
+#[test]
+#[ignore = "builds two AppKit readers whose Swift provider supplies the pictures"]
+fn a_provider_answers_for_the_book_that_the_reader_shows() {
+    let source = r#"use illustration from "local/library"
+component App
+  state book = "a"
+  action next
+    book = "b"
+  view
+    column width="100%"
+      button "Next" press=next testId="next"
+      iframe "data:text/html,<img src='images/map.gif'>" sandbox="" fetch=illustration(book) width="100%" height=300 testId="chapter"
+"#;
+    let rows = r#"      list virtualized=true width="100%" height=100
+        for i in range(200) key=`${i}`
+          row height=32
+            text `Chapter ${i}`
+"#;
+    for worker in [false, true] {
+        let app = tempfile::tempdir().unwrap();
+        let package = app.path().join("modules/library");
+        fs::create_dir_all(package.join("macos")).unwrap();
+        fs::write(
+            app.path().join("app.json"),
+            r#"{"app":{"name":"Pictures","id":"org.example.pictures"},"packages":["local/library"]}"#,
+        )
+        .unwrap();
+        let source = [source, if worker { rows } else { "" }].concat();
+        fs::write(app.path().join("app.contract"), source).unwrap();
+        fs::write(
+            package.join("module.contract"),
+            "type Illustration = { type: string, body: bytes }\nmodule:\n  async illustration(volume: string, entry: string) -> Illustration\n",
+        )
+        .unwrap();
+        fs::write(
+            package.join("macos/Library.swift"),
+            include_str!("Library.swift"),
+        )
+        .unwrap();
+        exercise_window(
+            app.path(),
+            &workspace_root().join(format!("target/macos-pictures-{worker}")),
+            "Pictures",
+            &include_str!("PicturesWindow.swift").replace("expectWorker", &worker.to_string()),
+            false,
+        );
+    }
+}

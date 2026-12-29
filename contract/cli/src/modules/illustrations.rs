@@ -2,6 +2,8 @@
 use super::*;
 use contract_syntax::{Attr, Node};
 
+const ARGUMENTS: &str = "readerArguments";
+
 pub(super) fn bind(
     file: &mut File,
     modules: &HashMap<String, ModuleDecl>,
@@ -34,7 +36,15 @@ pub(super) fn bind(
         }
     }
     for m in &mut file.modules {
-        m.imported |= fetched.contains(&m.name);
+        if fetched.contains(&m.name) {
+            m.imported = true;
+        } else if m.substitute.contains(ARGUMENTS) {
+            // Only a reader needs the names. An operation that TypeScript calls ships without them.
+            let mut meta: serde_json::Value =
+                serde_json::from_str(&m.substitute).expect("our JSON");
+            meta.as_object_mut().expect("an object").remove(ARGUMENTS);
+            m.substitute = meta.to_string();
+        }
     }
 }
 
@@ -55,7 +65,7 @@ fn arguments(
         .filter(|m| m.kind == ModuleKind::Send && m.data_only && m.package.starts_with("local/"))
         .ok_or_else(guide)?;
     let meta: serde_json::Value = serde_json::from_str(&m.substitute).map_err(|_| guide())?;
-    let fields = meta["readerArguments"]
+    let fields = meta[ARGUMENTS]
         .as_array()
         .filter(|v| v.len() == args.len() + 1)
         .ok_or_else(guide)?;
