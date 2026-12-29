@@ -125,6 +125,7 @@ fn inner_flow(tree: &dyn LayoutTree, node: NodeKey) -> bool {
 pub(crate) fn monolithic(tree: &dyn LayoutTree, node: NodeKey) -> bool {
     let style = tree.style(node);
     style.leaf_sizing == LeafSizing::Button
+        || style.size_containment().is_some()
         || style.is_scroll_container()
         || style.leaf_sizing.is_replaced()
         || tree.has_measured_leaf(node)

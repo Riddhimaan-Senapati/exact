@@ -470,6 +470,63 @@ fn balancing_grows_past_a_broken_avoid_rule() {
 }
 
 #[test]
+fn size_containment_keeps_a_block_whole_in_columns() {
+    for (height, fill, initial) in [
+        (None, ColumnFill::Balance, 12),
+        (Some(15.), ColumnFill::Auto, 15),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, height, fill));
+        let child = tree.insert(Some(root), block(Some(36.)));
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), initial * 64);
+        assert_eq!(job.arena().get(id).children.len(), 3);
+        assert_eq!(
+            job.write(move |tree| {
+                let mut style = tree.style(child).clone();
+                style.size_containment_mut();
+                tree.set_style(child, style);
+            }),
+            WriteDisposition::Applied
+        );
+        let id = run(&mut job, root).0.unwrap();
+        let columns = job.arena().get(id);
+        assert_eq!(
+            columns.size.height.to_f64(),
+            f64::from(height.unwrap_or(36.))
+        );
+        assert_eq!(columns.children.len(), 1);
+        let piece = job.arena().get(columns.children.get(0).unwrap().fragment);
+        assert_eq!(piece.size.height.to_f64(), 36.);
+    }
+}
+
+#[test]
+fn size_containment_stops_break_propagation_at_the_box() {
+    for force_on_box in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(60.), ColumnFill::Auto));
+        tree.insert(Some(root), block(Some(10.)));
+        let mut outer = block(Some(36.));
+        outer.size_containment_mut();
+        let mut inner = block(Some(16.));
+        let forced = if force_on_box { &mut outer } else { &mut inner };
+        forced.column_style_mut().breaks[0] = ColumnBreak::Force;
+        let child = tree.insert(Some(root), outer);
+        tree.insert(Some(child), inner);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let columns = job.arena().get(id);
+        let at = columns.children.get(1).unwrap().offset;
+        let expected = if force_on_box { (150., 0.) } else { (0., 10.) };
+        assert_eq!((at.x.to_f64(), at.y.to_f64()), expected);
+    }
+}
+
+#[test]
 fn each_positioned_column_piece_searches_once() {
     for count in [16u16, 128] {
         for positioned in [false, true] {
