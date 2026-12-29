@@ -1144,7 +1144,19 @@ impl<'a> NodeContext<'a> {
                 })
                 .map(|kind| events::node_field(plan, node_id, kind))
                 .unwrap_or_default();
-            let mut fields = range_rows::fields(census, scope, id, level, &attrs);
+            // A flat kept row receives its id as the first argument. Use it in
+            // the key so equal rows can share one function. A shell moves the
+            // row into a separate factory whose first argument is the children.
+            let key = match (level, &row_plan) {
+                (Some(i), _) => format!("'n'+s[{i}]+k"),
+                (_, Some(crate::binding_elide::RowPlan::Shared(_)))
+                    if scope.flat && shell_children.is_none() =>
+                {
+                    "_+k".into()
+                }
+                _ => format!("'n{id}'+k"),
+            };
+            let mut fields = range_rows::fields(census, scope, &key, &attrs);
             fields.push_str(&plan.facts.motion.exit_row(
                 plan,
                 scope,

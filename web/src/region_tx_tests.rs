@@ -820,7 +820,7 @@ fn a_requested_route_calls_the_cache_that_its_document_has() {
         let file = entry.as_str().map_or("index.html", |url| &url[1..]);
         std::fs::read_to_string(out.join(file)).unwrap()
     };
-    assert!(home("if page ==").contains("function kept(id,key,inputs,compute,site)"));
+    assert!(home("if page ==").contains("function kept(id,key,inputs,compute,site=id)"));
     let without = home("if top(nav).name ==");
     assert!(!without.contains("function kept(") && without.contains("?[{key:"));
 }

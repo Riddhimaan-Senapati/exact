@@ -1179,6 +1179,7 @@ pub(crate) fn cache_runtime(
     let cache = select(
         RUNTIME,
         &[
+            ("row-id", facts.release_single_session || shared),
             ("prior", facts.range_prior.get()),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),

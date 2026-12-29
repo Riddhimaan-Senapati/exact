@@ -239,3 +239,41 @@ component App:
     assert_eq!(elides(&scope, true), [false; 5]);
     assert_eq!(elides(&scope, false), [true, true, true, true, false]);
 }
+
+#[test]
+fn identical_labels_share_a_function_and_keep_their_own_keys() {
+    let compiled = contract::compile(
+        r#"component App:
+  state label = "Today"
+  action rename:
+    label = "Tomorrow"
+  view:
+    column:
+      text label
+      text label
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.flat_view.set(true);
+    plan.facts.binding_graph.set(true);
+    let mut census = crate::census::Census::default();
+    let rows = crate::resource::view(&plan, Some(exact_plan::NodesId(0)), None, &mut census, true)
+        .unwrap();
+    let functions = census.view_functions.take();
+    assert_eq!(functions.matches("key:").count(), 1, "{functions}");
+    crate::tests::run_js(&format!(
+        r#"{}{}{functions}
+let s0='Today';
+const read=k=>{rows};
+for(const label of ['Today','Tomorrow']) {{
+  s0=label;
+  const [a,b]=read(':one');
+  if(a.key!=='n1:one'||b.key!=='n2:one'||a.text!==label||b.text!==label) throw Error('wrong row');
+  if(read(':one')[1]!==b||read(':two')[0].key!=='n1:two') throw Error('wrong cache entry');
+}}"#,
+        crate::bindings::EQUALITY,
+        crate::bindings::cache_runtime(&plan, false, false, false, false),
+    ));
+}

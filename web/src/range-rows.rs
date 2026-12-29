@@ -700,14 +700,7 @@ fn fixed_fields(plan: &Plan, arm: ArmsId) -> bool {
     })
 }
 
-pub(super) fn fields(
-    census: &mut Census,
-    scope: &Scope,
-    id: usize,
-    level: Option<usize>,
-    attrs: &[String],
-) -> String {
-    let key = level.map_or_else(|| format!("'n{id}'+k"), |i| format!("'n'+s[{i}]+k"));
+pub(super) fn fields(census: &mut Census, scope: &Scope, key: &str, attrs: &[String]) -> String {
     let attrs = attrs.join(",");
     if scope.shared_press && attrs.is_empty() {
         let empty = census.view_functions.constant("Object.freeze({})", None);
