@@ -22,7 +22,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 // Load libraries, decode the plan and run layout and network work off the UI thread (LLP 1207 Q2).
-open class ExactActivity : FileInputActivity() {
+open class ExactActivity : SourcePictureActivity() {
     // One FIFO for every owner result. A pending traversal can still draw a ready scene.
     private val presentations = presentationHandler(Looper.getMainLooper())
 
@@ -157,6 +157,7 @@ open class ExactActivity : FileInputActivity() {
                 EXIT_MOTION && scene.exits.running
         }
         if (EXACT_REDUCED_MOTION) bindMotion(owner, { sessionHandle }, ::nowMs) { drainOwner() }
+        if (POINTERS) watchPointers(owner, { sessionHandle }, ::nowMs) { drainOwner() }
         bootStartMs = SystemClock.elapsedRealtime()
 
         // Only a UI launch can start these workers. Neither needs window geometry.
@@ -264,7 +265,7 @@ open class ExactActivity : FileInputActivity() {
                     return@postBoot false
                 }
                 if (LIST_PLACEMENT) PlacementNative.scale(h, windowInsets.density)
-                if (UNIFORM) scene.uniform.join(h)
+                if (UNIFORM) scene.uniform.join(h, codeCacheDir)
                 if (VIDEO_PICTURE) offerPicture(h)
                 if (FRAME_COUNTS) countFrames(h)
                 // `run` keeps the captures in the order of their first use, which R8 packs best.
@@ -272,6 +273,7 @@ open class ExactActivity : FileInputActivity() {
                 // Before the first revision is taken: a plan without cover is laid out in the safe area.
                 syncViewportFit(h)
                 if (DISPLAY_CORNER) windowInsets.sendCorner(h, nowMs())
+                if (POINTERS) sendPointers(h, nowMs())
                 themeState.bootSession(h, bootPalette)
                 val initialWorld = worldHost.latestRecord()
                 if (initialWorld != null) {
@@ -294,6 +296,7 @@ open class ExactActivity : FileInputActivity() {
         images = ImageStore(this, assets, httpTransport, preloadCache::rewriteOrigin) {
             canvasView.postOnAnimation(flushImagesRunnable)
         }
+        if (SOURCE_PICTURES) showSourcePictures(images)
         if (IMAGE_SIZES) images.bindImageSizes(scene, owner, { sessionHandle }, ::drainOwnerAndNotifyUi)
         if (IMAGE_EVENTS) images.bindImageEvents(scene, owner, { sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi)
         val vectors = ExactVectorRenderer(releaseFiles()).also { it.attach(scene) }
@@ -402,6 +405,7 @@ open class ExactActivity : FileInputActivity() {
                 }
             },
         )
+        if (UNIFORM) scene.uniform.beneath(canvasView, rootLayout)
         rootLayout.addView(
             canvasView,
             FrameLayout.LayoutParams(
@@ -558,6 +562,7 @@ open class ExactActivity : FileInputActivity() {
         isSurfaceActive: () -> Boolean,
     ): ExactFieldHost {
         val pairs = focusPairs(container, scene, targetCanvas)
+        if (KEY_SURFACES) targetCanvas?.pairKeys(isSurfaceActive) { id, gen, focused, send -> pairs.pair(id, gen, focused, send) }
         val host = ExactFieldHost(
             context = this,
             packageName = packageName,
@@ -713,6 +718,7 @@ open class ExactActivity : FileInputActivity() {
         super.dump(prefix, fd, writer, args)
         writer.print(prefix)
         writer.println("ExactSession: scrollWakes=$scrollWakeCount revision=${scene.revision}")
+        dumpScreen(writer)
     }
 
     private fun updateRefreshRate(displayChanged: Boolean = false) {
@@ -993,7 +999,9 @@ open class ExactActivity : FileInputActivity() {
             if (abuf.remaining() >= 4) {
                 val n = abuf.int
                 repeat(n.coerceAtMost(abuf.remaining() / 8)) {
-                    httpCoordinator.abortOnOwner(abuf.long)
+                    val id = abuf.long
+                    httpCoordinator.abortOnOwner(id)
+                    if (SOURCE_PICTURES) releasePicture(id)
                 }
             }
         }
@@ -1213,10 +1221,13 @@ open class ExactActivity : FileInputActivity() {
                 }
                 scene.keyboardMotion.release()
             }
+            if (SOURCE_PICTURES) forgetPictures()
             ownerSettleWaiters?.takeReadyOnDelta(settledFlightSeq, flightSeq)?.let(::dispatchSettledWaiters)
             return DrainOutcome.DELTA
         }
         val withheld = Native.hasPendingRevision(h)
+        // The scene that no longer shows a released picture can still wait here.
+        if (SOURCE_PICTURES && !withheld) forgetPictures()
         val scheme = if (APP_SCHEME) null else themeState.takeScheme(!withheld)
         val palette = themeState.takePalette(!withheld)
         if (scheme != null || palette != null) {

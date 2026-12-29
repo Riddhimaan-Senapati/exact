@@ -6,8 +6,19 @@ for f in "$host_dir"/*.kt; do
         [ "$has_images$has_video$has_audio$has_app_upload" != 0000 ] || set -- "$@" "$host_dir/images/AppFiles.kt"
         f="$host_dir/capture/CanvasCapture.kt"
     fi
+    if [ "$base" = ShowFileStub.kt ] && [ "$has_show_file" = 1 ]; then
+        set -- "$@" "$nv_stage/src/url/ShowFileGrants.kt"
+        [ "$has_images$has_video$has_audio$has_app_upload$has_canvas_capture" != 00000 ] ||
+            set -- "$@" "$host_dir/images/AppFiles.kt"
+        f="$host_dir/url/ShowFile.kt"
+    fi
     case "$base" in
-        UniformStub.kt) [ "$has_uniform" != 1 ] || f="$host_dir/uniform/Uniform.kt" ;;
+        UniformStub.kt)
+            [ "$has_uniform" != 1 ] || {
+                set -- "$@" "$host_dir/uniform/UniformScreen.kt"
+                f="$host_dir/uniform/Uniform.kt"
+            }
+            ;;
         FieldCommandsStub.kt) [ "$has_field_commands" = 0 ] || f="$host_dir/fields/FieldCommands.kt" ;;
         DisclosureStub.kt) [ "$has_disclosures" = 0 ] || f="$host_dir/fields/Disclosure.kt" ;;
         FocusPairsStub.kt) [ "$has_focus_pairs" = 0 ] || f="$host_dir/fields/FocusPairs.kt" ;;
@@ -24,6 +35,7 @@ for f in "$host_dir"/*.kt; do
         KeyboardDismissalStub.kt) [ "$has_keyboard_dismissal" = 0 ] || f="$host_dir/keyboard/KeyboardDismissal.kt" ;;
         KeyboardMotionStub.kt) [ "$has_keyboard" = 0 ] || f="$host_dir/keyboard/KeyboardMotion.kt" ;;
         DisplayCornerStub.kt) [ "$has_display_corner" = 0 ] || f="$host_dir/window/DisplayCorner.kt" ;;
+        PointersStub.kt) [ "$has_pointers" = 0 ] || f="$host_dir/window/Pointers.kt" ;;
         ScreenTurnStub.kt) [ "$has_screen_turn" = 0 ] || f="$host_dir/window/ScreenTurn.kt" ;;
         StatusBarStub.kt) [ "$has_status_bar" = 0 ] || f="$host_dir/window/StatusBar.kt" ;;
         BorderPatternStub.kt) [ "$has_border_patterns" = 0 ] || f="$host_dir/paint/BorderPattern.kt" ;;
@@ -50,12 +62,15 @@ for f in "$host_dir"/*.kt; do
         WheelScrollStub.kt)
             [ "$profile" != host-dev ] && [ "$has_scene_overflow" = 0 ] || f="$host_dir/scroll/WheelScroll.kt"
             ;;
+        # The profile is host-dev also for an APK to give to someone.
+        ScreenDumpStub.kt) [ "$development" = 0 ] || f="$host_dir/dump/ScreenDump.kt" ;;
         ScrollDragsStub.kt) [ "$has_scroll_drags" = 0 ] || f="$host_dir/scroll/ScrollDrags.kt" ;;
         SwipeRowsStub.kt) [ "$has_swipe_rows" = 0 ] || f="$host_dir/scroll/SwipeRows.kt" ;;
         TileReorderStub.kt) [ "$has_tile_reorder" = 0 ] || f="$host_dir/gestures/TileReorder.kt" ;;
         PullRefreshStub.kt) [ "$has_pull_refresh" = 0 ] || f="$host_dir/scroll/PullRefresh.kt" ;;
         PointerInputStub.kt) [ "$has_pointer_events" = 0 ] || f="$host_dir/press/PointerInput.kt" ;;
         SnapChangesStub.kt) [ "$has_snap_changes" = 0 ] || f="$host_dir/scroll/SnapChanges.kt" ;;
+        SourcePicturesStub.kt) [ "$has_source_pictures" = 0 ] || f="$host_dir/images/SourcePictures.kt" ;;
         LoadSizesStub.kt) [ "$has_load_sizes" = 0 ] || f="$host_dir/geometry/LoadSizes.kt" ;;
         PinchesStub.kt) [ "$has_pinch" = 0 ] || f="$host_dir/gestures/Pinches.kt" ;;
         ScrollZoomStub.kt) [ "$has_scroll_zoom" = 0 ] || f="$host_dir/scroll/ScrollZoom.kt" ;;
@@ -63,12 +78,14 @@ for f in "$host_dir"/*.kt; do
         HapticsStub.kt) [ "$has_haptics" = 0 ] || f="$host_dir/haptics/Haptics.kt" ;;
         OpenUrlStub.kt) [ "$has_open_url" = 0 ] || { set -- "$@" "$nv_stage/src/url/OpenUrlGrants.kt"; f="$host_dir/url/OpenUrl.kt"; } ;;
         ShareStub.kt) [ "$has_share" = 0 ] || f="$host_dir/url/Share.kt" ;;
+        LaunchQueueStub.kt) [ "$has_share_pictures$has_show_file" = 00 ] || f="$host_dir/url/LaunchQueue.kt" ;;
         SharePicturesStub.kt) [ "$has_share_pictures" = 0 ] || f="$host_dir/url/SharePictures.kt" ;;
         ScrollSnapStub.kt) [ "$has_scroll_snap" = 0 ] || f="$host_dir/scroll/ScrollSnap.kt" ;;
         PopoverAnchorStub.kt) [ "$has_popover_anchor" = 0 ] || f="$host_dir/dialogs/PopoverAnchor.kt" ;;
         DialogBackdropStub.kt) [ "$has_dialog_backdrop" = 0 ] || f="$host_dir/dialogs/DialogBackdrop.kt" ;;
         PopoverStub.kt) [ "$has_popovers" = 0 ] || f="$host_dir/dialogs/Popover.kt" ;;
         FullSizeSheetsStub.kt) [ "$has_full_size_sheets" = 0 ] || f="$host_dir/dialogs/FullSizeSheets.kt" ;;
+        SheetStopsStub.kt) [ "$has_sheet_stops" = 0 ] || f="$host_dir/dialogs/SheetStops.kt" ;;
         RouteSheetsStub.kt) [ "$has_route_sheets" = 0 ] || f="$host_dir/dialogs/RouteSheets.kt" ;;
         SharedElementsStub.kt) [ "$has_shared_elements" = 0 ] || f="$host_dir/motion/SharedElements.kt" ;;
         ExitMotionStub.kt)

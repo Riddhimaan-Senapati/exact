@@ -214,6 +214,38 @@ fn a_column_is_as_high_as_its_table_with_a_ratio() {
     }
 }
 
+/// The width that a ratio gives the height of a table counts for the row around it, and the table
+/// does not shrink below it, unless it has a smaller width or a minimum of its own. These two boxes
+/// are Chromium's alone, Firefox keeps 36px there too.
+#[test]
+fn a_row_counts_a_table_at_the_width_by_its_ratio() {
+    let most = LengthValue::Keyword(SizeKeyword::MaxContent);
+    let auto = LengthValue::Auto;
+    for (row, size, basis, used) in [
+        (auto, [most, auto], auto, [236., 36.]),
+        (auto, [most, auto], px(30.), [236., 36.]),
+        (px(90.), [most, auto], auto, [90., 36.]),
+        (px(90.), [px(24.), auto], auto, [90., 24.]),
+        (px(90.), [most, px(12.)], auto, [90., 13.734375]),
+    ] {
+        let mut table = style(Display::Table);
+        table.box_sizing = BoxSizing::BorderBox;
+        table.grid.columns = vec![GridTrackSize::Auto];
+        table.aspect_ratio = Some(AspectRatio::new(4., 1.));
+        (table.size, table.min_size[0]) = ([size[0], px(9.)], size[1]);
+        table.flex_basis = basis;
+        let mut inner = style(Display::Flex);
+        inner.size[0] = row;
+        let cell = node(style(Display::TableCell), vec![box_of(8., 4.)]);
+        let items = vec![node(table, vec![cell]), box_of(200., 16.)];
+        let root = node(style(Display::Flex), vec![node(inner, items)]);
+        for solve in LAYOUTS {
+            let boxes = boxes(&solve(&root));
+            assert_eq!([boxes[1][2], boxes[2][2]], used);
+        }
+    }
+}
+
 /// A percentage margin counts as nothing while the content width of a wrapping column is found, and
 /// a negative one then makes the column lower. Where the column is laid out again at that height, as
 /// in a box of a given height, its two items need a line each: 82px, as in Chromium. Firefox keeps
@@ -421,6 +453,51 @@ fn a_grid_keeps_its_width_limits_where_a_column_fits_it() {
                 let boxes = boxes(&solve(&root));
                 assert_eq!(boxes[1], [0., 0., width + 200., 8.]);
                 assert_eq!(boxes[2][2], width);
+            }
+        }
+    }
+}
+
+/// A growing table is as high as its rows, so the growing column around it is no lower, whatever the
+/// basis and minimum of the table are. The boxes are Chromium's.
+#[test]
+fn a_growing_column_holds_the_rows_of_the_table_that_grows_in_it() {
+    let (auto, zero) = (LengthValue::Auto, LengthValue::Percent(0.));
+    let growing = |display, basis| BoxStyle {
+        flex_grow: 1.,
+        flex_basis: basis,
+        flex_direction: FlexDirection::Column,
+        ..style(display)
+    };
+    for basis in [px(15.), px(0.), auto, zero] {
+        for outer in [px(0.), auto, zero] {
+            for (hidden, least) in [(false, auto), (false, px(0.)), (true, auto), (true, px(0.))] {
+                for (height, above, used) in [(100., 70., 60.), (100., 20., 80.), (30., 0., 60.)] {
+                    let mut table = growing(Display::Table, basis);
+                    table.box_sizing = BoxSizing::BorderBox;
+                    table.grid.columns = vec![GridTrackSize::Auto];
+                    table.min_size[1] = least;
+                    if hidden {
+                        table.overflow = [Overflow::Hidden; 2];
+                    }
+                    let cell = node(style(Display::TableCell), vec![box_of(8., 60.)]);
+                    let column = node(growing(Display::Flex, outer), vec![node(table, vec![cell])]);
+                    let mut first = box_of(10., above);
+                    first.0.flex_shrink = 0.;
+                    let mut page = growing(Display::Flex, auto);
+                    page.size = [px(200.), px(height)];
+                    assert_boxes(
+                        node(page, vec![first, column]),
+                        &[
+                            [0., 0., 200., height],
+                            [0., 0., 10., above],
+                            [0., above, 200., used],
+                            [0., 0., 200., used],
+                            [0., 0., 200., used],
+                            [0., 0., 8., 60.],
+                        ],
+                    );
+                }
             }
         }
     }

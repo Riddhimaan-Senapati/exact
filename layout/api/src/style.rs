@@ -12,12 +12,15 @@ use exact_layout_unit::*;
 mod order;
 mod overflow;
 mod resolve;
+mod row_users;
 mod slots;
 mod state;
 mod tree;
+pub(crate) use tree::PageWalk;
 mod undo;
 pub use overflow::SAFE_ALIGNMENT;
 pub use resolve::*;
+pub use row_users::always_uses_row;
 use slots::{DependencyWalk, KeywordWalk};
 pub(crate) use undo::{
     AncestorUndo, NodeFieldsSnapshot, RemovedNode, StyleChangeKind, TextFieldUndo,
@@ -792,9 +795,14 @@ impl BoxStyle {
         }
     }
 
-    pub(crate) fn visit_all_lengths(&self, read: &mut dyn FnMut(LengthValue)) {
-        self.visit_lengths(|_, l| read(l));
-        read(self.column_style().gap);
+    pub(crate) fn visit_calculations(&self, read: &mut dyn FnMut(CalcId)) {
+        let mut visit = |length| {
+            if let LengthValue::Calc(id) = length {
+                read(id);
+            }
+        };
+        self.visit_lengths(|_, l| visit(l));
+        visit(self.column_style().gap);
     }
 }
 #[inline]
@@ -877,12 +885,14 @@ pub struct TextStyle {
     pub widows: LineCount,
 }
 impl TextStyle {
-    pub(crate) fn visit_lengths(&self, read: &mut dyn FnMut(LengthValue)) {
-        if let VerticalAlign::Length(length) = self.vertical_align {
-            read(length);
+    pub(crate) fn visit_calculations(&self, read: &mut dyn FnMut(CalcId)) {
+        if let VerticalAlign::Length(LengthValue::Calc(id)) = self.vertical_align {
+            read(id);
         }
         if let Some(options) = &self.properties {
-            read(options.indent.amount);
+            if let LengthValue::Calc(id) = options.indent.amount {
+                read(id);
+            }
         }
     }
 
@@ -1018,6 +1028,11 @@ pub trait LayoutTree {
     /// Returns `None` when the tree does not track a subtree-validity generation.
     fn natural_gen(&self) -> Option<u64> {
         None
+    }
+    /// Whether no box reads the baseline of the measured box, or how far its lines reach where they
+    /// can reach past it. A tree that cannot tell says no.
+    fn is_unread(&self, _node: NodeKey) -> bool {
+        false
     }
     fn deps(&self, node: NodeKey) -> &SubtreeDeps;
     #[inline]
@@ -1172,6 +1187,8 @@ struct TreeNode {
     /// The style of the node's anonymous text box, made when first read: a tree whose
     /// texts are all measured leaves never reads one.
     anonymous: core::cell::OnceCell<Box<BoxStyle>>,
+    /// [`crate::leaf::Unread`] in the low four bits, and `SimpleTree::readers_gen` then.
+    unread: core::cell::Cell<u64>,
 }
 impl TreeNode {
     fn text(&self) -> &str {
@@ -1225,6 +1242,8 @@ pub struct SimpleTree {
     /// The height of each root's page.
     pages: crate::no_std_collections::HashMap<NodeKey, Option<LayoutUnit>>,
     natural_gen: u64,
+    /// Changes with what a box can read of the boxes in it, or of which boxes.
+    readers_gen: u64,
     text_identity: core::cell::OnceCell<TextSourceId>,
     pub calc: CalcTable,
     /// Box-local summaries only. A weak key cannot alias a later style at the same address.

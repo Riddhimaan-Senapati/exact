@@ -31,14 +31,14 @@ This app passes `exact check` on the web, iOS, macOS, Android, Linux and Windows
 
 | Function | Returns | Hosts |
 | --- | --- | --- |
-| `frame(id)` | The element's box as the person sees it, with scrolling and transforms applied | All six |
+| `frame(id)` | The element's box as the person sees it, with scrolling and transforms applied (on Linux, without transforms) | All six |
 | `measure("id")` | The element's height. See [Natural height](#natural-height). The `id` must be a literal. | All six |
 | `rangeFrame(id, start, end)` | The box around some of a text field's characters | Web, iOS, macOS and Linux |
 | `querySelectorAll(selector)` | The `id`s of the elements that carry a word you declared | Web |
 | `langOf(id)` | The language of the text there. See [the language of a section](contract.md#the-language-of-a-section) | All six |
 | `scrollMetrics(id)` | Where a scroller is and how much it holds. See [Is there more below?](#is-there-more-below) | Web, iOS, Android, macOS and Linux |
-| `elementFromPoint(x, y)` | The `id` of the element in front at a point. See [What is under the pointer?](#what-is-under-the-pointer) | Web |
-| `elementsFromPoint(x, y)` | The `id`s of all elements at a point, front to back | Web |
+| `elementFromPoint(x, y)` | The `id` of the element in front at a point. See [What is under the pointer?](#what-is-under-the-pointer) | Web, Android and Linux |
+| `elementsFromPoint(x, y)` | The `id`s of all elements at a point, front to back | Web, Android and Linux |
 
 `frame`, `measure` and `rangeFrame` return a `Geometry`:
 
@@ -85,10 +85,12 @@ component App:
 - On iOS and macOS, the part of a scroller behind a bar or the keyboard counts neither as content nor as `clientHeight`. The `scroll` event counts it in both, so do not compare a height from one with a height from the other.
 - Everywhere except on the web, a scroller that moves both down and across answers with one offset, as its `scroll` event does, and 0 for the other. It answers `scrollTop`, unless it sets only `overflow-x` or lays its content out in a row.
 - To follow the position while it changes, use the `scroll` event.
+- In a standalone iOS app, a component can also read whether a finger rests on a scroller or the scroller still coasts. Declare `exactGeometry(id)` as a resource whose shape has an optional `scroll` record with `phase: string`, as in [this example](interactions.md#hold-new-rows-while-a-finger-drags-a-list). `phase` is `"idle"`, `"tracking"` (a finger rests on it before a drag), `"interacting"` (a drag), `"decelerating"` (it coasts) or `"animating"` (an animated scroll).
+- `exact check` refuses `phase` on the other five hosts. On the web, Android and macOS, use the `scrollend` event to learn when a scroll has ended.
 
 ## What is under the pointer?
 
-Put a handler on the element itself when you can: it then runs only for that element, on every host. When a drag crosses many elements, ask for the one under the pointer. This works on the web:
+Put a handler on the element itself when you can: it then runs only for that element, on every host. When a drag crosses many elements, ask for the one under the pointer. This works on the web, Android and Linux, and in `exact test`:
 
 ```contract
 component App:
@@ -106,8 +108,11 @@ component App:
 
 - `elementFromPoint` returns the `id` of the front element, or of the nearest element around it that has an `id`. A press on the text in a row gives the `id` of the row. It returns `none` when no element there has one.
 - `elementsFromPoint` returns the `id`s of all elements at the point, front to back, with the elements around them. It leaves out elements without an `id`.
-- `x` and `y` are `clientX` and `clientY` of a pointer event: CSS pixels from the top left of the window.
+- `x` and `y` are `clientX` and `clientY` of a pointer event: measured from the top left of the window, as `frame` is.
 - Both see what a pointer would hit. They pass over an element with `pointer-events="none"` and the parts that a scroller cuts off. While a modal dialog is open, they see only the dialog.
+- On Android and Linux, the system chooses where an open dialog or popover stands. Both functions look for it where the layout has it, so for a point inside it they can name the wrong element. Put the handler on the elements there.
+- On Linux, both pass over an open menu. They and `frame` use the place that an element has in the layout, before `translate`, `rotate` or `scale` moves it.
+- When a page on Linux is taller than its window, both functions follow its scroll. `frame` does not.
 - In an app that is embedded in another page, `elementFromPoint` returns `none` where an element of that page is in front.
 
 ## Place a panel beside a button

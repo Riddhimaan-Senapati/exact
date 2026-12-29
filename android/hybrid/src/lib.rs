@@ -10,6 +10,7 @@ use exact_engine_api::{
     Engine, Event, FailureKind, KeptAnswers, Reply, SafeAreaInsets, ScrollMotion, Verdict, Viewport,
 };
 use exact_loader::Loader;
+use exact_route::loc::is_web_url;
 #[cfg(exact_native)]
 use exact_scene::{FieldHints, Gesture, NativeEvent};
 use exact_scene::{Snapshot, Target};
@@ -461,7 +462,9 @@ impl Session {
         };
         match open(&mut engine, url) {
             // A link or an old reminder can name a page that this version does not have.
-            Err(_) if url.starts_with('/') && url != "/" => open(&mut engine, "/")?,
+            Err(_) if url != "/" && (url.starts_with('/') || is_web_url(url)) => {
+                open(&mut engine, "/")?
+            }
             opened => opened?,
         };
         if let Some(bytes) = saved_nav.filter(|b| !b.is_empty()) {
@@ -723,7 +726,7 @@ impl Session {
         #[cfg(all(exact_native, exact_android_toggles))]
         let changed = crate::fields::checked(&self.snapshot, node).is_some()
             && self.toggle_control(Target::new(revision, node, generation), now_ms);
-        #[cfg(not(all(exact_native, exact_android_toggles)))]
+        #[cfg(all(exact_native, not(exact_android_toggles)))]
         let changed = false;
         let event = Event::Press { node };
         #[cfg(exact_native)]

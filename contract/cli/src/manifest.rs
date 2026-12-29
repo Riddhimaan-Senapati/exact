@@ -22,6 +22,7 @@ mod assets;
 mod car;
 mod channels;
 mod icons;
+mod push_answers;
 mod streams;
 mod television;
 pub use activities::{Activity, LiveUpdate};
@@ -122,6 +123,18 @@ fn read_manifest(
 }
 
 impl Manifest {
+    /// Public HTTPS origin for browsing activities.
+    pub fn handoff_origin(&self) -> Result<&str, String> {
+        self.json["app"]["origin"].as_str().filter(|url| {
+            url.strip_prefix("https://").is_some_and(|authority| {
+                !authority.trim_end_matches('/').contains(['/', '\\', '?', '#', '@'])
+                    && !authority.ends_with("//")
+                    && !authority.contains(char::is_whitespace)
+                    && exact_grants::origin_of(url).is_ok()
+            })
+        }).ok_or_else(|| "Set app.origin to an HTTPS origin such as https://example.org or remove handoff=true from the route.".into())
+    }
+
     /// The standalone iOS host links the passive update observer only on request.
     pub fn frame_health_core(&self) -> bool {
         self.json["frame_health"]["mode"] == "core"
@@ -137,6 +150,11 @@ impl Manifest {
         exact_module_schema::local::approves(&self.json, exact_module_schema::local::SPOTLIGHT)
     }
 
+    /// The module SDK can run launch callbacks but lacks the background task coordinator.
+    pub fn launch_needs_standalone(&self) -> bool {
+        self.runs_at_launch() && self.json["background_tasks"].get(0).is_some()
+    }
+
     /// Check standalone features before dispatch to a linker or desktop packager.
     pub fn needs_standalone_build(
         manifest: &Result<Self, Vec<crate::PreflightDiagnostic>>,
@@ -148,7 +166,7 @@ impl Manifest {
             Ok(m) => {
                 m.json.get("controls").is_some()
                     || !m.data_actor().is_empty()
-                    // The prebuilt iOS hosts link no sign-in, account collection, widget, Live Activity, watch app or launch hook.
+                    // The prebuilt iOS hosts link no sign-in, account collection, widget, Live Activity, watch app or module background task.
                     || (ios_development
                         && (m.frame_health_core()
                             || m.json.get("auth").is_some()
@@ -157,7 +175,7 @@ impl Manifest {
                             || m.json["widgets"].get(0).is_some()
                             || m.json["live_activities"].get(0).is_some()
                             || m.json.pointer("/host/ios/widgetBundle").is_some()
-                            || m.runs_at_launch()
+                            || m.launch_needs_standalone()
                             || m.maps_spotlight()))
                     || ((ios_development || matches!(host, "macos" | "linux" | "windows"))
                         && m.json.get("share_target").is_some())
@@ -202,14 +220,10 @@ impl Manifest {
         })
     }
 
-    /// Restrict retained realms to standalone development hosts (LLP 1192 D1).
-    pub fn admit_data_actor(
-        &self,
-        standalone_apple: bool,
-        development: bool,
-    ) -> Result<(), String> {
-        if !self.data_actor().is_empty() && !(standalone_apple && development) {
-            return Err("app.json/dataActor requires a standalone development build. Use the source CLI on a Mac with Xcode and run `exact build ios --sdk simulator` or `exact build macos`. Release builds refuse it. Remove dataActor for other products.".into());
+    /// Restrict retained realms to the web and standalone Apple development hosts (LLP 1192 D1).
+    pub fn admit_data_actor(&self, standalone: bool, development: bool) -> Result<(), String> {
+        if !self.data_actor().is_empty() && !(standalone && development) {
+            return Err("app.json/dataActor requires the web or a standalone development build. Run `exact build web`, or use the source CLI on a Mac with Xcode and run `exact build ios --sdk simulator` or `exact build macos`. Release builds for iOS and macOS refuse it. Remove dataActor for other products.".into());
         }
         Ok(())
     }

@@ -7,11 +7,14 @@ use crate::{build::select_for_plan, MacosAppConfig};
 use exact_apple_tool::admit::format_refusal_guidance;
 use exact_apple_tool::build::{account_origin, clipboard::clipboard_writer, native_views::local};
 use exact_apple_tool::{reject_if, selection};
-use exact_core_plan::{hosts_spinbutton, AdmissionSite};
+use exact_core_plan::{hosts_spinbutton, AdmissionSite, BindingKey};
 use exact_diag::Range;
 use exact_plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+pub const VIEWER_STANDALONE: &str =
+    "Use file_handlers in a standalone Mac app or remove the handlers.";
 
 /// Check the complete AppKit presentation, including uses outside the candidate subtree.
 pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
@@ -78,6 +81,8 @@ pub(crate) fn collection_product(
 ) -> Result<Option<account_origin::Account>, String> {
     let dir = compiled.map.compiled_app_root();
     let collection = &compiled.plan;
+    reject_if!(exact_core_link::plan_uses_page_scroll(collection.plan()) =>
+        "The macOS collection host cannot deliver scrollBy(x, y). Build without a collection or let the user scroll.");
     let Some(account) = account_origin::select(dir, collection)? else {
         return exact_origin_start::check_installation_directory(collection, &compiled.directory)
             .map(|_| None)
@@ -165,6 +170,70 @@ pub(crate) fn check_list_placement(plan: &Plan, linked: bool) -> Result<(), Maco
     ))
 }
 
+fn audio_level_refusal(plan: &Plan, is_origin: bool) -> Option<MacosAdmissionRefusal> {
+    match exact_apple_tool::admit::reads_audio_level(plan) {
+        Err(message) => Some(keyed("module.playbackLevel", message)),
+        Ok(true) if is_origin => Some(keyed(
+            "module.playbackLevel",
+            "Build a standalone Mac app to read playbackLevel.",
+        )),
+        _ => None,
+    }
+}
+
+// A computed id can resolve only at presentation. It admits a literal that names no other
+// element, because the file input could have that id.
+fn file_picker_targets(plan: &Plan) -> bool {
+    use exact_apple_tool::admit::{inactive_site, last_prop};
+    use exact_core_plan::BindingKey;
+    use exact_plan::{NodesId, Opcode, StrId};
+    let files: BTreeSet<_> = exact_core_plan::file_inputs(plan).map(|id| id.0).collect();
+    let (mut ids, mut others, mut computed) = (BTreeSet::new(), BTreeSet::new(), false);
+    for (i, node) in plan.nodes.iter().enumerate() {
+        let id = NodesId(i as u32);
+        let Some(binding) = last_prop(plan, &node, exact_schema::PropId::Id) else {
+            continue;
+        };
+        if inactive_site(plan, id) {
+            continue;
+        }
+        match (files.contains(&id.0), binding.direct_text(plan)) {
+            (true, Some(name)) => _ = ids.insert(name),
+            (true, None) => computed = true,
+            (false, Some(name)) => _ = others.insert(name),
+            (false, None) => {}
+        }
+    }
+    if ids.is_empty() && !computed {
+        return false;
+    }
+    let mut supported = true;
+    plan.each_code(&mut |code| {
+        let mut joins = BTreeSet::new();
+        let mut literal = None;
+        for ins in exact_plan::bytecode::instructions(&plan.code_at(code)) {
+            let ins = ins.expect("validated instruction");
+            if matches!(
+                ins.op,
+                Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone
+            ) {
+                joins.insert(ins.args[0] as usize);
+            }
+            if ins.op == Opcode::Command
+                && !joins.contains(&ins.pc)
+                && plan.str(StrId(ins.args[0] as u32)) == "showPicker"
+                && literal.is_some_and(|name: &str| {
+                    !ids.contains(name) && (!computed || others.contains(name))
+                })
+            {
+                supported = false;
+            }
+            literal = (ins.op == Opcode::Str).then(|| plan.str(StrId(ins.args[0] as u32)));
+        }
+    });
+    supported
+}
+
 pub(super) fn plan_refusals(
     plan: &Plan,
     app_dir: &Path,
@@ -182,6 +251,19 @@ pub(super) fn plan_refusals(
     use exact_schema::{NodeType, PropId};
 
     let mut refusals = std::collections::BTreeMap::new();
+    if exact_core_plan::native_tables::popover_range(plan) {
+        use exact_apple_stamp::popovers::unique_range_source;
+        let valid = exact_core_plan::native_tables::range_sources(plan).is_some_and(|sources| {
+            sources
+                .into_iter()
+                .all(|source| unique_range_source(plan, source))
+        });
+        if !valid {
+            let key = "command.showPopover";
+            refusals.insert(key.to_owned(), keyed(key, "For selectionStart and selectionEnd on showPopover, give a plain text input or textarea a unique constant id and name it as source. Otherwise omit both offsets."));
+        }
+    }
+    let leaf = exact_core_plan::leaf_test(plan);
     let mut cache = Default::default();
     let mounts = std::cell::LazyCell::new(|| exact_core_plan::Mounts::new(plan, &mut cache));
     let enclosing_popover = |node: &exact_plan::NodesRow| {
@@ -252,6 +334,24 @@ pub(super) fn plan_refusals(
                 r.sites.insert(AdmissionSite::Node(id));
             }
         };
+        if node.bindings.iter().any(|b| {
+            plan.binding(b)
+                .is_style(exact_schema::StyleId::ContentTransition)
+        }) && (node.node_type != NodeType::Text as u8
+            || !leaf(id)
+            || !exact_apple_stamp::classify::numeric_label(&mounts, &node)
+            || exact_core_plan::selectable_text::<{ u32::MAX }>(
+                plan,
+                id,
+                exact_core_plan::AdmissionHost::AppKit,
+            ))
+        {
+            refuse(
+                "style.content_transition".into(),
+                "AppKit rolls digits on a single text element.".into(),
+                exact_apple_stamp::classify::NUMERIC_HINT,
+            );
+        }
         if is_origin
             && exact_core_plan::literal_text(plan, &node, PropId::NativeViewModuleName).is_some_and(
                 |tag| {
@@ -393,6 +493,15 @@ pub(super) fn plan_refusals(
             ..keyed(r.key, r.message)
         })
         .collect();
+    out.extend(
+        contract::drags::appkit_refusals(plan)
+            .into_iter()
+            .map(|r| MacosAdmissionRefusal {
+                sites: BTreeSet::from([AdmissionSite::Node(r.node)]),
+                guidance: Some(r.hint.into()),
+                ..keyed(format!("host.macos.{}", r.key), r.message)
+            }),
+    );
     if exact_core_link::plan_uses_vectors(plan) {
         let (_, issues) =
             exact_vector::lower::lower_catalogue(plan, None, exact_vector::Catalogue::Appkit);
@@ -409,6 +518,14 @@ pub(super) fn plan_refusals(
                 ..Default::default()
             });
         }
+    }
+    if exact_core_plan::any_command(plan, |name, _| name == "showPicker")
+        && (is_origin || !file_picker_targets(plan))
+    {
+        out.push(keyed(
+            "command.showPicker",
+            "On macOS, use showPicker with the id of a file input in a standalone app. For other controls, show the control itself.",
+        ));
     }
     if is_origin && crate::select::uses_page_zoom(plan) {
         out.push(keyed(
@@ -427,6 +544,18 @@ pub(super) fn plan_refusals(
             "setSelectionRange with then= needs an `input` or a `textarea` in the app",
         ));
     }
+    if is_origin && exact_core_link::plan_restarts_session(plan) {
+        out.push(keyed(
+            "command.restartSession",
+            "restartSession requires a standalone Mac window. Close and reopen this window instead.",
+        ));
+    }
+    if is_origin && exact_core_plan::uses_motion_results(plan) {
+        out.push(keyed(
+            "command.motion.then",
+            "Use a standalone Mac app for `motion(…, then=…)` or run the action directly.",
+        ));
+    }
     if is_origin && !plan.reveal_actions().is_empty() {
         out.push(keyed(
             "command.scrollIntoView.then",
@@ -434,6 +563,7 @@ pub(super) fn plan_refusals(
         ));
     }
     out.extend(refusals.into_values());
+    out.extend(audio_level_refusal(plan, is_origin));
     if exact_core_plan::any_command(plan, |name, _| name == "fastSeek") {
         let refusal = if !exact_core_link::plan_uses_video(plan)
             && !exact_core_plan::native_tables::uses_audio(plan)
@@ -451,6 +581,12 @@ pub(super) fn plan_refusals(
         ));
     }
     if is_origin {
+        if exact_core_plan::native_tables::video_poster(plan) {
+            out.push(keyed(
+                "video.poster",
+                "Remove `poster` from the video or build a standalone Mac app.",
+            ));
+        }
         for (_, key) in exact_core_plan::native_tables::video_parts(plan) {
             out.push(keyed(
                 key,
@@ -464,6 +600,17 @@ pub(super) fn plan_refusals(
         "Build a standalone Mac app to float a video above other apps.",
     )));
     out.extend(picture.map(|(key, message)| keyed(key, message)));
+    if exact_core_plan::show_file_required(plan) {
+        let grants = if is_origin {
+            Err("Use `showFile` in a standalone Mac app.".into())
+        } else {
+            contract::Manifest::read(app_dir)
+                .and_then(|m| contract::file_commands::show_file(plan, &m.json))
+        };
+        if let Err(message) = grants {
+            out.push(keyed("command.showFile", message));
+        }
+    }
     if exact_core_plan::text_export_required(plan)
         && (!granted(app_dir, "fs.write doc:/").unwrap_or(false) || is_origin)
     {
@@ -524,11 +671,23 @@ pub(super) fn plan_refusals(
             .err()
             .map(|message| keyed("prop.atomFaces", message)),
     );
-    let rows = if crate::build::app_has_worlds(app_dir).unwrap_or(false) {
+    let rows = if crate::build::app_has_worlds(app_dir).unwrap_or(false)
+        || exact_core_plan::uses_canvas_capture(plan)
+    {
         contract::Manifest::read(app_dir).and_then(|manifest| {
-            exact_apple_tool::build::check_worlds(app_dir, &manifest.json)
-                .map(|(rows, _)| rows)
-                .map_err(|finding| finding.message)
+            let (rows, _) = exact_apple_tool::build::check_worlds(app_dir, &manifest.json)
+                .map_err(|finding| finding.message)?;
+            if is_origin && exact_core_plan::uses_canvas_capture(plan) {
+                out.push(keyed(
+                    "command.captureScreenshot",
+                    "Use a standalone Mac app with a Rust surface to save a canvas with `captureScreenshot`.",
+                ));
+            } else if let Err(message) =
+                exact_apple_tool::build::capture_folders(plan, &manifest.json, &rows)
+            {
+                out.push(keyed("command.captureScreenshot", message));
+            }
+            Ok(rows)
         })
     } else {
         Ok(Default::default())
@@ -618,6 +777,54 @@ pub(crate) fn check_build_plan(
     macos_checker(app_dir, Some(map), is_origin, account, false, release)(plan, true)
 }
 
+// Every named window mounts the app view. A strip inside a conditional only
+// suffices if the other branch has one too. A list can have no rows.
+fn has_drag_strip(plan: &Plan) -> bool {
+    use exact_core_plan::{literal_text, native_tables::literal_string, node_bindings};
+    use exact_plan::RegionKind;
+    use exact_schema::{NodeType, PropId, StyleId};
+
+    let visible = |parent| {
+        std::iter::successors(parent, |&id| plan.node(id).parent).all(|id| {
+            let node = plan.node(id);
+            node.surface.is_none()
+                && !node_bindings(plan, &node).any(|b| {
+                    b.is_style(StyleId::Display) && literal_string(plan, b.expr) == Some("none")
+                })
+        })
+    };
+    let mut strips = BTreeSet::new();
+    for (id, node) in plan.nodes.iter().enumerate() {
+        if node.node_type == NodeType::View as u8
+            && literal_text(plan, &node, PropId::AppRegion) == Some("drag")
+            && visible(Some(exact_plan::NodesId(id as u32)))
+        {
+            strips.insert(node.arm);
+        }
+    }
+    while !strips.contains(&None) {
+        let before = strips.len();
+        for call in &plan.component_uses {
+            if strips.contains(&Some(plan.component_def(call.def).arm)) && visible(call.parent) {
+                strips.insert(call.arm);
+            }
+        }
+        for region in &plan.regions {
+            if matches!(region.kind, RegionKind::When | RegionKind::Match)
+                && region.arms.len >= 2
+                && visible(region.parent)
+                && region.arms.iter().all(|arm| strips.contains(&Some(arm)))
+            {
+                strips.insert(region.arm);
+            }
+        }
+        if before == strips.len() {
+            return false;
+        }
+    }
+    true
+}
+
 // Scroll selection changes only node kinds. Reuse the manifest and preflight
 // for one plan, then check workspace roles and product links on each variant.
 fn macos_checker<'a>(
@@ -637,11 +844,16 @@ fn macos_checker<'a>(
             ..Default::default()
         };
         let general = |message| vec![refusal(message, None)];
-        let config = config
-            .as_ref()
-            .map_err(|e| vec![keyed("host.macos.manifest", e.clone())])?;
+        let config = config.as_ref().map_err(|r| vec![r.clone()])?;
+        if !config.window.traffic_lights && !has_drag_strip(plan) {
+            return Err(general(
+                r#"With host.macos.window.trafficLights set to false, add app-region="drag" to a box in every window view so the window can move."#.into(),
+            ));
+        }
         config.workspace_columns(plan).map_err(|r| vec![r])?;
-        config.admit_document(plan).map_err(|r| vec![r])?;
+        config
+            .admit_document(plan, !is_origin)
+            .map_err(|r| vec![r])?;
 
         let (mut refusals, has_motion_refusal) = preflight
             .get_or_init(|| {
@@ -659,6 +871,12 @@ fn macos_checker<'a>(
                         .map(|e| refusal(e.message, e.node))
                         .collect::<Vec<_>>()
                 })?;
+                // Give the playback remedy before the general refusal for calls in a collection.
+                if is_origin {
+                    if let Some(refusal) = audio_level_refusal(plan, true) {
+                        return Err(vec![refusal]);
+                    }
+                }
                 crate::calls::compile_mapped(plan, app_dir, map, config, is_origin, release)
                     .map_err(|refusal| vec![refusal])?;
                 if config.store {
@@ -712,6 +930,9 @@ pub fn refusal_guidance<'a>(
     key: &str,
     sites: impl IntoIterator<Item = &'a AdmissionSite>,
 ) -> Option<String> {
+    if key == "value.style.animation_timeline" {
+        return Some("On macOS, name a horizontal swipe with `-exact-drag-timeline` and use that name in `animation-timeline`, or remove the timeline to play by time.".into());
+    }
     exact_apple_tool::admit::refusal_guidance(plan, key, sites)
 }
 
@@ -742,12 +963,44 @@ pub(super) fn link_refusal(
 pub fn declaration_range(map: &contract::SourceMap, key: &str) -> Option<exact_diag::Range> {
     match key {
         "host.macos.collection" => exact_apple_tool::build::collection_declaration_range(map),
-        "host.macos.workspace" | "host.macos.workspace.rows" | "host.macos.manifest" => {
+        "file_handlers"
+        | "host.macos.workspace"
+        | "host.macos.workspace.rows"
+        | "host.macos.manifest" => {
             let (_, bytes) = map.admitted_manifest()?;
             let file = map.compiled_app_root().join("app.json");
             let text = std::str::from_utf8(bytes).ok()?;
-            crate::workspace::workspace_range(&file.to_string_lossy(), text, key)
+            crate::workspace::manifest_range(&file.to_string_lossy(), text, key)
         }
         _ => None,
     }
+}
+
+#[test]
+fn numeric_transition_requires_an_independent_label_on_both_hosts() {
+    let native = contract::compile(
+        "component App:\n  view:\n    button appearance=\"auto\":\n      text \"99\" -exact-content-transition=\"numeric\"\n",
+    ).unwrap_err();
+    let mut admissions = Vec::new();
+    for element in [
+        "text \"99\" role=\"button\" press=more",
+        "button press=more:\n      text \"99\"",
+        "text:\n      text \"99\"",
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state n = 0\n  action more:\n    n = n + 1\n  view:\n    {element} -exact-content-transition=\"numeric\"\n"
+        )).unwrap();
+        let ios = exact_apple_tool::selection::style_refusals(&plan);
+        let (mac, _) = plan_refusals(&plan, Path::new("."), None, false, false, true);
+        admissions.push((
+            ios.iter().any(|(_, name)| *name == "content_transition"),
+            mac.iter()
+                .any(|r| r.key.as_deref() == Some("style.content_transition")),
+        ));
+    }
+    assert_eq!(admissions, [(true, true); 3]);
+    assert!(
+        native.message.contains("-exact-content-transition") && native.message.contains("beside"),
+        "{native}"
+    );
 }

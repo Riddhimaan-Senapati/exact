@@ -2,7 +2,7 @@ use exact_windows::{Display, Frame, Held, Input::*};
 
 #[path = "window/close.rs"]
 mod close;
-#[cfg(feature = "sheet")]
+#[cfg(all(feature = "paired-fields", feature = "range-text"))]
 #[path = "window/fields.rs"]
 mod fields;
 #[cfg(feature = "global-shortcuts")]
@@ -1234,7 +1234,8 @@ mod entry {
         assert!((1..=2).contains(&frames));
         app.deliver(pending.take().unwrap(), show).unwrap();
         app.deliver(input.next().unwrap(), show).unwrap();
-        assert!(app.host.find("pressed").is_none());
+        // In the shell a press stays good while its control is where the person saw it.
+        assert_eq!(app.host.find("pressed").is_some(), cfg!(feature = "shell"));
         for event in [Down(10, 50), Up(10, 50)] {
             app.dispatch(event, show).unwrap();
         }

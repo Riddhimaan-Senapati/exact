@@ -111,6 +111,14 @@ object AndroidHybridRegressionTest {
         )
         requireHybridEquals(null, exactProtocolRoute(raw, null, false), "unclaimed scheme")
         requireHybridEquals(null, exactProtocolRoute(raw, template, true), "restoration cannot replay a launch")
+        val link = "https://notes.example/a?utm_source=mail#b"
+        requireHybridEquals(link, webEntry(link), "a web address keeps its origin")
+        requireHybridEquals("/a?b=1", webEntry("https://localhost/a?b=1"), "a reminder names a path of the app")
+        requireHybridEquals("/a?bad=1", webEntry("HTTPS://LOCALHOST/a?bad=1"), "scheme and host ignore case")
+        requireHybridEquals("/?bad=1", webEntry("https://localhost?bad=1"), "empty path with a query")
+        requireHybridEquals("/#top", webEntry("https://localhost#top"), "empty path with a fragment")
+        requireHybridEquals("/", webEntry("https://localhost"), "empty path")
+        requireHybridEquals("https://localhost.example/a", webEntry("https://localhost.example/a"), "another host")
         testNativeButtonCaption()
         testButtonCaptionPlaces()
         testPickerButtons { emptyScene().bytes() }
@@ -236,7 +244,7 @@ object AndroidHybridRegressionTest {
         check(callback.returnType == String::class.java)
 
         val entries = mutableMapOf<String, Any>("wrong" to 4, "large" to "12345")
-        var pending: Pair<String, String>? = null
+        var pending: Pair<String, String?>? = null
         var applied = 0
         val editorType = android.content.SharedPreferences.Editor::class.java
         val editor = java.lang.reflect.Proxy.newProxyInstance(
@@ -244,12 +252,12 @@ object AndroidHybridRegressionTest {
         ) { proxy, method, args ->
             when (method.name) {
                 "putString" -> {
-                    pending = (args[0] as String) to (args[1] as String)
+                    pending = (args[0] as String) to (args[1] as String?)
                     proxy
                 }
                 "apply" -> {
                     val (key, value) = checkNotNull(pending)
-                    entries[key] = value
+                    if (value == null) entries.remove(key) else entries[key] = value
                     pending = null
                     applied++
                     null
@@ -276,6 +284,9 @@ object AndroidHybridRegressionTest {
         store.setting("value", "null", 4)
         check(applied == 1)
         check(SettingsNative(preferences).setting("value", null, 4) == "null")
+        store.setting("value", "", 4)
+        check(applied == 2 && "value" !in entries)
+        check(SettingsNative(preferences).setting("value", null, 4) == null)
     }
 
     private fun testUnboxedFieldDispatch() {

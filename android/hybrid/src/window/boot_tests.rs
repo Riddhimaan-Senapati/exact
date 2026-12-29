@@ -300,6 +300,35 @@ component App:
     }
 }
 
+#[test]
+fn a_mouse_that_comes_and_goes_changes_the_pointers_at_hand() {
+    let plan = contract::compile(
+        r#"type Pointers = { pointer: string, hover: string, anyPointer: string[], anyHover: string }
+component App:
+  resource v = exactViewport() as shape Pointers
+  view:
+    text `${v.pointer} ${v.hover} ${v.anyPointer.join(",")} ${v.anyHover}`
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    assert!(session.set_dark(true));
+    // This test runs on a computer, where the mouse stays the main pointer.
+    for (kinds, expected) in [
+        (1, "coarse none coarse none"),
+        (3, "fine hover coarse,fine hover"),
+        (1, "coarse none coarse none"),
+        (2, "fine hover fine hover"),
+    ] {
+        assert!(session.set_pointers(kinds, 0), "{expected}");
+        session.take_and_acknowledge_delta().unwrap();
+        let texts = session.snapshot().tables().sides.texts;
+        assert!(texts.values().any(|(_, t)| t == expected), "{texts:?}");
+        assert!(!session.set_pointers(kinds, 0));
+        assert_eq!(session.engine().viewport_sample().preferences & 16, 16);
+    }
+}
+
 /// Chrome on Android gives the same pairs for these rotations.
 #[test]
 fn a_resize_carries_the_position_of_the_screen() {
@@ -523,7 +552,10 @@ fn a_recreated_window_has_its_restored_values_with_or_without_routes() {
     let source = r#"component App:
   state selection = "" restore
   action choose:
-    selection = "A"
+    if selection == "":
+      selection = "A"
+    else:
+      forget selection
   view:
     button (selection == "" ? "None" : selection) testId="choose" press=choose
 "#;
@@ -563,6 +595,10 @@ fn a_recreated_window_has_its_restored_values_with_or_without_routes() {
         let mut again = boot(Some(&saved));
         assert_eq!(again.take_error(), "");
         assert_eq!(selection(&again), Value::str("A"));
+        press(&mut again, 1);
+        let cleared = again.export_nav_snapshot().unwrap();
+        assert!(!cleared.windows(10).any(|part| part == b"selection="));
+        assert_eq!(selection(&boot(Some(&cleared))), Value::str(""));
         assert_eq!(selection(&boot(None)), Value::str(""));
     }
 }
@@ -592,6 +628,10 @@ fn preferences(store: &Store) -> Arc<dyn RootSettings> {
     Arc::new(super::settings::Preferences(
         move |key: &str, value: Option<&str>| {
             let mut entries = store.lock().unwrap();
+            if value == Some("") {
+                entries.remove(key);
+                return None;
+            }
             if let Some(value) = value {
                 entries.insert(key.to_owned(), value.to_owned());
                 return None;
@@ -836,6 +876,41 @@ const LAUNCH: &str = r#"openURL("https://example.com")
     share(text="Hi")"#;
 #[cfg(exact_android_share)]
 const LAUNCHED: [&str; 2] = ["https://example.com", "\0\0\0Hi"];
+
+#[test]
+fn root_settings_forget_removes_the_choice_across_launches() {
+    let store = Store::default();
+    let plan = contract::compile(
+        r#"component App:
+  state units = "C" persist
+  action toggle:
+    if units == "C":
+      units = "F"
+    else:
+      forget units
+  view:
+    button units press=toggle
+"#,
+    )
+    .unwrap();
+    let launch = || open_with_kept(&store, &plan, None);
+    press(&mut launch(), 1);
+    let mut session = launch();
+    assert_eq!(
+        session.engine().slot_by_name("units"),
+        Some(&Value::str("F"))
+    );
+    press(&mut session, 2);
+    assert_eq!(
+        session.engine().slot_by_name("units"),
+        Some(&Value::str("C"))
+    );
+    assert!(store.lock().unwrap().is_empty());
+    assert_eq!(
+        launch().engine().slot_by_name("units"),
+        Some(&Value::str("C"))
+    );
+}
 
 #[test]
 fn root_settings_survive_a_cold_start_before_dependent_initializers() {
@@ -1281,4 +1356,46 @@ fn a_restored_destination_selects_and_reaches_the_external_launcher() {
             Some("https://example.com/help")
         );
     }
+}
+
+#[cfg(feature = "ibex-carrier")]
+#[test]
+fn an_update_must_load_its_module_before_the_first_frame() {
+    let plan = contract::compile(
+        "component App\n  resource greeting = loadHello() as shape string else empty()\n  view\n    text greeting\n",
+    ).unwrap().encode();
+    let mut app = super::AndroidApp::from_bytes(&plan).unwrap();
+    app.release_sequence = 1;
+    let open = |source| {
+        let exact_js_ibex_compile::AppEntry::Standalone(ibc) =
+            exact_js_ibex_compile::compile_app_entry(source).unwrap()
+        else {
+            panic!("fixture has no imports");
+        };
+        Session::new_in_app_with_kept_and_ibc(
+            &app,
+            1,
+            true,
+            false,
+            "/",
+            None,
+            None,
+            Some(ibc),
+            exact_engine_api::DEFAULT_VIEWPORT,
+            Default::default(),
+            crate::FixedMeasure,
+            || {},
+        )
+    };
+    let error = open(
+        r#"
+        export const grants = 'clock'
+        if (Date.now() > 0) throw new Error('failed at load')
+        export function loadHello() { return 'ok' }
+    "#,
+    )
+    .err()
+    .expect("a load failure must refuse the window");
+    assert!(error.contains("failed at load"), "{error}");
+    open("export function loadHello() { throw new Error('failed call') }").unwrap();
 }

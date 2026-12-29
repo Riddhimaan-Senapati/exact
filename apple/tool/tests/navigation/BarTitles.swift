@@ -15,6 +15,7 @@ func projectNativeNavigationItem(_ session: SessionView, _ controller: UIViewCon
   if controller === session.controllers[3] { session.projectedModal = controller }
   guard controller === session.controllers[2] else { return }
   let item = controller.navigationItem
+  if let module = session.moduleItem { item.rightBarButtonItem = module }
   session.projectedTint = item.rightBarButtonItem?.tintColor?.resolvedColor(
     with: UITraitCollection(userInterfaceStyle: .light))
   session.projectedBadge = item.leftBarButtonItem?.image != nil
@@ -622,6 +623,12 @@ extension ChromeBarItemsMain {
       check(
         expected?.pointSize != original && labels[0].font == expected,
         "leading title missed a change in text size")
+      // UIKit's own title stops growing here.
+      let largest = UITraitCollection(preferredContentSizeCategory: .extraExtraLarge)
+      let limit = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: largest)
+      check(
+        labels.allSatisfy { $0.font.pointSize <= limit.pointSize },
+        "an accessibility text size made the title longer than the bar")
       session.traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
       session.updateTraitsIfNeeded()
       session.refreshChromeTitles(nil)
@@ -804,6 +811,73 @@ extension ChromeBarItemsMain {
     item.titleView = nil
     for id: UInt32 in 60...63 { (snap.chromeItems[id], snap.kids[id]) = (nil, nil) }
     session.pressed.removeAll()
+  }
+
+  static func checkRename(_ session: SessionView, _ snap: Snapshot, _ item: UINavigationItem) {
+    let kids = snap.kids[21]
+    snap.kids[21] = (kids ?? []) + [67]
+    snap.subtitles[67] = "Detail"
+    func project(_ flags: UInt32) {
+      snap.chromeItems[67] = ExactSceneChromeItem(
+        node: 67, route: 20, header: 21, ordinal: 0, flags: flags)
+      session.applyNavigationChrome(changed: true, coverage: [])
+    }
+    let title: UInt32 = 1 << 25
+    snap.kinds[67] = .button
+    project(1 << 18)
+    check(item.renameDelegate == nil, "horizontal button offered Rename")
+    project(title)
+    check(item.renameDelegate == nil, "non-field offered Rename")
+    snap.kinds[67] = .field
+    project(title | 2)
+    check(item.renameDelegate == nil, "disabled field offered Rename")
+    session.arrangementOwner = session.controllers[2]
+    project(title)
+    check(item.renameDelegate == nil, "arranged pane offered Rename")
+    session.arrangementOwner = nil
+    project(title)
+    guard let editor = item.renameDelegate, item.titleMenuProvider != nil else {
+      return check(false, "missing Rename menu")
+    }
+    func begin() {
+      let (text, range) = editor.navigationItem(
+        item, willBeginRenamingWith: "", selectedRange: "".startIndex..<"".endIndex)
+      check(text[range] == "Detail", "Rename did not select the controlled title")
+    }
+    func finish(_ value: String) {
+      item.title = value
+      editor.navigationItem(item, didEndRenamingWith: value)
+      check(item.title == "Detail", "Rename exposed an unsaved title")
+    }
+    begin()
+    finish("Detail")
+    begin()
+    finish("   ")
+    begin()
+    snap.blockedTargets.insert(67)
+    finish("Blocked")
+    snap.blockedTargets.remove(67)
+    check(session.renamed.isEmpty, "cancelled, invalid or blocked title sent a write")
+    begin()
+    finish("Summit")
+    editor.navigationItem(item, didEndRenamingWith: "Again")
+    check(
+      session.renamed.count == 1 && session.renamed.first?.0 == 67
+        && session.renamed.first?.1 == "Summit", "Rename did not send one changed string")
+    begin()
+    snap.generations[67] = 8
+    finish("Retired")
+    snap.generations[67] = nil
+    begin()
+    snap.kids[21] = kids
+    snap.chromeItems[67] = nil
+    snap.kinds[67] = nil
+    snap.subtitles[67] = nil
+    session.applyNavigationChrome(changed: true, coverage: [])
+    finish("Removed")
+    check(
+      item.renameDelegate == nil && item.titleMenuProvider == nil && session.renamed.count == 1,
+      "a retired title kept Rename")
   }
 
   static func checkTitles(_ session: SessionView, _ bar: UINavigationBar, _ item: UINavigationItem)
@@ -1030,6 +1104,71 @@ extension ChromeBarItemsMain {
     checkStatusBar(session)
     checkButtonOwners()
     checkLeadingTitle(session, snap, item)
+    checkRename(session, snap, item)
     checkTitleSegments(session, snap, item)
+  }
+}
+
+extension Snapshot {
+  typealias Choice = (label: String, line: String?, name: String?, value: String, disabled: Bool)
+  func selectOptions(_ id: UInt32) -> [Choice] {
+    children(id).map { (text($0), nil, nil, text($0), false) }
+  }
+
+  func selectIndex(_ id: UInt32, _ options: [Choice]) -> Int? {
+    options.firstIndex { $0.value == text(id) }
+  }
+}
+
+extension SessionView {
+  func deliverSelectValue(_ id: UInt32, _ value: String, completion: (Bool) -> Void) -> Bool {
+    snapshot?.header.revision += 1
+    snapshot?.subtitles[id] = value
+    applyNavigationChrome(changed: false, coverage: [], touched: [id])
+    publishedMenu = projectedBarItems[id]?.menu
+    completion(true)
+    return true
+  }
+}
+
+extension ChromeBarItemsMain {
+  @MainActor static func checkHeaderSelect(
+    _ session: SessionView, _ snap: Snapshot, _ bar: UINavigationItem
+  ) {
+    snap.kinds[23] = .select
+    snap.generations[23] = 8
+    snap.kids[23] = [71, 72]
+    snap.subtitles[71] = "Light"
+    snap.subtitles[72] = "Dark"
+    snap.subtitles[23] = "Light"
+    session.applyNavigationChrome(changed: true, coverage: [])
+    func choices() -> UIMenu? {
+      bar.trailingItemGroups.first?.barButtonItems.first?.menu?.children[1] as? UIMenu
+    }
+    guard let menu = choices(), let dark = menu.children.last as? UIAction else {
+      fatalError("missing select in compact group")
+    }
+    dark.performWithSender(nil, target: nil)
+    let item = session.projectedBarItems[23]!
+    check(item.title == "Dark", "group did not select Dark")
+    check(item.menu === session.publishedMenu, "pick rebuilt the published menu")
+    check(choices()?.title == "Dark", "stale choice in compact group")
+    snap.blockedTargets.insert(23)
+    snap.header.revision += 1
+    session.applyNavigationChrome(changed: false, coverage: [], gates: [23])
+    check(!item.isEnabled && choices() == nil, "inert choice still enabled")
+    snap.blockedTargets.remove(23)
+    for ids: [UInt32] in [[], [71, 72]] {
+      snap.kids[23] = ids
+      snap.header.revision += 1
+      session.applyNavigationChrome(changed: false, coverage: [], ancestors: [23])
+      check(
+        item.isEnabled == !ids.isEmpty && (choices() == nil) == ids.isEmpty, "wrong empty state")
+    }
+    snap.kinds[23] = nil
+    snap.generations[23] = nil
+    snap.kids[23] = nil
+    snap.subtitles = [:]
+    session.applyNavigationChrome(changed: true, coverage: [])
   }
 }

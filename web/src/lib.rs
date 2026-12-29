@@ -61,6 +61,7 @@ mod drawing;
 #[doc(hidden)]
 pub mod drawing_layout;
 mod focus;
+mod font_pieces;
 mod list_hint;
 mod list_window;
 #[doc(hidden)]
@@ -96,6 +97,7 @@ mod orientation_lock;
 mod outbound;
 pub(crate) mod output;
 mod output_measure;
+pub use output_measure::CheckJobs;
 mod page_data;
 pub use output_measure::{report_largest_page, Measure};
 mod offline;
@@ -172,7 +174,7 @@ use exact_op::Envelope;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-pub use admission::{check_session, check_source};
+pub use admission::{check_session, check_session_with_jobs, check_source, test_sources_build};
 pub use diagnostic::{build_usage, usage};
 pub use provenance::why;
 pub use tokens::{Design, SourceEdit, TokenEdit};
@@ -552,11 +554,14 @@ fn prepare_inner(
     plan.facts.asset_dims = std::sync::Arc::new(collected.dims());
     plan.facts.asset_urls = std::sync::Arc::new(collected.urls());
     plan.facts.templates = std::sync::Arc::new(collected.templates);
+    if let Some(client) = &app_module.client {
+        collected.head_sources.connect(&client.sockets);
+    }
     if plan.has_pictures() {
         collected.head_sources.pictures();
     }
     plan.facts.data_symbols = projection::props::artwork::data_symbols(&plan);
-    let fonts = projection::styles::font_faces(&plan)
+    let fonts = projection::styles::font_faces(&plan, &collected.fingerprints)
         .map_err(input_error("Use a local font file in the assets directory"))?;
     let mut assets = collected.files;
     let mut external_inputs = BTreeMap::new();
@@ -626,9 +631,14 @@ fn prepare_inner(
     census.modules.address(&mut assets);
     plan.facts.modules = census.modules.clone();
     world::link_host_records(&mut plan, standalone && snapshot.is_none());
+    if manifest["web_routes"]["report_visible_visits"] == true {
+        world::link_navigation_record(&mut plan).map_err(diagnostic::input_error(
+            r#"Use a routed host page that reads exactSurface("exact.navigation"), or remove web_routes.report_visible_visits"#,
+        ))?;
+    }
     census.worlds = plan.facts.worlds.clone();
     // The pages' policy then lets the canvases' worker start.
-    plan.facts.modules.local_workers |= plan.facts.worlds.has_workers();
+    plan.facts.modules.workers.own |= plan.facts.worlds.has_workers();
     app_module.attach(&mut plan, &mut assets);
     let motion_warning = motion::check(&plan, map, app, census);
     motion::Motion::init(app, &mut plan, census, &mut assets, &mut external_inputs)
@@ -1158,7 +1168,7 @@ fn prepare_inner(
             &document_files,
             &mut files,
             expr::dataset::has_custom_properties(&plan),
-            plan.facts.modules.local_workers,
+            plan.facts.modules.workers,
         )
         .map_err(|why| refusal(diagnostic::STATIC, why, "Restore SDUI publication"))?;
     }
@@ -1228,7 +1238,7 @@ fn prepare_inner(
     // Include generated sidecars and assets in the final overlap check.
     let names = files
         .keys()
-        .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
+        .chain(assets::published(&collected.fingerprints).map(|file| &file.path));
     let paths = &plan.facts.route_options.external_paths;
     if let Some(refusal) = output::external_collision(paths, names) {
         return Err(refusal);
@@ -1265,7 +1275,8 @@ fn prepare_inner(
         None
     };
     OpenStage::Publish.report(options, census)?;
-    let lowering_witness = Some(witness::build_witness_for_files(&compiled, &files, &hash));
+    let lowering_witness =
+        (!census.check_only).then(|| witness::build_witness_for_files(&compiled, &files, &hash));
     let server = census
         .prepare_requests
         .then(|| {
@@ -1297,7 +1308,7 @@ fn prepare_inner(
                 &import_map,
                 false,
                 false,
-                plan.facts.modules.local_workers,
+                plan.facts.modules.workers,
                 &collected.head_sources,
             )
             .map_err(input_error("Check host.web.head in app.json"))?,
@@ -1321,7 +1332,7 @@ fn prepare_inner(
     Ok(Prepared {
         server,
         head_policies,
-        local_workers: plan.facts.modules.local_workers,
+        local_workers: plan.facts.modules.workers.own,
         regions: census.regions.clone(),
         reader_policies,
         statuses: document_statuses,

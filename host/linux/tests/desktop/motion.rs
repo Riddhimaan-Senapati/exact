@@ -5,6 +5,8 @@ use gtk4::{graphene::Point, PickFlags};
 
 #[path = "drags.rs"]
 mod drags;
+#[path = "motion_ends.rs"]
+mod ends;
 
 const CARD: &str = r##"component App:
   state open = false
@@ -44,7 +46,7 @@ impl Stage {
     fn show(frames: Vec<Frame>, target: Target, held: bool) -> Self {
         let mut state = super::semantics::button_window(mpsc::channel().0);
         state.window.set_default_size(400, 300);
-        let player = player(&state.window);
+        let player = player(&state.window, None);
         player.held.set(held);
         state.motion = Some(Box::new(player.clone()));
         state.gesture = Some(gesture::attach);
@@ -1293,6 +1295,52 @@ component App:
     assert_eq!(
         frames.iter().map(shown).collect::<Vec<_>>(),
         [(0.25, 10), (0.75, 20), (0.25, 10)]
+    );
+}
+
+#[test]
+fn seeded_a_device_that_leaves_takes_its_pointer_along() {
+    use exact_plan::pointers::{FINGER, MOUSE};
+    let source = r#"type Pointers = { pointer: string, hover: string, anyPointer: string[], anyHover: string }
+
+component App:
+  resource at = exactViewport() as shape Pointers
+  view:
+    text `${at.pointer} ${at.hover} ${at.anyPointer.join(",")} ${at.anyHover}` testId="at"
+"#;
+    let host = boot(source);
+    let target = target(&host, "at");
+    let system = |pointers| {
+        Action::Appearance(appearance::System {
+            pointers,
+            ..Default::default()
+        })
+    };
+    let actions = [
+        Action::Presented(1),
+        system(FINGER),
+        Action::Presented(2),
+        system(FINGER | MOUSE),
+        Action::Presented(3),
+        system(FINGER),
+        Action::Presented(4),
+        system(MOUSE),
+        Action::End,
+    ];
+    let frames = replies_with::<true>(host, actions, Options::default());
+    let shown = |f: &Frame| {
+        let c = f.controls.iter().find(|c| c.target == target).unwrap();
+        c.name.clone()
+    };
+    assert_eq!(
+        frames.iter().map(shown).collect::<Vec<_>>(),
+        [
+            "fine hover fine hover",
+            "coarse none coarse none",
+            "fine hover coarse,fine hover",
+            "coarse none coarse none",
+            "fine hover fine hover"
+        ]
     );
 }
 

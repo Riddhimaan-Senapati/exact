@@ -128,13 +128,15 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     use exact_core_link as link;
     use exact_core_plan::{
         native_tables, needs_date_picker, open_url_required, presentation, share_required,
-        vocab::StyleId,
+        show_file_required, vocab::StyleId,
     };
     let native = cfg!(exact_native);
     let reason = if !cfg!(exact_android_open_url) && open_url_required(plan) {
         "Android openURL requires --cfg exact_android_open_url"
     } else if !cfg!(exact_android_share) && share_required(plan) {
         "Android share requires --cfg exact_android_open_url --cfg exact_android_share"
+    } else if !cfg!(all(exact_android_open_url, exact_show_file)) && show_file_required(plan) {
+        "Android showFile requires --cfg exact_android_open_url --cfg exact_show_file"
     } else if !cfg!(exact_android_haptics) && exact_core_plan::haptic_commands_required(plan) {
         "Android haptic requires --cfg exact_android_haptics"
     } else if cfg!(target_os = "android")
@@ -166,6 +168,8 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "fastSeek and currentTime on an audio require --cfg exact_media_seek"
     } else if !cfg!(exact_video_picture) && native_tables::drives_picture(plan) {
         "picture in picture requires --cfg exact_video_picture"
+    } else if cfg!(target_os = "android") && !cfg!(exact_source_pictures) && plan.has_pictures() {
+        "a source that answers an Image requires --cfg exact_source_pictures"
     } else if !cfg!(exact_motion_transaction) && exact_core_plan::uses_motion_transaction(plan) {
         "motion requires --cfg exact_motion_transaction"
     } else if !(native && cfg!(exact_select_control)) && link::plan_uses_select(plan) {

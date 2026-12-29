@@ -30,10 +30,12 @@ fn uikit_reveals_a_named_element_without_a_field_or_virtual_list() {
             "scrollBy(\"port\", 0, -20.5)",
         )
         .replace("scroll height=120", "scroll id=\"port\" height=120");
+    let page = relative.replace(r#""port", "#, "");
     for (src, selected) in [
         (source, true),
         (&spaced, true),
         (&relative, true),
+        (&page, true),
         (&plain, false),
     ] {
         let plan = contract::compile(src).unwrap();
@@ -56,6 +58,7 @@ fn uikit_reveals_a_named_element_without_a_field_or_virtual_list() {
             .unwrap();
         assert_eq!(mask & exact_core_plan::HOST_COMMANDS != 0, selected);
         assert_eq!(exact_core_link::plan_uses_element_scroll(&plan), selected);
+        assert_eq!(exact_core_link::plan_uses_page_scroll(&plan), src == page);
         assert!(!exact_core_link::plan_uses_field_commands(&plan));
     }
 }
@@ -353,9 +356,10 @@ fn select_is_admitted_and_unpresented_form_controls_are_refused_at_build_time() 
 fn only_a_plan_with_a_switch_links_the_native_switch() {
     use crate::selection::{kind_refusals, native, switch_control};
     let plan = contract::compile(
-        "component App:\n  state on = false\n  action toggle(v: bool):\n    on = v\n  view:\n    input type=\"checkbox\" switch checked=on change=toggle aria-label=\"Wi-Fi\"\n",
+        "component App:\n  state on = false\n  action toggle(v: bool):\n    on = v\n  view:\n    input type=\"checkbox\" switch appearance=\"auto\" checked=on change=toggle aria-label=\"Wi-Fi\"\n",
     )
     .unwrap();
+    exact_core_link::admit_ios(&plan, false).unwrap();
     assert!(native(&plan, "Switch") && !native(&plan, "Checkbox"));
     assert!(kind_refusals(&plan, false).is_empty());
     assert!(switch_control(&plan, false, false));
@@ -547,6 +551,10 @@ fn paragraph_styles_follow_the_call_that_supplied_each_fill() {
     for (style, key) in [
         (r#"hyphens="auto""#, "hyphens"),
         (r#"text-box-trim="trim-start""#, "text_box_trim"),
+        (
+            r#"-exact-content-transition="numeric""#,
+            "content_transition",
+        ),
     ] {
         let mut plan = contract::compile(&format!(
             r#"component App:
@@ -1235,5 +1243,18 @@ fn an_origin_check_refuses_the_text_its_build_cannot_link() {
             refusals.iter().any(|r| r.nodes == [exact_plan::NodesId(0)]),
             "{refusals:?}"
         );
+    }
+}
+
+#[test]
+fn article_reader_styles() {
+    for body in [
+        "text \"Trim\" text-box-trim=\"trim-both\"",
+        "text:\n        text \"Run\" font-weight=700\n      text \"Glyph\" overflow-wrap=\"anywhere\"",
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    article user-select=\"text\":\n      {body}\n")).unwrap();
+        assert!(style_refusals(&plan).is_empty(), "{body}");
+        assert!(exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty());
+        assert!(!exact_core_plan::selectable_text::<{u32::MAX}>(&plan,exact_plan::NodesId(1),exact_core_plan::AdmissionHost::UIKit));
     }
 }

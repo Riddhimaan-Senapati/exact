@@ -510,7 +510,7 @@ mod sets;
 pub(super) mod veil;
 use content::replace_entry;
 pub(super) use content::{draw_input, mark_paint, replace_text};
-pub(super) use fields::{editor, keep_language, Editors};
+pub(super) use fields::{editor, focused_node, keep_language, Editors};
 use fields::{field_hints, field_state, FieldEdit};
 pub(super) use pressable::{plain_caption, solid};
 use pressable::{ButtonLook, Pressable};
@@ -528,6 +528,14 @@ impl Native {
             .map(|scroll| &scroll.content)
             .or(self.content.as_ref())
             .unwrap_or_else(|| self.widget.downcast_ref().unwrap())
+    }
+
+    fn is_picture(&self) -> bool {
+        #[cfg(feature = "uniform")]
+        if self.widget.is::<uniform::Quiet>() {
+            return true;
+        }
+        self.widget.is::<DrawingArea>()
     }
 
     pub fn holds_text(&self) -> bool {
@@ -551,7 +559,7 @@ impl Native {
         let canvas =
             cfg!(any(feature = "canvas-trial", feature = "surfaces")) && c.kind == Kind::Canvas;
         (self.kind != Kind::Text
-            || self.widget.is::<inline::Paragraph>() == inline::parts(c).is_some())
+            || self.widget.is::<inline::Paragraph>() == inline::needs_paragraph(c))
             && self.menu == c.menu
             && self.mouse_press == c.meta.mouse_press
             && self.asks_context == layers::asks_context(&c.meta)
@@ -560,7 +568,7 @@ impl Native {
             && self.content.is_some() == (c.group && (c.kind == Kind::Pressable || canvas))
             && self.kind == c.kind
             && self.role == c.role
-            && (!canvas && standalone_image(c)) == self.widget.is::<DrawingArea>()
+            && (!canvas && standalone_image(c)) == self.is_picture()
             && self.parent == c.parent
             && (c.fades && c.port.is_none()) == fading::fades(&self.widget)
             && lined::fits(&self.widget, c.row.is_some())
@@ -649,11 +657,11 @@ impl Native {
             #[cfg(feature = "commands")]
             Kind::Select | Kind::Range => kept.as_ref().unwrap().widget(),
             #[cfg(feature = "commands")]
-            Kind::Checkbox | Kind::Switch => {
-                forms::input(c.kind, target, tx.clone(), applying.clone())
-            }
+            Kind::Checkbox | Kind::Switch => forms::input(c, tx.clone(), applying.clone())?,
             #[cfg(feature = "reader")]
             Kind::WebView => reader.as_ref().unwrap().widget(),
+            #[cfg(feature = "uniform")]
+            _ if uniform::draws(c) && standalone_image(c) => uniform::quiet(),
             _ if standalone_image(c) => DrawingArea::new().upcast(),
             Kind::Scroll => scroll.as_ref().unwrap().window.clone().upcast(),
             Kind::Field if c.multiline => {
@@ -716,11 +724,13 @@ impl Native {
 
                 field.upcast()
             }
+            #[cfg(feature = "uniform")]
+            Kind::Text if !inline::needs_paragraph(c) => uniform::Words::new().upcast(),
             Kind::Text => {
                 let text = label(gtk4::Align::Fill);
                 text.set_xalign(0.);
                 content::keep_measured(&text);
-                if inline::parts(c).is_some() {
+                if inline::needs_paragraph(c) {
                     inline::Paragraph::new(text, motion.clone()).upcast()
                 } else {
                     text.upcast()
@@ -756,11 +766,7 @@ impl Native {
                 if c.parent.is_some() && matches!(c.role, Role::Radio | Role::Tab) {
                     selection_keys(&button);
                 }
-                let release = c
-                    .meta
-                    .mouse_press
-                    .then(|| aim::button_release(&button))
-                    .transpose()?;
+                let release = aim::button_release(&button, c)?;
                 let menu = c.menu.clone();
                 #[cfg(all(feature = "commands", feature = "origin"))]
                 let link = c.link.clone();
@@ -811,11 +817,33 @@ impl Native {
                 Some(forms::Kept::Range(slide)) => Some(slide.trail.clone()),
                 _ => None,
             };
-            contacts::attach(&widget, target, c.meta.pointer, slider, contacts);
+            contacts::attach(&widget, target, c.meta.pointer, slider, contacts.clone());
+        }
+        #[cfg(feature = "commands")]
+        if let Some(paragraph) = widget.downcast_ref::<inline::Paragraph>() {
+            if c.meta.hears_selection {
+                paragraph.report_selection(target, contacts);
+            }
         }
         #[cfg(feature = "context-menus")]
         if layers::asks_context(&c.meta) {
             layers::watch_context(&widget, target, c.kind == Kind::Field, &context);
+        }
+        if c.kind == Kind::Box && c.meta.tab_index == Some(0) {
+            mounts.focus_ring(&widget);
+            let click = gtk4::GestureClick::new();
+            click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            click.connect_pressed(|click, _, x, y| {
+                let Some(group) = click.widget() else { return };
+                let hit = group.pick(x, y, gtk4::PickFlags::DEFAULT);
+                // A selectable label reports focusable even when it cannot take focus.
+                let mut path = std::iter::successors(hit, WidgetExt::parent);
+                let owner = path.find(|w| w.can_focus() && w.is_focusable());
+                if owner.as_ref() == Some(&group) {
+                    group.grab_focus();
+                }
+            });
+            widget.add_controller(click);
         }
         fields::name_node(&widget, target);
         if let Some(role) = role(c).filter(|_| fresh) {
@@ -878,6 +906,9 @@ impl Native {
             glass::apply(group, c);
             if !rows::plain(c) {
                 group.imp().bound.set(true);
+            }
+            if c.meta.tab_index == Some(0) {
+                group.set_focusable(!c.hidden);
             }
             // What such an element holds can still tell it of the pointer.
             let ignored = c.meta.pointer_ignored && layers::hears_pointer(&c.meta);
@@ -985,8 +1016,12 @@ impl Native {
                 "background: #{colour:08x}; box-shadow: inset 0 0 0 1px #18224020, inset 0 1px #ffffffaa;"
             ));
         }
-        let solid = pressable.is_some_and(|button| button.update_face(c));
-        if let Some(p) = c.background.filter(|_| !solid) {
+        #[cfg(feature = "uniform")]
+        let drawn = uniform::draws(c);
+        #[cfg(not(feature = "uniform"))]
+        let drawn = false;
+        let solid = !drawn && pressable.is_some_and(|button| button.update_face(c));
+        if let Some(p) = c.background.filter(|_| !solid && !drawn) {
             if p.background_light & 255 != 0 {
                 push_fill(&mut properties, c.kind, p.background_light);
             }
@@ -998,7 +1033,14 @@ impl Native {
             }
             push_insets(&mut properties, &p);
         }
-        hover::apply(&mut self.background, w, c, properties, tinted);
+        if !drawn {
+            hover::apply(&mut self.background, w, c, properties, tinted);
+        } else if let Some(p) = c.background.filter(|_| pressable.is_some()) {
+            // The ring around the focus has the box's corners.
+            let mut corners = String::new();
+            push_radii(&mut corners, &p);
+            self.background.apply(w, corners);
+        }
         w.set_sensitive(c.enabled);
         // A group can have a descendant that restores pointer-events:auto.
         w.set_can_target(c.group || !c.meta.pointer_ignored);
@@ -1009,7 +1051,7 @@ impl Native {
                 w.remove_css_class(name)
             }
         };
-        class("background", c.sticky.is_some());
+        class("background", c.sticky.is_some() && !drawn);
         w.set_size_request(c.rect.w, c.rect.h);
         #[cfg(feature = "reader")]
         if let Some(reader) = &mut self.reader {
@@ -1019,7 +1061,14 @@ impl Native {
         if let Some(view) = w.downcast_ref::<surface::View>() {
             view.apply(c);
         }
-        w.set_opacity(hover::widget_opacity(c));
+        #[cfg(feature = "uniform")]
+        class(uniform::DRAWN, drawn);
+        w.set_opacity(match drawn {
+            // A paragraph with links has them in what it draws.
+            true if w.is::<inline::Paragraph>() => 0.,
+            true => 1.,
+            false => hover::widget_opacity(c),
+        });
         let use_title = c.name.is_empty() && c.kind != Kind::Field;
         let name = if use_title { &c.title } else { &c.name };
         // A screen reader reads the label of a paragraph, whose own text has its spacers.
@@ -1111,7 +1160,13 @@ impl Native {
             forms::apply(w, form, c.rect.w, self.kept.as_ref());
             self.applying.set(false);
         }
-        if pressable.is_some_and(|button| button.update_caption(c, sources)) {
+        if drawn && !w.is::<inline::Paragraph>() {
+            // The renderer shows its text and pictures.
+            #[cfg(feature = "uniform")]
+            if let Some(words) = w.downcast_ref::<uniform::Words>() {
+                words.update(&c.words, text::links(c));
+            }
+        } else if pressable.is_some_and(|button| button.update_caption(c, sources)) {
             // The button draws this caption itself. It still needs its name below.
         } else if c.kind == Kind::Button
             && !c.title.is_empty()
@@ -1198,7 +1253,10 @@ impl Native {
                 if markdown {
                     #[cfg(feature = "commands")]
                     self.markdown
-                        .get_or_insert_with(|| markdown::Editor::new(field))
+                        .get_or_insert_with(|| {
+                            let tell = c.meta.has_select.then(|| edit.tell_formats());
+                            markdown::Editor::new(field, tell)
+                        })
                         .show(field, c.meta.markup_markdown, &c.title);
                 } else if differs() {
                     replace_text(field, &c.title);
@@ -1221,8 +1279,7 @@ impl Native {
             }
         } else if c.kind == Kind::Text {
             if let Some(text) = inline::label(w) {
-                text.set_text(&c.title);
-                text::apply(text, c);
+                text::show(text, c);
             }
             if let Some(paragraph) = w.downcast_ref::<inline::Paragraph>() {
                 paragraph.update(c);

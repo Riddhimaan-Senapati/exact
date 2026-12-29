@@ -101,7 +101,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       if !dragged {
         let dx = abs(p.x - delivered.x)
         let dy = abs(p.y - delivered.y)
-        guard dx * dx + dy * dy > 16 else { return }
+        guard p.startsDrag(from: delivered) else { return }
         dragged = true
         guard event.type == .leftMouseDragged, touch & 4 != 0 else { return }
         let axis = touch & 3
@@ -183,9 +183,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
           let t = $0.pointerTarget
           return t.down || t.motion || t.up
         }
-      guard let box,
-        macMovesWindow(hit, unless: box) != true, let node = snapshot.node(box.nodeId)
-      else { return nil }
+      guard let box, let node = snapshot.node(box.nodeId) else { return nil }
       let c = Contact(box, node, event)
       c.canDrag = drag != nil
       if !startsPan(box, event) { c.touch &= ~4 }
@@ -288,9 +286,9 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     guard let snapshot = host.snapshot, let session = host.session else { return false }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: key.0, generation: key.1)
-    guard postAppNativeEvent(session, target, kind.rawValue, value, snapshot) else { return false }
-    host.take()
-    return true
+    let delivered = postAppNativeEvent(session, target, kind.rawValue, value, snapshot)
+    if delivered || !macCoreOffMain { host.take() }
+    return delivered
   }
 
   fileprivate func schedule(_ host: SessionView, _ c: Contact? = nil) {
