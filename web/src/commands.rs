@@ -408,14 +408,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
             plan.view_bindings(),
             exact_kernel_style::PropId::ContextPopover,
         );
-        let mut instructions = vec![];
-        crate::active::visit(plan, roots, |ops, _| {
-            let runs =
-                |&at: &usize| !exact_plan_analysis::page::skips_command(plan, ops, at, "web");
-            seen.smooth_seek |= smooth_seek(plan, ops);
-            instructions.extend((0..ops.len()).filter(runs).map(|at| ops[at].clone()));
-        });
-        for instruction in instructions {
+        let mut select = |instruction: &exact_plan::bytecode::Instruction| {
             if instruction.op == Opcode::Call {
                 use exact_plan::Stdlib;
                 match Stdlib::from_wire(instruction.args[0] as u8) {
@@ -430,8 +423,8 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 }
             }
             if instruction.op != Opcode::Command {
-                seen.share_send |= crate::outbound::sent(plan, &instruction);
-                continue;
+                seen.share_send |= crate::outbound::sent(plan, instruction);
+                return;
             }
             let name = plan.str(exact_plan::StrId(instruction.args[0] as u32));
             seen.seek |= instruction.args[1] == 7 && name == "scrollIntoView";
@@ -500,7 +493,19 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                     seen.event_commands |= matches!(name, "preventDefault" | "stopPropagation");
                 }
             }
-        }
+        };
+        crate::active::visit(plan, roots, |ops, _| {
+            seen.smooth_seek |= smooth_seek(plan, ops);
+            for (at, instruction) in ops.iter().enumerate() {
+                if matches!(
+                    instruction.op,
+                    Opcode::Call | Opcode::Command | Opcode::Send
+                ) && !exact_plan_analysis::page::skips_command(plan, ops, at, "web")
+                {
+                    select(instruction);
+                }
+            }
+        });
         seen.focus |= seen.context
             || plan.facts.mounted_refs
             || seen.geometry
@@ -520,8 +525,10 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
         let sync_handler_codes = crate::active::handler_roots(plan, |e| {
             matches!(e, EventKind::Press | EventKind::Submit)
         });
-        seen.activation_gated_handler =
-            (crate::active::walk(plan, sync_handler_codes).iter()).any(|op| gated(plan, op));
+        crate::active::visit(plan, sync_handler_codes, |ops, _| {
+            seen.activation_gated_handler =
+                seen.activation_gated_handler || ops.iter().any(|op| gated(plan, op));
+        });
         seen
     })
 }
