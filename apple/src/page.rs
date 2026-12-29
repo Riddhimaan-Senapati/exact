@@ -1,19 +1,6 @@
 //! The state of a UIKit scene in `exactPage()` (LLP 1212.003 D3).
 use crate::Session;
 
-#[cfg(all(exact_sounds, not(exact_core_product)))]
-fn stop_sequence(hidden: bool) -> bool {
-    #[cfg(target_os = "ios")]
-    unsafe {
-        extern "C" {
-            fn exact_sequence_background_audio() -> bool;
-        }
-        return hidden && !exact_sequence_background_audio();
-    }
-    #[cfg(not(target_os = "ios"))]
-    hidden
-}
-
 /// Answers 1 when the session has something to take, 0 when nothing it reads changed or it is
 /// not open yet, and -1 with the session's error when it refuses.
 ///
@@ -28,9 +15,11 @@ pub unsafe extern "C" fn exact_session_window_visibility(
     let session = &mut *raw.cast::<Session>();
     #[cfg(all(exact_sounds, not(exact_core_product)))]
     let stop = {
-        let stop = stop_sequence(hidden);
+        let stop = crate::sounds::stop_sequence(hidden);
+        // Hiding a sequence clears its wake before the player takes the cancellations.
+        let needs_drain = stop && session.sounds.next_sequence_wake().is_some();
         session.sounds.set_sequence_hidden(stop);
-        stop && session.sounds.next_sequence_wake().is_some()
+        needs_drain
     };
     #[cfg(not(all(exact_sounds, not(exact_core_product))))]
     let stop = false;
