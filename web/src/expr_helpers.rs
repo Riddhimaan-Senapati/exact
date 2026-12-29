@@ -81,13 +81,9 @@ helpers! {
     Graphemes => "const $segments=s=>Array.from($clusters.segment(s),c=>[c.segment,c.index]);",
     // A page holds well-formed text, so removing a mark never joins two surrogate halves.
     FoldAccents => "const $foldAccents=s=>s.replace(/[^\\uac00-\\ud7a3]+/g,p=>p.normalize('NFD').replace(/\\p{Mn}/gu,''));",
-    // Contract lists are dense. Concatenate a few lists in one call. For
-    // many lists, copy in order without putting every list on the stack.
-    Flat => concat!(
-        "const $flat=a=>{if(a.length<=64)return [].concat(...a);",
-        "let n=0;for(const row of a)n+=row.length;const out=Array(n);let i=0;",
-        "for(const row of a)for(let j=0;j<row.length;j++)out[i++]=row[j];return out};"
-    ),
+    // Contract lists are dense. Bound the argument count and leave many
+    // groups to flat, which also handles the first call without a copy loop.
+    Flat => "const $flat=a=>a.length<=64?[].concat(...a):a.flat();",
     Slice => "const $slice=(v,a,b)=>typeof v=='string'?v.slice(a,b).toWellFormed():v.slice(a,b);",
     Number => "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};",
     Parsed => include_str!("number-rows.js"),
