@@ -58,11 +58,14 @@ pub(super) fn can_change(plan: &exact_plan::Plan, site: Site) -> bool {
 
 /// True if a direct child's stacking depends on whether its parent is a flex/grid container.
 pub(super) fn child_reads_item(core: &Reader<'_>, row: &TextNode, site: Site) -> bool {
-    order(row) != 0
-        || !row.layout.is_some_and(|l| l.relative())
-            && core
-                .paint(site.declaration, row, [0.; 2])
-                .is_some_and(|p| p.z_index.is_some())
+    reads_item(row, || {
+        core.paint(site.declaration, row, [0.; 2])
+            .is_some_and(|p| p.z_index.is_some())
+    })
+}
+
+fn reads_item(row: &TextNode, has_z: impl FnOnce() -> bool) -> bool {
+    order(row) != 0 || !row.layout.is_some_and(|l| l.relative()) && has_z()
 }
 
 fn order(row: &TextNode) -> i32 {
@@ -88,21 +91,21 @@ pub(super) fn read(
 ) -> Inputs {
     let layout = row.layout;
     let positioned = layout.is_some_and(|l| l.relative());
-    let item = layout
-        .and_then(|l| l.parent)
-        .and_then(|p| core.reader().get(p))
-        .and_then(|parent| parent.layout)
-        .is_some_and(|p| matches!(p.display, Display::Flex | Display::Grid));
     let paint = core.paint(site.declaration, row, [0.; 2]);
+    let z = paint.as_ref().and_then(|p| p.z_index);
+    let item = reads_item(row, || z.is_some())
+        && layout
+            .and_then(|l| l.parent)
+            .and_then(|p| core.reader().get(p))
+            .and_then(|parent| parent.layout)
+            .is_some_and(|p| matches!(p.display, Display::Flex | Display::Grid));
     let kind = NodeType::from_wire(site.node_type);
     let tint = paint.as_ref().is_some_and(|p| p.tint.is_some());
     let symbol = row
         .properties
         .string(StringProperty::ImageSource)
         .is_some_and(|s| s.starts_with("symbol:"));
-    let z = paint
-        .as_ref()
-        .and_then(|p| p.z_index)
+    let z = z
         .filter(|_| positioned || item)
         .map(|z| z.clamp(-Z_MAX, Z_MAX));
     let authored = z.is_some()
