@@ -43,6 +43,7 @@ const BOX_SLOTS: usize = 512;
 
 pub(super) struct BoxCache {
     slots: [u16; BOX_SLOTS],
+    misses: usize,
     entries: Vec<(u8, Vec<u32>, BoxSummary, Vec<String>)>,
 }
 
@@ -50,6 +51,7 @@ impl BoxCache {
     pub(super) fn new() -> Self {
         Self {
             slots: [0; BOX_SLOTS],
+            misses: 0,
             entries: Vec::new(),
         }
     }
@@ -84,18 +86,24 @@ impl BoxCache {
             }
             pos = (pos + 1) & (BOX_SLOTS - 1);
         }
-        let store = self.entries.len() < BOX_SLOTS / 2;
+        if self.entries.len() == BOX_SLOTS / 2 {
+            // Give a full table one miss per entry before replacing it. A working
+            // set just over capacity would otherwise keep evicting itself.
+            self.misses += 1;
+            if self.misses == self.entries.len() {
+                self.slots.fill(0);
+                self.entries.clear();
+                self.misses = 0;
+            }
+            return build(kind, &mut |key| record_gap(&key));
+        }
         let mut gaps = Vec::new();
         let summary = build(kind, &mut |key| {
             record_gap(&key);
-            if store {
-                gaps.push(key);
-            }
+            gaps.push(key);
         });
-        if store {
-            self.slots[pos] = self.entries.len() as u16 + 1;
-            self.entries.push((kind_bits, sig.to_vec(), summary, gaps));
-        }
+        self.slots[pos] = self.entries.len() as u16 + 1;
+        self.entries.push((kind_bits, sig.to_vec(), summary, gaps));
         summary
     }
 }
