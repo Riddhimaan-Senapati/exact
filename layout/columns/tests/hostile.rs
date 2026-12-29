@@ -528,15 +528,19 @@ fn size_containment_stops_break_propagation_at_the_box() {
 
 #[test]
 fn size_containment_balances_with_the_edges_that_cannot_break_away() {
-    for (count, margin, start, end, heights, expected) in [
-        (3, 0., 9., 13., &[36.][..], 58),
-        (3, 0., 9., 13., &[36., 15.], 45),
-        (3, 0., 9., 13., &[15., 36.], 49),
-        (4, 16., 0., 0., &[36., 15.], 52),
-        (2, 0., 9., 13., &[20., 20., 20.], 49),
+    for (display, count, margin, start, end, heights, expected) in [
+        (Display::Block, 3, 0., 9., 13., &[36.][..], 58),
+        (Display::FlowRoot, 3, 0., 9., 13., &[36.], 58),
+        (Display::InlineBlock, 3, 0., 9., 13., &[36., 15.], 45),
+        (Display::Block, 3, 0., 9., 13., &[36., 15.], 45),
+        (Display::Block, 3, 0., 9., 13., &[15., 36.], 49),
+        (Display::Block, 4, 16., 0., 0., &[36., 15.], 52),
+        (Display::Block, 2, 0., 9., 13., &[20., 20., 20.], 49),
     ] {
         let mut tree = SimpleTree::default();
-        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut columns = container(count, None, ColumnFill::Balance);
+        columns.display = display;
+        let root = tree.insert(None, columns);
         let mut wrapper = block(None);
         wrapper.margin[0] = LengthValue::Px(margin);
         wrapper.padding[0] = LengthValue::Px(start);
@@ -553,7 +557,7 @@ fn size_containment_balances_with_the_edges_that_cannot_break_away() {
         assert_eq!(
             job.arena().get(id).size.height.raw(),
             expected * 64,
-            "{heights:?}"
+            "{display:?} {heights:?}"
         );
     }
 }

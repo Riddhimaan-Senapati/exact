@@ -314,7 +314,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
     }
 
     /// Gathers the break points of a box at `top` in document order, until
-    /// the first whose content does not fit.
+    /// the first whose content does not fit. During balancing, `attached`
+    /// carries the enclosing block's start and end lengths that stay with
+    /// this box. `None` disables that accounting.
     fn scan(
         &mut self,
         frag: &Fragment,
@@ -426,7 +428,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let start = first_reaching(ctx, frag, top, self.start);
         let mut content_end = U::MIN;
         let mut previous: Option<(FragmentId, U, bool)> = None;
-        let attached = attached.filter(|_| ctx.tree.style(frag.node).display == Display::Block);
+        let attached = attached.filter(|_| {
+            frag.node == ctx.node || ctx.tree.style(frag.node).display == Display::Block
+        });
         let last = attached.and_then(|_| edges::attached_end(ctx, frag));
         for (index, c) in frag.children.iter().enumerate().skip(start) {
             if frag.node == ctx.node && !self.segment.contains(&index) {
@@ -592,22 +596,22 @@ impl<'a, 'b> Cutter<'a, 'b> {
             if style.establishes_columns() {
                 self.check_nested_column(frag, &child, child_top, previous)?;
             }
-            // Slicing keeps the wrapper's edges with its first and last
+            // Slicing keeps the enclosing block's edges with its first and last
             // pieces (CSS Fragmentation 3 §5.4).
-            let edges = attached.filter(|_| !float).map(|[before, after]| {
+            let kept = attached.filter(|_| !float).map(|[before, after]| {
                 let first =
                     previous.is_none() && (frag.node != ctx.node || self.segment.start == 0);
-                let start = if first { before + c.offset.y } else { Z };
-                let end = last
+                let lead = if first { before + c.offset.y } else { Z };
+                let trail = last
                     .filter(|(id, _)| *id == c.fragment)
                     .map_or(Z, |(_, space)| space + after);
-                [start, end]
+                [lead, trail]
             });
             if parallel || monolithic(ctx.tree, child.node) {
-                let [before, after] = edges
+                let [lead, trail] = kept
                     .filter(|_| style.size_containment().is_some())
                     .unwrap_or([Z; 2]);
-                self.tallest = self.tallest.max(before.max(Z) + child.size.height + after);
+                self.tallest = self.tallest.max(lead.max(Z) + child.size.height + trail);
             } else if child_bottom > self.start {
                 // Balancing takes a box that avoids breaks inside for one
                 // that has none.
@@ -615,7 +619,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     self.tallest = self.tallest.max(child.size.height);
                 }
                 let avoid = avoid || style.column_style().avoid_inside;
-                self.scan(&child, child_top, avoid, edges)?;
+                self.scan(&child, child_top, avoid, kept)?;
                 if self.done {
                     return Ok(());
                 }
