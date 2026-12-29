@@ -959,11 +959,18 @@ pub(crate) fn cache_runtime(
     // The only region returned a kept group. No other cache owns it.
     let single =
         root_only && shaped && plan.regions.len() == 1 && facts.fixed_text_range.get() && !viewport;
+    let list_state = shaped
+        && scoped
+        && plan
+            .slots
+            .iter()
+            .any(|s| plan.type_(s.ty).kind == exact_plan::TypeKind::List);
     let cache = select(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
             ("shaped", shaped),
+            ("list-state", list_state),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),
             ("root", root_only && facts.flat_view.get() && !viewport),

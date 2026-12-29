@@ -131,7 +131,14 @@ fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
         let scoped_form = if scoped { "scoped" } else { "" };
         let bindings = form(
             crate::bindings::RUNTIME,
-            &["shaped", scoped_form, "region", "region-cache", "derives"],
+            &[
+                "shaped",
+                scoped_form,
+                "list-state",
+                "region",
+                "region-cache",
+                "derives",
+            ],
         );
         let scopes = form(include_str!("binding-scopes.js"), &["shaped", "locals"]);
         let leaf = form(include_str!("leaf-updates.js"), &["shaped"]);
