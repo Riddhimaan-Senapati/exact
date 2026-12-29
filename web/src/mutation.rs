@@ -861,7 +861,12 @@ pub(crate) fn script(
             && !census.region_template
             && !crate::expr::Helper::ListSteps.needed(plan)
             && !roots.is_empty()
-            && !crate::regions::data_split::eligible(plan)
+            // Full entries must use the same helpers as their split equivalents.
+            && if plan.facts.route_options.client_shell {
+                !crate::regions::data_split::shell_blockers(plan).is_empty()
+            } else {
+                !crate::regions::data_blockers(plan).is_empty()
+            }
         {
             definitions.push_str(include_str!("root-reads.js"));
             for id in roots.iter() {

@@ -549,22 +549,12 @@ pub(crate) fn admitted(
     map: &contract::SourceMap,
 ) -> bool {
     if plan.facts.route_options.client_shell {
-        return eligible(plan);
+        return shell_blockers(plan).is_empty();
     }
     let written = map.wrote_notfound();
     #[cfg(test)]
     let written = written && !plan.facts.publication_work.count_written_notfound;
-    shares(plan, documents, written) && eligible(plan)
-}
-
-/// Keep monolithic and split activations identical even when the caller
-/// requests full entries for an app that could share modules.
-pub(crate) fn eligible(plan: &Plan) -> bool {
-    if plan.facts.route_options.client_shell {
-        shell_blockers(plan).is_empty()
-    } else {
-        super::data_eligible(plan)
-    }
+    shares(plan, documents, written) && super::data_eligible(plan)
 }
 
 /// Every rule of the plan's own that keeps a client shell's views in its one script.
