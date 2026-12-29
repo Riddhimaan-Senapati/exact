@@ -1277,9 +1277,9 @@ during lowering, whether labels repeat or are distinct.
 
 The mounted argument cache holds at most 256 spans and 4,096 lowered
 steps. Evict the oldest spans first. A body larger than the step limit
-runs without displacing cached bodies. A direct load can select a record
-field using the evaluator’s field check and byte offset. Compare resource
-loads and their status reads with the evaluator in
+runs without displacing cached bodies. A direct load can read one or two
+nested record fields. Each read uses the evaluator’s field check at the
+original byte offset. Compare field and resource reads with the evaluator in
 `direct_field_and_resource_ops_match_evaluator_without_growing_exec_body`.
 
 A hostless region mounts a keyed collection at its container and at each repeated node with children. Template lowering finds the lowest common container of the outer regions and retains the contiguous child interval that covers them. A dialog is a layout container, so a conditional row can switch between a button and text directly under the dialog. Admission checks the parent of each region, component call and slot outlet, even without a region link. A leaf or metadata node cannot own a mount. The one exception is a paragraph in a product that checks inline runs. That check follows nested regions, component calls and slot fills, including inactive arms. It identifies each non-text arm root at its declaration and preserves independent binding errors. Only plans with inline mounts and the dynamic loader link the paragraph check. Changes to the run order, text or style remeasure the enclosing paragraph with its original line clamp (LLP 1186.005 D1).

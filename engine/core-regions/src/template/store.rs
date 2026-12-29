@@ -252,30 +252,32 @@ fn direct_op(p: &Plan, bytes: &[u8]) -> Option<ExecBody> {
     use DirectOp::*;
     let (&wire, args) = bytes.strip_suffix(&[Opcode::Return as u8])?.split_first()?;
     let opcode = Opcode::from_wire(wire)?;
-    let (args, field) = match args {
-        [load @ .., op, a, b] if *op == Opcode::Field as u8 && matches!(load.len(), 2 | 4) => {
-            (load, Some(u16::from_le_bytes([*a, *b])))
-        }
-        _ => (args, None),
-    };
-    let load = match (opcode, args) {
-        (Opcode::LoadItem, [a, b]) => Item(u16::from_le_bytes([*a, *b])),
-        (Opcode::LoadIndex, [a, b]) => Index(u16::from_le_bytes([*a, *b])),
-        (Opcode::LoadBound, [a, b]) => Bound(u16::from_le_bytes([*a, *b])),
-        (_, [a, b, c, d]) => {
+    let index = |a, b| u16::from_le_bytes([a, b]);
+    let (load, fields) = match (opcode, args) {
+        (Opcode::LoadItem, [a, b, rest @ ..]) => (Item(index(*a, *b)), rest),
+        (Opcode::LoadIndex, [a, b, rest @ ..]) => (Index(index(*a, *b)), rest),
+        (Opcode::LoadBound, [a, b, rest @ ..]) => (Bound(index(*a, *b)), rest),
+        (_, [a, b, c, d, rest @ ..]) => {
             let id = u32::from_le_bytes([*a, *b, *c, *d]);
-            match opcode {
+            let load = match opcode {
                 Opcode::LoadSlot if (id as usize) < p.slots.len() => Slot(id),
                 Opcode::LoadDerive if !p.derives.get(id as usize)?.unsettled => Derive(id),
                 Opcode::LoadDerive if p.component_prop(id).is_some() => Prop(id),
                 _ if id as usize >= p.resources.len() => return None,
                 Opcode::FailureMoreResource => return None,
                 op => Resource(id, ResourcePart::from_opcode(op)?),
-            }
+            };
+            (load, rest)
         }
         _ => return None,
     };
-    Some(ExecBody::Direct(load, field))
+    const FIELD: u8 = Opcode::Field as u8;
+    match *fields {
+        [] => Some(ExecBody::Direct(load, None)),
+        [FIELD, a, b] => Some(ExecBody::Direct(load, Some(index(a, b)))),
+        [FIELD, a, b, FIELD, c, d] => Some(ExecBody::Nested(load, index(a, b), index(c, d))),
+        _ => None,
+    }
 }
 
 /// An executable bytecode unit: a direct literal, a single-load fast path, or shared steps.
@@ -283,6 +285,7 @@ fn direct_op(p: &Plan, bytes: &[u8]) -> Option<ExecBody> {
 pub(crate) enum ExecBody {
     Literal(Code),
     Direct(DirectOp, Option<u16>),
+    Nested(DirectOp, u16, u16),
     Steps(Rc<[Step]>),
 }
 
@@ -300,6 +303,7 @@ impl ExecBody {
         match self {
             Self::Literal(code) => code.len as usize - 1,
             Self::Direct(load, field) => load.len() + usize::from(field.is_some()) * 3,
+            Self::Nested(load, ..) => load.len() + 6,
             Self::Steps(s) => s.last().map_or(0, |st| st.pc),
         }
     }
@@ -320,6 +324,10 @@ impl ExecBody {
             Self::Direct(load, None) => load.run(p, scope, depth),
             Self::Direct(load, Some(i)) => {
                 op::record_field(&load.run(p, scope, depth)?, *i, load.len())
+            }
+            Self::Nested(load, i, j) => {
+                let inner = op::record_field(&load.run(p, scope, depth)?, *i, load.len())?;
+                op::record_field(&inner, *j, load.len() + 3)
             }
             Self::Steps(s) => exact_core_eval::run_at_depth(s, p, scope, depth),
         }

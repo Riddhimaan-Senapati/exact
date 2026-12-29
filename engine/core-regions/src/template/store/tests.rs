@@ -472,6 +472,15 @@ fn direct_field_and_resource_ops_match_evaluator_without_growing_exec_body() {
             a.load_resource(res).field(1);
         }),
         emit(&|a| {
+            a.load_resource(res).field(2).field(0);
+        }),
+        emit(&|a| {
+            a.load_slot(slot).field(2).field(9);
+        }),
+        emit(&|a| {
+            a.load_slot(slot).field(1).field(0);
+        }),
+        emit(&|a| {
             a.pending_resource(res);
         }),
         emit(&|a| {
@@ -502,12 +511,19 @@ fn direct_field_and_resource_ops_match_evaluator_without_growing_exec_body() {
     let p = b.finish().unwrap();
     let mut arena = StepArena::new(exact_core_eval::lower);
     let mut scope = ResourceScope {
-        record: Value::record(vec![Value::Number(7.0), Value::str("ok")]),
+        record: Value::record(vec![
+            Value::Number(7.0),
+            Value::str("ok"),
+            Value::record(vec![Value::Bool(true)]),
+        ]),
     };
     for code in cases {
         let steps = exact_core_eval::lower(p.code(code)).unwrap();
         let id = arena.intern(&p, code).unwrap();
-        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(..))));
+        assert!(matches!(
+            arena.entry(id),
+            Some(ExecBody::Direct(..) | ExecBody::Nested(..))
+        ));
         let body = arena.exec(id, code);
         assert_eq!(body.return_pc(), steps.last().unwrap().pc);
         assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
