@@ -872,6 +872,7 @@ grow = [
   [122, "Keep a held web press with its original button."],
   [1, "Follow the macOS scrollbar preference and lay out inside legacy tracks."],
   [3, "Report the mounted iOS tab accessory placement through exactGeometry."],
+  [1, "Read a baseline far down a long list as known, and repair checks."],
 ]
 
 [[piece]]
@@ -2924,6 +2925,7 @@ grow = [
   [246, "Sign in to Apple account apps with an existing password grant."],
   [64, "Fit iOS button subtitles and respect a link's pressed style."],
   [74, "Report the mounted iOS tab accessory placement through exactGeometry."],
+  [70, "Hold every live read of an iOS, macOS or Android app over HTTP/2 or 3."],
 ]
 
 [[piece]]
@@ -4584,6 +4586,7 @@ grow = [
   [46, "Fit iOS button subtitles and respect a link's pressed style."],
   [26, "Report the mounted iOS tab accessory placement through exactGeometry."],
   [11, "Open web links with undeclared query parameters on iOS and Android."],
+  [18, "Hold every live read of an iOS, macOS or Android app over HTTP/2 or 3."],
 ]
 
 [[piece]]
@@ -5339,6 +5342,7 @@ grow = [
   [60, "Borrow embedded PCM in the game audio mixer."],
   [162, "Stream a looping game soundtrack at the native output rate."],
   [2893, "Write a web game as one script, and name the fix in game mistakes."],
+  [145, "Test the nearest colliders first for a ray or a sweep."],
 ]
 
 [[piece]]
@@ -5889,6 +5893,7 @@ grow = [
   [1, "A grid item that fits its content keeps its first width in a late row."],
   [1, "A wrapping column in a grid is as wide as before its row had a height."],
   [25, "An image that begins to fill its width changes the boxes around it."],
+  [5, "Check an item in one column of a grid without the sums for several."],
 ]
 
 [[piece]]
@@ -8837,6 +8842,7 @@ grow = [
   [38, "Keep Mac button availability and wide captions in sync."],
   [143, "Follow the macOS scrollbar preference and lay out inside legacy tracks."],
   [2, "Sign in to Apple account apps with an existing password grant."],
+  [10, "Hold every live read of an iOS, macOS or Android app over HTTP/2 or 3."],
 ]
 
 [[piece]]
