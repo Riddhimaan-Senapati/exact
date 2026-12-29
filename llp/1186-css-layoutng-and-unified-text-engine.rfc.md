@@ -804,7 +804,7 @@ An absolute child of a size-contained containing block keeps its resolved positi
 
 A forced column break between siblings keeps the following margin with its sign. Discard the preceding margin and collapse the following margins again (CSS Fragmentation 3 §5.2). After a spanner, a block without an end border or padding keeps the margin that collapses through its empty first child. A negative margin can move the next column's origin back in the unbroken layout. Advance by the break's position in the tree. When a break falls inside a child, that child belongs to both columns. Its earlier and later in-flow siblings each belong on their own side.
 
-Measure each run between forced breaks from the boxes in its unbounded column. The next origin alone can miss a box that extends past the break. Apply the row’s rules for visible overflow and positioned descendants to the run that holds the box. A forced break between empty runs leaves their height at zero.
+For a single run without spanners, use the unbroken block's height so margins that collapse through empty boxes count once. Keep the start offset of the first such box as a minimum. Measure separate runs between forced breaks from the boxes in each unbounded column. The next origin alone can miss a box that extends past the break. Apply the row’s rules for visible overflow and positioned descendants to the run that holds the box. A forced break between empty runs leaves their height at zero.
 
 An enclosing block that continues into another column still needs room for its sliced decorations. When negative margins reduce its unbroken content height to zero, measure the final piece from the children on that piece and the remaining end decoration.
 

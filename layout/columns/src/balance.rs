@@ -158,10 +158,17 @@ impl Balancer {
                         cut::CutPurpose::Measure,
                     )?;
                     let next = column.next.clone();
-                    let height = column.run_height(ctx, content, from.start(), self.overflow);
+                    // The unbroken block already collapsed adjoining margins.
+                    // A forced break or spanner needs a separate run measurement.
+                    let single = next.is_none() && runs.is_empty();
+                    let height = if single && self.segment == (0..content.children.len()) {
+                        Ok(content.size.height)
+                    } else {
+                        column.run_height(ctx, content, from.start(), self.overflow)
+                    };
                     column.release(&ctx.arena);
                     let mut height = height?;
-                    if next.is_none() && runs.is_empty() {
+                    if single {
                         height = height.max(self.end - from.start());
                     }
                     runs.push((i64::from(height.raw()), 1));
@@ -240,8 +247,11 @@ impl Balancer {
         row_block: Option<&cut::ConstrainedBlock>,
         pixel: U,
     ) -> Result<Option<U>, LayoutRefusal> {
+        let count = self.count.max(runs.len() as i64);
+        let rounded_share = |height: i64, columns: i64| (height + columns - 1) / columns;
         if self.end <= self.start.start() && (runs.len() == 1 || runs.iter().all(|r| r.0 == 0)) {
-            let mut edges = ZERO;
+            // A trailing margin can extend below a lifted block's border box.
+            let mut edges = unit(rounded_share(runs[0].0, count));
             let mut overflow = false;
             for (i, c) in content.children.iter().enumerate() {
                 if self.segment.contains(&i) {
@@ -265,10 +275,9 @@ impl Balancer {
             }
             return Ok(Some(edges.min(self.maximum)));
         }
-        let count = self.count.max(runs.len() as i64);
         let tallest_share = |runs: &[(i64, i64)]| {
             (0..runs.len())
-                .max_by_key(|&i| (runs[i].0 + runs[i].1 - 1) / runs[i].1)
+                .max_by_key(|&i| rounded_share(runs[i].0, runs[i].1))
                 .unwrap()
         };
         for _ in runs.len() as i64..count {
@@ -276,7 +285,7 @@ impl Balancer {
             runs[i].1 += 1;
         }
         let i = tallest_share(&runs);
-        let share = unit((runs[i].0 + runs[i].1 - 1) / runs[i].1);
+        let share = unit(rounded_share(runs[i].0, runs[i].1));
         let tallest =
             cut::tallest_unbreakable(ctx, content, self.segment.clone(), self.start.start())?;
         let floor = row_block.map_or(tallest, |block| block.floor(tallest));

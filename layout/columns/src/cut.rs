@@ -540,6 +540,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
             // A float is beside the flow: the only break point between it
             // and the sibling before it is a forced one.
             let float = style.float != FloatSide::None;
+            if index == 0 && frag.node == ctx.node && !float && child.self_collapsing {
+                self.tallest = self.tallest.max(child_top - top);
+            }
             if previous.is_none()
                 && frag.node == ctx.node
                 && !float

@@ -654,6 +654,44 @@ fn forced_breaks_advance_even_when_the_next_column_starts_earlier() {
 }
 
 #[test]
+fn a_trailing_margin_can_reach_below_a_lifted_block() {
+    for (height, start, end, expected) in [
+        (1., -1., 40., 20.),
+        (1., -6., 10., 2.5),
+        (1., -6., 2., 0.),
+        (0., 1., 2., 1.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let mut last = block(Some(height));
+        last.margin[0] = LengthValue::Px(start);
+        last.margin[2] = LengthValue::Px(end);
+        tree.insert(Some(root), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.to_f64(), expected);
+    }
+}
+
+#[test]
+fn an_empty_first_child_keeps_its_leading_margin() {
+    for (end, height) in [(0., 5.), (5., 5.), (20., 10.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let mut first = block(Some(0.));
+        first.margin[0] = LengthValue::Px(5.);
+        tree.insert(Some(root), first);
+        let mut last = block(Some(0.));
+        last.margin[2] = LengthValue::Px(end);
+        let node = tree.insert(Some(root), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.to_f64(), height);
+        assert_eq!(geometry(&job, id, node), [(0, 0, 5 * 64, 300 * 64, 0)]);
+    }
+}
+
+#[test]
 fn the_last_margin_contributes_to_the_balancing_estimate() {
     for (force, expected) in [(false, 25.), (true, 40.)] {
         let mut tree = SimpleTree::default();
