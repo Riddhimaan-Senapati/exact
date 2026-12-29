@@ -468,6 +468,9 @@ pub(crate) fn parameters(
     let count = (plan.action(h.action).params.len as usize)
         .checked_sub(authored)
         .ok_or("event arguments exceed action parameters")?;
+    if count == 0 {
+        return Ok((String::new(), String::new()));
+    }
     // The browser clears currentTarget after dispatch. A patch can defer the turn.
     if let Some(test) = within.filter(|_| row.carried == Carried::Focus && count == 1) {
         let value = "e.relatedTarget!=null&&e.currentTarget.contains(e.relatedTarget)";
@@ -483,7 +486,7 @@ pub(crate) fn parameters(
         let value = crate::text_ranges::PAYLOAD;
         return Ok((format!("const p{authored}={value};"), String::new()));
     }
-    let offsets = count > 0 && plan.reads_mouse_offsets(h);
+    let offsets = plan.reads_mouse_offsets(h);
     let record = match h.event {
         EventKind::Press => "MouseEvent",
         kind if keyboard(kind) => "KeyboardEvent",
@@ -504,7 +507,7 @@ pub(crate) fn parameters(
             },
         )
         .collect::<String>();
-    let prefix = if exact_core_plan::relative_paths(plan) {
+    let prefix = if prefix.contains(picked!()) && exact_core_plan::relative_paths(plan) {
         prefix.replace("f.duration??null", "f.duration??null,f.relativePath??''")
     } else {
         prefix
