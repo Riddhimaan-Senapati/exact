@@ -1,5 +1,5 @@
 //! The declared dependency graph is emitted data, not discovered by executing a derive.
-use crate::control_emission::{optional, select};
+use crate::control_emission::{choose, optional, select};
 use crate::events::Template;
 use crate::visit_writes::finite_writes;
 use crate::{expr::Scope, plan::Plan, resource::slots};
@@ -385,6 +385,18 @@ fn needs_frames(plan: &Plan, body: Code) -> bool {
         || effects(plan, body).frames
 }
 
+// Only a reader independent of the calling row has a fixed owner path.
+// A joined release can spell that path once on the declaration.
+fn shared_path(plan: &Plan, d: &exact_plan::DerivesRow, frames: bool) -> Option<&'static str> {
+    if d.owner.is_some() && (frames || effects(plan, d.body).instance) {
+        None
+    } else if plan.facts.release_single_session && crate::routes::joined(plan) {
+        Some("")
+    } else {
+        Some("''")
+    }
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -439,8 +451,8 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         }
     }
     let frames = d.owner.is_some() && needs_frames(plan, d.body);
-    let local = d.owner.is_some() && (frames || effects(plan, d.body).instance);
-    let mut key = if local { "k" } else { "''" };
+    let shared = shared_path(plan, d, frames);
+    let mut key = shared.unwrap_or("k");
     let args = if !frames {
         String::new()
     } else if crate::routes::joined(plan) {
@@ -478,7 +490,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     // The plan interns bytecode. Two component labels that read only shared
     // state can use one reader, even when their components have different keys.
     if d.owner.is_some()
-        && !local
+        && shared.is_some()
         && matches!(
             plan.type_(d.ty).kind,
             exact_plan::TypeKind::Bool | exact_plan::TypeKind::String
@@ -588,7 +600,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             crate::shapes::environment(plan, &declared).join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
-        let mut definition = format!("function d{id}(k{comma}{params}){{");
+        let key = choose(shared_path(plan, d, frames) == Some(""), "k=''", "k");
+        let mut definition = format!("function d{id}({key}{comma}{params}){{");
         definition.push_if(joined && frames, "const v=items[0];");
         // A row projection and its negation each depend on just one value.
         let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);

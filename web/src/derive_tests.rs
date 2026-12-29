@@ -1032,3 +1032,34 @@ fn a_published_constant_needs_no_cache_entry() {
         }
     }
 }
+
+#[test]
+fn shared_readers_default_to_the_same_empty_path() {
+    let compiled = contract::compile(
+        r#"component App:
+  state step = 1
+  derive next = step + 1
+  action advance:
+    step = next
+  view:
+    button press=advance:
+      text next.toString()
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 0, &Scope::default()).unwrap();
+    assert_eq!(read, "d0()");
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=1;
+if({read}!==2||!deriveCache.has('0|'))throw Error('missing root');
+s0=3;
+if(d0('')!==4||{read}!==4||deriveCache.size!==1)throw Error('separate roots');"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
