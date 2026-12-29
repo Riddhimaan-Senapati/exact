@@ -248,7 +248,7 @@ fn render(
         let region = config
             .info_keys
             .get(exact_module_schema::local::LOCALIZATIONS)
-            .and_then(|tags| tags[0].as_str())
+            .and_then(|tags| tags.as_array()?.first()?.as_str())
             .unwrap_or(&config.lang);
         string_entry(&mut xml, "CFBundleDevelopmentRegion", region);
     }
