@@ -11,14 +11,14 @@ fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
 pub(super) fn attached_end(
     ctx: &StepContext<'_>,
     frag: &Fragment,
-) -> Result<Option<(FragmentId, U)>, LayoutRefusal> {
+) -> Result<Option<(usize, U)>, LayoutRefusal> {
     let mut children = (0..frag.children.len()).rev().filter_map(|i| {
         let c = frag.children.get(i)?;
         let child = ctx.arena.borrow(c.fragment);
         let s = ctx.tree.style(child.node);
-        (!positioned(s)).then_some((c.fragment, c.offset.y, child.size.height))
+        (!positioned(s)).then_some((i, c.offset.y, child.size.height))
     });
-    let Some((id, top, height)) = children.next() else {
+    let Some((index, top, height)) = children.next() else {
         return Ok(None);
     };
     let style = ctx.tree.style(frag.node);
@@ -50,7 +50,7 @@ pub(super) fn attached_end(
     }
     // Overflow can occupy some or all of an ancestor's trailing edge.
     // Keep the signed distance until the whole path has been measured.
-    Ok(Some((id, end)))
+    Ok(Some((index, end)))
 }
 
 /// The break property a box carries at its block-start (`side` 0) or

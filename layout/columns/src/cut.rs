@@ -436,6 +436,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
         } else {
             None
         };
+        // A lifted last child can end above the column while the enclosing
+        // block's trailing edge still extends into it.
+        let start = last.map_or(start, |(index, _)| start.min(index));
         for (index, c) in frag.children.iter().enumerate().skip(start) {
             if frag.node == ctx.node && !self.segment.contains(&index) {
                 continue;
@@ -613,12 +616,15 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     forced_start
                 };
                 let trail = last
-                    .filter(|(id, _)| *id == c.fragment)
+                    .filter(|(last, _)| *last == index)
                     .map_or(Z, |(_, space)| space + after);
                 [lead, trail]
             });
             if parallel || monolithic(ctx.tree, child.node) {
                 let [lead, trail] = kept.filter(|_| keeps_edges).unwrap_or([Z; 2]);
+                if keeps_edges && last.is_some_and(|(last, _)| last == index) {
+                    self.tallest = self.tallest.max(frag.padding.bottom + frag.border.bottom);
+                }
                 // When the enclosing block fits in the child's height, the
                 // child can overflow it. A negative margin still lifts the
                 // child above the column start.

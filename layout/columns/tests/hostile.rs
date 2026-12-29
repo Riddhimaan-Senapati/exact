@@ -725,8 +725,11 @@ fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding()
 fn size_containment_counts_the_part_below_the_column_start() {
     for (padding, margin, height, child_margin, expected) in [
         ([0., 22.], 10., 17., [-12., 11.], 48),
+        ([0., 22.], 10., 17., [-32., 11.], 28),
+        ([0., 22.], 10., 17., [-42., 11.], 22),
         ([7., 20.], 1., 40., [-10., 12.], 70),
         ([0., 0.], 2., 19., [-8., 0.], 13),
+        ([5., 0.], 3., 15., [-30., 0.], 8),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, None, ColumnFill::Balance));
