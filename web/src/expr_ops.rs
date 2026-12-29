@@ -201,6 +201,13 @@ pub(super) fn lower_ops(
         let unlowered = || format!("resource {:?} lowering", i.op);
         let frame = scope.frame(i.args[0]);
         let is_option = |ty| plan.type_(ty).kind == TypeKind::Option;
+        let in_derive_callback = scope.pending_derives.is_some() && !callbacks.is_empty();
+        let index_list = |ty| {
+            in_derive_callback
+                && !counted
+                && !plan.facts.development
+                && plan.type_(ty).kind == TypeKind::List
+        };
         let next = (|| -> Checked<Option<Entry>> {
             let length =
                 crate::derive::length_input(plan, &ops[at..], callbacks.last().map(|c| c.0));
@@ -385,7 +392,12 @@ pub(super) fn lower_ops(
                     Some(entry("nav".into(), false))
                 }
                 Opcode::LoadSlot => {
-                    Some(printer::load_slot(plan, scope, code, id, format_numbers)?)
+                    let mut value = printer::load_slot(plan, scope, code, id, format_numbers)?;
+                    let slot = &plan.slots[id as usize];
+                    if slot.owner.is_none() && index_list(slot.ty) {
+                        value.callback_list = Some(('s', id));
+                    }
+                    Some(value)
                 }
                 Opcode::LoadDerive
                     if scope.visit.is_some() && plan.derives[id as usize].owner.is_some() =>
@@ -419,17 +431,17 @@ pub(super) fn lower_ops(
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
                     let mut read = crate::derive::call(plan, id, scope)?;
+                    let mut callback_list = None;
                     // The root cannot change during a derive. Wait for the
                     // first taken read so empty lists and short circuits
                     // retain their refusal boundary.
-                    if scope.pending_derives.is_some()
-                        && !callbacks.is_empty()
-                        && d.owner.is_none()
-                        && !option
-                    {
+                    if in_derive_callback && d.owner.is_none() && !option {
                         let name = format!("$d{id}");
                         read = format!("({name}??={read})");
                         callback_reads.insert(name);
+                        if index_list(d.ty) {
+                            callback_list = Some(('d', id));
+                        }
                     } else if let Some(reads) = &scope.range_reads {
                         if d.owner.is_none() && !option {
                             reads.borrow_mut().insert(id);
@@ -438,6 +450,7 @@ pub(super) fn lower_ops(
                     }
                     Some(Entry {
                         option,
+                        callback_list,
                         ..entry(read, false)
                     })
                 }
@@ -875,9 +888,25 @@ pub(super) fn lower_ops(
                         .flatten();
                     let short_encode = id == Stdlib::EncodeRouteSegment as u32
                         && stack.last().is_some_and(|a| a.number_text || a.bool_text);
-                    let mut printed = Entry {
-                        forwards,
-                        ..call(plan, &mut stack, id, traps, ordered, budget, known.as_ref())?
+                    let membership = match stack.as_slice() {
+                        [.., list, _] if id == Stdlib::Includes as u32 => list.callback_list,
+                        _ => None,
+                    };
+                    let mut printed = if let Some((kind, source)) = membership {
+                        let key = pop(&mut stack)?;
+                        let list = pop(&mut stack)?;
+                        let name = format!("$members{kind}{source}");
+                        callback_reads.insert(name.clone());
+                        Helper::Membership.require(plan);
+                        entry(
+                            format!("({name}??=$membership({}))({})", list.js, key.js),
+                            true,
+                        )
+                    } else {
+                        Entry {
+                            forwards,
+                            ..call(plan, &mut stack, id, traps, ordered, budget, known.as_ref())?
+                        }
                     };
                     // An immediate mapping checks the range and produces the
                     // final list at this same point, even for a discarded result.

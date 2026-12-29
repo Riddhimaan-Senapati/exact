@@ -186,6 +186,8 @@ struct Entry {
     data_key: Option<(usize, usize)>,
     data_words: Vec<dataset::Word>,
     lazy_derive: Option<(u32, Option<exact_plan::ArmsId>)>,
+    // A root list already held for the lifetime of a callback's enclosing derive.
+    callback_list: Option<(char, u32)>,
 }
 
 #[derive(Clone, Default)]
