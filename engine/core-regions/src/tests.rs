@@ -7,6 +7,10 @@ struct ListScope {
     list: Value,
 }
 impl Scope for ListScope {
+    fn prop_end(&self) -> u64 {
+        0
+    }
+
     fn slot(&mut self, _: SlotsId, _: usize) -> Result<Value, Trap> {
         Ok(self.list.clone())
     }
@@ -16,6 +20,39 @@ impl Scope for ListScope {
     fn cut(&self, _: Option<u32>) -> Option<u16> {
         None
     }
+}
+
+#[test]
+fn nested_items_keep_the_last_captured_prop() {
+    let props = exact_core::keyed::instances::Instances::default()
+        .enter_component(
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            "card".into(),
+            0,
+            0,
+            u32::MAX,
+            Rc::from([Value::Bool(true)]),
+            || Ok::<_, ()>(BTreeMap::new()),
+        )
+        .unwrap();
+    let mut root = ListScope { list: Value::Unit };
+    let mut parent = Item::inputs(&props, &mut root, None);
+    let read = core::cell::Cell::new(None);
+    let record = |event| {
+        if let template::WindowRead::Prop(id) = event {
+            read.set(Some(id));
+        }
+    };
+    let mut window = Item::inputs(&Default::default(), &mut parent, Some(&record));
+    let mut child = Item::branch(&mut window, Some(0), None);
+    assert_eq!(child.prop_end(), u64::from(u32::MAX) + 1);
+    assert!(matches!(
+        child.component_prop(&Plan::default(), u32::MAX, 0, 0),
+        Ok(Some(Value::Bool(true)))
+    ));
+    assert_eq!(read.get(), Some(u32::MAX));
 }
 
 fn keyed_region_plan(field: Option<u16>) -> (Plan, u32) {

@@ -181,9 +181,13 @@ impl<V> Context<V> {
             }
         })
     }
+    /// Exclusive upper bound for captured props along this path.
+    pub fn prop_end(&self) -> u64 {
+        self.0.as_ref().map_or(0, |frame| frame.prop_end)
+    }
     /// Look up the nearest captured value prop (LLP 1243.002 D2).
     pub fn component_prop(&self, derive: u32) -> Option<&V> {
-        if u64::from(derive) >= self.0.as_ref()?.prop_end {
+        if u64::from(derive) >= self.prop_end() {
             return None;
         }
         self.component_frames()
@@ -344,7 +348,7 @@ impl<V: Clone> Instances<V> {
     }
 
     fn push_frame(&mut self, mut frame: Frame<V>) -> Context<V> {
-        frame.prop_end = frame.outer.0.as_ref().map_or(0, |f| f.prop_end);
+        frame.prop_end = frame.outer.prop_end();
         if let Some((_, start, args)) = &frame.component_use {
             let end = u64::from(*start).saturating_add(args.len() as u64);
             frame.prop_end = frame.prop_end.max(end);

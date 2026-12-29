@@ -51,6 +51,7 @@ pub(crate) struct Item<'a> {
     region: Option<u32>,
     value: Option<&'a Value>,
     index: Option<usize>,
+    outer_prop_end: u64,
     outer: &'a mut dyn Scope,
     context: exact_core::keyed::instances::Context<Value>,
     initializing: BTreeMap<u32, Value>,
@@ -86,6 +87,7 @@ impl<'a> Item<'a> {
             region,
             value,
             index: None,
+            outer_prop_end: outer.prop_end(),
             outer,
             context: Default::default(),
             initializing: BTreeMap::new(),
@@ -162,6 +164,9 @@ macro_rules! forward_frame {
 }
 
 impl Scope for Item<'_> {
+    fn prop_end(&self) -> u64 {
+        self.context.prop_end().max(self.outer_prop_end)
+    }
     fn component_prop(
         &mut self,
         plan: &Plan,
@@ -171,6 +176,10 @@ impl Scope for Item<'_> {
     ) -> Result<Option<Value>, Trap> {
         let value = match self.context.component_prop(derive) {
             Some(value) => Some(value.clone()),
+            None if u64::from(derive) >= self.outer_prop_end => None,
+            None if self.track.is_none() => {
+                return self.outer.component_prop(plan, derive, pc, depth);
+            }
             None => self.outer.component_prop(plan, derive, pc, depth)?,
         };
         if let (Some(_), Some(record)) = (&value, self.track) {

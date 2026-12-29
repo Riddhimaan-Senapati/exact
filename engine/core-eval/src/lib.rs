@@ -424,6 +424,11 @@ pub trait Scope {
     ) -> Result<Option<Value>, Trap> {
         Ok(None)
     }
+    /// For the lifetime of a nested scope, IDs at or above this bound
+    /// return `Ok(None)` from `component_prop` without recording any reads.
+    fn prop_end(&self) -> u64 {
+        u64::MAX
+    }
     /// Whether [`Scope::component_prop`] can answer derives in a plan without components.
     fn indexes_derives(&self) -> bool {
         false
