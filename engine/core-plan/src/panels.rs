@@ -6,15 +6,21 @@ use crate::{
     sites::{enclosing, node_bindings, BindingKey},
     vocab::PropId,
 };
-use exact_plan::{BindingKind, NodesId, Opcode, Plan, StrId};
+use exact_plan::{BindingKind, BindingsId, NodesId, Opcode, Plan, StrId};
 
 /// Panels under a navigation root, in declaration order. The admission census
 /// counts only direct literals. Tab selection also recognises a constant derive.
 pub(super) fn sites<const DERIVED: bool>(p: &Plan) -> impl Iterator<Item = (NodesId, bool)> + '_ {
     let bound =
         |n: NodesId, prop: PropId| node_bindings(p, &p.node(n)).filter(move |b| b.is_prop(prop));
-    (0..p.nodes.len() as u32).map(NodesId).filter_map(move |n| {
-        let binding = bound(n, PropId::AccessibilityRole).last()?;
+    p.nodes.iter().enumerate().filter_map(move |(i, node)| {
+        let bindings = node.bindings;
+        let binding = (bindings.start..bindings.start + bindings.len)
+            .rev()
+            .find_map(|id| {
+                let b = p.binding(BindingsId(id));
+                b.is_prop(PropId::AccessibilityRole).then_some(b)
+            })?;
         let code = p.code_at(binding.expr);
         let direct = crate::direct(&code, Opcode::Str);
         let role = direct.or_else(|| {
@@ -28,6 +34,7 @@ pub(super) fn sites<const DERIVED: bool>(p: &Plan) -> impl Iterator<Item = (Node
         if p.str(StrId(role)) != "tabpanel" {
             return None;
         }
+        let n = NodesId(i as u32);
         let mut at = enclosing(p, n);
         while let Some(a) = at {
             if bound(a, PropId::NavigationKey).next().is_some() {
