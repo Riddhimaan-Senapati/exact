@@ -83,6 +83,12 @@ pub(super) fn target_flags(plan: &CoreArchivePlan) -> Vec<&'static str> {
             !(plan.system_spacing || plan.development),
             super::NO_SYSTEM_SPACING,
         ),
+        // A local collection samples its own clock. The account door opens
+        // each engine with the session clock, which also reads the languages.
+        (
+            plan.piece == "account-origin" && plan.localized,
+            "exact_wall_clock",
+        ),
         (plan.root_settings, "exact_root_settings"),
         (markdown, "exact_apple_markdown"),
         (plan.interest, "exact_invokers"),
@@ -229,6 +235,7 @@ pub(super) fn account_archive<'a>(
         list_rotors: hooks.list_rotors,
         accessibility_actions: hooks.accessibility_actions,
         access_focus: hooks.access_focus,
+        focus_pairs: hooks.focus_pairs,
         access_disabled: hooks.access_disabled,
         link_moves: hooks.link_moves,
         drag_results: hooks.drag_results,
@@ -341,6 +348,7 @@ pub(super) fn command(
             "exact_accessibility_actions",
         ),
         (hooks.access_focus, "-access-focus", "exact_access_focus"),
+        (hooks.focus_pairs, "-focus-pairs", "exact_focus_pairs"),
         (
             hooks.access_disabled,
             "-access-disabled",

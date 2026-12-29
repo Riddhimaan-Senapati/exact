@@ -1,7 +1,7 @@
 //! The controls of a page's `header` that the native bar takes.
 
-use super::bars::{bar_disabled, bottom_toolbar, is_header, search_fields};
-use super::{appearance_none, has_prop, literal_string, may_return_word, names_role, node_styles};
+use super::bars::{bottom_toolbar, is_header, search_fields};
+use super::{has_prop, literal_string, may_return_word, names_role, node_styles};
 use exact_apple_stamp::popovers::last_prop;
 use exact_core_plan::{handles, literal_text, literal_value, BindingKey, ComponentCache, Mounts};
 use exact_plan::{EventKind, NodesId, NodesRow, Plan, Value};
@@ -9,35 +9,7 @@ use exact_schema::{NodeType, PropId, StyleId};
 use std::collections::BTreeSet;
 use std::iter::successors;
 
-/// The headers that a page can show as its bar, by the rule of `exact_schema::bars::header_shape`.
-pub(super) fn bars(plan: &Plan, mounts: &Mounts) -> BTreeSet<NodesId> {
-    // The first non-metadata child supplies the bar. A conditional child can
-    // disappear, so only an earlier fixed sibling rules out a header.
-    let mut first = vec![u32::MAX; plan.nodes.len()];
-    for node in plan.nodes.iter() {
-        if let Some(parent) = node.parent {
-            if !NodeType::from_wire(node.node_type).is_some_and(NodeType::is_metadata) {
-                let slot = &mut first[parent.0 as usize];
-                *slot = (*slot).min(node.order);
-            }
-        }
-    }
-    let page = |route: &NodesRow| {
-        has_prop(plan, route, PropId::NavigationKey) && !bar_disabled(plan, route)
-    };
-    let mut bars = BTreeSet::new();
-    mounts.visit_child_sites(|id, parent, order| {
-        let header = plan.node(id);
-        if order <= first[parent.0 as usize]
-            && is_header(plan, &header)
-            && !appearance_none(plan, &header)
-            && page(&plan.node(parent))
-        {
-            bars.insert(id);
-        }
-    });
-    bars
-}
+pub(super) use exact_core_plan::native_bars as bars;
 
 /// The pages that show a header as their bar in every state.
 pub(super) fn always(plan: &Plan, mounts: &Mounts) -> BTreeSet<NodesId> {
@@ -98,6 +70,8 @@ pub(crate) fn presented(plan: &Plan) -> bool {
 pub struct Controls {
     /// A button or a link.
     pub action: bool,
+    /// A pop-up menu of choices.
+    pub select: bool,
     /// A search field.
     pub search: bool,
     /// A tab list.
@@ -165,11 +139,16 @@ pub fn controls(plan: &Plan) -> Controls {
         .collect();
     let mut groups = BTreeSet::new();
     let mut pairs = BTreeSet::new();
+    let mut grouped_selects = BTreeSet::new();
     mounts.visit_child_sites(|id, parent, _| {
         if bars.contains(&parent) {
             groups.insert(id);
         }
         let node = plan.node(id);
+        // A group behind a condition can disappear, leaving a plain pop-up.
+        if is(&node, SemanticTag, "optgroup") && node.arm == plan.node(parent).arm {
+            grouped_selects.insert(parent);
+        }
         if node.node_type == NodeType::Text as u8
             && is(&node, PropId::AccessibilityRole, "heading")
             && !last_prop(plan, &node, PropId::AccessibilityHeadingLevel)
@@ -208,6 +187,16 @@ pub fn controls(plan: &Plan) -> Controls {
                 return !held.is_empty() && !own || held.into_iter().any(|bar| !tapped.insert(bar));
             }
             !held.is_empty() && bar_action(plan, &node, titles.contains(&id))
+        }),
+        select: (0..).map(NodesId).zip(plan.nodes.iter()).any(|(id, node)| {
+            node.node_type == NodeType::Control as u8
+                && is(&node, PropId::Type, "select")
+                && !is(&node, PropId::ToolbarPlacement, "search")
+                && !last_prop(plan, &node, PropId::Multiple)
+                    .is_some_and(|b| literal_value(plan, &b) == Some(Value::Bool(true)))
+                && !grouped_selects.contains(&id)
+                && !never(&node)
+                && !held(&node).is_empty()
         }),
         search: search_fields(plan).any(|node| !never(&node) && !held(&node).is_empty()),
         segments: plan.nodes.iter().any(|node| {

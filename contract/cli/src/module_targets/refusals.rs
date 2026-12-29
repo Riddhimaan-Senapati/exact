@@ -16,6 +16,11 @@ const SPOKEN_LISTS: Hosts = (
 );
 const APPLE_AND_ANDROID: Hosts = (&["ios", "macos", "android"], "an iOS, macOS or Android");
 
+/// The hosts that run the shared engine.
+const NATIVE: Hosts = (
+    &["ios", "macos", "android", "linux", "windows"],
+    "an iOS, macOS, Android, Linux or Windows",
+);
 const WEB_AND_LINUX: Hosts = (&["web", "linux"], "a web or Linux");
 
 /// What the UIKit and AppKit hosts do, some of it also in a browser or on Android.
@@ -66,6 +71,12 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
         used: exact_core_plan::computed_accept,
         site: |sites| sites.computed_accept,
         message: "cannot read a computed `accept` in a file input. On Android, iOS and macOS, write one list, or put a file input with its own list in each branch of an `if`",
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: |plan| exact_core_plan::bar_groups(plan, true),
+        site: |sites| sites.compact_group,
+        message: r#"cannot use toolbarPlacement="menu". Use a button with a popovertarget that opens a menu"#,
     },
     AppleOnly {
         hosts: IOS,
@@ -259,6 +270,27 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
         site: |sites| sites.textarea_dismissal,
         message: "cannot dismiss the keyboard by dragging a `textarea`. Omit `keyboardDismissMode` and call `blur()` from a Done button",
     },
+    AppleOnly {
+        hosts: NATIVE,
+        used: |plan| plan.covered_slot().is_some(),
+        site: |sites| sites.visit_visible,
+        message: "cannot tell with `visitVisible()` whether a page is on screen. Move the task or request to the root component and compare `top(nav).name` in its `when`",
+    },
+    // A page's state is kept apart from its instance in a browser, and the clock that runs an
+    // instance's tasks reads only the instance. The mount slot identifies a screen task.
+    // For a child on the page, only the source map identifies its placement.
+    AppleOnly {
+        hosts: NATIVE,
+        used: |plan| {
+            plan.component_def_timers.iter().any(|row| {
+                plan.def_frame(row.def).is_some_and(|frame| {
+                    frame.slots.iter().any(|id| plan.str(plan.slot(id).name) == contract_lower::VISIT_TIMER_SLOT)
+                })
+            })
+        },
+        site: |sites| sites.page_task,
+        message: "cannot run a task in a component on a page. Move the task and the state that it uses to the root component, and take them with `inject`",
+    },
 ];
 
 impl AppleOnly {
@@ -352,7 +384,17 @@ pub(crate) fn saved_suggestions_refusal(plan: &Plan, target: &str) -> Option<Com
 }
 
 pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError> {
-    let message = if !matches!(target, "ios" | "macos" | "android" | "linux")
+    let clicks = local::notification_clicks(plan);
+    let message = if clicks && !matches!(target, "ios" | "macos") {
+        format!("Remove notificationclick on {target}. Only iOS and macOS deliver reminder clicks.")
+    } else if clicks
+        && !plan.modules.iter().any(|m| {
+            local::provider_interface(plan.str(m.package)) == local::NOTIFICATIONS
+                && plan.str(m.declared) == local::SCHEDULE
+        })
+    {
+        "Use notificationclick with scheduleLocal in the same app.".into()
+    } else if !matches!(target, "ios" | "macos" | "android" | "linux")
         && local::routed_reminders(plan)
     {
         format!("Remove tapUrl from scheduleLocal on {target}. Only iOS, macOS, Android and Linux open reminder paths.")
@@ -397,10 +439,9 @@ pub(crate) fn call_refusal(package: &str, operation: &str, target: &str) -> Opti
     if operation == WRITE_IMAGE {
         let instead = match target {
             "ios" | "macos" => "show the picture in an `image` with an `id` and copy it with `copyImage(\"#picture\")`",
-            "windows" => "copy text with `copyText`, or write the picture from a Rust file of the app",
             _ => return None,
         };
-        return Some(format!("`{operation}` from `{package}` is not available on `{target}` yet. It works on Android, Linux and the web. On `{target}`, {instead}."));
+        return Some(format!("`{operation}` from `{package}` is not available on `{target}` yet. It works on Android, Linux, Windows and the web. On `{target}`, {instead}."));
     }
     let paste = match target {
         "windows" => "let a person paste into a text field",

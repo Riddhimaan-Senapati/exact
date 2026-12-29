@@ -373,7 +373,7 @@ fn project_labels<V, T>(
         if changes.iter().any(|(_, _, v)| v.len() > u32::MAX as usize) {
             return Err(CoreFault::TypeMismatch);
         }
-        s.begin_keyed(base)
+        s.begin_keyed(base).map(|_| ())
     })?;
     for (id, key, value) in changes {
         let c = turn.session.keyed.get(parent).unwrap();
@@ -805,6 +805,7 @@ pub fn reconcile_with<V: Clone>(
     text: fn(&V) -> &str,
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
+    literals: Option<StyleOf<V>>,
     owned: impl FnMut(&str, SlotId) -> bool,
 ) -> Result<(), CoreFault> {
     descend(
@@ -817,7 +818,7 @@ pub fn reconcile_with<V: Clone>(
         same,
         publish,
         Some(owned),
-        None,
+        literals,
         siblings.map_or(&[], Siblings::refreshed),
     )
 }
@@ -892,7 +893,15 @@ fn begin_children<V>(
                 return Err(CoreFault::TypeMismatch);
             }
         }
-        s.begin_keyed(s.collection(parent).ok_or(CoreFault::InvalidPlan)?.base())
+        let base = s.collection(parent).ok_or(CoreFault::InvalidPlan)?.base();
+        let collection = s.begin_keyed(base)?;
+        // A fresh parent receives all its children in this turn.
+        collection.rows = match nodes.len() {
+            0 | 1 => KeyedRows::Empty,
+            n @ 2..=SMALL_ROWS_LIMIT => KeyedRows::Small(Rc::new(Vec::with_capacity(n))),
+            _ => KeyedRows::Large(Directory::default()),
+        };
+        Ok(())
     })
 }
 

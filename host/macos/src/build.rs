@@ -242,7 +242,8 @@ fn write_host_headers(
         scene_headers(
             selected.scene_admission,
             plan.catalogue.starts_with("rust-vectors"),
-            selected.native_hints,
+            // As the engine's own rows are chosen.
+            selected.native_hints || selected.uniform,
             selected.typography || selected.archive_plan.images,
             plan.images,
             plan.tier2,
@@ -327,7 +328,11 @@ fn swift_job_flags(work: &Path, release: bool, help: &str) -> Vec<String> {
     } else {
         development_flags()
     };
-    flags.push("-whole-module-optimization".into());
+    flags.extend(strings(&[
+        "-whole-module-optimization",
+        "-module-name",
+        exact_apple_stamp::plist::APP_MODULE,
+    ]));
     // Swift keys the job on the precompiled header path. Give it a stable
     // directory under the build lock, outside the disposable generation.
     flags.extend(reuse::swift_cache_options(work, help));
@@ -703,11 +708,18 @@ fn build_compiled(
         let given = exact_apple_tool::build::given_to_surfaces(plan, &compiled.map);
         let world = apple_tool!("build macOS Metal world archive" =>
             build_world(app_dir, &given, macos_target_triple(), &work_dir, options.release, !options.release));
-        world.map(|(archive, rows)| {
+        if let Some((archive, rows)) = world {
+            if let Some(folders) =
+                exact_apple_tool::build::capture_folders(plan, &manifest.json, &rows)?
+            {
+                selected.world_selector += &exact_apple_tool::build::capture_links(&folders, true);
+            }
             selected.surfaces = exact_apple_tool::build::has_drawer(&rows);
             selected.world_selector += &exact_apple_tool::build::drawn_selector(&rows);
-            archive
-        })
+            Some(archive)
+        } else {
+            None
+        }
     };
     finish_session(
         &mut selected,
@@ -902,7 +914,6 @@ fn build_compiled(
     swift_args.extend(swift_job_flags(work_dir, options.release, &help));
     swift_args.extend(swift_defines(&selected));
     if reuse_host {
-        swift_args.extend(strings(&["-module-name", "ExactHost"]));
         let object = apple_tool!("compile macOS Swift development host" =>
             reuse::host_object(work_dir, &swift_args, &swift_sources));
         if layers.is_some() {
@@ -971,6 +982,7 @@ fn build_compiled(
         &resources_dir,
         (plan, &compiled.plan_bytes),
         &vectors,
+        matches!(product, Product::Update),
     )?;
     apple_tool!("write Mac update manifest" =>
         delivery::record(&resources_dir, delivery_json.as_deref(), "plan.bin",

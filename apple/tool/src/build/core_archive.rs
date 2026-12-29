@@ -169,6 +169,7 @@ fn rustflags(plan: &CoreArchivePlan, linked: bool) -> Vec<&'static str> {
         (plan.app_socket, "exact_app_socket"),
         (plan.app_secrets, "exact_app_secrets"),
         (plan.worlds, "exact_apple_world"),
+        (plan.canvas_capture, "exact_canvas_capture"),
         (!plan.data_actor.is_empty(), "exact_data_actor"),
         (!plan.event_streams.is_empty(), "exact_event_streams"),
         (
@@ -245,11 +246,13 @@ fn rustflags(plan: &CoreArchivePlan, linked: bool) -> Vec<&'static str> {
             (plan.uikit.leading_titles, "exact_leading_titles"),
             (plan.header_default, "exact_header_default"),
             (plan.bar_priority, "exact_bar_priority"),
+            (plan.bar_groups, "exact_bar_groups"),
             (plan.bar_placement, "exact_bar_placement"),
             (plan.bar_axis, "exact_bar_axis"),
             (plan.back_display, "exact_back_display"),
             (plan.uikit.tab_placement, "exact_tab_placement"),
             (plan.uikit.tab_customization, "exact_tab_customization"),
+            (plan.uikit.sidebar_content, "exact_sidebar_content"),
             (plan.uikit.compact_tabs, "exact_compact_tabs"),
             (plan.uikit.title_editor, "exact_title_editor"),
             (plan.title_segments, "exact_title_segments"),
@@ -282,6 +285,7 @@ fn rustflags(plan: &CoreArchivePlan, linked: bool) -> Vec<&'static str> {
                 "exact_audio_reports",
             ),
             (plan.playback.video_policy, "exact_video_policy"),
+            (plan.playback.poster, "exact_video_poster"),
             (plan.playback.picture, "exact_video_picture"),
             (
                 plan.playback.part || plan.playback.audio_part,
@@ -323,11 +327,13 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_leading_titles"),
         (true, "exact_header_default"),
         (true, "exact_bar_priority"),
+        (true, "exact_bar_groups"),
         (true, "exact_bar_placement"),
         (true, "exact_bar_axis"),
         (true, "exact_back_display"),
         (true, "exact_tab_placement"),
         (true, "exact_tab_customization"),
+        (true, "exact_sidebar_content"),
         (true, "exact_compact_tabs"),
         (true, "exact_title_editor"),
         (true, "exact_title_segments"),
@@ -372,6 +378,7 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_share_preview"),
         (true, "exact_show_picker"),
         (true, "exact_reveal_results"),
+        (true, "exact_restart_session"),
         (true, "exact_motion_results"),
         (true, "exact_motion_transaction"),
         (true, "exact_apple_motion"),
@@ -394,6 +401,7 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_list_rotors"),
         (true, "exact_accessibility_actions"),
         (true, "exact_access_focus"),
+        (true, "exact_focus_pairs"),
         (true, "exact_access_disabled"),
         (true, "exact_file_input"),
         (true, "exact_mac_file_drops"),
@@ -411,6 +419,7 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_paste_html"),
         (true, "exact_vertical_input"),
         (true, "exact_keyboard_accessory"),
+        (true, "exact_number_field"),
         (true, "exact_writing_suggestions"),
         (true, "exact_switch_control"),
         (true, "exact_grouped_rows"),
@@ -484,6 +493,7 @@ pub struct UIKitFeatures {
     pub(super) remote_tab_icons: bool,
     pub(super) tab_placement: bool,
     pub(super) tab_customization: bool,
+    pub(super) sidebar_content: bool,
     pub(super) compact_tabs: bool,
     pub(super) positions: bool,
     /// A page of the app can have rows far below its port, which follow its first frame.
@@ -491,6 +501,7 @@ pub struct UIKitFeatures {
     pub(super) delivery_check: bool,
     pub(super) keyboard_context: bool,
     pub(super) keyboard_accessory: bool,
+    pub(super) number_field: bool,
     pub(super) orientationlock: bool,
     pub(super) bar_menus: bool,
     pub(super) title_editor: bool,
@@ -549,6 +560,7 @@ pub struct CoreArchivePlan {
     pub piece: String,
     pub images: bool,
     pub worlds: bool,
+    pub canvas_capture: bool,
     pub tier2: bool,
     /// Whether the uniform renderer draws the page. The engine then lays text out in its font.
     pub uniform: bool,
@@ -617,6 +629,7 @@ pub struct CoreArchivePlan {
     pub pane_choice: bool,
     pub mac_replacements: bool,
     pub mac_focus: bool,
+    pub focus_pairs: bool,
     pub event_facts: bool,
     pub mac_characters: bool,
     pub mac_text_export: bool,
@@ -665,6 +678,7 @@ pub struct CoreArchivePlan {
     pub playback: crate::admit::Playback,
     pub header_default: bool,
     pub bar_priority: bool,
+    pub bar_groups: bool,
     pub bar_placement: bool,
     pub bar_axis: bool,
     pub back_display: bool,
@@ -708,6 +722,7 @@ pub struct CoreArchivePlan {
     /// A reveal with `then=`.
     pub reveal_results: bool,
     pub motion_transaction: bool,
+    pub restart_session: bool,
     pub motion_results: bool,
     pub text_ranges: bool,
     pub range_frames: bool,
@@ -778,6 +793,7 @@ impl CoreArchivePlan {
         self.file_picker = hooks.file_picker;
         self.uikit.tab_placement = hooks.tab_placement;
         self.uikit.tab_customization = hooks.tab_customization;
+        self.uikit.sidebar_content = hooks.sidebar_content;
         self.uikit.compact_tabs = hooks.compact_tabs;
         self.mac_file_drops = hooks.file_drops;
         self.link_drags = hooks.link_moves;
@@ -844,6 +860,7 @@ impl CoreArchivePlan {
     pub fn uses_no_std(&self) -> bool {
         !self.development
             && !self.motion_transaction
+            && !self.restart_session
             && !self.motion_results
             && !self.host_requires_std
             && !self.paint_order
@@ -911,6 +928,7 @@ pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static
         (plan.uikit.list_rotors, "exact_list_rotors"),
         (plan.accessibility_actions, "exact_accessibility_actions"),
         (plan.uikit.access_focus, "exact_access_focus"),
+        (plan.focus_pairs, "exact_focus_pairs"),
         (plan.uikit.access_disabled, "exact_access_disabled"),
         (
             plan.uikit.scroll_drag_end || plan.scroll_drags,
@@ -985,6 +1003,7 @@ fn host_cfgs(plan: &CoreArchivePlan, linked: bool) -> impl Iterator<Item = &'sta
         (plan.share_preview, "exact_share_preview"),
         (plan.show_picker, "exact_show_picker"),
         (plan.reveal_results, "exact_reveal_results"),
+        (plan.restart_session, "exact_restart_session"),
         (plan.motion_results, "exact_motion_results"),
         (plan.motion_transaction, "exact_motion_transaction"),
         (plan.motion_transaction, "exact_apple_motion"),
@@ -998,6 +1017,7 @@ fn host_cfgs(plan: &CoreArchivePlan, linked: bool) -> impl Iterator<Item = &'sta
         (plan.paste, "exact_paste"),
         (plan.paste_html, "exact_paste_html"),
         (plan.uikit.keyboard_accessory, "exact_keyboard_accessory"),
+        (plan.uikit.number_field, "exact_number_field"),
         (plan.writing_suggestions, "exact_writing_suggestions"),
         (mac && plan.mac_split_resize, "exact_mac_split_resize"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),

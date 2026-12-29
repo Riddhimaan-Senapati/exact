@@ -702,7 +702,7 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
     fs::write(work.join("Bridge.h"), "#include \"Links.h\"\n").unwrap();
     fs::write(
         work.join("App.swift"),
-        "@main struct App { static func main() { print(bound() + label) } }",
+        "import SwiftUI\n@main struct App { static func main() { print(bound() + label) } }",
     )
     .unwrap();
     for (stage, (bound, label, hit)) in [
@@ -727,7 +727,8 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
         .unwrap();
         let generation = tmp.path().join(stage.to_string());
         fs::create_dir(&generation).unwrap();
-        let exe = generation.join("Test");
+        // SwiftUI imports Symbols through SwiftUICore. The executable may share its name.
+        let exe = generation.join("Symbols");
         let result = Command::new("xcrun")
             .current_dir(&work)
             .args([
@@ -1074,6 +1075,11 @@ fn an_app_that_chooses_the_uniform_renderer_links_it_and_every_row_it_reads() {
         ] {
             assert_eq!(args.contains(flag), uniform, "{flag}: {args}");
         }
+        // The host asks each text whether it has links or is in a dialog.
+        let work = tempfile::tempdir().unwrap();
+        super::write_host_headers(work.path(), &selected, (header, links), false).unwrap();
+        let rows = fs::read_to_string(work.path().join("Scene.swift")).unwrap();
+        assert_eq!(rows.contains("case `paragraphlinks`"), uniform);
         // Only an app that shows pictures has their rows, with either renderer.
         assert_eq!(args.contains("exact_canvas_images"), source == picture);
     }
@@ -1169,5 +1175,50 @@ fn the_store_profile_refuses_a_process_grant() {
             reason.contains("process.run") && reason.contains("direct"),
             "{reason}"
         );
+    }
+}
+
+#[test]
+fn only_a_canvas_capture_links_the_png_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = super::MacosAppConfig::defaults_for("Ink");
+    for save in [false, true] {
+        let command = if save {
+            r#"    captureScreenshot("ink", "app:/tmp/picture.png")"#
+        } else {
+            ""
+        };
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state level = 0
+  action draw:
+    level = 1
+{command}
+  view:
+    column:
+      canvas surface=board(level=level) id="ink" width=40 height=20
+      button "Draw" press=draw
+"#
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let selected = super::select_for_plan(&plan, &config, release);
+            assert_eq!(
+                super::frameworks(&selected).iter().any(|f| f == "ImageIO"),
+                save
+            );
+            let sources = super::host_sources(&selected, dir.path(), false);
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with("CanvasCapture.swift")),
+                save
+            );
+            assert_eq!(
+                selected
+                    .archive_plan
+                    .product_rustflags()
+                    .contains(&"exact_canvas_capture"),
+                save
+            );
+        }
     }
 }

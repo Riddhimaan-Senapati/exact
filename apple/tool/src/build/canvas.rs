@@ -36,6 +36,7 @@ pub(super) struct Configuration {
     pub(super) list_rotors: bool,
     pub(super) accessibility_actions: bool,
     pub(super) access_focus: bool,
+    pub(super) focus_pairs: bool,
     pub(super) access_disabled: bool,
     pub(super) press_detail: bool,
     pub(super) layout_pan: bool,
@@ -177,6 +178,7 @@ impl Configuration {
             list_rotors: exact_core_plan::list_rotors(plan),
             accessibility_actions: exact_core_plan::accessibility_actions(plan),
             access_focus,
+            focus_pairs: plan.reads_focus_pairs(),
             access_disabled: crate::selection::access_disabled(plan),
         }
     }
@@ -214,6 +216,7 @@ impl Configuration {
             self.list_rotors = true;
             self.accessibility_actions = true;
             self.access_focus = true;
+            self.focus_pairs = true;
             self.access_disabled = true;
             self.system_spacing = true;
         }
@@ -350,15 +353,16 @@ impl Shim {
             Host::Resident(_) => ("exact-apple-development", "apple/development", features),
             Host::Standalone { .. } => ("exact-apple-inputs", "apple/inputs", &[][..]),
         };
+        let mut crates = vec![
+            ("exact-apple-session", "apple", session_features),
+            support,
+            ("exact-engine-api", "engine/api", &[]),
+        ];
+        crates.extend(queries::hosts(queries));
         let generated = Generated {
             head: "[package]\nname = \"exact-canvas-product\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\
                    [lib]\npath = \"link.rs\"\ncrate-type = [\"staticlib\"]\n",
-            crates: &[
-                ("exact-apple-session", "apple", session_features),
-                support,
-                ("exact-engine-api", "engine/api", &[]),
-                ("exact-engine-carrier", "engine/carrier", &[]),
-            ],
+            crates: &crates,
         };
         let inputs = Inputs::checkout(&data, &package, &root(), &generated)?;
         fs::write(shim.join("Cargo.toml"), inputs.manifest())?;

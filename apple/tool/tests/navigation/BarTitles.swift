@@ -15,6 +15,7 @@ func projectNativeNavigationItem(_ session: SessionView, _ controller: UIViewCon
   if controller === session.controllers[3] { session.projectedModal = controller }
   guard controller === session.controllers[2] else { return }
   let item = controller.navigationItem
+  if let module = session.moduleItem { item.rightBarButtonItem = module }
   session.projectedTint = item.rightBarButtonItem?.tintColor?.resolvedColor(
     with: UITraitCollection(userInterfaceStyle: .light))
   session.projectedBadge = item.leftBarButtonItem?.image != nil
@@ -1105,5 +1106,69 @@ extension ChromeBarItemsMain {
     checkLeadingTitle(session, snap, item)
     checkRename(session, snap, item)
     checkTitleSegments(session, snap, item)
+  }
+}
+
+extension Snapshot {
+  typealias Choice = (label: String, line: String?, name: String?, value: String, disabled: Bool)
+  func selectOptions(_ id: UInt32) -> [Choice] {
+    children(id).map { (text($0), nil, nil, text($0), false) }
+  }
+
+  func selectIndex(_ id: UInt32, _ options: [Choice]) -> Int? {
+    options.firstIndex { $0.value == text(id) }
+  }
+}
+
+extension SessionView {
+  func deliverSelectValue(_ id: UInt32, _ value: String, completion: (Bool) -> Void) -> Bool {
+    snapshot?.header.revision += 1
+    snapshot?.subtitles[id] = value
+    applyNavigationChrome(changed: false, coverage: [], touched: [id])
+    publishedMenu = projectedBarItems[id]?.menu
+    completion(true)
+    return true
+  }
+}
+
+extension ChromeBarItemsMain {
+  @MainActor static func checkHeaderSelect(
+    _ session: SessionView, _ snap: Snapshot, _ bar: UINavigationItem
+  ) {
+    snap.kinds[23] = .select
+    snap.generations[23] = 8
+    snap.kids[23] = [71, 72]
+    snap.subtitles[71] = "Light"
+    snap.subtitles[72] = "Dark"
+    snap.subtitles[23] = "Light"
+    session.applyNavigationChrome(changed: true, coverage: [])
+    func choices() -> UIMenu? {
+      bar.trailingItemGroups.first?.barButtonItems.first?.menu?.children[1] as? UIMenu
+    }
+    guard let menu = choices(), let dark = menu.children.last as? UIAction else {
+      fatalError("missing select in compact group")
+    }
+    dark.performWithSender(nil, target: nil)
+    let item = session.projectedBarItems[23]!
+    check(item.title == "Dark", "group did not select Dark")
+    check(item.menu === session.publishedMenu, "pick rebuilt the published menu")
+    check(choices()?.title == "Dark", "stale choice in compact group")
+    snap.blockedTargets.insert(23)
+    snap.header.revision += 1
+    session.applyNavigationChrome(changed: false, coverage: [], gates: [23])
+    check(!item.isEnabled && choices() == nil, "inert choice still enabled")
+    snap.blockedTargets.remove(23)
+    for ids: [UInt32] in [[], [71, 72]] {
+      snap.kids[23] = ids
+      snap.header.revision += 1
+      session.applyNavigationChrome(changed: false, coverage: [], ancestors: [23])
+      check(
+        item.isEnabled == !ids.isEmpty && (choices() == nil) == ids.isEmpty, "wrong empty state")
+    }
+    snap.kinds[23] = nil
+    snap.generations[23] = nil
+    snap.kids[23] = nil
+    snap.subtitles = [:]
+    session.applyNavigationChrome(changed: true, coverage: [])
   }
 }
