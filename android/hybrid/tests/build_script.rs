@@ -960,6 +960,7 @@ has_accent_color=0
 has_head=0
 has_caret_color=0
 has_images=0
+has_source_pictures=0
 has_image_events=0
 case "$3" in
     image) has_images=1 ;;
@@ -1257,6 +1258,11 @@ echo "$f"
         ),
         ("ImageFadeStub.kt", "has_image_fade", "paint/ImageFade.kt"),
         (
+            "SourcePicturesStub.kt",
+            "has_source_pictures",
+            "images/SourcePictures.kt",
+        ),
+        (
             "ScrollZoomStub.kt",
             "has_scroll_zoom",
             "scroll/ScrollZoom.kt",
@@ -1300,6 +1306,11 @@ echo "$f"
             "FullSizeSheetsStub.kt",
             "has_full_size_sheets",
             "dialogs/FullSizeSheets.kt",
+        ),
+        (
+            "SheetStopsStub.kt",
+            "has_sheet_stops",
+            "dialogs/SheetStops.kt",
         ),
         (
             "PageKeyframesStub.kt",

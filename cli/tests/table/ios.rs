@@ -644,7 +644,7 @@ fn distinguishes_computed_touch_action_from_other_computed_styles() {
 }
 
 #[test]
-fn native_checks_warn_about_settings_that_only_the_web_uses() {
+fn shortcut_warnings_follow_host_support() {
     let source = br#"routes nav:
   home "/"
 component App:
@@ -660,7 +660,8 @@ component App:
       "file_handlers": []
     }"#;
     let files: super::Files = &[("app.contract", source), ("app.json", manifest)];
-    for host in ["ios", "android", "macos"] {
+    assert!(run("exact check ios", files).0.findings.is_empty());
+    for host in ["android", "macos"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
         let [warning] = out.findings.as_slice() else {
@@ -1180,6 +1181,48 @@ fn contacts_answer_on_supported_hosts_without_a_permission() {
     // The app's own module can read the address book.
     let out = with(&format!(r#"["@exact/contacts", "local/book"], {reads}"#));
     assert!(!refuses(&out), "{:?}", out.findings);
+}
+
+#[test]
+fn a_dictionary_check_follows_the_word_and_a_look_up_waits_for_a_press() {
+    let entry = include_str!("../../../modules/packages/dictionary/tests/reader/app.contract");
+    let manifest = include_bytes!("../../../modules/packages/dictionary/tests/reader/app.json");
+    let tests =
+        include_bytes!("../../../modules/packages/dictionary/tests/reader/app.test.contract");
+    let files = [
+        ("app.json", &manifest[..]),
+        ("app.contract", entry.as_bytes()),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in ["exact check ios", "exact check macos", "exact test"] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    let shown = entry.replace("= hasDefinition(", "= lookUp(");
+    let (out, _) = run(
+        "exact check ios",
+        &[files[0], ("app.contract", shown.as_bytes())],
+    );
+    let refusal = finding(&out, "[contract-module-kind]").unwrap();
+    assert!(refusal.message.contains("send m = lookUp"), "{refusal:?}");
+    let sent = entry
+        .replace(
+            "resource known = hasDefinition(term=word) as",
+            "mutation known as",
+        )
+        .replace(
+            "    word = next\n",
+            "    word = next\n    send known = hasDefinition(term=next)\n",
+        );
+    let (out, _) = run(
+        "exact check ios",
+        &[files[0], ("app.contract", sent.as_bytes())],
+    );
+    let refusal = finding(&out, "[contract-module-kind]").unwrap();
+    assert!(
+        refusal.message.contains("resource r = hasDefinition"),
+        "{refusal:?}"
+    );
 }
 
 #[test]

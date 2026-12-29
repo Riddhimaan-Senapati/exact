@@ -1622,6 +1622,7 @@ dependencies = [
  "exact-core-plan",
  "exact-delivery",
  "exact-engine-carrier",
+ "exact-gpu-bake",
  "exact-grants",
  "exact-js-ibex",
  "exact-js-ibex-compile",
@@ -1702,6 +1703,7 @@ dependencies = [
  "exact-store-api",
  "exact-store-file-host",
  "getrandom 0.4.4",
+ "serde_json",
  "tempfile",
  "ureq",
  "url",
@@ -1809,6 +1811,8 @@ dependencies = [
 name = "exact-apple-keychain"
 version = "0.1.0"
 dependencies = [
+ "exact-apple-keychain",
+ "exact-engine-carrier",
  "exact-grants",
  "libc",
  "tempfile",
@@ -1927,7 +1931,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
- "unicode-ident",
 ]
 
 [[package]]
@@ -1941,6 +1944,7 @@ dependencies = [
  "exact-apple-images-shown",
  "exact-apple-session",
  "exact-apple-stamp",
+ "exact-auth-oauth",
  "exact-auth-test-idp",
  "exact-canvas",
  "exact-collection-api",
@@ -2620,6 +2624,8 @@ dependencies = [
  "exact-data-seam",
  "exact-engine-api",
  "exact-engine-carrier",
+ "exact-fs",
+ "exact-grants",
  "exact-logic-abi",
  "exact-module-schema",
  "exact-plan",
@@ -2966,6 +2972,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml",
+ "tz-rs",
  "url",
 ]
 
@@ -3358,6 +3365,7 @@ dependencies = [
  "exact-core-eval",
  "exact-core-link",
  "exact-core-plan",
+ "exact-core-route",
  "exact-engine-api",
  "exact-engine-slice",
  "exact-kernel-style",
@@ -4129,6 +4137,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tz-rs",
  "tzdb",
  "ureq",
 ]
@@ -4731,6 +4740,7 @@ dependencies = [
  "exact-scene",
  "exact-uniform-text",
  "exact-vector",
+ "memmap2",
 ]
 
 [[package]]
@@ -8192,6 +8202,10 @@ dependencies = [
  "tiny-skia",
  "usvg",
 ]
+
+[[package]]
+name = "reversi-engine"
+version = "0.1.0"
 
 [[package]]
 name = "rfc6979"

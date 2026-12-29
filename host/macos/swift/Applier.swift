@@ -100,6 +100,7 @@ extension SessionView {
   }
 
   private func applyRevisionBody(_ revision: Revision) throws {
+    beginMotionResults(self)
     let endMotionUpdate = beginMotionUpdate(self, revision)
     defer { endMotionUpdate() }
     let whole = revision.header.whole != 0
@@ -125,6 +126,7 @@ extension SessionView {
       removed.contains(hov) || appRowRecycleContainsOld(recyclePlan, hov)
         || (whole && !revision.nodes.contains { $0.node == hov })
     }
+    let landLabels = captureLabels(self, snapshot, !whole)
     var transitions = MacTransitions(self, snapshot, revision)
     var focusTopologyChanged =
       whole || !removed.isEmpty || macTabRanksChanged(revision, snapshot)
@@ -357,7 +359,7 @@ extension SessionView {
       if resnapRoots.isEmpty { motion.apply(self, snapshot, &set, hasSurfaces ? nil : grid) }
       set.formUnion(changedRoots)
       for id in changedColumns where snapshot.node(id) != nil { set.insert(id) }
-      let presented = withLanguages(revision.presented, revision)
+      let presented = withMeters(withLanguages(revision.presented, revision), revision)
       if !placementOnly.isEmpty {
         // A different ancestor can change link ink or accessibility without a label edit.
         if newScale || !resnapRoots.isEmpty || !inertRoots.isEmpty || !accessibilityRoots.isEmpty
@@ -459,7 +461,8 @@ extension SessionView {
       let tier: SceneTier =
         projected || macDrawsTextAlone(self, snapshot, node)
         ? .nothing
-        : routeRoots.contains(id) || boxEdges(snapshot, id) != 0 ? .view : snapshot.tier(node)
+        : routeRoots.contains(id) || boxEdges(snapshot, id) != 0 || zoomChild(snapshot, id)
+          ? .view : snapshot.tier(node)
       // A layout-only box needs a view while hidden to contain its mounted descendants.
       if tier == .nothing,
         !(node.kind == SceneKind.box.rawValue && snapshot.firstChild(id) != nil
@@ -565,6 +568,7 @@ extension SessionView {
         CGPoint(x: CGFloat(node.x) + abs.x, y: CGFloat(node.y) + abs.y), grid
       )
     }
+    rememberPhotoZoom(self, placementIds)
     var placedCount = 0
     for id in placementIds {
       guard let view = views[id], let node = snapshot.node(id) else { continue }
@@ -657,6 +661,8 @@ extension SessionView {
     // Install the incoming keyframe before adding the transition to its scale.
     fades.apply(self, snapshot, updates)
     transitions.apply(self, snapshot)
+    landLabels?()
+    applyScrollZoom(self, revision, snapshot, touched, placementIds)
     refreshSliderLists(self, snapshot, touched, !removed.isEmpty || !inertRoots.isEmpty)
     press.refresh(self)
     let reordered = !reorderedParents.isEmpty
@@ -755,6 +761,7 @@ extension SessionView {
     retireMacNativeView(view)
     retireMacAudio(view)
     retireMacVideo(view)
+    retirePhotoZoom(view)
     if detach {
       detachView(view, recycle: recycle)
       return nil
@@ -1136,6 +1143,7 @@ extension SessionView {
     if let textView = linkText?.textView ?? (view as? SceneTextView) {
       if linkText == nil {
         textView.backgroundTransition.configure(snapshot, node, still: skipsTransitions(self))
+        bindMotionFill(self, node.node, textView.backgroundTransition)
       }
       let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
       let clampInfo = snapshotTextStyleExtra(ts ?? .init())
@@ -1185,6 +1193,7 @@ extension SessionView {
       let previous = hadReusable ? box.paint : nil
       NativeGradient.configure(box, snapshot, id)
       box.backgroundTransition.configure(snapshot, node, still: skipsTransitions(self))
+      bindMotionFill(self, node.node, box.backgroundTransition)
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       box.headerFace = MacHeaderFace()
       configureBoxCommon(box, paint: paint)
@@ -1214,6 +1223,7 @@ extension SessionView {
       let label =
         caption.flatMap { (snapshot.row(id, .label) as ExactSceneLabel?) == nil ? $0.title : nil }
         ?? snapshot.name(id)
+      syncMacMeter(box, snapshot, role)
       box.syncAccessibility(
         role: role, subrole: subrole, label: label, identifier: identifier ?? "",
         enabled: !disabled && !inert, hidden: axHidden)
@@ -1352,8 +1362,7 @@ struct MacUpdateFonts {
   ) -> NSFont {
     let heading: ExactSceneHeading? = snapshot.row(id, .heading)
     let size = CGFloat(heading?.size ?? snapshot.font(id) ?? Float(NSFont.systemFontSize))
-    let authoredHeading = macosHasHeading && row?.own_weight == 1 ? heading?.weight : nil
-    let weight = authoredHeading ?? row?.weight ?? heading?.weight ?? 0
+    let weight = heading?.weight ?? row?.weight ?? 0
     let (family, slant, numeric) = (style?.family ?? 0, style?.slant ?? 0, style?.numeric ?? 0)
     return resolveMacCustomFont(host, family, size, weight, slant, numeric)
       ?? resolve(size: size, weight: weight, slant: slant, numeric: numeric, family: family)
@@ -1383,6 +1392,8 @@ struct MacUpdateFonts {
 @inline(__always) private func applyMacAccessSet<T>(_: T, _: Snapshot, _: UInt32) {}
 
 private func boxEdges<T>(_: T, _: UInt32) -> UInt32 { 0 }
+private func syncMacMeter<T>(_: T, _: Snapshot, _: NSAccessibility.Role) {}
+private func withMeters<T>(_ nodes: [UInt32], _: T) -> [UInt32] { nodes }
 private func applyBoxEdges(_: some NSView, _: UInt32) {}
 
 @inline(__always) private func macButtonDrawsDisabled<T>(_: T, _: UInt32) -> Bool { false }
@@ -1390,8 +1401,20 @@ private func applyBoxEdges(_: some NSView, _: UInt32) {}
 @inline(__always) private func macButtonRole<T>(_: T, _: Snapshot, _: UInt32) {}
 @inline(__always) private func macButtonEnable<T>(_: T, _: Bool, _: inout Bool) {}
 
+@inline(__always) private func captureLabels(_: some NSView, _: Snapshot, _: Bool) -> (() -> Void)?
+{
+  nil
+}
 @inline(__always) private func noteSnapStarts<T>(_: T, _: Snapshot, _: Revision) {}
 @inline(__always) private func beginMotionUpdate(_: some NSView, _: SceneRevision) -> () -> Void {
   {}
 }
 @inline(__always) func skipsTransitions(_: some NSView) -> Bool { false }
+
+@inline(__always) private func beginMotionResults(_: some NSView) {}
+@inline(__always) private func bindMotionFill<T>(_: some NSView, _: UInt32, _: T) {}
+private func zoomChild<T>(_: T, _: UInt32) -> Bool { false }
+private func retirePhotoZoom(_: some NSView) {}
+private func rememberPhotoZoom(_: some NSView, _: [UInt32]) {}
+private func applyScrollZoom(_: some NSView, _: Revision, _: Snapshot, _: Set<UInt32>, _: [UInt32])
+{}

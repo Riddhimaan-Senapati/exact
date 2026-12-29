@@ -3,6 +3,7 @@ use exact_gpu_device::*;
 #[cfg(not(target_arch = "wasm32"))]
 use std::task::{Context, Poll, Waker};
 use std::{
+    borrow::Cow,
     num::NonZeroU64,
     sync::{Arc, OnceLock},
 };
@@ -188,7 +189,41 @@ pub(crate) fn diagnostic(
     Some(reason)
 }
 
+/// The WGSL for a device without early depth tests. Blanks keep each offset, so
+/// a diagnostic still points into the authored text.
+/// Anything but a known mode stays for the compiler to refuse, as other devices do.
+pub(crate) fn without_early_depth(source: &str) -> Cow<'_, str> {
+    const NAME: &str = "early_depth_test";
+    let mut out = Cow::Borrowed(source);
+    for (at, _) in source.match_indices(NAME) {
+        let Some(start) = source[..at].trim_end().strip_suffix('@').map(str::len) else {
+            continue;
+        };
+        let arguments = source[at + NAME.len()..].trim_start().strip_prefix('(');
+        let Some((mode, rest)) = arguments.and_then(|text| text.split_once(')')) else {
+            continue;
+        };
+        let end = source.len() - rest.len();
+        let known = ["force", "less_equal", "greater_equal", "unchanged"].contains(&mode.trim());
+        if known && source[start..end].is_ascii() {
+            let blank: String = source[start..end]
+                .bytes()
+                .map(|b| if b == b'\n' { '\n' } else { ' ' })
+                .collect();
+            out.to_mut().replace_range(start..end, &blank);
+        }
+    }
+    out
+}
+
 impl WgpuDevice {
+    /// Whether the device honours `@early_depth_test`, which it otherwise drops.
+    /// The answer can change when `recover_device` finds another adapter.
+    pub fn early_depth_tests(&self) -> bool {
+        let features = self.raw.features();
+        features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+    }
+
     /// Read the pool without polling. A retired slot no longer counts toward capacity.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn timestamp_pool(&self) -> Option<TimestampPool> {
@@ -337,9 +372,14 @@ impl WgpuDevice {
 
     fn create_shader(&mut self, frame: &Frame, index: usize) {
         let (id, source) = self.shader_source(frame, index).expect("validated shader");
+        let source = if self.early_depth_tests() {
+            Cow::Borrowed(source)
+        } else {
+            without_early_depth(source)
+        };
         let module = self.raw.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(source),
         });
         self.resources.shaders.insert(id, module);
     }
@@ -359,6 +399,75 @@ impl WgpuDevice {
             return None;
         };
         diagnostic(id, source, info, origin)
+    }
+
+    pub(crate) fn copy_blocks(&self, encoder: &mut wgpu::CommandEncoder, command: &Command) {
+        use Command::*;
+        let (source, target, offset, pitch, region, layer, mip) = match command {
+            CopyBlocks { source, target } => {
+                let desc = &self.resources.textures[&target.index].1;
+                let region = Rect {
+                    x: 0,
+                    y: 0,
+                    width: desc.size.width,
+                    height: desc.size.height,
+                };
+                (
+                    source,
+                    target,
+                    0,
+                    desc.format.row_bytes(region.width) as u32,
+                    region,
+                    0,
+                    0,
+                )
+            }
+            CopyBlockRegion {
+                source,
+                target,
+                offset,
+                bytes_per_row,
+                region,
+                layer,
+                mip,
+            } => (
+                source,
+                target,
+                *offset,
+                *bytes_per_row,
+                region.clone(),
+                *layer,
+                *mip,
+            ),
+            _ => unreachable!("expected a compressed buffer copy"),
+        };
+        let (texture, desc) = &self.resources.textures[&target.index];
+        let (bw, bh) = desc.format.block_size();
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.resources.buffers[&source.index],
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: mip,
+                origin: wgpu::Origin3d {
+                    x: region.x,
+                    y: region.y,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: region.width.next_multiple_of(bw),
+                height: region.height.next_multiple_of(bh),
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     pub(crate) fn command(&mut self, frame: &Frame, index: usize) -> Option<Presentation> {
@@ -470,15 +579,14 @@ impl WgpuDevice {
             CreateShaderModule(..) => self.create_shader(frame, index),
             #[cfg(not(target_arch = "wasm32"))]
             CreateBakedShaderModule(..) => self.create_shader(frame, index),
-            CreateBindGroupLayout(h, entries) => {
-                self.resources.layouts.insert(
-                    h.index,
-                    self.raw
-                        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                            label: None,
-                            entries: &entries.iter().map(cv::binding).collect::<Vec<_>>(),
-                        }),
-                );
+            CreateBindGroupLayout(h, entries) => self.create_layout(h.index, entries, &[]),
+            #[cfg(not(target_arch = "wasm32"))]
+            CreateDynamicBindGroupLayout(h, entries, dynamic) => {
+                self.create_layout(h.index, entries, dynamic)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SetBindGroupOffsets(..) | SetComputeBindGroupOffsets(..) => {
+                unreachable!("pass commands are executed together")
             }
             CreateBindGroup(h, layout, entries) => {
                 let entries: Vec<_> = entries
@@ -496,6 +604,10 @@ impl WgpuDevice {
                                     ),
                                 })
                             }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            BindingResource::TextureHeap8(_) => {
+                                unreachable!("native texture heap refused by check_limits")
+                            }
                             BindingResource::TextureHeap(_) => {
                                 unreachable!("native texture heap refused by check_limits")
                             }
@@ -508,19 +620,20 @@ impl WgpuDevice {
                         },
                     })
                     .collect();
-                self.resources.groups.insert(
-                    h.index,
-                    self.raw.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: &self.resources.layouts[&layout.index],
-                        entries: &entries,
-                    }),
-                );
+                let (raw, count) = &self.resources.layouts[&layout.index];
+                let group = self.raw.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: raw,
+                    entries: &entries,
+                });
+                self.resources
+                    .groups
+                    .insert(h.index, (group, vec![0; *count].into_boxed_slice()));
             }
             CreatePipelineLayout(h, groups) => {
                 let groups: Vec<_> = groups
                     .iter()
-                    .map(|g| Some(&self.resources.layouts[&g.index]))
+                    .map(|g| Some(&self.resources.layouts[&g.index].0))
                     .collect();
                 self.resources.pipeline_layouts.insert(
                     h.index,
@@ -583,8 +696,6 @@ impl WgpuDevice {
                 let (texture, desc) = &self.resources.textures[&h.index];
                 self.copy_out(texture, desc, *id, index);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            CopyBlocks { .. } => unreachable!("native block copy refused by check_limits"),
             CopyTexture {
                 source,
                 region: r,
@@ -643,7 +754,9 @@ impl WgpuDevice {
                 size,
                 into,
             } => self.read_buffer(index, *buffer, *offset, *size, *into),
-            BeginRenderPass(_)
+            CopyBlocks { .. }
+            | CopyBlockRegion { .. }
+            | BeginRenderPass(_)
             | SetPipeline(_)
             | SetBindGroup(..)
             | SetVertexBuffer(..)
@@ -665,6 +778,31 @@ impl WgpuDevice {
         }
         None
     }
+    fn create_layout(&mut self, index: u32, entries: &[BindingLayout], dynamic: &[u32]) {
+        let entries = entries
+            .iter()
+            .map(|b| {
+                let mut entry = cv::binding(b);
+                if let wgpu::BindingType::Buffer {
+                    has_dynamic_offset, ..
+                } = &mut entry.ty
+                {
+                    *has_dynamic_offset = dynamic.binary_search(&b.binding).is_ok();
+                }
+                entry
+            })
+            .collect::<Vec<_>>();
+        let layout = self
+            .raw
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &entries,
+            });
+        self.resources
+            .layouts
+            .insert(index, (layout, dynamic.len()));
+    }
+
     fn pipeline(&mut self, frame: &Frame, h: Handle<RenderPipeline>, d: &PipelineDesc) {
         let p = build_render_pipeline(
             &self.raw,
@@ -745,8 +883,13 @@ impl WgpuDevice {
                     Command::SetPipeline(h) => {
                         pass.set_pipeline(&self.resources.pipelines[&h.index])
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Command::SetBindGroupOffsets(slot, h, offsets) => {
+                        pass.set_bind_group(*slot, &self.resources.groups[&h.index].0, offsets);
+                    }
                     Command::SetBindGroup(slot, h) => {
-                        pass.set_bind_group(*slot, &self.resources.groups[&h.index], &[])
+                        let (group, zeros) = &self.resources.groups[&h.index];
+                        pass.set_bind_group(*slot, group, zeros.as_ref())
                     }
                     Command::SetVertexBuffer(slot, h, offset, size) => pass.set_vertex_buffer(
                         *slot,
@@ -828,7 +971,7 @@ impl WgpuDevice {
                 texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
-                aspect: if d.format == Format::Depth32Float {
+                aspect: if d.format.is_depth() {
                     wgpu::TextureAspect::DepthOnly
                 } else {
                     wgpu::TextureAspect::All
@@ -910,8 +1053,13 @@ impl WgpuDevice {
                 Command::SetComputePipeline(h) => {
                     pass.set_pipeline(&self.resources.compute_pipelines[&h.index]);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                Command::SetComputeBindGroupOffsets(slot, h, offsets) => {
+                    pass.set_bind_group(*slot, &self.resources.groups[&h.index].0, offsets);
+                }
                 Command::SetComputeBindGroup(slot, h) => {
-                    pass.set_bind_group(*slot, &self.resources.groups[&h.index], &[]);
+                    let (group, zeros) = &self.resources.groups[&h.index];
+                    pass.set_bind_group(*slot, group, zeros.as_ref());
                 }
                 Command::DispatchWorkgroups(x, y, z) => {
                     pass.dispatch_workgroups(*x, *y, *z);

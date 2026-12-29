@@ -120,11 +120,13 @@ read_plan_features() {
         has_share:--has-share \
         has_shared_elements:--has-shared-elements \
         has_shared_settings:--has-shared-settings \
+        has_sheet_stops:--has-sheet-stops \
         has_show_picker:--has-show-picker \
         has_sizing_titles:--has-sizing-titles \
         has_slider:--has-slider \
         has_snap_changes:--has-snap-changes \
         sound_session:--has-sounds= \
+        has_source_pictures:--has-source-pictures \
         has_status_bar:--has-status-bar-style \
         has_swipe_rows:--has-swipe-rows \
         has_swipe_toggles:--has-swipe-toggles \

@@ -342,8 +342,18 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         std::mem::take(&mut self.view.closes)
     }
 
+    #[cfg(feature = "commands")]
+    fn take_unselect(&mut self) -> bool {
+        std::mem::take(&mut self.view.unselect)
+    }
+
     fn take_screen(&mut self) -> Option<bool> {
         self.view.fill.take()
+    }
+
+    fn take_motions(&mut self) -> Vec<(u32, u32)> {
+        let engine = self.door.engine();
+        engine.map_or_else(Vec::new, |engine| engine.take_awaited_motions())
     }
 
     fn follow_window(&mut self, facts: WindowFacts) -> Result<(), String> {

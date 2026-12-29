@@ -41,26 +41,45 @@ pub(super) fn select(
     let captured = reloadable && !limited;
     let [mut select_text, mut replace_text, mut format, mut range] = [captured; 4];
     let mut directed = false;
-    let unsupported_reply = exact_core_plan::any_command(plan, |name, n| {
+    let mut query = false;
+    let mut reply = false;
+    exact_core_plan::any_command(plan, |name, n| {
         select_text |= name == "selectText";
         replace_text |= name == "setRangeText";
         format |= name == "format";
         range |= name == "setSelectionRange" && n == 3;
         directed |= name == "setSelectionRange" && n == 4;
-        name == "openURL" && n == 2
+        query |= name == "canOpenURL";
+        reply |= name == "openURL" && n == 2;
+        false
     });
-    reject_if!(unsupported_reply => (
+    reject_if!(limited && query => (
+        "command.canOpenURL",
+        "canOpenURL requires a standalone UIKit app. Offer a web link here.",
+    ));
+    reject_if!(limited && reply => (
         "command.openURL.reply",
-        "UIKit cannot report whether openURL(url, id) opened; call openURL(url)",
+        "openURL(url, id) requires a standalone UIKit app. Offer a web link here.",
     ));
     reject_if!(directed => (
         "command.setSelectionRange.direction",
         "UIKit cannot set the selection direction. Call setSelectionRange(id, start, end).",
     ));
+    let restart = exact_core_link::plan_restarts_session(plan);
+    reject_if!(limited && restart => (
+        "command.restartSession",
+        "restartSession requires a standalone UIKit window. Close and reopen this window instead.",
+    ));
     let share = captured || uses_share(plan);
+    let motion_results = exact_core_plan::uses_motion_results(plan);
+    reject_if!(limited && motion_results => (
+        "command.motion.then",
+        "Use a standalone UIKit app for `motion(…, then=…)` or run the action directly.",
+    ));
     let reveal_results = !plan.reveal_actions().is_empty();
     let selection_results = range && (captured || !plan.selection_actions().is_empty());
-    let open_url = captured || uses_open_url(plan);
+    let url_results = captured || query || reply;
+    let open_url = url_results || uses_open_url(plan);
     let flash =
         captured || exact_core_plan::any_command(plan, |name, _| name == "flashScrollIndicators");
     let show_picker = captured || uses_show_picker(plan);
@@ -146,9 +165,12 @@ pub(super) fn select(
         share_html: captured || share_html_required(plan),
         share_preview: captured || exact_core_plan::share_preview_required(plan),
         reveal_results: captured || reveal_results,
+        restart: captured || restart,
+        motion_results: captured || motion_results,
         selection_results,
         text_ranges,
         open_url,
+        url_results,
         flash,
         show_picker,
         player: exact_core_plan::any_command(plan, |name, _| {
@@ -232,10 +254,13 @@ pub(super) struct Commands {
     pub share_preview: bool,
     pub reveal: bool,
     pub reveal_results: bool,
+    pub restart: bool,
+    pub motion_results: bool,
     pub selection_results: bool,
     pub text_ranges: bool,
     pub scheme: bool,
     pub open_url: bool,
+    pub url_results: bool,
     pub flash: bool,
     pub show_picker: bool,
     pub player: bool,
@@ -246,6 +271,10 @@ pub(super) struct Commands {
 }
 
 impl Commands {
+    pub(super) fn requires_direct_session(&self) -> bool {
+        self.share || self.open_url || self.flash || self.show_picker || self.restart
+    }
+
     pub fn link_modal_blur(&self, dialogs: bool, sources: &mut Vec<PathBuf>) -> bool {
         let selected = dialogs && self.modal_blur;
         sources.swift(selected, "swift/ModalBlur");
@@ -271,6 +300,8 @@ pub(super) fn emit(
     } else if !commands.field_drain
         && (commands.share
             || commands.reveal
+            || commands.restart
+            || commands.motion_results
             || commands.scheme
             || commands.open_url
             || commands.flash
@@ -296,6 +327,7 @@ pub(super) fn emit(
         );
     }
     sources.swift(commands.open_url, "swift/OpenURL");
+    sources.swift(commands.url_results, "url-result/URLResult");
     sources.swift(commands.flash, "scroll/IndicatorFlash");
     sources.swift(commands.show_picker, "controls/ShowPicker");
     sources.swift(
@@ -313,6 +345,18 @@ pub(super) fn emit(
         sources.swift(commands.share_preview, "share-preview/Preview");
         sources.swift(!commands.share_preview, "share-preview/None");
     }
+    if commands.restart {
+        swift.push_str(
+            r#"func recordSession(_ sessions: inout [SessionView], _ index: Int, _ session: SessionView) {
+  if index == sessions.count { sessions.append(session) } else { sessions[index] = session }
+}
+"#,
+        );
+    }
+    sources.swift(commands.restart, "restart/Route");
+    sources.swift(commands.restart, "restart/UIKitRestart");
+    sources.swift(commands.motion_results, "motion/MotionResults");
+    sources.swift(commands.motion_results, "motion/AnswerMotion");
     sources.swift(commands.reveal, "swift/Reveal");
     sources.swift(commands.reveal, "reveal/RevealOffset");
     let results = commands.reveal && commands.reveal_results;

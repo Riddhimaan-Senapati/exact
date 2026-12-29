@@ -67,6 +67,24 @@ impl SolverRegistry {
     }
 }
 
+/// How a parent read the height of a child's content beside its layout.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContentHeight {
+    /// Not at all.
+    #[default]
+    Unread,
+    /// It measured the child with an unconstrained block axis, for a child without its own size.
+    /// The recorded layout also answers that for a leaf. For a box with children the pass notes
+    /// the layout that does (`ColdContext::note_measured`).
+    Asked,
+    /// As `Asked`, and the pass kept another layout of a box without children for that answer
+    /// (`ColdContext::keep_layout`).
+    Kept,
+    /// As `Asked`, but it added up the recorded layout of a box with children. Where the pass has
+    /// no other layout for the answer, only this height is missing from the box's record.
+    Shown,
+}
+
 /// One child answer observed by a parent during a synchronous cold-inline run under `TX`.
 /// Holds no arena refcounts during the run.
 #[derive(Clone, Copy)]
@@ -83,13 +101,8 @@ pub struct ColdObs {
     pub fragment: FragmentId,
     /// True if the parent depended on child content beyond that question.
     pub ineligible: bool,
-    /// Whether the parent also measured the child with an unconstrained block axis, for a leaf
-    /// of a flex container without its own size. `fragment` also answers that for a leaf. For a
-    /// box with children the pass notes the layout that does (`ColdContext::note_measured`).
-    pub measure_unconstrained_block: bool,
-    /// Whether the pass kept another layout of a box without children for that answer
-    /// (`ColdContext::keep_layout`).
-    pub content_kept: bool,
+    /// How the parent read the height of the child's content.
+    pub content_height: ContentHeight,
     /// Intrinsic widths used to size the child along the main axis of a row
     /// or the cross axis of a column.
     pub intrinsic_sizes: Option<MinMaxSizes>,
@@ -101,6 +114,18 @@ pub struct ColdObs {
     pub allows: bool,
     /// Set for a record that holds its fragment while a resize waits to be recorded.
     pub held: bool,
+}
+
+impl ColdObs {
+    /// Takes the record, and leaves one in its place that names no run and holds nothing.
+    pub(crate) fn take_written(&mut self) -> Self {
+        let rec = *self;
+        (self.parent_run, self.child_run, self.held) = (0, None, false);
+        rec
+    }
+    pub(crate) fn is_written(&self) -> bool {
+        self.parent_run == 0
+    }
 }
 
 /// A layout whose children a later run can take, and its run. A scroll container has the
@@ -211,6 +236,10 @@ const UNBOUNDED: u32 = u32::MAX / 2;
 type General<'a> =
     dyn Fn(&mut JobState, &mut Work, Question, &mut Budget) -> Option<FrameAnswer> + 'a;
 
+/// Asserts that a layout in the arena is the general solver's own answer to a question.
+#[cfg(debug_assertions)]
+type Anew<'a> = dyn Fn(Question, FragmentId, &FragmentArena) + 'a;
+
 /// Mutable session context for synchronous cold inline fast paths.
 /// Uses the job's existing `SolverRegistry` and shared stateless dispatch frames,
 /// so unused solvers link no code (P9) and deep recursion allocates no frames.
@@ -231,6 +260,8 @@ pub struct ColdContext<'a> {
     state: &'a mut JobState,
     work: &'a mut Work,
     general: Option<&'a General<'a>>,
+    #[cfg(debug_assertions)]
+    anew: &'a Anew<'a>,
     /// In a resize that can hand boxes over, the generation of the styles: a box that the fast
     /// path declined under them is handed over untried.
     known: Option<u64>,
@@ -274,7 +305,7 @@ impl<'a> ColdContext<'a> {
         if !self.recording {
             return None;
         }
-        let observed = self.state.caches.observation(&node)?;
+        let observed = self.state.written(node)?;
         let info = tree.node_info(node);
         if !keeps_content_width(tree, &self.state.arena, node) {
             return None;
@@ -514,6 +545,24 @@ impl<'a> ColdContext<'a> {
             && may_change_at_content_height(tree, arena, node)
     }
 
+    /// Checks a layout that `node` keeps in `space` against the general solver's in it, if a height
+    /// in `node` is a percentage. Tests that count the work of a layout have none.
+    #[cfg(debug_assertions)]
+    pub fn assert_stands(
+        &self,
+        tree: &dyn LayoutTree,
+        node: NodeKey,
+        space: &ConstraintSpace,
+        kept: FragmentId,
+    ) {
+        if !row_basis_independent(tree.node_info(node).deps) {
+            let solver = tree.style(node).display.child_solver();
+            let kind = QuestionKind::Layout(*space);
+            let q = Question { solver, node, kind };
+            (self.anew)(q, kept, &self.state.arena);
+        }
+    }
+
     /// Whether the turn only resizes a root.
     #[inline]
     pub fn resizes(&self) -> bool {
@@ -641,7 +690,7 @@ impl<'a> ColdContext<'a> {
     pub fn patched_fragment(&self, node: NodeKey) -> Option<FragmentId> {
         let live = self.state.patched_live.get(&node).filter(|_| self.patches);
         live.map(|v| v.0)
-            .or_else(|| self.state.caches.observation(&node)?.accepted())
+            .or_else(|| self.state.written(node)?.accepted())
     }
 
     /// Whether `node` is a boundary that held, or has one below that its answers do not hold.
@@ -670,7 +719,9 @@ impl<'a> ColdContext<'a> {
         !self.prev_of_this_run
             && self.patches
             && (self.state.patched_live.contains_key(&node)
-                || (self.state.caches.observation(&node)).is_some_and(|o| {
+                // Of a box whose record waits, the older one can answer: at most, the box is asked
+                // again.
+                || (self.state.caches.last_observation(&node)).is_some_and(|o| {
                     o.held.below() || o.held == Held::Renewed && o.accepted() != Some(fragment)
                 }))
     }
@@ -825,8 +876,7 @@ impl<'a> ColdContext<'a> {
         // The children of `root` record anew what a run asks that shares another serial.
         let joins = (self.work.joins).filter(|_| root && self.work.stack.is_empty());
         self.state
-            .caches
-            .observation(&node)
+            .written(node)
             .filter(|o| o.accepted() == self.prev && !o.mixed() && !o.left())
             .map(|o| o.run_serial)
             .filter(|&s| s != 0 && (joins.is_none_or(|run| run == s)))
@@ -835,10 +885,11 @@ impl<'a> ColdContext<'a> {
     /// Whether the child's observation from the container's last run records all that `obs`
     /// does. Both name the same layout, which the container may now read more of.
     pub fn observed(&self, obs: &ColdObs) -> bool {
-        if !obs.ineligible && obs.intrinsic_sizes.is_none() && !obs.measure_unconstrained_block {
+        let height = obs.content_height != ContentHeight::Unread;
+        if !obs.ineligible && obs.intrinsic_sizes.is_none() && !height {
             return true;
         }
-        self.state.caches.observation(&obs.child).is_some_and(|o| {
+        self.state.written(obs.child).is_some_and(|o| {
             // Another layout may have been asked with other sizes.
             if o.several_layouts() {
                 return false;
@@ -846,22 +897,44 @@ impl<'a> ColdContext<'a> {
             let asked = |found: fn(&ObservedEntry, &ColdObs) -> bool| {
                 o.questions.iter().any(|q| found(q, obs))
             };
-            o.missed != Missed::Nothing
-                || !obs.ineligible
-                    && (!obs.measure_unconstrained_block
-                        || asked(|q, _| matches!(q, ObservedEntry::Box(CacheKind::Measure, ..))))
-                    && (obs.intrinsic_sizes.is_none()
-                        || asked(|q, obs| match q {
-                            ObservedEntry::Intrinsic(_, a) => {
-                                obs.max_content_only || !a.input().max_content_only
-                            }
-                            ObservedEntry::Allows(_, a) => {
-                                let limits = obs.intrinsic_sizes.filter(|_| obs.allows);
-                                limits.is_some_and(|limits| within(a.sizes, limits))
-                            }
-                            ObservedEntry::Box(..) => false,
-                        }))
+            let widths = || {
+                obs.intrinsic_sizes.is_none()
+                    || asked(|q, obs| match q {
+                        ObservedEntry::Intrinsic(_, a) => {
+                            obs.max_content_only || !a.input().max_content_only
+                        }
+                        ObservedEntry::Allows(_, a) => {
+                            let limits = obs.intrinsic_sizes.filter(|_| obs.allows);
+                            limits.is_some_and(|limits| within(a.sizes, limits))
+                        }
+                        ObservedEntry::Box(..) => false,
+                    })
+            };
+            // Of a record that lacks more, no edit inside the box makes use.
+            if !o.missed.nothing_but_height() {
+                return true;
+            }
+            !obs.ineligible
+                && (!height
+                    || o.missed == Missed::Height
+                    || asked(|q, _| matches!(q, ObservedEntry::Box(CacheKind::Measure, ..))))
+                && widths()
         })
+    }
+
+    /// Whether the record of `node` shows that its parent read the height of its content.
+    pub fn records_content_height(&self, node: NodeKey) -> bool {
+        let mut records = self.work.cold_obs.records.iter().rev();
+        if let Some(rec) = records.find(|rec| rec.child == node) {
+            return rec.ineligible || rec.content_height != ContentHeight::Unread;
+        }
+        let asked = |q: &ObservedEntry| {
+            let space = q.space(&self.state.arena);
+            space.is_some_and(|space| space.fixed[1].is_none())
+        };
+        let recorded =
+            |o: &ObservedNode| o.missed != Missed::Nothing || o.questions.iter().any(asked);
+        self.state.written(node).is_some_and(recorded)
     }
 
     /// True iff this cold-inline pass has any cached node entries to probe.
@@ -929,10 +1002,14 @@ impl<'a> ColdContext<'a> {
         }
     }
 
-    /// Record that `node` dynamically declined cold-inline during this layout run.
+    /// Record that `node` dynamically declined cold-inline during this layout run, and for the
+    /// pass that settles the root of a run without records.
     #[inline]
     pub fn mark_declined(&mut self, node: NodeKey) {
         self.work.cold_declined.insert(node);
+        if !self.work.record_observations {
+            self.state.deferred.note_declined(node);
+        }
     }
 
     /// Signal that the current cold decline was transient (budget or recursion depth),
@@ -998,7 +1075,7 @@ impl<'a> ColdContext<'a> {
             self.truncate_obs(obs_mark);
         }
         if res.is_none() && !transient && can_memo_decline(kind) {
-            self.work.cold_declined.insert(ctx.node);
+            self.mark_declined(ctx.node);
         }
         res
     }
@@ -1114,7 +1191,10 @@ impl<T: LayoutTree> Asking<'_, T> {
             && work.cold_depth > 0
             && (!work.record_observations || record_tx_cold || own_widths)
             && (matches!(q.kind, QuestionKind::Intrinsic(_))
-                || !work.cold_declined.contains(&q.node))
+                || !work.cold_declined.contains(&q.node)
+                    && !self
+                        .state
+                        .settles_in_frame(self.tree, q.node, &mut work.cold_declined))
             && !(record_tx_cold && self.state.leaves_out(self.tree, q, prev_for_node));
         let arena = self.state.arena.clone();
         let ctx = StepContext {
@@ -1153,7 +1233,29 @@ impl<T: LayoutTree> Asking<'_, T> {
             if work.record_observations {
                 asking.answer_recorded(work, q, budget)
             } else {
+                asking.state.deferred.note_declined(q.node);
                 asking.answer_whole(work, q, budget)
+            }
+        };
+        #[cfg(debug_assertions)]
+        let anew = {
+            let (tree, registry) = (self.tree, self.registry);
+            let (session, generation) = (self.state.session, self.state.generation);
+            let builtin_solvers = self.state.builtin_solvers;
+            move |q: Question, kept: FragmentId, arena: &FragmentArena| {
+                let state = &mut JobState::new(session, generation);
+                state.builtin_solvers = builtin_solvers;
+                let mut work = state.work();
+                work.cold_depth = 0;
+                let mut asking = Asking {
+                    tree,
+                    registry,
+                    state,
+                };
+                let answer = asking.answer_whole(&mut work, q, &mut Budget::new(u32::MAX));
+                if let Some(FrameAnswer::Layout(id)) = answer {
+                    assert_same_boxes((arena, kept), (&asking.state.arena, id));
+                }
             }
         };
         let mut leaf_memos = core::mem::take(&mut self.state.leaf_memos);
@@ -1180,6 +1282,8 @@ impl<T: LayoutTree> Asking<'_, T> {
             state: self.state,
             work,
             general: hands_over.then_some(&general),
+            #[cfg(debug_assertions)]
+            anew: &anew,
             known,
             any_known,
             root: q.node,
@@ -1266,5 +1370,33 @@ impl<T: LayoutTree> Asking<'_, T> {
         w.recycle_frame(solver, top.solver);
         self.finish_inline_answer(w, top.caller.as_ref(), node, solver, input, answer);
         Some(Ok(()))
+    }
+}
+
+#[cfg(debug_assertions)]
+fn assert_same_boxes(
+    (arena, kept): (&FragmentArena, FragmentId),
+    (fresh, id): (&FragmentArena, FragmentId),
+) {
+    let read = |arena: &FragmentArena, id| {
+        arena.with(id, |f| {
+            let children = f
+                .children
+                .iter()
+                .map(|child| (child.offset, child.fragment));
+            (f.node, f.size, children.collect::<Vec<_>>())
+        })
+    };
+    let ((node, size, children), (_, anew, others)) = (read(arena, kept), read(fresh, id));
+    assert_eq!(
+        size, anew,
+        "{node:?} is not the size it has in the kept layout"
+    );
+    for ((at, child), (other_at, other)) in children.into_iter().zip(others) {
+        assert_eq!(
+            at, other_at,
+            "a box moves in {node:?} at the height it is given"
+        );
+        assert_same_boxes((arena, child), (fresh, other));
     }
 }

@@ -149,7 +149,6 @@ pub(crate) fn snapshot_data(
             continue;
         }
         for binding in crate::plan::bindings(plan, &node).filter(props::dataset) {
-            let scope = crate::expr::Scope::at_arm(plan, node.arm);
             let diagnostic = |why: String| {
                 let mut diagnostic = refusal(
                     STATIC,
@@ -160,7 +159,7 @@ pub(crate) fn snapshot_data(
                 Box::new(diagnostic)
             };
             let words =
-                crate::expr::dataset::snapshot_words(plan, binding.expr, scope).map_err(|why| {
+                crate::expr::dataset::snapshot_words(plan, binding.expr).map_err(|why| {
                     diagnostic(format!(
                         "Data attributes on snapshot route {route:?}: {why}"
                     ))
@@ -255,6 +254,18 @@ fn authored_nodes(
                         provenance::binding(map, site, &binding, app).map(|(_, range)| range);
                     census.record_refusal(format!("node:{site}:{name}"), diagnostic);
                 }
+            }
+        }
+        if let Some(binding) = first_prop(plan, &node, PropId::NavigationDetent) {
+            if !exact_core_plan::native_tables::names_known_stops(plan, &node, &binding) {
+                let mut diagnostic = refusal(
+                    STATIC,
+                    "`navigationDetent` names a height that the sheet’s route does not declare.",
+                    "In every branch, name one or more heights of the route’s `detents`, spelled as there and each once",
+                );
+                diagnostic.range =
+                    provenance::binding(map, site, &binding, app).map(|(_, range)| range);
+                census.record_refusal(format!("node:{site}:navigationDetent"), diagnostic);
             }
         }
         if node.node_type == NodeType::TextInput as u8 {

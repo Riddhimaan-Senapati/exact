@@ -258,8 +258,12 @@ impl StylePropId {
     pub fn padding_side(self) -> Option<usize> {
         self.physical(Direction::Ltr).side(Self::PAD_TOP)
     }
-    pub fn admission_gap(self, value: StyleValue, control: bool) -> Option<&'static str> {
-        (control && self == Self::APPEARANCE && value == StyleValue::Keyword(1))
+    pub fn admission_gap(
+        self,
+        value: StyleValue,
+        unmeasured_control: bool,
+    ) -> Option<&'static str> {
+        (unmeasured_control && self == Self::APPEARANCE && value == StyleValue::Keyword(1))
             .then_some("layout.native-control-size")
     }
     pub fn custom(token: u16) -> Result<Self, CoreFault> {
@@ -1085,9 +1089,19 @@ impl ComputedStyle {
         })
     }
 
-    /// Whether a snap port, snap area or document has other scroll spacing than `old`.
+    /// Caption direction and scroll spacing can change without moving any box.
     #[cfg(exact_native)]
     pub(crate) fn respaced(&self, old: &Self, kind: crate::layout_seam::LayoutKind) -> bool {
+        use crate::layout_seam::LayoutKind;
+        if matches!(kind, LayoutKind::Button | LayoutKind::ButtonBox)
+            && (self.flex_direction != old.flex_direction
+                || self.display != old.display
+                || self.written(StylePropId::DISPLAY) != old.written(StylePropId::DISPLAY)
+                || self.written(StylePropId::FLEX_DIRECTION)
+                    != old.written(StylePropId::FLEX_DIRECTION))
+        {
+            return true;
+        }
         let document = cfg!(any(
             exact_reader_edges,
             all(exact_host_appkit, not(exact_core_product))

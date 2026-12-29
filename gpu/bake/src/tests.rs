@@ -200,6 +200,32 @@ fn main() {
 }
 
 #[test]
+fn a_forced_early_depth_test_reaches_metal_and_vulkan() {
+    let wgsl = "@fragment @early_depth_test(force)
+        fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+            if (p.x < 8.0) { discard; }
+            return vec4f(1.0);
+        }";
+    let plain = wgsl.replace("@early_depth_test(force)", "");
+    let metal = |wgsl: &str| {
+        let source = &super::translate_metal(wgsl, &[]).unwrap().sources[0];
+        source.contains("[[early_fragment_tests]]")
+    };
+    assert_eq!((metal(wgsl), metal(&plain)), (true, false));
+
+    #[cfg(feature = "vulkan")]
+    {
+        // OpExecutionMode, its entry point, then EarlyFragmentTests.
+        let vulkan = |wgsl: &str| {
+            let shader = crate::reflect::Shader::parse(wgsl).unwrap();
+            let words = &crate::vulkan::translate_modules(&shader).unwrap()[0];
+            words.windows(3).any(|w| w[0] == 3 << 16 | 16 && w[2] == 9)
+        };
+        assert_eq!((vulkan(wgsl), vulkan(&plain)), (true, false));
+    }
+}
+
+#[test]
 fn compute_metal_translation_and_bake_and_vulkan_bake() {
     let wgsl = "
 @group(0) @binding(0) var<storage, read_write> data: array<u32>;
@@ -251,6 +277,29 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
             exact_gpu_manifest::decode_vulkan_manifest(&bytes).unwrap(),
             [vk]
         );
+    }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn a_later_validator_is_taken_and_an_older_one_refused() {
+    use crate::vulkan::{OLDEST, version};
+    let taken = |line: &str| version(line.as_bytes()) >= Some(OLDEST);
+    for line in [
+        "SPIRV-Tools v2025.1 v2025.1.rc1-0-gabc\n",
+        "SPIRV-Tools v2025.10 x",
+        "SPIRV-Tools v2026.5 unknown hash",
+        "SPIRV-Tools v2026.6-dev x",
+    ] {
+        assert!(taken(line), "{line}");
+    }
+    for line in [
+        "SPIRV-Tools v2022.4 ndk-r24",
+        "SPIRV-Tools v2024.9 x",
+        "v2026.5",
+        "",
+    ] {
+        assert!(!taken(line), "{line}");
     }
 }
 
@@ -340,13 +389,24 @@ fn volume_and_array_bakes_preserve_dimensions() {
 @group(0) @binding(1) var s: sampler;
 @group(0) @binding(2) var volume: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(3) var layers: texture_storage_2d_array<rgba8unorm, write>;
+@group(0) @binding(4) var values: texture_2d_array<f32>;
 @compute @workgroup_size(1)
 fn copy_texel(@builtin(global_invocation_id) p: vec3u) {
     let c = textureSampleLevel(src, s, vec3f(0.5), 0.0);
     textureStore(volume, p, c);
-    textureStore(layers, p.xy, p.z, c);
+    textureStore(layers, p.xy, p.z, c + textureLoad(values, vec2i(p.xy), i32(p.z), 0));
 }";
     let translated = super::translate_metal(wgsl, &[]).unwrap();
+    use BindingKind::{TextureArray, TextureArrayUnfilterable};
+    use exact_gpu_manifest::binding_kind_compatible;
+    let kind = translated.reflection.entries[0].bindings[4].kind;
+    assert_eq!(kind, TextureArrayUnfilterable);
+    assert!(binding_kind_compatible(TextureArray, kind));
+    assert!(!binding_kind_compatible(kind, TextureArray));
+    assert!(!binding_kind_compatible(
+        BindingKind::TextureUnfilterable,
+        kind
+    ));
     assert!(translated.sources[0].contains("texture3d<"));
     assert!(translated.sources[0].contains("texture2d_array<"));
     #[cfg(target_os = "macos")]

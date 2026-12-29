@@ -92,6 +92,30 @@
       "slice": "core"
     },
     {
+      "answers": null,
+      "grants": [
+        {
+          "kind": "capability",
+          "name": "clipboard.write"
+        }
+      ],
+      "name": "writeImage",
+      "options": {
+        "source": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": null
+          }
+        }
+      },
+      "result": {
+        "kind": "unit"
+      },
+      "slice": "image"
+    },
+    {
       "activation": true,
       "answers": "bool",
       "grants": [
@@ -339,6 +363,14 @@
         "linux": "hasProbableWebURL works on iOS and macOS. On Linux, clipboardKinds tells what the clipboard holds.",
         "web": "A page cannot see what the clipboard holds without asking to read it.",
         "windows": "writeUrl works on iOS, macOS, Linux and the web, clipboardKinds on iOS, macOS and Linux, and hasProbableWebURL on iOS and macOS."
+      }
+    },
+    "image": {
+      "grants": [],
+      "linkUnit": "exact_clipboard_image",
+      "targetRefusals": {
+        "ios": "writeImage works on Android, Linux, Windows and the web. Here, copyImage copies a mounted element.",
+        "macos": "writeImage works on Android, Linux, Windows and the web. Here, copyImage copies a mounted element."
       }
     },
     "items": {

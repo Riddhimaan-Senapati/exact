@@ -474,6 +474,11 @@ pub(crate) fn check_auto_min_col(
 /// automatic minimum is 0 (CSS Grid 2 §6.6, §12.5).
 fn room_for_minimum(spanned: &[crate::tracks::Track], gap: LayoutUnit) -> Option<[i64; 2]> {
     use crate::tracks::Breadth;
+    if let [track] = spanned {
+        let width = i64::from(track.base.raw());
+        let grows = track.min == Breadth::Auto && matches!(track.max, Breadth::Flex(_));
+        return grows.then_some([width, width - 1]);
+    }
     let (mut flexible, mut least, mut room) = (0, i64::MAX, 0);
     let (mut weight, mut alike) = (0, true);
     for track in spanned {
@@ -674,19 +679,23 @@ pub(super) fn record_grid_child_obs(
     let (_, max_content_only) = widths.unwrap_or_default();
     let mut obs = ColdObs {
         ineligible,
-        measure_unconstrained_block: measured && !ineligible,
+        content_height: match measured && !ineligible {
+            true => ContentHeight::Asked,
+            false => ContentHeight::Unread,
+        },
         intrinsic_sizes: widths.and_then(|(sizes, _)| sizes).filter(|_| !ineligible),
         max_content_only,
         ..obs
     };
     let has_kids = !info.children.is_empty();
-    if obs.measure_unconstrained_block && has_kids {
+    if obs.content_height == ContentHeight::Asked && has_kids {
         cold.note_content_height();
     }
     if !kept || !cold.observed(&obs) {
-        if obs.measure_unconstrained_block && !has_kids {
+        if obs.content_height == ContentHeight::Asked && !has_kids {
             match keep_content_layout(ctx, cold, (ch, &info), &obs) {
-                Some(kept) => obs.content_kept = kept,
+                Some(true) => obs.content_height = ContentHeight::Kept,
+                Some(false) => {}
                 None => obs.ineligible = true,
             }
         }
@@ -974,7 +983,7 @@ pub(super) fn holds_empty_tiles(
 }
 
 /// Whether an item laid out to measure its row, in the column it is placed in, already has
-/// its final size.
+/// its final size and layout.
 #[inline]
 pub(super) fn can_reuse_prebuilt(
     (tree, arena): (&dyn LayoutTree, &FragmentArena),
@@ -982,13 +991,21 @@ pub(super) fn can_reuse_prebuilt(
     info: &NodeInfo<'_>,
     probe_fixed_x: Option<(LayoutUnit, Definite)>,
     final_sp: &ConstraintSpace,
-    nat_h: LayoutUnit,
+    (nat_h, proof): (LayoutUnit, HeightProof),
 ) -> bool {
-    row_basis_independent(info.deps)
-        && probe_fixed_x == final_sp.fixed[0]
-        && (final_sp.fixed[1].is_none()
-            || (final_sp.fixed[1].is_some_and(|(th, d)| d.0 && th == nat_h)
-                && natural_grid_item(tree, arena, node, info.style)))
+    let independent = row_basis_independent(info.deps);
+    probe_fixed_x == final_sp.fixed[0]
+        && match final_sp.fixed[1] {
+            None => independent,
+            Some((height, definite)) => {
+                definite.0
+                    && height == nat_h
+                    && (info.hints.unproven_natural_height != 0
+                        && proof != HeightProof::Unproved
+                        && settled_in_row(tree, arena, node)
+                        || independent && natural_grid_item(tree, arena, node, info.style))
+            }
+        }
 }
 
 pub(crate) fn try_answer_empty_grid(
@@ -1073,10 +1090,59 @@ fn own_minimum(style: &BoxStyle, calc: &CalcTable) -> Option<Option<LayoutUnit>>
     let (edges, min, max) = intrinsic_inline_bounds(style, calc)?;
     let preferred = resolve_length(style.size[0], None, calc).ok()?;
     if preferred.is_none() && style.automatic_content_minimum(0) {
-        return Some(None);
+        // An image whose width is a percentage can shrink (CSS Sizing 3 §5.2.2).
+        let is_image = style.leaf_sizing.is_replaced() && style.size[0].is_percentage();
+        return Some(is_image.then_some(min));
     }
-    let border = preferred.map(|v| style.specified_border_size(v, 0, edges));
+    let border = preferred
+        .filter(|_| !limit_lets_shrink(style))
+        .map(|v| style.specified_border_size(v, 0, edges));
     Some(Some(border.unwrap_or(min).min(max).max(min)))
+}
+
+/// Whether the fast path knows what the image contributes to the columns of its grid `parent`. The
+/// height of a row that stretches it would give it a width.
+#[cold]
+#[inline(never)]
+pub(super) fn knows_image_widths(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    parent: &BoxStyle,
+    style: &BoxStyle,
+) -> bool {
+    let stretches =
+        || style.size[1].is_auto() && item_alignment(parent, style, 1).0 == AlignSelf::Stretch;
+    let source = tree.leaf_source(node).flatten();
+    source.is_some_and(|src| is_image_of_given_width(style, src.as_ref())) && !stretches()
+}
+
+/// Whether the item is an image that a percentage as its greatest width lets shrink: its
+/// min-content contribution is its least width (CSS Sizing 3 §5.2.2).
+fn limit_lets_shrink(style: &BoxStyle) -> bool {
+    style.max_size[0].is_percentage() && style.leaf_sizing.is_replaced()
+}
+
+/// The content width of an image whose own width is a percentage without a basis: its natural
+/// width, or the width that its height gives.
+#[cold]
+#[inline(never)]
+fn natural_image_width(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    style: &BoxStyle,
+) -> Option<LayoutUnit> {
+    let calc = tree.calc_table();
+    let src = tree.leaf_source(node).flatten()?;
+    // A limit to the height would limit the width by the ratio.
+    if !is_image_of_given_width(style, src.as_ref())
+        || [style.min_size[1], style.max_size[1]] != [LengthValue::Auto; 2]
+    {
+        return None;
+    }
+    let edges = box_edges(style, None, calc).ok()?[1];
+    let height = resolve_length(style.size[1], None, calc).ok()?;
+    let height = height.map(|v| style.specified_border_size(v, 1, edges) - edges);
+    Some(measure_image(style, src.as_ref(), [None, height])?[0])
 }
 
 #[inline]
@@ -1131,7 +1197,11 @@ pub(super) fn item_widths(
     }
     let (edges, min, max) = intrinsic_inline_bounds(s, calc)?;
     let content = if let Some(v) = resolve_length(s.size[0], None, calc).ok()? {
-        MinMaxSizes::fixed(s.specified_border_size(v, 0, edges))
+        let width = s.specified_border_size(v, 0, edges);
+        MinMaxSizes {
+            min_content: if limit_lets_shrink(s) { min } else { width },
+            max_content: width,
+        }
     } else if !info.children.is_empty() {
         // A height around the grid can break a column's lines and widen it.
         if holds_wrapping_column(tree, ctx.arena, node) {
@@ -1151,6 +1221,12 @@ pub(super) fn item_widths(
         } else {
             sizes
         });
+    } else if s.leaf_sizing.is_replaced() {
+        let width = natural_image_width(tree, node, s)? + edges;
+        MinMaxSizes {
+            min_content: min,
+            max_content: width,
+        }
     } else if info.has_leaf {
         let enough = if max <= enough {
             LayoutUnit::MAX

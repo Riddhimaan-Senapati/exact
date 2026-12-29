@@ -410,8 +410,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     ShowFile(_) => continue,
                     #[cfg(exact_motion_transaction)]
                     StillTransitions => continue,
+                    // It resolves against the revision that starts the motion.
                     #[cfg(exact_motion_results)]
-                    AwaitMotion(..) => continue,
+                    AwaitMotion(..) => {
+                        self.window.pending_host_commands.push(cmd);
+                        continue;
+                    }
                     #[cfg(any(not(exact_core_product), exact_video_picture))]
                     FloatVideo(_) => continue,
                     #[cfg(any(not(exact_core_product), exact_reveal_results))]
@@ -448,6 +452,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     BlurBeforeModal(_) => ("blur", Vec::new()),
                     #[cfg(exact_field_commands)]
                     BlurField(id) => ("blur", text(&id)),
+                    #[cfg(any(not(exact_core_product), exact_url_results))]
+                    UrlResult { .. } => continue,
+                    #[cfg(any(not(exact_core_product), exact_restart_session))]
+                    RestartSession(_) => unreachable!("only a standalone Apple window restarts"),
                     OpenUrl(url) => ("openURL", text(&url)),
                     SetScheme(scheme) => {
                         let name = match scheme {
@@ -462,6 +470,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
         }
         if let Some(s) = self.session.as_mut() {
+            #[cfg(exact_motion_results)]
+            for (_, args) in s.drain_matching_commands(|c| c.starts_with(exact_plan::MOTION_THEN)) {
+                let pending = &mut self.window.pending_host_commands;
+                pending.extend(crate::HostCommand::await_motion(&args));
+            }
             out.extend(s.drain_commands());
         }
         out
@@ -621,6 +634,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let (_, bubble) = submit::focus_events(kind == Focus);
         let listens = |slot| session.handler(slot, bubble).is_some();
         session.reader().ancestor(id, listens).is_some()
+    }
+
+    /// Report the formats at the selection of a Markdown field.
+    #[cfg(feature = "contact-input")]
+    pub fn terminal_select(
+        &mut self,
+        node: u32,
+        selection: &exact_engine_api::MarkdownSelection,
+    ) -> Result<(), String> {
+        if (self.mounted_node(node)).is_some_and(|(_, id)| self.locked_field(id)) {
+            return Ok(());
+        }
+        let record = crate::input::markdown_selection(selection);
+        self.companion_dispatch(node, EventKind::Select, None, &[record])
     }
 
     pub fn terminal_submit(&mut self, node: u32) -> Result<(), String> {
@@ -864,6 +891,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.companion_dispatch(node, EventKind::Intersect, None, &[entry])
     }
 
+    /// Report the current size of an element to its `resize` action.
+    #[cfg(feature = "intersections")]
+    pub fn terminal_resize(&mut self, node: u32) -> Result<(), String> {
+        let Some(content) = self.content_box(node) else {
+            return Ok(());
+        };
+        let args = crate::content_box::arguments(content);
+        self.companion_dispatch(node, EventKind::Resize, None, &args)
+    }
+
     /// Send a mouse event to the element that the host chose.
     #[cfg(feature = "pointer-events")]
     pub fn terminal_pointer(
@@ -882,7 +919,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let session = self.session.as_ref().ok_or("no session")?;
         let id = self.view.numbers.resolve(&session.reader(), node);
         let facts = id.map_or_else(Vec::new, |id| {
-            session.pointer_facts(id, [0.; 2], sample.border.map(f64::from), 0)
+            session.pointer_facts(|| Some(id), [0.; 2], sample.border.map(f64::from), 0)
         });
         let record = super::input::pointer_record(
             ("mouse", 1.),
@@ -1054,6 +1091,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         session.is_some_and(|s| {
             let closes = s.drain_command_overloads(|name, n| name == "close" && n == 0);
             !closes.is_empty()
+        })
+    }
+
+    /// Whether an action called `removeAllRanges()` since this was last asked.
+    pub fn take_selection_clear(&mut self) -> bool {
+        let session = self.session.as_mut();
+        session.is_some_and(|s| {
+            let clears = s.drain_matching_commands(|name| name == "removeAllRanges");
+            !clears.is_empty()
         })
     }
 
@@ -1251,10 +1297,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             EventKind::Pointerup => meta.pointer.up = true,
                             #[cfg(feature = "pointer-events")]
                             EventKind::Pointercancel => meta.pointer.cancel = true,
+                            #[cfg(feature = "contact-input")]
+                            EventKind::Selectionchange => meta.hears_selection = true,
                             #[cfg(feature = "shortcut-menu")]
                             EventKind::Contextmenu => meta.has_context = true,
                             EventKind::Key => meta.has_key = true,
                             EventKind::Submit => meta.has_submit = true,
+                            #[cfg(feature = "contact-input")]
+                            EventKind::Select => meta.has_select = true,
                             _ => {}
                         }
                     }

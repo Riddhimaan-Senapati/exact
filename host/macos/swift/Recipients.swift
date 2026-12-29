@@ -26,6 +26,16 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEdi
   MacBorderSurface
 {
   var edgeLayers: MacBorderLayers?
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    edgeLayers?.layout(self)
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    edgeLayers?.layout(self)
+  }
   private(set) var nodeId: UInt32
   private(set) weak var host: SessionView?
   private weak var history: MacRecipients?
@@ -118,7 +128,7 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEdi
     history = (row?.content ?? 0) != 0 ? MacRecipients.store(in: host) : nil
   }
 
-  private func split(_ value: String) -> [String] {
+  func split(_ value: String) -> [String] {
     value.components(separatedBy: tokenizingCharacterSet)
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
   }

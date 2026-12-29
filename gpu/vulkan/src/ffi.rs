@@ -39,6 +39,7 @@ pub(crate) use pipelines::{Compiler, Dealt, Made};
 pub(crate) use present_draw::{PresentDrawer, PresentRotation, PresentTransient};
 #[cfg(test)]
 pub(crate) mod model;
+mod rate;
 mod render_pass;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 mod reopen;
@@ -60,6 +61,8 @@ pub(crate) use swapchain::Window;
 #[cfg(all(test, feature = "xlib-test", target_os = "linux"))]
 pub(crate) mod xlib;
 use crate::SurfacePlatform;
+#[cfg(target_os = "windows")]
+pub use swapchain::OwnedWindow;
 pub(super) use swapchain::{Chain, Configuration, NativeSurface};
 
 use crate::profile::{Path, Profile};
@@ -82,7 +85,8 @@ pub(super) type Result<T> = std::result::Result<T, vk::Result>;
 pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
-    program: Option<&'static crate::MeshProgram>,
+    rate_entry: Option<&'static str>,
+    program: Option<crate::mesh::MeshSelection>,
     #[cfg(feature = "runtime-creation")]
     external: bool,
     api: u32,
@@ -116,13 +120,14 @@ unsafe extern "system" fn diagnostic(
     data: *mut std::ffi::c_void,
 ) -> vk::Bool32 {
     // SAFETY: Vulkan supplies a live message and Instance retains the callback log.
-    let (log, message) = unsafe {
+    let (log, id, message) = unsafe {
         (
             &*data.cast::<Diagnostics>(),
+            (*info).message_id_name_as_c_str(),
             CStr::from_ptr((*info).p_message),
         )
     };
-    let message = message.to_string_lossy();
+    let message = with_rule(id, message);
     // Plain queues reset completed buffers individually while their peers are in flight;
     // the boundary tests assert exact flags for both kinds of pool directly.
     if severity == vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
@@ -135,6 +140,27 @@ unsafe extern "system" fn diagnostic(
         log.push(format!("{severity:?}: {message}"));
     }
     vk::FALSE
+}
+
+/// Some layers supply the rule only in pMessageIdName. Keep the bracketed form
+/// that callers also receive from older layers.
+fn with_rule<'a>(id: Option<&CStr>, message: &'a CStr) -> std::borrow::Cow<'a, str> {
+    let message = message.to_string_lossy();
+    match id.and_then(|s| s.to_str().ok()).filter(|s| !s.is_empty()) {
+        Some(id) if !message.contains(&format!("[ {id} ]")) => format!("[ {id} ] {message}").into(),
+        _ => message,
+    }
+}
+
+#[test]
+fn diagnostics_keep_the_rule_when_the_layer_omits_it_from_the_text() {
+    let id = Some(c"SYNC-HAZARD-READ-AFTER-WRITE");
+    let named = "[ SYNC-HAZARD-READ-AFTER-WRITE ] hazard";
+    assert_eq!(with_rule(None, c"hazard"), "hazard");
+    assert_eq!(with_rule(Some(c""), c"hazard"), "hazard");
+    assert_eq!(with_rule(id, c"hazard"), named);
+    let bracketed = c"[ SYNC-HAZARD-READ-AFTER-WRITE ] hazard";
+    assert_eq!(with_rule(id, bracketed), named);
 }
 
 impl Instance {
@@ -230,6 +256,9 @@ impl Instance {
         };
         let enabled = [
             setting(c"validate_sync"),
+            // The corpus drops shader-read barriers to check that sync validation sees them.
+            #[cfg(all(test, feature = "corpus"))]
+            setting(c"syncval_shader_accesses_heuristic"),
             setting(c"validate_best_practices"),
         ];
         let mut settings = vk::LayerSettingsCreateInfoEXT::default().settings(&enabled);
@@ -298,6 +327,7 @@ impl Instance {
             !m.contains("BestPractices-vkCreateInstance-specialuse-extension-debugging")
         });
         let mut instance = Self {
+            rate_entry: None,
             program: None,
             #[cfg(feature = "runtime-creation")]
             external: provider.is_some(),
@@ -356,6 +386,8 @@ pub(super) struct Context {
     instance: Rc<Instance>,
     idle_wait: RefCell<Option<std::sync::mpsc::Receiver<Result<()>>>>,
     pub native_loss: std::cell::Cell<bool>,
+    /// A sparse bind has no completion evidence or covering submission yet.
+    pub sparse_bind_pending: std::cell::Cell<bool>,
     physical: vk::PhysicalDevice,
     wsi: Option<swapchain::Wsi>,
     queue: vk::Queue,
@@ -369,7 +401,12 @@ pub(super) struct Context {
     counted: Option<khr::draw_indirect_count::Device>,
     pub(crate) mesh_api: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
+    rate_2x2: bool,
+    pub visibility: crate::VisibilityReduction,
     pub sampled_indexing: bool,
+    pub sparse_images: bool,
+    sparse_space: resources::AddressSpace,
+    pub sparse_depth: Option<exact_gpu_device::Size>,
     pub extended_storage: bool,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,
@@ -565,7 +602,7 @@ impl Context {
             #[cfg(feature = "runtime-creation")]
             provider,
         )?;
-        let extensions = Extensions::load(a.profile, &instance.raw, &raw);
+        let extensions = Extensions::load(&a, &instance.raw, &raw);
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
             counted: requested
@@ -578,9 +615,17 @@ impl Context {
             extensions,
             idle_wait: Default::default(),
             native_loss: Default::default(),
+            sparse_bind_pending: Default::default(),
             physical: a.physical,
             profile: a.profile,
+            rate_2x2: a.rate_2x2,
+            visibility: a.visibility,
             sampled_indexing: a.sampled_indexing,
+            sparse_depth: a.sparse_depth,
+            sparse_images: a.sparse_images,
+            sparse_space: resources::AddressSpace::new(
+                a.properties.limits.sparse_address_space_size,
+            ),
             extended_storage: a.extended_storage,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,
@@ -741,16 +786,10 @@ impl<M: crate::Mode> crate::GraphicsQueue<M> {
     /// types for the supplied IDs. The specialized module must remain valid.
     pub unsafe fn register_specialized(
         &mut self,
-        mut artifact: exact_gpu_manifest::vulkan::BakedVulkanShader,
+        artifact: exact_gpu_manifest::vulkan::BakedVulkanShader,
         constants: &exact_gpu_manifest::PipelineConstants,
     ) -> std::result::Result<(), String> {
-        artifact.verify()?;
-        artifact.reflection.key = constants.key(artifact.reflection.key);
-        artifact.manifest_sha256 = artifact.digest();
-        self.install(
-            vec![artifact],
-            crate::resources::Specialization::new(constants),
-        )
+        self.specialize(artifact, constants)
     }
 
     /// Registers the validated artifact identified by an independent build-time pin.
