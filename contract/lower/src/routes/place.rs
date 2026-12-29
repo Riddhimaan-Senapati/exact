@@ -73,25 +73,6 @@ impl NavPlace {
         })
     }
 
-    /// The root of an `outlet` whose screens leave their keys to the compiler names the visit on top.
-    /// The author's own key is checked before this and then dropped.
-    pub(crate) fn keyed_by_visit(
-        &self,
-        first_root: bool,
-        attrs: &[Attr],
-        routes: Option<&super::DeclaredRoutesMeta>,
-    ) -> Option<Vec<Attr>> {
-        let given = |a: &Attr| a.name == "navigationKey" && a.written == crate::IMPLIED;
-        let routes = routes.filter(|_| self.is_root(first_root, attrs))?;
-        attrs.iter().any(given).then(|| {
-            let mut attrs = attrs.to_vec();
-            for key in attrs.iter_mut().filter(|a| given(a)) {
-                key.value = super::top_id_expr(&routes.slot, key.span);
-            }
-            attrs
-        })
-    }
-
     /// @ref LLP 1116.007 D5 — a route whose scroll is a grouped list is on
     /// the grouped page's ground (the metric `grouped-page-ground`), bar to
     /// bottom edge: on iOS the role `-exact-grouped-background`, as a

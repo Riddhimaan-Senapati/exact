@@ -710,7 +710,7 @@ describe('web inactive-route paint-through refusal', () => {
   // `links` has no action, timer or guard. In a release, built pages run a session only for what
   // the root reads.
   test('a page covers the one below it in an app that moves only by links', async () => {
-    const links = ({root = 'main', render = 'client', declares = '', reads = '', more = ''}) => `type Port = { width: number }
+    const links = ({root = 'main', render = 'client', declares = '', reads = '', home = '', more = ''}) => `type Port = { width: number }
 routes nav:
   home "/" Home render=${render}:
     far "/far" Far render=${render}
@@ -720,7 +720,7 @@ ${declares}  view:
 ${reads}      outlet
 component Home:
   view:
-    column testId="home":
+    column testId="home"${home}:
       link "Go" href=path("far") testId="go"
 component Far:
   view:
@@ -733,6 +733,8 @@ ${more}`;
       'a URL key': {root: byUrl},
       'a URL key beside a keyed component': {
         root: byUrl, more: 'component Card:\n  view:\n    column navigationKey="card":\n      text "Card"\n'},
+      'a URL key and a key on one screen': {root: byUrl, home: ' navigationKey="/"'},
+      'a key on one screen alone': {home: ' navigationKey="/"'},
       'a derived key': {root: 'main navigationKey=key', declares: '  derive key = top(nav).url\n'},
       'a literal key': {root: 'main navigationKey="rooms"'},
       'built pages that read the URL': {render: 'build', reads: '      text top(nav).url\n'},

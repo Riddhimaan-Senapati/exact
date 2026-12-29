@@ -289,47 +289,79 @@ pub fn expand_outlets(file: &File, view: &[Node]) -> Option<Vec<Node>> {
     Some(out)
 }
 
-/// An `outlet` keys its screens by their visits' ids, which no other root key matches: neither the
-/// top visit's URL nor a literal. Marks the root's key as the compiler's, for which lowering puts
-/// the top visit's id. Screens that write their own keys keep the root's.
+/// Marks the root's key as the compiler's when the `outlet` keys its pages by visit. Lowering puts
+/// the top visit's id for such a key.
 fn key_root_by_visit(view: &mut [Node], file: &File, routes: &RoutesDecl) {
-    let screens = routes.rows.iter().filter_map(|r| r.component.as_deref());
-    if screens
-        .into_iter()
-        .any(|name| keyed(file, name, &mut BTreeSet::new()))
-    {
+    if !keys_by_visit(file, view, routes) {
         return;
     }
-    let Some(Node::Element { attrs, .. }) = view.first_mut() else {
-        return;
-    };
-    let by_id = |key: &Expr| {
-        matches!(key, Expr::Template(parts, _) if matches!(&parts[..],
-            [TemplatePart::Expr(Expr::Member(top, id, _))]
-                if id == "id" && matches!(&**top, Expr::Call(f, ..) if f == "top")))
-    };
-    for key in attrs.iter_mut().filter(|a| a.name == "navigationKey") {
-        key.written = by_id(&key.value);
+    if let Some(Node::Element { attrs, .. }) = view.first_mut() {
+        for key in attrs.iter_mut().filter(|a| a.name == "navigationKey") {
+            key.written = is_top_id(&key.value);
+        }
     }
 }
 
-/// Whether the outermost element that component `name` draws writes a `navigationKey`.
-fn keyed<'a>(file: &'a File, name: &'a str, seen: &mut BTreeSet<&'a str>) -> bool {
-    let mut nodes: Vec<&Node> = match file.components.iter().find(|c| c.name == name) {
-        Some(c) if seen.insert(name) => c.view.iter().collect(),
-        _ => return false,
+/// Whether the `outlet` in `view` keys its pages by their visits. No other key on the root matches
+/// a screen without one, so the author's keys stay only when every screen has its own.
+pub(super) fn keys_by_visit(file: &File, view: &[Node], routes: &RoutesDecl) -> bool {
+    let root = match view.first() {
+        Some(Node::Element { attrs, .. }) => attrs.iter().find(|a| a.name == "navigationKey"),
+        _ => None,
     };
+    let seen = &mut BTreeSet::new();
+    let mut screens = routes.rows.iter().filter_map(|r| r.component.as_deref());
+    root.is_none_or(|key| is_top_id(&key.value)) || !screens.all(|name| keyed(file, name, seen))
+}
+
+/// `top(nav).id`, alone or as a whole template.
+fn is_top_id(key: &Expr) -> bool {
+    let id = match key {
+        Expr::Template(parts, _) => match &parts[..] {
+            [TemplatePart::Expr(id)] => id,
+            _ => return false,
+        },
+        id => id,
+    };
+    matches!(id, Expr::Member(top, id, _)
+        if id == "id" && matches!(&**top, Expr::Call(f, ..) if f == "top"))
+}
+
+/// Whether every outermost element that component `name` draws writes a `navigationKey`.
+fn keyed<'a>(file: &'a File, name: &'a str, seen: &mut BTreeSet<&'a str>) -> bool {
+    if !seen.insert(name) {
+        return true;
+    }
+    let component = file.components.iter().find(|c| c.name == name);
+    let mut nodes: Vec<&Node> = component.iter().flat_map(|c| &c.view).collect();
     while let Some(node) = nodes.pop() {
-        match node {
-            Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "navigationKey") => {
-                return true
+        let own = match node {
+            Node::Element { attrs, .. } => attrs.iter().any(|a| a.name == "navigationKey"),
+            Node::Use { name, .. } => keyed(file, name, seen),
+            Node::Children { .. } => false,
+            node => {
+                nodes.extend(node.child_lists().into_iter().flatten());
+                true
             }
-            Node::Element { .. } => {}
-            Node::Use { name, .. } if keyed(file, name, seen) => return true,
-            node => nodes.extend(node.child_lists().into_iter().flatten()),
+        };
+        if !own {
+            return false;
         }
     }
-    false
+    true
+}
+
+/// Marks the keys that a screen's outermost elements write as the compiler's.
+pub(super) fn drop_keys(screen: &mut [Node]) {
+    for node in screen {
+        if let Node::Element { attrs, .. } = node {
+            for key in attrs.iter_mut().filter(|a| a.name == "navigationKey") {
+                key.written = false;
+            }
+        } else {
+            node.child_lists_mut().into_iter().for_each(drop_keys);
+        }
+    }
 }
 
 fn reads_route_hold(node: &Node) -> bool {
