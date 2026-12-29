@@ -238,23 +238,8 @@ pub struct Transport {
     pub anchor_beat: f64,
 }
 
-/// Whether `m` is an operation of the alarms package that a silent session knows.
-#[cfg(not(any(exact_core_product, exact_core_no_std)))]
-pub fn alarm_operation(plan: &Plan, m: &exact_plan::ModulesRow) -> bool {
-    matches!(plan.str(m.package), "@exact/alarms" | "local/@exact/alarms")
-        && match plan.str(m.declared) {
-            "alarmStatus" | "alarms" => m.live && !m.send,
-            "cancelAlarm"
-            | "scheduleAlarm"
-            | "pauseAlarm"
-            | "resumeAlarm"
-            | "requestAlarmPermission" => m.send,
-            _ => false,
-        }
-}
-
 /// As [`project_with_page`], for a session with no device: its own sequence is the transport,
-/// and MIDI and alarms are unavailable.
+/// and MIDI is unavailable.
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
 pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
     if row.args.len != 0 || row.each.len != 0 {
@@ -289,20 +274,7 @@ pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Valu
             "inputs" | "outputs" if plan.type_(ty).kind == TypeKind::List => zero(plan, ty),
             _ => None,
         }),
-        source => match plan
-            .module_named(source)
-            .filter(|m| alarm_operation(plan, m))
-            .map(|m| plan.str(m.declared))
-        {
-            Some("alarmStatus") => project_record::<5>(plan, row.ty, |name, ty| match name {
-                "available" | "countdown" => Some(Value::Bool(false)),
-                "state" => Some(Value::str("unknown")),
-                "apple" | "android" if plan.type_(ty).kind == TypeKind::Option => zero(plan, ty),
-                _ => None,
-            }),
-            Some("alarms") if plan.type_(row.ty).kind == TypeKind::List => zero(plan, row.ty),
-            _ => project_with_page(plan, row, facts),
-        },
+        _ => project_with_page(plan, row, facts),
     }
 }
 
@@ -310,11 +282,7 @@ pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Valu
 pub fn samples(plan: &Plan, row: &ResourcesRow, project: Project) -> bool {
     let source = plan.str(row.source);
     #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-    if matches!(source, "exactTransport" | "exactMIDI")
-        || plan
-            .module_named(source)
-            .is_some_and(|m| alarm_operation(plan, m))
-    {
+    if matches!(source, "exactTransport" | "exactMIDI") {
         return project(plan, row, &HostFacts::default()).is_some();
     }
     let _ = project;

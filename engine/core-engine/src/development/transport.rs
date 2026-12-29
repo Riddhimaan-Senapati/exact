@@ -3,7 +3,7 @@
 use super::*;
 use crate::refusal::Reason;
 use crate::sounds::{Notes, Op, Voices};
-use exact_core_plan::host_facts::{alarm_operation, Transport};
+use exact_core_plan::host_facts::Transport;
 
 /// The most hits that one test records.
 const HITS: usize = 65536;
@@ -93,16 +93,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         recorder: &mut Recorder,
         authored: bool,
     ) -> Result<bool, &'static str> {
-        let plan = &self.plan;
         let session = self.session.as_mut().unwrap();
-        let refused = session.drain_matching_commands(|name| {
-            matches!(name, "share" | "requestMIDIAccess")
-                || plan
-                    .module_named(name)
-                    .is_some_and(|m| m.send && alarm_operation(plan, m))
-        });
+        let refused =
+            session.drain_matching_commands(|name| matches!(name, "share" | "requestMIDIAccess"));
         if !refused.is_empty() {
-            return Err("share, MIDI and alarm requests need a device; run them on one");
+            return Err("share and requestMIDIAccess need a device; run them on one");
         }
         let now = session.now();
         recorder.voices.notes = Some(Notes::default());
