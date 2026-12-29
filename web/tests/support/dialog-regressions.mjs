@@ -200,7 +200,7 @@ component App:
   view:
     column:
       button "Open" id="open" press=open aria-controls="value"
-      button "Leave" id="leave" press=leave
+      button "Leave" id="leave" press=leave aria-controls="open"
       outlet
 component Home:
   view:
@@ -216,6 +216,26 @@ component Far:
       expect(await inspect()).toEqual(['home','value',1]);
       await press(p, '#open');
       expect(await inspect()).toEqual(['far','value',2]);
+      // Covering a copy that has no row changes no ID, but leaves one public target.
+      const target = () => p.evaluate("document.getElementById('open').ariaControlsElements?.[0]?.textContent??null");
+      await p.evaluate("document.getElementById('open').after(Object.assign(document.createElement('div'), {id:'value', className:'copy'}))");
+      expect(await target()).toBe(null);
+      await p.evaluate("Object.assign(document.querySelector('.copy'), {inert:true}).dataset.routePane = ''");
+      expect(await target()).toBe('far');
+      await p.evaluate("document.querySelector('.copy').remove()");
+      expect(await inspect()).toEqual(['far','value',2]);
+      // Out of the document even a unique ID has no target. The next coverage change finds it again.
+      await p.evaluate(`{
+        const mount = document.body, page = mount.querySelector('[data-route-pane][inert]');
+        globalThis.leave = document.getElementById('leave');
+        globalThis.back = () => { document.documentElement.append(mount); page.inert = true; };
+        mount.remove();
+        page.inert = false;
+        leave.setAttribute('data-exact-ref-aria-controls', 'open');
+      }`);
+      expect(await p.evaluate("leave.hasAttribute('aria-controls')")).toBe(false);
+      await p.evaluate('back()');
+      expect(await p.evaluate("leave.getAttribute('aria-controls')")).toBe('open');
       await press(p, '#leave');
       expect(await inspect()).toEqual(['home','value',1]);
     });
