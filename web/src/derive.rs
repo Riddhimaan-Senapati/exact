@@ -126,9 +126,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         if !seen.insert((code.offset, code.len)) {
             continue;
         }
-        let ops = instructions(plan.code(code))
-            .map(Result::unwrap)
-            .collect::<Vec<_>>();
+        let ops = crate::active::instructions(plan, code);
         for (at, i) in ops.iter().enumerate() {
             let id = i.args[0] as u32;
             let value = match i.op {

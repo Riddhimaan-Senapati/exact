@@ -231,6 +231,13 @@ component App:
     let scope = Scope::default();
     let code = plan.derives[1].body;
     let deps = inputs(&plan, code, &scope).unwrap();
+    crate::active::visit(&plan, vec![code], |_, _| {});
+    let decoded = crate::active::instructions(&plan, code);
+    assert_eq!(inputs(&plan, code, &scope).unwrap(), deps);
+    assert!(std::rc::Rc::ptr_eq(
+        &decoded,
+        &crate::active::instructions(&plan, code)
+    ));
     let body = crate::expr::lower(&plan, code, &scope).unwrap();
     let script = format!(
         r#"

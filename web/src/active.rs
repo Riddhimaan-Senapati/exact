@@ -887,7 +887,22 @@ pub(crate) fn walk(plan: &Plan, pending: Vec<Code>) -> Vec<Instruction> {
 #[derive(Default)]
 pub(crate) struct Bodies {
     walk: u64,
-    decoded: std::collections::HashMap<Code, (u64, Box<[Instruction]>, Box<[Code]>)>,
+    decoded: std::collections::HashMap<Code, (u64, Rc<[Instruction]>, Box<[Code]>)>,
+}
+
+fn decode_body(plan: &Plan, code: Code) -> Rc<[Instruction]> {
+    exact_plan::bytecode::instructions(plan.code(code))
+        .map(Result::unwrap)
+        .collect()
+}
+
+// Input collectors choose their own edges. Return the cache before they
+// follow a read, which can start another activation walk.
+pub(crate) fn instructions(plan: &Plan, code: Code) -> Rc<[Instruction]> {
+    let bodies = plan.facts.bodies.take();
+    let decoded = bodies.decoded.get(&code).map(|(_, ops, _)| ops.clone());
+    plan.facts.bodies.set(bodies);
+    decoded.unwrap_or_else(|| decode_body(plan, code))
 }
 
 pub(crate) fn visit(
@@ -912,11 +927,9 @@ fn visit_bodies(
     bodies.walk += 1;
     while let Some(code) = pending.pop() {
         let (seen, ops, inputs) = bodies.decoded.entry(code).or_insert_with(|| {
-            let ops: Box<[_]> = exact_plan::bytecode::instructions(plan.code(code))
-                .map(Result::unwrap)
-                .collect();
+            let ops = decode_body(plan, code);
             let mut inputs = vec![];
-            for i in &ops {
+            for i in ops.iter() {
                 if i.op == Opcode::LoadDerive {
                     inputs.push(plan.derives[i.args[0] as usize].body);
                 }
