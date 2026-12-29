@@ -79,6 +79,8 @@ impl Helper {
             | Helper::CheckedConcat
             | Helper::CheckedText
             | Helper::CheckedJoin
+            | Helper::ListBudget
+            | Helper::ListMap
             | Helper::CheckedList
             | Helper::RangeLimit
             | Helper::InvalidLength
