@@ -705,7 +705,6 @@ fn with_style_reaches_a_component_used_under_it() {
     }
 }
 
-<<<<<<< 87f62581477a76126d4649db772844a3d9b5301a
 /// Two calls of a `Card(v, on)` whose view is `view`, after `derives`.
 fn two_cards((ty, one, two): (&str, &str, &str), derives: &str, view: &str) -> String {
     format!("style Timed\n  animation-timeline=\"--drag\"\nkeyframes fade\n  from opacity=0\n  to opacity=1\nfn pad(n: number) -> string = n == 1 ? \"4px\" : \"8px\"\ncomponent App\n  view\n    column\n      Card(v={one}, on=true)\n      Card(v={two}, on=false)\ncomponent Card(v: {ty}, on: bool)\n{derives}  view\n    {view}\n")
@@ -1214,8 +1213,6 @@ component Row(flag: bool, label: string?):
     assert_eq!(tree(framed), tree(inline));
 }
 
-=======
->>>>>>> 74cb7947586f9ac8028d0db15f7fa4826416c75b
 /// A shared page refuses a bad size as it starts, and an expanded page can ignore it. A body
 /// is shared when each value of the `bool`s and enums that its number reads is a good one.
 #[test]
@@ -1341,75 +1338,4 @@ component Icon(box: Box, tint: string = "currentColor"):
         let (framed, inline) = lower_frames_and_inline(&src, None);
         assert_eq!(framed.expect_err(bad), inline.expect_err(bad));
     }
-<<<<<<< 87f62581477a76126d4649db772844a3d9b5301a
-=======
-}
-
-#[test]
-fn single_value_sides_and_literal_flex_frame_and_reject_multi_value_or_bad_arms() {
-    let positive = r#"enum PillKind = "round" | "square"
-component App:
-  view:
-    column:
-      Pill(label="One", kind="round", grow=true)
-      Pill(label="Two", kind="square", grow=false)
-component Pill(label: string, kind: PillKind, grow: bool):
-  derive r = kind == "round" ? "12px" : "4px"
-  view:
-    view display="flex" flex=(grow ? "1" : "0 1 auto") border-radius=r:
-      text label
-"#;
-    let (framed, inline) = lower_frames_and_inline(positive, None);
-    let (framed, inline) = (
-        framed.expect("positive framed"),
-        inline.expect("positive inline"),
-    );
-    assert_eq!(
-        framed.component_uses.len(),
-        2,
-        "literal flex and single-value sides should frame"
-    );
-    assert_eq!(
-        snap_tree(&boot(framed.redecode().unwrap()).unwrap()),
-        snap_tree(&boot(inline.redecode().unwrap()).unwrap()),
-    );
-
-    // Negative: elliptical border-radius stays inline and matches inline behavior.
-    let elliptical = r#"component App:
-  view:
-    column:
-      Card(on=true)
-      Card(on=false)
-component Card(on: bool):
-  view:
-    view border-radius=(on ? "10px / 4px" : "4px"):
-      text "x"
-"#;
-    let (fe, ie) = lower_frames_and_inline(elliptical, None);
-    assert_eq!(fe.as_ref().err(), ie.as_ref().err());
-    if let (Ok(fp), Ok(ip)) = (fe, ie) {
-        assert!(
-            fp.component_defs.is_empty(),
-            "elliptical sides must stay inline"
-        );
-        assert_eq!(
-            snap_tree(&boot(fp.redecode().unwrap()).unwrap()),
-            snap_tree(&boot(ip.redecode().unwrap()).unwrap()),
-        );
-    }
-
-    // Negative: invalid flex arm stays inline and refuses identically to inline.
-    let bad_flex = r#"component App:
-  view:
-    column:
-      Chip(grow=true)
-      Chip(grow=false)
-component Chip(grow: bool):
-  view:
-    view flex=(grow ? "1" : "nope-flex"):
-      text "x"
-"#;
-    let (ff, ifl) = lower_frames_and_inline(bad_flex, None);
-    assert_eq!(ff.as_ref().err(), ifl.as_ref().err());
->>>>>>> 74cb7947586f9ac8028d0db15f7fa4826416c75b
 }
