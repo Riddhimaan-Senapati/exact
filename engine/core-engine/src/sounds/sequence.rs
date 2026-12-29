@@ -50,6 +50,9 @@ type Hit<'a> = (f64, f64, &'a Step);
 
 type Failure = &'static str;
 
+/// Why hits are dropped when a refill comes too late for them.
+pub(crate) const STALLED: Failure = "Sequence fell behind its clock";
+
 fn number(v: &Value) -> Result<f64, Failure> {
     v.as_number()
         .filter(|x| x.is_finite())
@@ -227,6 +230,9 @@ impl Playing {
 impl Voices {
     #[cfg(exact_engine_development)]
     pub(crate) fn position(&self, now: f64) -> Option<exact_core_plan::host_facts::Transport> {
+        if matches!(self.transport, Some(Transport::Stopped)) {
+            return None;
+        }
         if let Some(position) = self.midi.as_ref().and_then(|m| m.position(now)) {
             return Some(position);
         }
@@ -237,6 +243,7 @@ impl Voices {
         Some(exact_core_plan::host_facts::Transport {
             playing: true,
             counting: self.count_in_end().is_some_and(|end| now < end),
+            background: false,
             bpm: anchor.bpm,
             anchor_at: anchor.at,
             anchor_beat: anchor.beat,
@@ -414,7 +421,7 @@ impl Voices {
             let edited = edit.is_some();
             let hits = playing.hits(from, end, edit)?;
             if from > playing.until {
-                ops.push(Op::Dropped("Sequence fell behind its clock"));
+                ops.push(Op::Dropped(STALLED));
             }
             if edited {
                 self.retract(now, false, ops);

@@ -240,6 +240,8 @@ pub struct Transport {
     pub clock_stopped: bool,
     pub playing: bool,
     pub counting: bool,
+    /// The app left the foreground while the sequence played.
+    pub background: bool,
     pub bpm: f64,
     pub anchor_at: f64,
     pub anchor_beat: f64,
@@ -274,10 +276,12 @@ pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Valu
                 }),
                 "reason" => Value::str(if t.clock_stopped {
                     "clock"
-                } else if !t.waiting && !t.playing && t.bpm != 0. {
-                    "gate"
-                } else {
+                } else if t.waiting || t.playing || t.bpm == 0. {
                     ""
+                } else if t.background {
+                    "background"
+                } else {
+                    "gate"
                 }),
                 "clock" => Value::str(if t.external { "midi" } else { "internal" }),
                 "bpm" => Value::Number(t.bpm),

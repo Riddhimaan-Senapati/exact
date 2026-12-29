@@ -344,6 +344,7 @@ impl Midi {
             external: true,
             waiting: !f.running,
             clock_stopped: self.stopped,
+            background: false,
             playing: f.running,
             counting: f.running && anchor.beat_at(now) < 0.,
             bpm: (f.tempo() * 10.).round() / 10.,
