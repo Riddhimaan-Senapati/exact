@@ -163,7 +163,9 @@ fn rustflags(plan: &CoreArchivePlan, linked: bool) -> Vec<&'static str> {
             plan.ibex_carrier && plan.uikit.delivery_check,
             "exact_update_script",
         ),
+        (plan.app_code, "exact_app_library"),
         (plan.app_http, "exact_app_http"),
+        (plan.module_emissions, "exact_module_emissions"),
         (plan.app_upload, "exact_app_upload"),
         (plan.app_download, "exact_app_download"),
         (plan.app_socket, "exact_app_socket"),
@@ -258,6 +260,7 @@ fn rustflags(plan: &CoreArchivePlan, linked: bool) -> Vec<&'static str> {
             (plan.uikit.compact_tabs, "exact_compact_tabs"),
             (plan.uikit.title_editor, "exact_title_editor"),
             (plan.title_segments, "exact_title_segments"),
+            (plan.uikit.title_group, "exact_title_group"),
             (plan.uikit.shared_elements, "exact_shared_elements"),
             (plan.uikit.shortcut_rows, "exact_shortcuts"),
             (plan.invokers, "exact_invokers"),
@@ -340,8 +343,10 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_compact_tabs"),
         (true, "exact_title_editor"),
         (true, "exact_title_segments"),
+        (true, "exact_title_group"),
         (true, "exact_sheet_stops"),
         (true, "exact_shared_elements"),
+        (true, "exact_route_motion"),
         (true, "exact_arrangement"),
         (true, "exact_sizing_titles"),
         (true, "exact_button_subtitles"),
@@ -364,6 +369,7 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_scroll_clip"),
         (true, "exact_hover_look"),
         (true, "exact_scroll_zoom"),
+        (true, "exact_image_fade"),
         (true, "exact_pane_choice"),
         (true, "exact_wall_clock"),
         (true, "exact_page"),
@@ -515,8 +521,10 @@ pub struct UIKitFeatures {
     pub(super) orientationlock: bool,
     pub(super) bar_menus: bool,
     pub(super) title_editor: bool,
+    pub(super) title_group: bool,
     pub(super) leading_titles: bool,
     pub(super) shared_elements: bool,
+    pub(super) route_motion: bool,
     pub(super) shortcut_rows: bool,
     pub(super) press_detail: bool,
     pub(super) arrangement: bool,
@@ -638,6 +646,7 @@ pub struct CoreArchivePlan {
     pub scroll_clip: bool,
     pub hover_look: bool,
     pub scroll_zoom: bool,
+    pub image_fade: bool,
     pub mac_split_resize: bool,
     /// The app shows and hides the first column of a split.
     pub pane_choice: bool,
@@ -657,6 +666,8 @@ pub struct CoreArchivePlan {
     pub paint_order: bool,
     /// Enable `ibex-carrier` when `app.ibc` ships beside `app.contract` (LLP 1208, P9).
     pub ibex_carrier: bool,
+    /// The app has a library of its own code (LLP 1279).
+    pub app_code: bool,
     pub app_http: bool,
     pub app_upload: bool,
     pub app_download: bool,
@@ -669,6 +680,7 @@ pub struct CoreArchivePlan {
     /// The rows of `event_streams`, from `Manifest::native_streams`.
     pub event_streams: String,
     pub app_modules: bool,
+    pub module_emissions: bool,
     pub mac_view_commands: bool,
     /// Resources that read one live stream share its provider call (LLP 1172.008.003 D4).
     pub shared_streams: bool,
@@ -895,6 +907,7 @@ impl CoreArchivePlan {
             && !self.tier2
             && !self.gestures
             && !self.ibex_carrier
+            && !self.app_code
             && !self.app_modules
             && !self.clipboard_writer
             && !self.clipboard_html
@@ -945,6 +958,7 @@ pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static
         (plan.button_hints, "exact_advisory"),
         (plan.access_options, "exact_access_options"),
         (plan.uikit.list_rotors, "exact_list_rotors"),
+        (plan.uikit.route_motion, "exact_route_motion"),
         (plan.accessibility_actions, "exact_accessibility_actions"),
         (plan.uikit.access_focus, "exact_access_focus"),
         (plan.focus_pairs, "exact_focus_pairs"),
@@ -976,6 +990,7 @@ pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static
         (plan.scroll_clip, "exact_scroll_clip"),
         (plan.hover_look, "exact_hover_look"),
         (plan.scroll_zoom, "exact_scroll_zoom"),
+        (plan.image_fade, "exact_image_fade"),
         (plan.geometry_observers, "exact_geometry_observers"),
         (mac && plan.mac_paragraph_menus, "exact_mac_paragraph_menus"),
         (mac && plan.mac_focus, "exact_mac_focus"),
@@ -1008,7 +1023,11 @@ pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static
 
 fn host_cfgs(plan: &CoreArchivePlan, linked: bool) -> impl Iterator<Item = &'static str> {
     let inputs = plan.piece == "inputs";
-    let calls = inputs && (plan.ibex_carrier || plan.mac_store.is_some() || plan.queries.is_some());
+    let calls = inputs
+        && (plan.ibex_carrier
+            || plan.app_code
+            || plan.mac_store.is_some()
+            || plan.queries.is_some());
     let mac = plan.appkit_host;
     cfgs([
         (!mac && plan.development, IOS_DEVELOPMENT),
