@@ -45,11 +45,10 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
     use exact_plan::bytecode::instructions_of;
     let mut loads = alloc::vec![0u8; plan.derives.len()];
     plan.each_step_body(&mut |body| {
-        for step in instructions_of(plan.code_at(body)).flatten() {
-            if step.op == Opcode::LoadDerive {
-                if let Some(n) = loads.get_mut(step.args[0] as usize) {
-                    *n = n.saturating_add(1);
-                }
+        let code = plan.code_at(body);
+        for derive in exact_plan::bytecode::loaded_derives(&code) {
+            if let Some(n) = loads.get_mut(derive.0 as usize) {
+                *n = n.saturating_add(1);
             }
         }
     });
