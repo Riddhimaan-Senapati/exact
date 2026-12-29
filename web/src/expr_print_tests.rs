@@ -96,3 +96,37 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn seeded_ordered_logical_arms_read_only_the_values_they_need() {
+    let compiled = contract::compile(
+        r#"component App:
+  state mode = "sleep"
+  state divisor = 1
+  state active = false
+  action change:
+    if mode == "start" && 24 / divisor > 0:
+      active = true
+    if mode == "stop" || 24 / divisor < 0:
+      active = false
+  view:
+    button "Change" press=change
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let js = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    for word in ["start", "stop"] {
+        assert_eq!(js.matches(word).count(), 1, "{js}");
+    }
+    crate::tests::run_js(&format!(
+        r#"for(const [s0,n,expected,reads] of [["start",1,"true",2],["stop",1,"false",0],["sleep",-1,"false",1],["sleep",1,"",1]]) {{
+  let count=0, log="";
+  const s1={{valueOf(){{count++;return n}}}},write=(_,v)=>log+=v;
+  {js}
+  if(log!==expected||reads!==count) throw Error(s0+":"+log+":"+count);
+}}"#
+    ));
+}

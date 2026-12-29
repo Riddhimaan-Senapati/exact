@@ -91,7 +91,11 @@ impl Condition {
     }
 
     pub(super) fn branch(&self, yes: &str, no: &str) -> String {
-        let body = format!("if({}){{{yes}}}else{{{no}}}", self.js);
+        let body = if no.is_empty() {
+            format!("if({}){{{yes}}}", self.js)
+        } else {
+            format!("if({}){{{yes}}}else{{{no}}}", self.js)
+        };
         match &self.subject {
             Some(s) => format!("{{const {}={};{body}}}", s.name, s.argument),
             None => body,
@@ -99,10 +103,12 @@ impl Condition {
     }
 }
 
+pub(super) fn negated(condition: &str) -> Option<&str> {
+    condition.strip_prefix("(!")?.strip_suffix(')')
+}
+
 pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
-    let negated = condition
-        .strip_prefix("(!")
-        .and_then(|test| test.strip_suffix(')'));
+    let negated = negated(condition);
     // A known right side that decides nothing leaves the left side.
     if yes == "true" && condition == no || yes == "false" && negated == Some(no) {
         return no.into();

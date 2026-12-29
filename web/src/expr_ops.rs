@@ -74,7 +74,7 @@ pub(super) fn lower_ops(
                     let join = joins.pop().unwrap();
                     let base = join.stack.len();
                     let test = join.test;
-                    let condition = test.condition();
+                    let mut condition = test.condition();
                     let mut no_statements = statements.split_off(join.prefix);
                     let mut yes_statements = join.statements;
                     let pure = yes_statements.is_empty() && no_statements.is_empty();
@@ -100,7 +100,20 @@ pub(super) fn lower_ops(
                             let js = if staged {
                                 let name = format!("b{}", i.pc);
                                 materialize(name.clone(), &mut yes, &mut yes_statements);
-                                materialize(name.clone(), &mut no, &mut no_statements);
+                                // The skipped arm of && and || keeps the left operand.
+                                // Save it once, before the right operand's statements.
+                                let or = printer::negated(&condition.js) == Some(&no.js);
+                                if no_statements.is_empty()
+                                    && condition.subject.is_none()
+                                    && (condition.js == no.js || or)
+                                {
+                                    materialize(name.clone(), &mut no, &mut statements);
+                                    condition.js =
+                                        if or { format!("!{name}") } else { name.clone() };
+                                } else if name != no.js {
+                                    // A nested branch can already have set this result.
+                                    materialize(name.clone(), &mut no, &mut no_statements);
+                                }
                                 name
                             } else if pure {
                                 condition.select(&yes.js, &no.js)
