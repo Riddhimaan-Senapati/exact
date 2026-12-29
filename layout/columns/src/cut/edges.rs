@@ -5,6 +5,27 @@ fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
     s.float == FloatSide::None && !positioned(s)
 }
 
+/// The last child carries its block's trailing margin space and decorations
+/// only when there is no free block space to divide after it. A trailing
+/// float can start another column. An absolute child cannot.
+pub(super) fn attached_end(ctx: &StepContext<'_>, frag: &Fragment) -> Option<(FragmentId, U)> {
+    if frag.node == ctx.node {
+        return None;
+    }
+    let style = ctx.tree.style(frag.node);
+    let (id, bottom) = (0..frag.children.len()).rev().find_map(|i| {
+        let c = frag.children.get(i)?;
+        let child = ctx.arena.borrow(c.fragment);
+        let s = ctx.tree.style(child.node);
+        (!positioned(s)).then_some((c.fragment, c.offset.y + child.size.height))
+    })?;
+    let end = frag.size.height - bottom;
+    let natural = style.size[1] == LengthValue::Auto
+        && style.min_size[1] == LengthValue::Auto
+        && style.aspect_ratio.is_none();
+    (natural || end == frag.padding.bottom + frag.border.bottom).then_some((id, end.max(Z)))
+}
+
 /// The break property a box carries at its block-start (`side` 0) or
 /// block-end edge, with what its first or last in-flow child carries there
 /// (CSS Fragmentation 3 §3.1): a forced value wins, then avoid.

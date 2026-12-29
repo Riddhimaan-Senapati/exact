@@ -315,12 +315,18 @@ impl<'a, 'b> Cutter<'a, 'b> {
 
     /// Gathers the break points of a box at `top` in document order, until
     /// the first whose content does not fit.
-    fn scan(&mut self, frag: &Fragment, top: U, avoid: bool) -> Result<(), LayoutRefusal> {
+    fn scan(
+        &mut self,
+        frag: &Fragment,
+        top: U,
+        avoid: bool,
+        attached: Option<[U; 2]>,
+    ) -> Result<(), LayoutRefusal> {
         if self.depth >= MAX_DEPTH {
             return Err(refuse("boxes nested deeper than a cut visits"));
         }
         self.depth += 1;
-        let result = self.scan_box(frag, top, avoid);
+        let result = self.scan_box(frag, top, avoid, attached);
         self.depth -= 1;
         result
     }
@@ -339,7 +345,13 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }
     }
 
-    fn scan_box(&mut self, frag: &Fragment, top: U, avoid: bool) -> Result<(), LayoutRefusal> {
+    fn scan_box(
+        &mut self,
+        frag: &Fragment,
+        top: U,
+        avoid: bool,
+        attached: Option<[U; 2]>,
+    ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         if let Some(lines) = frag.lines {
             // Inline pieces and atomic inlines go with the line their top is
@@ -414,6 +426,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let start = first_reaching(ctx, frag, top, self.start);
         let mut content_end = U::MIN;
         let mut previous: Option<(FragmentId, U, bool)> = None;
+        let attached = attached.filter(|_| ctx.tree.style(frag.node).display == Display::Block);
+        let last = attached.and_then(|_| edges::attached_end(ctx, frag));
         for (index, c) in frag.children.iter().enumerate().skip(start) {
             if frag.node == ctx.node && !self.segment.contains(&index) {
                 continue;
@@ -578,8 +592,22 @@ impl<'a, 'b> Cutter<'a, 'b> {
             if style.establishes_columns() {
                 self.check_nested_column(frag, &child, child_top, previous)?;
             }
+            // Slicing keeps the wrapper's edges with its first and last
+            // pieces (CSS Fragmentation 3 §5.4).
+            let edges = attached.filter(|_| !float).map(|[before, after]| {
+                let first =
+                    previous.is_none() && (frag.node != ctx.node || self.segment.start == 0);
+                let start = if first { before + c.offset.y } else { Z };
+                let end = last
+                    .filter(|(id, _)| *id == c.fragment)
+                    .map_or(Z, |(_, space)| space + after);
+                [start, end]
+            });
             if parallel || monolithic(ctx.tree, child.node) {
-                self.tallest = self.tallest.max(child.size.height);
+                let [before, after] = edges
+                    .filter(|_| style.size_containment().is_some())
+                    .unwrap_or([Z; 2]);
+                self.tallest = self.tallest.max(before.max(Z) + child.size.height + after);
             } else if child_bottom > self.start {
                 // Balancing takes a box that avoids breaks inside for one
                 // that has none.
@@ -587,7 +615,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     self.tallest = self.tallest.max(child.size.height);
                 }
                 let avoid = avoid || style.column_style().avoid_inside;
-                self.scan(&child, child_top, avoid)?;
+                self.scan(&child, child_top, avoid, edges)?;
                 if self.done {
                     return Ok(());
                 }
@@ -622,7 +650,7 @@ pub fn tallest_unbreakable(
     segment: std::ops::Range<usize>,
 ) -> Result<U, LayoutRefusal> {
     let mut cutter = Cutter::new(ctx, segment, (Z, U::MAX), None, 0);
-    cutter.scan(content, Z, false)?;
+    cutter.scan(content, Z, false, Some([Z; 2]))?;
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));
     }
@@ -1188,7 +1216,7 @@ pub fn column_in(
         resume.after,
         segment.len().min(128),
     );
-    cutter.scan(content, Z, false)?;
+    cutter.scan(content, Z, false, None)?;
     let content_end = content
         .children
         .iter()

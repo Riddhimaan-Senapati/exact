@@ -527,6 +527,89 @@ fn size_containment_stops_break_propagation_at_the_box() {
 }
 
 #[test]
+fn size_containment_balances_with_the_edges_that_cannot_break_away() {
+    for (count, margin, start, end, heights, expected) in [
+        (3, 0., 9., 13., &[36.][..], 58),
+        (3, 0., 9., 13., &[36., 15.], 45),
+        (3, 0., 9., 13., &[15., 36.], 49),
+        (4, 16., 0., 0., &[36., 15.], 52),
+        (2, 0., 9., 13., &[20., 20., 20.], 49),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.margin[0] = LengthValue::Px(margin);
+        wrapper.padding[0] = LengthValue::Px(start);
+        wrapper.padding[2] = LengthValue::Px(end);
+        let parent = tree.insert(Some(root), wrapper);
+        for &height in heights {
+            let mut child = block(Some(height));
+            child.size_containment_mut();
+            tree.insert(Some(parent), child);
+        }
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            job.arena().get(id).size.height.raw(),
+            expected * 64,
+            "{heights:?}"
+        );
+    }
+}
+
+#[test]
+fn size_containment_keeps_only_the_outer_edges_on_each_piece() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut parent = root;
+    for (start, end) in [(5., 12.), (2., 3.)] {
+        let mut wrapper = block(None);
+        wrapper.padding[0] = LengthValue::Px(start);
+        wrapper.padding[2] = LengthValue::Px(end);
+        parent = tree.insert(Some(parent), wrapper);
+    }
+    for height in [20., 22.] {
+        let mut child = block(Some(height));
+        child.size_containment_mut();
+        tree.insert(Some(parent), child);
+    }
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let row = job.arena().get(id);
+    assert_eq!(row.size.height.raw(), 37 * 64);
+    assert_eq!(row.children.len(), 2);
+}
+
+#[test]
+fn size_containment_keeps_in_flow_margins_but_not_the_wrappers_free_space() {
+    for (height, min_height, expected) in [
+        (None, LengthValue::Auto, 70),
+        (Some(90.), LengthValue::Auto, 51),
+        (None, LengthValue::Px(90.), 51),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(6, None, ColumnFill::Balance));
+        let mut wrapper = block(height);
+        wrapper.min_size[1] = min_height;
+        wrapper.margin[0] = LengthValue::Px(14.);
+        wrapper.padding[0] = LengthValue::Px(4.);
+        wrapper.padding[2] = LengthValue::Px(7.);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut child = block(Some(29.));
+        child.size_containment_mut();
+        child.margin[0] = LengthValue::Px(4.);
+        child.margin[2] = LengthValue::Px(12.);
+        tree.insert(Some(parent), child);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), expected * 64);
+    }
+}
+
+#[test]
 fn each_positioned_column_piece_searches_once() {
     for count in [16u16, 128] {
         for positioned in [false, true] {
