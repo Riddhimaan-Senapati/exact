@@ -112,7 +112,15 @@ impl Runtime {
             #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
             http: Default::default(),
             #[cfg(feature = "ibex-carrier")]
-            ibex: IbexAppCarrier::from_bytes(plan, bytecode, Default::default()).and_then(
+            ibex: IbexAppCarrier::from_bytes(
+                plan,
+                bytecode,
+                exact_js_api::EngineConfig {
+                    freeze_intrinsics: false,
+                    ..exact_js_api::EngineConfig::default()
+                },
+            )
+            .and_then(
                 |carrier| {
                     #[cfg(exact_app_secrets)]
                     return crate::kept_secrets::install_with(carrier, unlocks);
