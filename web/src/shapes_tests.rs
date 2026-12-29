@@ -473,3 +473,41 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn joined_bindings_share_the_reader_but_read_each_key_and_row() {
+    use crate::bindings::keep_with_inputs;
+    let source = include_str!("../tests/fixtures/turn-covered.contract");
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = crate::expr::Scope::default();
+    scope.flat = true;
+    let mut census = Census::default();
+    let inputs = "[routeLocal(15,k).value,resources[3].value,items[0],items]";
+    let mut rows = (0..6)
+        .map(|i| keep_with_inputs(&plan, &scope, &i.to_string(), inputs, "true", &mut census))
+        .collect::<Vec<_>>()
+        .join(",");
+    census.view_functions.share_literals(&mut rows);
+    let code = format!(
+        "{}function draw(k,items){{return [{rows}]}}",
+        census.view_functions.take()
+    );
+    assert_eq!(code.matches(inputs).count(), 1);
+    let check = crate::tests::bun::run(&format!(
+        r#"
+        const routeLocal=(slot,key)=>({{value:key}}),resources={{3:{{value:1}}}};
+        const kept=(id,key,values)=>values;
+        {code}
+        const a=draw('a',[4]);
+        resources[3].value=2;
+        const b=draw('b',[5]);
+        if(a[0]===a[1]||a.some(x=>x.join()!=='a,1,4,4')||b.some(x=>x.join()!=='b,2,5,5'))throw Error('stale inputs');
+    "#
+    ));
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}

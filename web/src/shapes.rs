@@ -38,7 +38,31 @@ pub(crate) struct ViewFunctions {
     literals: bool,
 }
 
+const INPUTS: &str = "/*inputs*/";
+
 impl ViewFunctions {
+    /// A joined view reads session values directly. Only the key and the
+    /// lexical rows can differ between calls to the same input reader.
+    pub fn binding_inputs<'a>(
+        &mut self,
+        plan: &Plan,
+        scope: &crate::expr::Scope,
+        inputs: &'a str,
+    ) -> std::borrow::Cow<'a, str> {
+        if inputs.len() >= 50
+            && scope.flat
+            && !scope.root_text
+            && scope.visit.is_none()
+            && !plan.facts.development
+            && scope.uses_route_frames(plan)
+        {
+            self.literals = true;
+            format!("\0{INPUTS}{inputs}\0").into()
+        } else {
+            inputs.into()
+        }
+    }
+
     // Quoted JS strings escape NUL, so only a marked argument can delimit a literal.
     pub fn literal(&mut self, value: &str) -> String {
         self.literals = true;
@@ -59,8 +83,20 @@ impl ViewFunctions {
         let mut names = HashMap::new();
         let mut declarations = Vec::new();
         for (value, count) in counts {
+            if count == 1 {
+                continue;
+            }
             let name = format!("j{}", self.bodies.len() + declarations.len());
-            if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
+            if let Some(inputs) = value.strip_prefix(INPUTS) {
+                let args = choose(inputs.contains("items"), "k,items", "k");
+                let call = format!("{name}({args})");
+                if (count - 1) * inputs.len()
+                    > (count + 1) * call.len() + "function {return }".len()
+                {
+                    declarations.push(format!("function {call}{{return {inputs}}}"));
+                    names.insert(value.to_owned(), call);
+                }
+            } else if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
                 declarations.push(format!("const {name}={value};"));
                 names.insert(value.to_owned(), name);
             }
@@ -74,7 +110,10 @@ impl ViewFunctions {
                         if i % 2 == 0 {
                             part
                         } else {
-                            names.get(part).map_or(part, String::as_str)
+                            names.get(part).map_or_else(
+                                || part.strip_prefix(INPUTS).unwrap_or(part),
+                                String::as_str,
+                            )
                         }
                     })
                     .collect();

@@ -463,7 +463,7 @@ impl ValueBinding {
         // The inputs already include any forwarded values. Only a miss can
         // need the enclosing rows, and only if the callback refers to them.
         if inputs.separate_frame {
-            let deps = inputs.values.join(",");
+            let deps = format!("[{}]", inputs.values.join(","));
             let (params, frame) = if self.js.contains("items") {
                 ("items,k", ",items")
             } else {
@@ -472,7 +472,8 @@ impl ValueBinding {
             let compute = census
                 .view_functions
                 .declare(params, &format!("return {}", self.js));
-            return format!("kept({id},k,[{deps}],{compute}{frame})");
+            let deps = census.view_functions.binding_inputs(plan, scope, &deps);
+            return format!("kept({id},k,{deps},{compute}{frame})");
         }
         keep(plan, scope, &id, inputs.values, &self.js, census)
     }
@@ -987,6 +988,7 @@ pub(crate) fn keep_with_inputs(
         let compute = census
             .view_functions
             .callback(plan, scope, &census.css_sheet, body);
+        let deps = census.view_functions.binding_inputs(plan, scope, deps);
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")
