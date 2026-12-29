@@ -510,6 +510,27 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn short_operands_ignore_the_following_instructions() {
+        let mut code = Asm::new();
+        code.simple(Opcode::Unit)
+            .bool(true)
+            .load_local(0x1234)
+            .load_slot(crate::SlotsId(0x87654321));
+        let bytes = code.finish();
+        let mut reader = Reader::new(&bytes);
+        for (op, arg) in [
+            (Opcode::Unit, 0),
+            (Opcode::Bool, 1),
+            (Opcode::LoadLocal, 0x1234),
+            (Opcode::LoadSlot, 0x87654321),
+            (Opcode::Return, 0),
+        ] {
+            assert_eq!(Opcode::read_raw(&mut reader), Some((op, [arg, 0, 0])));
+        }
+        assert!(reader.is_empty());
+    }
+
+    #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
         use stack::{Detail::Plain, Expression, Input, Resume, StackTypes};
         let builder = PlanBuilder::new(0, 0);

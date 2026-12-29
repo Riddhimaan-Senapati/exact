@@ -922,17 +922,27 @@ fn main() {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let _ = writeln!(w, "    /// From the wire byte.");
-    w.push_str("    pub fn from_wire(v: u8) -> Option<Self> { ");
-    if wire_count == schema.opcodes.len() {
-        let _ = writeln!(w, "Self::ALL.get(v as usize).copied() }}");
-    } else {
-        let mut by_byte = vec!["None".to_owned(); wire_count];
-        for op in &schema.opcodes {
-            by_byte[op.wire_id] = format!("Some(Opcode::{})", op.name);
-        }
-        let _ = writeln!(w, "const BY_BYTE: &[Option<Opcode>] = &[{}]; BY_BYTE.get(v as usize).copied().flatten() }}", by_byte.join(", "));
+    // Only single operands fit the masked read. Give multi-operand
+    // instructions a width outside its range.
+    let mut by_byte = vec!["None".to_owned(); wire_count];
+    for op in &schema.opcodes {
+        let width = match op.operands.as_slice() {
+            [] => 0,
+            [one] => codec_width(&parse_codec(one)),
+            _ => u8::MAX as usize,
+        };
+        by_byte[op.wire_id] = format!("Some((Opcode::{}, {width}))", op.name);
     }
+    let _ = writeln!(
+        w,
+        "    fn layout(v: u8) -> Option<(Self, u8)> {{
+        const BY_BYTE: &[Option<(Opcode, u8)>] = &[{}];
+        BY_BYTE.get(v as usize).copied().flatten()
+    }}
+    /// From the wire byte.
+    pub fn from_wire(v: u8) -> Option<Self> {{ Self::layout(v).map(|(op, _)| op) }}",
+        by_byte.join(", ")
+    );
     let pages = schema
         .opcodes
         .iter()
@@ -974,7 +984,20 @@ fn main() {
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
-        let op = Self::from_wire(r.u8().ok()?)?;
+        let (op, width) = Self::layout(r.u8().ok()?)?;
+        let arg = if width <= 4 && r.remaining() >= 4 {
+            let word = r.clone().u32().ok()? as u64;
+            r.bytes(width as usize).ok()?;
+            word & ((1 << (width * 8)) - 1)
+        } else if width == 0 {
+            0
+        } else {
+            return Self::read_operands(op, r);
+        };
+        Some((op, [arg, 0, 0]))
+    }
+    #[inline(never)]
+    fn read_operands(op: Self, r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
         let args = match op {
 ",
     );
