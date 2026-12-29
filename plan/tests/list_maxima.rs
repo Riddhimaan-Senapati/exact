@@ -102,3 +102,20 @@ fn a_plan_without_a_collection_never_reaches_selected_code() {
         "linked the selected collection codec"
     );
 }
+
+#[test]
+fn a_shared_column_still_checks_a_different_list_in_the_last_row() {
+    let mut b = PlanBuilder::new(1, 1);
+    let number = b.primitive(TypeKind::Number);
+    let bounded = b.list_with_maximum(number, NonZeroU32::new(1));
+    let item = b.record("Item", &[("prices", bounded)]);
+    let group = b.record("Group", &[("item", item)]);
+    let groups = b.list(group);
+    let plan = b.finish().unwrap();
+    let row = |v| Value::record(vec![Value::record(vec![v])]);
+    let prices = Value::list(vec![Value::Number(2.)]);
+    let mut rows = vec![row(prices); 19];
+    assert!(Value::list(rows.clone()).conforms(&plan, groups));
+    rows[18] = row(Value::list(vec![Value::Number(2.); 2]));
+    assert!(!Value::list(rows).conforms(&plan, groups));
+}
