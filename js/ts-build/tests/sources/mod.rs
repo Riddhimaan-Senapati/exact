@@ -488,6 +488,7 @@ fn a_rust_module_answers_the_sources_that_app_ts_leaves_out() {
                 Ok(exact_js_ts_build::RustModule {
                     types: serde_json::json!({"countLetters": [[2], 0]}),
                     wasm: b"module".to_vec(),
+                    digest: "digest".into(),
                 })
             }),
             None,
@@ -505,6 +506,7 @@ fn a_rust_module_answers_the_sources_that_app_ts_leaves_out() {
         assert_eq!(files["exact-rust.wasm"], b"module");
         let index = std::str::from_utf8(&files["index.mjs"]).unwrap();
         assert!(index.contains("countLetters") && index.contains("exact-rust.wasm"));
+        assert!(index.contains("sha256-digest"));
         assert!(!index.contains("__EXACT_"), "{index}");
         // Each login makes its own module, and signing out ends its work.
         assert_eq!(index.contains("export async function create("), account);

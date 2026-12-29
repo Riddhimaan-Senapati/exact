@@ -65,6 +65,8 @@ pub struct RustModule {
     /// The argument types and the answer type of each source, as `web-rust.mjs` reads them.
     pub types: serde_json::Value,
     pub wasm: Vec<u8>,
+    /// The base64 SHA-256 of `wasm`.
+    pub digest: String,
 }
 
 /// Builds the module that answers the named sources.
@@ -314,7 +316,15 @@ pub fn bundle_app_sources(
         }
         if let Some((module, _)) = &module {
             let source = for_login(include_str!("web-rust.mjs"))
-                .replace("__EXACT_RUST_SOURCES__", &module.types.to_string());
+                .replace("__EXACT_RUST_SOURCES__", &module.types.to_string())
+                .replace(
+                    "__EXACT_RUST_INTEGRITY__",
+                    &serde_json::json!(format!("sha256-{}", module.digest)).to_string(),
+                )
+                .replace(
+                    "__EXACT_RUST_WORKER__",
+                    &serde_json::json!(include_str!("web-rust-worker.js")).to_string(),
+                );
             fs::write(stage.join("__exact_rust.mjs"), source)?;
         }
     }

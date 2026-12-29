@@ -18,8 +18,15 @@ component App:
     send sent = sendPart(Part(path="app:/data/other", start=0, end=none))
   action crash:
     send sent = sendPart(Part(path="", start=0, end=none))
+  action hang:
+    send sent = sendPart(Part(path="hang", start=0, end=none))
+  state taps = 0
+  action tap:
+    taps = taps + 1
   view:
     column:
+      button "Tap" press=tap
+      text \`${taps} taps\` testId="taps"
       text note testId="note"
       text path testId="path"
       input type="file" aria-label="Clip" change=choose testId="file"
@@ -28,6 +35,7 @@ component App:
       button "Past" press=send(4, some(9))
       button "Stray" press=stray
       button "Crash" press=crash
+      button "Hang" press=hang
       if pending(sent):
         text "Sending" testId="answer"
       else:
@@ -65,6 +73,7 @@ impl DataSource for Upload {
         };
         let [path, start, Value::Option(end)] = &part[..] else { unreachable!() };
         assert!(!text(path).is_empty(), "no path");
+        while text(path) == "hang" { std::hint::spin_loop(); }
         self.asked += 1;
         let end = end.as_deref().and_then(Value::as_number).map(|n| n as u64);
         let mut request = Request::post_json("/part", "").body_from(text(path))
@@ -100,7 +109,7 @@ test('a Rust source sends a range of a picked file', async () => {
     const site = join(app, 'site');
     const write = (file, text) => writeFileSync(join(app, file), text);
     mkdirSync(join(app, 'logic/src'), {recursive: true});
-    // A page with a policy of its own must still be allowed to run the module.
+    // A page with a policy of its own must still let the worker run the module.
     write('app.json', JSON.stringify({
       app: {id: 'org.exact.fixture.rust-upload', name: 'Upload'}, modules: ['app-sources'],
       rust: {module: {package: 'upload-logic'}},
@@ -127,6 +136,7 @@ exact-logic-abi = { path = ${JSON.stringify(join(process.cwd(), 'logic/abi'))} }
     writeFileSync(site + '.json', build.stdout);
     const {policy} = (await staticPublication(site)('/')).found;
     expect(policy).toContain("'wasm-unsafe-eval'");
+    expect(policy).toContain('worker-src blob:');
 
     const received = [];
     const answers = [
@@ -173,10 +183,22 @@ exact-logic-abi = { path = ${JSON.stringify(join(process.cwd(), 'logic/abi'))} }
 
       await answer('Past', 'Refused: exactBodyFrom: app:/data/clip has 6 bytes, not the bytes from 4 to 9');
       await answer('Stray', 'Refused: Grant fs.read for the exactBodyFrom path');
-      await answer('Crash', 'unreachable');
-      // The file got shorter, and the crash left a new module that has counted nothing.
       await choose('ab');
       await answer('Part', 'has 2 bytes, not the bytes from 1 to 4');
+
+      // A module that stopped lost what it counted, so no new one takes its place.
+      const stopped = 'The Rust module stopped until the page reloads: ';
+      await answer('Crash', stopped + 'unreachable');
+      await answer('Part', stopped + 'unreachable');
+
+      await page.clock.install();
+      await page.reload();
+      await page.getByTestId('note').filter({hasText: 'Ada 2'}).waitFor();
+      await answer('Hang', 'Sending');
+      await page.getByRole('button', {name: 'Tap'}).click();
+      await page.getByTestId('taps').filter({hasText: '1 taps'}).waitFor();
+      await page.clock.runFor(61000);
+      await page.getByTestId('answer').filter({hasText: stopped + 'a call took 60 seconds'}).waitFor();
       expect(received).toEqual(sent);
     } finally {
       server.stop(true);

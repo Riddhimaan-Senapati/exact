@@ -1,5 +1,6 @@
-//! Compile the app's Rust sources for a page that calls them (LLP 1185.002 D4).
+//! Compile the app's Rust sources for the worker of a page that calls them (LLP 1185.002 D4).
 use exact_js_ts_build::{BuildError, RustModule};
+use exact_module_schema::local::rust::web::MEMORY;
 use exact_plan::{Plan, TypeKind, TypesId};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,7 @@ pub(crate) fn build(
         .args(["rustc", "--release", "--target", "wasm32-unknown-unknown"])
         .args(["--package", package, "--crate-type", "cdylib"])
         .args(["--message-format", "json-render-diagnostics"])
+        .args(["--", &format!("-Clink-arg=--max-memory={MEMORY}")])
         .envs([
             ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s"),
             ("CARGO_PROFILE_RELEASE_LTO", "fat"),
@@ -111,8 +113,11 @@ pub(crate) fn build(
         }
     }
     observe(&directory.join("Cargo.toml"));
+    let wasm = std::fs::read(&wasm)?;
+    crate::modules::check_wasm(&wasm).map_err(|why| failed(&why))?;
     Ok(RustModule {
         types,
-        wasm: std::fs::read(&wasm)?,
+        digest: crate::chunk_api::inline_digest(&wasm),
+        wasm,
     })
 }

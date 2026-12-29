@@ -1,5 +1,5 @@
-// Runs the app's Rust sources in the page and makes the HTTP requests they return.
-// The bytes are those of `logic/abi/src/lib.rs`.
+// Calls the app's Rust sources in a worker and makes the HTTP requests they return. A slow source
+// leaves the page responsive (LLP 1177.023 D1). The bytes of a call are those of `logic/abi/src/lib.rs`.
 import { checkHeaders, checkOrigin, filePart, send } from './__exact_http.mjs';
 
 const ABI = 12;
@@ -92,42 +92,51 @@ class Reader {
   }
 }
 
-let current;
+// A page that shows counts these seconds. A call that takes them all never returns.
+const SECONDS = 60;
+let opening, worker, stopped, reject;
+let turn = Promise.resolve();
+
+// The module can hold state that a new one would not have, so nothing replaces it (LLP 1177.023 §5.1).
+function stop(why) {
+  stopped ??= new Error('The Rust module stopped until the page reloads: ' + why);
+  worker?.terminate();
+  reject?.(stopped);
+}
+
+function ask(message) {
+  if (stopped) throw stopped;
+  let left = SECONDS;
+  const clock = setInterval(() => {
+    if (!document.hidden && --left === 0) stop(`a call took ${SECONDS} seconds`);
+  }, 1000);
+  return new Promise((resolve, refuse) => {
+    reject = refuse;
+    worker.onmessage = ({data}) => data.ended === undefined ? resolve(data.output) : stop(data.ended);
+    worker.postMessage(message, [message.buffer ?? message]);
+  }).finally(() => clearInterval(clock));
+}
+
+function dispatch(input) {
+  const reply = turn.then(() => ask(input));
+  turn = reply.catch(() => {});
+  return reply;
+}
+
 async function open() {
-  const response = await globalThis.fetch(new URL('./exact-rust.wasm', import.meta.url));
+  const response = await globalThis.fetch(new URL('./exact-rust.wasm', import.meta.url), {integrity: __EXACT_RUST_INTEGRITY__});
   if (!response.ok) throw new Error('Cannot load the Rust module: status ' + response.status);
-  const {instance} = await WebAssembly.instantiate(await response.arrayBuffer());
+  const bytes = await response.arrayBuffer();
   /*login*/__exactLogin.signal.throwIfAborted();/*login*/
-  const {exports} = instance;
-  if (exports.exact_logic_abi() !== ABI) throw new Error('Build the Rust crate with the Exact release that publishes it');
-  const module = {exports, session: exports.exact_logic_create(), failed: false};
+  const text = URL.createObjectURL(new Blob([__EXACT_RUST_WORKER__], {type: 'text/javascript'}));
+  try { worker = new Worker(text); } finally { URL.revokeObjectURL(text); }
+  worker.onerror = event => stop(event.message || 'its worker cannot start');
+  /*login*/__exactLogin.signal.addEventListener('abort', () => stop('the person signed out'), {once: true});/*login*/
+  if (await dispatch(bytes) !== ABI) stop('build the crate with the Exact release that publishes it');
   const activate = new Writer();
   activate.u32(ABI);
   activate.u8(2);
-  answer(dispatch(module, activate.finish()), 1, 3);
-  return module;
-}
-
-function dispatch(module, input) {
-  if (module.failed) throw new Error('The Rust module stopped during this call');
-  const {exports, session} = module;
-  try {
-    const at = exports.exact_logic_alloc(input.length) >>> 0;
-    if (!at) throw new RangeError('The Rust module has no memory for this call');
-    new Uint8Array(exports.memory.buffer, at, input.length).set(input);
-    const refused = exports.exact_logic_call(session, at, input.length);
-    exports.exact_logic_dealloc(at, input.length);
-    if (refused) throw new Error('The Rust module could not read this call');
-    const start = exports.exact_logic_output(session) >>> 0;
-    return new Uint8Array(exports.memory.buffer).slice(start, start + exports.exact_logic_output_len(session));
-  } catch (error) {
-    // A panic leaves the memory in an unknown state. The next call starts a new module.
-    if (error instanceof WebAssembly.RuntimeError) {
-      module.failed = true;
-      current = undefined;
-    }
-    throw error;
-  }
+  answer(await dispatch(activate.finish()), 1, 3);
 }
 
 /** The value of a reply, or the request that it asks for. */
@@ -226,10 +235,10 @@ export async function run(source, args) {
   // The module gets no target and no secrets.
   call.raw(new Uint8Array(9));
   const asked = call.finish();
-  current ??= open();
-  const opening = current;
-  const module = await opening.catch(error => {
-    if (current === opening) current = undefined;
+  const loading = opening ??= open();
+  await loading.catch(error => {
+    // A failed download is made again.
+    if (opening === loading && !stopped) opening = undefined;
     throw error;
   });
   for (let outcome; ;) {
@@ -240,7 +249,7 @@ export async function run(source, args) {
     if (outcome) input.raw(outcome);
     // No socket is open.
     input.raw(new Uint8Array(5));
-    const {request, value} = answer(dispatch(module, input.finish()), 2, type);
+    const {request, value} = answer(await dispatch(input.finish()), 2, type);
     if (!request) return value;
     if (request.ordered) {
       const turn = lane.then(() => perform(request));
