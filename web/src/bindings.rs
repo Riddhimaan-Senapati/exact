@@ -1066,6 +1066,8 @@ pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, Strin
 
 /// The scopes that own cache entries, and the state of the instances in `slots`. Cache entries
 /// still need owners when no instance can read or write local state.
+/// An empty capture (`null`) replaces an earlier child with the same key. A cache hit
+/// without a capture (`undefined`) leaves the children alone.
 pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) -> String {
     let facts = &plan.facts;
     let locals = slots.is_some();
@@ -1082,6 +1084,8 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),
             ("flat", facts.flat_view.get()),
+            // A split can acquire children on resize without rendering its parent again.
+            ("split", facts.split_navigation),
             ("locals", locals),
             (
                 "fast",

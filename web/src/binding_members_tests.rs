@@ -44,7 +44,7 @@ routeSeen=scopeNew();
 check(0,0);
 const empty=scopeCapture('empty',()=>0).scope;
 scopeKeep('again',empty);
-check(0,1);
+check(0,0);
 for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
   scopeUse('b','row');
   scopeUse('b','row');
@@ -55,12 +55,18 @@ check(4,1);
 const first=routeSeen;
 scopeRetire(null,first);
 routeSeen=scopeNew();
-scopeKeep('child0',first.children.get('child0'));
+for(const [id,child] of first.children)scopeKeep(id,child);
+scopeKeep('child1',empty);
+if(routeSeen.children.size!==1)throw Error('kept an empty child');
 scopeRetire(first,routeSeen);
 if(routeLocals.size!==1||bindingCache.size!==1)throw Error('lost shared owner');
 scopeRetire(routeSeen,empty);
 if(routeLocals.size||bindingCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
+routeSeen=scopeNew();
+const pane=scopeCapture('split|pane',()=>0).scope;
+if(!pane||routeSeen.children?.get('split|pane')!==pane)throw Error('missing split owner');
 "#;
+    plan.facts.split_navigation = true;
     for fast in [false, true] {
         plan.facts.release_single_session = fast;
         let runtime = scope_runtime(&plan, &instances, Some(1));
