@@ -125,6 +125,7 @@ struct MacFrameCommands {
         format!("      if {sizes} {{\n        host.take()\n      }}\n      return true\n")
     };
     Reader {
+        illustrations: selected.illustrations.clone(),
         loads: selected.reader_loads.clone(),
         navigations: selected.reader_navigations.clone(),
         losses: selected.reader_losses.clone(),
@@ -138,8 +139,8 @@ struct MacFrameCommands {
         &Answers {
             live: "!host.retired, ",
             post: r"    let event = ExactSceneTarget(revision: shown.header.revision, node: id, generation: target.generation)
-    guard postAppNativeEventWithRequest(current, event, kind.rawValue, request, value, shown) else {
-      return !macCoreOffMain
+    guard postAppNativeEventWithRequest(current, event, kind.rawValue, request, value, shown) || !macCoreOffMain else {
+      return false
     }
     host.take()
     return true
@@ -149,4 +150,8 @@ struct MacFrameCommands {
         swift,
     );
     swift.push_str("  return true\n}\n");
+    swift_sources!(swift; selected.archive_plan.reader_fetch => [
+        include_str!("../../../modules/packages/webview/swift/reader/ReaderImages.swift"),
+        include_str!("../../../apple/reader/ReaderProvider.swift")
+    ]);
 }
