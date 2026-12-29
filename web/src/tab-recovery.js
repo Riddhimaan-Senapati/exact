@@ -114,6 +114,7 @@ function scan(node,add){
 }
 new MutationObserver(records=>{
     const dirty=new Set(),add=p=>dirty.add(p);
+    let scanned;
     /*panels{*/
     const panel='[role=tabpanel]';
     if(records.some(({target,attributeName:a,addedNodes,removedNodes})=>a?
@@ -123,11 +124,12 @@ new MutationObserver(records=>{
     /*}else{*//*}panels*/
     for(const /*grid{*/record of records){
         const {target,addedNodes,attributeName}=record;/*}else{*/{target,addedNodes,attributeName} of records){/*}grid*/
+        if(attributeName&&scanned?.contains(target))continue;
         const p=group(target);
         /*grid{*/if(p?.role==='grid'&&settled(p,record))continue;/*}else{*//*}grid*/
         if(p)add(p);
         for(const n of addedNodes)scan(n,add);
-        if(attributeName&&!p&&target.childElementCount)scan(target,add);
+        if(attributeName&&!p&&target.childElementCount)scan(scanned=target,add);
     }
     dirty.forEach(update);
 }).observe(root,{subtree:true,childList:true,attributeFilter:[
