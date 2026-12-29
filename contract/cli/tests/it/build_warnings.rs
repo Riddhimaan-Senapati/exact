@@ -13,7 +13,14 @@ fn warnings_follow_the_refusals_and_never_fail_the_build() {
     app.write("app.contract", source);
     let warnings = diagnostics(&app.run(&["app.contract", "--json", "-o", "out.plan"]), 0);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(diagnostics(&app.run(&["app.contract", "--json", "--errors-only"]), 0).is_empty());
+    let quiet = app.run(&[
+        "app.contract",
+        "--json",
+        "--errors-only",
+        "-o",
+        "quiet.plan",
+    ]);
+    assert!(diagnostics(&quiet, 0).is_empty());
     assert_eq!(warnings[0]["id"], "type-performance-now-persisted");
     assert_eq!(warnings[0]["severity"], "warning");
     assert_eq!(warnings[0]["file"], "app.contract");
@@ -21,7 +28,10 @@ fn warnings_follow_the_refusals_and_never_fail_the_build() {
         (&warnings[0]["line"], &warnings[0]["col"]),
         (&7.into(), &23.into())
     );
-    assert!(app.0.join("out.plan").exists(), "a warning writes the plan");
+    assert_eq!(
+        std::fs::read(app.0.join("out.plan")).unwrap(),
+        std::fs::read(app.0.join("quiet.plan")).unwrap(),
+    );
     let human = app.run(&["app.contract"]);
     assert!(human.status.success(), "{human:?}");
     assert!(String::from_utf8_lossy(&human.stdout).contains("nodes,"));
@@ -40,6 +50,7 @@ fn warnings_follow_the_refusals_and_never_fail_the_build() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0]["severity"], "error");
     let both = diagnostics(&app.run(&["app.contract", "--json"]), 1);
+    assert_eq!(errors, both[..1]);
     let ids: Vec<(&Value, &Value)> = both.iter().map(|d| (&d["severity"], &d["id"])).collect();
     assert_eq!(
         ids,

@@ -425,7 +425,9 @@ impl CompileSession {
         profile: contract_lower::Profile,
         target: Option<&str>,
     ) -> Result<Advised, Vec<PreflightDiagnostic>> {
-        self.with_cx(|cx| crate::build_advice::compile_in(cx, path, true, profile, Some(target)))
+        self.with_cx(|cx| {
+            crate::build_advice::compile_in(cx, path, true, profile, Some(target), false)
+        })
     }
 
     /// Build the source graph for `path` inside this session.

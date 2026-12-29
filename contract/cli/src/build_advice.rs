@@ -38,7 +38,8 @@ pub fn compile_path_advised(
     profile: contract_lower::Profile,
 ) -> Advised {
     let mut cx = crate::cx::CompileCx::empty();
-    compile_in(&mut cx, path, mapped, profile, None).expect("advice has no admission diagnostics")
+    compile_in(&mut cx, path, mapped, profile, None, false)
+        .expect("advice has no admission diagnostics")
 }
 
 /// Run offline package preflight on the same source graph the build compiles.
@@ -48,7 +49,7 @@ pub fn compile_path_for_build(
     target: Option<&str>,
 ) -> Result<Advised, Vec<PreflightDiagnostic>> {
     let mut cx = crate::cx::CompileCx::empty();
-    compile_in(&mut cx, path, true, profile, Some(target))
+    compile_in(&mut cx, path, true, profile, Some(target), false)
 }
 
 pub(crate) fn compile_in(
@@ -57,6 +58,7 @@ pub(crate) fn compile_in(
     mapped: bool,
     profile: contract_lower::Profile,
     publication: Option<Option<&str>>,
+    errors_only: bool,
 ) -> Result<Advised, Vec<PreflightDiagnostic>> {
     let mut refused = sources::Refused::default();
     let loaded = match app_root(path) {
@@ -110,13 +112,17 @@ pub(crate) fn compile_in(
     } else if refused.errors.is_empty() {
         (
             surface_advice(&root, &file, &sources),
-            clock_advice(&file, &sources),
+            if errors_only {
+                Vec::new()
+            } else {
+                clock_advice(&file, &sources)
+            },
         )
     } else {
         (Err(refused.errors.clone()), Vec::new())
     };
     let mut warnings = Vec::new();
-    if profile == contract_lower::Profile::Terminal && !collection {
+    if !errors_only && profile == contract_lower::Profile::Terminal && !collection {
         let unadmitted = crate::terminal::check(&file).err().unwrap_or_default();
         warnings.extend(unadmitted.into_iter().map(|e| CompileError {
             pass: "warning",
@@ -139,7 +145,7 @@ pub(crate) fn compile_in(
             contract_lower::ComponentTier::Frames,
             publication.flatten(),
         ),
-        Some(&mut warnings),
+        (!errors_only).then_some(&mut warnings),
         &mut refused,
     )
     .and_then(|(lowered, map)| match lowered {

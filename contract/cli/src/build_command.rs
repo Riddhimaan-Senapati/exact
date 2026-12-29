@@ -430,7 +430,16 @@ fn build(session: &mut crate::CompileSession, options: &Options) -> ExitCode {
     } = options;
     // A game's surface arguments are checked apart: against a declaration older than the
     // game's Rust they are warnings, never hiding the compile's own refusals.
-    let advised = match session.compile_path_for_build(Path::new(input), profile, target) {
+    let advised = match session.with_cx(|cx| {
+        crate::build_advice::compile_in(
+            cx,
+            Path::new(input),
+            true,
+            profile,
+            Some(target),
+            errors_only,
+        )
+    }) {
         Ok(advised) => advised,
         Err(errors) => return report_preflight(&errors, json),
     };
@@ -479,7 +488,7 @@ fn build(session: &mut crate::CompileSession, options: &Options) -> ExitCode {
     }
     // Under `--json` the advice above joins the array's warnings: stdout is
     // one JSON value and stderr stays empty.
-    if json {
+    if json && !errors_only {
         let stale = surfaces.as_ref().ok().filter(|s| s.newer.is_some());
         warnings.extend(
             clocks
@@ -490,9 +499,6 @@ fn build(session: &mut crate::CompileSession, options: &Options) -> ExitCode {
                     ..e
                 }),
         );
-    }
-    if errors_only {
-        warnings.clear();
     }
     let (mut plan, map) = match compiled {
         Ok(_) if !refused.is_empty() => {
