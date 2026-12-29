@@ -5,7 +5,10 @@ const mount=root.nodeType===1?root:null;
 /*menus{*/const automatic=p=>p?.role==='menu'&&p.popover==='auto';
 const opens=n=>n?.commandForElement?/^(show|toggle)-popover$/i.test(n.command)&&n.commandForElement:
     n?.popoverTargetAction!=='hide'&&n?.popoverTargetElement;
-let opened,last;/*}else{*//*}menus*/
+let pending,opened,last;
+root.addEventListener('beforetoggle',({target:p,newState})=>{
+    if(newState==='open'&&automatic(p))pending=p;
+},true);/*}else{*//*}menus*/
 /*widgets{*/
 const supplied=p=>p.hasAttribute('data-exact-arrows');
 const widgets='button,a[href],summary,input[type=checkbox],[data-exact-press]:not([aria-hidden=true])';
@@ -103,7 +106,7 @@ function update(p){
 }
 root.addEventListener('focusin',e=>{
     /*menus{*/if(last===opened)last=null;
-    opened=null;
+    pending=opened=null;
     /*}else{*//*}menus*/const p=group(focused=e.target);
     /*grid{*/moved(p,focused)||/*}else{*//*}grid*/update(p);
 });
@@ -142,8 +145,11 @@ new MutationObserver(records=>{
     'role','disabled','aria-disabled','aria-selected',/*panels{*/'aria-controls','id'/*}else{*/'aria-checked'/*}panels*/,'inert','open','hidden','tabindex',/*grid{*/'aria-colindex','colspan',/*}else{*//*}grid*/'style','class']});
 root.addEventListener('toggle',({target:p,newState})=>{
     /*menus{*/if(p===opened)opened=null;
-    if(newState==='open'&&automatic(p))return p.addEventListener('toggle',({source})=>{
-        if(!source||doc.activeElement===source||document.activeElement===document.body)opened=p;
+    if(newState==='open'&&automatic(p))return p.addEventListener('toggle',()=>{
+        if(p===pending){
+            pending=null;
+            opened=p;
+        }
         scan(p,update);
     },{once:true});
     if(p===last)last=null;/*}else{*//*}menus*/

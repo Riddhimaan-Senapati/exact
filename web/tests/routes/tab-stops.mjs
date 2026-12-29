@@ -286,7 +286,9 @@ const recovery = {
     await p.evaluate(items(false));
     assert.equal(await active(p),'Bold','a late menu leaves focus on a second opener');
     await stop(p,'menu','open');
-    await opens('ArrowUp',`${menu}.ontoggle=()=>{${menu}.ontoggle=null;${node('Bold')}.focus()}`);
+    await opens('ArrowUp',`
+      ${node('before')}.addEventListener('click',e=>{e.preventDefault();${menu}.showPopover()},{once:true});
+      ${menu}.ontoggle=()=>{${menu}.ontoggle=null;${node('Bold')}.focus()}`);
     assert.equal(await active(p),'Bold','the toggle action focused a second opener');
     const adds=(id,where)=>`${menu}.ontoggle=()=>{
       ${menu}.ontoggle=null;
