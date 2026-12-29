@@ -577,7 +577,7 @@ impl<T: Clone> Directory<T> {
     }
 
     pub fn remove(&mut self, key: u64) {
-        fn erase<T: Clone>(node: &mut Rc<Node<T>>, key: u64) -> bool {
+        fn erase<T: Clone>(node: &mut Rc<Node<T>>, key: u64, mut checked: bool) -> bool {
             match node.as_ref() {
                 Node::Entry(k, _) => *k == key,
                 Node::Bits(prefix, mask, _) => {
@@ -621,15 +621,26 @@ impl<T: Clone> Directory<T> {
                     children,
                 } => {
                     let bit = 1u16 << nibble(key, *shift);
-                    if prefix_of(key, *shift) != *prefix || *mask & bit == 0 {
+                    if !checked && (prefix_of(key, *shift) != *prefix || *mask & bit == 0) {
                         return false;
                     }
                     let idx = child_index(*mask, bit);
-                    if Rc::strong_count(node) > 1 && get_in(&children[idx], key).is_none() {
+                    if children.len() == 2
+                        && matches!(children[idx].as_ref(), Node::Entry(k, _) if *k == key)
+                    {
+                        *node = children[1 - idx].clone();
                         return false;
                     }
+                    // Copying a branch shares every child. Confirm the key once
+                    // before copying the first shared branch on its path.
+                    if !checked && Rc::strong_count(node) > 1 {
+                        if get_in(&children[idx], key).is_none() {
+                            return false;
+                        }
+                        checked = true;
+                    }
                     let (mask, children) = branch_mut(node);
-                    if erase(&mut children[idx], key) {
+                    if erase(&mut children[idx], key, checked) {
                         *mask &= !bit;
                         children.remove(idx);
                         if children.len() == 1 {
@@ -642,7 +653,7 @@ impl<T: Clone> Directory<T> {
                 }
             }
         }
-        if self.0.as_mut().is_some_and(|n| erase(n, key)) {
+        if self.0.as_mut().is_some_and(|n| erase(n, key, false)) {
             self.0 = None;
         }
     }
