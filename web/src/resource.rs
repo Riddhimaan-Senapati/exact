@@ -284,6 +284,7 @@ impl<'a> NodeContext<'a> {
         let implicit_button = editable_button || shape.is_some() && tag == "button";
         let (mut attrs, mut text, mut press, mut inert) =
             (vec![], None, "null".to_string(), String::new());
+        let mut offsets = false;
         part.live(plan, id, &mut attrs);
         let role = props::direct(plan, id, PropId::AccessibilityRole);
         crate::projection::nodes::input_attributes(plan, node_id, tag, role, |name, value| {
@@ -692,6 +693,7 @@ impl<'a> NodeContext<'a> {
                             plan, node_site, prop, b.expr, &value, tag, namespace, scope, census,
                             keep,
                         )?;
+                        offsets |= props::bound_offset(&b);
                         if tag == "img" && prop == PropId::Loading {
                             attrs.insert(0, expr);
                         } else {
@@ -1145,6 +1147,7 @@ impl<'a> NodeContext<'a> {
                 .map(|kind| events::node_field(plan, node_id, kind))
                 .unwrap_or_default();
             let mut fields = range_rows::fields(census, scope, id, level, &attrs);
+            fields.push_if(offsets, ",offsets:1");
             fields.push_str(&plan.facts.motion.exit_row(
                 plan,
                 scope,

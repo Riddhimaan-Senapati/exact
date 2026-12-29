@@ -156,7 +156,9 @@ test('world and platform observations stay mounted alongside a declared fetch', 
 }, 30000);
 
 test('a new smooth scroller starts at its declared offsets, and later offsets slide together', async () => {
-  await publications(fixture('smooth-offset'), {}, async (page, url) => {
+  // At 48 nodes the release patch can skip rows without handlers on first load.
+  const source = fixture('smooth-offset') + '      text "Pad"\n'.repeat(48);
+  await publications(source, {}, async (page, url) => {
     page.setDefaultTimeout(5000);
     await page.goto(url);
     const press = id => page.evaluate(async id => {
@@ -166,6 +168,7 @@ test('a new smooth scroller starts at its declared offsets, and later offsets sl
       return [scrollLeft, scrollTop];
     }, id);
     const before = await page.getByTestId('pager').elementHandle();
+    expect(await before.evaluate(node => [node.scrollLeft, node.scrollTop])).toEqual([400, 300]);
     expect(await press('grow')).toEqual([400, 300]);
     expect(await before.evaluate(node => node.isConnected)).toBe(false);
     const [left, top] = await press('move');
