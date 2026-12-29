@@ -361,6 +361,98 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
     value
 }
 
+pub(super) struct Sibling {
+    pub index: usize,
+    pub fragment: FragmentId,
+    pub top: U,
+}
+
+impl Cutter<'_, '_> {
+    /// Resolve adjoining break properties once, even when the preceding
+    /// block leaves a static position in the new column (CSS Break 3 §3.1).
+    /// Return the start margin that stays with the next child.
+    pub(super) fn between_siblings(
+        &mut self,
+        parent: &Fragment,
+        (id, fit, holds_content): (FragmentId, U, bool),
+        next: Sibling,
+        avoid: bool,
+        measuring: bool,
+    ) -> Result<U, LayoutRefusal> {
+        let ctx = self.ctx;
+        let child = ctx.arena.borrow(next.fragment);
+        let style = ctx.tree.style(child.node);
+        let float = style.float != FloatSide::None;
+        let at = Break {
+            owner: parent.node,
+            ordinal: next.index as u32,
+            forced: false,
+        };
+        let before = edge_break(ctx, id, 1);
+        let after = if float {
+            ColumnBreak::Auto
+        } else {
+            edge_break(ctx, next.fragment, 0)
+        };
+        let shared = self
+            .candidates
+            .last_mut()
+            .filter(|c| !float && c.at.leaves_static_position() && c.fit == fit);
+        let forced =
+            shared.is_some() || before == ColumnBreak::Force || after == ColumnBreak::Force;
+        let mut leading = (next.top - self.run_start).min(Z);
+        if forced {
+            let (kept, minimum) = following_margin(ctx, parent, next.fragment)?.after_break(
+                next.top - fit,
+                fit - self.run_start,
+                self.tallest,
+                (!measuring).then_some(self.end - self.start),
+            );
+            self.tallest = self.tallest.max(minimum);
+            self.run_start = next.top - kept;
+            leading = kept;
+            if (!measuring || float || style.size_containment().is_none())
+                && monolithic(ctx.tree, child.node)
+            {
+                self.tallest = self.tallest.max(kept + child.size.height);
+            }
+            if let Some(cut) = shared {
+                cut.pos = self.run_start;
+            } else {
+                self.push(
+                    Candidate {
+                        pos: self.run_start,
+                        fit,
+                        appeal: PERFECT,
+                        forced,
+                        at: Break { forced, ..at },
+                    },
+                    holds_content,
+                );
+            }
+        }
+        if !float && (!forced || leading > Z) {
+            let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
+            // A negative margin can lift the next box above the preceding one.
+            self.push(
+                Candidate {
+                    pos: if forced { next.top } else { next.top.max(fit) },
+                    fit,
+                    appeal: if avoided && !forced {
+                        VIOLATES_AVOID
+                    } else {
+                        PERFECT
+                    },
+                    forced: false,
+                    at,
+                },
+                holds_content,
+            );
+        }
+        Ok(leading)
+    }
+}
+
 /// A break at an empty child can discard the positive margin that
 /// collapsed through it. Negative margins still lift the whole block.
 pub(super) struct FollowingMargin {

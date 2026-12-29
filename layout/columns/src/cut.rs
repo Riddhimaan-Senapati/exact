@@ -180,6 +180,8 @@ struct Cutter<'a, 'b> {
     /// between the two.
     after: Option<Break>,
     started: bool,
+    /// An empty continuation shares its break with the next in-flow sibling.
+    resume_static: bool,
     /// The content's top-level children this cut may take: the run between
     /// two column spanners.
     segment: std::ops::Range<usize>,
@@ -271,6 +273,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             nested: false,
             after,
             started: after.is_none(),
+            resume_static: false,
         }
     }
 
@@ -614,12 +617,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
             let enclosing = attached.filter(|_| !float);
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
             let mut leading = (child_top - self.run_start).min(Z);
-            let at = Break {
-                owner: frag.node,
-                ordinal: index as u32,
-                forced: false,
-            };
-            if resumes && !float && self.after.is_some_and(|b| b.forced) {
+            if !float
+                && (std::mem::take(&mut self.resume_static)
+                    || resumes && self.after.is_some_and(|b| b.forced))
+            {
                 // If the margin fills the column, an empty first child
                 // leaves no content before the next unforced break.
                 if child_top >= self.end {
@@ -636,74 +637,26 @@ impl<'a, 'b> Cutter<'a, 'b> {
                         fit: self.start,
                         appeal: LAST_RESORT,
                         forced: false,
-                        at,
+                        at: Break {
+                            owner: frag.node,
+                            ordinal: index as u32,
+                            forced: false,
+                        },
                     },
                     false,
                 );
-            } else if let Some((id, fit, holds_content)) = previous {
-                // The last in-flow margin can collapse out of the block
-                // that broke. Only the following margin survives the cut.
-                if let Some(cut) = self
-                    .candidates
-                    .last_mut()
-                    .filter(|cut| !float && cut.at.leaves_static_position() && cut.fit == fit)
-                {
-                    cut.pos = child_top - following_margin(ctx, frag, c.fragment)?.full;
-                    self.run_start = cut.pos;
-                }
-                let before = edge_break(ctx, id, 1);
-                let after = if float {
-                    ColumnBreak::Auto
-                } else {
-                    edge_break(ctx, c.fragment, 0)
-                };
-                let forced = before == ColumnBreak::Force || after == ColumnBreak::Force;
-                let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
-                if forced {
-                    let (kept, minimum) = following_margin(ctx, frag, c.fragment)?.after_break(
-                        child_top - fit,
-                        fit - self.run_start,
-                        self.tallest,
-                        attached.is_none().then_some(self.end - self.start),
-                    );
-                    self.tallest = self.tallest.max(minimum);
-                    let pos = child_top - kept;
-                    self.run_start = pos;
-                    leading = kept;
-                    if !keeps_edges && monolithic(ctx.tree, child.node) {
-                        self.tallest = self.tallest.max(kept + child.size.height);
-                    }
-                    let candidate = Candidate {
-                        pos,
-                        fit,
-                        appeal: PERFECT,
-                        forced,
-                        at: Break { forced, ..at },
-                    };
-                    self.push(candidate, holds_content);
-                }
-                if !float && (!forced || leading > Z) {
-                    // A negative margin lifts the box above the content
-                    // before it: the next column starts where that ends.
-                    self.push(
-                        Candidate {
-                            pos: if forced {
-                                child_top
-                            } else {
-                                child_top.max(fit)
-                            },
-                            fit,
-                            appeal: if avoided && !forced {
-                                VIOLATES_AVOID
-                            } else {
-                                PERFECT
-                            },
-                            forced: false,
-                            at,
-                        },
-                        holds_content,
-                    );
-                }
+            } else if let Some(previous) = previous {
+                leading = self.between_siblings(
+                    frag,
+                    previous,
+                    edges::Sibling {
+                        index,
+                        fragment: c.fragment,
+                        top: child_top,
+                    },
+                    avoid,
+                    attached.is_some(),
+                )?;
             }
             if self.done {
                 return Ok(());
@@ -764,9 +717,13 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 }
             }
             if !float {
-                self.started |= self
+                if let Some(at) = self
                     .after
-                    .is_some_and(|at| at.owner == child.node && at.ordinal == u32::MAX);
+                    .filter(|at| at.owner == child.node && at.ordinal == u32::MAX)
+                {
+                    self.started = true;
+                    self.resume_static = at.forced;
+                }
                 previous = Some((c.fragment, self.fit_end(&child, child_top), self.started));
             } else if let Some(p) = &mut previous {
                 // A forced break before the float is offered once; the next

@@ -671,6 +671,56 @@ fn a_positioned_child_alone_can_follow_a_forced_break() {
 }
 
 #[test]
+fn a_trailing_position_and_the_next_sibling_share_one_break() {
+    for (after, before, margin, nested) in [
+        (false, true, 0, false),
+        (true, false, 10, false),
+        (false, false, 30, false),
+        (true, true, 10, true),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        if after {
+            relative.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        let parent = tree.insert(Some(root), relative);
+        let mut first = block(Some(20.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        let owner = if nested {
+            first.margin[2] = LengthValue::Px(20.);
+            tree.insert(Some(parent), block(None))
+        } else {
+            parent
+        };
+        tree.insert(Some(owner), first);
+        let mut absolute = block(Some(10.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(10.);
+        let child = tree.insert(Some(parent), absolute);
+        let mut next = block(Some(20.));
+        if before {
+            next.column_style_mut().breaks[0] = ColumnBreak::Force;
+        }
+        if margin > 0 {
+            next.size_containment_mut();
+            next.margin[0] = LengthValue::Px(margin as f32);
+        }
+        let sibling = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), (20 + margin) * 64);
+        assert_eq!(geometry(&job, id, child), [(0, w, 0, 10 * 64, 10 * 64)]);
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, w, margin * 64, w, 20 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_collapsed_margin_precedes_the_trailing_static_position() {
     for (count, before, after, row, slice) in
         [(4, 8, 0, 20, 20), (4, -5, 4, 20, 20), (2, 8, 4, 18, 6)]
