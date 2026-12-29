@@ -860,7 +860,8 @@ pub(crate) fn script(
             && !census.split_regions
             && !census.region_template
             && !crate::expr::Helper::ListSteps.needed(plan)
-            && !roots.is_empty()
+            // Spread the fixed script cost over several root derives.
+            && roots.len() >= 8
             // Full entries must use the same helpers as their split equivalents.
             && if plan.facts.route_options.client_shell {
                 !crate::regions::data_split::shell_blockers(plan).is_empty()
