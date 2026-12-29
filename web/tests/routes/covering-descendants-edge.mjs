@@ -286,7 +286,7 @@ export function coveringDescendantEdgeTests({
     const state = () => page.evaluate(`(() => {
       const strip = ${strip};
       const pane = strip.closest('[data-route-top=true]:not([role=tabpanel])');
-      return { left: strip.scrollLeft, opacity: getComputedStyle(pane).opacity };
+      return { left: strip.scrollLeft, opacity: getComputedStyle(pane).opacity, inert: pane.inert };
     })()`);
     await page.evaluate(`document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}))`);
     await page.evaluate(`${node('field')}.focus()`);
@@ -294,12 +294,12 @@ export function coveringDescendantEdgeTests({
     const { left } = await state();
     assert.ok(left > 0, `${label} resizing leaves the last button offscreen until scrolled`);
     assert.ok((await clickCenter(page, node('last'))).inside);
-    assert.deepEqual(await state(), { left, opacity: '1' },
+    assert.deepEqual(await state(), { left, opacity: '1', inert: true },
       `${label} blur and disabling the pane keep the strip in place`);
     assert.equal(await page.evaluate(`${node('detail-hits')}.textContent`), '3', `${label} both blur and click ran`);
-    for (const [opacity, change] of [['1', 'releasing the pane'], ['0.5', 'disabling it again with a new style']]) {
+    for (const [opacity, inert, change] of [['1', false, 'releasing the pane'], ['0.5', true, 'disabling it again with a new style']]) {
       assert.ok((await clickCenter(page, node('home-btn'))).inside);
-      assert.deepEqual(await state(), { left, opacity }, `${label} ${change} keeps the strip in place`);
+      assert.deepEqual(await state(), { left, opacity, inert }, `${label} ${change} keeps the strip in place`);
     }
   }
 
