@@ -182,6 +182,8 @@ struct View<'a> {
 
 type Rows = Vec<(u32, String)>;
 
+type ActionKey = (exact_plan::ActionsId, exact_plan::EventKind, bool);
+
 struct NodeContext<'a> {
     view: View<'a>,
     ink_reach: &'a [mode::Ink],
@@ -189,6 +191,7 @@ struct NodeContext<'a> {
     outlet: &'a str,
     outlet_literal: Option<&'a str>,
     document_root: bool,
+    last_body: Option<(ActionKey, String)>,
 }
 
 enum Content {
@@ -198,7 +201,7 @@ enum Content {
 
 impl<'a> NodeContext<'a> {
     fn project(
-        &self,
+        &mut self,
         census: &mut Census,
         id: usize,
         node: exact_plan::NodesRow,
@@ -215,6 +218,7 @@ impl<'a> NodeContext<'a> {
             outlet,
             outlet_literal,
             document_root,
+            ..
         } = *self;
         let View {
             plan, scope, split, ..
@@ -857,8 +861,30 @@ impl<'a> NodeContext<'a> {
             let mut action_scope = scope.clone();
             action_scope.gesture = matches!(h.event, EventKind::Press | EventKind::Submit)
                 && !crate::control::gesture_values::slots(plan).is_empty();
-            let (mut body, captures_row) =
-                crate::commands::handler_body(plan, census, &action_scope, id, node_id, &site);
+            // Siblings share a lexical scope. Browser commands can depend on
+            // the node and bound arguments. Refusals belong to each site.
+            let key = (
+                h.action,
+                plan.handlers[id.0 as usize].event,
+                action_scope.gesture,
+            );
+            let (mut body, captures_row) = match &self.last_body {
+                Some((old, body)) if *old == key => (body.clone(), false),
+                _ => {
+                    let (body, row) = crate::commands::handler_body(
+                        plan,
+                        census,
+                        &action_scope,
+                        id,
+                        node_id,
+                        &site,
+                    );
+                    if !crate::commands::browser(plan) && census.refusals.is_empty() {
+                        self.last_body = Some((key, body.clone()));
+                    }
+                    (body, row)
+                }
+            };
             let routed_input =
                 scope.instances && plan.facts.route_inputs.contains(&(id.0 as usize));
             // A lowered input runs as a press. Its action still takes the control's value.

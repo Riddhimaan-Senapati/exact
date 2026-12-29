@@ -138,13 +138,14 @@ fn nodes(
     let outlet_literal = outlet_code.and_then(|code| split::literal_value(plan, code));
     let outlet = outlet_code.map_or(Ok(String::new()), |code| expr(plan, code))?;
     let document_root = crate::mode::dom_parent(plan, parent, arm).is_none();
-    let context = NodeContext {
+    let mut context = NodeContext {
         view,
         ink_reach,
         ink,
         outlet: &outlet,
         outlet_literal,
         document_root,
+        last_body: None,
     };
     for (id, node) in plan.nodes_at(parent, arm) {
         let part = grouped::part(plan, id);

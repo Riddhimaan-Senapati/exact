@@ -39,6 +39,8 @@ fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
   state label = ""
   action pick(row: number, event: MouseEvent):
     label = `Press v or k to change rows. Selected ${row} with ${event.detail} clicks.`
+  action reset:
+    label = "Cleared the choice"
   view:
     main:
       text label
@@ -46,9 +48,11 @@ fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
         column:
           button "Pick" press=pick(i)
           button "Next" press=pick(i + 1)
+          button "Reset" press=reset
 "#;
     let page = document(&app(source), false);
     assert_eq!(page.matches("Press v or k").count(), 1);
+    assert!(page.contains("Cleared the choice"));
     assert_eq!(page.matches("(e,p0);})(").count(), 2);
 
     let single = source.split_once("          button \"Next\"").unwrap().0;
