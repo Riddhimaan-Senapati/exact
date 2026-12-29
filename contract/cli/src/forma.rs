@@ -216,8 +216,9 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     if verb == "check" || json {
+        // The author's information, never a refusal (LLP 1121 D3).
         for w in &folding.warnings {
-            eprintln!("{}:{w}", path.display());
+            eprintln!("{}", contract::forma_params::located(w, &app, &path));
         }
     }
     match (verb, rest) {
@@ -408,7 +409,7 @@ pub(crate) fn design(input: &Path) -> Option<PathBuf> {
 
 /// Each token's value in the tuple `modes` names (`axis=value`, by commas or
 /// spaces, each axis once; the rest at their defaults), as the plan carries
-/// it.
+/// it; with `json`, one object keyed by name, a value's parts beside its text.
 fn eval(folding: &exact_forma::Folding, modes: &str, json: bool) -> ExitCode {
     let mut pins = Vec::new();
     for pin in modes.split([',', ' ']).filter(|p| !p.is_empty()) {
