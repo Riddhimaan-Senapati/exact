@@ -6,13 +6,15 @@ for(const k of removed)paths.add(path(k));
 function prune(a){
 const b=scopeNew();
 let changed=false;
-/*locals{*/if(a.locals)for(const k of a.locals)if(locals.has(k)||within(owner(k),paths))changed=true;else(b.locals??=new Set()).add(k);
-/*}else{*//*}locals*/if(a.entries)for(const k of a.entries)if(within(/*locals{*/path(path(k)),cache/*}else{*/path(k.slice(2)),paths/*}locals*/))changed=true;else(b.entries??=new Set()).add(k);
+for(const i of kinds)if(a[i])for(const k of a[i]){
+  if(/*locals{*/i==='locals'?locals.has(k)||within(owner(k),paths):within(path(k),cache)/*}else{*/within(path(k),paths)/*}locals*/)changed=true;
+  else(b[i]??=new Set()).add(k);
+}
 if(a.children)for(const [id,child]of a.children){
 if(within(path(id),paths)){changed=true;continue;}
 const kept=prune(child);
 (b.children??=new Map()).set(id,kept);
-if(kept!==child){changed=true;/*viewport-members{*/const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});else{b.entries?.delete('b|'+id);if(viewportRegions.has(id)){bindingCache.delete(id);viewportForget(id);}}/*}else{*/if(id.startsWith('n'))b.entries?.delete('b|'+id);else{const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});}/*}viewport-members*/}
+if(kept!==child){changed=true;/*viewport-members{*/const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});else{b.b?.delete(id);if(viewportRegions.has(id)){bindingCache.delete(id);viewportForget(id);}}/*}else{*/if(id.startsWith('n'))b.b?.delete(id);else{const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});}/*}viewport-members*/}
 }
 return changed?b:a;
 }

@@ -1,24 +1,36 @@
 function scopeRetire(old,next){/*fast{*/if(!old){
   function addAll(s){
-    if(s.locals)for(const k of s.locals)scopeRefs.set(k,(scopeRefs.get(k)||0)+1);
-    if(s.entries)for(const k of s.entries)cacheRefs.set(k,(cacheRefs.get(k)||0)+1);
+    for(const i of kinds)if(s[i]){
+      const m=cacheRefs[i];
+      for(const k of s[i])m.set(k,(m.get(k)||0)+1);
+    }
     if(s.children)for(const c of s.children.values())addAll(c);
   }
   if(next)addAll(next);
   return;
-}/*}else{*//*}fast*/const /*locals{*/locals=new Map(),/*}else{*//*}locals*/entries=new Map();
-function diff(a,b,m){
-if(a)for(const k of a)if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
-if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
-}
+}/*}else{*//*}fast*/const delta=counts();
 function walk(a,b){
 if(a===b)return;
-/*locals{*/diff(a?.locals,b?.locals,locals);
-/*}else{*//*}locals*/diff(a?.entries,b?.entries,entries);
+for(const i of kinds){
+  const x=a?.[i],y=b?.[i],m=delta[i];
+  if(x)for(const k of x)if(!y?.has(k))m.set(k,(m.get(k)||0)-1);
+  if(y)for(const k of y)if(!x?.has(k))m.set(k,(m.get(k)||0)+1);
+}
 if(a?.children)for(const [id,s]of a.children)walk(s,b?.children?.get(id));
 if(b?.children)for(const [id,s]of b.children)if(!a?.children?.has(id))walk(null,s);
 }
 /*blur{*/for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}/*}else{*//*}blur*/walk(old,next);
-/*locals{*/for(const [k,n]of locals){const c=(scopeRefs.get(k)||0)+n;if(c)scopeRefs.set(k,c);else{scopeRefs.delete(k);routeLocals.delete(k);}}
-/*}else{*//*}locals*/for(const [k,n]of entries){const c=(cacheRefs.get(k)||0)+n;if(c)cacheRefs.set(k,c);else{cacheRefs.delete(k);/*binding-only{*/bindingCache/*}else{*/(k[0]==='b'?bindingCache:k[0]==='r'?regionCache:deriveCache)/*}binding-only*/.delete(k.slice(2));/*viewport{*/if(k.startsWith('b|viewport-list:'))viewportForget(k.slice(2));/*}else{*//*}viewport*/}}
+for(const i of kinds){
+  const m=cacheRefs[i];
+  for(const [k,n]of delta[i]){
+    const c=(m.get(k)||0)+n;
+    if(c)m.set(k,c);
+    else{
+      m.delete(k);
+      /*locals{*/if(i==='locals'){routeLocals.delete(k);continue;}
+      /*}else{*//*}locals*/(/*binding-only{*/bindingCache/*}else{*/i==='b'?bindingCache:/*derives{*/i==='d'?deriveCache:/*}else{*//*}derives*/regionCache/*}binding-only*/).delete(k);
+      /*viewport{*/if(i==='b'&&k.startsWith('viewport-list:'))viewportForget(k);/*}else{*//*}viewport*/
+    }
+  }
+}
 }

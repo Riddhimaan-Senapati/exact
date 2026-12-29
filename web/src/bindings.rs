@@ -1127,6 +1127,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),
             ),
             ("binding-only", facts.binding_only.get()),
+            ("derives", crate::derive::has_functions(plan)),
             ("viewport", viewport),
             (
                 "viewport-members",
@@ -1136,6 +1137,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
             ("blur", facts.cache_journal.get() && facts.route_blur.get()),
         ],
     );
+    let scopes = crate::control_emission::compact(&scopes);
     match slots {
         Some(slots) => format!("{scopes}let bindingVersions=Array({slots}).fill(0);{instances}"),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),

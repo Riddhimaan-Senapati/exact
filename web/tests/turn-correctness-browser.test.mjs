@@ -94,7 +94,7 @@ test('stateless cache entries are bounded by mounted rows after eightfold distin
 });
 
 test('unreleased cache entries fail the same mounted-row bound',async()=>{
- const rows=[];for(const n of [8,64])rows.push(await page('lifetime',e=>churn(e,n),s=>cacheProbe(once(s,'.delete(k.slice(2));',';'))));
+ const rows=[];for(const n of [8,64])rows.push(await page('lifetime',e=>churn(e,n),s=>cacheProbe(once(s,').delete(k);',');'))));
  expect(lifetimeFailures(rows).length).toBe(2);console.info('TURN_SEED_REFUSED=unreleased stateless cache entries');
 });
 
@@ -964,7 +964,7 @@ function countUnowned(source){
  const owner=source.includes('$c.acceptedScope')?'$c.':'';
  return once(source,'function cacheRefuse(){',`
   window.unowned=()=>[${owner}bindingCache,${owner}regionCache].map((cache,i)=>
-   [...cache.keys()].filter(key=>!cacheRefs.has((i?'r|':'b|')+key)).length);
+   [...cache.keys()].filter(key=>!${owner}cacheRefs[i?'r':'b'].has(key)).length);
   function cacheRefuse(){`);
 }
 async function popOnBlur(evaluate){
@@ -1396,7 +1396,7 @@ test('covered retirement invalidates cached enclosing rows before equal reinsert
 });
 
 test('retaining a cached ancestor fails the same covered reinsertion check',async()=>{
- expect(await coveredModes('covered-nested',s=>once(s,"b.entries?.delete('b|'+id);",'void 0;'))).toEqual([['edited0','edited1'],['edited0','edited1']]);
+ expect(await coveredModes('covered-nested',s=>once(s,"b.b?.delete(id);",'void 0;'))).toEqual([['edited0','edited1'],['edited0','edited1']]);
 });
 
 });

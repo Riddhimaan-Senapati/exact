@@ -16,6 +16,11 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
+pub(crate) fn has_functions(plan: &Plan) -> bool {
+    !plan.facts.derive_functions.borrow().is_empty()
+        || (plan.facts.tx_split && !plan.derives.is_empty())
+}
+
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
     select(
         include_str!("derive.js"),

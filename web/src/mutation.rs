@@ -831,8 +831,7 @@ pub(crate) fn script(
             ),
         )?;
     }
-    let has_derives = !plan.facts.derive_functions.borrow().is_empty()
-        || (plan.facts.tx_split && !plan.derives.is_empty());
+    let has_derives = crate::derive::has_functions(plan);
     // A derive can run before the transaction body. Define its helpers beside it.
     // The first values and guards run before that body, so they need it with the first definitions.
     let equality = pick(

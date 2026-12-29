@@ -9,12 +9,12 @@ fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let runtime = scope_runtime(&Plan::new(&compiled), "", None);
     let checks = r#"
 const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';
-const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling]),
+const scope={b:new Set(['n0|'+nested]),r:new Set(['1|'+sibling]),
              children:new Map([['n1|'+gone,{}],['n2|'+sibling,{}]])};
 sets=0;
 const kept=scopePrune(scope,['p|'+gone]);
 if(sets!==2)throw Error('expected one path set and one retained entry set, got '+sets);
-if(kept.entries.size!==1||!kept.entries.has('r|1|'+sibling))throw Error('wrong entries');
+if(kept.b||kept.r.size!==1||!kept.r.has('1|'+sibling))throw Error('wrong entries');
 if(kept.children.size!==1||!kept.children.has('n2|'+sibling))throw Error('wrong children');
 "#;
     crate::tests::run_js(&format!(
@@ -33,7 +33,7 @@ fn seeded_scopes_allocate_only_for_the_first_owner_of_each_kind() {
 let sets=0,maps=0;
 class Set extends globalThis.Set { constructor(...args){ super(...args); sets++; } }
 class Map extends globalThis.Map { constructor(...args){ super(...args); maps++; } }
-const routeDepth=[1],read=()=>[0],bindingCache=new Map([['row',1]]);
+const routeDepth=[1],read=()=>[0],bindingCache=new Map([['row',1]]),regionCache=new Map(bindingCache);
 function check(s,m) {
   if(sets!==s||maps!==m)throw Error('scope collections: '+sets+' sets, '+maps+' maps');
 }
@@ -52,14 +52,16 @@ for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
   routeLocal(0,'[[0,1]]');
 });
 check(4,1);
+scopeUse('r','row');
+if(!routeSeen.r.has('row'))throw Error('missing original region key');
 const first=routeSeen;
 scopeRetire(null,first);
 routeSeen=scopeNew();
 scopeKeep('child0',first.children.get('child0'));
 scopeRetire(first,routeSeen);
-if(routeLocals.size!==1||bindingCache.size!==1)throw Error('lost shared owner');
+if(regionCache.size||routeLocals.size!==1||bindingCache.size!==1)throw Error('lost shared owner');
 scopeRetire(routeSeen,empty);
-if(routeLocals.size||bindingCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
+if(routeLocals.size||bindingCache.size||Object.values(cacheRefs).some(m=>m.size))throw Error('leaked owner');
 "#;
     for fast in [false, true] {
         plan.facts.release_single_session = fast;

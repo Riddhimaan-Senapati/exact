@@ -97,8 +97,8 @@ test('Waves 0-2 & Cold-Dormant Wake-Up, fast /order hydration, zero SSR destruct
 
     // `/order` has reactive rows and tabs but no local state to retire.
     expect(extractBootModule(orderHtml, dir), '/order keeps multi-entry importmap (eager 0-RTT inline)').toBeNull();
-    expect(orderJs.includes('function scopeRetire(old,next){const entries='), '/order retires cache entries').toBe(true);
-    expect(orderJs.includes('scopeRefs'), '/order omits local reference counts').toBe(false);
+    expect(orderJs.includes('function scopeRetire(old,next){const delta='), '/order retires cache entries').toBe(true);
+    expect(orderJs.includes('locals:new Map()'), '/order omits local reference counts').toBe(false);
     expect(orderJs.includes('JSON.parse(parentKey'), '/order eliminates JSON.parse in nested each keys').toBe(false);
 
     for (const [label, html, js] of [
