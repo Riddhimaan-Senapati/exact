@@ -419,19 +419,21 @@ impl<'a, 'b> Cutter<'a, 'b> {
     /// Gathers the break points of a box at `top` in document order, until
     /// the first whose content does not fit. During balancing, `attached`
     /// carries the enclosing block's start and end lengths that stay with
-    /// this box. `None` disables that accounting.
+    /// this box. `None` disables that accounting. `fits_end` means the
+    /// box and its enclosing blocks can finish in this column.
     fn scan(
         &mut self,
         frag: &Fragment,
         top: U,
         avoid: bool,
         attached: Option<[U; 2]>,
+        fits_end: bool,
     ) -> Result<(), LayoutRefusal> {
         if self.depth >= MAX_DEPTH {
             return Err(refuse("boxes nested deeper than a cut visits"));
         }
         self.depth += 1;
-        let result = self.scan_box(frag, top, avoid, attached);
+        let result = self.scan_box(frag, top, avoid, attached, fits_end);
         self.depth -= 1;
         result
     }
@@ -521,6 +523,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         top: U,
         avoid: bool,
         attached: Option<[U; 2]>,
+        fits_end: bool,
     ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         if let Some(lines) = frag.lines {
@@ -717,7 +720,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     self.tallest = self.tallest.max(child.size.height);
                 }
                 let avoid = avoid || style.column_style().avoid_inside;
-                self.scan(&child, child_top, avoid, kept)?;
+                let fits = fits_end
+                    && child_bottom <= self.end
+                    && (frag.node == ctx.node || child_bottom <= bottom(frag, top));
+                self.scan(&child, child_top, avoid, kept, fits)?;
                 if self.done {
                     return Ok(());
                 }
@@ -740,7 +746,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
         }
         if let Some((id, fit, holds_content)) = previous {
-            if edges::trailing_position(ctx, frag.node)
+            let end = bottom(frag, top);
+            if edges::trailing_position(ctx, frag.node, fits_end && fit <= end)
                 && edge_break(ctx, id, 1) == ColumnBreak::Force
             {
                 self.push(
@@ -757,6 +764,18 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     },
                     holds_content,
                 );
+            }
+            // Include the completed block's end edge, even when the
+            // static position belongs to its last descendant.
+            if frag.node != ctx.node && end <= self.end {
+                if let Some(cut) = self
+                    .candidates
+                    .last_mut()
+                    .filter(|c| c.at.leaves_static_position() && c.fit == fit)
+                {
+                    cut.pos = end;
+                    cut.fit = end;
+                }
             }
         }
         self.block_end(frag, top, content_end, avoid);
@@ -776,7 +795,7 @@ pub fn balance_floor(
 ) -> Result<U, LayoutRefusal> {
     let mut cutter = Cutter::new(ctx, segment, (row_start, U::MAX), None, 0);
     cutter.tallest = share;
-    cutter.scan(content, Z, false, Some([Z - row_start, Z]))?;
+    cutter.scan(content, Z, false, Some([Z - row_start, Z]), true)?;
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));
     }
@@ -876,7 +895,7 @@ pub fn column_in(
     );
     let band = block.map(|b| b.band(ctx, resume, limit));
     cutter.band = band;
-    cutter.scan(content, Z, false, None)?;
+    cutter.scan(content, Z, false, None, true)?;
     // A negative margin can lift this column above a finished sibling.
     // Use the same first child for fitting and placement, including floats.
     let first = resume.first_child(ctx, content).unwrap_or(0);

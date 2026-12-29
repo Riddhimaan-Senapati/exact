@@ -249,9 +249,9 @@ pub(super) fn attached_end(
 }
 
 /// A final absolute child keeps a place after a forced break even
-/// when its fragment lives on an ancestor. A definite height or
-/// trailing space can leave more than an empty continuation.
-pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey) -> bool {
+/// when its fragment lives on an ancestor. A block with a definite
+/// height or an end decoration must finish before its tail can be empty.
+pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
     let tree = ctx.tree;
     if node == ctx.node {
         return false;
@@ -278,11 +278,10 @@ pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey) -> bool {
         let s = tree.style(current);
         if s.display != Display::Contents
             && (s.display != Display::Block
-                || !s.size[1].is_auto()
                 || !s.min_size[1].is_auto()
                 || !s.max_size[1].is_auto()
-                || !s.padding[2].is_zero_px()
-                || s.border.bottom != Z)
+                || !fits_end
+                    && (!s.size[1].is_auto() || !s.padding[2].is_zero_px() || s.border.bottom != Z))
         {
             return false;
         }
@@ -351,7 +350,7 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
             edge.map(|c| c.fragment)
         };
         if let Some(id) = edge {
-            if side == 1 && trailing_position(ctx, node) {
+            if side == 1 && trailing_position(ctx, node, false) {
                 break;
             }
             frag = ctx.arena.borrow(id);

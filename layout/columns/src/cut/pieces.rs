@@ -391,13 +391,9 @@ impl Pieces<'_, '_> {
         } else {
             top.max(self.start)
         };
-        let ends_here =
-            self.stop == Some(bottom) && self.stop_at.is_some_and(Break::leaves_static_position);
-        let piece_bottom = if continues && !ends_here {
-            self.end.max(piece_top)
-        } else {
-            bottom.max(piece_top)
-        };
+        let ends_here = continues
+            && self.stop.is_some_and(|end| end >= bottom)
+            && self.stop_at.is_some_and(Break::leaves_static_position);
         if self.purpose.placing()
             && style.column_style().clone_decorations
             && (continues || open.is_some())
@@ -436,14 +432,21 @@ impl Pieces<'_, '_> {
             baselines = kept;
             records
         });
-        let piece_bottom = self.piece_end(
-            &frag,
-            &children,
-            records.as_deref().unwrap_or_default(),
-            piece_top..piece_bottom,
-            open,
-            continues,
-        )?;
+        let piece_bottom = if ends_here {
+            // Only the static position continues. A negative margin
+            // cannot consume the end decoration of the finished piece.
+            bottom.max(piece_top + frag.padding.bottom + frag.border.bottom)
+        } else {
+            let end = if continues { self.end } else { bottom };
+            self.piece_end(
+                &frag,
+                &children,
+                records.as_deref().unwrap_or_default(),
+                piece_top..end.max(piece_top),
+                open,
+                continues,
+            )?
+        };
         let lines = records.map(|records| {
             // Cutting is outside the bound on a run: a piece's lines are interned whole.
             let (mut lookup, arena) = (LineIntern::of(records), &self.ctx.arena);
@@ -490,9 +493,13 @@ impl Pieces<'_, '_> {
         if index > 0 {
             (border.top, padding.top) = (Z, Z);
         }
-        if band.map_or(continues, |b| {
-            b.exhausted || (continues && piece_bottom < b.border_end)
-        }) {
+        let empty_tail =
+            index > 0 && size.height == Z && self.after.is_some_and(Break::leaves_static_position);
+        if empty_tail
+            || band.map_or(continues && !ends_here, |b| {
+                b.exhausted || (continues && piece_bottom < b.border_end)
+            })
+        {
             (border.bottom, padding.bottom) = (Z, Z);
         }
         if continues {

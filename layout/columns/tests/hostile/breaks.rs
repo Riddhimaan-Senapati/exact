@@ -781,6 +781,21 @@ fn positioned_overflow_after_a_break_belongs_to_the_following_run() {
         assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
         assert_eq!(geometry(&job, id, child), pieces);
         assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 4 * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 5 * 64, w, (height - 5) * 64), (1, w, 0, w, 0)]
+        );
+        let ends: Vec<_> = job
+            .arena()
+            .get(id)
+            .children
+            .iter()
+            .filter_map(|c| {
+                let f = job.arena().get(c.fragment);
+                (f.node == parent).then_some(f.padding.bottom.to_f64())
+            })
+            .collect();
+        assert_eq!(ends, [f64::from(padding), 0.]);
     }
 }
 
