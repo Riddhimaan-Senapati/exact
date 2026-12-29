@@ -296,6 +296,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         now_ms,
         routes,
         split_geometry: (p.router.is_some()).then_some(split_geom),
+        #[cfg(exact_visit_visible)]
+        covered_slot: p.router.and_then(|_| p.covered_slot()),
         run: Some(evaluator),
         columns: links.selected_columns::<SELECT>(),
         derives: vec![None; settled_len],

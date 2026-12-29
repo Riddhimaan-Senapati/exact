@@ -27,7 +27,7 @@ pub(super) fn covered(
     routes: &Routes,
     at: At<'_>,
 ) -> Option<(SlotsId, Value)> {
-    let slot = plan.covered_slot()?;
+    let slot = state.covered_slot?;
     let index = plan.router?.0 as usize;
     let none = BTreeMap::new();
     let changes = match at {
@@ -95,9 +95,9 @@ impl State {
         plan: &Plan,
         changes: &BTreeMap<usize, Value>,
     ) -> Option<(SlotsId, Value)> {
-        let moved = |slot: SlotsId| changes.contains_key(&(slot.0 as usize));
-        let moves = moves(plan, moved);
-        moves.then(|| self.covered(plan, At::Turn(changes)))?
+        self.covered_slot?;
+        moves(plan, |slot| changes.contains_key(&(slot.0 as usize)))
+            .then(|| self.covered(plan, At::Turn(changes)))?
     }
 }
 
@@ -105,11 +105,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
     /// Whether the turn that wrote `written` left the covered visits to [`Self::cover_visits`].
     /// A turn for these alone ends here, since a request that waits for them can ask again.
     pub(super) fn covers_anew(&self, written: &[SlotsId]) -> bool {
-        self.plan
-            .covered_slot()
-            .is_some_and(|slot| written != [slot])
-            && self.state.as_ref().is_some_and(State::covers_late)
-            && (self.pane_requests_changed() || moves(&self.plan, |slot| written.contains(&slot)))
+        self.state.as_ref().is_some_and(|state| {
+            state.covered_slot.is_some_and(|slot| written != [slot])
+                && state.covers_late()
+                && (self.pane_requests_changed()
+                    || moves(&self.plan, |slot| written.contains(&slot)))
+        })
     }
 
     /// Follow a width, or a presentation that a page asked for as its turn ended. The turn before
