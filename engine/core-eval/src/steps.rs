@@ -2,6 +2,7 @@
 use super::*;
 
 /// Decode one validated wire instruction using the format's operand table.
+#[inline]
 pub fn instruction(r: &mut Reader<'_>) -> Result<(Opcode, [u64; 3]), Trap> {
     let pc = r.position();
     let malformed = |_| Trap::Malformed { pc };
