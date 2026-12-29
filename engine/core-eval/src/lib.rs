@@ -1214,6 +1214,7 @@ macro_rules! handlers {
         handlers!($($($local => $step,)+)+ $($read => $load,)+ $($other => $run,)+);
     };
     ($($op:ident => $run:ident),+ $(,)?) => {
+        #[inline]
         fn select(op: Opcode) -> Option<(Handler, &'static str)> {
             match op { $(Opcode::$op => Some((op::$run, concat!("op::", stringify!($run)))),)+ _ => None }
         }
