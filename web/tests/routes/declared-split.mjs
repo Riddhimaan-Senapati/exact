@@ -639,7 +639,10 @@ export function declaredSplitTests({ test, afterAll }) {
     return field;
   }
 
-  regressionTest('split-composition', 900, 'keeps marked text across the first and next detail', async (page, url) => {
+  regressionTest('split-composition', 900, 'keeps marked text across the first and next detail', keepComposition);
+  regressionTest('split-composition-range', 900, 'keeps marked text in a list with viewport groups', keepComposition);
+
+  async function keepComposition(page, url) {
     const input = await page.context().newCDPSession(page);
     const field = await compose(page, url, input);
     const saved = page.getByTestId('saves');
@@ -654,7 +657,7 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal(await saved.textContent(), '0');
     await page.keyboard.press('Tab');
     assert.equal(await saved.textContent(), '1');
-  });
+  }
 
   for (const [reason, variant, start, button, destination, width = 900, folded = false] of [
     ['a sheet', 'split-composition', '/', 'sheet-link', 'sheet'],
