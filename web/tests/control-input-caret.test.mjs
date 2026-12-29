@@ -147,6 +147,15 @@ test('single-line text.js controlPublish preserves caret on focused <input type=
   expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([2, 2, 'forward']);
 });
 
+test('an ASCII selection needs no segmentation even with emoji elsewhere', () => {
+  const intl = { Segmenter: function () { throw Error('unexpected segmentation'); } };
+  const write = new Function('document', 'Intl', `${textareaJs}\nreturn writeTextarea;`)(page, intl);
+  const field = makeControl({ tag: 'textarea', value: '🍏 red pear' });
+  field.setSelectionRange(4, 6, 'backward');
+  write(field, '🍏 green red pear');
+  expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([10, 12, 'backward']);
+});
+
 test('an accent that extends the selection moves the caret past the entire replacement', () => {
   const { controlPublish } = buildTextRepair();
   const field = makeControl({ tag: 'textarea', value: 'cafe menu' });

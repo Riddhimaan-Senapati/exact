@@ -12,7 +12,9 @@ function writeTextarea(n,value){
     b=Math.max(b,end)-end+to;
     a=a<end?b:a-end+to
   }
-  if(Intl.Segmenter){
+  // Two ASCII characters always break apart except for CR followed by LF.
+  const check=p=>p>0&&p<value.length&&(value.charCodeAt(p-1)>127||value.charCodeAt(p)>127||value[p-1]==='\r');
+  if(Intl.Segmenter&&(check(a)||check(b))){
     const chars=new Intl.Segmenter().segment(value);
     for(const p of [a,b]){
       const c=chars.containing(p);
