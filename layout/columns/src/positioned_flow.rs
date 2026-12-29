@@ -96,7 +96,7 @@ impl Columns {
                 while let Some(node) = parent {
                     let display = ctx.tree.style(node).display;
                     if display != Display::Contents {
-                        if display != Display::Block || parents.contains_key(&node) {
+                        if parents.contains_key(&node) {
                             break;
                         }
                         parents.insert(node, None);
@@ -125,13 +125,16 @@ impl Columns {
         }
         for (parent, first) in parents {
             let Some(first) = first else { continue };
+            // In flex and grid layout the container aligns the static
+            // position independently of sibling breaks (CSS Position 3).
+            let aligned = ctx.tree.style(parent).display.is_flex_or_grid();
             let mut previous = None;
             let mut children = BoxChildren::measured(parent);
             for node in std::iter::from_fn(|| children.step(ctx.tree)).flatten() {
                 if let Some(&entry) = last.get(&node) {
                     previous = Some(entry);
                 } else if exact_layout_block::positioned(ctx.tree.style(node)) {
-                    if let Some((k, id)) = previous {
+                    if let Some((k, id)) = previous.filter(|_| !aligned) {
                         let start = if cut::edge_break(ctx, id, 1) == ColumnBreak::Force {
                             StaticStart::After(k)
                         } else {
