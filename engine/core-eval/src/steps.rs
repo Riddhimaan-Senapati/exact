@@ -18,6 +18,28 @@ pub fn instruction(r: &mut Reader<'_>) -> Result<(Opcode, [u64; 3]), Trap> {
     Ok((op, args))
 }
 
+fn call(op: Opcode, id: u64) -> Result<Option<Stdlib>, &'static str> {
+    if op == Opcode::Call {
+        Stdlib::from_wire(id as u8)
+            .map(Some)
+            .ok_or("invalid roster operand")
+    } else {
+        Ok(None)
+    }
+}
+
+fn operand(op: Opcode, args: [u64; 3], call: Option<Stdlib>) -> Result<u64, String> {
+    Ok(match op {
+        Opcode::Ne => 1,
+        Opcode::Send if args[0] < 1 << 24 && args[1] < 1 << 24 => {
+            (args[0] << 40) | (args[1] << 16) | args[2]
+        }
+        Opcode::Send => return Err("send.operand-range".into()),
+        Opcode::Command | Opcode::CallActionProp => (args[0] << 16) | (args[1] & 0xffff),
+        _ => call.map_or(args[0], |f| f.arity() as u64),
+    })
+}
+
 fn resolve(
     bytes: &[u8],
     counts: bool,
@@ -29,11 +51,7 @@ fn resolve(
     while !r.is_empty() {
         let pc = r.position();
         let (op, args) = instruction(&mut r).map_err(|e| format!("{e:?}"))?;
-        let call = if op == Opcode::Call {
-            Some(Stdlib::from_wire(args[0] as u8).ok_or("invalid roster operand")?)
-        } else {
-            None
-        };
+        let call = call(op, args[0])?;
         // The pair is a distinct link key in products that share a handler
         // table. Leave the callback and length steps available to other paths.
         let run = if counts
@@ -50,15 +68,7 @@ fn resolve(
         ) {
             jumps.push(steps.len());
         }
-        let operand = match op {
-            Opcode::Ne => 1,
-            Opcode::Send if args[0] < 1 << 24 && args[1] < 1 << 24 => {
-                (args[0] << 40) | (args[1] << 16) | args[2]
-            }
-            Opcode::Send => return Err("send.operand-range".into()),
-            Opcode::Command | Opcode::CallActionProp => (args[0] << 16) | (args[1] & 0xffff),
-            _ => call.map_or(args[0], |f| f.arity() as u64),
-        };
+        let operand = operand(op, args, call)?;
         steps.push(Step { run, pc, operand });
     }
     for index in jumps {
@@ -158,4 +168,79 @@ pub fn write_linked_body(
     }
     source.push(']');
     Ok(())
+}
+
+/// Large actions checked with the dynamic evaluator in this mounted plan.
+/// Retain only their spans. Each invocation reads the current scope.
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+#[derive(Default)]
+pub struct RecentActions(core::cell::Cell<[exact_plan::Code; 4]>);
+
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+impl RecentActions {
+    pub fn run(
+        &self,
+        plan: &Plan,
+        code: exact_plan::Code,
+        scope: &mut dyn Scope,
+        limit: usize,
+        resolve: impl FnOnce() -> Result<alloc::rc::Rc<[Step]>, Trap>,
+    ) -> Result<Value, Trap> {
+        if code.len as usize > limit && self.0.get().contains(&code) {
+            return run_wire(plan, code, scope);
+        }
+        let body = resolve()?;
+        if body.len() > limit {
+            // A fused membership count reads neighbouring steps. It needs the lowered body.
+            let bytes = plan.code_at(code);
+            if body.iter().all(|step| {
+                bytes[step.pc] != Opcode::Filter as u8
+                    || core::ptr::fn_addr_eq(step.run, op::filter as Handler)
+            }) {
+                let [a, b, c, _] = self.0.get();
+                self.0.set([code, a, b, c]);
+            }
+        }
+        run(&body, plan, scope)
+    }
+}
+
+/// Repeat a large action after the standard lowerer has checked the entire body.
+/// Here the instruction pointer and callback bounds are byte offsets. Nested
+/// derives still run in their own lowered frames.
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+fn run_wire(plan: &Plan, code: exact_plan::Code, scope: &mut dyn Scope) -> Result<Value, Trap> {
+    let bytes = plan.code_at(code);
+    let mut fuel = Fuel::default();
+    let mut f = Frame::new(&[], plan, scope, &mut fuel);
+    // Reuse short callback bodies within this invocation. Collisions only cost a decode.
+    let mut recent: [Option<(Step, usize)>; 64] = [const { None }; 64];
+    while !f.done {
+        if f.next == f.callback_end {
+            resume_callback(&mut f)?;
+            continue;
+        }
+        let pc = f.next;
+        if pc >= bytes.len() {
+            return Err(Trap::NoResult);
+        }
+        let entry = &mut recent[pc % recent.len()];
+        if entry.as_ref().is_none_or(|(step, _)| step.pc != pc) {
+            let mut input = Reader::new(&bytes[pc..]);
+            let bad = || Trap::Malformed { pc };
+            let (op, args) = instruction(&mut input).map_err(|_| bad())?;
+            let call = call(op, args[0]).map_err(|_| bad())?;
+            let run = match call {
+                Some(name) => calls::handler(name),
+                None => handler(op),
+            }
+            .ok_or_else(bad)?;
+            let operand = operand(op, args, call).map_err(|_| bad())?;
+            *entry = Some((Step { run, pc, operand }, pc + input.position()));
+        }
+        let (step, next) = entry.as_ref().unwrap();
+        f.next = *next;
+        (step.run)(&mut f, step)?;
+    }
+    Ok(f.pop(0).unwrap_or(Value::Unit))
 }

@@ -12,7 +12,7 @@ use exact_plan::{ActionsId, ArgsRange, Code, EventKind, NodesId, Plan, StrId, Va
 pub(crate) use std::collections::HashMap as FastMap;
 
 const BODY_CACHE_LIMIT: usize = 256;
-const BODY_CACHE_STEP_LIMIT: usize = 4096;
+pub const BODY_CACHE_STEP_LIMIT: usize = 4096;
 type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 
 pub(crate) fn body_hash(bytes: &[u8]) -> u64 {

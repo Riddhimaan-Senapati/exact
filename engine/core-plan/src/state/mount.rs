@@ -302,6 +302,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         mutation_start: p.slots.len() + resource_slots,
         graph: Bindings::new(p.slots.len() + settled + resource_slots + mutations * 2),
         bodies: Bodies::new(lower),
+        #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+        checked_actions: (core::ptr::fn_addr_eq(lower, exact_core_eval::lower as crate::BodyLink)
+            && core::ptr::fn_addr_eq(evaluator, exact_core_eval::run as crate::RunLink))
+        .then(Default::default),
         order_members: !dependent_joins.is_empty(),
         visit_inputs: links
             .data

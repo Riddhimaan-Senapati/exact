@@ -148,6 +148,8 @@ struct State {
     #[cfg(test)]
     alias_cells: Vec<exact_core::demand::CellId>,
     bodies: Bodies,
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    checked_actions: Option<exact_core_eval::RecentActions>,
     patched_bodies: BTreeMap<usize, alloc::rc::Rc<[Step]>>,
     #[cfg(exact_shared_derives)]
     shareable: exact_core_eval::Shareable,

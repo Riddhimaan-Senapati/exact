@@ -498,6 +498,54 @@ fn a_filter_copies_the_kept_prefix_only_at_the_first_rejection() {
     assert_eq!(many, one);
 }
 
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+#[test]
+fn repeated_actions_take_new_branches_and_keep_callback_error_offsets() {
+    use exact_plan::Opcode::*;
+    use Value::Number;
+    let (mut plan, slot, _) = test_plan();
+    let mut a = Asm::new();
+    let end = a.label();
+    let zero = a.label();
+    a.load_slot(slot)
+        .each_item(Map, end)
+        .load_local(0)
+        .number(0.)
+        .simple(Ne)
+        .jump_if_false(zero)
+        .load_local(0)
+        .call(Stdlib::Floor)
+        .jump(end)
+        .place(zero)
+        .simple(None);
+    let pc = a.position() as usize;
+    a.simple(Unwrap).place(end);
+    let bytes = a.finish();
+    let code = exact_plan::Code {
+        offset: plan.code_len() as u32,
+        len: bytes.len() as u32,
+    };
+    plan.code_mut().extend_from_slice(&bytes);
+    let recent = exact_core_eval::RecentActions::default();
+    let mut checks = 0;
+    let mut action = |items: &[f64]| {
+        let mut scope = TestScope::new(vec![Value::list(
+            items.iter().copied().map(Number).collect(),
+        )]);
+        recent.run(&plan, code, &mut scope, 1, || {
+            checks += 1;
+            Ok(lower(&bytes).unwrap().into())
+        })
+    };
+    assert_eq!(action(&[]), Ok(Value::list(vec![])));
+    assert_eq!(action(&[3.9, 0.]), Err(Trap::UnwrapNone { pc }));
+    assert_eq!(
+        action(&[1.1, 2.9]),
+        Ok(Value::list(vec![Number(1.), Number(2.)]))
+    );
+    assert_eq!(checks, 1);
+}
+
 #[test]
 fn selection_count_uses_includes_equality_and_charges_each_visited_item_once() {
     let source = r#"component App:
@@ -509,12 +557,23 @@ fn selection_count_uses_includes_equality_and_charges_each_visited_item_once() {
 "#;
     let plan = contract::compile(source).unwrap();
     let steps = lower(plan.code(plan.derives[0].body)).unwrap();
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    let recent = exact_core_eval::RecentActions::default();
     let count = |visible, selected| {
         let mut scope = TestScope {
             slots: vec![Value::list(visible), Value::list(selected)],
             derives: vec![],
         };
-        run(&steps, &plan, &mut scope)
+        let expected = run(&steps, &plan, &mut scope);
+        #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+        {
+            let resolve = || Ok(Rc::from(steps.as_slice()));
+            assert_eq!(
+                recent.run(&plan, plan.derives[0].body, &mut scope, 1, resolve),
+                expected
+            );
+        }
+        expected
     };
     use Value::Number;
     let nan = f64::from_bits(0xfff8_0000_0000_0001);

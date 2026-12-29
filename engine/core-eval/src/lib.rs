@@ -33,6 +33,8 @@ pub mod lists;
 pub use exact_core_route as routes;
 mod shared;
 mod steps;
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+pub use steps::RecentActions;
 pub mod strings;
 #[cfg(exact_shared_derives)]
 pub use shared::Shareable;
@@ -691,6 +693,10 @@ impl<'a> Frame<'a> {
         }
     }
     fn wire(&self, index: usize) -> u32 {
+        #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+        if self.steps.is_empty() {
+            return index as u32;
+        }
         self.steps.get(index).map_or_else(
             || self.steps.last().map_or(0, |s| s.pc as u32 + 1),
             |s| s.pc as u32,

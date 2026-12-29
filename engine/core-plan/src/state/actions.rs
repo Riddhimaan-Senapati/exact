@@ -253,25 +253,43 @@ impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
         let Call(id, params) = input;
         let state = self.state;
         let row = plan.action(id);
-        let body = state
-            .bodies
-            .resolve(plan, row.body)
-            .map_err(|_| ActionError::Trap(Trap::Malformed { pc: 0 }))?;
+        let resolve = || {
+            state
+                .bodies
+                .resolve(plan, row.body)
+                .map_err(|_| Trap::Malformed { pc: 0 })
+        };
+        let run = |scope: &mut dyn Scope| {
+            #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+            if let Some(recent) = &state.checked_actions {
+                return recent.run(
+                    plan,
+                    row.body,
+                    scope,
+                    exact_core_regions::mounted::BODY_CACHE_STEP_LIMIT,
+                    resolve,
+                );
+            }
+            eval(state.run, resolve()?.as_ref(), plan, scope)
+        };
         self.params = params;
         self.allowed = Some((plan, row.writes));
         #[cfg(exact_core_no_std)]
-        eval(state.run, &body, plan, self).map_err(ActionError::Trap)?;
+        run(self).map_err(ActionError::Trap)?;
         #[cfg(not(exact_core_no_std))]
         {
+            let hooked = state
+                .action_hook
+                .as_ref()
+                .filter(|h| h.borrow().markers(id).is_some())
+                .map(|hook| resolve().map(|body| (hook, body)))
+                .transpose()
+                .map_err(ActionError::Trap)?;
             let caller = state.running_action.replace(Some(id.0));
             if caller.is_none() && self.turn.writes.is_empty() {
                 state.last_write_pcs.borrow_mut().clear();
             }
-            let hooked = state
-                .action_hook
-                .as_ref()
-                .filter(|h| h.borrow().markers(id).is_some());
-            let result = if let Some(hook) = hooked {
+            let result = if let Some((hook, body)) = hooked {
                 let mut slots: Vec<_> = state
                     .graph
                     .slots
@@ -301,7 +319,7 @@ impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
                 }
                 result
             } else {
-                eval(state.run, &body, plan, self).map(drop)
+                run(self).map(drop)
             };
             state.running_action.set(caller);
             result.map_err(ActionError::Trap)?;
