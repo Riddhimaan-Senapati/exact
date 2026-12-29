@@ -720,3 +720,50 @@ mod router_reads;
 
 #[path = "shared_document_tests.rs"]
 mod shared_documents;
+
+#[test]
+fn row_fields_share_the_path_to_their_owner_in_one_scope() {
+    let html = crate::expr_tests::build(
+        r#"routes nav:
+  home "/" render=build
+  notfound render=build
+component App:
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        for n in range(2) key=n:
+          Counter()
+
+component Counter:
+  state a = 0
+  state b = 0
+  action add:
+    a = a + 1
+    b = b + 2
+  view:
+    button press=add:
+      text `${a} ${b}`
+"#,
+    )
+    .unwrap();
+    let local = html
+        .lines()
+        .find(|line| line.starts_with("function routeLocal("))
+        .unwrap();
+    let check = r#"
+const routeDepth=[1,2,2],routeLocals=new Map(),routeSeen={},read=()=>[0,0,0];
+let calls=0;
+const JSON={stringify:globalThis.JSON.stringify,
+            parse(s){calls++;return globalThis.JSON.parse(s)}};
+const key='[[3,"north],[04"],[7,"east"],[2,1]]';
+routeLocal(1,key).value=10;
+routeLocal(2,key).value=20;
+routeLocal(0,key).value=30;
+if(calls!==2||routeSeen.locals.size!==3)throw Error('expected two paths and three cells');
+const row='[[3,"north],[04"],[7,"east"]]';
+if(routeLocal(1,row).value!==10||routeLocal(2,row).value!==20||
+   routeLocal(0,row).value!==30||routeLocal(2,'[[3,"north"],[7,"east"]]').value!==0)
+  throw Error('wrong owner');
+"#;
+    crate::tests::run_js(&format!("{local}{check}"));
+}

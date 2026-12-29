@@ -119,6 +119,19 @@ pub(crate) fn instances(
             (false, false) => format!("(p=>routeDepth[slot]<0?p:p.slice(0,routeDepth[slot]))({path})"),
         };
         runtime.patch("JSON.parse(key||'[]').slice(0,routeDepth[slot])", &prefix)?;
+    } else if !development
+        && graph
+        && plan.router.is_some()
+        && slots.ordinary
+        && depths.windows(2).any(|d| d[0] > 1 && d[0] == d[1])
+    {
+        // Sibling fields share the owner prefix. The scope still records every cell.
+        runtime.patch(
+            "const identity=JSON.stringify([slot,JSON.parse(key||'[]').slice(0,routeDepth[slot])]);",
+            "const d=routeDepth[slot],s=routeSeen;if(s.key!==key||s.depth!==d){\
+             s.prefix=JSON.stringify(JSON.parse(key||'[]').slice(0,d));s.key=key;s.depth=d}\
+             const identity='['+slot+','+s.prefix+']';",
+        )?;
     }
     if delayed {
         if own {
