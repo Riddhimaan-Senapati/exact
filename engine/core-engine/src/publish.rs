@@ -385,9 +385,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             return self.finish_native_delta(published?);
                         }
                         let mut numbers = self.view.numbers.clone();
-                        let mut next = last.clone();
+                        let mut next = built.stage_projection(last);
                         core.table_work()
-                            .count(|c| c.bytes_copied += last.tables.extent().1);
+                            .count(|c| c.bytes_copied += next.tables.extent().1);
                         built.install::<SELECT>(core, &mut numbers, &mut next, pushed, plan)?;
                         let tables = &mut next.tables;
                         let items = Some(tables.items.as_slice());

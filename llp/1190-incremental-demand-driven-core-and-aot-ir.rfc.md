@@ -1857,6 +1857,13 @@ projection checks each retained slot against the reader’s generation
 and drops stale mappings and offsets from the staged copy. The previous
 projection keeps its own mappings until publication succeeds.
 
+A native fallback copies the held items before installing structural
+changes. The sorted removals identify exactly the items no splice keeps.
+Leave their places empty in the copy so that splice indices still name
+the old positions. In `splice_regions_preserve_moves_and_visit_only_displaced_rows`,
+two removed parents contribute zero copied child IDs. Two other parents
+swap places and keep their children.
+
 A delta removing at least 64 nodes or navigation entries in total
 settles the shown snapshot during publication. Smaller removals can wait
 for a read. If the projection has room for more than 64 items and more

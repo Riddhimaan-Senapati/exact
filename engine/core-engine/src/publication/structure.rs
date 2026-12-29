@@ -243,6 +243,38 @@ fn install_splices(
 }
 
 impl Built {
+    /// Copy a native fallback's item table in its old order. The sorted removals
+    /// are exactly the positions no splice keeps. Leave their places for the
+    /// splice indices without copying children that would be dropped at once.
+    #[cfg(exact_native)]
+    fn staging_items(&self, held: &[Item]) -> Vec<Item> {
+        let mut items = Vec::with_capacity(held.len());
+        let mut start = 0;
+        for &(at, ..) in &self.removed {
+            items.extend_from_slice(&held[start..at]);
+            items.push(Item::default());
+            start = at + 1;
+        }
+        items.extend_from_slice(&held[start..]);
+        items
+    }
+
+    #[cfg(exact_native)]
+    pub(crate) fn stage_projection(&self, held: &Projection) -> Projection {
+        Projection {
+            tables: Tables {
+                roots: held.tables.roots.clone(),
+                items: self.staging_items(&held.tables.items),
+                sides: held.tables.sides.clone(),
+            },
+            rows: held.rows.clone(),
+            keyed: held.keyed.clone(),
+            stacking_inputs: held.stacking_inputs.clone(),
+            nav: held.nav.clone(),
+            dialogs: held.dialogs.clone(),
+        }
+    }
+
     /// Index every held range by its old place, once the splices are in order.
     fn index_held(&mut self) {
         self.held = (self.splices.iter().enumerate())

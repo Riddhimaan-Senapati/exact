@@ -128,6 +128,17 @@ fn splice_regions_preserve_moves_and_visit_only_displaced_rows() {
         Splice::new(7, 8, 1, vec![Slot::Held(1..2)]),
         Splice::new(9, 9, 1, vec![Slot::Fresh(2..3)]),
     ];
+    #[cfg(exact_native)]
+    {
+        let change = Built {
+            removed: vec![(3, 3, 3), (5, 5, 5)],
+            ..Built::default()
+        };
+        let staged = change.staging_items(&held);
+        assert!(staged[3].children.is_empty() && staged[5].children.is_empty());
+        assert_eq!(held[3], item(3));
+        held = staged;
+    }
     let (placed, visits) = install_splices(&mut held, &mut fresh, &splices);
     assert_eq!(placed, [10, 11, 12].map(SlotId::initial));
     assert_eq!(visits.collect::<Vec<_>>(), [1, 3, 4, 5, 7, 9, 10]);
