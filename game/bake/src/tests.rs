@@ -912,7 +912,8 @@ fn shading_keeps_a_portable_key_and_the_same_bindings() {
         .0
         .values()
         .any(|row| row.key == portable.reflection.key));
-    assert!(modules.iter().any(|m| m.requires_shader_f16()));
+    let half = modules.iter().find(|m| m.requires_shader_f16()).unwrap();
+    assert!(half.names_fallback(portable.reflection.key));
 
     let source = decl.wgsl.clone();
     decl.wgsl = format!(
@@ -933,4 +934,51 @@ fn shading_keeps_a_portable_key_and_the_same_bindings() {
         let reason = capture(&decl).unwrap_err();
         assert!(reason.contains("tint"), "{reason}");
     }
+}
+
+#[test]
+fn shading_ignores_line_and_nested_block_comments() {
+    let text = include_str!("shading-comments.wgsl");
+    let expected = text.replace("f32; // used", "f16; // used");
+    assert_eq!(
+        shading("tint", text, true).unwrap().unwrap(),
+        format!("enable f16; {expected}")
+    );
+    assert_eq!(
+        half_precision("// /*\nalias shading = f32;").unwrap(),
+        "enable f16; // /*\nalias shading = f16;"
+    );
+    assert!(half_precision("/* /* */\nalias shading = f32;\n*/").is_none());
+}
+
+#[test]
+fn shading_refuses_only_the_enabled_extension() {
+    let check = |prefix: &str| shading("fog", prefix, true);
+    check("// enable\nconst buf16 = 0xf16;\nconst enable_fog = 0xf16u;").unwrap();
+    for directive in ["enable f16;", "enable /* optional */ f16;"] {
+        let error = check(directive).unwrap_err();
+        assert!(
+            error.contains("fog") && error.contains("alias shading"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn standalone_shading_bakes_only_the_portable_form_for_gles() {
+    let decl = RenderShaderDecl {
+        name: "tint".into(),
+        words: vec![],
+        layouts: vec![vec![]],
+        wgsl: include_str!("shading-comments.wgsl").into(),
+    };
+    let portable = shader_key(&decl.wgsl).unwrap();
+    let capture = capture_render_decls("sky", &[decl]).unwrap();
+    let target = TargetKind::parse("gles").unwrap();
+    let report = bake_for_target("sky", capture.clone(), target).unwrap();
+    let verified =
+        verify_bundle_with_captured("sky", &report.bundle, &capture, target, None).unwrap();
+    assert_eq!((verified.key_rows, verified.shader_count), (1, 1));
+    let (keys, _) = ShaderKeys::decode(&report.bundle).unwrap();
+    assert_eq!(keys.0.values().next().unwrap().key, portable);
 }

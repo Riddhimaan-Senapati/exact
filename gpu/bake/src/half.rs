@@ -19,12 +19,13 @@ pub(crate) fn half_buffers(module: &Module) -> bool {
 /// Check the authored source separately so even an unused `enable f16;`
 /// cannot make the fallback depend on the optional feature.
 pub fn check_shading(source: &str, promoted: Option<&str>) -> Result<(), String> {
-    if source.contains("f16") && source.contains("enable") {
-        // An unknown extension fails parsing, even when no code uses it.
-        // A mention in a comment stays a comment.
-        if parse_str(&source.replace("f16", "exact_disabled_f16")).is_err() {
-            return Err("use alias shading = f32; instead of enabling f16".into());
-        }
+    // Ask Naga whether the authored directives admit a half literal, even
+    // when the only other occurrence of "f16" is in a name or hex number.
+    if source.contains("f16")
+        && source.contains("enable")
+        && parse_str(&format!("{source}\nconst_assert 1.0h == 1.0h;")).is_ok()
+    {
+        return Err("use alias shading = f32; instead of enabling f16".into());
     }
     let Some(text) = promoted else { return Ok(()) };
     // Inspect overrides before reflection resolves their default values.

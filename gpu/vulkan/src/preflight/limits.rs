@@ -158,6 +158,7 @@ pub(crate) fn omit_half_variants(artifacts: &mut Vec<BakedVulkanShader>) -> Resu
                     && a.interfaces == b.interfaces
                     && a.vertex_layouts == b.vertex_layouts
                     && !b.requires_shader_f16()
+                    && a.names_fallback(b.reflection.key)
             })
         {
             a.verify()?;
@@ -533,16 +534,38 @@ mod capability_preflight_tests {
     }
 
     #[test]
+    fn unrelated_half_requires_a_grant_even_with_the_same_interface() {
+        let half = f16_artifact();
+        let mut other = half.clone();
+        other.modules[0].drain(7..9);
+        other.reflection.key = ShaderKey([42; 32]);
+        other.manifest_sha256 = other.digest();
+        let bytes = exact_gpu_manifest::encode_vulkan_manifest(&[half, other]).unwrap();
+        let mut artifacts = exact_gpu_manifest::decode_vulkan_manifest(&bytes).unwrap();
+        omit_half_variants(&mut artifacts).unwrap();
+        assert!(artifacts.iter().any(|a| {
+            check_shader_capabilities(a, Capabilities::BASE_INSTANCE, false).is_err()
+        }));
+    }
+
+    #[test]
     fn a_portable_sibling_lets_a_device_skip_only_the_half_module() {
         let mut half = f16_artifact();
         let mut full = half.clone();
         full.modules[0].drain(7..9);
         full.reflection.key = ShaderKey([1; 32]);
         full.manifest_sha256 = full.digest();
+        half.record_fallback(full.reflection.key).unwrap();
         let mut artifacts = vec![half.clone()];
         omit_half_variants(&mut artifacts).unwrap();
         assert_eq!(artifacts.len(), 1);
-        artifacts.push(full.clone());
+        let mut unrelated = full.clone();
+        unrelated.reflection.key = ShaderKey([42; 32]);
+        unrelated.manifest_sha256 = unrelated.digest();
+        artifacts.push(unrelated.clone());
+        omit_half_variants(&mut artifacts).unwrap();
+        assert_eq!(artifacts, [half.clone(), unrelated]);
+        artifacts[1] = full.clone();
         omit_half_variants(&mut artifacts).unwrap();
         assert_eq!(artifacts, [full]);
         half.manifest_sha256[0] ^= 1;

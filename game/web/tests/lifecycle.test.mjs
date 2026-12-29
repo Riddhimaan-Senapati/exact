@@ -283,7 +283,8 @@ for (const [name, kase, file, from, to] of seeds) test(`lifecycle seed ${name} i
 
 test('the worker compiles a shader that declares `shading` in half precision where the device has it', async () => {
   const [worker, refusalSource] = await Promise.all(['worker', 'refusal'].map(name => readFile(`game/web/${name}.mjs`, 'utf8')));
-  const text = 'const a = 1;\n  alias shading = f32;\nfn f(c: shading) -> shading { return c; }', plain = '// alias shading = f32;\n/*\nalias shading = f32;\n*/\nfn f() {}';
+  const text = await readFile('game/bake/src/shading-comments.wgsl', 'utf8');
+  const plain = '// alias shading = f32;\n/* /* inner */\nalias shading = f32;\n*/\nfn f() {}';
   const compiled = async (source, features) => {
     const codes = [], raw = { features: new Set(features), destroy() {}, lost: new Promise(() => {}), limits: {}, createShaderModule: desc => { codes.push(desc.code); } };
     const adapter = { info: {}, features: raw.features, requestDevice: async () => raw };
@@ -293,13 +294,13 @@ test('the worker compiles a shader that declares `shading` in half precision whe
     for (const code of [text, plain]) raw.createShaderModule({ code });
     return codes;
   };
-  const half = 'enable f16; ' + text.replace('= f32', '= f16');
+  const half = 'enable f16; ' + text.replace('f32; // used', 'f16; // used');
   const check = async source => {
     assert.deepEqual(await compiled(source, ['shader-f16']), [half, plain]);
     assert.deepEqual(await compiled(source, []), [text, plain]);
   };
   await check(worker);
-  await assert.rejects(check(worker.replace("if (!device.features?.has('shader-f16')) return;", '')), assert.AssertionError);
+  await assert.rejects(check(worker.replace("if (found.features?.has('shader-f16'))", '')), assert.AssertionError);
   const without = withoutHalf(worker);
   assert(!/f16|HALF|halfPrecision/.test(without));
   assert.deepEqual(await compiled(without, ['shader-f16']), [text, plain]);
