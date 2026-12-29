@@ -159,9 +159,10 @@ impl Held {
         }
     }
 
-    // Repeated rows share a parent, and controls within different rows often
-    // share a grandparent. Beyond those two levels use the iterative scene walk.
-    fn inert_ancestor(&self, node: u32, parent: bool) -> bool {
+    // Use the cache up to its capacity. Controls in adjacent rows often
+    // share a container, even when all their immediate parents differ.
+    // Beyond this fixed window the scene walks the remaining path iteratively.
+    fn inert_ancestor(&self, node: u32, depth: usize) -> bool {
         let slots = self.inert.get_or_init(Box::default);
         let slot = &slots[node as usize % slots.len()];
         if let Some((id, value)) = slot.get() {
@@ -169,9 +170,9 @@ impl Held {
                 return value;
             }
         }
-        let value = if parent {
+        let value = if depth + 1 < slots.len() {
             self.scene
-                .inert_with_parent(node, |id| self.inert_ancestor(id, false))
+                .inert_with_parent(node, |id| self.inert_ancestor(id, depth + 1))
         } else {
             self.scene.inert(node)
         };
@@ -379,7 +380,7 @@ pub unsafe extern "C" fn exact_snapshot_role(raw: *const c_void, node: u32) -> u
 pub unsafe extern "C" fn exact_snapshot_inert(raw: *const c_void, node: u32) -> bool {
     let h = &*raw.cast::<Held>();
     h.scene
-        .inert_with_parent(node, |parent| h.inert_ancestor(parent, true))
+        .inert_with_parent(node, |parent| h.inert_ancestor(parent, 0))
 }
 
 /// # Safety

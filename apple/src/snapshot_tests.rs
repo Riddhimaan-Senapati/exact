@@ -1093,6 +1093,7 @@ fn structural_order_handles_a_deep_scene_on_a_small_stack() {
             .map(|node| Node {
                 node,
                 generation: 1,
+                flags: if node == 1 { flag::AUTHOREDINERT } else { 0 },
                 children_offset: node,
                 children_count: u32::from(node < depth),
                 ..Node::default()
@@ -1112,6 +1113,7 @@ fn structural_order_handles_a_deep_scene_on_a_small_stack() {
                 .iter()
                 .copied()
                 .eq(1..=depth));
+            assert!(exact_snapshot_inert(snap, depth));
             exact_snapshot_free(snap);
         })
         .unwrap()
