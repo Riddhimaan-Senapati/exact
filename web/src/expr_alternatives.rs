@@ -8,7 +8,7 @@ const LIMIT: u8 = 64;
 
 // A nested choice can double the text at each join. Charge intermediate
 // expressions so a probe can stop before printing the next copy.
-const BUDGET: usize = 16 << 20;
+pub(super) const BUDGET: usize = 16 << 20;
 const EXHAUSTED: &str = "expression probe exceeded its work budget";
 
 impl Scope {
