@@ -231,6 +231,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   overflow. With `content-visibility: hidden` the box skips those contents.
   See [intrinsic sizing](containment.md) for blocks, controls, columns,
   flex items and replaced elements.
+- **[Balanced columns](containment.md#balanced-columns).** Keep each
+  size-contained block whole. Check the height of the column set and
+  local offsets of blocks separated by forced column breaks.
 - **Empty controls.** A default text `input`, `textarea` or `button` can be
   measured alone in a fixed-size, top-aligned inline block directly inside
   an unstyled body. Both sizes and their limits must use pixels or `stretch`,
