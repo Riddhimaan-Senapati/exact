@@ -45,8 +45,10 @@ impl Hooks {
         } else {
             include_str!("unsupported.js")
         };
+        let writer =
+            crate::routes::select_template(include_str!("textarea.js"), "atoms", self.upgrades);
         compact_parts(
-            &crate::routes::select_template(include_str!("textarea.js"), "atoms", self.upgrades),
+            &crate::routes::select_template(&writer, "multiline", self.managed_textarea),
             &[
                 ("unsupported", unsupported),
                 ("single", pick(!plain_input, "&&n.localName==='input'")),

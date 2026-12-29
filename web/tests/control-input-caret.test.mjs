@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -162,6 +162,18 @@ test('an accent that extends the selection moves the caret past the entire repla
   field.setSelectionRange(3, 4, 'backward');
   controlPublish(field, 'cafe\u0301s menu');
   expect([field.selectionStart, field.selectionEnd]).toEqual([6, 6]);
+});
+
+test('a long rewrite keeps a backward selection beyond the changed text', () => {
+  const { controlPublish } = buildTextRepair();
+  const prefix = '林'.repeat(520);
+  const tail = ' a path ' + '🌲'.repeat(270) + '.';
+  const field = makeControl({ tag: 'textarea', value: prefix + 'red' + tail });
+  field.setSelectionRange(525, 529, 'backward');
+  const edit = spyOn(field, 'setRangeText');
+  controlPublish(field, prefix + 'green' + tail);
+  expect(edit.mock.calls).toEqual([['green', 520, 523]]);
+  expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([527, 531, 'backward']);
 });
 
 test('single-line text.js controlPublish preserves caret after inserted prefix', () => {

@@ -4,7 +4,17 @@ function writeTextarea(n,value){
   if(n!==document.activeElement||/*atoms{*/!n._styled&&(/*}else{*//*}atoms*/!old/*control.unsupported*//*atoms{*/)/*}else{*//*}atoms*/){n.value=value;return}
   if(value/*control.single*/)value=value.replace(/[\r\n]/g,'');
   let i=0,end=old.length,to=value.length;
+/*multiline{*/
+  // A draft can have long unchanged runs on either side of one edit.
+  while(i+256<=end&&value.startsWith(old.slice(i,i+256),i))i+=256;
+/*}else{*//*}multiline*/
   while(i<end&&old[i]===value[i])i++;
+/*multiline{*/
+  while(end-i>=256&&to-i>=256&&value.endsWith(old.slice(end-256,end),to)){
+    end-=256;
+    to-=256;
+  }
+/*}else{*//*}multiline*/
   for(;end>i&&to>i&&old[end-1]===value[to-1];end--)to--;
   let {selectionStart:a,selectionEnd:b,selectionDirection}=n;
   if(b>i){
