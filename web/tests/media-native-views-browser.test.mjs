@@ -813,6 +813,17 @@ test('web app-owned native view mounts, updates props, emits events, destroys cl
   const tag = await evaluate(`document.querySelector('[data-testid="map"]').localName`);
   expect(tag).toBe('demo-map');
 
+  // Redrawing the status text must leave its empty click handler alone.
+  await evaluate(`{
+    const state = document.querySelector('[data-testid="state"]');
+    state.writes = 0;
+    const click = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'onclick');
+    Object.defineProperty(state, 'onclick', {
+      get: click.get,
+      set(value) { state.writes++; click.set.call(this, value); },
+    });
+  }`);
+
   // Reactive prop update triggers setProps without recreating instance.
   await evaluate(`document.querySelector('[data-testid="zoom"]').click();`);
   await fixtureReady(
@@ -820,6 +831,8 @@ test('web app-owned native view mounts, updates props, emits events, destroys cl
     'native setProps applied',
     `document.querySelector('[data-testid="map"]').textContent === 'sf@11'`,
   );
+
+  expect(await evaluate(`document.querySelector('[data-testid="state"]').writes`)).toBe(0);
 
   // Click custom element -> emits message event into Contract state.
   await evaluate(`document.querySelector('[data-testid="map"]').click();`);
