@@ -249,24 +249,68 @@ test('a recycled row takes focus from its own button', async () => {
   await publications(`component App:
   action aim:
     focus("open")
+  action other:
+    focus("other")
   view:
     list listStyle="none" virtualized=true height=200 estimated-item-height=40 testId="rows":
       for i in range(200) key=i:
         row height=40:
-          button "Open" id="open" testId=\`open-\${i}\`
-          button "Aim" testId=\`aim-\${i}\` press=aim
+          if i == 50:
+            button "Other" testId=\`open-\${i}\`
+            button "Aim" testId=\`aim-\${i}\` press=other
+          else:
+            button "Open" id="open" testId=\`open-\${i}\`
+            button "Aim" testId=\`aim-\${i}\` press=aim
 `, {}, async (page, url) => {
     await page.goto(url);
     const list = page.getByTestId('rows');
-    const slots = await list.evaluateHandle(node => new Set(node.querySelectorAll('[role=listitem]')));
-    for (const row of [100, 0]) {
+    for (const row of [100, 0, 50]) {
+      const buttons = await list.evaluateHandle(node => new Set(node.querySelectorAll('button[id]')));
       await list.evaluate((node, y) => { node.scrollTop = y; }, row * 40);
       const aim = page.getByTestId(`aim-${row}`);
       await aim.waitFor();
-      expect(await aim.evaluate((node, slots) => slots.has(node.closest('[role=listitem]')), slots)).toBe(true);
+      const target = page.getByTestId(`open-${row}`);
+      expect(await target.evaluate((node, buttons) => buttons.has(node), buttons), `row ${row}`).toBe(true);
+      // The page can give an unnamed button an ID after it mounts.
+      if (row === 50) await target.evaluate(node => { node.id = 'other'; });
       await aim.click();
       expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe(`open-${row}`);
     }
+  });
+}, 30000);
+
+test('a button added to a recycled row stops sending presses when its list retires', async () => {
+  await publications(`component App:
+  state shown = true
+  state hits = 0
+  action show(value: bool):
+    shown = value
+  action hit:
+    hits = hits + 1
+  view:
+    column:
+      input type="checkbox" checked=shown change=show aria-label="Show"
+      button "Hide" pointerdown=show(false)
+      text hits.toString() testId="hits"
+      if shown:
+        list listStyle="none" virtualized=true height=200 estimated-item-height=40 testId="rows":
+          for i in range(200) key=i:
+            row height=40:
+              text i.toString()
+              if i > 20:
+                button "Hit" press=hit testId=\`hit-\${i}\`
+`, {}, async (page, url) => {
+    await page.goto(url);
+    await page.getByTestId('rows').evaluate(node => { node.scrollTop = 4000; });
+    const hit = await page.getByTestId('hit-100').elementHandle();
+    await hit.click();
+    const hits = page.getByTestId('hits');
+    expect(await hits.textContent()).toBe('1');
+    await page.getByRole('button', {name:'Hide'}).click();
+    expect(await hit.evaluate(node => node.isConnected)).toBe(false);
+    // Putting the retired element back in the mount must not revive its action.
+    await hits.evaluate((node, button) => { node.after(button); button.click(); }, hit);
+    expect(await hits.textContent()).toBe('1');
   });
 }, 30000);
 

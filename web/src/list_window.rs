@@ -1092,7 +1092,7 @@ pub(crate) fn recycles(plan: &Plan) -> bool {
     windows(plan).values().any(|window| window.recycle)
 }
 
-/// Write the custom styles and the symbol of the row that a recycled element now shows.
+/// Give a recycled element the identity, artwork and styles of its new row.
 pub(crate) fn wire_recycling(
     windows: &mut String,
     plan: &Plan,
@@ -1104,14 +1104,16 @@ pub(crate) fn wire_recycling(
     }
     let artwork = crate::projection::nodes::reused_artwork(plan, rows);
     windows.patch("/*list.artwork*/", artwork)?;
-    // The focus registry and the public ID belong to the row that the element showed before.
-    let mut release = String::new();
-    release.push_if(plan.facts.mounted_refs, "scopedIds.delete(node);");
-    release.push_if(
-        crate::commands::selected(plan).focus,
-        "rememberFocusRow(node,row);",
-    );
-    windows.after("function windowReuse(node,row){", &release)?;
+    if plan.facts.mounted_refs {
+        windows.after("node._row=row;", "scopedIds.delete(node);")?;
+    }
+    if crate::commands::selected(plan).focus {
+        // The slot is detached. The focus observer indexes its IDs when it rejoins the list.
+        windows.after(
+            "node._row=row;",
+            "if(row.focus)focusRows.set(node,row.focus);else focusRows.delete(node);",
+        )?;
+    }
     if !crate::expr::Helper::Custom.needed(plan) {
         return Ok(());
     }
