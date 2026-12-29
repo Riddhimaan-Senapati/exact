@@ -1347,14 +1347,17 @@ fn app_intent_returns_the_count_it_presents_once() {
     assert!(!session.error.is_empty());
     for (n, title) in [(1, "First"), (2, "Été"), (3, "Third")] {
         let mut answer = 0.;
+        let mut input = vec![b's'];
+        input.extend_from_slice(&(title.len() as u64).to_le_bytes());
+        input.extend_from_slice(title.as_bytes());
         assert!(unsafe {
             core_product::exact_session_tool(
                 &mut session,
                 tool.action.0,
                 result,
                 tool.fails.unwrap().0,
-                title.as_ptr(),
-                title.len(),
+                input.as_ptr(),
+                input.len(),
                 &mut answer,
                 &mut failed,
             )

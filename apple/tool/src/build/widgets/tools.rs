@@ -2,7 +2,8 @@
 use super::*;
 use contract::agent_manifest::{agent_manifest, project_apple_intents};
 
-use exact_plan::Plan;
+use exact_plan::{Opcode, Plan};
+use std::collections::BTreeSet;
 
 fn literal(text: &str) -> String {
     use std::fmt::Write;
@@ -25,6 +26,17 @@ fn literal(text: &str) -> String {
 pub struct Tools {
     pub(super) swift: String,
     pub(super) names: Vec<String>,
+    entities: BTreeSet<String>,
+}
+
+impl Tools {
+    pub(in crate::build) fn link_entity(&mut self, kind: &contract::EntityKind) -> bool {
+        if !self.entities.contains(&kind.kind) {
+            return false;
+        }
+        self.swift += &choices::entity(kind, &[]);
+        true
+    }
 }
 
 /// Leave unfaced tools for the ordinary table diagnostic, including its source ranges.
@@ -44,6 +56,9 @@ pub fn lower(
     let mut swift = include_str!("../../../../intents/Tool.swift").to_owned();
     let mut shortcuts = String::new();
     let mut names = Vec::new();
+    let mut entities = BTreeSet::new();
+    let rows = contract::snapshot::row_lists(manifest, plan)
+        .map_err(|errors| (0, contract::format_compile_errors(&errors)))?;
     for (index, row) in plan.tools.iter().enumerate() {
         let name = plan.str(row.name);
         let face = &manifest.json["intents"]["tools"][name];
@@ -72,19 +87,89 @@ pub fn lower(
             ));
         }
         let params = &d["parameters"];
-        let key = params["required"][0].as_str().unwrap_or_default();
-        let parameter = &params["properties"][key];
-        if plan.action(row.action).params.len != 1
-            || parameter["type"] != "string"
-            || !d["parameterEntities"][key].is_null()
-            || d["outputSchema"]["properties"]["value"]["anyOf"][0]["type"] != "number"
+        let action = plan.action(row.action);
+        let writes_route = action
+            .writes
+            .iter()
+            .any(|id| Some(plan.write(id).slot) == plan.router);
+        let local = exact_plan::bytecode::instructions(plan.read_code(plan.code(action.body)).0)
+            .all(|op| {
+                op.is_ok_and(|op| match op.op {
+                    Opcode::Send
+                    | Opcode::Refresh
+                    | Opcode::MoreResource
+                    | Opcode::RetryResource
+                    | Opcode::CallActionProp => false,
+                    Opcode::Command => exact_plan::TOOL_SKIPS
+                        .contains(&plan.str(exact_plan::StrId(op.args[0] as u32))),
+                    _ => true,
+                })
+            });
+        if action.params.len == 0
+            || (row.returns.is_some()
+                && d["outputSchema"]["properties"]["value"]["anyOf"][0]["type"] != "number")
             || row.available.is_some()
-            || !plan.sources.is_empty()
-            || !plan.modules.is_empty()
-            || plan.router.is_some()
+            || writes_route
+            || !local
             || d["consequence"] == "destroys"
         {
-            return Err(need("a local action with one string parameter and numeric returns, without entities, routing, sources, modules, destroys or available"));
+            return Err(need("a local action with arguments and numeric or no returns, without navigation, sends, refreshes, external commands, destroys or available"));
+        }
+        let mut fields = String::new();
+        let mut collect = String::new();
+        for id in action.params.iter() {
+            let key = plan.str(plan.param(id).name);
+            let parameter = &params["properties"][key];
+            let field = if action.params.len == 1 {
+                "input".into()
+            } else {
+                format!("input_{}", choices::name(key))
+            };
+            let argument = format!("arg_{field}");
+            let (ty, append) = match (
+                parameter["type"].as_str(),
+                d["parameterEntities"][key].as_str(),
+            ) {
+                (Some("string"), Some(kind)) => {
+                    let list = rows.iter().find(|r| r.kind == kind).ok_or_else(|| {
+                        need("an entity offered by a declared widget with a live rows value")
+                    })?;
+                    entities.insert(kind.to_owned());
+                    let names = std::iter::once(&list.value)
+                        .chain(&list.resources)
+                        .map(|s| literal(s))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (
+                        format!("Row_{}", choices::name(kind)),
+                        format!(
+                            "entity({argument}.id, rows: [{names}].joined(separator: \"\\0\"))"
+                        ),
+                    )
+                }
+                (Some("string"), None) => ("String".into(), format!("string({argument})")),
+                (Some("integer"), None) => ("Int".into(), format!("integer({argument})")),
+                (Some("number"), None) => ("Double".into(), format!("number({argument})")),
+                _ => return Err(need("string, numeric or widget entity parameters")),
+            };
+            let question = face["parameters"][key]["prompt"].as_str().map(literal);
+            let prompt = question
+                .as_ref()
+                .map(|text| format!(", requestValueDialog: {text}"))
+                .unwrap_or_default();
+            let title = literal(parameter["title"].as_str().unwrap_or(key));
+            fields += &format!("  @Parameter(title: {title}{prompt}) var {field}: {ty}\n");
+            collect += &format!(
+                r#"    let {argument}: {ty}
+    if #available(iOS 18.2, *), case .unset = ${field}.valueState {{
+      {argument} = try await ${field}.requestValue({})
+    }} else {{
+      {argument} = {field}
+    }}
+    arguments.{append}
+"#,
+                question.unwrap_or_default()
+            );
         }
         let phrases = apple["phrases"].as_array().filter(|p| !p.is_empty());
         if apple.get("systemImage").is_some() && phrases.is_none() {
@@ -100,11 +185,6 @@ pub fn lower(
         } else {
             "throw ToolFailure.failed"
         };
-        let question = face["parameters"][key]["prompt"].as_str().map(literal);
-        let prompt = question
-            .as_ref()
-            .map(|text| format!(", requestValueDialog: {text}"))
-            .unwrap_or_default();
         let auth = match apple["authentication"].as_str() {
             None | Some("required") => "requiresAuthentication",
             Some("local") => "requiresLocalDeviceAuthentication",
@@ -119,6 +199,11 @@ pub fn lower(
             String::new()
         };
         let intent = format!("ExactTool_{name}");
+        let (output, binding, answer) = if row.returns.is_some() {
+            (" & ReturnsValue<Double>", "value", ".result(value: value)")
+        } else {
+            ("", "_", ".result()")
+        };
         names.push(intent.clone());
         swift += &format!(
             r#"
@@ -128,30 +213,22 @@ struct {intent}: ForegroundContinuableIntent {{
   static let authenticationPolicy: IntentAuthenticationPolicy = .{auth}
   @available(iOS 26.0, *)
   static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
-  @Parameter(title: {label}{prompt}) var input: String
-
-  func perform() async throws -> some IntentResult & ReturnsValue<Double> {{
-    let argument: String
-    if #available(iOS 18.2, *), case .unset = $input.valueState {{
-      argument = try await $input.requestValue({question})
-    }} else {{
-      argument = input
-    }}
-    {confirm}
-    let (value, failed) = try await callTool({action}, {result}, {fails}, argument)
+{fields}
+  func perform() async throws -> some IntentResult{output} {{
+    var arguments = ToolArguments()
+{collect}    {confirm}
+    let ({binding}, failed) = try await callTool({action}, {result}, {fails}, arguments)
     if failed {{
       {failure}
     }}
-    return .result(value: value)
+    return {answer}
   }}
 }}
 "#,
-            question = question.unwrap_or_default(),
             title = literal(title),
             description = literal(plan.str(row.description)),
-            label = literal(parameter["title"].as_str().unwrap_or(key)),
             action = row.action.0,
-            result = row.returns.unwrap().0,
+            result = row.returns.map_or(u32::MAX, |id| id.0),
             fails = row.fails.map_or(u32::MAX, |id| id.0)
         );
         if let Some(phrases) = phrases {
@@ -164,13 +241,69 @@ struct {intent}: ForegroundContinuableIntent {{
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            shortcuts += &format!("    AppShortcut(intent: {intent}(), phrases: [{phrases}], shortTitle: {}, systemImageName: {image}),\n", literal(title));
+            shortcuts += &format!("    AppShortcut(intent: {intent}(), phrases: [{phrases}], shortTitle: {}, systemImageName: {image})\n", literal(title));
         }
     }
     if !shortcuts.is_empty() {
-        swift += &format!("struct ToolShortcuts: AppShortcutsProvider {{\n  static let appShortcuts: [AppShortcut] = [\n{shortcuts}  ]\n}}\n");
+        swift += &format!("struct ToolShortcuts: AppShortcutsProvider {{\n  static var appShortcuts: [AppShortcut] {{\n{shortcuts}  }}\n}}\n");
     }
-    Ok(Some(Tools { swift, names }))
+    Ok(Some(Tools {
+        swift,
+        names,
+        entities,
+    }))
+}
+
+#[test]
+fn book_and_page_are_requested_and_sent_in_action_order() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    let text = r#"type Row = { id: string, title: string }
+component Shelf:
+  state currentPage = 120 persist
+  derive bookRows = [Row(id="seed-2", title="Piranesi")]
+  tool logPages writes idempotent closed "Set the page you're on in a book." = logPages
+  action logPages(id: string, page: number):
+    if id == "seed-2":
+      currentPage = page
+  view:
+    text currentPage.toString()
+"#;
+    fs::write(&source, text).unwrap();
+    let mut json = json!({
+        "app":{"id":"org.example.shelf","name":"Shelf"},
+        "host":{"ios":{"minimumOS":"17.0"}},
+        "intents":{"entities":{"book":{"title":"Book","rows":"bookRows"}},
+          "tools":{"logPages":{"title":"Log Pages","apple":{},"parameters":{
+            "id":{"title":"Book","entity":"book"},"page":{"title":"Page","type":"integer"}
+          }}}},
+        "widgets":[{"kind":"library","component":"Card","props":"Props","refresh":"timeline",
+          "preview":{"title":"Piranesi"},"families":["systemSmall"],
+          "configuration":{"title":"Your Shelf","parameters":[{"name":"book","title":"Book","type":"entity","entity":"book"}]}}]
+    });
+    let compile = |json: &Value| {
+        fs::write(app.path().join("app.json"), json.to_string()).unwrap();
+        let manifest = contract::Manifest::read(app.path()).unwrap();
+        let plan = contract::compile_path(&source).unwrap();
+        lower(&manifest, &plan, true, app.path())
+    };
+    let tools = compile(&json).unwrap().unwrap();
+    assert!(tools.entities.contains("book"));
+    let swift = tools.swift;
+    assert!(swift.contains("var input_id: Row_book"));
+    assert!(swift.contains("var input_page: Int"));
+    let id = swift.find("arguments.entity(arg_input_id.id").unwrap();
+    let page = swift.find("arguments.integer(arg_input_page)").unwrap();
+    assert!(id < page && page < swift.rfind("try await callTool(").unwrap());
+    assert!(!swift.contains("ReturnsValue<Double>"));
+    json["intents"]["tools"]["logPages"]["parameters"]["page"] = json!({"title":"Page"});
+    assert!(compile(&json)
+        .unwrap()
+        .unwrap()
+        .swift
+        .contains("var input_page: Double"));
+    json.as_object_mut().unwrap().remove("widgets");
+    assert!(compile(&json).unwrap_err().1.contains("entity offered"));
 }
 
 #[test]
