@@ -17,19 +17,7 @@ pub(super) fn visit_visibility(plan: &Plan, site: NodesId, scope: &Scope) -> Opt
     crate::route_scroll::entry_tabs(plan, visit).flatten()?;
     let outlet = crate::resource::outlet_key(plan)?;
     // The pane and outlet keys must both stringify a visit number.
-    use exact_plan::{
-        Opcode::{Call, Field, LoadSlot, Return},
-        Stdlib,
-    };
-    let ops = crate::plan::guard_ops(plan, outlet)?;
-    (ops == [
-        (LoadSlot, u64::from(router.0)),
-        (Call, Stdlib::Top as u64),
-        (Field, 0),
-        (Call, Stdlib::ToString as u64),
-        (Return, 0),
-    ])
-    .then_some(())?;
+    (crate::plan::top_id(plan, outlet)? == TypeKind::String).then_some(())?;
     let item = scope.item(plan, depth)?;
     Some(format!("({item}[0]===routeTop()[0])"))
 }

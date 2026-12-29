@@ -121,6 +121,26 @@ pub(crate) fn guard_ops(plan: &Plan, code: Code) -> Option<Vec<(Opcode, u64)>> {
         .ok()
 }
 
+/// A direct read of the current visit ID, optionally converted to text.
+pub(crate) fn top_id(plan: &Plan, code: Code) -> Option<TypeKind> {
+    use exact_plan::{
+        Opcode::{Call, Field, LoadSlot, Return},
+        Stdlib,
+    };
+    let router = plan.router?;
+    let ops = guard_ops(plan, code)?;
+    let top = [
+        (LoadSlot, u64::from(router.0)),
+        (Call, Stdlib::Top as u64),
+        (Field, 0),
+    ];
+    match ops.strip_prefix(&top)? {
+        [(Return, 0)] => Some(TypeKind::Number),
+        [(Call, f), (Return, 0)] if *f == Stdlib::ToString as u64 => Some(TypeKind::String),
+        _ => None,
+    }
+}
+
 /// Depth, string index and equality sense of a comparison with an item's name.
 /// The caller checks that the item belongs to the intended visit.
 pub(crate) fn visit_comparison(plan: &Plan, code: Code) -> Option<(u64, u64, bool)> {

@@ -609,8 +609,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 _ => false,
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
-        let scalar = joined
-            && !thunk
+        let scalar = !thunk
             && !trivial_tx
             && !plan.facts.development
             && !plan.facts.test_hooks
@@ -618,7 +617,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 plan.type_(d.ty).kind,
                 TypeKind::Bool | TypeKind::String | TypeKind::Number
             )
-            && (direct || row_scalar(plan, d.body, &mut 64));
+            && (joined && (direct || row_scalar(plan, d.body, &mut 64))
+                || d.owner.is_none() && crate::plan::top_id(plan, d.body).is_some());
         if trivial_tx || scalar {
             if scalar {
                 finite_writes::finish_derive(plan, id, &mut body, true);

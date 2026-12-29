@@ -687,6 +687,48 @@ component App:
 }
 
 #[test]
+fn a_visit_key_reads_the_current_router_without_a_cache_entry() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/"
+  product "/product"
+component App:
+  state saved = nav
+  derive current = top(nav).id.toString()
+  derive previous = top(saved).id.toString()
+  derive number = top(nav).id
+  action open:
+    nav = push(nav, "/product")
+  view:
+    column:
+      button "Open" press=open
+      text current
+      text previous
+      text number
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let current = call(&plan, 0, &Scope::default()).unwrap();
+    let previous = call(&plan, 1, &Scope::default()).unwrap();
+    let number = call(&plan, 2, &Scope::default()).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let nav = {{stack:[[4]]}}, s0 = nav;
+const routeTop = () => nav.stack.at(-1);
+for (const id of [4, 12, 4]) {{
+    nav = {{stack:[[id]]}};
+    if ({number} !== id || {current} !== String(id) || {previous} !== '4') throw Error('stale visit');
+}}
+if (deriveCache.size !== 1) throw Error('only the saved router needs a cache entry');
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
+
+#[test]
 fn a_nested_row_reads_its_negated_flag_once() {
     let compiled = contract::compile(
         r#"component App:
