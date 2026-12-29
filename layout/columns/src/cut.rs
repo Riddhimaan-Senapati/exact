@@ -49,6 +49,49 @@ pub(crate) struct Break {
     pub forced: bool,
 }
 
+/// The in-flow children on either side of a break follow tree order.
+/// Negative margins can put their border edges in the opposite order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    Before(usize),
+    Inside(usize),
+}
+
+impl Boundary {
+    fn start(self) -> usize {
+        match self {
+            Self::Before(i) | Self::Inside(i) => i,
+        }
+    }
+    fn end(self) -> usize {
+        match self {
+            Self::Before(i) => i,
+            Self::Inside(i) => i + 1,
+        }
+    }
+}
+
+impl Break {
+    fn boundary(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<Boundary> {
+        if self.owner == frag.node {
+            return (self.ordinal != u32::MAX).then_some(Boundary::Before(self.ordinal as usize));
+        }
+        let mut node = self.owner;
+        while node != ctx.node {
+            let parent = ctx.tree.parent(node)?;
+            if parent == frag.node {
+                return frag
+                    .children
+                    .iter()
+                    .position(|c| ctx.arena.borrow(c.fragment).node == node)
+                    .map(Boundary::Inside);
+            }
+            node = parent;
+        }
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     /// Where the next column starts.
@@ -164,11 +207,9 @@ fn first_reaching(
     frag: &Fragment,
     top: U,
     y: U,
-    after: Option<Break>,
+    after: Option<Boundary>,
 ) -> usize {
-    let limit = after
-        .filter(|at| at.forced && at.owner == frag.node)
-        .map_or(frag.children.len(), |at| at.ordinal as usize);
+    let limit = after.map_or(frag.children.len(), Boundary::start);
     frag.children
         .iter()
         .take(limit)
@@ -207,6 +248,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
             self.started = true;
             return;
         }
+        if !self.started && self.after.is_some_and(|at| at.ordinal != u32::MAX) {
+            return;
+        }
         // The boundary the column resumes after is spent: its other break
         // point, past a forced break's kept margin, is a last resort, taken
         // only when the box after the margin does not fit.
@@ -217,8 +261,11 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }) {
             candidate.appeal = LAST_RESORT;
         }
-        let at_start = candidate.pos == self.start && self.started && holds_content;
-        if candidate.pos < self.start || (candidate.pos == self.start && !at_start) {
+        // A forced break can resume above the previous origin. Its ordinal
+        // must still advance past at least one box.
+        let advances =
+            self.started && holds_content && (candidate.forced || candidate.pos == self.start);
+        if candidate.pos <= self.start && !advances {
             return;
         }
         // The scan ends at the first perfect point whose content does not
@@ -434,9 +481,14 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 self.tallest = self.tallest.max(edges);
             }
         }
-        let start = first_reaching(ctx, frag, top, self.start, self.after);
+        let boundary = self.after.and_then(|at| at.boundary(ctx, frag));
+        let start = first_reaching(ctx, frag, top, self.start, boundary);
         let mut content_end = U::MIN;
-        let mut previous: Option<(FragmentId, U, bool)> = None;
+        let mut previous = if self.after.is_none() && start != 0 {
+            edges::previous_in_flow(ctx, frag, top, start)
+        } else {
+            None
+        };
         let attached = attached.filter(|_| {
             frag.node == ctx.node || ctx.tree.style(frag.node).display == Display::Block
         });
@@ -463,6 +515,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             if !self.check(child.node, frag)? {
                 continue;
             }
+            self.started |= boundary == Some(Boundary::Before(index));
             let style = ctx.tree.style(child.node);
             let child_top = top + c.offset.y;
             let child_bottom = bottom(&child, child_top);
@@ -504,7 +557,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             let enclosing = attached.filter(|_| !float);
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
-            let mut forced_start = Z;
+            let mut leading = child_top.min(Z);
             if let Some((id, fit, holds_content)) = previous {
                 let before = edge_break(ctx, id, 1);
                 let after = if float {
@@ -529,8 +582,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     // A forced break keeps the following margin. The next
                     // box can still move past it, truncating it.
                     let kept = following_margin(ctx, c.fragment, margin.top)?;
-                    let pos = (child_top - kept).max(fit);
-                    forced_start = child_top - pos;
+                    let pos = child_top - kept;
+                    leading = kept;
                     if !keeps_edges && monolithic(ctx.tree, child.node) {
                         self.tallest = self.tallest.max(kept + child.size.height);
                     }
@@ -543,12 +596,16 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     };
                     self.push(candidate, holds_content);
                 }
-                if !float {
+                if !float && (!forced || leading > Z) {
                     // A negative margin lifts the box above the content
                     // before it: the next column starts where that ends.
                     self.push(
                         Candidate {
-                            pos: child_top.max(fit),
+                            pos: if forced {
+                                child_top
+                            } else {
+                                child_top.max(fit)
+                            },
                             fit,
                             appeal: if avoided && !forced {
                                 VIOLATES_AVOID
@@ -580,7 +637,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let lead = if previous.is_none() {
                     before + c.offset.y
                 } else {
-                    forced_start
+                    leading
                 };
                 let trail = last
                     .filter(|(last, _)| *last == index)
@@ -602,6 +659,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 };
                 self.tallest = self.tallest.max(lead + child.size.height + trail.max(Z));
             } else if child_bottom > self.start
+                || boundary == Some(Boundary::Inside(index))
                 || (kept.is_some()
                     && child_top + child.overflow.y + child.overflow.height > self.start)
             {
@@ -617,11 +675,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 }
             }
             if !float {
-                // A resumed first child still precedes the next boundary
-                // when it has zero height and both starts coincide.
                 self.started |= self
                     .after
-                    .is_some_and(|at| at.owner == frag.node && at.ordinal == index as u32);
+                    .is_some_and(|at| at.owner == child.node && at.ordinal == u32::MAX);
                 previous = Some((c.fragment, child_bottom, self.started));
             } else if let Some(p) = &mut previous {
                 // A forced break before the float is offered once; the next
@@ -681,9 +737,8 @@ struct Pieces<'a, 'b> {
     /// The first column, which also holds what a negative margin lifts
     /// above the content's top.
     first: bool,
-    /// Inside a box placed from its own top though that is above the
-    /// column's start: the first column's, or one after the break that a
-    /// negative margin lifts above it.
+    /// Inside a box starting in this column. A negative margin can lift
+    /// any of its children above the column's start.
     lifted: bool,
 }
 
@@ -702,12 +757,57 @@ impl Pieces<'_, '_> {
         style.float != FloatSide::None || positioned(style)
     }
 
+    fn children(
+        &mut self,
+        frag: &Fragment,
+        top: U,
+        piece_top: U,
+        segment: std::ops::Range<usize>,
+    ) -> Result<Vec<PlacedChild>, LayoutRefusal> {
+        let start = self.after.and_then(|at| at.boundary(self.ctx, frag));
+        let stop = self.stop_at.and_then(|at| {
+            // A break in a following sibling leaves all of this block's
+            // children in the current column, including overflow.
+            at.boundary(self.ctx, frag).or_else(|| {
+                (at.ordinal != u32::MAX).then_some(Boundary::Before(frag.children.len()))
+            })
+        });
+        let first = if self.first || self.lifted {
+            0
+        } else {
+            first_reaching(self.ctx, frag, top, self.start, start)
+        };
+        let mut children = Vec::new();
+        for (i, c) in frag
+            .children
+            .iter()
+            .enumerate()
+            .take(segment.end)
+            .skip(first.max(segment.start))
+        {
+            let y = top + c.offset.y;
+            if self.stop.is_some_and(|end| y > end)
+                && stop.is_none_or(|bound| i >= bound.end())
+                && !self.beside(c)
+            {
+                break;
+            }
+            if let Some(placed) =
+                self.child(c, (frag.node, i as u32), y, piece_top, [start, stop])?
+            {
+                children.push(placed);
+            }
+        }
+        Ok(children)
+    }
+
     fn child(
         &mut self,
         c: &PlacedChild,
         (parent, index): (NodeKey, u32),
         top: U,
         parent_top: U,
+        [start, stop]: [Option<Boundary>; 2],
     ) -> Result<Option<PlacedChild>, LayoutRefusal> {
         let frag = self.ctx.arena.borrow(c.fragment);
         let style = self.ctx.tree.style(frag.node);
@@ -749,46 +849,36 @@ impl Pieces<'_, '_> {
                 return Err(refuse("positioned contents across a column boundary"));
             }
         }
-        let holds_break = self
-            .stop_at
-            .map(|at| at.owner)
-            .is_some_and(|mut owner| loop {
-                if owner == frag.node {
-                    break true;
-                }
-                if owner == self.ctx.node {
-                    break false;
-                }
-                match self.ctx.tree.parent(owner) {
-                    Some(parent) => owner = parent,
-                    None => break false,
-                }
-            });
+        let holds_break = stop == Some(Boundary::Inside(index as usize));
+        let holds_start = start == Some(Boundary::Inside(index as usize));
+        let in_flow = !absolute && !float;
         let later = !absolute
-            && match self.stop_at {
-                Some(at) if at.owner == parent && at.ordinal != u32::MAX && !float => {
-                    index >= at.ordinal
-                }
-                _ => self
-                    .stop
-                    .is_some_and(|stop| top > stop || (top == stop && !holds_break)),
+            && match stop {
+                Some(bound) if in_flow => index as usize >= bound.end(),
+                _ => self.stop.is_some_and(|end| top >= end && !holds_break),
             };
         let earlier = !absolute
-            && match self.after {
-                Some(at) if at.owner == parent && at.ordinal != u32::MAX && !float => {
-                    index < at.ordinal
+            && match start {
+                Some(bound) if in_flow => (index as usize) < bound.start(),
+                _ => {
+                    !holds_start
+                        && bottom <= self.start
+                        && top < self.start
+                        && !self.first
+                        && !self.lifted
                 }
-                _ => bottom <= self.start && top < self.start && !self.first && !self.lifted,
             };
-        let after_break = matches!(self.after, Some(at)
-            if at.owner == parent && at.ordinal != u32::MAX && !float && index >= at.ordinal);
+        let after_break = in_flow && start.is_some_and(|bound| index as usize >= bound.end());
         // What follows a cut box goes into the next column with the rest of it (CSS Fragmentation
         // 3 §3), though a negative margin starts it above the break. Columns are filled by
         // position, so an earlier one holds it, and the column after this break would again.
         if self.purpose != CutPurpose::Balance
             && later
+            && !earlier
             && top < self.start
-            && !(after_break || self.first || self.lifted)
+            && !(after_break && self.after.is_some_and(|at| at.ordinal != u32::MAX)
+                || self.first
+                || self.lifted)
             && self.stop_at.is_some_and(|at| at.owner == parent)
         {
             return Err(refuse("a box that starts beside the rest of a cut one"));
@@ -877,7 +967,9 @@ impl Pieces<'_, '_> {
         }
         // A box the chosen break is inside has content after it, whatever
         // its own block size.
-        let continues = self.stop.is_some_and(|stop| bottom > stop) || holds_break;
+        let continues = holds_break
+            || (!(in_flow && stop.is_some() && self.stop_forced)
+                && self.stop.is_some_and(|end| bottom > end));
         let open = self
             .open
             .iter()
@@ -886,7 +978,7 @@ impl Pieces<'_, '_> {
         // A box no break enters is placed whole in the column it starts in,
         // even where a float beside it divides at the column end.
         let whole = monolithic(self.ctx.tree, frag.node);
-        let lifted = self.first || self.lifted || (after_break && top < self.start);
+        let lifted = self.first || self.lifted || after_break;
         let before_start = top < self.start && !lifted;
         if whole && before_start {
             return Ok(None);
@@ -906,10 +998,12 @@ impl Pieces<'_, '_> {
             if !continues
                 && !whole
                 && style.display == Display::Block
-                && frag.children.iter().any(|c| {
+                && frag.children.iter().enumerate().any(|(i, c)| {
                     let child = self.ctx.arena.borrow(c.fragment);
                     let y = top + c.offset.y;
-                    !positioned(self.ctx.tree.style(child.node))
+                    !self.after.is_some_and(|at| {
+                        at.owner == frag.node && at.ordinal != u32::MAX && i < (at.ordinal as usize)
+                    }) && !positioned(self.ctx.tree.style(child.node))
                         && y < self.end
                         && y + child.size.height > self.end
                         && monolithic(self.ctx.tree, child.node)
@@ -988,11 +1082,17 @@ impl Pieces<'_, '_> {
         {
             return Err(refuse("zero-height inline overflow in a divided block"));
         }
-        let piece_top = if lifted { top } else { top.max(self.start) };
+        let piece_top = if lifted {
+            top
+        } else if open.is_some() {
+            self.start
+        } else {
+            top.max(self.start)
+        };
         let piece_bottom = if continues {
             self.end.max(piece_top)
         } else {
-            bottom
+            bottom.max(piece_top)
         };
         if self.purpose != CutPurpose::Balance
             && style.column_style().clone_decorations
@@ -1057,30 +1157,11 @@ impl Pieces<'_, '_> {
             return Err(refuse("boxes nested deeper than a cut visits"));
         }
         self.depth += 1;
-        let mut children = Vec::new();
-        let first = if lifted {
-            0
-        } else {
-            first_reaching(self.ctx, &frag, top, self.start, self.after)
-        };
         let outer = std::mem::replace(&mut self.lifted, lifted);
-        for (i, grandchild) in frag.children.iter().enumerate().skip(first) {
-            let top = top + grandchild.offset.y;
-            if self.stop.is_some_and(|stop| top > stop) && !self.beside(grandchild) {
-                break;
-            }
-            match self.child(grandchild, (frag.node, i as u32), top, piece_top) {
-                Ok(Some(placed)) => children.push(placed),
-                Ok(None) => (),
-                Err(refusal) => {
-                    self.depth -= 1;
-                    self.lifted = outer;
-                    return Err(refusal);
-                }
-            }
-        }
+        let children = self.children(&frag, top, piece_top, 0..frag.children.len());
         self.depth -= 1;
         self.lifted = outer;
+        let children = children?;
         let mut baselines = Baselines::default();
         let lines = frag.lines.map(|lines| {
             let (records, kept) = line_output::cut_lines_with_baselines(
@@ -1274,7 +1355,7 @@ pub fn column_in(
         .map(|c| c.pos.max(c.fit))
         .fold(end, U::max);
     let chosen = chosen.map(|(_, c)| c);
-    let stop = chosen.map(|c| c.pos);
+    let stop = chosen.map(|c| c.pos.max(c.fit));
     let mut pieces = Pieces {
         single_row: segment.start == 0 && segment.end == content.children.len(),
         ctx,
@@ -1293,23 +1374,7 @@ pub fn column_in(
         first: resume.after.is_none() && resume.open.is_empty() && start == Z,
         lifted: false,
     };
-    let mut children = Vec::new();
-    let first = if pieces.first {
-        0
-    } else {
-        first_reaching(ctx, content, Z, start, resume.after)
-    };
-    for (i, c) in content.children.iter().enumerate().skip(first) {
-        if !segment.contains(&i) {
-            continue;
-        }
-        if stop.is_some_and(|stop| c.offset.y > stop) && !pieces.beside(c) {
-            break;
-        }
-        if let Some(placed) = pieces.child(c, (content.node, i as u32), c.offset.y, start)? {
-            children.push(placed);
-        }
-    }
+    let children = pieces.children(content, Z, start, segment)?;
     Ok(Column {
         children,
         next: chosen.map(|chosen| Resume {

@@ -5,6 +5,21 @@ fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
     s.float == FloatSide::None && !positioned(s)
 }
 
+/// A negative margin can lift a sibling above the first column without
+/// removing the break between it and the next child.
+pub(super) fn previous_in_flow(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    top: U,
+    start: usize,
+) -> Option<(FragmentId, U, bool)> {
+    let c = (0..start)
+        .rev()
+        .find_map(|i| frag.children.get(i).filter(|c| in_flow(ctx, c.fragment)))?;
+    let fit = bottom(&ctx.arena.borrow(c.fragment), top + c.offset.y);
+    Some((c.fragment, fit, true))
+}
+
 /// The last child carries its block's trailing margin space and decorations
 /// only when there is no free block space to divide after it. A trailing
 /// float can start another column. An absolute child cannot.
@@ -157,5 +172,5 @@ pub(super) fn following_margin(
         negative = negative.min(margin);
         frag = child;
     }
-    Ok((positive + negative).max(Z))
+    Ok(positive + negative)
 }

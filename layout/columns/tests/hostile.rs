@@ -693,9 +693,11 @@ fn size_containment_measures_from_the_row_after_a_spanner() {
 
 #[test]
 fn a_negative_margin_can_lift_a_whole_block_above_the_row_after_a_spanner() {
-    for (fill, height, expected) in [
-        (ColumnFill::Auto, Some(60.), 60.),
-        (ColumnFill::Balance, None, 15.),
+    for (fill, height, nested, expected) in [
+        (ColumnFill::Auto, Some(60.), false, 60.),
+        (ColumnFill::Balance, None, false, 15.),
+        (ColumnFill::Auto, Some(60.), true, 60.),
+        (ColumnFill::Balance, None, true, 15.),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, height, fill));
@@ -706,7 +708,12 @@ fn a_negative_margin_can_lift_a_whole_block_above_the_row_after_a_spanner() {
         let mut child = block(Some(5.));
         child.size_containment_mut();
         child.margin[0] = LengthValue::Px(-7.);
-        let node = tree.insert(Some(root), child);
+        let parent = if nested {
+            tree.insert(Some(root), block(None))
+        } else {
+            root
+        };
+        let node = tree.insert(Some(parent), child);
         let releases = LayoutReleases::default();
         let mut job = releases.job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
@@ -715,7 +722,7 @@ fn a_negative_margin_can_lift_a_whole_block_above_the_row_after_a_spanner() {
         assert_eq!(columns.children.len(), 2);
         let piece = columns.children.get(1).unwrap();
         let fragment = job.arena().get(piece.fragment);
-        assert_eq!(fragment.node, node);
+        assert_eq!(fragment.node, if nested { parent } else { node });
         assert_eq!(piece.offset.y.to_f64(), 8.);
         assert_eq!(fragment.size.height.to_f64(), 5.);
     }
@@ -723,11 +730,16 @@ fn a_negative_margin_can_lift_a_whole_block_above_the_row_after_a_spanner() {
 
 #[test]
 fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding() {
-    for (margin, nested, expected) in [
-        (20., false, 69),
-        (20., true, 77),
-        (-9., false, 40),
-        (-9., true, 48),
+    for (before, margin, nested, expected) in [
+        (0., 20., false, 69.),
+        (0., 20., true, 77.),
+        (0., -9., false, 40.),
+        (0., -9., true, 48.),
+        (20., -9., false, 40.),
+        (20., -30., false, 19.5),
+        (5., -30., false, 19.),
+        (-20., 25., false, 74.),
+        (-30., -9., false, 40.),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, None, ColumnFill::Balance));
@@ -736,6 +748,7 @@ fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding()
         wrapper.padding[2] = LengthValue::Px(13.);
         let parent = tree.insert(Some(root), wrapper);
         let mut first = block(Some(10.));
+        first.margin[2] = LengthValue::Px(before);
         first.column_style_mut().breaks[1] = ColumnBreak::Force;
         tree.insert(Some(parent), first);
         let mut next = block(None);
@@ -756,13 +769,82 @@ fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding()
         let mut job = releases.job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let row = job.arena().get(id);
-        assert_eq!(row.size.height.raw(), expected * 64, "{margin} {nested}");
+        assert_eq!(
+            row.size.height.to_f64(),
+            expected,
+            "{before} {margin} {nested}"
+        );
         assert_eq!(row.children.len(), 2);
-        let second = job.arena().get(row.children.get(1).unwrap().fragment);
+        let continuation = row.children.get(1).unwrap();
+        assert_eq!(continuation.offset.y, LayoutUnit::ZERO);
+        let second = job.arena().get(continuation.fragment);
         assert_eq!(
             second.children.get(0).unwrap().offset.y.to_f64(),
             f64::from(margin)
         );
+    }
+}
+
+#[test]
+fn forced_breaks_advance_even_when_the_next_column_starts_earlier() {
+    for (end, start) in [(-20., 0.), (0., -20.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        for (i, height) in [10., 15., 20.].into_iter().enumerate() {
+            let mut child = block(Some(height));
+            child.size_containment_mut();
+            if i < 2 {
+                child.column_style_mut().breaks[1] = ColumnBreak::Force;
+            }
+            if i == 1 {
+                child.margin[0] = LengthValue::Px(start);
+                child.margin[2] = LengthValue::Px(end);
+            }
+            tree.insert(Some(root), child);
+        }
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let row = job.arena().get(id);
+        assert_eq!(row.size.height.to_f64(), 20.);
+        let offsets: Vec<_> = row
+            .children
+            .iter()
+            .map(|c| (c.offset.x.to_f64(), c.offset.y.to_f64()))
+            .collect();
+        assert_eq!(offsets, [(0., 0.), (200., f64::from(start)), (400., 0.)]);
+    }
+}
+
+#[test]
+fn lifted_siblings_keep_the_break_before_a_size_contained_block() {
+    for (force, expected, offset) in [(false, 40., 0.), (true, 65., 25.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.padding[2] = LengthValue::Px(10.);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut first = block(Some(10.));
+        first.size_containment_mut();
+        first.margin[0] = LengthValue::Px(-20.);
+        if force {
+            first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        tree.insert(Some(parent), first);
+        let mut last = block(Some(30.));
+        last.size_containment_mut();
+        last.margin[0] = LengthValue::Px(25.);
+        let node = tree.insert(Some(parent), last);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let row = job.arena().get(id);
+        assert_eq!(row.size.height.to_f64(), expected);
+        assert_eq!(row.children.len(), 2);
+        let second = job.arena().get(row.children.get(1).unwrap().fragment);
+        let piece = second.children.get(0).unwrap();
+        assert_eq!(job.arena().get(piece.fragment).node, node);
+        assert_eq!(piece.offset.y.to_f64(), offset);
     }
 }
 
