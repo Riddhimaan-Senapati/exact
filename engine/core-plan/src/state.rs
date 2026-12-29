@@ -174,6 +174,7 @@ struct State {
     /// Each mounted framed instance's own timers (`component_def_timers`).
     instance_timers: timers::Instances,
     split_geometry: Option<exact_core_eval::routes::ViewportGeometry>,
+    pane_slots: Box<[(usize, SlotsId)]>,
     split_saved_styles: splits::PaneStyleState,
     live_times: Option<Box<crate::live_time::LiveTimes>>,
     /// Kept answers retained across early post-boot turns so account-gated `keep` resources

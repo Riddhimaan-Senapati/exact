@@ -343,13 +343,14 @@ impl PaneStyleState {
 
 /// The geometry with each pane that the person has hidden, as the plan's slots hold it.
 fn hide_panes<'v>(
-    plan: &Plan,
+    slots: &[(usize, SlotsId)],
     mut geom: ViewportGeometry,
     value: impl Fn(SlotsId) -> Option<&'v Value>,
 ) -> ViewportGeometry {
     if PANES {
-        let hidden = plan
-            .pane_slots()
+        let hidden = slots
+            .iter()
+            .copied()
             .filter(|&(row, slot)| row < 32 && value(slot) == Some(&Value::Bool(true)));
         geom.hide_panes(hidden.fold(0, |rows, (row, _)| rows | 1 << row));
     }
@@ -359,11 +360,10 @@ fn hide_panes<'v>(
 impl State {
     fn hide_panes(
         &self,
-        plan: &Plan,
         geom: ViewportGeometry,
         changes: &BTreeMap<usize, Value>,
     ) -> ViewportGeometry {
-        hide_panes(plan, geom, |slot| {
+        hide_panes(&self.pane_slots, geom, |slot| {
             let at = slot.0 as usize;
             let settled = || self.graph.slots.get(at).map(|slot| &slot.value);
             changes.get(&at).or_else(settled)
@@ -372,9 +372,14 @@ impl State {
 }
 
 impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
+    /// Each split row and its visibility slot. Only the IDs are fixed at mount.
+    pub fn pane_slots(&self) -> &[(usize, SlotsId)] {
+        self.state.as_ref().map_or(&[], |state| &state.pane_slots)
+    }
+
     /// The geometry with each pane that the person has hidden.
     pub fn hide_panes(&self, geom: ViewportGeometry) -> ViewportGeometry {
-        hide_panes(&self.plan, geom, |slot| self.slot(slot))
+        hide_panes(self.pane_slots(), geom, |slot| self.slot(slot))
     }
 
     /// Write the person's choice for the pane of a split row that the app names, in one turn. The
@@ -385,7 +390,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         hidden: bool,
         now: Option<f64>,
     ) -> Option<Result<SlotsId, super::ActionError>> {
-        let (_, slot) = self.plan.pane_slots().find(|&(split, _)| split == row)?;
+        let &(_, slot) = self.pane_slots().iter().find(|&&(split, _)| split == row)?;
         let hidden = Value::Bool(hidden);
         if self.slot(slot) == Some(&hidden) {
             return None;
@@ -883,7 +888,7 @@ pub(super) fn stage_columns(
     if needs_pane_styles {
         if let Some(geom) = state.split_geometry {
             *before = Some(state.split_saved_styles.clone());
-            let geom = state.hide_panes(plan, geom, changes);
+            let geom = state.hide_panes(geom, changes);
             route_columns(plan, state, staged_router, turn, geom)?;
         }
     }
@@ -1162,7 +1167,7 @@ pub(super) fn apply_column_styles(
     };
     let columns = link.operations.columns;
     if PANES {
-        let geom = state.hide_panes(plan, geom, &BTreeMap::new());
+        let geom = state.hide_panes(geom, &BTreeMap::new());
         return columns(plan, state, router_override, turn, geom);
     }
     columns(plan, state, router_override, turn, geom)

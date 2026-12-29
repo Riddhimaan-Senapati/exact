@@ -296,6 +296,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         now_ms,
         routes,
         split_geometry: (p.router.is_some()).then_some(split_geom),
+        pane_slots: if exact_core_eval::routes::PANES && p.router.is_some() {
+            p.pane_slots().collect()
+        } else {
+            Box::default()
+        },
         run: Some(evaluator),
         columns: links.selected_columns::<SELECT>(),
         derives: vec![None; settled_len],
