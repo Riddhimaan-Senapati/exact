@@ -130,16 +130,46 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut pending = vec![code];
     let mut seen = BTreeSet::new();
-    while let Some(code) = pending.pop() {
-        if !seen.insert((code.offset, code.len)) {
+    // An outer reader may come first. Finish each nested body when its
+    // children have left the work list, before mixing in the caller's reads.
+    let mut parents = Vec::<(Code, usize, BTreeSet<String>)>::new();
+    let mut incomplete = 0;
+    loop {
+        if parents.last().is_some_and(|p| p.1 == pending.len()) {
+            let (body, _, mut outer) = parents.pop().unwrap();
+            if parents.len() >= incomplete && inputs.len() <= body.len as usize {
+                cache
+                    .borrow_mut()
+                    .insert(key(body), inputs.iter().cloned().collect());
+            }
+            incomplete = incomplete.min(parents.len());
+            if outer.len() > inputs.len() {
+                std::mem::swap(&mut outer, &mut inputs);
+            }
+            inputs.extend(outer);
+            continue;
+        }
+        let Some(next) = pending.pop() else { break };
+        let first = seen.insert((next.offset, next.len));
+        if !first && parents.is_empty() {
             continue;
         }
         if reuse {
-            if let Some(saved) = cache.borrow().get(&key(code)) {
+            if let Some(saved) = cache.borrow().get(&key(next)) {
                 inputs.extend(saved.iter().cloned());
                 continue;
             }
         }
+        if !first {
+            // A cycle or a shared body too wide to cache. The root includes
+            // those reads already, but the open children may lack them.
+            incomplete = parents.len();
+            continue;
+        }
+        if reuse && code != next {
+            parents.push((next, pending.len(), std::mem::take(&mut inputs)));
+        }
+        let code = next;
         let ops = instructions(plan.code(code))
             .map(Result::unwrap)
             .collect::<Vec<_>>();

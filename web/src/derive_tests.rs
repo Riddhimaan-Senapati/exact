@@ -447,10 +447,12 @@ fn a_conditional_collects_leaf_reads_without_an_effect_walk() {
         r#"component App:
   state sale = false
   state price = 3
+  state tax = 2
   derive rate = sale ? price : 1
-  derive cost = sale ? rate : 0
+  derive cost = sale ? rate : tax
+  derive total = sale ? cost + rate : tax
   view:
-    text cost.toString()
+    text total.toString()
 "#,
     )
     .unwrap();
@@ -458,10 +460,22 @@ fn a_conditional_collects_leaf_reads_without_an_effect_walk() {
     let scope = Scope::default();
     let _ = slots(&plan);
     let count = plan.facts.effects.borrow().len();
-    let body = plan.derives[1].body;
+    let body = plan.derives[2].body;
     let keys = inputs(&plan, body, &scope).unwrap();
-    assert_eq!(keys, ["s0", "s1"]);
+    assert_eq!(keys, ["s0", "s1", "s2"]);
     assert_eq!(plan.facts.effects.borrow().len(), count);
+    // Reading the outer expression first must finish the nested one too.
+    let cost = plan.derives[1].body;
+    assert!(plan
+        .facts
+        .conditional_inputs
+        .borrow()
+        .contains_key(&(cost, false, false)));
     let row = scope.with(Some("item".into()), None, false);
-    assert_eq!(inputs(&plan, body, &row).unwrap(), ["item", "s0", "s1"]);
+    assert_eq!(
+        inputs(&plan, body, &row).unwrap(),
+        ["item", "s0", "s1", "s2"]
+    );
+    let rate = plan.derives[0].body;
+    assert_eq!(inputs(&plan, rate, &row).unwrap(), ["item", "s0", "s1"]);
 }
