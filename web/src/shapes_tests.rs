@@ -451,3 +451,39 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn projected_binding_keys_read_each_root_once_and_track_only_selected_fields() {
+    let mut view = ViewFunctions::default();
+    let mut inputs = [
+        "d0('')?.[0]",
+        "d0('')?.[1]?.[0]",
+        "d0('')?.[2]",
+        "d1('')",
+        "d2('')?.[0]",
+        "d2('')?.[1]?.[0]",
+        "d2('')?.[2]",
+    ]
+    .map(String::from)
+    .to_vec();
+    view.project_fields(&mut inputs);
+    let script = format!(
+        r#"
+        {}{}
+        let reads='', row=[7,[8],9,0];
+        function d0(){{reads+='0';return row}}
+        function d1(){{reads+='1';return 12}}
+        function d2(){{reads+='2';return undefined}}
+        const read=()=>[{}], first=read();
+        if(reads!=='012'||!cacheEqual(first,[[7,8,9],12,[undefined,undefined,undefined]]))throw Error(reads);
+        row[3]++;
+        if(!cacheEqual(first,read()))throw Error("unused field");
+        row[1][0]++;
+        if(cacheEqual(first,read()))throw Error("stale field");
+    "#,
+        crate::bindings::EQUALITY,
+        view.take(),
+        inputs.join(",")
+    );
+    crate::tests::run_js(&script);
+}

@@ -465,9 +465,16 @@ impl ValueBinding {
     }
 
     fn emit(self, plan: &Plan, scope: &Scope, census: &mut crate::census::Census) -> String {
-        let Some((id, inputs)) = self.cache else {
+        let Some((id, mut inputs)) = self.cache else {
             return self.js;
         };
+        if scope.flat
+            && !census.development
+            && !plan.facts.test_hooks
+            && crate::routes::joined(plan)
+        {
+            census.view_functions.project_fields(&mut inputs);
+        }
         keep(
             plan,
             scope,

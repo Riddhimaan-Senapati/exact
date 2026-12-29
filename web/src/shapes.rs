@@ -94,6 +94,33 @@ impl ViewFunctions {
         name
     }
 
+    /// Read a record once for consecutive projections of the same root.
+    /// Cache equality compares nested arrays, so unrelated fields stay out of the key.
+    pub fn project_fields(&mut self, inputs: &mut Vec<String>) {
+        fn root(input: &str) -> Option<&str> {
+            let (call, _) = input.split_once("?.[")?;
+            (call.starts_with('d') && call.ends_with("('')")).then_some(call)
+        }
+
+        for group in inputs.chunk_by_mut(|a, b| root(a) == root(b)) {
+            if group.len() < 3 {
+                continue;
+            }
+            let Some(call) = root(&group[0]) else {
+                continue;
+            };
+            let fields = group
+                .iter()
+                .map(|item| format!("v{}", &item[call.len()..]))
+                .collect::<Vec<_>>()
+                .join(",");
+            let helper = self.declare("v", &format!("return [{fields}]"));
+            group[0] = format!("{helper}({call})");
+            group[1..].iter_mut().for_each(String::clear);
+        }
+        inputs.retain(|input| !input.is_empty());
+    }
+
     pub fn declare(&mut self, params: &str, body: &str) -> String {
         let key = (params.to_owned(), body.to_owned());
         if let Some(existing) = self.interned.get(&key) {
