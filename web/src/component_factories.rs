@@ -323,7 +323,8 @@ fn emit_action_prop_arg(
         && !census.development
         && plan.facts.binding_graph.get()
         && curried_count == 0
-        && crate::shapes::action_inputs(plan, scope, target, &callback).is_ok_and(|v| v.is_empty())
+        && crate::shapes::action_inputs(plan, scope, target, &callback, |v, _| v.is_empty())
+            == Ok(true)
     {
         // A fresh closure would invalidate bindings even when the row has not changed.
         census.view_functions.declare(&params, &inner)

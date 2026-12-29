@@ -10,6 +10,9 @@ use std::{
     collections::{BTreeMap, HashMap},
 };
 
+#[path = "action_branches.rs"]
+mod branches;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Site {
     pub level: usize,
@@ -137,8 +140,11 @@ impl ViewFunctions {
         if count < 2 && (!scope.flat || body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES) {
             return Ok(body);
         }
-        let params = action_inputs(plan, scope, action, &body)?.join(",");
-        Ok(format!("{}({params});", self.declare(&params, &body)))
+        action_inputs(plan, scope, action, &body, |inputs, semantic| {
+            let body = branches::share(self, &body, &inputs, semantic);
+            let params = inputs.join(",");
+            format!("{}({params});", self.declare(&params, &body))
+        })
     }
 
     pub fn callback(
@@ -224,17 +230,18 @@ impl ViewFunctions {
 }
 
 /// The lexical inputs an action would lose if moved out of the view.
-pub(crate) fn action_inputs(
+pub(crate) fn action_inputs<T>(
     plan: &Plan,
     scope: &crate::expr::Scope,
     action: &exact_plan::ActionsRow,
     js: &str,
-) -> Result<Vec<String>, String> {
+    read: impl FnOnce(Vec<String>, &oxc_semantic::Semantic) -> T,
+) -> Result<T, String> {
     let mut locals = environment(plan, scope);
     locals.extend((0..action.params.len).map(|i| format!("p{i}")));
     let mut names = vec!["e", "k", "$ids", crate::window_mode::argument(plan)];
     names.extend(locals.iter().map(String::as_str));
-    crate::chunk_api::missing_session_helpers(js, &names)
+    crate::chunk_api::with_session_helpers(js, &names, read)
 }
 
 pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String> {

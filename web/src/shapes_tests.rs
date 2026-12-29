@@ -386,3 +386,78 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn equivalent_action_arms_share_code_across_handlers() {
+    let label = "product label ".repeat(300);
+    let source = format!(
+        r#"component App:
+  state label = ""
+  action update(row: number):
+    if row > 0:
+      let name = row.toString()
+      label = name + "{label}"
+  action next(row: number):
+    update(row + 1)
+  view:
+    main:
+      text label
+      for i in range(3) key=i:
+        column:
+          button "Pick" press=update(i)
+          button "Current" press=update(i)
+          button "Advance" press=next(i)
+          button "Next" press=next(i)
+"#
+    );
+    let page = document(&app(&source), false);
+    assert_eq!(page.matches(&label).count(), 1);
+}
+
+#[test]
+fn an_action_arm_must_leave_live_locals_in_the_handler() {
+    let mut view = ViewFunctions::default();
+    let padding = " ".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
+    for statements in [
+        "if(p){var x=1;}save(x);",
+        "var x=1;if(p){later(()=>x);}x=2;",
+        "if(p){var x=1;}else{var x=2;}save(x);",
+        "if(p){var x=1;save({x});}",
+        "let x=0;const f=()=>x++;if(p){f();save(x);}",
+        "for(let i=0;i<5;i++)if(p){later(()=>i);}",
+    ] {
+        let js = statements.replacen('{', &format!("{{{padding}"), 1);
+        crate::chunk_api::with_session_helpers(&js, &["p"], |names, semantic| {
+            assert_eq!(branches::share(&mut view, &js, &names, semantic), js);
+        })
+        .unwrap();
+    }
+    assert!(view.bodies.is_empty());
+}
+
+#[test]
+fn shared_arm_reads_each_rows_inputs_and_keeps_queued_writes_in_order() {
+    let mut view = ViewFunctions::default();
+    let padding = " ".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
+    let mut calls = String::new();
+    for (value, variable) in [(2, "x"), (0, "a"), (5, "b")] {
+        let js = format!(
+            "var {variable}={value};if({variable}){{{padding}let t={variable}+p;queue.push(()=>t);}}"
+        );
+        crate::chunk_api::with_session_helpers(&js, &["p"], |names, semantic| {
+            calls.push_str(&branches::share(&mut view, &js, &names, semantic));
+        })
+        .unwrap();
+    }
+    assert_eq!(view.bodies.len(), 1);
+    let script = format!(
+        "const queue=[],p=7;{}{calls}if(queue.map(read=>read()).join()!=='9,12')throw Error('writes');",
+        view.bodies[0]
+    );
+    let result = crate::tests::bun::run(&script);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}

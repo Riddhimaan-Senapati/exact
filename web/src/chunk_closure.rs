@@ -170,6 +170,14 @@ pub fn missing_session_helpers(
     module_source: &str,
     required: &[&str],
 ) -> Result<Vec<String>, String> {
+    with_session_helpers(module_source, required, |names, _| names)
+}
+
+pub(crate) fn with_session_helpers<T>(
+    module_source: &str,
+    required: &[&str],
+    read: impl FnOnce(Vec<String>, &oxc_semantic::Semantic) -> T,
+) -> Result<T, String> {
     module(module_source, |semantic| {
         let mut missing = Vec::new();
         for (name, _) in semantic.scoping().root_unresolved_references() {
@@ -178,6 +186,6 @@ pub fn missing_session_helpers(
             }
         }
         missing.sort();
-        missing
+        read(missing, semantic)
     })
 }
