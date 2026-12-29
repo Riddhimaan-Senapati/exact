@@ -54,6 +54,15 @@ pub(super) fn content_scroll_bar(bar: &Chrome) -> Option<bool> {
     (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
 }
 
+/// A bar sees the host order staged for this publication, including any splices.
+pub(super) struct BarRows<'a> {
+    pub reader: &'a ReaderProjection,
+    pub numbers: &'a NodeNumbers,
+    pub positions: &'a PublishedRows,
+    pub items: &'a [exact_scene::Item],
+    pub missing: &'a core::cell::Cell<Option<u32>>,
+}
+
 type NamedNodes = BTreeMap<String, BTreeSet<u32>>;
 
 fn remove_named_node(names: &mut NamedNodes, name: Option<String>, node: u32) {

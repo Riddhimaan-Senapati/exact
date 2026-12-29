@@ -39,12 +39,6 @@ impl NavProps {
     }
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct NavNode {
-    pub(crate) props: NavProps,
-    children: Vec<u32>,
-}
-
 #[derive(Clone)]
 pub(crate) struct NavRoute {
     node: u32,
@@ -58,7 +52,6 @@ pub(crate) struct NavRoute {
 #[derive(Clone)]
 pub(crate) struct NavUpdate {
     pub(crate) props: NavProps,
-    children: Option<Vec<u32>>,
     pub(crate) route: Option<NavRoute>,
     #[cfg(exact_route_flights)]
     pub(crate) shared: Option<String>,
@@ -67,7 +60,7 @@ pub(crate) struct NavUpdate {
 #[derive(Clone, Default)]
 pub(crate) struct Navigation {
     column_routes: Box<[u32]>,
-    pub(crate) nodes: BTreeMap<u32, NavNode>,
+    pub(crate) nodes: BTreeMap<u32, NavProps>,
     pub(crate) routes: BTreeMap<u32, NavRoute>,
     names: NamedNodes,
     #[cfg(exact_route_flights)]
@@ -99,20 +92,43 @@ fn node_in_subtree(
     false
 }
 
-struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
+impl BarRows<'_> {
+    fn children(&self, node: u32) -> &[u32] {
+        let item = self
+            .numbers
+            .id(node)
+            .and_then(|id| self.positions.index(id))
+            .and_then(|at| self.items.get(at))
+            .filter(|item| item.node.node == node);
+        match item {
+            Some(item) => &item.children,
+            None => {
+                // The header walker is infallible. Refuse this projection before publication.
+                self.missing.set(Some(node));
+                &[]
+            }
+        }
+    }
+}
+
+struct RouteTree<'a>(
+    &'a BTreeMap<u32, NavProps>,
+    Option<&'a str>,
+    &'a BarRows<'a>,
+);
 impl Tree for RouteTree<'_> {
     type Node = u32;
     fn facts(&self, id: u32) -> u32 {
         let node = &self.0[&id];
-        node.props.facts
-            | if self.1.is_some() && self.1 == node.props.name.as_deref() {
+        node.facts
+            | if self.1.is_some() && self.1 == node.name.as_deref() {
                 fact::BACK
             } else {
                 0
             }
     }
     fn children(&self, id: u32) -> Vec<u32> {
-        self.0[&id].children.clone()
+        self.2.children(id).to_vec()
     }
 }
 
@@ -139,8 +155,16 @@ impl crate::publication::Projection {
         links: Option<NativeTables>,
     ) -> Result<(), String> {
         let reader = core.reader();
+        let missing = core::cell::Cell::new(None);
+        let rows = BarRows {
+            missing: &missing,
+            reader: &reader,
+            numbers,
+            positions: &self.rows,
+            items: &self.tables.items,
+        };
         let backs = if let Some(nav) = with_bar::<SELECT, _>(self.nav.as_mut()) {
-            nav.publish(core, &reader, numbers, &mut self.tables.sides, pushed, plan)?
+            nav.publish(core, &rows, &mut self.tables.sides, pushed, plan)?
         } else {
             Vec::new()
         };
@@ -149,14 +173,26 @@ impl crate::publication::Projection {
                 .publish(&mut self.tables, links, numbers, &self.rows, &reader, core)?;
         }
         if let Some(nav) = with_bar::<SELECT, _>(self.nav.as_mut()) {
+            let rows = BarRows {
+                items: &self.tables.items,
+                reader: &reader,
+                numbers,
+                positions: &self.rows,
+                missing: &missing,
+            };
             let sides = &mut self.tables.sides;
             for (route, name) in backs {
-                let back = nav.find_back_control(route, &name, sides);
+                let back = nav.find_back_control(&rows, route, &name, sides);
                 sides.chrome.get_mut(&u64::from(route)).unwrap().0.back = back;
                 nav.watched_names.insert(name);
             }
             #[cfg(any(not(exact_core_product), exact_back_display))]
-            nav.publish_back_titles(&reader, numbers, sides, pushed);
+            nav.publish_back_titles(&rows, sides, pushed);
+        }
+        if let Some(node) = missing.get() {
+            return Err(format!(
+                "navigation node {node} has no matching published row"
+            ));
         }
         Ok(())
     }
@@ -183,7 +219,6 @@ impl Navigation {
         row: &TextNode,
         site: Site,
         plan: &Plan,
-        children: Option<Vec<u32>>,
     ) -> Result<NavUpdate, String> {
         let props_read = &row.properties;
         let owned = |key| props_read.owned(key).map_err(|e| format!("{e:?}"));
@@ -262,7 +297,6 @@ impl Navigation {
                     || (node_type == NodeType::Control && site.control(plan) == Some("progress")),
                 symbol,
             },
-            children,
             route,
             #[cfg(exact_route_flights)]
             shared: shared::name(row),
@@ -270,13 +304,7 @@ impl Navigation {
     }
 
     pub fn node(&mut self, host: &HostRow, site: (Kind, Site), plan: &Plan) -> Result<(), String> {
-        let update = Self::extract(
-            host.node,
-            &host.row,
-            site.1,
-            plan,
-            Some(host.children.clone()),
-        )?;
+        let update = Self::extract(host.node, &host.row, site.1, plan)?;
         self.apply(host.node, update);
         Ok(())
     }
@@ -285,16 +313,13 @@ impl Navigation {
         #[cfg(exact_route_flights)]
         self.shared.set(node, update.shared);
         let held = self.nodes.entry(node).or_default();
-        if held.props.name != update.props.name {
-            remove_named_node(&mut self.names, held.props.name.take(), node);
+        if held.name != update.props.name {
+            remove_named_node(&mut self.names, held.name.take(), node);
             if let Some(name) = &update.props.name {
                 self.names.entry(name.clone()).or_default().insert(node);
             }
         }
-        held.props = update.props;
-        if let Some(children) = update.children {
-            held.children = children;
-        }
+        *held = update.props;
         if let Some(route) = update.route {
             self.routes.insert(node, route);
         } else {
@@ -306,7 +331,7 @@ impl Navigation {
         #[cfg(exact_route_flights)]
         self.shared.set(node, None);
         self.routes.remove(&node);
-        let name = self.nodes.remove(&node).and_then(|n| n.props.name);
+        let name = self.nodes.remove(&node).and_then(|n| n.name);
         remove_named_node(&mut self.names, name, node);
     }
 
@@ -379,12 +404,12 @@ impl Navigation {
     pub(super) fn publish(
         &mut self,
         core: &exact_core::CoreSession,
-        reader: &ReaderProjection,
-        numbers: &NodeNumbers,
+        rows: &BarRows<'_>,
         sides: &mut Sides,
         pushed: &BTreeSet<u64>,
         plan: &Plan,
     ) -> Result<Vec<(u32, String)>, String> {
+        let (reader, numbers) = (rows.reader, rows.numbers);
         sides.chrome.clear();
         sides.chrome_items.clear();
         sides.covered.clear();
@@ -416,7 +441,7 @@ impl Navigation {
                                 "navigationScroll `{name}` names multiple nodes in its route; give exactly one scroll node that id"
                             ));
                         }
-                        if !self.nodes[&id].props.scrolls {
+                        if !self.nodes[&id].scrolls {
                             return Err(format!(
                                 "navigationScroll `{name}` is not a scroll node; name a scroll"
                             ));
@@ -463,11 +488,11 @@ impl Navigation {
                 }
                 Some(name) => {
                     self.watched_names.insert(name.to_owned());
-                    self.find_back_control(r.node, name, sides)
+                    self.find_back_control(rows, r.node, name, sides)
                 }
                 None => 0,
             };
-            let tree = RouteTree(&self.nodes, route_back);
+            let tree = RouteTree(&self.nodes, route_back, rows);
             let pushed = r.key.is_some_and(|k| pushed.contains(&k));
             // The navigation root can carry the key of its top page. Only a page has a bar, so the
             // root draws its own header and toolbar. A Mac window has a toolbar without a page.
@@ -488,7 +513,7 @@ impl Navigation {
             } else if LEADING_TITLES
                 // The segments take the title's place.
                 && !(TITLE_SEGMENTS && shape.as_ref().is_some_and(|s| s.segments.is_some()))
-                && heading.is_some_and(|h| self.nodes[&h].props.leading_title)
+                && heading.is_some_and(|h| self.nodes[&h].leading_title)
             {
                 2
             } else {
@@ -499,8 +524,8 @@ impl Navigation {
                 .and_then(|slot| reader.get(slot)?.layout)
                 .filter(|l| l.text.own_weight())
                 .map_or(0, |l| u32::from(l.text.start.weight));
-            let editor = heading
-                .filter(|h| TITLE_EDITOR && self.nodes[h].props.facts & fact::TITLE_FIELD != 0);
+            let editor =
+                heading.filter(|h| TITLE_EDITOR && self.nodes[h].facts & fact::TITLE_FIELD != 0);
             let title = heading
                 .and_then(|h| sides.texts.get(&u64::from(h)))
                 .map(|(_, s)| {
@@ -520,8 +545,7 @@ impl Navigation {
                     // A field keeps its own value, traits and input target. The bar row
                     // identifies the one header whose cover the native editor can cross.
                     if let Some(id) = editor {
-                        let flags =
-                            TITLE_FIELD_FLAG | (u32::from(self.nodes[&id].props.disabled) << 1);
+                        let flags = TITLE_FIELD_FLAG | (u32::from(self.nodes[&id].disabled) << 1);
                         insert(
                             sides,
                             ChromeItem::new(id, r.node, header, 0, flags, 0),
@@ -529,9 +553,8 @@ impl Navigation {
                         );
                     }
                     if let Some(id) = shape.search {
-                        let disabled = self.nodes[&id].props.disabled;
-                        let (flags, results, watched) =
-                            self.search_item(reader, numbers, id, r.node, header);
+                        let disabled = self.nodes[&id].disabled;
+                        let (flags, results, watched) = self.search_item(rows, id, r.node, header);
                         if let Some(name) = watched {
                             self.watched_names.insert(name);
                         }
@@ -549,12 +572,12 @@ impl Navigation {
                         );
                     }
                     if let Some(list) = shape.segments.filter(|_| TITLE_SEGMENTS) {
-                        self.publish_segments(sides, list, r.node, header);
+                        self.publish_segments(rows, sides, list, r.node, header);
                     }
                     for (ids, flags) in [(&shape.leading, 0), (&shape.trailing, 1)] {
                         for (ordinal, &id) in ids.iter().enumerate() {
                             if let Some((mut item, spec)) =
-                                self.bar_item(sides, id, r.node, header, ordinal, flags)
+                                self.bar_item(rows, sides, id, r.node, header, ordinal, flags)
                             {
                                 if cfg!(any(not(exact_core_product), exact_header_default))
                                     && numbers
@@ -572,12 +595,12 @@ impl Navigation {
             }
             #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_bar_placement)))]
             if !self.drawn_bars {
-                self.publish_window_commands(reader, numbers, sides, r.node);
+                self.publish_window_commands(rows, sides, r.node);
             }
             if page && !self.drawn_bars {
                 let search =
                     bar != Bar::Hidden as u32 && shape.as_ref().is_none_or(|s| s.search.is_none());
-                self.publish_toolbar(reader, numbers, sides, r.node, search);
+                self.publish_toolbar(rows, sides, r.node, search);
             }
             let implicit_backgrounds =
                 if r.key
@@ -587,13 +610,8 @@ impl Navigation {
                             && (entry.modal_group != 0 || self.column_routes.contains(&entry.route))
                     })
                 {
-                    let implicit = |id| {
-                        u32::from(
-                            self.nodes
-                                .get(&id)
-                                .is_some_and(|n| n.props.implicit_background),
-                        )
-                    };
+                    let implicit =
+                        |id| u32::from(self.nodes.get(&id).is_some_and(|n| n.implicit_background));
                     implicit(r.node) | (implicit(scroll) << 1)
                 } else {
                     0
@@ -698,15 +716,15 @@ impl Navigation {
     // already be active when the app first mounts the result list.
     fn search_item(
         &self,
-        reader: &ReaderProjection,
-        numbers: &NodeNumbers,
+        rows: &BarRows<'_>,
         field: u32,
         route: u32,
         header: u32,
     ) -> (u32, u32, Option<String>) {
-        let Some(row) = numbers
-            .resolve(reader, field)
-            .and_then(|slot| reader.get(slot))
+        let Some(row) = rows
+            .numbers
+            .resolve(rows.reader, field)
+            .and_then(|slot| rows.reader.get(slot))
         else {
             return (0, 0, None);
         };
@@ -736,21 +754,26 @@ impl Navigation {
             if !name.is_empty() {
                 watched = Some(name.to_owned());
             }
-            let mut matches = self.nodes[&route].children.iter().copied().filter(|&id| {
+            let mut matches = rows.children(route).iter().copied().filter(|&id| {
                 id != header
                     && !name.is_empty()
                     && !self.routes.contains_key(&id)
-                    && self.nodes.get(&id).and_then(|n| n.props.name.as_deref()) == Some(name)
+                    && self.nodes.get(&id).and_then(|n| n.name.as_deref()) == Some(name)
             });
             match (matches.next(), matches.next()) {
-                (Some(id), None) if self.nodes[&id].props.facts & fact::HIDDEN == 0 => id,
+                (Some(id), None) if self.nodes[&id].facts & fact::HIDDEN == 0 => id,
                 _ => 0,
             }
         });
         (flags, results, watched)
     }
 
-    fn chrome_item_spec(&self, node: u32, sides: &Sides) -> (String, String, String) {
+    fn chrome_item_spec(
+        &self,
+        rows: &BarRows<'_>,
+        node: u32,
+        sides: &Sides,
+    ) -> (String, String, String) {
         let label = sides
             .labels
             .get(&u64::from(node))
@@ -761,11 +784,11 @@ impl Navigation {
         let mut stack = vec![node];
         while let Some(cur) = stack.pop() {
             if let Some(nav_node) = self.nodes.get(&cur) {
-                if nav_node.props.facts & (fact::HIDDEN | fact::LAYER) != 0 {
+                if nav_node.facts & (fact::HIDDEN | fact::LAYER) != 0 {
                     continue;
                 }
                 if symbol.is_empty() {
-                    if let Some(sym) = &nav_node.props.symbol {
+                    if let Some(sym) = &nav_node.symbol {
                         if !sym.is_empty() {
                             symbol = sym.clone();
                         }
@@ -777,7 +800,7 @@ impl Navigation {
                         texts.push(collapsed.into_owned());
                     }
                 }
-                for &child in nav_node.children.iter().rev() {
+                for &child in rows.children(cur).iter().rev() {
                     stack.push(child);
                 }
             }
