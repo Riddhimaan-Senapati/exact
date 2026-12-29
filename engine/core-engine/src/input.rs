@@ -331,7 +331,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         | E::FileError
                 )
                 || kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
-                || field_event && node.kind == Kind::Field as u32;
+                || field_event && node.kind == Kind::Field as u32
+                || crate::native::TITLE_EDITOR
+                    && kind == E::ControlChange
+                    && node.kind == Kind::Field as u32
+                    && scene.row::<exact_scene::ChromeItem>(t.node)
+                        .is_some_and(|(row, _)| row.flags & crate::native::TITLE_FIELD_FLAG != 0);
             // A view reports on its own, so another page over it does not stop the report.
             // A search can also close after its field was disabled.
             (node.flags & exact_scene::flag::DISABLED == 0 || kind == E::Toggle)
@@ -674,6 +679,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     };
                     if !matches!(event, Event::Press { .. } | Event::MousePress { .. }) {
                         return Verdict::AppRefused;
+                    }
+                    // A checkbox edit can hide the control or cover it before its press.
+                    #[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
+                    if matches!(
+                        self.view.sites.site(session.core(), id),
+                        Some((Kind::Checkbox, _))
+                    ) && self.visible_mount(id).is_none()
+                    {
+                        return Verdict::Dropped;
                     }
                     if session.handler(id, EventKind::Press).is_none() {
                         let href_and_target = session.reader().get(id).and_then(|row| {

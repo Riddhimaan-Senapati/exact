@@ -11,6 +11,8 @@ pub(crate) mod midi;
 mod segment;
 #[cfg(not(any(exact_core_no_std, exact_core_product)))]
 mod sequence;
+#[cfg(exact_engine_development)]
+pub(crate) use sequence::STALLED;
 
 #[derive(Debug, PartialEq)]
 pub enum Op {
@@ -41,9 +43,10 @@ pub enum Op {
 #[derive(Clone, Default)]
 pub struct Voices {
     #[cfg(exact_engine_development)]
-    pub(crate) midi: Option<Box<midi::Midi>>,
+    pub(crate) notes: Option<Notes>,
+    /// The ports of an authored test whose app declares the device.
     #[cfg(exact_engine_development)]
-    pub(crate) impacts: Option<Vec<(u64, &'static str)>>,
+    pub(crate) midi: Option<Box<midi::Midi>>,
     next: u64,
     voices: Vec<Voice>,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
@@ -51,6 +54,19 @@ pub struct Voices {
     /// Whether the app is in the background.
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     hidden: bool,
+}
+
+/// What a recorder needs to know of the latest operations and a player does not.
+#[cfg(exact_engine_development)]
+#[derive(Clone, Default)]
+pub(crate) struct Notes {
+    pub(crate) impacts: Vec<(u64, &'static str)>,
+    /// Voices that an edit of the sequence retracted.
+    pub(crate) edited: Vec<u64>,
+    /// Voices that a followed clock retracted.
+    pub(crate) clocked: Vec<u64>,
+    /// Voices that a later one of their group cut, and when.
+    pub(crate) cut: Vec<(u64, f64)>,
 }
 
 #[derive(Clone)]
@@ -126,17 +142,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             #[cfg(not(any(exact_core_no_std, exact_core_product)))]
             if !self.plan.sequences.is_empty() || voices.transport.is_some() {
                 let now = sample.unwrap_or(now);
-                #[cfg(exact_engine_development)]
-                let inputs = if let Some(midi) = voices.midi.as_mut() {
-                    session
-                        .routed_sequence()
-                        .and_then(|input| midi.route(input, now))
-                } else {
-                    session.sequence_inputs()
-                };
-                #[cfg(not(exact_engine_development))]
-                let inputs = session.sequence_inputs();
-                voices.sequence(&self.plan, now, inputs, &mut ops);
+                voices.sequence(&self.plan, now, session.sequence_inputs(), &mut ops);
                 self.timing.arm.sequence_at = voices.next_sequence_wake();
             }
         }
@@ -145,6 +151,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 }
 
 impl Voices {
+    #[cfg(exact_engine_development)]
+    pub(crate) fn with_midi(midi: Option<Box<midi::Midi>>) -> Self {
+        Self {
+            midi,
+            ..Self::default()
+        }
+    }
+
     pub fn end(&mut self, now: f64) -> Vec<Op> {
         #[cfg(not(any(exact_core_no_std, exact_core_product)))]
         {
@@ -322,6 +336,10 @@ impl Voices {
             if same(w) && w.start <= at && at < w.cut {
                 w.cut = at;
                 ops.push(Op::End { id: w.id, at });
+                #[cfg(exact_engine_development)]
+                if let Some(notes) = &mut self.notes {
+                    notes.cut.push((w.id, at));
+                }
                 return w.start < at;
             }
             true
@@ -338,6 +356,10 @@ impl Voices {
         });
         if cut.is_finite() {
             ops.push(Op::End { id, at: cut });
+            #[cfg(exact_engine_development)]
+            if let Some(notes) = &mut self.notes {
+                notes.cut.push((id, cut));
+            }
         }
         self.voices.push(v);
     }

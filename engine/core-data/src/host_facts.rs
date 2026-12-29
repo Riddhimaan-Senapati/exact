@@ -167,10 +167,12 @@ impl PartialEq for FrameCounts {
 /// Host-supplied wall time, locale/place, delivery, activities, and surface records.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostFacts {
+    /// Where a silent session's sequence is. `None` until one plays.
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    pub transport: Option<Box<Transport>>,
+    /// The virtual MIDI ports of an authored test whose app declares the device.
     #[cfg(not(any(exact_core_product, exact_core_no_std)))]
     pub midi: Option<Box<MidiPorts>>,
-    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-    pub transport: Transport,
     pub epoch_at_zero: f64,
     pub utc_offset: f64,
     pub locale: String,
@@ -201,9 +203,9 @@ impl Default for HostFacts {
     fn default() -> Self {
         Self {
             #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-            midi: None,
+            transport: None,
             #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-            transport: Transport::default(),
+            midi: None,
             epoch_at_zero: 0.0,
             utc_offset: 0.0,
             locale: "en-US".into(),
@@ -230,19 +232,26 @@ impl Default for HostFacts {
 
 pub type Project = fn(&Plan, &ResourcesRow, &HostFacts) -> Option<Value>;
 
+/// What `exactTransport()` answers: beat `anchor_beat` fell at `anchor_at`, at `bpm`.
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transport {
-    pub external: bool,
-    pub waiting: bool,
-    pub clock_stopped: bool,
     pub playing: bool,
     pub counting: bool,
+    /// The app left the foreground while the sequence played.
+    pub background: bool,
+    /// The sequence follows a MIDI input's clock.
+    pub external: bool,
+    /// The clock that it follows has not started, or has stopped.
+    pub waiting: bool,
+    /// It waits because that clock said Stop.
+    pub clock_stopped: bool,
     pub bpm: f64,
     pub anchor_at: f64,
     pub anchor_beat: f64,
 }
 
+/// What `exactMIDI()` answers: the ports by id, each with whether it is connected.
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct MidiPorts {
@@ -252,25 +261,32 @@ pub struct MidiPorts {
 }
 
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-pub fn alarm_operation(plan: &Plan, m: &exact_plan::ModulesRow) -> bool {
-    matches!(plan.str(m.package), "@exact/alarms" | "local/@exact/alarms")
-        && match plan.str(m.declared) {
-            "alarmStatus" | "alarms" => m.live && !m.send,
-            "cancelAlarm"
-            | "scheduleAlarm"
-            | "pauseAlarm"
-            | "resumeAlarm"
-            | "requestAlarmPermission" => m.send,
-            _ => false,
-        }
+fn midi_ports(plan: &Plan, list: TypesId, ports: &[(String, bool)]) -> Option<Value> {
+    let item = plan.type_(list).elem?;
+    let port = |(id, connected): &(String, bool)| {
+        project_record::<4>(plan, item, |name, _| {
+            Some(Value::str(match name {
+                "id" | "name" => id,
+                "manufacturer" => "",
+                "state" if *connected => "connected",
+                "state" => "disconnected",
+                _ => return None,
+            }))
+        })
+    };
+    Some(Value::list(ports.iter().map(port).collect::<Option<_>>()?))
 }
 
+/// As [`project_with_page`], for a session with no device: its own sequence is the transport,
+/// and only an authored test has MIDI ports.
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
 pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
     if row.args.len != 0 || row.each.len != 0 {
         return project_with_page(plan, row, facts);
     }
-    let t = &facts.transport;
+    let none = Transport::default();
+    let t = facts.transport.as_deref().unwrap_or(&none);
+    let midi = facts.midi.as_deref();
     match plan.str(row.source) {
         "exactTransport" => project_record::<6>(plan, row.ty, |name, _| {
             Some(match name {
@@ -285,12 +301,14 @@ pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Valu
                 }),
                 "reason" => Value::str(if t.clock_stopped {
                     "clock"
-                } else if !t.waiting && !t.playing && t.bpm != 0. {
-                    "gate"
-                } else {
+                } else if t.waiting || t.playing || t.bpm == 0. {
                     ""
+                } else if t.background {
+                    "background"
+                } else {
+                    "gate"
                 }),
-                "clock" => Value::str(if t.external { "midi" } else { "internal" }),
+                "clock" => Value::str(["internal", "midi"][usize::from(t.external)]),
                 "bpm" => Value::Number(t.bpm),
                 "anchorAt" => Value::Number(t.anchor_at),
                 "anchorBeat" => Value::Number(t.anchor_beat),
@@ -298,67 +316,26 @@ pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Valu
             })
         }),
         "exactMIDI" => project_record::<3>(plan, row.ty, |name, ty| match name {
-            "state" => Some(Value::str(
-                facts.midi.as_ref().map_or("unavailable", |m| m.access),
-            )),
+            "state" => Some(Value::str(midi.map_or("unavailable", |m| m.access))),
             "inputs" | "outputs" if plan.type_(ty).kind == TypeKind::List => {
-                let item = plan.type_(ty).elem?;
-                let Some(m) = facts.midi.as_ref().filter(|m| m.access == "granted") else {
-                    return zero(plan, ty);
+                let ports = match midi.filter(|m| m.access == "granted") {
+                    Some(m) if name == "inputs" => &m.inputs[..],
+                    Some(m) => &m.outputs,
+                    None => &[],
                 };
-                let ports = if name == "inputs" {
-                    &m.inputs
-                } else {
-                    &m.outputs
-                };
-                let values = ports
-                    .iter()
-                    .map(|(id, connected)| {
-                        project_record::<4>(plan, item, |key, _| {
-                            Some(Value::str(match key {
-                                "id" | "name" => id.as_str(),
-                                "manufacturer" => "",
-                                "state" => {
-                                    if *connected {
-                                        "connected"
-                                    } else {
-                                        "disconnected"
-                                    }
-                                }
-                                _ => return None,
-                            }))
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Value::list(values))
+                midi_ports(plan, ty, ports)
             }
             _ => None,
         }),
-        source => match plan
-            .module_named(source)
-            .filter(|m| alarm_operation(plan, m))
-            .map(|m| plan.str(m.declared))
-        {
-            Some("alarmStatus") => project_record::<5>(plan, row.ty, |name, ty| match name {
-                "available" | "countdown" => Some(Value::Bool(false)),
-                "state" => Some(Value::str("unknown")),
-                "apple" | "android" if plan.type_(ty).kind == TypeKind::Option => zero(plan, ty),
-                _ => None,
-            }),
-            Some("alarms") if plan.type_(row.ty).kind == TypeKind::List => zero(plan, row.ty),
-            _ => project_with_page(plan, row, facts),
-        },
+        _ => project_with_page(plan, row, facts),
     }
 }
 
+/// Whether `project` answers `row` from the host facts.
 pub fn samples(plan: &Plan, row: &ResourcesRow, project: Project) -> bool {
     let source = plan.str(row.source);
     #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-    if matches!(source, "exactTransport" | "exactMIDI")
-        || plan
-            .module_named(source)
-            .is_some_and(|m| alarm_operation(plan, m))
-    {
+    if matches!(source, "exactTransport" | "exactMIDI") {
         return project(plan, row, &HostFacts::default()).is_some();
     }
     let _ = project;

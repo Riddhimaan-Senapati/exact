@@ -1,7 +1,9 @@
-use super::clock::{self, Follow, Heard, HOLD};
+//! The virtual MIDI ports of an authored test (LLP 1125 D6 to D9): the clock that an input
+//! delivers, and a record of the notes and the clock that a sequence sends. Nothing opens a
+//! device.
+use super::clock::{Follow, Heard};
 use super::segment::Segment;
-use exact_core_plan::host_facts::{MidiPorts, Transport};
-use exact_plan::Value;
+use exact_core_plan::host_facts::MidiPorts;
 
 #[cfg(test)]
 #[path = "midi_tests.rs"]
@@ -9,13 +11,42 @@ mod tests;
 
 type Failure = &'static str;
 
+/// How long before its time a host hands a message to its output, ms. What is handed plays.
+pub(super) const HOLD: f64 = 50.;
+/// The longest a host holds clock ticks before it delivers them, ms.
+pub(crate) const BATCH: f64 = 50.;
+/// The most packets in one delivery.
+pub(crate) const PACKETS: usize = 64;
+/// The most messages that one test records.
+const MESSAGES: usize = 65536;
+/// The most ports of one direction.
+const PORTS: usize = 128;
+const TIMING_CLOCK: u8 = 0xf8;
+const START: u8 = 0xfa;
+const STOP: u8 = 0xfc;
+
+/// What a step sends beside its sound.
 #[derive(Clone, PartialEq)]
 pub(super) struct Note {
-    pub output: String,
-    pub key: u8,
-    pub velocity: u8,
-    pub channel: u8,
-    pub beats: f64,
+    pub(super) output: String,
+    pub(super) key: u8,
+    pub(super) velocity: u8,
+    pub(super) channel: u8,
+    pub(super) beats: f64,
+}
+
+/// A hit's beat and its step.
+pub(super) type Place = (f64, u32);
+
+#[derive(Clone, PartialEq)]
+enum Part {
+    On(Place),
+    /// With the time of its note-on.
+    Off(f64),
+    /// By its number, 24 to a beat.
+    Tick(i64),
+    Start,
+    Stop,
 }
 
 #[derive(Clone)]
@@ -23,12 +54,14 @@ struct Message {
     at: f64,
     port: String,
     bytes: Vec<u8>,
-    voice: Option<u64>,
+    part: Part,
 }
 
+/// The clock that a sequence sends.
 #[derive(Clone)]
 struct Sender {
     port: String,
+    /// The next tick.
     tick: i64,
     started: bool,
 }
@@ -36,256 +69,279 @@ struct Sender {
 #[derive(Clone)]
 pub(crate) struct Midi {
     pub(crate) ports: MidiPorts,
-    requested: &'static str,
+    /// What a request for access answers.
+    answer: &'static str,
     sent: Vec<Message>,
     sender: Option<Sender>,
-    clock_floor: f64,
+    /// When the last Stop was sent. No later clock starts before it.
+    floor: f64,
     pub(super) follow: Option<Follow>,
-    pub(super) restart: bool,
+    /// What the followed clock has said since the last fill.
+    pub(super) heard: Vec<Heard>,
+    /// Where the hits of a followed sequence are issued to, ms.
     pub(super) horizon: f64,
-    stopped: bool,
+    /// The hits of a followed sequence from one beat behind its clock on, with their times. A new
+    /// anchor moves the beats that it finds here only after the hold.
+    pub(super) issued: Vec<(Place, f64)>,
 }
 
 impl Default for Midi {
     fn default() -> Self {
-        Self {
-            ports: MidiPorts {
-                access: "prompt",
-                inputs: Vec::new(),
-                outputs: Vec::new(),
-            },
-            requested: "granted",
-            sent: Vec::new(),
-            sender: None,
-            clock_floor: 0.,
-            follow: None,
-            restart: false,
-            horizon: 0.,
-            stopped: false,
-        }
+        Self::new(MidiPorts {
+            access: "prompt",
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+        })
     }
 }
 
+fn connected(ports: &[(String, bool)], id: &str) -> bool {
+    ports.iter().any(|(name, on)| name == id && *on)
+}
+
 impl Midi {
+    fn new(ports: MidiPorts) -> Self {
+        Self {
+            ports,
+            answer: "granted",
+            sent: Vec::new(),
+            sender: None,
+            floor: 0.,
+            follow: None,
+            heard: Vec::new(),
+            horizon: 0.,
+            issued: Vec::new(),
+        }
+    }
+
+    /// The same ports for the next session, with nothing sent or heard.
+    pub(crate) fn reopened(self) -> Self {
+        Self {
+            answer: self.answer,
+            ..Self::new(self.ports)
+        }
+    }
+
+    /// Sets what a request answers and which ports are connected. A port that is no longer named
+    /// stays listed as disconnected.
     pub(crate) fn prefer(
         &mut self,
         state: Option<&str>,
         inputs: Option<&[String]>,
         outputs: Option<&[String]>,
     ) -> Result<(), Failure> {
+        const STATES: [&str; 4] = ["prompt", "granted", "denied", "unavailable"];
         let access = match state {
-            Some("prompt") => Some("prompt"),
-            Some("granted") => Some("granted"),
-            Some("denied") => Some("denied"),
-            Some("unavailable") => Some("unavailable"),
-            Some(_) => return Err("Invalid MIDI access"),
+            Some(state) => STATES.into_iter().find(|word| *word == state),
             None => None,
         };
-        for list in [inputs, outputs].into_iter().flatten() {
-            if list.len() > 128
-                || list.iter().enumerate().any(|(i, name)| {
-                    name.is_empty() || name.len() > 256 || list[..i].contains(name)
-                })
+        if state.is_some() && access.is_none() {
+            return Err("midi.state is prompt, granted, denied or unavailable");
+        }
+        for names in [inputs, outputs].into_iter().flatten() {
+            let mut each = names.iter().enumerate();
+            if names.len() > PORTS
+                || each.any(|(i, name)| name.is_empty() || names[..i].contains(name))
             {
-                return Err("Invalid MIDI ports");
+                return Err("MIDI ports are up to 128 different names");
             }
         }
         if let Some(access) = access {
-            self.requested = access;
+            self.answer = access;
             self.ports.access = access;
         }
-        for (list, ports) in [
+        let lists = [
             (inputs, &mut self.ports.inputs),
             (outputs, &mut self.ports.outputs),
-        ] {
-            if let Some(names) = list {
-                let mut next: Vec<_> = names.iter().map(|name| (name.clone(), true)).collect();
-                for (name, _) in ports.iter().filter(|(name, _)| !names.contains(name)) {
-                    if next.len() == 128 {
-                        break;
-                    }
-                    next.push((name.clone(), false));
-                }
-                *ports = next;
-            }
+        ];
+        for (names, ports) in lists {
+            let Some(names) = names else { continue };
+            let gone = core::mem::take(ports).into_iter();
+            let gone = gone.filter(|(name, _)| !names.contains(name));
+            *ports = (names.iter().map(|name| (name.clone(), true)))
+                .chain(gone.map(|(name, _)| (name, false)))
+                .take(PORTS)
+                .collect();
         }
         Ok(())
     }
 
     pub(crate) fn request(&mut self) {
-        self.ports.access = self.requested;
+        self.ports.access = self.answer;
     }
 
-    pub(super) fn output(&self, port: &str) -> bool {
-        self.ports.access == "granted"
-            && self
-                .ports
-                .outputs
-                .iter()
-                .any(|(name, connected)| name == port && *connected)
+    fn input(&self, id: &str) -> bool {
+        self.ports.access == "granted" && connected(&self.ports.inputs, id)
     }
 
-    fn input(&self, port: &str) -> bool {
-        self.ports.access == "granted"
-            && self
-                .ports
-                .inputs
-                .iter()
-                .any(|(name, connected)| name == port && *connected)
+    pub(super) fn output(&self, id: &str) -> bool {
+        self.ports.access == "granted" && connected(&self.ports.outputs, id)
     }
 
+    /// Follows no clock.
+    pub(super) fn unfollow(&mut self) {
+        self.follow = None;
+        self.heard.clear();
+        self.issued.clear();
+    }
+
+    /// Checks the ports of `clock=` and `clockOut=`.
+    pub(super) fn check(&self, clock: &str, clock_out: &str) -> Result<(), Failure> {
+        if !clock.is_empty() && !clock_out.is_empty() {
+            return Err("A sequence that follows a MIDI clock sends none: drop `clockOut=`");
+        }
+        if !clock.is_empty() && !self.input(clock) {
+            return Err("`clock=` names no connected MIDI input; connect it with `prefer midi.state granted midi.inputs`");
+        }
+        if !clock_out.is_empty() && !self.output(clock_out) {
+            return Err("`clockOut=` names no connected MIDI output; connect it with `prefer midi.state granted midi.outputs`");
+        }
+        Ok(())
+    }
+
+    /// Whether a message was sent and not taken back.
     pub(crate) fn sent(&self, port: &str, bytes: &[u8], at: Option<f64>) -> bool {
         self.sent.iter().any(|m| {
             m.port == port && m.bytes == bytes && at.is_none_or(|at| (at - m.at).abs() < 1e-6)
         })
     }
 
-    fn push(
-        &mut self,
-        port: &str,
-        bytes: Vec<u8>,
-        at: f64,
-        voice: Option<u64>,
-    ) -> Result<(), Failure> {
-        if self.sent.len() >= 65536 || !at.is_finite() {
-            return Err("MIDI record limit");
+    fn push(&mut self, port: &str, bytes: Vec<u8>, at: f64, part: Part) -> Result<(), Failure> {
+        if self.sent.len() >= MESSAGES {
+            return Err("a test records at most 65536 MIDI messages; split it");
         }
         self.sent.push(Message {
             at,
-            bytes,
             port: port.into(),
-            voice,
+            bytes,
+            part,
         });
         Ok(())
     }
 
-    pub(super) fn note(&mut self, note: &Note, id: u64, at: f64, bpm: f64) -> Result<(), Failure> {
-        let off = at + note.beats * 60000. / bpm;
-        self.push(
-            &note.output,
-            vec![0x90 | note.channel, note.key, note.velocity],
-            at,
-            Some(id),
-        )?;
-        self.push(
-            &note.output,
-            vec![0x80 | note.channel, note.key, 0],
-            off,
-            Some(id),
-        )
+    /// Sends the note of the hit at `place`. At an edit at `edit`, one that is handed already
+    /// is not sent again.
+    pub(super) fn note(
+        &mut self,
+        note: &Note,
+        place: Place,
+        (on, off): (f64, f64),
+        edit: Option<f64>,
+    ) -> Result<(), Failure> {
+        let handed = |m: &Message, now| m.at >= now && m.part == Part::On(place);
+        if edit.is_some_and(|now| self.sent.iter().any(|m| handed(m, now))) {
+            return Ok(());
+        }
+        let key = |status| vec![status | note.channel, note.key];
+        let (mut start, mut end) = (key(0x90), key(0x80));
+        start.push(note.velocity);
+        end.push(0);
+        // The same key sounds once: its earlier note ends where this one begins.
+        for m in &mut self.sent {
+            let cut = matches!(m.part, Part::Off(began) if began <= on) && m.at > on;
+            if cut && m.port == note.output && m.bytes == end {
+                m.at = on;
+            }
+        }
+        self.push(&note.output, start, on, Part::On(place))?;
+        self.push(&note.output, end, off.max(on), Part::Off(on))
     }
 
+    /// Takes back what is not handed at `now`, except the end of a note that is. A `stop` brings
+    /// that forward.
     pub(super) fn retract(&mut self, now: f64, stop: bool) {
-        let mut on = None;
-        self.sent.retain_mut(|m| {
-            let Some(id) = m.voice else { return true };
-            if m.bytes[0] & 0xf0 == 0x90 {
-                on = Some((id, m.at));
-                return m.at <= now + HOLD;
+        let held = now + HOLD;
+        self.sent.retain_mut(|m| match m.part {
+            _ if m.at <= held => true,
+            Part::Off(on) if on <= held => {
+                if stop {
+                    m.at = now.max(on);
+                }
+                true
             }
-            let Some((_, at)) = on.filter(|(voice, _)| *voice == id) else {
-                return false;
-            };
-            if stop && m.at > now + HOLD {
-                m.at = now.max(at)
+            Part::On(_) | Part::Off(_) => false,
+            _ => true,
+        });
+        self.retract_clock(held);
+        if stop {
+            self.stop_clock(now);
+        }
+    }
+
+    fn retract_clock(&mut self, held: f64) {
+        let Some(sender) = &mut self.sender else {
+            return;
+        };
+        self.sent.retain(|m| {
+            match m.part {
+                _ if m.at <= held => return true,
+                Part::Tick(tick) => sender.tick = sender.tick.min(tick),
+                Part::Start => sender.started = false,
+                _ => return true,
             }
-            at <= now + HOLD
+            false
         });
     }
 
-    pub(super) fn ticks(
-        &mut self,
-        segment: Segment,
-        end: f64,
-        now: f64,
-        edit: bool,
-    ) -> Result<(), Failure> {
-        let Some(mut out) = self.sender.take() else {
+    /// Ends the clock with Stop, once every tick that is handed has gone.
+    fn stop_clock(&mut self, now: f64) {
+        self.retract_clock(now + HOLD);
+        let Some(sender) = self.sender.take().filter(|sender| sender.started) else {
+            return;
+        };
+        let ticks = self.sent.iter();
+        let ticks = ticks.filter(|m| matches!(m.part, Part::Tick(_)) && m.port == sender.port);
+        self.floor = ticks.map(|m| m.at).fold(now, f64::max);
+        // A full record still ends its clock.
+        self.sent.push(Message {
+            at: self.floor,
+            port: sender.port,
+            bytes: vec![STOP],
+            part: Part::Stop,
+        });
+    }
+
+    /// Sends the clock to `port`, or to none if that is empty. A clock that has another port
+    /// goes on there from its next tick; one that begins does so from tick `first`.
+    pub(super) fn clock_to(&mut self, port: &str, first: f64, now: f64) {
+        if self.sender.as_ref().map_or("", |sender| &sender.port) == port {
+            return;
+        }
+        self.retract_clock(now + HOLD);
+        let tick = self.sender.as_ref().map_or(first as i64, |s| s.tick);
+        self.stop_clock(now);
+        self.sender = (!port.is_empty()).then(|| Sender {
+            port: port.into(),
+            tick,
+            started: false,
+        });
+    }
+
+    /// Sends the clock's ticks up to `end`, with Start before the first one from beat 0 on.
+    pub(super) fn ticks(&mut self, anchor: Segment, end: f64) -> Result<(), Failure> {
+        let Some(mut sender) = self.sender.take() else {
             return Ok(());
         };
-        if edit {
-            self.sent
-                .retain(|m| m.voice.is_some() || m.at <= now + HOLD);
-            out.tick = (segment.beat_at(now + HOLD) * 24.).floor() as i64 + 1;
-        }
-        for _ in 0..=1024 {
-            let at = segment.time(out.tick as f64 / 24.);
+        loop {
+            let at = anchor.time(sender.tick as f64 / 24.);
             if at >= end {
-                self.sender = Some(out);
-                return Ok(());
+                break;
             }
-            if at >= now.max(self.clock_floor) {
-                if !out.started && out.tick >= 0 {
-                    self.push(&out.port, vec![0xfa], at, None)?;
-                    out.started = true;
+            if at >= self.floor {
+                if !sender.started && sender.tick >= 0 {
+                    self.push(&sender.port, vec![START], at, Part::Start)?;
+                    sender.started = true;
                 }
-                self.push(&out.port, vec![0xf8], at, None)?;
+                let tick = Part::Tick(sender.tick);
+                self.push(&sender.port, vec![TIMING_CLOCK], at, tick)?;
             }
-            out.tick = out.tick.checked_add(1).ok_or("MIDI tick overflow")?;
+            sender.tick += 1;
         }
-        Err("Too many MIDI clock ticks")
+        self.sender = Some(sender);
+        Ok(())
     }
 
-    pub(super) fn route(
-        &mut self,
-        input: Option<([Value; 4], Value, Value)>,
-        now: f64,
-    ) -> Result<Option<[Value; 4]>, Failure> {
-        let (incoming, outgoing) = match &input {
-            Some((_, i, o)) => (
-                i.as_str().ok_or("Invalid clock input")?,
-                o.as_str().ok_or("Invalid clock output")?,
-            ),
-            None => ("", ""),
-        };
-        if (!incoming.is_empty() && (!self.input(incoming) || !outgoing.is_empty()))
-            || (!outgoing.is_empty() && !self.output(outgoing))
-        {
-            return Err("MIDI clock port unavailable");
-        }
-        if self.sender.as_ref().is_some_and(|s| s.port != outgoing) {
-            let old = self.sender.take().unwrap();
-            self.sent
-                .retain(|m| m.voice.is_some() || m.at <= now + HOLD);
-            if old.started {
-                self.clock_floor = self
-                    .sent
-                    .iter()
-                    .filter(|m| m.port == old.port && m.bytes == [0xf8])
-                    .map(|m| m.at)
-                    .fold(now, f64::max);
-                self.push(&old.port, vec![0xfc], self.clock_floor, None)?;
-            }
-        }
-        if self.follow.as_ref().is_some_and(|f| f.input != incoming) {
-            self.follow = None;
-            self.stopped = false;
-        }
-        let Some((args, _, _)) = input.as_ref() else {
-            return Ok(None);
-        };
-        let start = args[2].as_number().ok_or("Invalid first beat")?;
-        let prior = args[1].as_number().ok_or("Invalid tempo")?;
-        if !outgoing.is_empty() && self.sender.is_none() {
-            self.sender = Some(Sender {
-                port: outgoing.into(),
-                tick: (start * 24.).ceil() as i64,
-                started: false,
-            });
-        }
-        if !incoming.is_empty() {
-            let follow = self
-                .follow
-                .get_or_insert_with(|| Follow::new(incoming, prior, start));
-            follow.prior = prior;
-            follow.from = start;
-            if !follow.running {
-                return Ok(None);
-            }
-        }
-        Ok(input.map(|(args, _, _)| args))
-    }
-
+    /// Hears clock messages that `input` stamped, in order, up to `now`.
     pub(crate) fn receive(
         &mut self,
         input: &str,
@@ -293,62 +349,29 @@ impl Midi {
         packets: &[(f64, Vec<u8>)],
     ) -> Result<(), Failure> {
         if !self.input(input) {
-            return Err("MIDI input unavailable");
+            return Err("The MIDI input is not connected");
         }
-        let follow = self
-            .follow
-            .as_mut()
-            .filter(|f| f.input == input)
-            .ok_or("No sequence follows this MIDI input")?;
-        if packets.len() > 64 {
-            return Err("MIDI packet limit");
-        }
-        let mut prev = follow.last_tick().unwrap_or(0.);
+        let follow = self.follow.as_mut().filter(|f| f.input == input);
+        let follow = follow.ok_or("No sequence follows this MIDI input (`clock=`)")?;
+        let mut last = follow.last_tick().unwrap_or(0.);
         for (at, bytes) in packets {
-            if !at.is_finite()
-                || *at < prev
-                || *at > now
-                || !matches!(
-                    bytes.as_slice(),
-                    [0xf8 | 0xfa..=0xfc] | [0xf2, 0..=127, 0..=127]
-                )
-            {
-                return Err("Invalid MIDI clock delivery");
+            if !(last..=now).contains(at) {
+                return Err("MIDI messages arrive in the order of their times");
             }
-            prev = *at;
-        }
-        for received in follow.feed(packets, input, &mut Vec::new()) {
-            match received {
-                Heard::Start { .. } => {
-                    self.restart = true;
-                    self.stopped = false;
-                }
-                Heard::Stop => self.stopped = true,
-                Heard::Anchor(_) => {}
+            if !matches!(
+                bytes[..],
+                [TIMING_CLOCK | START..=STOP] | [0xf2, 0..=127, 0..=127]
+            ) {
+                return Err(
+                    "A test delivers only MIDI clock, Start, Continue, Stop and Song Position",
+                );
             }
+            last = *at;
         }
+        self.heard.extend(follow.feed(packets));
         if !packets.is_empty() {
-            self.horizon = now + clock::LOOKAHEAD;
+            self.horizon = now + BATCH + HOLD;
         }
         Ok(())
-    }
-
-    pub(super) fn position(&self, now: f64) -> Option<Transport> {
-        let f = self.follow.as_ref()?;
-        let anchor = f.seen.unwrap_or(Segment {
-            at: 0.,
-            beat: 0.,
-            bpm: f.tempo(),
-        });
-        Some(Transport {
-            external: true,
-            waiting: !f.running,
-            clock_stopped: self.stopped,
-            playing: f.running,
-            counting: f.running && anchor.beat_at(now) < 0.,
-            bpm: (f.tempo() * 10.).round() / 10.,
-            anchor_at: anchor.at,
-            anchor_beat: anchor.beat,
-        })
     }
 }

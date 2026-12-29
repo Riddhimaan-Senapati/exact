@@ -7,7 +7,7 @@ import ObjectiveC.runtime
   @_cdecl("exact_sequence_background_audio")
   @MainActor public func sequenceBackgroundAudio() -> Bool {
     let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
-    return soundSession.playback && modes?.contains("audio") == true
+    return sequenceBackgroundAudio(playback: soundSession.playback, modes: modes)
   }
 #endif
 

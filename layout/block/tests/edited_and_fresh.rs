@@ -8,6 +8,8 @@ use std::rc::Rc;
 mod after_resizes;
 #[path = "edited_and_fresh/another_display.rs"]
 mod another_display;
+#[path = "edited_and_fresh/app_shells.rs"]
+mod app_shells;
 #[path = "edited_and_fresh/asked_widths.rs"]
 mod asked_widths;
 #[path = "edited_and_fresh/baseline_rows.rs"]
@@ -44,6 +46,8 @@ mod least_sizes;
 mod left_waiting;
 #[path = "edited_and_fresh/long_lists.rs"]
 mod long_lists;
+#[path = "edited_and_fresh/natural_heights.rs"]
+mod natural_heights;
 #[path = "edited_and_fresh/order.rs"]
 mod order;
 #[path = "edited_and_fresh/percent_of_vertical_text.rs"]

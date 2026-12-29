@@ -292,6 +292,8 @@ pub(crate) struct State<E: Engine> {
     waited: BTreeSet<Ticket>,
     /// The numbers of the requests that `app.ts` waits for.
     requests: BTreeSet<u64>,
+    /// When the next timer of the session actor is due.
+    script_timer: Option<f64>,
     /// The unanswered calls of the session actor: the epoch each was asked in, and its source.
     actor_calls: BTreeMap<Ticket, (u64, String)>,
     asking: Option<replies::Asking>,
@@ -397,6 +399,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             scripted: BTreeSet::new(),
             waited: BTreeSet::new(),
             requests: BTreeSet::new(),
+            script_timer: None,
             actor_calls: BTreeMap::new(),
             asking: None,
             restarted: false,
@@ -572,7 +575,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     let engine = self.engine.read_engine();
                     let hits = engine
                         .sequence_hits()
-                        .ok_or("no sequence recorder linked")?;
+                        .ok_or("`expect sound` needs an app with a `sequence`. Without one, the hostless test records no sounds.")?;
                     let close = |expected: Option<f64>, value: f64| {
                         expected.is_none_or(|n| (n - value).abs() < 1e-6)
                     };
@@ -583,7 +586,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                             && close(ends, hit.ends)
                             && close(rate, hit.rate)
                             && close(pan, hit.pan)
-                            && by.as_ref().is_none_or(|how| how == hit.by)
+                            // A loop that still plays has not ended in any way.
+                            && by.as_ref()
+                                .is_none_or(|how| hit.ends.is_finite() && how == hit.by)
                     }))
                 })));
             }

@@ -24,9 +24,9 @@ mod mounts;
 mod named;
 mod offline_images;
 mod streams;
+mod touch;
 mod transport;
 pub use transport::Hit;
-mod touch;
 mod unlaid;
 mod viewport;
 mod views;
@@ -346,7 +346,7 @@ impl DevState {
 
     pub(super) fn opened(&mut self) {
         if let Some(recorder) = self.transport.as_mut() {
-            **recorder = transport::Recorder::new(recorder.voices.midi.is_some());
+            recorder.clear();
         }
         self.focused = None;
         if let Some(autofocus) = self.autofocus.as_mut() {
@@ -472,41 +472,41 @@ impl CoreEngine {
     pub fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
         use exact_core_plan::TIMER_FIRE_LIMIT;
         let refused = "the Contract test's Clock was refused";
+        let split = || {
+            format!("The clock step exceeded the limit of {TIMER_FIRE_LIMIT} timer fires. Split the advance into smaller `clock +N` steps.")
+        };
         let now = self.now_ms();
         let (by, seek) = match step {
             TestClock::Advance(ms) => (ms, Some((now + ms, 0))),
             TestClock::Resume { until_ms, fired } if fired <= TIMER_FIRE_LIMIT => {
                 (until_ms - now, Some((until_ms, fired)))
             }
-            TestClock::Resume { .. } => return Err(refused.into()),
+            TestClock::Resume { .. } => return Err(split()),
             TestClock::RealSlice(ms) => (ms, None),
         };
-        let by = self
-            .inspect
-            .dev
-            .as_ref()
-            .and_then(|d| d.transport.as_ref())
-            .and_then(|r| r.voices.next_sequence_wake())
-            .filter(|&at| seek.is_some() && at > now)
-            .map_or(by, |at| by.min(at - now));
+        // Stop where the sequence needs a turn, even with an app timer due after it.
+        let wake = seek.and_then(|(until_ms, _)| self.sequence_wake(now, until_ms));
+        let by = wake.map_or(by, |at| at - now);
         let input = Event::Clock { by_ms: Some(by) };
         if self.posted_len() != 0 || self.post(input) != Verdict::Queued {
             return Err(refused.into());
         }
         let start = self.log.turns.len();
-        self.timing.seek = seek;
+        self.timing.seek = seek.map(|(until_ms, fired)| (wake.unwrap_or(until_ms), fired));
         let verdict = self.run();
         self.timing.seek = None;
         let turns = &self.log.turns[start..];
         // A pause or budget refusal has no final cutoff turn. Every recorded
         // clock turn in that batch is a fire, including those with zero delta.
         let fired = seek.map_or(0, |(_, fired)| fired) + turns.len();
+        let turn = turns.iter().find(|t| t.verdict == verdict);
+        let named = turn.and_then(|t| self.detail(t.index)?.refusal.clone());
+        if verdict == Verdict::AppRefused {
+            return Err(named.unwrap_or_else(|| refused.into()));
+        }
         if verdict == Verdict::CommitRefused {
-            if let Some(turn) = turns.iter().find(|t| t.verdict == Verdict::CommitRefused) {
-                return Err(self
-                    .detail(turn.index)
-                    .and_then(|d| d.refusal.clone())
-                    .unwrap_or_else(|| verdict.fix().into()));
+            if turn.is_some() {
+                return Err(named.unwrap_or_else(|| verdict.fix().into()));
             }
             if fired == TIMER_FIRE_LIMIT {
                 if let Some((name, task, count)) = self
@@ -518,9 +518,7 @@ impl CoreEngine {
                         "The clock reached {TIMER_FIRE_LIMIT} fires with `{name}.{task}` still due ({count} mounted instances). Gate the task with `when` or stagger its deadlines."
                     ));
                 }
-                return Err(format!(
-                    "The clock step exceeded the limit of {TIMER_FIRE_LIMIT} timer fires. Split the advance into smaller `clock +N` steps."
-                ));
+                return Err(split());
             }
         }
         if verdict != Verdict::Accepted {
@@ -586,7 +584,9 @@ impl CoreEngine {
                 }
                 page.hidden = hidden;
                 page.has_focus = !hidden;
-                return self.update_host_facts(|facts| facts.window_page = Some(page));
+                let verdict = self.update_host_facts(|facts| facts.window_page = Some(page));
+                // This is no turn, and a hidden page stops the sequence at once.
+                return self.record_sequence(verdict, &mut Vec::new());
             }
             ("exactActivities", json) => return self.set_activities(false, Some(json)),
             (exact_plan::PLACED_WIDGETS, json) => {
@@ -679,17 +679,20 @@ impl CoreEngine {
                     .clone()
             })
         };
-        const UIKIT: &NativeTables = &NativeTables::UIKIT_TEST;
+        let native = match silent {
+            true => &NativeTables::SILENT_UIKIT_TEST,
+            false => &NativeTables::UIKIT_TEST,
+        };
         let portable = start(StyleColumn::Web, tables, &app.portable, false);
         // A failed boot after successful admission must remain visible to the verifier.
         let refused = matches!(mode, Mode::Verification) && app.preview_refused();
         let mut unlaid = Rc::default();
         let mut engine = match portable {
             Err(mut web) if test || refused => {
-                let uikit = |ignoring| start(StyleColumn::Ios, UIKIT, &app.native, ignoring);
+                let uikit = |ignoring| start(StyleColumn::Ios, native, &app.native, ignoring);
                 let strict = [
                     links(StyleColumn::Web, tables),
-                    links(StyleColumn::Ios, UIKIT),
+                    links(StyleColumn::Ios, native),
                 ];
                 let mut engine = uikit(false);
                 if !test && engine.is_err() && app.left_out().is_none() {
@@ -729,7 +732,12 @@ impl CoreEngine {
         }
         let mut dev = app.dev.clone();
         dev.authored = test;
-        dev.transport = silent.then(|| transport::Recorder::open(app, test));
+        if silent {
+            let manifest = app.map.compiled_app_root().join("app.json");
+            let manifest = exact_core_link::app_manifest(&manifest)?;
+            let midi = test && app.map.declares_device("midi");
+            dev.transport = Some(Box::new(transport::Recorder::new(&manifest, midi)));
+        }
         dev.unlaid = unlaid;
         if test {
             if views::packages(plan).next().is_some() {
