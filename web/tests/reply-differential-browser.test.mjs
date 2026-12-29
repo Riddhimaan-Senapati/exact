@@ -37,7 +37,7 @@ function publication(html, fullInputs, prefix) {
     }) : [];
     const edits = guards.map(dep => [dep.start, dep.end, source.slice(dep.alternate.start, dep.alternate.end)]);
     edits.push(
-      [root.end, root.end, `const replyProbeReplacements=${guards.length},replyProbePrefixReplacements=${prefixSlots.length};let replyProbeDelivered=0;r.replyProbeDelivered=()=>replyProbeDelivered;r.readReplyState=${readReplyState.toString()};`],
+      [root.end, root.end, `const replyProbeReplacements=${guards.length},replyProbePrefixReplacements=${prefixSlots.length};let replyProbeDelivered=0;document.body.replyProbeDelivered=()=>replyProbeDelivered;document.body.readReplyState=${readReplyState.toString()};`],
       [body.start+1, body.start+1, 'try{'],
       [body.end-1, body.end-1, '}finally{replyProbeDelivered++;}'],
     );
