@@ -48,7 +48,13 @@ fn fields(v: &Value) -> Result<&[Value], Failure> {
 
 impl Playing {
     /// The hits from `from` until `end`.
-    fn hits(&self, from: f64, end: f64, edit: Option<Edit>) -> Result<Vec<Hit<'_>>, Failure> {
+    fn hits(
+        &self,
+        plan: &Plan,
+        from: f64,
+        end: f64,
+        edit: Option<Edit>,
+    ) -> Result<Vec<Hit<'_>>, Failure> {
         let mut hits = Vec::new();
         let [tracks, _, start, intro] = &self.inputs;
         let mut add = |base: f64, span: f64, steps| -> Result<(), Failure> {
@@ -62,17 +68,20 @@ impl Playing {
                     return Err("Unsupported sequence step");
                 };
                 let beat = number(beat)?;
+                let src = src.as_str().ok_or("Unsupported sequence step")?;
                 if beat < 0.
                     || beat >= span
-                    || src.as_str().is_none()
                     || group.as_str() != Some("")
                     || haptic.as_str() != Some("")
                 {
                     return Err("Unsupported sequence step");
                 }
                 number(gain)?;
-                if src.as_str() == Some("") {
+                if src.is_empty() {
                     continue;
+                }
+                if !plan.sounds.iter().any(|row| plan.str(row.src) == src) {
+                    return Err("Undeclared sound");
                 }
                 let beat = base + beat;
                 let mut at = self.anchor.time(beat);
@@ -219,12 +228,12 @@ impl Voices {
         };
         if now >= playing.until - REFILL {
             let end = now + LOOKAHEAD;
-            if playing.until < now - REFILL {
-                ops.push(Op::Dropped("Sequence fell behind its clock"));
-                playing.until = now - REFILL;
-            }
+            let from = playing.until.max(now - REFILL);
             let edited = edit.is_some();
-            let hits = playing.hits(playing.until, end, edit)?;
+            let hits = playing.hits(plan, from, end, edit)?;
+            if from > playing.until {
+                ops.push(Op::Dropped("Sequence fell behind its clock"));
+            }
             if edited {
                 self.retract(now, false, ops);
             }
@@ -559,5 +568,74 @@ mod tests {
         ];
         voices.sequence(builder.plan(), 0., Ok(Some(inputs)), &mut ops);
         assert!(matches!(ops[..], [Op::Play { at: 250., .. }]), "{ops:?}");
+    }
+
+    #[test]
+    fn an_undeclared_sound_stops_the_sequence_with_one_report() {
+        let builder = kicks();
+        let mut voices = Voices::default();
+        let mut ops = Vec::new();
+        // The step is out of reach of the first fill.
+        let inputs = [
+            Value::list(vec![track(4., vec![step(3., "snare", 1.)])]),
+            N(120.),
+            N(-4.),
+            Value::list(vec![]),
+        ];
+        for now in [0., 500., 4000., 6000.] {
+            voices.sequence(builder.plan(), now, Ok(Some(inputs.clone())), &mut ops);
+        }
+        assert_eq!(ops, [Op::Dropped("Undeclared sound")]);
+    }
+
+    #[test]
+    fn a_refused_edit_at_a_late_wake_has_one_report() {
+        let builder = kicks();
+        let mut voices = Voices::default();
+        voices.sequence(builder.plan(), 0., beats(120., 1.), &mut Vec::new());
+        let mut ops = Vec::new();
+        let mut inputs = beats(120., 1.).unwrap().unwrap();
+        inputs[0] = Value::list(vec![track(1., vec![step(2., "kick", 1.)])]);
+        voices.sequence(builder.plan(), 60_000., Ok(Some(inputs)), &mut ops);
+        assert_eq!(ops, [Op::Dropped("Unsupported sequence step")]);
+    }
+
+    #[test]
+    fn an_edit_of_the_first_beat_moves_only_the_count_in() {
+        let builder = kicks();
+        let input = |from: f64| {
+            let intro = (0..-from as usize).map(|beat| step(beat as f64, "kick", 0.5));
+            Ok(Some([
+                Value::list(vec![track(1., vec![step(0., "kick", 1.)])]),
+                N(120.),
+                N(from),
+                Value::list(intro.collect()),
+            ]))
+        };
+        // The edit is at beat -2.5 or, once the count-in has passed, at beat 0.5.
+        for (now, from, expected) in [
+            (750., -2., vec![(1000., 0.5), (1500., 0.5)]),
+            (750., 0., vec![]),
+            (2250., -2., vec![(2500., 1.), (3000., 1.)]),
+            (2250., 0., vec![(2500., 1.), (3000., 1.)]),
+        ] {
+            let mut voices = Voices::default();
+            let mut clock = 0.;
+            while clock < now {
+                voices.sequence(builder.plan(), clock, input(-4.), &mut Vec::new());
+                clock = voices.next_sequence_wake().unwrap();
+            }
+            let mut ops = Vec::new();
+            voices.sequence(builder.plan(), now, input(from), &mut ops);
+            let starts: Vec<_> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Play { at, gain, .. } => Some((*at, *gain)),
+                    Op::End { .. } => None,
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(starts, expected, "from {from} at {now}");
+        }
     }
 }
