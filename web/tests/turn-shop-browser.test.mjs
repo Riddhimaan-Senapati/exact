@@ -29,11 +29,11 @@ describe('routed source turn costs',()=>{
  },120000);
  afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true})});
  function instrument(s){
-  const retain='function $retain(old,next){',child='next[i]=$retain(old[i],next[i]);';
-  if(s.includes(retain)){
-   s=once(s,retain,retain+'$work.replyVisits++;');
-   // Scalar fields still count as visits even though they no longer recurse.
-   s=once(s,child,child+'else if(i in next)$work.replyVisits++;');
+  if(s.includes('function $retain(')){
+   // Count fields compared in place as well as records visited by recursion.
+   const child='if(Array.isArray(b[i]))b[i]=$retain(a[i],b[i]);';
+   s=once(s,'function $retain(a,b){','function $retain(a,b){$work.replyVisits++;');
+   s=once(s,child,child+'else $work.replyVisits++;');
   }
   s=once(s,',focus;for(const row of rows){',',focus;for(const row of rows){$work.patchRows++;');
   s=once(s,'function kept(id,key,inputs,compute,site){','function kept(id,key,inputs,compute,site){$work.cacheVisits++;');
