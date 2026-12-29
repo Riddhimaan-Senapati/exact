@@ -970,11 +970,12 @@ impl<'a> NodeContext<'a> {
             }
             press = crate::modules::handler(plan, &h, event, press)?;
             if node.handlers.len > 1 {
-                handlers.push(format!(
+                let row = format!(
                     "{{press:{press}{}{}}}",
                     events::node_field(plan, node_id, h.event),
                     std::mem::take(&mut within)
-                ));
+                );
+                handlers.push(census.view_functions.listener(plan, scope, &h, row)?);
             }
             let key = format!("handler {}", id.0);
             if !census.drops(&key) {

@@ -184,11 +184,12 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
     missing
 }
 
-/// Share large routed actions across state slots. Move only literal addresses
+/// Share routed actions across state slots. Move only literal addresses
 /// and diagnostic labels to the caller. The values and writes stay in order.
 pub(crate) fn action_call(
     body: &str,
     required: &[&str],
+    lift_slots: bool,
 ) -> Result<(String, String, String), String> {
     use oxc_ast::ast::Argument;
     module(body, |semantic| {
@@ -197,7 +198,7 @@ pub(crate) fn action_call(
             let params = params.join(",");
             (params.clone(), params, body.to_owned())
         };
-        if body.len() < super::HOIST_THRESHOLD_BYTES {
+        if !lift_slots {
             return unchanged();
         }
         let scope = semantic.scoping();

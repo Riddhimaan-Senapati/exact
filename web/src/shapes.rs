@@ -134,13 +134,37 @@ impl ViewFunctions {
             uses
         });
         let count = uses.get(&action.body).copied().unwrap_or(0);
-        if count < 2 && (!scope.flat || body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES) {
+        let large = body.len() >= crate::chunk_api::HOIST_THRESHOLD_BYTES;
+        if count < 2 && (!scope.flat || !large) {
             return Ok(body);
         }
         let names = action_names(plan, scope, action);
         let required: Vec<_> = names.iter().map(String::as_str).collect();
-        let (params, args, body) = crate::chunk_api::action_call(&body, &required)?;
+        let (params, args, body) = crate::chunk_api::action_call(&body, &required, large)?;
         Ok(format!("{}({args});", self.declare(&params, &body)))
+    }
+
+    /// Each mount gets its own closure. Share the factory across local slots and
+    /// leave argument evaluation, event delivery and the writes inside the handler.
+    pub fn listener(
+        &mut self,
+        plan: &Plan,
+        scope: &crate::expr::Scope,
+        handler: &exact_plan::HandlersRow,
+        row: String,
+    ) -> Result<String, String> {
+        if !scope.flat || !row.contains("routeWrite(") {
+            return Ok(row);
+        }
+        let names = action_names(plan, scope, &plan.action(handler.action));
+        let required: Vec<_> = names.iter().map(String::as_str).collect();
+        let (params, args, body) =
+            crate::chunk_api::action_call(&format!("({row})"), &required, true)?;
+        if params == args {
+            return Ok(row);
+        }
+        let factory = self.declare(&params, &format!("return {body}"));
+        Ok(format!("{factory}({args})"))
     }
 
     pub fn callback(
