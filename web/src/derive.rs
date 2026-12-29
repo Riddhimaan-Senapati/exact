@@ -353,6 +353,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     let pending = Pending::default();
     pending.borrow_mut().push_back(root);
     let mut definitions = BTreeMap::new();
+    let mut readers = Vec::new();
     for id in std::iter::from_fn(|| pending.borrow_mut().pop_front()) {
         let std::collections::btree_map::Entry::Vacant(entry) = definitions.entry(id) else {
             continue;
@@ -412,10 +413,12 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
+            let mut local = direct;
             // Read each visit's slot once. The body can use it for every row of a list.
             for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
                 if plan.instance_value(slot) {
                     if let Ok(i) = slots(plan).binary_search(&slot) {
+                        local = true;
                         definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
                     }
                 }
@@ -427,14 +430,57 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             } else {
                 definition.push_str("return ");
             }
-            definition.push_str(&format!("derived({id},k,{deps},()=>{body});"));
+            definition.push_str(&format!("derived({id},k,"));
+            // Only a reader closed over session values and the derive's arguments
+            // can move outside its function. Keep visit locals and $input in place.
+            // Two calls must cover the declaration and three argument lists.
+            if !local && !plan.facts.development && deps.len() >= 80 + 3 * params.len() {
+                let start = definition.len();
+                readers.push((
+                    id,
+                    (format!("(k{comma}{params})"), start..start + deps.len()),
+                ));
+            }
+            definition.push_str(&deps);
+            definition.push_str(&format!(",()=>{body});"));
         }
         definition.push('}');
         entry.insert(definition);
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
+    plan.facts.derive_inputs.borrow_mut().extend(readers);
     Ok(())
+}
+
+/// Repeated readers share instructions. Each call still builds a fresh input
+/// array, in order, with the current slots, row and key.
+pub(crate) fn emit(plan: &Plan, output: &mut String) {
+    let bodies = plan.facts.derive_functions.borrow();
+    let readers = plan.facts.derive_inputs.borrow();
+    let mut counts = std::collections::HashMap::new();
+    for (id, (args, range)) in readers.iter() {
+        let (_, count) = counts
+            .entry((args, &bodies[id][range.clone()]))
+            .or_insert((*id, 0));
+        *count += 1;
+    }
+    for (id, body) in bodies.iter() {
+        if let Some((args, range)) = readers.get(id) {
+            let deps = &body[range.clone()];
+            let (first, count) = counts[&(args, deps)];
+            if count > 1 {
+                if first == *id {
+                    output.push_str(&format!("function $di{id}{args}{{return {deps}}}"));
+                }
+                output.push_str(&body[..range.start]);
+                output.push_str(&format!("$di{first}{args}"));
+                output.push_str(&body[range.end..]);
+                continue;
+            }
+        }
+        output.push_str(body);
+    }
 }
 
 // A trusted browser source runs after commit. Its prior reply may feed a

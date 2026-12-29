@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    emit(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -163,6 +158,34 @@ if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
         prelude(&plan)
     );
     assert!(execute(&script));
+}
+
+#[test]
+fn wide_derives_share_code_and_read_current_inputs() {
+    let mut source = String::from("component App:\n");
+    let mut names = Vec::new();
+    let mut slots = String::new();
+    for i in 0..32 {
+        source.push_str(&format!("  state n{i} = 1\n"));
+        names.push(format!("n{i}"));
+        slots.push_str(&format!("let s{i}=1;"));
+    }
+    let sum = names.join(" + ");
+    source.push_str(&format!(
+        "  derive a = {sum}\n  derive b = {sum} + 1\n  view:\n    column:\n      text a.toString()\n      text b.toString()\n"
+    ));
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let a = call(&plan, 0, &Scope::default()).unwrap();
+    let b = call(&plan, 1, &Scope::default()).unwrap();
+    let script = prelude(&plan);
+    plan.facts.derive_inputs.borrow_mut().clear();
+    assert!(script.len() < prelude(&plan).len());
+    assert!(execute(&format!(
+        "{script}{}{slots}if({a}!==32||{b}!==33)throw Error();s31=3;if({b}!==35||{a}!==34)throw Error();",
+        runtime(false, false, false)
+    )));
 }
 
 #[test]
