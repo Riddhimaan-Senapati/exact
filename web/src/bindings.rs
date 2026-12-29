@@ -463,11 +463,12 @@ pub(crate) fn value(
     if crate::binding_elide::elide_value_binding(plan, code, scope, census.development)? {
         return Ok(value);
     }
+    // Only value bindings use numbers. Structural rows have named keys and own child scopes.
     let inputs = crate::derive::inputs(plan, code, scope)?;
     Ok(keep(
         plan,
         scope,
-        &format!("\"binding:{}\"", runtime_id(plan, id)),
+        &runtime_id(plan, id).to_string(),
         inputs,
         &value,
         census,
