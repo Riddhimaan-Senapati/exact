@@ -97,7 +97,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::EncodeURIComponent => Lowered("encodeURIComponent({0})"),
         F::Join => Lowered("{0}.join({1})"),
         F::Concat => Lowered("{0}.concat({1})"),
-        F::Flat => Lowered("{0}.flat()"),
+        F::Flat => Lowered("$flat({0})"),
         F::Sum => Lowered("{0}.reduce((s,x)=>s+x,0)"),
         F::First => Lowered("({0}[0]??null)"),
         F::At => Lowered("({0}.at({1})??null)"),

@@ -5,6 +5,7 @@ impl Helper {
         Some(match self {
             Helper::Equal => ("equal", r#"( [count] == [1] ? "one" : "many" )"#),
             Helper::CountScalars => ("$scalars", "Array.from(slug).length"),
+            Helper::Flat => ("$flat", "[[count], [1]].flat().length"),
             Helper::Slice => ("$slice", "slug.slice(0, 1)"),
             Helper::Graphemes => ("$segments", "graphemes(slug).length"),
             Helper::FoldAccents => ("$foldAccents", "foldAccents(slug)"),

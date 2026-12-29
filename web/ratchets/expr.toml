@@ -19,7 +19,11 @@
 # The fixed GET and independent gate leave room for HTTP refusal reasons.
 # Remeasured on the unchanged page: the compressed ceilings were short by 52
 # (document) and 60 (script) bytes, while the raw ones held.
-raw = 19382
-brotli = 4731
-script = 19045
-script_brotli = 4655
+# Dense list flattening adds 199 raw bytes to the 19222-byte document
+# and the 18885-byte script. It adds 80 and 69 Brotli bytes respectively.
+# Only pages that call flat include it. The bounded call handles a few
+# lists and an indexed copy avoids a large argument list for many groups.
+raw = 19421
+brotli = 4811
+script = 19084
+script_brotli = 4724

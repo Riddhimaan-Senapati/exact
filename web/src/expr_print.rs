@@ -549,7 +549,10 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
         }
         Sum => "$step(a.length);return a.reduce((s,x)=>s+x,0)",
         Concat => "$step(a.length+b.length);return a.concat(b)",
-        Flat => "$step(a.length);for(const list of a)$step(list.length);return a.flat()",
+        Flat => {
+            Helper::Flat.require(plan);
+            "$step(a.length);for(const list of a)$step(list.length);return $flat(a)"
+        }
         Split => "const parts=a.split(b,$left+1);$step(parts.length);return parts.map(p=>p.toWellFormed())",
         Graphemes => {
             Helper::Graphemes.require(plan);
