@@ -809,9 +809,13 @@ pub(crate) fn keep_with_inputs(
     census: &mut crate::census::Census,
 ) -> String {
     if scope.flat {
-        let compute = census
-            .view_functions
-            .callback(plan, scope, &census.css_sheet, body);
+        let compute = census.view_functions.compute_site(
+            plan,
+            scope,
+            &census.css_sheet,
+            &format!("return {body}"),
+            !census.development && id.starts_with("\"binding:"),
+        );
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")

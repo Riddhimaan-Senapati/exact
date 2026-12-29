@@ -5,7 +5,10 @@ use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Parses a chunk as a module, as the browser will, and reads its semantics.
-fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> Result<T, String> {
+pub(crate) fn module<T>(
+    source: &str,
+    read: impl FnOnce(&oxc_semantic::Semantic) -> T,
+) -> Result<T, String> {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs()).parse();
     if let Some(error) = parsed.diagnostics.first() {

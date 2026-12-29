@@ -158,9 +158,21 @@ impl ViewFunctions {
         sheet: &crate::css_sheet::Sheet,
         body: &str,
     ) -> String {
+        self.compute_site(plan, scope, sheet, body, false)
+    }
+
+    pub fn compute_site(
+        &mut self,
+        plan: &Plan,
+        scope: &crate::expr::Scope,
+        sheet: &crate::css_sheet::Sheet,
+        body: &str,
+        binding: bool,
+    ) -> String {
         if scope.root_text {
             return self.declare("_,k", body);
         }
+        let mut site = None;
         let env = environment(plan, scope);
         // A route's text and styles can mention a row name. Treating them as
         // reads gives otherwise shared startup functions different signatures.
@@ -172,7 +184,20 @@ impl ViewFunctions {
             if self.literals {
                 js.retain(|c| c != '\0');
             }
-            let read = crate::chunk_api::missing_session_helpers(&js, &names);
+            let read = crate::chunk_api::module(&js, |semantic| {
+                if binding
+                    && plan.derives.len() > 1
+                    && js.strip_prefix("()=>{").and_then(|s| s.strip_suffix('}')) == Some(body)
+                {
+                    site = derive_site(semantic, body);
+                }
+                let free = semantic.scoping().root_unresolved_references();
+                names
+                    .iter()
+                    .filter(|&&n| free.contains_key(n))
+                    .map(|n| n.to_string())
+                    .collect()
+            });
             debug_assert!(read.is_ok(), "{read:?} in {js}");
             used = read.unwrap_or(used);
         }
@@ -187,6 +212,10 @@ impl ViewFunctions {
         } else {
             "_,k,env"
         };
+        if let Some((name, body)) = site.filter(|_| !locals.is_empty()) {
+            let callback = self.declare("$read,k,env", &format!("{locals}{body}"));
+            return format!("{callback},{name}");
+        }
         self.declare(params, &format!("{locals}{body}"))
     }
 
@@ -221,6 +250,40 @@ impl ViewFunctions {
     pub fn take(&mut self) -> String {
         std::mem::take(self).bodies.concat()
     }
+}
+
+// A value binding has no shape. Its vacant site argument can supply the
+// derive that varies between otherwise identical callbacks.
+fn derive_site(semantic: &oxc_semantic::Semantic, body: &str) -> Option<(String, String)> {
+    use oxc_span::GetSpan;
+    if body.contains("$read") {
+        return None;
+    }
+    let scope = semantic.scoping();
+    let mut reads = scope
+        .root_unresolved_references()
+        .iter()
+        .filter(|(name, _)| {
+            name.strip_prefix('d')
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+        });
+    let (name, ids) = reads.next()?;
+    if reads.next().is_some() || ids.len() != 1 {
+        return None;
+    }
+    let node = scope.get_reference(ids[0]).node_id();
+    let oxc_ast::AstKind::CallExpression(call) = semantic.nodes().parent_kind(node) else {
+        return None;
+    };
+    let at = semantic.nodes().kind(node).span();
+    let start = at.start as usize - "()=>{".len();
+    let end = at.end as usize - "()=>{".len();
+    if call.callee.span() != at || body.get(start..end)? != name.as_str() {
+        return None;
+    }
+    let mut shared = body.to_owned();
+    shared.replace_range(start..end, "$read");
+    Some((name.to_string(), shared))
 }
 
 /// The lexical inputs an action would lose if moved out of the view.

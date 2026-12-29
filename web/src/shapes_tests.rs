@@ -387,3 +387,46 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn a_binding_passes_its_derive_without_changing_text_or_local_names() {
+    let site = |body: &str| {
+        crate::chunk_api::module(&format!("()=>{{{body}}}"), |s| derive_site(s, body)).unwrap()
+    };
+    let body = r#"return ["é d8(k)",d8(k,items),(d8=>d8(k))(f)]"#;
+    let (name, shared) = site(body).unwrap();
+    assert_eq!(name, "d8");
+    assert_eq!(
+        shared,
+        r#"return ["é d8(k)",$read(k,items),(d8=>d8(k))(f)]"#
+    );
+    assert!(site("return [d8(k),d9(k)]").is_none());
+    assert!(site("return [d8(k),d8(k)]").is_none());
+    assert!(site("return f(d8)").is_none());
+    assert!(site("return ($read=>d8($read))(k)").is_none());
+}
+
+#[test]
+fn two_routed_labels_share_the_read_but_keep_their_own_derive() {
+    let (head, _) = VISITS.split_once("            if e.name").unwrap();
+    let mut source = head.replace(
+        "  derive rows",
+        "  derive first = query + \"X\"\n  derive second = query + \"Y\"\n  derive rows",
+    );
+    source.push_str(
+        r#"            if e.name == "home":
+              for category in ["A","B"] key=category:
+                column:
+                  text `é d0(k) ${category} ${first}`
+                  text `é d0(k) ${category} ${second}`
+"#,
+    );
+    let page = document(&app(&source), false);
+    let (before, _) = page.split_once("($read,k,env)").unwrap();
+    let (_, shared) = before.rsplit_once("function ").unwrap();
+    assert_eq!(page.matches("($read,k,env)").count(), 1);
+    for id in [0, 1] {
+        assert!(page.contains(&format!(",{shared},d{id})")));
+    }
+    assert!(page.contains("é d0(k) A X") && page.contains("é d0(k) B Y"));
+}
