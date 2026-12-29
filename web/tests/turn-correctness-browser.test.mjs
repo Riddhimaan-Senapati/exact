@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {beforeAll,afterAll,describe,test,expect} from 'bun:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -16,7 +17,7 @@ function once(s,a,b){if(s.split(a).length!==2)throw Error('seed needs one anchor
 beforeAll(async()=>{
  temp=published??mkdtempSync(resolve(tmpdir(),'exact-turn-cases-'));
  if(!published){
-  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn-correctness'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_CASES:temp},stdout:'inherit',stderr:'inherit'});
+  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','all','turn_correctness::'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_CASES:temp},stdout:'inherit',stderr:'inherit'});
   expect(await child.exited).toBe(0);
  }
 },120000);
@@ -27,7 +28,16 @@ function serveCase(name,mutate){
  const scripts=routeScripts();
  const site=resolve(temp,name);
  let html,boot;
- if(name==='blur-shell-release'||name.startsWith('blur-store')&&!source.includes('const loadNav=')){
+ // Sharing row keys can leave the shell too small to split into route modules.
+ const session=name==='blur-shell-release'&&source.match(/<script src="(\/assets\/session\.[0-9a-f]{12}\.js)" integrity="(sha256-[^"]+)">/);
+ if(session){
+  const [,path,integrity]=session;
+  const script=readFileSync(resolve(site,path.slice(1)),'utf8');
+  const digest=text=>'sha256-'+createHash('sha256').update(text).digest('base64');
+  expect(digest(script)).toBe(integrity);
+  boot={path,body:mutate(script)};
+  html=source.replace(integrity,digest(boot.body));
+ }else if(name==='blur-shell-release'||name.startsWith('blur-store')&&!source.includes('const loadNav=')){
   const map=JSON.parse(source.match(/<script type="importmap">([^<]+)<\/script>/)[1]);
   const text=path=>readFileSync(resolve(site,path.slice(1)),'utf8');
   const paths=Object.keys(map.integrity).filter(path=>text(path).includes('function routeReceive('));
