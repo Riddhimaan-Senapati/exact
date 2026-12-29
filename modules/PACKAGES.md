@@ -560,6 +560,71 @@ The names follow the
 The iOS simulator gives boxes and angles, but no landmarks or quality. Check
 those on a device or a Mac.
 
+This app for iOS and macOS refuses a photo without a face, with half a face at
+the edge, or with the head turned, raised or leaning by more than 25 degrees.
+It shows an accepted photo cropped to the face. Add `@exact/photos` and
+`@exact/vision` to `packages`. It needs no grant.
+
+```contract
+use pickMedia, PhotoAsset from "@exact/photos"
+use detectFaces, DetectedFace, DetectedFaces, VisionBox from "@exact/vision"
+
+fn whole(box: VisionBox, width: number, height: number) -> bool = box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height
+fn level(angle: number) -> bool = angle >= -25 && angle <= 25
+fn frontal(face: DetectedFace) -> bool = level(face.pose.yaw) && level(face.pose.pitch) && level(face.pose.roll)
+
+component App:
+  state photo = ""
+  mutation picked as shape PhotoAsset[] then look
+  mutation found as shape DetectedFaces
+
+  action choose:
+    send picked = pickMedia()
+  action look:
+    match picked:
+      some(photos):
+        match photos.at(0):
+          some(first):
+            photo = first.id
+            send found = detectFaces(image=first.id, maxDetectedFaces=1)
+          none:
+            photo = ""
+      none:
+        photo = ""
+
+  view:
+    column gap=12 padding=20:
+      button "Choose a photo" press=choose
+      if pending(found):
+        text "Looking for a face…"
+      elif failed(found):
+        text "Could not read this photo."
+      else:
+        match found:
+          some(page):
+            match page.faces.at(0):
+              some(face):
+                if !whole(face.boundingBox, page.width, page.height):
+                  text "Show the whole face."
+                elif !frontal(face):
+                  text "Look straight at the camera."
+                else:
+                  Portrait(src=photo, box=face.boundingBox, width=page.width)
+              none:
+                text "No face found."
+          none:
+            text "The photo must show a whole face."
+
+component Portrait(src: string, box: VisionBox, width: number):
+  derive side = 1.5 * max(box.width, box.height)
+  derive scale = 240 / side
+  view:
+    box position="relative" width=240 height=240 overflow="hidden" border-radius=120:
+      image src alt="Visitor" position="absolute" width=(width * scale) left=((side / 2 - box.x - box.width / 2) * scale) top=((side / 2 - box.y - box.height / 2) * scale)
+```
+
+The crop changes only what the screen shows. The file keeps the whole photo.
+
 ### `@exact/barcode-scanner`
 
 On iOS, macOS, Android and the web, `barcode-scanner` shows the picture of a camera

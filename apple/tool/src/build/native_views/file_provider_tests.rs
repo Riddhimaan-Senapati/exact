@@ -104,6 +104,26 @@ fn vision_reads_pictures_on_ios() -> crate::Result<()> {
 }
 
 #[test]
+fn vision_guide_builds_the_whole_face_check() {
+    let guide = fs::read_to_string(root().join("modules/PACKAGES.md")).unwrap();
+    let (_, section) = guide
+        .split_once("#### Accept only a photo of a whole face")
+        .unwrap();
+    let code = section.split_once("```contract\n").unwrap().1;
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(app.join("app.contract"), code.split_once("```").unwrap().0).unwrap();
+    let manifest = serde_json::json!({
+        "app": {"id": "dev.exact.visitor", "name": "Visitor"},
+        "packages": [local::photos::PACKAGE_ID, PACKAGE_ID]
+    });
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    for host in ["ios", "macos"] {
+        compile(host, &packages_for(app, host));
+    }
+}
+
+#[test]
 fn image_reader_and_shot_registry_link_only_with_their_consumers() {
     let packages = root().join("modules/packages");
     for fixture in [
