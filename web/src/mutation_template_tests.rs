@@ -230,6 +230,31 @@ if(commits!==1)throw Error('the first turn did not commit once');
 }
 
 #[test]
+fn release_checks_pending_requests_in_their_own_slot() {
+    let source = full_transaction();
+    let release = &source
+        [source.find("function release(").unwrap()..source.find("function schedule(").unwrap()];
+    let check = r#"
+let ticket=0;
+const book=new Map(), cancelled=[], capabilities=[], sent=[], session=1,generation=1,owner=1;
+const resources=Array.from({length:128},(_,resource)=>({active:{resource}}));
+const mutations=[{active:[{mutation:0,number:2}]},{active:[{mutation:1,number:1}]}];
+function carry(key){sent.push(book.get(key).number)}
+release();
+if(sent.slice(-2).join()!=='1,2'||sent.length!==130)throw Error('send order');
+const old=resources[3].active;
+resources[3].active={resource:3};
+mutations[0].active=[];
+release();
+release();
+if(cancelled.join()!=='4,130'||sent.length!==131||!old.controller.signal.aborted)
+  throw Error('replacement');
+"#;
+    crate::tests::run_js(&format!("{release}{check}"));
+    assert!(!release.contains("wanted.includes"));
+}
+
+#[test]
 fn seeded_resource_delivery_keeps_replies_without_a_mutation_queue() {
     let emit = |writes| whole_template(include_str!("mutation.js"), writes);
     let resources = emit(false);
