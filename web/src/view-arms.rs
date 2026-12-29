@@ -309,6 +309,7 @@ pub(super) fn emit(
             } else if let Some(list) = list_expr.strip_suffix(".map((v,i)=>[v,i])").filter(|_| {
                 joined
                     && index.is_some()
+                    && plan.facts.flat_view.get()
                     && !census.development
                     && !census.split_regions
                     && !plan.facts.tx_split
