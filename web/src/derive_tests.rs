@@ -855,6 +855,55 @@ if (read('b', 1, 4)[1] !== 12 || read('a', 0, 2)[0] !== 4) throw Error('stale gr
 }
 
 #[test]
+fn a_row_validates_a_nested_field_without_loading_the_record_again() {
+    let compiled = contract::compile(
+        r#"type Label = { name: string, count: number }
+type Group = { id: number, label: Label }
+component App:
+  state groups = [Group(id=1, label=Label(name="Fruit", count=2))]
+  view:
+    column:
+      for group in groups key=group.id:
+        let label = group.label
+        if group.id > 0:
+          for item in ["a", "b"] key=item:
+            let names = [label.name, item]
+            text names.join(",")
+"#,
+    )
+    .unwrap();
+    for indexed in [false, true] {
+        let plan = Plan::new(&compiled);
+        plan.facts.joined.set(true).unwrap();
+        plan.facts.indexed.set(indexed).unwrap();
+        plan.facts.derive_cache.set(true);
+        define(&plan, 1).unwrap();
+        let args = if indexed {
+            "item,0,group,0"
+        } else {
+            "item,group"
+        };
+        crate::tests::run_js(&format!(
+            r#"{}{}
+let reads=0;
+const load=d0;
+d0=(...args)=>{{reads++;return load(...args)}};
+function names(name,count,item='a'){{
+  const group=[1,[name,count]];
+  return d1('group',[{args}]);
+}}
+const first=names('Fruit',2);
+if(first.join()!=='Fruit,a'||names('Fruit',3)!==first)throw Error('unused field');
+if(reads!==1)throw Error('record reads: '+reads);
+if(names('Berry',3).join()!=='Berry,a'||names('Fruit',2,'b').join()!=='Fruit,b')throw Error('stale label');
+"#,
+            runtime(false, false, false),
+            prelude(&plan),
+        ));
+    }
+}
+
+#[test]
 fn nested_readers_compare_the_fields_they_display() {
     let compiled = contract::compile(
         r#"type Product = { name: string, stock: number }
@@ -1005,50 +1054,30 @@ if($work.derives[0]!==2||$work.derives[1]!==3)throw Error(JSON.stringify($work))
 }
 
 #[test]
-fn a_row_validates_a_nested_field_without_loading_the_record_again() {
+fn a_published_constant_needs_no_cache_entry() {
     let compiled = contract::compile(
-        r#"type Label = { name: string, count: number }
-type Group = { id: number, label: Label }
-component App:
-  state groups = [Group(id=1, label=Label(name="Fruit", count=2))]
+        r#"component App:
+  state n = 1
+  derive limit = 5
+  derive title = "Total"
+  derive over = n > limit
   view:
-    column:
-      for group in groups key=group.id:
-        let label = group.label
-        if group.id > 0:
-          for item in ["a", "b"] key=item:
-            let names = [label.name, item]
-            text names.join(",")
+    text (over ? title : `${limit}`)
 "#,
     )
     .unwrap();
-    for indexed in [false, true] {
-        let plan = Plan::new(&compiled);
-        plan.facts.joined.set(true).unwrap();
-        plan.facts.indexed.set(indexed).unwrap();
-        plan.facts.derive_cache.set(true);
-        define(&plan, 1).unwrap();
-        let args = if indexed {
-            "item,0,group,0"
-        } else {
-            "item,group"
-        };
-        crate::tests::run_js(&format!(
-            r#"{}{}
-let reads=0;
-const load=d0;
-d0=(...args)=>{{reads++;return load(...args)}};
-function names(name,count,item='a'){{
-  const group=[1,[name,count]];
-  return d1('group',[{args}]);
-}}
-const first=names('Fruit',2);
-if(first.join()!=='Fruit,a'||names('Fruit',3)!==first)throw Error('unused field');
-if(reads!==1)throw Error('record reads: '+reads);
-if(names('Berry',3).join()!=='Berry,a'||names('Fruit',2,'b').join()!=='Fruit,b')throw Error('stale label');
-"#,
-            runtime(false, false, false),
-            prelude(&plan),
-        ));
+    for development in [false, true] {
+        let mut plan = Plan::new(&compiled);
+        plan.facts.development = development;
+        for id in 0..3 {
+            define(&plan, id).unwrap();
+        }
+        let functions = plan.facts.derive_functions.borrow();
+        let cached = [0, 1, 2].map(|id| functions[&id].contains("derived("));
+        assert_eq!(cached, [development, development, true], "{functions:?}");
+        if !development {
+            assert_eq!(functions[&0], "function d0(k){return 5;}");
+            assert_eq!(functions[&1], r#"function d1(k){return "Total";}"#);
+        }
     }
 }
