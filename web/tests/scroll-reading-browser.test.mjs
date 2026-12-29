@@ -124,6 +124,18 @@ published('focus on a kept last row ends with the row in the port', 'kept-end', 
       && Math.abs(list.scrollTop + list.clientHeight - list.scrollHeight) < 1
       && Math.abs(row.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom) < 1;
   });
+  // Only the focused row needs a position read among the mounted rows.
+  await page.evaluate(() => {
+    const get = Element.prototype.getAttribute;
+    window.reads = 0;
+    Element.prototype.getAttribute = function (name) {
+      if (name === 'aria-posinset' && this.isConnected && !this.contains(document.activeElement)) window.reads++;
+      return get.call(this, name);
+    };
+    document.getElementById('rows').scrollTop = 0;
+  });
+  await page.getByTestId('row-1').waitFor();
+  expect(await page.evaluate(() => [document.activeElement.id, window.reads])).toEqual(['row-1000', 0]);
 });
 
 published('an app whose only command moves the page keeps the move beside a new page', 'scroll-by', `routes nav:
