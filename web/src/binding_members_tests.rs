@@ -2,19 +2,17 @@ use super::*;
 
 #[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
-    let compiled = contract::compile(include_str!(
-        "../../apps/web-fixture/navigation-shell/app.contract"
-    ))
-    .unwrap();
+    let compiled =
+        contract::compile(include_str!("../tests/fixtures/turn-lifetime.contract")).unwrap();
     let runtime = scope_runtime(&Plan::new(&compiled), "", None);
     let checks = r#"
 const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';
-const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling]),
+const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling,0,'d|21|'+nested]),
              children:new Map([['n1|'+gone,{}],['n2|'+sibling,{}]])};
 sets=0;
 const kept=scopePrune(scope,['p|'+gone]);
 if(sets!==2)throw Error('expected one path set and one retained entry set, got '+sets);
-if(kept.entries.size!==1||!kept.entries.has('r|1|'+sibling))throw Error('wrong entries');
+if(kept.entries.size!==2||!kept.entries.has(0)||!kept.entries.has('r|1|'+sibling))throw Error('wrong entries');
 if(kept.children.size!==1||!kept.children.has('n2|'+sibling))throw Error('wrong children');
 "#;
     crate::tests::run_js(&format!(
