@@ -29,6 +29,27 @@ fn it_agrees_with_the_standard_stable_sort() {
     }
 }
 
+/// These orders take the paths that move rows before any merge. Keys repeat, so a
+/// reversal that ignored equal keys would swap them.
+#[test]
+fn nearly_ordered_and_descending_rows_keep_equal_keys_in_order() {
+    for len in [16, 17, 40, 400] {
+        let up: Vec<usize> = (0..len).map(|at| at / 2).collect();
+        let down: Vec<usize> = up.iter().rev().copied().collect();
+        let (mut last_first, mut first_last) = (up.clone(), up.clone());
+        last_first.rotate_right(1);
+        first_last.rotate_left(1);
+        let swapped: Vec<usize> = (0..len).map(|at| (at ^ 1) / 3).collect();
+        for keys in [up, down, last_first, first_last, swapped] {
+            let mut rows: Vec<_> = keys.into_iter().zip(0..).collect();
+            let mut expected: Vec<(usize, i32)> = rows.clone();
+            expected.sort_by_key(|row| row.0);
+            rows.small_sort_by_key(|row| row.0);
+            assert_eq!(rows, expected);
+        }
+    }
+}
+
 /// A comparison can count its calls or be slow, so a pair the search has seen is not asked again.
 #[test]
 fn ordered_and_nearly_ordered_rows_avoid_repeated_comparisons() {
@@ -50,4 +71,8 @@ fn ordered_and_nearly_ordered_rows_avoid_repeated_comparisons() {
     assert_eq!(calls(&mut rows), 100);
     rows.reverse();
     assert_eq!(calls(&mut rows), 99);
+    // One rise in a descent leaves many long insertions, which must become merges.
+    rows.reverse();
+    rows.swap(98, 99);
+    assert!(calls(&mut rows) < 1_000);
 }
