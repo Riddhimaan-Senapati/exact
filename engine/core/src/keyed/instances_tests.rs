@@ -6,6 +6,31 @@ fn site(map: &mut Instances<u32>, key: &str) {
 }
 
 #[test]
+fn a_row_sees_outer_slots_and_staged_component_writes() {
+    let mut live = Instances::<u32>::default();
+    let parent = live.push_frame(Frame {
+        address: Some(Rc::from("card")),
+        component_use: Some((0, 0, Rc::from([]))),
+        locals: Some(Rc::from([(8, Local::new(1)), (10, Local::new(2))])),
+        ..Frame::default()
+    });
+    let row = live.push_frame(Frame {
+        outer: parent,
+        address: Some(Rc::from("row")),
+        locals: Some(Rc::from([(10, Local::new(3))])),
+        ..Frame::default()
+    });
+    assert!(row.render_slot(7).is_none());
+    assert_eq!(*row.render_slot(8).unwrap(), 1);
+    assert_eq!(*row.render_slot(10).unwrap(), 3);
+
+    let writes = LocalWrites::from([("card".into(), BTreeMap::from([(4, 9)]))]);
+    let (_, _, staged) = live.component_uses(&writes).next().unwrap();
+    assert_eq!(*staged.render_slot(4).unwrap(), 9);
+    assert!(row.render_slot(4).is_none());
+}
+
+#[test]
 fn a_row_reads_the_nearest_property_and_still_sees_higher_outer_slots() {
     let mut live = Instances::<u32>::default();
     let component = |outer, start, values| Frame {

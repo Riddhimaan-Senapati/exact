@@ -57,6 +57,8 @@ struct Frame<V> {
     component_use: Option<(u32, u32, Rc<[V]>)>,
     /// Exclusive upper bound for captured properties in this frame and its callers.
     prop_end: u64,
+    /// Lower bound on local slot IDs here and in enclosing frames.
+    first_slot: u32,
 }
 impl<V> Default for Frame<V> {
     fn default() -> Self {
@@ -69,6 +71,7 @@ impl<V> Default for Frame<V> {
             locals: None,
             component_use: None,
             prop_end: 0,
+            first_slot: u32::MAX,
         }
     }
 }
@@ -91,6 +94,9 @@ impl<V> Context<V> {
         depth.try_into().ok()
     }
     fn find_slot(&self, id: u32) -> Option<(&Rc<str>, &Local<V>)> {
+        if id < self.0.as_ref()?.first_slot {
+            return None;
+        }
         self.frames().find_map(|f| {
             let value = local_slot(&f.locals, id)?;
             Some((f.address.as_ref().expect("a frame with locals"), value))
@@ -349,6 +355,10 @@ impl<V: Clone> Instances<V> {
             let end = u64::from(*start).saturating_add(args.len() as u64);
             frame.prop_end = frame.prop_end.max(end);
         }
+        frame.first_slot = frame.outer.0.as_ref().map_or(u32::MAX, |p| p.first_slot);
+        if let Some((id, _)) = frame.locals.as_ref().and_then(|slots| slots.first()) {
+            frame.first_slot = frame.first_slot.min(*id);
+        }
         let key = frame.address.clone();
         let frame = Rc::new(frame);
         if let Some(key) = key {
@@ -431,6 +441,8 @@ impl<V: Clone> Instances<V> {
                 let init = || Ok::<_, ()>(BTreeMap::new());
                 let (_, locals) = self.locals(String::from(&**address), writes, init).ok()?;
                 Rc::new(Frame {
+                    // A staged write can introduce a lower ID.
+                    first_slot: 0,
                     locals,
                     ..(**frame).clone()
                 })
