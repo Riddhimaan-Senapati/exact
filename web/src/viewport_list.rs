@@ -312,17 +312,33 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
     let nested =
         (0..plan.regions.len()).any(|id| nested_each(plan, id) && retained_region(plan, id));
     let moved = focused && nested;
-    if moved {
-        source.patch(
-            "unit.start!==cursor)",
-            "unit.start!==cursor&&!viewportHolds(unit,focus??=document.activeElement))",
-        )?;
-    }
     let mut runtime = if plan.facts.flat_view.get() {
         hook(RUNTIME, "inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i]))", "shapeSameInputs(inputs,old.inputs)")?
     } else {
         RUNTIME.to_owned()
     };
+    if nested {
+        // Link each opening mark to its end. If the next range belongs here,
+        // leave it in place and move the skipped range later unless it holds focus.
+        runtime.patch(
+            "start._viewportEdge=end._viewportEdge=true;",
+            "start._viewportEdge=end;end._viewportEdge=true;",
+        )?;
+        let adjacent = "cursor?._viewportEdge!==unit.start.previousSibling";
+        if focused {
+            // Once a range holds focus, none of its siblings can. Rechecking
+            // its position for each move would walk the same siblings again.
+            source.patch(
+                "parent.firstChild),focus;",
+                "parent.firstChild),focus,pinned;",
+            )?;
+            source.after("unit.start!==cursor", &format!(
+                "&&(cursor===pinned||!viewportHolds(unit.start,focus??=document.activeElement)&&({adjacent}||viewportHolds(cursor,focus)&&(pinned=cursor)))"
+            ))?;
+        } else {
+            source.after("unit.start!==cursor", &format!("&&{adjacent}"))?;
+        }
+    }
     if plan.facts.adoption.get().is_some_and(|a| a.structural) {
         // A newly marked range can already have siblings on both sides.
         // Find its physical ends before placing the rows in live key order. The walk stops at the
@@ -339,7 +355,7 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
             source.patch("if(!fresh&&unit.start!==cursor", "if(unit.start!==cursor")?;
         }
     }
-    runtime.push_if(moved, "function viewportHolds(unit,node){return node&&unit.start.compareDocumentPosition(node)&4&&unit.end.compareDocumentPosition(node)&2;}\n");
+    runtime.push_if(moved, "function viewportHolds(start,node){return node&&start.compareDocumentPosition(node)&4&&start._viewportEdge.compareDocumentPosition(node)&2;}\n");
     if !plan.facts.compared_rows.borrow().is_empty() {
         use crate::resource::range_rows::{ATTRIBUTE_KEYS, PRESS, WRITE_KEY};
         source.patch_all(&[
