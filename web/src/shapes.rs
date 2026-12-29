@@ -7,7 +7,8 @@ use exact_plan::{ArmsId, BindingKind, EventKind, NodesId, Opcode, Stdlib};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{hash_map::Entry, BTreeMap, HashMap},
+    fmt::Write,
 };
 
 #[derive(Clone, Copy)]
@@ -32,7 +33,9 @@ pub(crate) struct Shapes {
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
-    interned: HashMap<(String, String), String>,
+    // The map owns each unnamed function until emission. An empty slot in bodies
+    // records its position among constants and named declarations.
+    interned: HashMap<String, usize>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -95,14 +98,24 @@ impl ViewFunctions {
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
-        let key = (params.to_owned(), body.to_owned());
-        if let Some(existing) = self.interned.get(&key) {
-            return existing.clone();
-        }
+        // Reserve the name as well, so emission can reuse the key's allocation.
         let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
-        self.interned.insert(key, name.clone());
-        name
+        let mut source =
+            String::with_capacity(params.len() + body.len() + "function (){}".len() + name.len());
+        write!(source, "({params}){{{body}}}").unwrap();
+        match self.interned.entry(source) {
+            Entry::Occupied(found) => format!("j{}", found.get()),
+            Entry::Vacant(slot) => {
+                slot.insert(self.bodies.len());
+                // Only marked literals need a writable copy before emission.
+                if self.literals && body.contains('\0') {
+                    self.declare_named(&name, params, body);
+                } else {
+                    self.bodies.push(String::new());
+                }
+                name
+            }
+        }
     }
 
     pub fn declare_named(&mut self, name: &str, params: &str, body: &str) {
@@ -220,7 +233,18 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let Self {
+            mut bodies,
+            interned,
+            ..
+        } = std::mem::take(self);
+        for (mut source, index) in interned {
+            if bodies[index].is_empty() {
+                source.insert_str(0, &format!("function j{index}"));
+                bodies[index] = source;
+            }
+        }
+        bodies.concat()
     }
 }
 

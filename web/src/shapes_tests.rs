@@ -34,6 +34,32 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn interleaved_declarations_keep_their_indices_after_literal_sharing() {
+    let mut functions = ViewFunctions::default();
+    let body = "return value";
+    assert_eq!(functions.declare("value", body), "j0");
+    functions.declare_named("pick", "key", "return j0(key)");
+    let label = functions.literal(r#""A label long enough to share""#);
+    let marked = format!("return {label}");
+    assert_eq!(functions.declare("", &marked), "j2");
+    assert_eq!(functions.declare("value", body), "j0");
+    assert_eq!(functions.declare("value,index", body), "j3");
+    let mut view = label;
+    functions.share_literals(&mut view);
+    assert_eq!(view, "j4");
+    assert_eq!(functions.declare("", &marked), "j2");
+    assert_eq!(
+        functions.take(),
+        concat!(
+            "function j0(value){return value}function pick(key){return j0(key)}",
+            "function j2(){return j4}function j3(value,index){return value}",
+            r#"const j4="A label long enough to share";"#
+        )
+    );
+    assert_eq!(functions.declare("value", body), "j0");
+}
+
+#[test]
 fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
     let source = r#"component App:
   state label = ""
