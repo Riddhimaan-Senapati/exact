@@ -2653,7 +2653,7 @@ The field’s `maxlength` limits the person, not this text. An insertion leaves 
 | Command | Does | Hosts |
 | --- | --- | --- |
 | `preventDefault()` | Prevents the event's default action where the host supports it. | All five on `press`, `keydown`, `keyup`, `keycapture`, `contextmenu` and a dialog's `cancel`. On Windows it has an effect on `press`, `keydown` and a dialog's `cancel`. On iOS it also keeps the query in the `cancel` handler of a [route's `header`](navigation.md#put-controls-beside-the-search-field) search field. Web and macOS also accept it on pointer events and `wheel`. On macOS, call it before any branch in a `wheel` handler and in the `contextmenu` handler of selectable `text`. The web also accepts it on `beforeinput`, `beforeunload`, `copy`, `cut` and `paste`, and Linux on `beforeunload`. |
-| `stopPropagation()` | Keeps the event from the elements around this one. | Web, iOS, macOS and Android on `keydown`, `keyup` and `keycapture`. Linux and Windows on `keydown`. Web also on `press`, `contextmenu` and pointer events, and on `focusin` and `focusout`, where it matters when an element around this one [reads `within`](#focus). |
+| `stopPropagation()` | Keeps the event from the elements around this one. | Web, iOS, macOS and Android on `keydown`, `keyup` and `keycapture`. Linux and Windows on `keydown`. Web and Windows also on `press`. Web also on `contextmenu` and pointer events, and on `focusin` and `focusout`, where it matters when an element around this one [reads `within`](#focus). |
 
 ### Scrolling
 
