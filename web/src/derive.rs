@@ -405,9 +405,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
             let deps = if direct {
-                definition.push_str(&format!("const $input={body};"));
-                body = "$input".into();
-                "$input".into()
+                definition.push_str(&format!("const value={body};"));
+                body = "value".into();
+                body.clone()
             } else {
                 // A declaration has a fixed set of inputs. Only multiple inputs
                 // need a tuple, since cacheEqual also compares a single value.
