@@ -68,3 +68,31 @@ fn plain_subscription_storage() {
         core::mem::size_of::<BTreeSet<usize>>()
     );
 }
+
+#[test]
+fn separated_subscriptions_share_only_equal_reads() {
+    let mut sib = Siblings::<usize>::default();
+    let mut reads = BTreeSet::from([99]);
+    for (i, cells) in [[3, 5, 7], [2, 8, 9], [3, 5, 7], [3, 6, 7]]
+        .into_iter()
+        .enumerate()
+    {
+        let path = format!("/{i}");
+        assert!(sib
+            .begin(i, &path, &mut reads, (i, 0, 0), 100, false, |_| true)
+            .is_none());
+        reads.extend(cells);
+        sib.finish(i, &mut reads, (i + 1, 0, 0), false);
+    }
+    assert_eq!(reads, BTreeSet::from([2, 3, 5, 6, 7, 8, 9, 99]));
+    let held = |i: usize| sib.parts[i].reads.as_ref().unwrap();
+    assert!(Rc::ptr_eq(held(0), held(2)));
+    let mut changed = Subscriptions::new(reads, Some(Box::new(sib)))
+        .candidate(&BTreeSet::from([6]), &LocalWrites::new());
+    let mut reads = BTreeSet::new();
+    for i in 0..4 {
+        let path = format!("/{i}");
+        let reuse = changed.begin(i, &path, &mut reads, (i, 0, 0), 100, false, |_| true);
+        assert_eq!(reuse.is_some(), i != 3);
+    }
+}

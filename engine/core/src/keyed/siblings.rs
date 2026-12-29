@@ -157,6 +157,8 @@ pub struct Siblings<V> {
     stack: Vec<Frame<V>>,
     // Empty child buffers live only for this pass, at most one per level.
     spare: Vec<Vec<Part<V>>>,
+    // Candidates for sharing among nonadjacent parts of this pass.
+    recent: [Option<Rc<BTreeSet<usize>>>; 16],
     changed: BTreeSet<usize>,
     writes: Vec<String>,
     disabled: bool,
@@ -511,18 +513,25 @@ impl<V: Clone + Default> Siblings<V> {
             return;
         };
         let mut children = core::mem::replace(&mut self.parts, frame.parents);
-        let own_reads = core::mem::replace(reads, frame.earlier);
-        let shared = (!own_reads.is_empty()).then(|| {
-            let prior = self.parts[index].reads.as_ref();
-            let prev = index
-                .checked_sub(1)
-                .and_then(|p| self.parts[p].reads.as_ref());
-            prior
-                .into_iter()
-                .chain(prev)
-                .find(|r| r.as_ref() == &own_reads)
+        let shared = reads.first().copied().map(|first| {
+            let key = reads.len() ^ first;
+            let recent = &mut self.recent[key % 16];
+            self.parts[index]
+                .reads
+                .iter()
+                .chain(
+                    index
+                        .checked_sub(1)
+                        .and_then(|i| self.parts[i].reads.as_ref()),
+                )
+                .chain(recent.iter())
+                .find(|held| held.as_ref() == reads)
                 .cloned()
-                .unwrap_or_else(|| Rc::new(own_reads))
+                .unwrap_or_else(|| {
+                    let snapshot = Rc::new(core::mem::take(reads));
+                    *recent = Some(snapshot.clone());
+                    snapshot
+                })
         });
         let part = &mut self.parts[index];
         part.first_else = first_else;
@@ -533,7 +542,12 @@ impl<V: Clone + Default> Siblings<V> {
         }
         part.leaves = None;
         part.reads = shared;
-        part.merge_reads(reads);
+        // A shared snapshot leaves the working set available to its caller.
+        // Keep that set when the caller had no other reads.
+        if !frame.earlier.is_empty() || reads.is_empty() {
+            *reads = frame.earlier;
+            part.merge_reads(reads);
+        }
         part.flat = frame.flat;
         part.rows = if part.flat {
             part.child_slice().iter().map(|row| row.rows).sum()
