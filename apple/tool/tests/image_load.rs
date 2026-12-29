@@ -442,6 +442,15 @@ struct ImageLoadMain {
     symIds = [100, 1]
     check(!host.buttonSymbolUpdate(snap, &symIds, symBtn), "unchanged buttonSymbolUpdate must skip")
     check(symBtn.symbolImage === initialImg, "unchanged update replaced button symbol")
+    snap.styles[1] = ExactSceneImageStyle(symbol_rendering: 1 << 3)
+    symIds = [100, 1]
+    check(host.buttonSymbolUpdate(snap, &symIds, symBtn), "button ignored a change of scale")
+    check(symBtn.symbolConfig == UIImage.SymbolConfiguration(scale: .small),
+      "button lost the small scale")
+    snap.styles[1] = nil
+    symIds = [100, 1]
+    check(host.buttonSymbolUpdate(snap, &symIds, symBtn) && symBtn.symbolConfig == nil,
+      "button kept the small scale")
     if #available(iOS 17.0, *) {
       host.traitOverrides.userInterfaceStyle = .light
       host.traitOverrides.legibilityWeight = .regular
