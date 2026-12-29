@@ -150,6 +150,13 @@ pub(crate) struct Scope {
     shift: u32,
 }
 
+// A local binding ends the proof that only the next operation can read this list.
+#[derive(Clone, Copy, PartialEq)]
+enum FreshList {
+    Each,
+    One,
+}
+
 /// A printed value: its script, whether it is a number, string or bool,
 /// whether it is an option, a failure record, and its value when the build
 /// knows it.
@@ -160,9 +167,7 @@ struct Entry {
     style_type: Option<StyleType>,
     // This sequence has no elements on the current expression path.
     empty: bool,
-    singleton: bool,
-    // A direct map or filter result can grow until it has a second reader.
-    fresh_list: bool,
+    fresh: Option<FreshList>,
     condition_key: Option<String>,
     condition_taken: Option<bool>,
     subject: Option<std::rc::Rc<printer::Subject>>,

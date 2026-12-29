@@ -381,7 +381,7 @@ pub(super) fn lower_ops(
                     stack.push(Entry {
                         style_type,
                         empty,
-                        fresh_list: counted && !scope.page,
+                        fresh: counted.then_some(FreshList::Each),
                         ..entry(result, false)
                     });
                 } else {
@@ -448,7 +448,7 @@ pub(super) fn lower_ops(
                             value.js = name;
                         }
                     }
-                    value.fresh_list = false;
+                    value.fresh = None;
                     locals.push(value);
                     None
                 }
@@ -731,7 +731,7 @@ pub(super) fn lower_ops(
                     let mut list = entry(format!("[{}]", items.join(",")), false);
                     list.style_type = values.iter().find_map(|v| v.style_type);
                     list.empty = i.op == Opcode::List && n == 0;
-                    list.singleton = i.op == Opcode::List && n == 1;
+                    list.fresh = (i.op == Opcode::List && n == 1).then_some(FreshList::One);
                     list.picture = values.iter().find_map(|v| {
                         let text = v.value.as_ref()?.as_str()?;
                         text.starts_with('#').then(|| text.to_owned())

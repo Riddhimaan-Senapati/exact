@@ -1,6 +1,6 @@
 use super::{
-    call_form, entry, known, opcode, Checked, Condition, Disposition, Entry, Helper, Scope,
-    StyleType,
+    call_form, entry, known, opcode, Checked, Condition, Disposition, Entry, FreshList, Helper,
+    Scope, StyleType,
 };
 use crate::plan::Plan;
 use crate::resource::{comma, quote, slots};
@@ -608,8 +608,9 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
             ), true));
         }
         Sum => "$step(a.length);return a.reduce((s,x)=>s+x,0)",
-        Concat if args[0].fresh_list && args[1].singleton => {
-            "$step(a.length+1);a.push(b[0]);return a"
+        Concat if !page && args[0].fresh == Some(FreshList::Each)
+            && args[1].fresh == Some(FreshList::One) => {
+            "$step(a.length+1);if(!a.length)return b;a.push(b[0]);return a"
         }
         Concat => "$step(a.length+b.length);return a.concat(b)",
         Flat => "$step(a.length);for(const list of a)$step(list.length);return a.flat()",
