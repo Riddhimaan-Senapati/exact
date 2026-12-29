@@ -674,6 +674,7 @@ pub struct Frame<'a> {
     depth: usize,
     cut: u16,
     done: bool,
+    marked: bool,
 }
 impl<'a> Frame<'a> {
     #[inline]
@@ -700,6 +701,7 @@ impl<'a> Frame<'a> {
             depth: 0,
             cut: 0,
             done: false,
+            marked: false,
         }
     }
     fn wire(&self, index: usize) -> u32 {
@@ -831,6 +833,7 @@ where
 {
     let (mut scratch, mut eval) = <(Scratch, Evaluation)>::default();
     let mut f = Frame::new(steps, plan, scope, &mut scratch, &mut eval);
+    f.marked = !markers.is_empty();
     execute_with(&mut f, |f, step| {
         if f.callbacks.is_empty() {
             if let Ok(index) = markers.binary_search(&(step.pc as u32)) {
@@ -905,9 +908,34 @@ pub mod op {
         Ok(())
     }
     pub fn string(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        let text = f.plan.strings.get(s.operand as usize);
-        f.stack
-            .push(Value::str(text.ok_or(Trap::Malformed { pc: s.pc })?));
+        f.stack.push(Value::str(literal(f.plan, s)?));
+        Ok(())
+    }
+    fn literal<'p>(plan: &'p Plan, s: &Step) -> Result<&'p str, Trap> {
+        plan.strings
+            .get(s.operand as usize)
+            .ok_or_else(|| Trap::Malformed { pc: s.pc })
+    }
+    // A branch can enter the comparison directly. Keep both steps and
+    // leave callback returns, marked steps and errors to the dispatcher.
+    pub fn string_test(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        let test = f.steps.get(f.next).filter(|t| {
+            !f.marked && f.next < f.callback_end && core::ptr::fn_addr_eq(t.run, equal as Handler)
+        });
+        let Some(test) = test else {
+            return string(f, s);
+        };
+        let text = literal(f.plan, s)?;
+        let top = f.top_mut(test.pc)?;
+        let left = top.as_str().ok_or_else(|| {
+            test.mismatch(if test.operand == 0 {
+                Opcode::Eq
+            } else {
+                Opcode::Ne
+            })
+        })?;
+        *top = Value::Bool((left == text) == (test.operand == 0));
+        f.next += 1;
         Ok(())
     }
     pub fn load_slot(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
@@ -1012,6 +1040,7 @@ pub mod op {
             fuel: f.fuel,
             next: 0,
             done: false,
+            marked: false,
             callback_end: usize::MAX,
             depth: f.depth + 1,
             cut,

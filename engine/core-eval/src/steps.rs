@@ -29,7 +29,7 @@ fn list_link(op: Opcode, counts: bool, bytes: &[u8], r: &Reader<'_>, end: usize)
 fn resolve(
     bytes: &[u8],
     counts: bool,
-    mut handler: impl FnMut(Opcode, Option<Stdlib>) -> Result<Handler, String>,
+    mut handler: impl FnMut(Opcode, Option<Stdlib>, Option<&u8>) -> Result<Handler, String>,
 ) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
     let mut steps = Vec::with_capacity(exact_plan::bytecode::instructions(bytes).count());
@@ -49,7 +49,7 @@ fn resolve(
         } else {
             call
         };
-        let run = handler(op, link)?;
+        let run = handler(op, link, bytes.get(r.position()))?;
         if matches!(
             op,
             Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
@@ -99,8 +99,14 @@ pub fn resolve_symbols(
     mut symbol: impl FnMut(Opcode, Option<Stdlib>, &'static str),
 ) -> Result<Vec<Step>, String> {
     let counts = plan.is_none_or(|p| exact_plan::bytecode::stack::uses_membership_count(p, bytes));
-    resolve(bytes, counts, |op, call| {
+    resolve(bytes, counts, |op, call, next| {
         let (run, name): (Handler, _) = match (op, call) {
+            (Opcode::Str, _)
+                if plan.is_none()
+                    && next.is_some_and(|&b| b == Opcode::Eq as u8 || b == Opcode::Ne as u8) =>
+            {
+                (op::string_test, "op::string_test")
+            }
             (Opcode::Filter, Some(Stdlib::Includes)) => {
                 (op::membership_count, "op::membership_count")
             }
@@ -138,7 +144,7 @@ pub fn lower_linked(
     lookup: impl Fn(Opcode, Option<Stdlib>) -> Option<Handler>,
 ) -> Result<Vec<Step>, String> {
     let counts = lookup(Opcode::Filter, Some(Stdlib::Includes)).is_some();
-    resolve(bytes, counts, |op, call| {
+    resolve(bytes, counts, |op, call, _| {
         lookup(op, call)
             .or_else(|| match (op, call) {
                 (Opcode::Map, Some(Stdlib::Map)) | (Opcode::Filter, Some(Stdlib::Filter)) => {

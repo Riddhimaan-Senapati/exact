@@ -460,6 +460,34 @@ fn a_short_callback_cannot_use_its_callers_operands() {
 mod allocations;
 
 #[test]
+fn a_literal_test_borrows_the_text_but_still_reports_a_marked_comparison() {
+    let (mut plan, _, slot) = test_plan();
+    let text = "July catalogue – blue";
+    let id = exact_plan::StrId(plan.strings.len() as u32);
+    plan.strings.push(text);
+    let mut scope = TestScope::new(vec![Value::Unit, Value::str(text)]);
+    let mut scratch = Scratch::default();
+    let mut a = Asm::new();
+    a.load_slot(slot).str(id);
+    let pc = a.position();
+    a.simple(Opcode::Eq);
+    let code = a.finish();
+    let steps = lower(&code).unwrap();
+    let mut evaluate = || scratch.run(&steps, &plan, &mut scope).unwrap();
+    assert_eq!(evaluate(), Value::Bool(true));
+    let (value, count, _, _) = allocations::measure(evaluate);
+    assert_eq!((value, count), (Value::Bool(true), 0));
+    let mut seen = false;
+    let result =
+        exact_core_eval::run_marked(&steps, &code, &plan, &mut scope, &[pc], |_, _, _, _| {
+            seen = true;
+            Ok(None)
+        });
+    assert!(seen);
+    assert_eq!(result, Ok(Value::Bool(true)));
+}
+
+#[test]
 fn property_lookup_allocates_only_the_result_and_checks_the_whole_object() {
     let lookup = |s| native_props::string_property(s, "title");
     let json = r#"{"title":"old","more":[{"title":"\u00E9"},false,1e-3],"title":"新"}"#;
