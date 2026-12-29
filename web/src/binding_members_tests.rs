@@ -167,3 +167,49 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
         }
     }
 }
+
+#[test]
+fn a_version_block_tracks_every_local_and_kept_write() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.cold_region = Some(crate::plan::ColdRegion {
+        prelude: String::new(),
+        module_url: false,
+        has_url: true,
+        slots: (0..10).collect(),
+    });
+    let mut values = BTreeSet::new();
+    instance_versions(&plan, vec![0, 0, 1, 2, 3, 4, 5, 6, 8], &mut values);
+    assert_eq!(values.len(), 8);
+    assert!(!plan.facts.version_blocks.get());
+    values.clear();
+    instance_versions(&plan, (0..10).rev().collect(), &mut values);
+    assert_eq!(values.len(), 3);
+    let inputs = Vec::from_iter(values).join(",");
+    let locals = crate::tests::form(
+        include_str!("route-instances.js"),
+        &[
+            "graph",
+            "route-locals",
+            "ordinary-local",
+            "owner-kept",
+            "mixed-kept",
+        ],
+    );
+    let kept = crate::tests::form(include_str!("route-kept.js"), &["kept-bindings", "startup"]);
+    let runtime = scope_runtime(&plan, &(locals + &kept), Some(10));
+    crate::tests::run_js(&format!(
+        r#"{EQUALITY}
+const read=()=>[],routeOwn={{2:0}},routeDepth=Array(10).fill(1);
+{runtime}
+const version=()=>[{inputs}];
+for(const i of [0,2,7,8,9]){{
+  const before=version();
+  routeWrite(i,'[[0,1]]',1);
+  if(cacheEqual(before,version()))throw Error('missed slot '+i);
+}}
+"#
+    ));
+}

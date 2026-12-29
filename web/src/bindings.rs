@@ -499,6 +499,29 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
+const VERSION_BLOCK: usize = 8;
+
+// A row watching every slot in an aligned block needs only one counter.
+// Keep individual reads for partial blocks and independently emitted route templates.
+fn instance_versions(plan: &Plan, mut slots: Vec<usize>, values: &mut BTreeSet<String>) {
+    let version = |i| format!("bindingVersions[{i}]");
+    if slots.len() < VERSION_BLOCK || !plan.facts.release_single_session || plan.facts.tx_split {
+        values.extend(slots.into_iter().map(version));
+        return;
+    }
+    slots.sort_unstable();
+    slots.dedup();
+    let reached = crate::resource::slots(plan).len();
+    for block in slots.chunk_by(|a, b| a / VERSION_BLOCK == b / VERSION_BLOCK) {
+        if block.len() == VERSION_BLOCK {
+            plan.facts.version_blocks.set(true);
+            values.insert(version(reached + block[0] / VERSION_BLOCK));
+        } else {
+            values.extend(block.iter().copied().map(version));
+        }
+    }
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -511,6 +534,7 @@ fn version_inputs(
         values.insert("!!liveReader".to_owned());
     }
     let mut router = navigation && plan.router.is_some();
+    let mut locals = Vec::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -560,10 +584,10 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
-                        format!("bindingVersions[{index}]")
-                    } else {
-                        format!("s{index}")
+                        locals.push(index);
+                        continue;
                     }
+                    format!("s{index}")
                 }
                 op => match crate::derive::request_input(plan, op, id) {
                     Some(value) => value,
@@ -573,6 +597,7 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    instance_versions(plan, locals, &mut values);
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller
         // only through its parameters.
@@ -1098,6 +1123,20 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
+        Some(slots) if facts.version_blocks.get() => {
+            // The turn already saves and restores this array. Both local and kept writes
+            // advance the extra counter only when they advance an individual counter.
+            let width = slots + slots.div_ceil(VERSION_BLOCK);
+            let increment = "bindingVersions[slot]++";
+            let instances = instances.replace(
+                increment,
+                &format!(
+                    "{increment},bindingVersions[{slots}+(slot>>>{})]++",
+                    VERSION_BLOCK.ilog2()
+                ),
+            );
+            format!("{scopes}let bindingVersions=Array({width}).fill(0);{instances}")
+        }
         Some(slots) => format!("{scopes}let bindingVersions=Array({slots}).fill(0);{instances}"),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }
