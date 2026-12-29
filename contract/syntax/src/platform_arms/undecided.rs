@@ -88,7 +88,12 @@ pub fn undecided_platform(file: &File, platform: &str, known: &[&str]) -> Vec<Un
     if !known.contains(&platform) || answered(file) {
         return Vec::new();
     }
-    let target = Platform::new(platform, known, file.fns.iter().map(Cow::Borrowed));
+    let target = Platform::new(
+        platform,
+        known,
+        super::Names::Merged,
+        file.fns.iter().map(Cow::Borrowed),
+    );
     let components: Vec<_> = file.components.iter().map(|c| (file, c)).collect();
     let mut found = Found {
         target,
