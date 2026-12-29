@@ -573,7 +573,12 @@ impl Value {
             }
             1 => Value::Bool(r.u8()? != 0),
             2 => {
-                let s = r.str()?;
+                let len = r.count()?;
+                if len == 0 {
+                    pool.unique = false;
+                    return Ok(Value::str(""));
+                }
+                let s = r.utf8(len)?;
                 charge(0, s.len())?;
                 if let Some(inline) = InlineStr::new(s) {
                     pool.unique = false;
@@ -1004,15 +1009,22 @@ mod decode_tests {
     fn bounded_decode_reserves_children_and_counts_every_utf8_occurrence() {
         let text = Value::str("é");
         let page = Value::record(vec![
-            Value::list(vec![text.clone(), Value::some(text)]),
+            Value::list(vec![text.clone(), Value::str(""), Value::some(text)]),
             Value::NONE,
             Value::Number(1.),
         ]);
         let bytes = page.to_bytes();
-        for room in [(5, 4), (6, 3), (0, 4)] {
+        for room in [(6, 4), (7, 3), (0, 4)] {
             assert_eq!(Value::from_bytes_bounded(&bytes, room), Ok(None));
         }
-        assert_eq!(Value::from_bytes_bounded(&bytes, (6, 4)), Ok(Some(page)));
+        assert_eq!(Value::from_bytes_bounded(&bytes, (7, 4)), Ok(Some(page)));
+        assert_eq!(
+            Value::from_bytes(&[2, 0, 0, 0]),
+            Err(crate::PlanError::Truncated {
+                needed: 4,
+                available: 3
+            })
+        );
         // The list's declared length must fail before the first element runs.
         let invalid = [6, 2, 0, 0, 0, 255, 255];
         assert_eq!(Value::from_bytes_bounded(&invalid, (2, 0)), Ok(None));

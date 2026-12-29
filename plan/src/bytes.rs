@@ -142,9 +142,13 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn str(&mut self) -> Result<&'a str, PlanError> {
         let n = self.count()?;
-        let bytes = &self.bytes[self.pos..self.pos + n];
-        self.pos += n;
-        from_utf8(bytes).map_err(|_| PlanError::BadUtf8)
+        self.utf8(n)
+    }
+
+    /// Read the payload after a string's length.
+    #[inline]
+    pub(crate) fn utf8(&mut self, n: usize) -> Result<&'a str, PlanError> {
+        from_utf8(self.bytes(n)?).map_err(|_| PlanError::BadUtf8)
     }
 }
 
