@@ -331,14 +331,15 @@ pub(crate) fn row_with(
         return Ok(row);
     }
     let RowPlan { mut deps, fast, .. } = rp;
-    // The arm initializes these slots before drawing its roots. Each root sees
-    // only its own instance. Its ancestors still need the revision of all rows.
+    // A keyed control can check the slots its arm just initialized. Enclosing
+    // lists and panels still need the declaration version across all rows.
     let node = plan.node(exact_plan::NodesId(id as u32));
     if let Some(arm) = node.arm.filter(|_| {
         !census.development
             && fast.is_empty()
             && scope.instances
             && node.parent.is_none()
+            && node.handlers.len > 0
             && plan.repeated(node.arm)
     }) {
         for &(index, slot) in plan.local_slots(arm) {
