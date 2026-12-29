@@ -138,6 +138,7 @@ export async function countFiles(): Promise<number> {
 
 #[test]
 fn seeded_kv_storage_installs_checks_and_requires_storage_files_grant() {
+    use exact_module_schema::{local, Target};
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
     fs::write(
@@ -152,7 +153,25 @@ fn seeded_kv_storage_installs_checks_and_requires_storage_files_grant() {
     assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
     fs::write(
         app.join("app.contract"),
-        "component App:\n  resource pref = loadPreference(\"theme\") as shape string\n  view:\n    text pref\n",
+        concat!(
+            "component App:\n",
+            "  resource draft = loadDraft(\"note\") as shape string\n",
+            "  resource pref = loadPreference(\"theme\") as shape string\n",
+            "  resource keys = listPreferences(\"th\") as shape string[]\n",
+            "  mutation savedDraft as shape bool\n",
+            "  mutation savedPref as shape bool\n",
+            "  mutation clearedPref as shape bool\n",
+            "  action run:\n",
+            "    send savedDraft = saveDraft(\"note\", \"hi\")\n",
+            "    send savedPref = savePreference(\"theme\", \"dark\")\n",
+            "    send clearedPref = clearPreference(\"theme\")\n",
+            "  view:\n",
+            "    column:\n",
+            "      text draft\n",
+            "      text pref\n",
+            "      text `${keys.length}`\n",
+            "      button \"Run\" press=run\n",
+        ),
     )
     .unwrap();
     fs::write(
