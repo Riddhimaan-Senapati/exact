@@ -566,59 +566,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 return Ok(());
             }
             content_end = content_end.max(child_bottom);
-            if style.leaf_sizing == LeafSizing::Button && !style.is_scroll_container() {
-                for p in child.children.iter() {
-                    let node = ctx.arena.borrow(p.fragment).node;
-                    let item = ctx.tree.style(node);
-                    // An independent subtree moves with the control. A percentage
-                    // still needs the containing fragment that supplied its basis.
-                    if positioned(item) && item.size.iter().any(|size| size.is_percentage()) {
-                        self.check(node, &child)?;
-                    }
-                }
-            }
             let parallel = style.display != Display::Block && !stacked(&ctx.arena, &child);
-            if parallel
-                && child.children.iter().any(|p| {
-                    let item = ctx.arena.borrow(p.fragment);
-                    let s = ctx.tree.style(item.node);
-                    if !positioned(s) {
-                        return false;
-                    }
-                    let contained = frag.node == ctx.node
-                        && style.position == Position::Relative
-                        && !style.is_scroll_container()
-                        && item.children.is_empty()
-                        && item.lines.is_none()
-                        && s.position == Position::Absolute
-                        && matches!(s.inset[0], LengthValue::Px(_))
-                        && matches!(s.inset[3], LengthValue::Px(_))
-                        && matches!(s.size[0], LengthValue::Px(_))
-                        && p.offset.y >= Z
-                        && (p.offset.y + item.size.height <= child.size.height
-                            || super::positioned_flow::can_place(style, ctx.tree.style(ctx.node)));
-                    (ctx.tree.parent(item.node) != Some(child.node)
-                        && s.inset[0] == LengthValue::Auto
-                        && s.inset[2] == LengthValue::Auto)
-                        || s.establishes_columns()
-                        || (s.size.iter().any(|v| v.is_percentage()) && !contained)
-                })
-            {
-                return Err(refuse("positioned contents of parallel column flows"));
-            }
-            let item_container = matches!(style.display, Display::Flex | Display::Grid);
-            if parallel
-                && item_container
-                && !monolithic(ctx.tree, child.node)
-                && child_bottom > self.start
-            {
-                if scope::parallel_items(ctx, &child, style) {
-                    scope::check_parallel_edges(ctx, &child, &child, Z, self.depth, [true; 2])?;
-                }
-                self.slice_parallel(&child, child_top, avoid);
-                if self.done {
-                    return Ok(());
-                }
+            self.check_fragmentation(frag, &child, child_top, parallel, avoid)?;
+            if self.done {
+                return Ok(());
             }
             if style.establishes_columns() {
                 self.check_nested_column(frag, &child, child_top, previous)?;
