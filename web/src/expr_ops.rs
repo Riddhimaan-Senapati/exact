@@ -829,12 +829,12 @@ pub(super) fn lower_ops(
                             }
                         }
                     }
+                    let known = (record.value.is_some() || scope.credential_alternatives.is_some())
+                        .then(|| alternatives::field(&record, id as usize));
                     let printed = record.project(plan, id);
-                    let project = record.value.is_some() || scope.credential_alternatives.is_some();
-                    Some(if project {
-                        alternatives::attach(printed, alternatives::field(&record, id as usize))
-                    } else {
-                        printed
+                    Some(match known {
+                        Some(value) => alternatives::attach(printed, value),
+                        None => printed,
                     })
                 }
                 Opcode::CallFn => {
