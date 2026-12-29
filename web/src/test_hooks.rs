@@ -76,7 +76,7 @@ pub(crate) fn runtime(plan: &Plan, reached: &[u32], root_only: bool) -> Result<S
             let key = if root_only {
                 id.to_string()
             } else {
-                format!("'{id}|'")
+                format!("'d|{id}|'")
             };
             expose(d.name, d.ty, format!("deriveCache.get({key})?.value"))?;
         }
