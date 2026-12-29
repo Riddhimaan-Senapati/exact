@@ -166,20 +166,29 @@ fn decode_reply(
     page: bool,
     app: Option<&str>,
 ) -> Checked<String> {
+    struct Reply<'a> {
+        strict: bool,
+        page: bool,
+        app: Option<&'a str>,
+        tables: Vec<String>,
+    }
     fn at(
         plan: &Plan,
         ty: TypesId,
         value: &str,
         path: Option<&str>,
         depth: usize,
-        strict: bool,
-        page: bool,
-        app: Option<&str>,
+        repeated: bool,
+        reply: &mut Reply<'_>,
     ) -> Checked<String> {
         reject_if(depth > 64, "a shape nests deeper than 64")?;
+        let Reply {
+            strict, page, app, ..
+        } = *reply;
         let row = plan.type_(ty);
-        let child =
-            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page, app);
+        let many = repeated || row.kind == TypeKind::List;
+        let mut child =
+            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, many, reply);
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
                 let words = crate::resource::comma(
@@ -258,13 +267,13 @@ fn decode_reply(
                         } else {
                             "v".into()
                         };
-                        Ok(if app.is_some() {
-                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
-                            let kind = if default.is_some() { 2 } else { optional as u8 };
+                        Ok(if app.is_some() || strict {
+                            let kind = if app.is_some() && default.is_some() {
+                                2
+                            } else {
+                                (plan.type_(f.ty).kind == TypeKind::Option) as u8
+                            };
                             format!("[{name},{param}=>{decode},{kind}]")
-                        } else if strict {
-                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
-                            format!("[{name},{param}=>{decode},{optional}]")
                         } else if structured {
                             format!("field({value},{name},{param}=>{decode})")
                         } else {
@@ -273,21 +282,28 @@ fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
-                let record = if let Some(app) = app {
-                    let record = format!("$fields({value},[{fields}],{app})");
-                    if page {
-                        format!("(charge({}),{record})", row.fields.len)
-                    } else {
-                        record
-                    }
-                } else if page {
-                    format!("(charge({}),$record({value},[{fields}]))", row.fields.len)
-                } else if strict {
-                    format!("$record({value},[{fields}])")
-                } else if structured {
-                    format!("[{fields}]")
+                // Below a list, each record uses the same field decoders. Build them once per
+                // answer, keeping the page budget and the origin of a mutation in scope.
+                let fields = if repeated && (app.is_some() || strict) {
+                    let name = format!("$f{}", reply.tables.len());
+                    reply.tables.push(format!("{name}=[{fields}]"));
+                    name
                 } else {
-                    format!("record({value},[{fields}])")
+                    format!("[{fields}]")
+                };
+                let record = if let Some(app) = app {
+                    format!("$fields({value},{fields},{app})")
+                } else if strict {
+                    format!("$record({value},{fields})")
+                } else if structured {
+                    fields
+                } else {
+                    format!("record({value},{fields})")
+                };
+                let record = if page {
+                    format!("(charge({}),{record})", row.fields.len)
+                } else {
+                    record
                 };
                 if !has_defaults {
                     record
@@ -310,16 +326,19 @@ fn decode_reply(
             decoded
         })
     }
-    at(
-        plan,
-        ty,
-        value,
-        (!plan.list_maxima.is_empty()).then_some(path).flatten(),
-        0,
-        extended(plan),
+    let mut reply = Reply {
+        strict: extended(plan),
         page,
         app,
-    )
+        tables: Vec::new(),
+    };
+    let path = (!plan.list_maxima.is_empty()).then_some(path).flatten();
+    let decoded = at(plan, ty, value, path, 0, false, &mut reply)?;
+    Ok(if reply.tables.is_empty() {
+        decoded
+    } else {
+        format!("{{const {};return {decoded}}}", reply.tables.join(","))
+    })
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {
     let pointer = plan.str(pointer);
