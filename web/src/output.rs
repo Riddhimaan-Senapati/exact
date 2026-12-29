@@ -193,7 +193,9 @@ pub(crate) fn inert_patch(plan: &Plan, control_end: bool, split: bool) -> (&'sta
     let has_tabpanel = plan_has_tabpanel(plan);
     let has_inert = covered_inert(plan);
     let tab = pick(has_tabpanel && !split, PANEL_INPUT);
-    let snap = choose(split, "routeSettleInput(node);", PANE_INPUT);
+    // A new pane has no CSS transitions before insertion. Asking for its
+    // animations can still force style calculation for the whole document.
+    let snap = choose(split, "if(!fresh)routeSettleInput(node);", PANE_INPUT);
     let end = pick(control_end, "if(node.inert)controlInside(node,controlEnd);");
     if has_tabpanel && has_inert && !split {
         let guard = "if(name==='inert'&&row.inert!==undefined)continue;if(name==='data-route-pane'&&node._cov===undefined)node._cov=node.getAttribute(name)==='';";
