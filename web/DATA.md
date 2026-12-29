@@ -202,7 +202,7 @@ exact_logic_abi::export!(Upload, Upload);
 
 Declare it in Contract as you would a TypeScript source: `mutation sent as shape number`, then `send sent = sendPart(path, start, end)`. The checks, the redirects and the retry are those of the TypeScript sender above. A refused range or path reaches `parse` as `Outcome::Failed`, and nothing is sent.
 
-- **Use the compiler of the clone.** Run `cp ../exact/rust-toolchain.toml .` in the app folder. If rustup then lacks the target, run `rustup target add wasm32-unknown-unknown` there. The build runs `cargo` in `logic/`. The code can be in that crate, as here, or in one that it depends on, as in [live queries](../docs/site/pages/rust-data.md#live-queries).
+- **Use the compiler of the clone.** Run `cp ../exact/rust-toolchain.toml .` in the app folder. It also names the `wasm32-unknown-unknown` target, which the build needs. The build runs `cargo` in `logic/`. The code can be in that crate, as here, or in one that it depends on, as in [live queries](../docs/site/pages/rust-data.md#live-queries).
 - **A Rust source can answer at once or ask for an ordinary HTTP request.** `Request::get` and a body in memory work too. A stream, a WebSocket, a long poll, storage, a kept secret, a preload and an upload's progress fail with a message that names them.
 - **Requests go out one at a time** in the order that they were asked. To send parts side by side, set `request.http` to `HttpScheduling::Independent` with the largest reply to accept, from 1 byte to 64 MiB.
 - **A reply holds up to 16 MiB,** less its headers and the source's arguments. A larger one reaches `parse` as `Outcome::Failed`.

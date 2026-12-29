@@ -309,7 +309,10 @@ fn a_client_shell_splits_beside_rust_sources() {
     std::fs::write(logic.join("src/lib.rs"), "").unwrap();
     for (code, whole) in [
         ("export {}", false),
-        ("export const own = new Worker('/own.js'); own.onerror = null;", true),
+        (
+            "export const own = new Worker('/own.js'); own.onerror = null;",
+            true,
+        ),
     ] {
         std::fs::write(app.path().join("app.ts"), code).unwrap();
         let dir = app.path().to_str().unwrap();
