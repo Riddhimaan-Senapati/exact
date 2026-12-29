@@ -424,6 +424,7 @@ pub(crate) struct Facts {
     pub(crate) color_literals: RefCell<BTreeMap<u32, crate::option_color::Literals>>,
     pub(crate) fixed_values: RefCell<BTreeMap<(u32, u32), Option<exact_plan::Value>>>,
     pub(crate) bodies: Cell<crate::active::Bodies>,
+    pub(crate) version_reads: Cell<crate::bindings::VersionReads>,
     pub(crate) slot_reads: RefCell<BTreeMap<(u32, u32), BTreeSet<u32>>>,
     pub(crate) derive_checks: OnceCell<Vec<crate::derive::BodyChecks>>,
     pub(crate) validation_writes: OnceCell<BTreeSet<u32>>,

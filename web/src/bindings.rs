@@ -532,6 +532,36 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
+// A body can belong to many overlapping subtrees. Only its direct reads are
+// fixed. Which ones reach the view depends on the scope and the kind of walk.
+#[derive(Default)]
+pub(crate) struct VersionReads {
+    walk: u64,
+    bodies: std::collections::HashMap<Code, (u64, Box<[(Opcode, u32)]>)>,
+}
+
+impl VersionReads {
+    fn visit(&mut self, plan: &Plan, code: Code) -> &[(Opcode, u32)] {
+        let (seen, reads) = self.bodies.entry(code).or_insert_with(|| {
+            let reads = exact_plan::bytecode::instructions(plan.code(code))
+                .map(Result::unwrap)
+                .filter(|i| {
+                    matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive)
+                        || crate::active::uses_resource(i.op)
+                        || crate::active::reads_mutation(i.op)
+                })
+                .map(|i| (i.op, i.args[0] as u32))
+                .collect();
+            (0, reads)
+        });
+        if *seen == self.walk {
+            return &[];
+        }
+        *seen = self.walk;
+        reads
+    }
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -546,14 +576,11 @@ fn version_inputs(
     let mut router = navigation && plan.router.is_some();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
-    let mut seen = BTreeSet::new();
+    let mut reads = plan.facts.version_reads.take();
+    reads.walk += 1;
     while let Some(code) = pending.pop() {
-        if !seen.insert((code.offset, code.len)) {
-            continue;
-        }
-        for i in exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap) {
-            let id = i.args[0] as u32;
-            if i.op == Opcode::LoadDerive {
+        for &(op, id) in reads.visit(plan, code) {
+            if op == Opcode::LoadDerive {
                 if !derives.insert(id) {
                     continue;
                 }
@@ -568,7 +595,7 @@ fn version_inputs(
                 }
                 continue;
             }
-            if crate::active::uses_resource(i.op) {
+            if crate::active::uses_resource(op) {
                 if kind != Version::Membership {
                     pending.extend(crate::active::resource_inputs(
                         plan,
@@ -578,7 +605,7 @@ fn version_inputs(
             } else if kind == Version::Resource {
                 continue;
             }
-            let value = match i.op {
+            let value = match op {
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
                     router = true;
                     continue;
@@ -606,6 +633,7 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    plan.facts.version_reads.set(reads);
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller
         // only through its parameters.

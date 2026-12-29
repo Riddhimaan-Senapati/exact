@@ -593,6 +593,34 @@ assert.throws(() => links('blue'), /Expected #RRGGBB/);
 }
 
 #[test]
+fn each_walk_chooses_which_resource_inputs_to_follow() {
+    let compiled = contract::compile(
+        r#"source find(q: string) -> string:
+  url "https://catalog.example/{q}"
+component App:
+  state query = "a"
+  resource item = find(query) as shape string
+  action edit(value: string):
+    query = value
+  view:
+    text (pending(item) ? "Waiting" : item)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let codes = codes(&plan, None, None).0;
+    let read = |kind| {
+        version_inputs(&plan, codes.clone(), &Scope::default(), kind, false)
+            .unwrap()
+            .values
+    };
+    let full = read(Version::Full);
+    assert_eq!(full, ["resources[0].pending", "resources[0].value", "s0"]);
+    assert_eq!(read(Version::Resource), full[..2]);
+    assert_eq!(read(Version::Full), full);
+}
+
+#[test]
 fn rows_of_a_shared_component_follow_its_parameters() {
     let compiled = contract::compile(
         r#"component App:
