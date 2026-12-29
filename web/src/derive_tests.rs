@@ -109,6 +109,43 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 }
 
 #[test]
+fn paired_inputs_reuse_an_equal_record_and_observe_either_change() {
+    let compiled = contract::compile(
+        r#"component App:
+  state left = 1
+  state right = 0
+  derive numbers = [left, right]
+  view:
+    text numbers.length.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.binding_graph.set(true);
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 0, &Scope::default()).unwrap();
+    let script = format!(
+        r#"{}{}
+let s0=1,s1=0;
+const first={read},entry=deriveCache.get("0|");
+if(first!=={read}||first[0]!==1||first[1]!==0)throw Error("initial pair");
+if(!entry||entry!==deriveCache.get("0|"))throw Error("recomputed");
+s1=-0;
+if(!Object.is({read}[1],-0))throw Error("second input");
+s0=3;
+if({read}[0]!==3)throw Error("first input");
+"#,
+        prelude(&plan),
+        for_page(&plan, false, false, false)
+    );
+    assert!(script.contains("dPair(0,k,s0,s1,"));
+    assert!(execute(&script), "{script}");
+    assert!(!execute(
+        &script.replace("&&cacheEqual(old.other,other)", "")
+    ));
+}
+
+#[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
     let plain = runtime(false, false, false);
     let bindings = crate::bindings::tests::plain_runtime();

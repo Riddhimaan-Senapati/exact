@@ -49,24 +49,45 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        plan.facts.paired_derives.get(),
+    )
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
-    select(
-        include_str!("derive.js"),
-        &[
-            ("groups", groups),
-            // The unscoped range runtime has no owner path or retirement journal.
-            ("root", root_only),
-            ("journal", journal && !root_only),
-            ("scoped", scoped && !root_only),
-        ],
-    )
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    pairs: bool,
+) -> String {
+    let (head, reader) = include_str!("derive.js").split_once("/*reader*/").unwrap();
+    let emit = |source, pair| {
+        select(
+            source,
+            &[
+                ("pair", pair),
+                ("groups", groups && !pair),
+                // The unscoped range runtime has no owner path or retirement journal.
+                ("root", root_only),
+                ("journal", journal && !root_only),
+                ("scoped", scoped && !root_only),
+            ],
+        )
+    };
+    let mut runtime = emit(head, false) + &emit(reader, false);
+    if pairs {
+        runtime.push_str(&emit(reader, true));
+    }
+    runtime
 }
 
 fn field_view(flat: PageProjection) -> String {
@@ -666,6 +687,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
+            let grouped = mapped_groups(plan, d);
+            let mut reader = "derived";
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
@@ -680,10 +703,25 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let values = inputs(plan, d.body, &declared)?;
+                // A split page can share its cache with readers emitted in another module.
+                if values.len() == 2
+                    && !grouped
+                    && !declared.flat
+                    && plan.facts.binding_graph.get()
+                    && !plan.facts.tx_split
+                    && !plan.facts.development
+                    && !plan.facts.test_hooks
+                {
+                    plan.facts.paired_derives.set(true);
+                    reader = "dPair";
+                    values.join(",")
+                } else {
+                    crate::shapes::inputs(plan, &declared, values)
+                }
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
-            let nested = if mapped_groups(plan, d) { ",1" } else { "" };
+            let nested = if grouped { ",1" } else { "" };
             // Without the counter, neither this derive nor one it reads takes a list step.
             let close = if crate::expr::Helper::ListSteps.needed(plan) {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
@@ -694,7 +732,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 ""
             };
             definition.push_str(&format!(
-                "derived({id},k,{deps},()=>{body}{nested}){close};"
+                "{reader}({id},k,{deps},()=>{body}{nested}){close};"
             ));
         }
         definition.push('}');
