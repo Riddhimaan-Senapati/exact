@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    append_definitions(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -402,7 +397,7 @@ fn seeded_callback_read_is_lazy_and_local_to_one_evaluation() {
     plan.facts.derive_cache.set(true);
     let read = call(&plan, 1, &Scope::default()).unwrap();
     let functions = plan.facts.derive_functions.borrow();
-    let body = &functions[&1];
+    let body = &functions[&1].source;
     let check = r#"
 function verify(items, wanted, expected, n) {
     s0=items;
@@ -841,4 +836,37 @@ try {{
         prelude(&plan),
         runtime(false, false, false)
     ));
+}
+
+#[test]
+fn shared_dependencies_read_current_slots_for_each_value() {
+    let names = (0..24).map(|i| format!("n{i}")).collect::<Vec<_>>();
+    let mut source = String::from("component App\n");
+    for name in &names {
+        source.push_str(&format!("  state {name} = 0\n"));
+    }
+    let sum = names.join(" + ");
+    for i in 0..64 {
+        source.push_str(&format!("  derive total{i} = {sum} + {i}\n"));
+    }
+    source.push_str("  view\n    text total0.toString()\n");
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let read = |id| call(&plan, id, &Scope::default()).unwrap();
+    let a = read(0);
+    let b = read(1);
+    assert!(!prelude(&plan).contains("function $deps"));
+    for i in 2..64 {
+        read(i);
+    }
+    let js = prelude(&plan);
+    assert_eq!(js.matches("function $deps").count(), 1);
+    let slots = (0..names.len())
+        .map(|i| format!("let s{i}=0;"))
+        .collect::<String>();
+    let cache = runtime(false, false, false);
+    assert!(execute(&format!(
+        "{js}{cache}{slots}if({a}!==0||{b}!==1)throw Error();s20=4;if({b}!==5||{a}!==4)throw Error();"
+    )));
 }

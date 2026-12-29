@@ -422,9 +422,13 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
-            functions.borrow_mut().entry(id).or_insert_with(|| {
-                format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}")
-            });
+            functions
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| Definition {
+                    source: format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}"),
+                    reader: None,
+                });
             return Ok(format!("d{id}()"));
         }
     }
@@ -492,6 +496,54 @@ fn row_predicate(body: &[u8]) -> bool {
     })
 }
 
+pub(crate) struct Definition {
+    source: String,
+    reader: Option<(std::ops::Range<usize>, String)>,
+}
+
+impl Definition {
+    fn inputs(&self) -> Option<(&str, &str)> {
+        let (span, params) = self.reader.as_ref()?;
+        Some((&self.source[span.clone()], params))
+    }
+}
+
+// Share the code that reads a dependency list. Each call still reads all
+// its inputs in order, inside the original derive's failure boundary.
+pub(crate) fn append_definitions(plan: &Plan, js: &mut String) {
+    use std::fmt::Write;
+    let functions = plan.facts.derive_functions.borrow();
+    let mut counts = BTreeMap::new();
+    for key in functions.values().filter_map(Definition::inputs) {
+        *counts.entry(key).or_insert(0usize) += 1;
+    }
+    let mut shared = std::collections::HashMap::new();
+    for (key @ (deps, params), n) in counts {
+        if n > 1 {
+            let call = format!("$deps{}({params})", shared.len());
+            // Short lists already compress well. Keep the reads inline unless
+            // sharing removes at least as much code as hoisting a route arm.
+            let overhead = (n + 1) * call.len() + "function {return }".len();
+            if (n - 1) * deps.len() >= overhead + crate::chunk_api::HOIST_THRESHOLD_BYTES {
+                write!(js, "function {call}{{return {deps}}}").unwrap();
+                shared.insert(key, call);
+            }
+        }
+    }
+    for f in functions.values() {
+        if let Some((span, params)) = &f.reader {
+            let key = (&f.source[span.clone()], params.as_str());
+            if let Some(call) = shared.get(&key) {
+                js.push_str(&f.source[..span.start]);
+                js.push_str(call);
+                js.push_str(&f.source[span.end..]);
+                continue;
+            }
+        }
+        js.push_str(&f.source);
+    }
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -534,6 +586,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && frames, "const v=items[0];");
+        let mut reader = None;
         let predicate = joined
             && frames
             && !trivial_tx
@@ -560,6 +613,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
+            let before_locals = definition.len();
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
@@ -577,6 +631,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
+            // A helper outside this function cannot see $input or a local slot.
+            let can_share = definition.len() == before_locals;
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
             // Without the counter, neither this derive nor one it reads takes a list step.
             let close = if crate::expr::Helper::ListSteps.needed(plan) {
@@ -587,12 +643,22 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str("return ");
                 ""
             };
-            definition.push_str(&format!(
-                "derived({id},k,{deps},()=>{body}{nested}){close};"
-            ));
+            definition.push_str(&format!("derived({id},k,"));
+            if can_share {
+                let args = if joined && frames { ",v" } else { "" };
+                reader = Some((
+                    definition.len()..definition.len() + deps.len(),
+                    format!("k{comma}{params}{args}"),
+                ));
+            }
+            definition.push_str(&deps);
+            definition.push_str(&format!(",()=>{body}{nested}){close};"));
         }
         definition.push('}');
-        entry.insert(definition);
+        entry.insert(Definition {
+            source: definition,
+            reader,
+        });
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
