@@ -769,3 +769,26 @@ fn a_colour_page_prints_each_long_function_once() {
     let (before, after) = sizes[2];
     assert!(after * 3 <= before * 2, "{after} of {before} bytes");
 }
+
+#[test]
+fn removing_an_unread_viewport_keeps_calls_that_read_a_later_resource() {
+    let source = r#"type Window = { width: number }
+source load() -> string:
+  url "https://labels.example/name"
+fn label(name: string) -> string =
+  name == "" ? "An item with an empty name" : "The name of this item is " + name
+component App:
+  resource viewport = exactViewport() as shape Window
+  resource name = load() as shape string
+  state labels: string[] = []
+  action add:
+    labels = [label(name), label("a" + name), label("b" + name)]
+  view:
+    column:
+      button "Add" press=add
+      text labels.join(",")
+"#;
+    let count = |html: &str| html.matches("The name of this item is ").count();
+    assert_eq!(count(&in_place(source).unwrap()), 3);
+    assert_eq!(count(&build(source).unwrap()), 1);
+}

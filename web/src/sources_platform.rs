@@ -57,7 +57,10 @@ pub(crate) fn steps_in_use(plan: &exact_plan::Plan) -> Result<Vec<Instruction>, 
 
 /// Native and browser names share the runner's field inventory. An unavailable
 /// browser fact is refused before publication rather than guessed.
-pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
+pub(crate) fn omit_unread_viewport(
+    plan: &mut exact_plan::Plan,
+    expansions: &mut std::borrow::Cow<'_, contract_lower::Expansions>,
+) {
     use exact_plan::Operand;
     // Lowered comparisons remain in the bytecode pool after their bindings
     // become literals. Only a reachable read needs a viewport subscription.
@@ -117,8 +120,23 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
             }
         })
         .collect::<Vec<_>>();
+    references.retain(|&(_, old)| map[old] != Some(old as u32));
+    // Expansion notes name a body by its bytes. Keep them by position while its
+    // resource ids change, before a new body can take another body's old key.
+    let mut moved = Vec::new();
+    if !references.is_empty() && !expansions.is_empty() {
+        let mut notes = std::mem::take(expansions.to_mut());
+        plan.each_code(&mut |body| {
+            if let Some(calls) = notes.remove(plan.code(body)) {
+                moved.push((body, calls));
+            }
+        });
+    }
     for (offset, old) in references {
         plan.code_mut()[offset..offset + 4].copy_from_slice(&map[old].unwrap().to_le_bytes());
+    }
+    for (body, calls) in moved {
+        expansions.to_mut().insert(plan.code(body).to_vec(), calls);
     }
     for row in &mut plan.resources {
         if let Some(id) = &mut row.placeholder {
