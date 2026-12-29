@@ -250,7 +250,19 @@ pub(crate) fn shared_inputs<'a>(
     sources.extend(c.states.iter().map(|s| (s.name.as_str(), &s.expr)));
     let scope = std::cell::OnceCell::new();
 
-    for node in Node::walk(&c.view) {
+    let mut pending_nodes: Vec<(&Node, Vec<&str>)> =
+        c.view.iter().rev().map(|n| (n, Vec::new())).collect();
+    while let Some((node, shadowed)) = pending_nodes.pop() {
+        for (kids, binds) in node.scoped_child_lists().into_iter().rev() {
+            let next_shadowed = if binds.is_empty() {
+                shadowed.clone()
+            } else {
+                let mut s = shadowed.clone();
+                s.extend(binds.iter());
+                s
+            };
+            pending_nodes.extend(kids.iter().rev().map(|k| (k, next_shadowed.clone())));
+        }
         // The rows of `with style` land on elements, so they pass the same check.
         let (tag, positional, attrs): (&str, &[Expr], &[Attr]) = match node {
             Node::Element {
@@ -351,14 +363,31 @@ pub(crate) fn shared_inputs<'a>(
                 let colour =
                     matches!(&target, AttrTarget::Styles(rows) if values::scheme_colours(rows));
                 let read = style_prop_reads(&a.value, if colour { &sources } else { &derives });
-                if syntax != values::StyleSyntax::Value
-                    && !(syntax == values::StyleSyntax::Sides
-                        && read.as_ref().is_some_and(|read| {
+                let dynamic_ok = match syntax {
+                    values::StyleSyntax::Value
+                    | values::StyleSyntax::EnumKeywords
+                    | values::StyleSyntax::Grid
+                    | values::StyleSyntax::Motion => true,
+                    values::StyleSyntax::Sides => {
+                        read.as_ref().is_some_and(|read| {
                             crate::components_frames::is_numeric_only_sides_expr(
                                 &a.value, &props, read,
                             )
-                        }))
-                {
+                        }) || is_provable_single_value_sides_expr(
+                            &a.name, &a.value, file, &props, &derives,
+                        )
+                    }
+                    values::StyleSyntax::Shorthand if matches!(target, AttrTarget::Flex) => {
+                        provably_valid_literal_flex(a, &derives, &shadowed)
+                    }
+                    values::StyleSyntax::Shorthand
+                    | values::StyleSyntax::FontFamily
+                    | values::StyleSyntax::IntrinsicHeight
+                    | values::StyleSyntax::ContentVisibility
+                    | values::StyleSyntax::ModePins
+                    | values::StyleSyntax::PortableKeywords => false,
+                };
+                if !dynamic_ok {
                     return None;
                 }
                 let is_number = || {
@@ -372,8 +401,15 @@ pub(crate) fn shared_inputs<'a>(
                 if !number_props {
                     if is_number() {
                         inputs.number_within = true;
-                    } else if !strict && read.is_some() && !drawing(tag) {
-                        // Each call checks the strings that it supplies.
+                    } else if !strict
+                        && read.is_some()
+                        && (!drawing(tag) || syntax == values::StyleSyntax::Motion)
+                    {
+                        // Each call checks the strings that it supplies (including SVG transition templates).
+                        continue;
+                    } else if matches!(target, AttrTarget::Flex)
+                        && provably_valid_literal_flex(a, &derives, &shadowed)
+                    {
                         continue;
                     } else if let (AttrTarget::Styles(rows), Some(_)) = (&target, read) {
                         let prop = crate::components_svg_tint::direct_svg_tint_prop(
@@ -422,6 +458,187 @@ pub(crate) fn shared_inputs<'a>(
         return None;
     }
     Some(inputs)
+}
+
+/// Whether a `StyleSyntax::Sides` attribute expression is provably a single non-elliptical
+/// value on every reachable branch without reading any arbitrary string parameter.
+fn is_provable_single_value_sides_expr<'a>(
+    name: &str,
+    value: &'a Expr,
+    file: &'a contract_syntax::File,
+    props: &BTreeMap<&str, &contract_types::Ty>,
+    derives: &BTreeMap<&str, &'a Expr>,
+) -> bool {
+    use contract_syntax::TemplatePart;
+    use contract_types::Ty;
+    use exact_kernel_style::style::sides as box_sides;
+    fn check_atom(name: &str, text: &str) -> bool {
+        if name == "border-radius" && box_sides::elliptical(text) {
+            return false;
+        }
+        box_sides::values(text).len() == 1
+    }
+    fn eval_texts<'a>(
+        e: &'a Expr,
+        file: &'a contract_syntax::File,
+        props: &BTreeMap<&str, &Ty>,
+        derives: &BTreeMap<&str, &'a Expr>,
+        env: &mut Vec<(&'a str, &'a Expr)>,
+        in_fn: bool,
+        depth: u8,
+    ) -> Option<Vec<String>> {
+        const MOST: usize = 64;
+        let join = |a: Vec<String>, b: Vec<String>| -> Option<Vec<String>> {
+            (a.len().checked_mul(b.len())? <= MOST).then(|| {
+                a.iter()
+                    .flat_map(|x| b.iter().map(move |y| format!("{x}{y}")))
+                    .collect()
+            })
+        };
+        let either = |mut a: Vec<String>, b: Vec<String>| -> Option<Vec<String>> {
+            a.extend(b);
+            (a.len() <= MOST).then_some(a)
+        };
+        Some(match crate::values::style_input(e) {
+            Expr::Str(s, _) => vec![s.clone()],
+            Expr::Number(n, _) => vec![format!("{n}")],
+            Expr::Some(inner, _) => eval_texts(inner, file, props, derives, env, in_fn, depth)?,
+            Expr::Template(parts, _) => {
+                let mut out = vec![String::new()];
+                for p in parts {
+                    let part = match p {
+                        TemplatePart::Text(t) => vec![t.clone()],
+                        TemplatePart::Expr(inner) => {
+                            eval_texts(inner, file, props, derives, env, in_fn, depth)?
+                        }
+                    };
+                    out = join(out, part)?;
+                }
+                out
+            }
+            Expr::Binary(contract_syntax::BinOp::Add, l, r, _) => join(
+                eval_texts(l, file, props, derives, env, in_fn, depth)?,
+                eval_texts(r, file, props, derives, env, in_fn, depth)?,
+            )?,
+            Expr::Ternary(_, yes, no, _) => either(
+                eval_texts(yes, file, props, derives, env, in_fn, depth)?,
+                eval_texts(no, file, props, derives, env, in_fn, depth)?,
+            )?,
+            Expr::Match { some, none, .. } => either(
+                eval_texts(some, file, props, derives, env, in_fn, depth)?,
+                eval_texts(none, file, props, derives, env, in_fn, depth)?,
+            )?,
+            Expr::Let {
+                name, value, body, ..
+            } => {
+                env.push((name.as_str(), value));
+                let out = eval_texts(body, file, props, derives, env, in_fn, depth);
+                env.pop();
+                out?
+            }
+            Expr::Ident(id, _) => {
+                if let Some(&(_, bound)) = env.iter().rev().find(|(n, _)| *n == id.as_str()) {
+                    eval_texts(bound, file, props, derives, env, in_fn, depth)?
+                } else if !in_fn {
+                    if let Some(&derive) = derives.get(id.as_str()) {
+                        if depth >= 8 {
+                            return None;
+                        }
+                        eval_texts(derive, file, props, derives, env, false, depth + 1)?
+                    } else if matches!(props.get(id.as_str()), Some(Ty::Number)) {
+                        vec!["0".into()]
+                    } else {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
+            }
+            Expr::Call(f, _, _) => {
+                let decl = file.fns.iter().find(|d| d.name == *f)?;
+                if depth >= 8 {
+                    return None;
+                }
+                if matches!(decl.ret, contract_syntax::TypeExpr::Named(ref t, _) if t == "number") {
+                    vec!["0".into()]
+                } else {
+                    eval_texts(
+                        &decl.body,
+                        file,
+                        props,
+                        derives,
+                        &mut Vec::new(),
+                        true,
+                        depth + 1,
+                    )?
+                }
+            }
+            _ => return None,
+        })
+    }
+    let Some(texts) = eval_texts(value, file, props, derives, &mut Vec::new(), false, 0) else {
+        return false;
+    };
+    !texts.is_empty() && texts.iter().all(|t| check_atom(name, t))
+}
+
+/// Whether every result leaf of a `flex` attribute is a valid literal CSS `flex` shorthand
+/// whose three longhands pass `values::flex_component` and `values::check_style_value`.
+fn provably_valid_literal_flex(
+    a: &Attr,
+    derives: &BTreeMap<&str, &Expr>,
+    shadowed: &[&str],
+) -> bool {
+    let rows = [
+        exact_kernel_style::StyleId::FlexGrow,
+        exact_kernel_style::StyleId::FlexShrink,
+        exact_kernel_style::StyleId::FlexBasis,
+    ];
+    let cx = crate::cx::LowerCx::default();
+    let empty_scope = contract_types::Scope::default();
+    let empty_shapes = contract_types::Shapes::default();
+    let mut leaves = crate::components_frames::scoped_style_results(&a.value).peekable();
+    leaves.peek().is_some()
+        && leaves.all(|(leaf, bound)| {
+            let resolved = match leaf {
+                Expr::Ident(id, _)
+                    if !shadowed.contains(&id.as_str()) && !bound.contains(&id.as_str()) =>
+                {
+                    derives.get(id.as_str()).copied().unwrap_or(leaf)
+                }
+                _ => leaf,
+            };
+            matches!(resolved, Expr::Str(..) | Expr::Number(..))
+                && rows.iter().enumerate().all(|(idx, row)| {
+                    let Ok(comp) = crate::values::flex_component(resolved, idx) else {
+                        return false;
+                    };
+                    let ty = match comp {
+                        Expr::Number(..) => contract_types::Ty::Number,
+                        Expr::Str(..) => contract_types::Ty::String,
+                        _ => return false,
+                    };
+                    if idx < 2 && ty.is_string() {
+                        return false;
+                    }
+                    let probe = Attr {
+                        name: a.name.clone(),
+                        value: comp,
+                        span: a.span,
+                        written: a.written,
+                    };
+                    crate::values::check_style_value(
+                        &cx,
+                        &probe,
+                        std::slice::from_ref(row),
+                        &ty,
+                        &[],
+                        &empty_scope,
+                        &empty_shapes,
+                    )
+                    .is_ok()
+                })
+        })
 }
 
 /// Keep literals and bare names out of the expression cache.

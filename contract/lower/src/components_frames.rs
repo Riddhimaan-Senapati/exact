@@ -1359,7 +1359,7 @@ pub(crate) fn style_results(value: &Expr) -> impl Iterator<Item = &Expr> {
 
 /// Only the result arms supply a style value. Keep their local bindings
 /// separate from props and derives with the same name.
-fn scoped_style_results(value: &Expr) -> impl Iterator<Item = (&Expr, Vec<&str>)> {
+pub(crate) fn scoped_style_results(value: &Expr) -> impl Iterator<Item = (&Expr, Vec<&str>)> {
     let mut pending = vec![(value, Vec::new())];
     std::iter::from_fn(move || {
         while let Some((value, mut bound)) = pending.pop() {

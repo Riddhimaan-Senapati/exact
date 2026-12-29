@@ -696,3 +696,71 @@ fn with_style_reaches_a_component_used_under_it() {
         assert_eq!(framed, inline, "{src}");
     }
 }
+
+#[test]
+fn single_value_sides_and_literal_flex_frame_and_reject_multi_value_or_bad_arms() {
+    let positive = r#"enum PillKind = "round" | "square"
+component App:
+  view:
+    column:
+      Pill(label="One", kind="round", grow=true)
+      Pill(label="Two", kind="square", grow=false)
+component Pill(label: string, kind: PillKind, grow: bool):
+  derive r = kind == "round" ? "12px" : "4px"
+  view:
+    view display="flex" flex=(grow ? "1" : "0 1 auto") border-radius=r:
+      text label
+"#;
+    let (framed, inline) = lower_frames_and_inline(positive, None);
+    let (framed, inline) = (
+        framed.expect("positive framed"),
+        inline.expect("positive inline"),
+    );
+    assert_eq!(
+        framed.component_uses.len(),
+        2,
+        "literal flex and single-value sides should frame"
+    );
+    assert_eq!(
+        snap_tree(&boot(framed.redecode().unwrap()).unwrap()),
+        snap_tree(&boot(inline.redecode().unwrap()).unwrap()),
+    );
+
+    // Negative: elliptical border-radius stays inline and matches inline behavior.
+    let elliptical = r#"component App:
+  view:
+    column:
+      Card(on=true)
+      Card(on=false)
+component Card(on: bool):
+  view:
+    view border-radius=(on ? "10px / 4px" : "4px"):
+      text "x"
+"#;
+    let (fe, ie) = lower_frames_and_inline(elliptical, None);
+    assert_eq!(fe.as_ref().err(), ie.as_ref().err());
+    if let (Ok(fp), Ok(ip)) = (fe, ie) {
+        assert!(
+            fp.component_defs.is_empty(),
+            "elliptical sides must stay inline"
+        );
+        assert_eq!(
+            snap_tree(&boot(fp.redecode().unwrap()).unwrap()),
+            snap_tree(&boot(ip.redecode().unwrap()).unwrap()),
+        );
+    }
+
+    // Negative: invalid flex arm stays inline and refuses identically to inline.
+    let bad_flex = r#"component App:
+  view:
+    column:
+      Chip(grow=true)
+      Chip(grow=false)
+component Chip(grow: bool):
+  view:
+    view flex=(grow ? "1" : "nope-flex"):
+      text "x"
+"#;
+    let (ff, ifl) = lower_frames_and_inline(bad_flex, None);
+    assert_eq!(ff.as_ref().err(), ifl.as_ref().err());
+}
