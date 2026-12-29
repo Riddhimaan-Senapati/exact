@@ -387,3 +387,59 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn nested_rows_compare_their_source_once_per_traversal() {
+    let catalog = app(r#"routes nav:
+  tab shop "/":
+    detail "/detail/:id"
+  tab cart "/cart"
+  notfound
+
+type Shelf = {
+  items: number[],
+  revision: number,
+}
+
+component App:
+  state revision = 0
+  state selected = 0
+  action pick(value: number):
+    selected = value
+    revision = revision + 1
+  derive shelves = [Shelf(items=range(8), revision=revision)]
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for shelf in shelves key=0:
+        column:
+          for item, position in shelf.items key=item:
+            button press=pick(item):
+              text `${shelf.revision} ${position} ${selected}`
+"#);
+    let html = document(&catalog, false);
+    assert!(html.contains("eachField(items[0][0],"));
+    let source = &html[html.find("let fieldFrame;").unwrap()..];
+    let (compare, _) = source.split_once("const bindingCache=").unwrap();
+    let each = crate::resource::RUNTIME
+        .lines()
+        .find(|s| s.starts_with("function each("))
+        .unwrap();
+    let cases = r#"
+const rows=Array.from({length:64},(_,i)=>[i,0]), old=structuredClone(rows);
+const is=Object.is;
+let reads=0;
+Object.is=(a,b)=>{reads++;return is(a,b)};
+function check(same){
+  reads=0;
+  const result=eachField(rows,v=>v[1],()=>[cacheEqual([rows],[old])]);
+  if(result.length!==64||result.some(x=>x!==same)||reads>512)throw Error('wrong answer or repeated scan');
+}
+check(true);
+old[63][1]=-0;
+check(false);
+try{eachField(rows,()=>0,()=>{cacheEqual(rows,old);throw 1})}catch(e){if(e!==1)throw e}
+old[63][1]=0;
+if(!cacheEqual(rows,old))throw Error('comparison escaped a refusal');
+"#;
+    crate::tests::run_js(&format!("{compare}{each}{cases}"));
+}

@@ -306,6 +306,20 @@ pub(super) fn emit(
                 format!(
                     "viewportEach({id},[{selectors}],{list_expr},{key},{row},[k{parent}]{source})"
                 )
+            } else if let Some(list) = list_expr.strip_suffix(".map((v,i)=>[v,i])").filter(|_| {
+                joined
+                    && index.is_some()
+                    && !census.development
+                    && !census.split_regions
+                    && !plan.facts.tx_split
+                    && plan.facts.binding_graph.get()
+                    && plan.resource_pages.is_empty()
+                    && matches!(crate::plan::pair(plan, plan.regions[id].subject), Some([item, field])
+                        if item.op == exact_plan::Opcode::LoadItem && field.op == exact_plan::Opcode::Field)
+            }) {
+                // Each row captures the parent record, including the list being traversed.
+                census.view_functions.field_lists = true;
+                format!("eachField({list},{key},{row},[k{parent}])")
             } else {
                 format!("each({list_expr},{key},{row},[k{parent}])")
             }

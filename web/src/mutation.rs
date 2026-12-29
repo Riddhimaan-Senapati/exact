@@ -480,6 +480,7 @@ pub(crate) fn script(
     let adopt_windows = page.window_baked || continued;
     let component_keys = !census.emitted_component_defs.is_empty();
     census.emitted_component_defs.clear();
+    let field_lists = census.view_functions.field_lists;
     let view_functions = census.view_functions.take();
     let mut view = view?;
     let direct_ranges = plan.facts.range_selection.get()
@@ -780,7 +781,13 @@ pub(crate) fn script(
     )?;
     if (f.binding_graph.get() || f.replies.atoms) && (!delivery || plan.resource_pages.is_empty()) {
         if flat && f.binding_graph.get() {
-            js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
+            // Only the synchronous row readers can reuse a comparison. No answer
+            // survives a return to the caller, even when preparation refuses.
+            if field_lists {
+                js.push_str(include_str!("each-field.js"));
+            }
+            let compare = choose(field_lists, "sameFieldList", "shapeSameInputs");
+            js.push_str(&format!("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&{compare}(a,b));"));
         } else {
             js.push_str(crate::bindings::EQUALITY);
         }

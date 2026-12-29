@@ -35,6 +35,7 @@ pub(crate) struct ViewFunctions {
     interned: HashMap<(String, String), String>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
+    pub field_lists: bool,
     literals: bool,
 }
 
