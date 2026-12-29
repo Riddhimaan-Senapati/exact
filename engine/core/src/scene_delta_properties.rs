@@ -29,8 +29,8 @@ pub enum StringProperty {
 enum Strings {
     #[default]
     Empty,
-    One((StringProperty, Text)),
-    Many(Box<[(StringProperty, Text)]>),
+    One(u16, Text),
+    Many(u16, Box<[Text]>),
 }
 
 /// Copy the two unchanged runs into their final positions. A removal
@@ -53,29 +53,35 @@ pub(super) fn edited<T: Clone>(
 }
 
 impl Strings {
+    // Values follow the set bits in wire order. Lower bits count the
+    // entries before a field, even when the field itself is absent.
     #[inline]
-    fn as_slice(&self) -> &[(StringProperty, Text)] {
+    fn entries(&self) -> (u16, &[Text]) {
         match self {
-            Self::Empty => &[],
-            Self::One(entry) => core::slice::from_ref(entry),
-            Self::Many(rows) => rows,
+            Self::Empty => (0, &[]),
+            Self::One(bit, text) => (*bit, core::slice::from_ref(text)),
+            Self::Many(bits, rows) => (*bits, rows),
         }
     }
     fn set(&mut self, key: StringProperty, text: Option<Text>) -> Result<(), CoreFault> {
-        let slice = self.as_slice();
-        let at = slice.binary_search_by_key(&key, |&(k, _)| k);
-        match (at, text) {
-            (Ok(i), Some(t)) if slice[i].1 == t => {}
-            (Ok(i), Some(t)) => match self {
-                Self::One(e) => e.1 = t,
-                Self::Many(rows) => rows[i].1 = t,
+        let (bits, slice) = self.entries();
+        let bit = 1 << key as u8;
+        let i = (bits & (bit - 1)).count_ones() as usize;
+        match (bits & bit != 0, text) {
+            (true, Some(t)) if slice[i] == t => {}
+            (true, Some(t)) => match self {
+                Self::One(_, entry) => *entry = t,
+                Self::Many(_, rows) => rows[i] = t,
                 Self::Empty => unreachable!("found a string in an empty record"),
             },
-            (Err(_), None) => {}
-            (Ok(_), None) if slice.len() == 1 => *self = Self::Empty,
-            (Err(_), Some(t)) if slice.is_empty() => *self = Self::One((key, t)),
-            (Ok(i), None) if slice.len() == 2 => *self = Self::One(slice[1 - i].clone()),
-            (pos, val) => *self = Self::Many(edited(slice, pos, val.map(|t| (key, t)))?),
+            (false, None) => {}
+            (true, None) if slice.len() == 1 => *self = Self::Empty,
+            (false, Some(t)) if slice.is_empty() => *self = Self::One(bit, t),
+            (true, None) if slice.len() == 2 => *self = Self::One(bits ^ bit, slice[1 - i].clone()),
+            (found, val) => {
+                let pos = if found { Ok(i) } else { Err(i) };
+                *self = Self::Many(bits ^ bit, edited(slice, pos, val)?);
+            }
         }
         Ok(())
     }
@@ -97,10 +103,9 @@ impl Fields {
     }
     #[inline]
     fn string(&self, field: StringProperty) -> Option<&Text> {
-        self.strings
-            .as_slice()
-            .iter()
-            .find_map(|(k, t)| (*k == field).then_some(t))
+        let (bits, values) = self.strings.entries();
+        let bit = 1 << field as u8;
+        (bits & bit != 0).then(|| &values[(bits & (bit - 1)).count_ones() as usize])
     }
     pub(super) fn digest(&self) -> u64 {
         if self.is_empty() {
@@ -110,8 +115,11 @@ impl Fields {
             mix_u64(FNV_OFFSET, self.role.map_or(u64::MAX, u64::from)),
             self.level.map_or(u64::MAX, u64::from),
         );
-        self.strings.as_slice().iter().fold(h, |h, (k, text)| {
-            text.with_str(|s| mix_bytes(mix_u64(h, *k as u64), s.as_bytes()))
+        let (mut bits, values) = self.strings.entries();
+        values.iter().fold(h, |h, text| {
+            let key = bits.trailing_zeros();
+            bits &= bits - 1;
+            text.with_str(|s| mix_bytes(mix_u64(h, key as u64), s.as_bytes()))
         })
     }
     #[inline]
@@ -119,24 +127,25 @@ impl Fields {
         2 + 4 * (usize::from(self.role.is_some()) + usize::from(self.level.is_some()))
             + self
                 .strings
-                .as_slice()
+                .entries()
+                .1
                 .iter()
-                .map(|(_, s)| 4 + s.len())
+                .map(|s| 4 + s.len())
                 .sum::<usize>()
     }
     /// The mask, the role and level, then each string; `more` is the mask's other bits.
     #[inline]
     fn encode(&self, more: u16, bytes: &mut Vec<u8>) {
-        let strings = self.strings.as_slice();
-        let mask = strings.iter().fold(
-            more | u16::from(self.role.is_some()) | u16::from(self.level.is_some()) << 1,
-            |bits, &(k, _)| bits | 1u16 << (k as u8 + 2),
-        );
+        let (bits, strings) = self.strings.entries();
+        let mask = more
+            | u16::from(self.role.is_some())
+            | u16::from(self.level.is_some()) << 1
+            | bits << 2;
         bytes.extend(mask.to_le_bytes());
         for value in [self.role, self.level].into_iter().flatten() {
             bytes.extend(value.to_le_bytes());
         }
-        for (_, text) in strings {
+        for text in strings {
             bytes.extend((text.len() as u32).to_le_bytes());
             text.0.read(|s| bytes.extend_from_slice(s.as_bytes()));
         }
