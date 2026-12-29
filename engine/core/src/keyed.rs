@@ -339,10 +339,13 @@ impl KeyedRow {
 
 const SMALL_ROWS_LIMIT: usize = 6;
 
+// The order tree owns the display order. A small lookup table can keep its
+// rows unsorted, and a single row needs only the shared allocation.
 #[derive(Clone, Default)]
 enum KeyedRows {
     #[default]
     Empty,
+    One(Rc<(u64, KeyedRow)>),
     Small(Rc<Vec<(u64, KeyedRow)>>),
     Large(Directory<KeyedRow>),
 }
@@ -351,18 +354,17 @@ impl KeyedRows {
     fn get(&self, key: u64) -> Option<&KeyedRow> {
         match self {
             Self::Empty => None,
-            Self::Small(rows) => rows
-                .binary_search_by_key(&key, |(k, _)| *k)
-                .ok()
-                .map(|i| &rows[i].1),
+            Self::One(row) => (row.0 == key).then_some(&row.1),
+            Self::Small(rows) => rows.iter().find(|r| r.0 == key).map(|r| &r.1),
             Self::Large(dir) => dir.get(key),
         }
     }
     fn get_mut(&mut self, key: u64) -> Option<&mut KeyedRow> {
         match self {
             Self::Empty => None,
+            Self::One(row) => (row.0 == key).then(|| &mut Rc::make_mut(row).1),
             Self::Small(rows) => {
-                let i = rows.binary_search_by_key(&key, |(k, _)| *k).ok()?;
+                let i = rows.iter().position(|r| r.0 == key)?;
                 Some(&mut Rc::make_mut(rows)[i].1)
             }
             Self::Large(dir) => dir.get_mut(key),
@@ -370,15 +372,15 @@ impl KeyedRows {
     }
     fn put(&mut self, key: u64, value: KeyedRow) {
         match self {
-            Self::Empty => {
-                *self = Self::Small(Rc::new(vec![(key, value)]));
-            }
-            Self::Small(rows) => match rows.binary_search_by_key(&key, |(k, _)| *k) {
-                Ok(i) => Rc::make_mut(rows)[i].1 = value,
-                Err(i) if rows.len() < SMALL_ROWS_LIMIT => {
-                    Rc::make_mut(rows).insert(i, (key, value));
-                }
-                Err(_) => {
+            Self::Empty => *self = Self::One(Rc::new((key, value))),
+            Self::One(row) if row.0 == key => Rc::make_mut(row).1 = value,
+            Self::One(row) => *self = Self::Small(Rc::new(vec![(**row).clone(), (key, value)])),
+            Self::Small(rows) => {
+                if let Some(i) = rows.iter().position(|r| r.0 == key) {
+                    Rc::make_mut(rows)[i].1 = value;
+                } else if rows.len() < SMALL_ROWS_LIMIT {
+                    Rc::make_mut(rows).push((key, value));
+                } else {
                     let mut dir = Directory::default();
                     for (k, v) in rows.iter() {
                         dir.put(*k, v.clone());
@@ -386,21 +388,23 @@ impl KeyedRows {
                     dir.put(key, value);
                     *self = Self::Large(dir);
                 }
-            },
+            }
             Self::Large(dir) => dir.put(key, value),
         }
     }
     fn remove(&mut self, key: u64) {
         match self {
             Self::Empty => {}
+            Self::One(row) if row.0 == key => *self = Self::Empty,
+            Self::One(_) => {}
             Self::Small(rows) => {
-                let Ok(i) = rows.binary_search_by_key(&key, |(k, _)| *k) else {
+                let Some(i) = rows.iter().position(|r| r.0 == key) else {
                     return;
                 };
                 if rows.len() == 1 {
                     *self = Self::Empty;
                 } else {
-                    Rc::make_mut(rows).remove(i);
+                    Rc::make_mut(rows).swap_remove(i);
                 }
             }
             Self::Large(dir) => {
@@ -414,6 +418,7 @@ impl KeyedRows {
     fn any_row(&self, mut f: impl FnMut(&KeyedRow) -> bool) -> bool {
         match self {
             Self::Empty => false,
+            Self::One(row) => f(&row.1),
             Self::Small(rows) => rows.iter().any(|(_, r)| f(r)),
             Self::Large(dir) => dir.iter().any(|(_, r)| f(r)),
         }

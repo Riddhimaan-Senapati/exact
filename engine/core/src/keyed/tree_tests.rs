@@ -239,8 +239,18 @@ fn small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation() {
     let mut keys = Vec::new();
     for i in 0..10u64 {
         let row = KeyedRow::from_test_generic(&[Scalar::U32(i as u32)]);
-        rows.put(i * 17 + 1, row);
-        keys.push(i * 17 + 1);
+        let key = (i * 17 + 1) % 19;
+        rows.put(key, row);
+        keys.push(key);
+        if i == 0 {
+            assert!(matches!(rows, KeyedRows::One(_)));
+            rows.remove(key + 1);
+        }
+        let mut copy = rows.clone();
+        copy.get_mut(key).unwrap().local_count = 1;
+        assert_eq!(rows.get(key).unwrap().local_count, 0);
+        copy.remove(key);
+        assert!(copy.get(key).is_none());
         for (j, &k) in keys.iter().enumerate() {
             assert_eq!(rows.get(k).unwrap().fields(), &[Scalar::U32(j as u32)]);
         }
