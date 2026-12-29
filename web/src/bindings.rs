@@ -490,6 +490,7 @@ pub(crate) fn subtree_inputs(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version {
     Full,
+    Visit,
     Membership,
     Resource,
 }
@@ -507,12 +508,14 @@ fn version_inputs(
     navigation: bool,
 ) -> Result<VersionInputs, String> {
     let mut values = BTreeSet::new();
-    if kind == Version::Full && plan.facts.replies.reads_live_markdown(&codes) {
+    let full = matches!(kind, Version::Full | Version::Visit);
+    if full && plan.facts.replies.reads_live_markdown(&codes) {
         values.insert("!!liveReader".to_owned());
     }
     let mut router = navigation && plan.router.is_some();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
+    let mut settled = Vec::new();
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
@@ -531,7 +534,7 @@ fn version_inputs(
                         pending.push(body);
                     }
                 } else if kind != Version::Resource || effects.resource {
-                    values.insert(crate::derive::call(plan, id, scope)?);
+                    settled.push(id);
                 }
                 continue;
             }
@@ -550,9 +553,7 @@ fn version_inputs(
                     router = true;
                     continue;
                 }
-                Opcode::LoadSlot
-                    if kind == Version::Full && crate::leaf_updates::left_to_leaves(plan, id) =>
-                {
+                Opcode::LoadSlot if full && crate::leaf_updates::left_to_leaves(plan, id) => {
                     continue;
                 }
                 Opcode::LoadSlot => {
@@ -573,6 +574,15 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    // A visit guards each resource separately. Only omit reads when
+    // every input is compared unconditionally.
+    let prune = kind == Version::Full && !plan.facts.development && !plan.facts.test_hooks;
+    for id in settled {
+        if prune && implied(plan, id, &derives, &values) {
+            continue;
+        }
+        values.insert(crate::derive::call(plan, id, scope)?);
+    }
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller
         // only through its parameters.
@@ -589,6 +599,30 @@ fn version_inputs(
         index
     });
     Ok(VersionInputs { values, router })
+}
+
+// Settled roots are checked before the view, in dependency order. When a
+// key already compares every input to one of them, its result cannot be the
+// first difference. Keep the check itself, including any refusal.
+fn implied(plan: &Plan, id: u32, derives: &BTreeSet<u32>, values: &BTreeSet<String>) -> bool {
+    let body = plan.derives[id as usize].body;
+    exact_plan::bytecode::instructions(plan.code(body))
+        .map(Result::unwrap)
+        .all(|op| {
+            let id = op.args[0] as u32;
+            match op.op {
+                Opcode::LoadDerive => derives.contains(&id) && crate::derive::validates(plan, id),
+                Opcode::LoadSlot => crate::resource::slots(plan)
+                    .binary_search(&id)
+                    .is_ok_and(|i| values.contains(&format!("s{i}"))),
+                Opcode::LoadParam | Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
+                    false
+                }
+                Opcode::Call => !exact_plan::Stdlib::from_wire(id as u8)
+                    .is_some_and(crate::active::reads_host_or_url),
+                op => !crate::active::reads_request_state(op),
+            }
+        })
 }
 
 fn visit_inputs(
@@ -620,7 +654,7 @@ fn visit_inputs(
         .item(depth, scope.uses_route_frames(plan))
         .ok_or("Missing visit scope")?;
     let resources = version_inputs(plan, all.clone(), scope, Version::Resource, false)?.values;
-    let mut deps = version_inputs(plan, all, scope, Version::Full, false)?;
+    let mut deps = version_inputs(plan, all, scope, Version::Visit, false)?;
     if resources.is_empty() {
         return Ok(deps);
     }

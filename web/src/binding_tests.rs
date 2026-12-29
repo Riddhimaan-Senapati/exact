@@ -947,3 +947,39 @@ component Dot(name: string, tone: string):
     ];
     assert_eq!(found, expected);
 }
+
+#[test]
+fn row_checks_only_independent_settled_values() {
+    let compiled = contract::compile(
+        r#"component App:
+  state price = 3
+  state rate = 2
+  derive amount = 60 / price
+  derive total = amount * rate
+  derive complete = [amount, rate, total]
+  derive missingRate = [amount, total]
+  derive missingAmount = [rate, total]
+  action change:
+    rate = rate + 1
+    price = price + 1
+  view:
+    button "Change" press=change
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let key = |i: usize, kind| {
+        let codes = vec![plan.derives[i].body];
+        version_inputs(&plan, codes, &Scope::default(), kind, false)
+            .unwrap()
+            .values
+    };
+    assert_eq!(key(2, Version::Full), ["d0('')", "s1"]);
+    assert_eq!(key(3, Version::Full), ["d0('')", "d1('')"]);
+    assert_eq!(key(4, Version::Full), ["d1('')", "s1"]);
+    assert_eq!(key(2, Version::Visit), ["d0('')", "d1('')", "s1"]);
+    assert_eq!(
+        crate::derive::validation(&plan).unwrap().1,
+        "d0('');d1('');d2('');d3('');d4('');"
+    );
+}
