@@ -255,7 +255,7 @@ pub(super) type LargeActions = core::cell::RefCell<Vec<(Code, Rc<[Step]>)>>;
 impl State {
     fn action_steps(&self, plan: &Plan, body: Code) -> Result<Rc<[Step]>, String> {
         use exact_core_regions::mounted::BODY_CACHE_STEP_LIMIT;
-        const LIMIT: usize = 96 * 1024;
+        const LIMIT: usize = 144 * 1024;
         // Even the shortest instruction occupies one byte.
         if body.len as usize <= BODY_CACHE_STEP_LIMIT {
             return self.bodies.resolve(plan, body);

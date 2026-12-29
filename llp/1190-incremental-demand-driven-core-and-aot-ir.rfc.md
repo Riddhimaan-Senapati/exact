@@ -1278,7 +1278,7 @@ during lowering, whether labels repeat or are distinct.
 The mounted argument cache holds at most 256 spans and 4,096 lowered
 steps. Evict the oldest spans first. A body larger than the step limit
 runs without displacing cached bodies. A session keeps the two most
-recent large actions separately, up to 98,304 steps together. Drop
+recent large actions separately, up to 147,456 steps together. Drop
 the older action if the pair would exceed that limit. An action that
 exceeds the limit on its own runs without replacing either entry.
 The cache holds code only. Each event reads the current arguments

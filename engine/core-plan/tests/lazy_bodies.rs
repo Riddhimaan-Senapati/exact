@@ -60,16 +60,17 @@ fn alternating_large_actions_lower_once_and_read_the_current_state() {
     use std::cell::Cell;
 
     let mut plan = contract::compile(SOURCE).unwrap();
+    const PADDING: u32 = 64 * 1024;
     for action in &mut plan.actions {
         let code = plan.code.to_mut();
         let start = action.body.offset as usize;
         let offset = code.len();
-        for _ in 0..2048 {
+        for _ in 0..PADDING / 2 {
             code.extend([Opcode::Unit as u8, Opcode::Pop as u8]);
         }
         code.extend_from_within(start..start + action.body.len as usize);
         action.body.offset = offset as u32;
-        action.body.len += 4096;
+        action.body.len += PADDING;
     }
     thread_local!(static LOWERS: Cell<usize> = const { Cell::new(0) });
     let mut links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web);
