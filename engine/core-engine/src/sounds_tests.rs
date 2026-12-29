@@ -206,6 +206,12 @@ fn a_captured_host_wakes_when_a_sequence_needs_more_sounds() {
                 .collect();
             assert_eq!(ats, starts, "live {live}, at {now}");
         }
+        if live {
+            // A drain that no wake caused fills from the live time, not the last turn's.
+            clock.set(2040.);
+            let ops = h.engine.take_sounds(&mut voices);
+            assert!(matches!(ops[..], [Play { at: 3000., .. }]), "{ops:?}");
+        }
         h.apply(&Input::Press("toggle"));
         h.engine.take_sounds(&mut voices);
         assert!(h.engine.armed_deadline().is_none());
