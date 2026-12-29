@@ -15,21 +15,11 @@ fn espressoBarHeight(i: number, sec: number, tall: bool) -> number = i == sec - 
 
 fn espressoTickLeft(w: number, index: number) -> number = max(0, round((w - 6) * index / 26) - 4)
 
-fn flyoverArcH(h: number) -> number = max(76, h - 24)
-
-fn flyoverArcX(u: number, w: number) -> number = 14 + u * (w - 28)
-
-fn flyoverArcY(u: number, arcH: number) -> number:
+// The 292 × 100 artwork has a quadratic orbit from (18, 81) to (274, 81)
+// with control point (146, -41). The marker follows it as the box resizes.
+fn flyoverY(u: number) -> number:
   let d = 2 * u - 1
-  17 + (arcH - 28) * d * d
-
-fn flyoverSatU(phase: number) -> number = 0.08 + (wrapPhase(phase) / 29) * 0.84
-
-fn flyoverConeWidth(w: number, step: number) -> number:
-  let topW = round((w - 28) * 0.35)
-  max(4, round(topW * (15 - step) / 15))
-
-fn flyoverConeTop(arcH: number, step: number) -> number = 22 + round(((arcH - 32) * step) / 15)
+  20 + 61 * d * d
 
 fn workoutClock(phase: number) -> string:
   let sec = wrapPhase(phase)
@@ -150,89 +140,22 @@ component Flyover:
     snapshot_viewport: Viewport
   props:
     phase: number
+  derive w = innerWidth(snapshot_viewport.width)
+  derive h = innerHeight(snapshot_viewport.height)
+  derive arcH = h - 24
+  derive u = 0.08 + wrapPhase(phase) * 0.84 / 29
+  derive x = w * (18 + 256 * u) / 292
+  derive y = arcH * flyoverY(u) / 100
   view:
     column width=snapshot_viewport.width height=snapshot_viewport.height background-color="card.black" align-items="center" justify-content="center":
-      column width=innerWidth(snapshot_viewport.width) height=innerHeight(snapshot_viewport.height) justify-content="space-between":
-        row width=innerWidth(snapshot_viewport.width) justify-content="space-between" align-items="center":
+      column width=w height=h justify-content="space-between":
+        row width=w justify-content="space-between" align-items="center":
           text "ISS Flyover" font-size=14 font-weight=600 color="flyover.title" line-clamp=1
           text "in 15 min" font-size=13 font-weight=500 color="flyover.time" line-clamp=1
-        view position="relative" width=innerWidth(snapshot_viewport.width) height=flyoverArcH(innerHeight(snapshot_viewport.height)):
-          for step in range(16) key=step:
-            view
-              position="absolute"
-              left=round((innerWidth(snapshot_viewport.width) - flyoverConeWidth(innerWidth(snapshot_viewport.width), step)) / 2)
-              top=flyoverConeTop(flyoverArcH(innerHeight(snapshot_viewport.height)), step)
-              width=flyoverConeWidth(innerWidth(snapshot_viewport.width), step)
-              height=7
-              border-radius=2
-              background-color=(step == 0 ? "flyover.beam0" : step == 1 ? "flyover.beam1" : step == 2 ? "flyover.beam2" : step == 3 ? "flyover.beam3" : step == 4 ? "flyover.beam4" : step == 5 ? "flyover.beam5" : step == 6 ? "flyover.beam6" : step == 7 ? "flyover.beam7" : step == 8 ? "flyover.beam8" : step == 9 ? "flyover.beam9" : step == 10 ? "flyover.beam10" : step == 11 ? "flyover.beam11" : step == 12 ? "flyover.beam12" : step == 13 ? "flyover.beam13" : step == 14 ? "flyover.beam14" : "flyover.beam15")
-          for i in range(97) key=i:
-            view
-              position="absolute"
-              left=(round(flyoverArcX(i / 96, innerWidth(snapshot_viewport.width))) - 5)
-              top=(round(flyoverArcY(i / 96, flyoverArcH(innerHeight(snapshot_viewport.height)))) - 5)
-              width=10
-              height=10
-              border-radius=5
-              background-color=(i < 14 || i > 82 ? "flyover.night" : i < 28 || i > 68 ? "flyover.track" : "flyover.path")
-          for i in range(33) key=i:
-            view
-              position="absolute"
-              left=(round(flyoverArcX((i + 32) / 96, innerWidth(snapshot_viewport.width))) - 7)
-              top=(round(flyoverArcY((i + 32) / 96, flyoverArcH(innerHeight(snapshot_viewport.height)))) - 7)
-              width=14
-              height=14
-              border-radius=7
-              background-color="flyover.horizon"
-          view position="absolute"
-            left=round(innerWidth(snapshot_viewport.width) * 0.14)
-            top=14
-            width=2
-            height=10
-            border-radius=1
-            background-color="flyover.title"
-          view position="absolute"
-            left=(round(innerWidth(snapshot_viewport.width) * 0.14) + 4)
-            top=12
-            width=2
-            height=10
-            border-radius=1
-            background-color="flyover.title"
-          view position="absolute"
-            left=(round(innerWidth(snapshot_viewport.width) * 0.14) + 8)
-            top=14
-            width=4
-            height=4
-            border-radius=2
-            background-color="flyover.title"
-          view position="absolute"
-            left=(round(innerWidth(snapshot_viewport.width) * 0.14) + 14)
-            top=10
-            width=2
-            height=10
-            border-radius=1
-            background-color="flyover.title"
-          view position="absolute"
-            left=(round(innerWidth(snapshot_viewport.width) * 0.14) + 18)
-            top=8
-            width=2
-            height=10
-            border-radius=1
-            background-color="flyover.title"
-          view position="absolute"
-            left=(round(flyoverArcX(flyoverSatU(phase), innerWidth(snapshot_viewport.width))) - 5)
-            top=(round(flyoverArcY(flyoverSatU(phase), flyoverArcH(innerHeight(snapshot_viewport.height)))) - 5)
-            width=10
-            height=10
-            border-radius=5
-            background-color="flyover.halo"
-          view position="absolute"
-            left=(round(flyoverArcX(flyoverSatU(phase), innerWidth(snapshot_viewport.width))) - 3)
-            top=(round(flyoverArcY(flyoverSatU(phase), flyoverArcH(innerHeight(snapshot_viewport.height)))) - 3)
-            width=7
-            height=7
-            border-radius=4
-            background-color="ink.white"
+        view position="relative" width=w height=arcH:
+          image "assets/flyover.png" width=w height=arcH object-fit="fill" aria-hidden=true
+          column position="absolute" left=(x - 6) top=(y - 6) width=12 height=12 border-radius=6 background-color="flyover.halo" align-items="center" justify-content="center":
+            view width=9 height=9 border-radius=5 background-color="ink.white"
 
 component Workout:
   inject:

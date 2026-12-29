@@ -48,26 +48,6 @@ theme
   espresso.time = #e87a46  scheme=fixed
   flyover.title = #f2f5fa  scheme=fixed
   flyover.time = #72c9f5  scheme=fixed
-  flyover.beam0 = #3b72a8  scheme=fixed
-  flyover.beam1 = #356798  scheme=fixed
-  flyover.beam2 = #2f5d89  scheme=fixed
-  flyover.beam3 = #2a537a  scheme=fixed
-  flyover.beam4 = #25496c  scheme=fixed
-  flyover.beam5 = #203f5e  scheme=fixed
-  flyover.beam6 = #1c3651  scheme=fixed
-  flyover.beam7 = #182e45  scheme=fixed
-  flyover.beam8 = #14263a  scheme=fixed
-  flyover.beam9 = #101f30  scheme=fixed
-  flyover.beam10 = #0d1826  scheme=fixed
-  flyover.beam11 = #0a131d  scheme=fixed
-  flyover.beam12 = #070e15  scheme=fixed
-  flyover.beam13 = #05090e  scheme=fixed
-  flyover.beam14 = #030609  scheme=fixed
-  flyover.beam15 = #020305  scheme=fixed
-  flyover.night = #4269ab  scheme=fixed
-  flyover.track = #4b77be  scheme=fixed
-  flyover.path = #5484cc  scheme=fixed
-  flyover.horizon = #73ccf7  scheme=fixed
   flyover.halo = #c2e9ff  scheme=fixed
   workout.time = #ede08a  scheme=fixed
   workout.unit = #cfc070  scheme=fixed
