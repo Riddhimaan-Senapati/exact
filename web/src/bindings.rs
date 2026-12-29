@@ -1080,18 +1080,15 @@ pub(crate) fn cache_runtime(
             .borrow()
             .iter()
             .any(|&(parent, child)| {
-                plan.region(parent).kind == exact_plan::RegionKind::Each
-                    && plan.region(child).kind == exact_plan::RegionKind::Each
-            })
-        && plan.types.iter().any(|ty| {
-            use exact_plan::TypeKind::{Bool, List, Number, String};
-            let mut list = false;
-            ty.fields.iter().any(|id| {
-                let kind = plan.type_(plan.field(id).ty).kind;
-                list |= kind == List;
-                list && matches!(kind, Bool | Number | String)
-            })
-        });
+                let group = plan.region(parent);
+                let row = plan.region(child);
+                group.kind == exact_plan::RegionKind::Each
+                    && row.kind == exact_plan::RegionKind::Each
+                    && !crate::route_scroll::router_tabs(plan, parent)
+                    && crate::route_scroll::visits(plan, parent).is_none()
+                    && matches!(crate::plan::pair(plan, row.subject), Some([load, field])
+                if load.op == Opcode::LoadItem && field.op == Opcode::Field)
+            });
     let cache = select(
         RUNTIME,
         &[
