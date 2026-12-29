@@ -206,8 +206,9 @@ fn a_hit_says_what_ended_it() {
         ends(&engine),
         [(200., "stop"), (100., "group"), (200., "stop")]
     );
+    // A step that waits is the sequence's own to end.
     let waiting = &engine.sequence_hits().unwrap()[1];
-    assert_eq!((waiting.at, waiting.by), (600., "cancelled"));
+    assert_eq!((waiting.at, waiting.by), (600., "end"));
 }
 
 #[test]

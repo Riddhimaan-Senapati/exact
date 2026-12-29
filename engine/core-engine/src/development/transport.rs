@@ -102,8 +102,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let now = session.now();
         recorder.voices.notes = Some(Notes::default());
         let ops = self.take_sounds(&mut recorder.voices);
+        let playing = recorder.voices.position(now).is_some();
         for op in ops {
             match op {
+                // Nobody hears a preview, and one jump of its clock can pass issued sounds.
+                Op::Dropped(_) if !authored && playing => {}
                 Op::Dropped(reason) => return Err(reason),
                 Op::Set { .. } => {
                     return Err("setSounds needs a device; a silent session keeps no levels")
