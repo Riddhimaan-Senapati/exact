@@ -240,18 +240,6 @@ pub(crate) fn shared_inputs<'a>(
         .zip(&types.props)
         .map(|(p, ty)| (p.name.as_str(), ty))
         .collect();
-    let states: BTreeMap<_, _> = c
-        .states
-        .iter()
-        .zip(&types.slots)
-        .map(|(s, ty)| (s.name.as_str(), ty))
-        .collect();
-    let derive_tys: BTreeMap<_, _> = c
-        .derives
-        .iter()
-        .zip(&types.derives)
-        .map(|(d, ty)| (d.name.as_str(), ty))
-        .collect();
     let derives: BTreeMap<_, _> = c
         .derives
         .iter()
@@ -260,21 +248,24 @@ pub(crate) fn shared_inputs<'a>(
     // A colour shows a state's start value, so it reads what that value reads.
     let mut sources = derives.clone();
     sources.extend(c.states.iter().map(|s| (s.name.as_str(), &s.expr)));
+    // A name that the view binds can hide a prop, a state or a derive of another type.
+    let view_names: BTreeSet<&str> = Node::walk(&c.view)
+        .flat_map(Node::scoped_child_lists)
+        .flat_map(|(_, binds)| binds.iter())
+        .collect();
     let scope = std::cell::OnceCell::new();
+    let infers = |value: &Expr, ty: Ty| {
+        let scope = scope.get_or_init(|| {
+            let mut scope = all.component_scope(c, types).for_probe();
+            for name in &view_names {
+                scope.push_let(name, 0, Ty::Unknown);
+            }
+            scope
+        });
+        contract_types::infer(value, scope, &all.shapes) == Ok(ty)
+    };
 
-    let mut pending_nodes: Vec<(&Node, Vec<&str>)> =
-        c.view.iter().rev().map(|n| (n, Vec::new())).collect();
-    while let Some((node, shadowed)) = pending_nodes.pop() {
-        for (kids, binds) in node.scoped_child_lists().into_iter().rev() {
-            let next_shadowed = if binds.is_empty() {
-                shadowed.clone()
-            } else {
-                let mut s = shadowed.clone();
-                s.extend(binds.iter());
-                s
-            };
-            pending_nodes.extend(kids.iter().rev().map(|k| (k, next_shadowed.clone())));
-        }
+    for node in Node::walk(&c.view) {
         // The rows of `with style` land on elements, so they pass the same check.
         let (tag, positional, attrs): (&str, &[Expr], &[Attr]) = match node {
             Node::Element {
@@ -325,6 +316,7 @@ pub(crate) fn shared_inputs<'a>(
             } else {
                 &a.name
             };
+            // A native link refuses an `outline-style` that a shared body computes.
             let literal = tags::requires_authored_value(name)
                 || matches!(
                     name,
@@ -341,129 +333,27 @@ pub(crate) fn shared_inputs<'a>(
             match target {
                 AttrTarget::Prop(prop) | AttrTarget::InvertedBoolProp(prop) => {
                     let syntax = values::prop_syntax(name, prop);
-                    if syntax == PropSyntax::Value || !reads_input(&a.value) {
+                    if syntax == PropSyntax::Value
+                        || !operands().any(|e| matches!(e, Expr::Ident(..)))
+                    {
                         continue;
                     }
-                    let empty_set: BTreeSet<&str> = BTreeSet::new();
-                    let is_shadowed = |id: &str, expr_bound: &[(&str, Option<&str>)]| {
-                        shadowed.contains(&id) || expr_bound.iter().any(|&(b, _)| b == id)
-                    };
-                    let all_arms_valid = |pred: &dyn Fn(&str) -> bool| {
-                        let mut arms =
-                            crate::components_frames::scoped_style_results(&a.value, &empty_set)
-                                .peekable();
-                        arms.peek().is_some()
-                            && arms.all(|(arm, bound)| match arm {
-                                Expr::Str(s, _) => pred(s.as_str()),
-                                Expr::Ident(id, _) if !is_shadowed(id.as_str(), &bound) => {
-                                    derives.get(id.as_str()).is_some_and(
-                                        |d| matches!(d, Expr::Str(s, _) if pred(s.as_str())),
-                                    )
-                                }
-                                _ => false,
-                            })
-                    };
-                    let is_bool_binding = |id: &str| {
-                        matches!(props.get(id), Some(Ty::Bool))
-                            || matches!(states.get(id), Some(Ty::Bool))
-                            || matches!(derive_tys.get(id), Some(Ty::Bool))
-                    };
-                    let is_bool_expr = |expr: &Expr| -> bool {
-                        let base = scope.get_or_init(|| all.component_scope(c, types).for_probe());
-                        if shadowed.is_empty() {
-                            contract_types::infer(expr, base, &all.shapes) == Ok(Ty::Bool)
-                        } else {
-                            let mut sc = base.clone();
-                            for &s in &shadowed {
-                                sc.push_let(s, 0, Ty::Unknown);
-                            }
-                            contract_types::infer(expr, &sc, &all.shapes) == Ok(Ty::Bool)
-                        }
-                    };
-                    let expr_reads_only_bool_props =
-                        |expr: &Expr, expr_bound: &[(&str, Option<&str>)]| {
-                            style_prop_reads(expr, &derives).is_some_and(|r| {
-                                !r.is_empty()
-                                    && r.iter().all(|id| {
-                                        !is_shadowed(id, expr_bound) && is_bool_binding(id)
-                                    })
-                            })
-                        };
-                    let prop_ok = match syntax {
-                        PropSyntax::AriaBool => {
-                            let bool_opt_props: BTreeSet<&str> = props
-                                .iter()
-                                .filter_map(|(&id, ty)| {
-                                    (!shadowed.contains(&id)
-                                        && matches!(ty, Ty::Option(inner) if **inner == Ty::Bool))
-                                    .then_some(id)
+                    match syntax {
+                        PropSyntax::AriaBool => {}
+                        PropSyntax::AriaWords(_, words) if values::aria_takes_bool(words) => {}
+                        _ => return None,
+                    }
+                    // A constant derive can inline to a string that needs checking or rewriting.
+                    let reads_bools = || {
+                        style_prop_reads(&a.value, &derives).is_some_and(|reads| {
+                            !reads.is_empty()
+                                && reads.iter().all(|id| {
+                                    !view_names.contains(id)
+                                        && matches!(props.get(id), Some(Ty::Bool))
                                 })
-                                .collect();
-                            let mut arms = crate::components_frames::scoped_style_results(
-                                &a.value,
-                                &bool_opt_props,
-                            )
-                            .peekable();
-                            arms.peek().is_some()
-                                && arms.all(|(arm, bound)| match arm {
-                                    Expr::Bool(..) => true,
-                                    Expr::Ident(id, _) => {
-                                        if let Some(&(_, opt_src)) =
-                                            bound.iter().rev().find(|&&(b, _)| b == id.as_str())
-                                        {
-                                            opt_src.is_some()
-                                        } else if shadowed.contains(&id.as_str()) {
-                                            false
-                                        } else {
-                                            is_bool_binding(id.as_str())
-                                        }
-                                    }
-                                    _ => {
-                                        is_bool_expr(arm) || expr_reads_only_bool_props(arm, &bound)
-                                    }
-                                })
-                        }
-                        PropSyntax::AriaWords(_, words) => {
-                            let valid_word = |s: &str| s.is_empty() || words.contains(&s);
-                            let mut arms = crate::components_frames::scoped_style_results(
-                                &a.value, &empty_set,
-                            )
-                            .peekable();
-                            arms.peek().is_some()
-                                && arms.all(|(arm, bound)| match arm {
-                                    Expr::Str(s, _) => valid_word(s.as_str()),
-                                    Expr::Bool(..) => values::aria_takes_bool(words),
-                                    Expr::Ident(id, _) if !is_shadowed(id.as_str(), &bound) => {
-                                        if let Some(d) = derives.get(id.as_str()) {
-                                            matches!(d, Expr::Str(s, _) if valid_word(s.as_str()))
-                                                || (values::aria_takes_bool(words)
-                                                    && (matches!(d, Expr::Bool(..))
-                                                        || matches!(
-                                                            derive_tys.get(id.as_str()),
-                                                            Some(Ty::Bool)
-                                                        )))
-                                        } else {
-                                            values::aria_takes_bool(words)
-                                                && is_bool_binding(id.as_str())
-                                        }
-                                    }
-                                    _ => {
-                                        values::aria_takes_bool(words)
-                                            && (is_bool_expr(arm)
-                                                || expr_reads_only_bool_props(arm, &bound))
-                                    }
-                                })
-                        }
-                        PropSyntax::ImageHint(allowed) => {
-                            all_arms_valid(&|s| allowed.iter().any(|v| s.eq_ignore_ascii_case(v)))
-                        }
-                        PropSyntax::Words(allowed, _) => all_arms_valid(&|s| allowed.contains(&s)),
-                        PropSyntax::Material => all_arms_valid(&|s| {
-                            s == "none" || exact_kernel_style::generated::material(s).is_some()
-                        }),
-                        _ => false,
+                        })
                     };
-                    if !prop_ok {
+                    if !infers(&a.value, Ty::Bool) && !reads_bools() {
                         return None;
                     }
                     // Label extraction skips a literal aria-hidden=true after substitution.
@@ -494,16 +384,12 @@ pub(crate) fn shared_inputs<'a>(
                 {
                     return None;
                 }
-                let is_number = || {
-                    let scope = scope.get_or_init(|| all.component_scope(c, types).for_probe());
-                    contract_types::infer(&a.value, scope, &all.shapes) == Ok(Ty::Number)
-                };
                 let number_props = read.as_ref().is_some_and(|read| {
                     let mut types = read.iter().filter_map(|name| props.get(name));
                     types.all(|ty| **ty == Ty::Number)
                 });
                 if !number_props {
-                    if is_number() {
+                    if infers(&a.value, Ty::Number) {
                         inputs.number_within = true;
                     } else if !strict && read.is_some() && !drawing(tag) {
                         // Each call checks the strings that it supplies.
@@ -619,7 +505,6 @@ fn image_needs_caller(value: &Expr, icons: bool) -> bool {
                 || crate::symbols::symbol(e)
                 || crate::symbols::constant(parts).is_some_and(|s| s.starts_with("symbol:"))
         }
-        Expr::Typed(inner, ..) => image_needs_caller(inner, icons),
         _ => false,
     })
 }

@@ -698,102 +698,116 @@ fn with_style_reaches_a_component_used_under_it() {
 }
 
 #[test]
-fn validated_aria_material_and_image_hint_prop_arms_frame_and_reject_unproved() {
-    let positive = r#"component App:
+fn aria_bools_and_literal_choices_share_a_body() {
+    // Each element and whether its component's calls can share a body.
+    for (element, shared) in [
+        (r#"button "x" aria-pressed=(on ? "true" : "mixed")"#, true),
+        (r#"button "x" aria-current=(on ? "page" : "")"#, true),
+        (r#"button "x" aria-sort=(on ? "ascending" : "none")"#, true),
+        (
+            r#"button "x" aria-pressed=(on ? "mixed" : spoken(on))"#,
+            true,
+        ),
+        (r#"button "x" aria-hidden=(count > 1)"#, true),
+        (r#"button "x" aria-expanded=opened"#, true),
+        (
+            r#"button "x" aria-expanded=(match open { case some(v) => v, case none => false })"#,
+            true,
+        ),
+        (
+            r#"button "x" aria-pressed=(match kind { case On => "true", case Off => "false" })"#,
+            true,
+        ),
+        (r#"button "x" aria-live=(on ? "polite" : "off")"#, true),
+        (r#"button "x" aria-live=word"#, false),
+        (r#"button "x" tabindex=(on ? 0 : -1)"#, true),
+        (
+            r##"view background-color=(match kind { case On => "#112233", case Off => "#445566" })"##,
+            true,
+        ),
+        (
+            r#"button "x" backgroundMaterial=(on ? "glass" : "none")"#,
+            true,
+        ),
+        (
+            r#"image "/a.png" alt="" decoding=(on ? "SYNC" : "async")"#,
+            true,
+        ),
+        (
+            r#"image "/a.png" alt="" loading=(on ? "lazy" : "eager")"#,
+            true,
+        ),
+        (r#"button "x" outline-style=(on ? "none" : "unset")"#, false),
+    ] {
+        let src = format!(
+            r#"enum Kind = On | Off
+fn spoken(on: bool) -> string:
+  on ? "true" : "false"
+component App:
   view:
     column:
-      Toggle(active=true, expanded=some(true), eager=true, id="a")
-      Toggle(active=false, expanded=none, eager=false, id="b")
-component Toggle(active: bool, expanded: bool? = none, eager: bool = false, id: string):
+      Item(on=true, open=some(true), word="polite", count=1, kind=Kind.On)
+      Item(on=false, open=none, word="off", count=2, kind=Kind.Off)
+component Item(on: bool, open: bool?, word: string, count: number, kind: Kind):
+  state opened = false
   view:
     column:
-      button aria-label="Toggle"
-        aria-pressed=(active ? "true" : "false")
-        aria-expanded=(match expanded { case some(v) => v, case none => false })
-        backgroundMaterial=(active ? "glass" : "none")
-        testId=id
-        image "/a.png" alt="" decoding=(eager ? "sync" : "async")
-"#;
-    let (framed, inline) = lower_frames_and_inline(positive, None);
-    let (framed, inline) = (
-        framed.expect("positive framed"),
-        inline.expect("positive inline"),
-    );
-    assert_eq!(
-        framed.component_uses.len(),
-        2,
-        "validated prop arms should frame"
-    );
-    assert_eq!(
-        snap_tree(&boot(framed.redecode().unwrap()).unwrap()),
-        snap_tree(&boot(inline.redecode().unwrap()).unwrap()),
-    );
-
-    // Negative: free string prop on ImageHint stays inline and preserves refusal id & span.
-    let free_hint = r#"component App:
-  view:
-    column:
-      Pic(mode="lazy", id="p1")
-      Pic(mode="bogus", id="p2")
-component Pic(mode: string, id: string):
-  view:
-    image "/a.png" alt="" loading=mode testId=id
-"#;
-    let (f_bad, i_bad) = lower_frames_and_inline(free_hint, None);
-    let (f_bad, i_bad) = (
-        f_bad.expect_err("invalid loading refused"),
-        i_bad.expect_err("inline refuses"),
-    );
-    assert_eq!(f_bad.id, "lower-attr-value");
-    assert_eq!(f_bad.id, i_bad.id);
-    assert_eq!(f_bad.span, i_bad.span);
-
-    // Negative: invalid literal arm on aria-pressed stays inline and refuses identically.
-    let bad_aria = r#"component App:
-  view:
-    column:
-      Btn(active=true)
-      Btn(active=false)
-component Btn(active: bool):
-  view:
-    button aria-pressed=(active ? "true" : "bogus"):
-      text "ok"
-"#;
-    let (f_aria, i_aria) = lower_frames_and_inline(bad_aria, None);
-    assert_eq!(f_aria.as_ref().err(), i_aria.as_ref().err());
-    if let (Ok(fp), Ok(ip)) = (f_aria, i_aria) {
-        assert!(
-            fp.component_defs.is_empty(),
-            "invalid aria-pressed arm must stay inline"
+      {element}
+"#
         );
-        assert_eq!(
-            snap_tree(&boot(fp.redecode().unwrap()).unwrap()),
-            snap_tree(&boot(ip.redecode().unwrap()).unwrap()),
-        );
+        let (framed, inline) = lower_frames_and_inline(&src, None);
+        let (framed, inline) = (framed.expect(element), inline.expect(element));
+        assert_eq!(!framed.component_defs.is_empty(), shared, "{element}");
+        let tree = |plan: Plan| snap_tree(&boot(plan.redecode().unwrap()).unwrap());
+        assert_eq!(tree(framed), tree(inline), "{element}");
     }
+}
 
-    // Negative: shadowed bool prop on aria-expanded must not be treated as component bool prop.
-    let shadowed_aria = r#"component App:
+#[test]
+fn a_word_from_the_caller_keeps_the_inline_refusal() {
+    for element in [
+        "image \"/a.png\" alt=\"\" loading=word",
+        "button \"x\" aria-pressed=word",
+        "button \"x\" aria-live=word",
+        "button \"x\" backgroundMaterial=word",
+    ] {
+        let src = format!(
+            r#"component App:
   view:
     column:
-      Row(flag=true, label=some("x"))
-      Row(flag=false, label=some("y"))
+      Item(on=true, word="bogus")
+      Item(on=false, word="bogus")
+component Item(on: bool, word: string):
+  view:
+    {element}
+"#
+        );
+        let (framed, inline) = lower_frames_and_inline(&src, None);
+        let refusal = inline.expect_err(element);
+        assert_eq!(refusal.id, "lower-attr-value", "{element}");
+        assert_eq!(framed.expect_err(element), refusal, "{element}");
+    }
+}
+
+#[test]
+fn a_view_binding_does_not_read_as_the_bool_prop_it_hides() {
+    let src = r#"component App:
+  view:
+    column:
+      Row(flag=true, label=some("true"))
+      Row(flag=false, label=some("mixed"))
 component Row(flag: bool, label: string?):
   view:
     column:
       match label:
         case some(flag):
-          button aria-expanded=flag:
-            text flag
+          button "x" aria-pressed=flag
         case none:
           text "none"
 "#;
-    let (f_sh, i_sh) = lower_frames_and_inline(shadowed_aria, None);
-    assert_eq!(f_sh.as_ref().err(), i_sh.as_ref().err());
-    if let Ok(fp) = f_sh {
-        assert!(
-            fp.component_defs.is_empty(),
-            "shadowed aria-expanded must stay inline"
-        );
-    }
+    let (framed, inline) = lower_frames_and_inline(src, None);
+    let (framed, inline) = (framed.unwrap(), inline.unwrap());
+    assert!(framed.component_defs.is_empty());
+    let tree = |plan: Plan| snap_tree(&boot(plan.redecode().unwrap()).unwrap());
+    assert_eq!(tree(framed), tree(inline));
 }
