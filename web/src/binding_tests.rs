@@ -38,6 +38,50 @@ fn covered_runtime(seed: &str) -> String {
 }
 
 #[test]
+fn a_nested_read_keeps_the_common_path_of_every_use() {
+    let raw = contract::compile(
+        r#"type Palette = { label: string, colors: string[] }
+type Panel = { count: number, palette: Palette }
+component App:
+  state panel = Panel(count=1, palette=Palette(label="Cool", colors=["Blue"]))
+  derive next = Panel(count=panel.count + 1, palette=panel.palette)
+  action clear:
+    panel = Panel(count=2, palette=Palette(label="Warm", colors=[]))
+  view:
+    column:
+      text `${panel.count} ${next.count}`
+      button "Clear" press=clear
+      column:
+        text panel.palette.label
+        text next.palette.label
+        column:
+          text panel.palette.colors.join(",")
+          text next.palette.colors.join(",")
+          for color in panel.palette.colors key=color:
+            text color
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let scope = Scope::default();
+    let deps = |parent| inputs(&plan, codes(&plan, parent, None).0, &scope).unwrap();
+    let list = plan.regions[0].parent.unwrap();
+    assert_eq!(deps(Some(list)), ["d0('')?.[1]?.[1]", "s0?.[1]?.[1]"]);
+    let view = deps(plan.node(list).parent);
+    assert_eq!(view, ["d0('')?.[1]", "s0?.[1]"]);
+    assert_eq!(deps(None), ["d0('')", "s0"]);
+    let members = version_inputs(
+        &plan,
+        vec![plan.regions[0].subject],
+        &scope,
+        Version::Membership(&view),
+        false,
+    )
+    .unwrap();
+    assert_eq!(members.values, ["s0?.[1]"]);
+}
+
+#[test]
 fn a_list_keeps_its_state_field_as_the_only_input() {
     let raw = contract::compile(
         r#"type Catalog = { label: string, products: string[] }

@@ -617,6 +617,26 @@ fn row_choice(
     ))
 }
 
+fn fields(
+    ops: &mut std::iter::Peekable<impl Iterator<Item = exact_plan::bytecode::Instruction>>,
+) -> impl Iterator<Item = u64> + '_ {
+    std::iter::from_fn(|| {
+        ops.next_if(|op| op.op == Opcode::Field)
+            .map(|op| op.args[0])
+    })
+}
+
+// A whole record read leaves an empty path, even if other reads go deeper.
+fn retain_prefix(path: &mut Vec<u64>, fields: impl Iterator<Item = u64>) {
+    let shared = path
+        .iter()
+        .copied()
+        .zip(fields)
+        .take_while(|(a, b)| a == b)
+        .count();
+    path.truncate(shared);
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -629,10 +649,10 @@ fn version_inputs(
         values.insert("!!liveReader".to_owned());
     }
     let mut router = navigation && plan.router.is_some();
-    let mut slots = BTreeMap::new();
+    let mut slots = BTreeMap::<usize, Vec<u64>>::new();
     let mut choices = Vec::new();
     let mut pending = codes;
-    let mut derives = BTreeSet::new();
+    let mut derives = BTreeMap::<u32, Option<Vec<u64>>>::new();
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
@@ -644,12 +664,15 @@ fn version_inputs(
         while let Some(i) = ops.next() {
             let id = i.args[0] as u32;
             if i.op == Opcode::LoadDerive {
-                if !derives.insert(id) {
+                if let Some(prior) = derives.get_mut(&id) {
+                    if let Some(path) = prior {
+                        retain_prefix(path, fields(&mut ops));
+                    }
                     continue;
                 }
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
-                if !crate::derive::validates(plan, id) {
+                let path = if !crate::derive::validates(plan, id) {
                     if let Some((field, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {
@@ -658,9 +681,13 @@ fn version_inputs(
                     } else if effects.nonliteral {
                         pending.push(body);
                     }
+                    None
                 } else if kind != Version::Resource || effects.resource {
-                    values.insert(crate::derive::call(plan, id, scope)?);
-                }
+                    Some(fields(&mut ops).collect())
+                } else {
+                    None
+                };
+                derives.insert(id, path);
                 continue;
             }
             if crate::active::uses_resource(i.op) {
@@ -690,17 +717,12 @@ fn version_inputs(
                     if plan.instance_value(id) {
                         format!("bindingVersions[{index}]")
                     } else {
-                        // Keep one input per slot. A whole read or two different fields
-                        // require the record. Repeated reads of one field depend only on it.
-                        let field = ops
-                            .peek()
-                            .filter(|i| {
-                                i.op == Opcode::Field && plan.slots[id as usize].owner.is_none()
-                            })
-                            .map(|i| i.args[0]);
-                        let first = slots.entry(index).or_insert(field);
-                        if *first != field {
-                            *first = None;
+                        if plan.slots[id as usize].owner.is_some() {
+                            slots.insert(index, Vec::new());
+                        } else if let Some(path) = slots.get_mut(&index) {
+                            retain_prefix(path, fields(&mut ops));
+                        } else {
+                            slots.insert(index, fields(&mut ops).collect());
                         }
                         continue;
                     }
@@ -713,28 +735,38 @@ fn version_inputs(
             values.insert(value);
         }
     }
-    values.extend(slots.into_iter().map(|(index, field)| {
-        let slot = format!("s{index}");
-        let Some(key) = field else { return slot };
-        let narrow = format!("{slot}?.[{key}]");
-        let record = match kind {
-            // The covered comparison uses the tail of the visible inputs.
-            // Reuse the record if the visible view already compares it.
-            Version::Membership(view) => view.contains(&slot),
-            // Text normally compares the record. Match an enclosing field
-            // check so identical input lists can share one cache entry.
-            Version::Text => !scope
-                .enclosing_kept
-                .as_deref()
-                .is_some_and(|parent| parent.contains(&narrow)),
-            Version::Full | Version::Resource => false,
-        };
-        if record {
-            slot
-        } else {
-            narrow
+    let mut project = |mut input: String, fields: Vec<u64>| {
+        for field in fields {
+            match kind {
+                // Covered membership compares the tail of the visible inputs.
+                Version::Membership(view) if view.contains(&input) => break,
+                // Two visit arms can read different parts of the same record.
+                Version::Resource => {
+                    values.insert(input.clone());
+                }
+                _ => {}
+            }
+            let next = format!("{input}?.[{field}]");
+            if kind == Version::Text
+                && !scope
+                    .enclosing_kept
+                    .as_deref()
+                    .is_some_and(|p| p.contains(&next))
+            {
+                break;
+            }
+            input = next;
         }
-    }));
+        values.insert(input);
+    };
+    for (index, fields) in slots {
+        project(format!("s{index}"), fields);
+    }
+    for (id, fields) in derives {
+        if let Some(fields) = fields {
+            project(crate::derive::call(plan, id, scope)?, fields);
+        }
+    }
     // A direct read anywhere in the subtree already invalidates the row on every move.
     for (field, selection) in choices {
         if !values.contains(&selection) {
