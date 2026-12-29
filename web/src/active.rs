@@ -895,7 +895,7 @@ pub(crate) fn visit(
     pending: Vec<Code>,
     mut emit: impl FnMut(&[Instruction], &mut Vec<Code>),
 ) {
-    visit_bodies(plan, pending, |ops, inputs, pending| {
+    visit_bodies(plan, pending, |_, ops, inputs, pending| {
         pending.extend_from_slice(inputs);
         emit(ops, pending);
     })
@@ -906,7 +906,7 @@ pub(crate) fn visit(
 fn visit_bodies(
     plan: &Plan,
     mut pending: Vec<Code>,
-    mut emit: impl FnMut(&[Instruction], &[Code], &mut Vec<Code>),
+    mut emit: impl FnMut(Code, &[Instruction], &[Code], &mut Vec<Code>),
 ) {
     let mut bodies = plan.facts.bodies.take();
     bodies.walk += 1;
@@ -931,7 +931,7 @@ fn visit_bodies(
             continue;
         }
         *seen = bodies.walk;
-        emit(ops, inputs, &mut pending);
+        emit(code, ops, inputs, &mut pending);
     }
     plan.facts.bodies.set(bodies);
 }
@@ -939,7 +939,7 @@ fn visit_bodies(
 /// Whether the evaluation of `root` can run `code`.
 pub(crate) fn walks_through(plan: &Plan, root: Code, code: Code) -> bool {
     let mut found = false;
-    visit_bodies(plan, vec![root], |_, inputs, pending| {
+    visit_bodies(plan, vec![root], |_, _, inputs, pending| {
         found |= inputs.contains(&code);
         pending.extend_from_slice(inputs);
     });
@@ -947,23 +947,36 @@ pub(crate) fn walks_through(plan: &Plan, root: Code, code: Code) -> bool {
 }
 
 pub(crate) fn access(plan: &Plan, code: Code, wanted: Opcode) -> BTreeSet<u32> {
-    let key = (code.offset, code.len);
-    let cache = &plan.facts.slot_reads;
-    if wanted == Opcode::LoadSlot {
-        if let Some(slots) = cache.borrow().get(&key) {
-            return slots.clone();
-        }
+    let cache = (wanted == Opcode::LoadSlot).then(|| plan.facts.slot_reads.borrow_mut());
+    if let Some(slots) = cache.as_ref().and_then(|map| map.get(&code)) {
+        return slots.clone();
     }
     let mut ids = BTreeSet::new();
-    let mut indirect = false;
-    visit(plan, vec![code], |ops, work| {
-        indirect |= !work.is_empty();
+    let mut shared = None;
+    visit_bodies(plan, vec![code], |body, ops, inputs, work| {
+        if body != code {
+            if let Some(slots) = cache.as_ref().and_then(|map| map.get(&body)) {
+                ids.extend(slots);
+                return;
+            }
+        }
         for i in ops.iter().filter(|i| i.op == wanted) {
             ids.insert(i.args[0] as u32);
         }
+        // A binding that reads only one input and no slots of its own
+        // tells us exactly which slots that input reads, too.
+        if body == code && ids.is_empty() {
+            if let [input] = inputs {
+                shared = Some(*input);
+            }
+        }
+        work.extend_from_slice(inputs);
     });
-    if wanted == Opcode::LoadSlot && indirect {
-        cache.borrow_mut().insert(key, ids.clone());
+    if let Some(mut cache) = cache {
+        if let Some(input) = shared {
+            cache.entry(input).or_insert_with(|| ids.clone());
+        }
+        cache.insert(code, ids.clone());
     }
     ids
 }
@@ -1194,7 +1207,7 @@ fn changes_regions(plan: &Plan) -> bool {
         .map(|(code, _)| code)
         .collect();
     let mut changes = false;
-    visit_bodies(plan, roots, |ops, _, pending| {
+    visit_bodies(plan, roots, |_, ops, _, pending| {
         changes = ops.iter().any(|op| {
             let id = op.args[0] as u32;
             if op.op == Opcode::LoadDerive {
@@ -1363,3 +1376,32 @@ pub(crate) fn reads_changing_state(plan: &Plan, code: Code) -> bool {
 #[cfg(test)]
 #[path = "../tests/support/standalone-generated.rs"]
 mod generated;
+
+#[test]
+fn a_shared_expression_supplies_only_its_own_slot_reads() {
+    let raw = contract::compile(
+        r#"component App
+  state price = 2
+  state fee = 3
+  derive taxed = price * 2
+  derive total = taxed + fee
+  derive formatted = `${taxed}`
+  view
+    text formatted
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let slots = |id: usize| access(&plan, raw.derives[id].body, Opcode::LoadSlot);
+    assert_eq!(slots(1), BTreeSet::from([0, 1]));
+    assert_eq!(slots(2), BTreeSet::from([0]));
+    assert!(plan
+        .facts
+        .slot_reads
+        .borrow()
+        .contains_key(&raw.derives[0].body));
+    assert_eq!(
+        access(&plan, raw.derives[1].body, Opcode::LoadDerive),
+        BTreeSet::from([0])
+    );
+}
