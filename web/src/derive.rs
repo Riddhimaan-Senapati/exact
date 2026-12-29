@@ -574,7 +574,25 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let deps = inputs(plan, d.body, &declared)?;
+                if plan.facts.release_single_session
+                    && !plan.facts.tx_split
+                    && d.owner.is_none()
+                    && !d.unsettled
+                    && !thunk
+                    && !effects(plan, d.body).frames
+                    && !effects(plan, d.body).local_slot
+                {
+                    // Calls in the version vector also enroll dependencies in the
+                    // current scope. Calls in the body run only on a cache miss.
+                    let reads = deps
+                        .iter()
+                        .filter(|s| s.contains('('))
+                        .map(|s| format!("{s};"))
+                        .collect();
+                    plan.facts.root_inputs.borrow_mut().insert(id, reads);
+                }
+                crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
@@ -597,6 +615,54 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
     Ok(())
+}
+
+/// Only the synchronous view sees stable root values. A row that reads a
+/// shared value must own its dependencies even when a different row read it first.
+pub(crate) fn emit(plan: &Plan, view: &str, scoped: bool, out: &mut String) -> bool {
+    use std::fmt::Write;
+    let inputs = plan.facts.root_inputs.borrow();
+    let mut counts = vec![0usize; plan.derives.len()];
+    if scoped
+        && !inputs.is_empty()
+        && !plan.facts.test_hooks
+        && !plan.facts.development
+        && !crate::expr::Helper::ListSteps.needed(plan)
+    {
+        // As in define_used, text in a quoted string can only keep extra code.
+        for part in view.split("('')") {
+            if let Some(n) = part
+                .rsplit_once('d')
+                .and_then(|(_, id)| id.parse::<usize>().ok())
+                .and_then(|id| counts.get_mut(id))
+            {
+                *n += 1;
+            }
+        }
+    }
+    let mut shared = false;
+    for (&id, body) in plan.facts.derive_functions.borrow().iter() {
+        if let Some(calls) = inputs.get(&id).filter(|_| counts[id as usize] >= 64) {
+            if !shared {
+                out.push_str(include_str!("root-reads.js"));
+                shared = true;
+            }
+            let extra = optional(!calls.is_empty(), || format!(",()=>{{{calls}}}"));
+            write!(
+                out,
+                "function d{id}(){{return $readRoot({id},$d{id}{extra})}}"
+            )
+            .unwrap();
+            out.push_str(&body.replacen("function d", "function $d", 1));
+        } else {
+            out.push_str(body);
+        }
+    }
+    shared
+}
+
+pub(crate) fn shared_view(view: &str) -> String {
+    format!("{{const prior=$roots;$roots=new Map();try{view}finally{{$roots=prior}}}}")
 }
 
 // A trusted browser source runs after commit. Its prior reply may feed a

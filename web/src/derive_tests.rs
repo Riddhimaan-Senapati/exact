@@ -842,3 +842,57 @@ try {{
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn repeated_view_reads_enroll_the_inputs_in_each_scope() {
+    let compiled = contract::compile(
+        r#"component App:
+  state visible = false
+  derive off = !visible
+  derive label = !off
+  action toggle:
+    visible = !visible
+  view:
+    button "Change" press=toggle
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    let text = "d0('');d1('');".repeat(64);
+    let mut defs = String::new();
+    assert!(emit(&plan, &text, true, &mut defs));
+    let view = shared_view(
+        r#"{
+      for (const scope of [new Set(), new Set()]) {
+        routeSeen=scope;
+        if (d1('')!==s0 || d1('')!==s0) throw Error('value');
+        if (!scope.has('d|0|') || !scope.has('d|1|')) throw Error('owner');
+      }
+      if (fail) throw 1;
+    }"#,
+    );
+    let script = format!(
+        r#"{}{}{}
+let routeSeen=new Set(), s0=false, lookups=0;
+function scopeUse(kind, id){{routeSeen.add(kind+'|'+id)}}
+const get=deriveCache.get.bind(deriveCache);
+deriveCache.get=id=>{{lookups++;return get(id)}};
+const view=fail=>{view};
+try{{view(true)}}catch(error){{if(error!==1)throw error}}
+if ($roots || lookups!==2)throw Error('refusal');
+s0=true;
+view(false);
+if ($roots || lookups!==4)throw Error('change');
+s0=false;
+if(d1('')!==false)throw Error('outside');
+"#,
+        crate::bindings::EQUALITY,
+        runtime(true, false, false),
+        defs
+    );
+    crate::tests::run_js(&script);
+    assert!(!execute(&script.replace("replay?.();", "")));
+}

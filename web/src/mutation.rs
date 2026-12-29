@@ -843,14 +843,11 @@ pub(crate) fn script(
             events::replace_once(&runtime, "/*turn.equality*/", pick(!has_derives, equality))?;
     }
     let mut definitions = String::new();
+    let mut share_roots = false;
     if has_derives {
         definitions.push_str(equality);
         definitions.push_str(&crate::derive::for_page(plan, scoped, journal, root_only));
-        plan.facts
-            .derive_functions
-            .borrow()
-            .values()
-            .for_each(|b| definitions.push_str(b));
+        share_roots = crate::derive::emit(plan, &view_functions, scoped, &mut definitions);
     }
     crate::webmcp::turn(plan, &mut runtime)?;
     js.push_str(&crate::control_emission::compact(&runtime));
@@ -1059,6 +1056,9 @@ pub(crate) fn script(
             routed,
             (&instance_slots, paths),
         )?;
+        if share_roots {
+            view = crate::derive::shared_view(&view);
+        }
     }
     if cold_patch && plan.route_guards.is_empty() {
         js = crate::tx_opt::skip_cold_snapshot(plan, &js);
