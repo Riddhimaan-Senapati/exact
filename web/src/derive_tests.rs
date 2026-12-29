@@ -120,7 +120,8 @@ fn root_hits_reuse_inputs_but_still_check_both_values_and_register_the_reader() 
 "#,
     )
     .unwrap();
-    let plan = Plan::new(&compiled);
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
     plan.facts.joined.set(true).unwrap();
     plan.facts.derive_cache.set(true);
     let read = call(&plan, 0, &Scope::default()).unwrap();

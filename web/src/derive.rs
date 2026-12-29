@@ -520,9 +520,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     }
                 }
                 let reads = inputs(plan, d.body, &declared)?;
-                // Rows can read a root value many times. Keep list producers on
-                // the smaller generic path and share one evaluator for row reads.
+                // Many rows can share a root evaluator. Small pages and list
+                // producers rarely amortize the extra helper.
                 if d.owner.is_none()
+                    && crate::tx_opt::fast_scopes(plan)
                     && plan.type_(d.ty).kind != exact_plan::TypeKind::List
                     && matches!(reads.len(), 1 | 2)
                     && !plan.facts.tx_split
