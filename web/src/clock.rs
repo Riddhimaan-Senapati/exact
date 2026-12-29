@@ -146,15 +146,36 @@ pub(crate) fn wire(
         .skip(root)
         .any(|t| reads(plan, plan.action(t.action).body));
     let frames = plan.timers.iter().any(|t| t.frame);
-    for t in plan.timers.iter().take(root) {
-        let body = plan.action(t.action).body;
-        let timer_clock = reads(plan, body);
-        reads_clock |= timer_clock;
-        let mut scope = Scope::default();
-        scope.timer_clock = timer_clock;
-        scope.action = Some(t.action);
+    // A root action can run on several deadlines. Frame callbacks use a different clock sample.
+    let mut tasks = std::collections::BTreeMap::new();
+    for (i, t) in plan.timers.iter().take(root).enumerate() {
+        tasks.entry((t.action, t.frame)).or_insert((i, 0)).1 += 1;
+    }
+    let mut shared = String::new();
+    for (i, t) in plan.timers.iter().take(root).enumerate() {
+        let (first, count) = tasks[&(t.action, t.frame)];
+        let mut callback = format!("$t{first}");
+        if i == first {
+            let body = plan.action(t.action).body;
+            let timer_clock = reads(plan, body);
+            reads_clock |= timer_clock;
+            let mut scope = Scope::default();
+            scope.timer_clock = timer_clock;
+            scope.action = Some(t.action);
+            let action = format!(
+                "({})=>{{{}{}}}",
+                crate::window_mode::argument(plan),
+                action_sample(plan, timer_clock, t.frame),
+                crate::expr::lower(plan, body, &scope)?
+            );
+            if count == 1 {
+                callback = action;
+            } else {
+                shared.push_str(&format!("{callback}={action},"));
+            }
+        }
         rows.push(format!(
-            "{{d:{},{}k:null,at:Infinity,f:({})=>{{{}{}}}}}",
+            "{{d:{},{}k:null,at:Infinity,f:{callback}}}",
             if t.frame {
                 "Infinity".into()
             } else {
@@ -167,9 +188,6 @@ pub(crate) fn wire(
             } else {
                 "repeat:true,"
             },
-            crate::window_mode::argument(plan),
-            action_sample(plan, timer_clock, t.frame),
-            crate::expr::lower(plan, body, &scope)?
         ));
         let gate = resource::expr(plan, t.gate)?;
         keys.push(if t.keyed {
@@ -325,7 +343,7 @@ pub(crate) fn wire(
     });
     let bridge = optional(handoff, || format!("const clockKeys=()=>{keys};"));
     Ok(format!(
-        "const T=[{}];{helper}{origin}{bridge}{runtime}",
+        "const {shared}T=[{}];{helper}{origin}{bridge}{runtime}",
         rows.join(",")
     ))
 }

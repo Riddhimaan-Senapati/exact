@@ -37,3 +37,47 @@ fn seeded_clock_hooks_refuse_missing_and_duplicate_anchors() {
         }
     }
 }
+
+#[test]
+fn repeated_tasks_share_an_action_but_keep_their_clock_and_deadline() {
+    let compiled = contract::compile(
+        r#"component App:
+  state at = 0
+  action stamp:
+    at = performanceNow()
+  task soon mount:
+    after(50, stamp)
+  task late mount:
+    after(150, stamp)
+  task animate mount:
+    every(frame, stamp)
+  view:
+    text at.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let hooks =
+        "function arm(){/*clock.prepare*//*clock.release*/}function close(){/*clock.retire*/}";
+    let runtime = wire(&plan, hooks.into(), false, false, false).unwrap();
+    crate::tests::run_js(&format!(
+        r#"
+const document={{addEventListener(){{}}}},r={{isConnected:true}},hidden=false;
+let now=10;
+globalThis.exactClock={{now:()=>now,set(){{}},clear(){{}}}};
+function requestAnimationFrame(){{return 1}}
+{runtime}
+arm();
+if(T[0].f!==T[1].f)throw Error("duplicate action");
+if(T[0].at!==60 || T[1].at!==160)throw Error("deadline");
+const stamps=[],write=(_,v)=>stamps.push(v),finite=v=>v;
+now=60;
+T[0].f();
+frameNow=80;
+now=160;
+T[1].f();
+T[2].f();
+if(stamps.join()!=='50,150,70')throw Error(stamps.join());
+"#
+    ));
+}
