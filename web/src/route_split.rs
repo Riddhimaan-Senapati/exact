@@ -804,24 +804,24 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
             let list = format!(
                 "[data-route-list][data-route-min=\"{min_w}\"][data-route-top=false]{sheet_not}"
             );
-            let mut rule = format!(
+            let rule = format!(
                 "@container exact-split (width<{min_w}px){{{list}{{{LIST_COVER}}}{}}}",
                 cover(&list)
             );
-            // Keep the detail's box through a patch only while its columns fit.
-            // Widening it mid-patch can clamp the scroll position of a child.
-            if resizable {
-                rule.push_str(&format!(
-                    "@container exact-split (min-width:{min_w}px){{[data-route-split-detail=\"{min_w}\"]{{\
-position:absolute!important;box-sizing:border-box!important;min-inline-size:0!important;max-inline-size:none!important;\
-inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!important;inline-size:auto!important}}}}"
-                ));
-            }
             if embed {
                 style.push_str(&rule);
             } else {
                 style.push_str(&format!(
                     "@media not (horizontal-viewport-segments:2){{{rule}}}"
+                ));
+            }
+            // The runtime marks a measured detail only on a single segment.
+            // Browsers without viewport segments reject even a negated query.
+            if resizable {
+                style.push_str(&format!(
+                    "@container exact-split (min-width:{min_w}px){{[data-route-split-detail=\"{min_w}\"]{{\
+position:absolute!important;box-sizing:border-box!important;min-inline-size:0!important;max-inline-size:none!important;\
+inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!important;inline-size:auto!important}}}}"
                 ));
             }
         }

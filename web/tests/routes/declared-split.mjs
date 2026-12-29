@@ -696,6 +696,20 @@ export function declaredSplitTests({ test, afterAll }) {
     });
   }
 
+  regressionTest('empty-tabs', 900, 'keeps the resized detail in place in an inactive tab', async (page, url, errors) => {
+    await page.goto(url.href);
+    await press(page, 'Open');
+    await page.getByRole('separator').press('End');
+    const detail = page.locator('#panel-one > [data-route-split-detail]');
+    const box = () => detail.evaluate(node => [node.offsetLeft, node.offsetWidth]);
+    assert.deepEqual(await box(), [400, 240]);
+    await press(page, 'Two');
+    await frames(page);
+    assert.equal(new URL(page.url()).pathname, '/two');
+    assert.deepEqual(await box(), [400, 240]);
+    assert.deepEqual(errors, []);
+  }, engines);
+
   for (const variant of ['empty-tabs', 'authored-tabs']) {
     regressionTest(variant, 900, `resizes the active tab's split (${variant})`, async (page, url, errors) => {
       await page.goto(url.href);
