@@ -947,3 +947,21 @@ component Dot(name: string, tone: string):
     ];
     assert_eq!(found, expected);
 }
+
+#[test]
+fn local_version_runs_keep_gaps_and_collapse_repeated_reads() {
+    let mut values = BTreeSet::new();
+    instance_versions(&mut values, (0..511).collect());
+    assert_eq!(values.len(), 511);
+    values.clear();
+    let slots = (3..11).rev().chain([13, 8, 9]).chain(15..518).collect();
+    instance_versions(&mut values, slots);
+    assert_eq!(
+        Vec::from_iter(values),
+        [
+            "bindingVersions.slice(15,518)",
+            "bindingVersions.slice(3,11)",
+            "bindingVersions[13]"
+        ]
+    );
+}

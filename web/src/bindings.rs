@@ -499,6 +499,23 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
+// The cache compares nested arrays by value. Copy a run as one input and keep
+// gaps out of the read set. Membership readers need their individual slots.
+fn instance_versions(values: &mut BTreeSet<String>, mut slots: Vec<usize>) {
+    slots.sort_unstable();
+    slots.dedup();
+    // A nested array costs more than a short list of direct reads.
+    for run in slots.chunk_by(|a, b| *b == *a + 1) {
+        if slots.len() < 512 || run.len() < 8 {
+            values.extend(run.iter().map(|i| format!("bindingVersions[{i}]")));
+        } else {
+            let start = run[0];
+            let end = start + run.len();
+            values.insert(format!("bindingVersions.slice({start},{end})"));
+        }
+    }
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -506,6 +523,7 @@ fn version_inputs(
     kind: Version,
     navigation: bool,
 ) -> Result<VersionInputs, String> {
+    let mut versions = Vec::new();
     let mut values = BTreeSet::new();
     if kind == Version::Full && plan.facts.replies.reads_live_markdown(&codes) {
         values.insert("!!liveReader".to_owned());
@@ -560,6 +578,10 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
+                        if kind == Version::Full {
+                            versions.push(index);
+                            continue;
+                        }
                         format!("bindingVersions[{index}]")
                     } else {
                         format!("s{index}")
@@ -573,6 +595,7 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    instance_versions(&mut values, versions);
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller
         // only through its parameters.
