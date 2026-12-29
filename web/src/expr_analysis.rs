@@ -257,7 +257,7 @@ impl Scope {
             _ => (None, None, false),
         };
         self.root_text = false;
-        self.frames.push((value, index, failure, Some(id.0)));
+        std::rc::Rc::make_mut(&mut self.frames).push((value, index, failure, Some(id.0)));
         self
     }
 

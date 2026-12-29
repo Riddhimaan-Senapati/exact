@@ -32,11 +32,14 @@ impl Scope {
         debug_assert_eq!(self.shift, 0);
         let mut inner = self.clone();
         inner.root_text = false;
-        inner.frames.push((value, index, failure, None));
+        std::rc::Rc::make_mut(&mut inner.frames).push((value, index, failure, None));
         inner
     }
     pub fn in_region(mut self, region: u32) -> Self {
-        self.frames.last_mut().expect("a region adds a frame").3 = Some(region);
+        std::rc::Rc::make_mut(&mut self.frames)
+            .last_mut()
+            .expect("a region adds a frame")
+            .3 = Some(region);
         self
     }
     pub(crate) fn owner(&self, plan: &Plan, owner: Option<exact_plan::ArmsId>) -> Checked<Self> {
@@ -96,4 +99,16 @@ impl Scope {
     pub(super) fn frame(&self, depth: u64) -> Option<&Frame> {
         self.visible_frames().iter().rev().nth(depth as usize)
     }
+}
+
+#[test]
+fn copying_a_scope_shares_frames_until_one_changes_region() {
+    let row = Scope::default()
+        .with(Some("row".into()), None, false)
+        .in_region(1);
+    let copy = row.clone();
+    assert!(std::ptr::eq(row.visible_frames(), copy.visible_frames()));
+    let sibling = copy.in_region(2);
+    assert_eq!(row.frame_region(0), Some(exact_plan::RegionsId(1)));
+    assert_eq!(sibling.frame_region(0), Some(exact_plan::RegionsId(2)));
 }

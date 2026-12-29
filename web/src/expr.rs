@@ -141,7 +141,8 @@ pub(crate) struct Scope {
     pub(crate) component_def_has_actions: bool,
     pub(crate) component_def_has_slot: bool,
     pub(crate) enclosing_kept: Option<String>,
-    frames: Vec<Frame>,
+    // Resolving a derive changes the visible prefix, leaving all frame names intact.
+    frames: std::rc::Rc<Vec<Frame>>,
     // The innermost frames still exist where an owner's expression runs.
     shift: u32,
 }
