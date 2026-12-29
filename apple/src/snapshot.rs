@@ -159,9 +159,9 @@ impl Held {
         }
     }
 
-    // Use the cache up to its capacity. Controls in adjacent rows often
-    // share a container, even when all their immediate parents differ.
-    // Beyond this fixed window the scene walks the remaining path iteratively.
+    // Controls in adjacent rows share ancestors. Checking native bar coverage
+    // can walk to the root, so look for a match across all eight slots.
+    // Otherwise keep two levels and let the iterative walk stop at an inert flag.
     fn inert_ancestor(&self, node: u32, depth: usize) -> bool {
         let slots = self.inert.get_or_init(Box::default);
         let slot = &slots[node as usize % slots.len()];
@@ -170,7 +170,7 @@ impl Held {
                 return value;
             }
         }
-        let value = if depth + 1 < slots.len() {
+        let value = if depth == 0 || (depth + 1 < slots.len() && self.scene.has_covered()) {
             self.scene
                 .inert_with_parent(node, |id| self.inert_ancestor(id, depth + 1))
         } else {
