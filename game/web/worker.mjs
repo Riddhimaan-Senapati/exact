@@ -32,13 +32,23 @@ const publish = () => {
 };
 const levels = BRIDGE && new Set();
 let chain = Promise.resolve();
+/* HALF */
+const halfPrecision = device => {
+  if (!device.features?.has('shader-f16')) return;
+  const create = device.createShaderModule.bind(device);
+  device.createShaderModule = desc => {
+    const code = desc.code.replace(/\/\/.*|\/\*[\s\S]*?\*\/|^([ \t]*)alias shading = f32;/gm, (text, indent) => indent === undefined ? text : indent + 'alias shading = f16;');
+    return create(code === desc.code ? desc : { ...desc, code: 'enable f16; ' + code });
+  };
+};
+/* HALF_END */
 const ask = async (allowFallback, foundAdapter) => {
   current();
   if (!navigator.gpu) throw Error('WebGPU unavailable; fix: enable WebGPU in a secure browser');
   const adapter = foundAdapter ?? await navigator.gpu.requestAdapter(); current();
   if (!adapter || (adapter.info.isFallbackAdapter && !allowFallback)) throw Object.assign(Error('hardware adapter required; fix: enable hardware WebGPU or explicitly allow fallback'), { adapter });
-  const desc = webGpuDeviceDescriptor(adapter, ['texture-compression-astc', 'texture-compression-bc', 'indirect-first-instance', ...(computeCommands ? ['texture-formats-tier1'] : []), ...(gpuTimestamps ? ['timestamp-query'] : [])]);
-  const found = await adapter.requestDevice(desc); if (stopped) found.destroy(); current(); raw = found; return found;
+  const desc = webGpuDeviceDescriptor(adapter, ['texture-compression-astc', 'texture-compression-bc', 'indirect-first-instance', /* HALF */ 'shader-f16', /* HALF_END */ ...(computeCommands ? ['texture-formats-tier1'] : []), ...(gpuTimestamps ? ['timestamp-query'] : [])]);
+  const found = await adapter.requestDevice(desc); /* HALF */ halfPrecision(found); /* HALF_END */ if (stopped) found.destroy(); current(); raw = found; return found;
 };
 let asked = ask(false), compiled = WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url), { signal: lifetime.signal }));
 asked.catch(() => {}); compiled.catch(() => {});
