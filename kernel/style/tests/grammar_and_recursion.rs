@@ -204,3 +204,18 @@ fn light_dark_is_named_in_any_case() {
         assert_eq!(ColorValue::parse_light_dark(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn a_theme_can_name_a_whole_colour_pair() {
+    use exact_kernel_style::{style::theme, Color};
+    let pair = "light-dark(#1234, #abc)";
+    let read = || ColorValue::parse_light_dark(pair);
+    assert_eq!(
+        read(),
+        Some(ColorValue::LightDark(Color(0x11223344), Color(0xaabbccff)))
+    );
+    let _scope = theme::declarations([(pair, "#fed", false)]);
+    let (value, names) = theme::recorded(read);
+    assert_eq!(value, Some(ColorValue::Fixed(Color(0xffeeddff))));
+    assert_eq!(names.as_slice(), &[Box::<str>::from(pair)]);
+}

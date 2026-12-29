@@ -932,6 +932,11 @@ impl ColorValue {
         }) {
             return value;
         }
+        // Only a colour function can contribute a wide or missing component.
+        // A theme can still name the entire pair, so resolve it first.
+        if light_dark_args(start.trim_end()).is_some_and(|inner| !inner.contains('(')) {
+            return Self::parse_pair(text);
+        }
         if let Some(role) = roles::role(text) {
             return Some(ColorValue::Role(role));
         }
