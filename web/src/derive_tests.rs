@@ -181,6 +181,58 @@ if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
 }
 
 #[test]
+fn a_nested_reader_tracks_the_outer_index_across_a_condition() {
+    let compiled = contract::compile(
+        r#"component App:
+  state groups = [2, 3]
+  view:
+    column:
+      for group, position in groups key=group:
+        let price = (group + position) / group
+        if group >= 0:
+          match groups.at(position):
+            some(extra):
+              for item, line in [1, 2] key=item:
+                let amount = item > 1 ? price + extra : 0
+                text `${line}: ${amount}`
+            none:
+              text "Missing"
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let scope = Scope::at_arm(&plan, plan.derives[1].owner);
+    let read = call(&plan, 1, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const $work={{derives:{{}}}};
+function check(item,line,extra,group,position,expected) {{
+    const k='row', items=[item,extra,group], indices=[line,undefined,position];
+    if ({read} !== expected) throw Error("stale amount");
+}}
+check(1,0,2,0,1,0);
+check(2,0,2,2,0,3);
+check(2,1,2,2,0,3);
+check(2,1,2,2,1,3.5);
+check(2,1,2,4,1,3.25);
+check(2,1,3,4,1,4.25);
+if ($work.derives[1]!==5) throw Error("unused line invalidated amount");
+try {{
+    check(2,1,3,0,1,0);
+    throw Error("expected division by zero");
+}} catch (error) {{
+    if (!error.message.includes("NonFiniteValue")) throw error;
+}}
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
+
+#[test]
 #[ignore = "hourly: field paths and conservative reads keep their outcomes"]
 fn field_paths_and_conservative_reads_keep_their_outcomes() {
     let plain = runtime(false, false, false);

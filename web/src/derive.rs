@@ -115,15 +115,24 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
 }
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
+    input_set(plan, code, scope, None)
+}
+
+fn input_set(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    owner: Option<exact_plan::ArmsId>,
+) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
-    let mut pending = vec![code];
+    let mut pending = vec![(code, owner)];
     let mut seen = BTreeSet::new();
-    while let Some(code) = pending.pop() {
-        if !seen.insert((code.offset, code.len)) {
+    while let Some((code, arm)) = pending.pop() {
+        if !seen.insert((code.offset, code.len, arm)) {
             continue;
         }
         let ops = instructions(plan.code(code))
@@ -132,6 +141,21 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         for (at, i) in ops.iter().enumerate() {
             let id = i.args[0] as u32;
             let value = match i.op {
+                Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound if owner.is_some() => {
+                    // The load counts from its declaration. Only value-bearing
+                    // frames occupy a position in the reader's arrays.
+                    let cut = plan
+                        .frame_cut(owner, arm)
+                        .ok_or("derive owner is outside its lexical scope")?;
+                    let at = scope.route_depth(u64::from(cut) + i.args[0]);
+                    let source = if i.op == Opcode::LoadIndex {
+                        "indices"
+                    } else {
+                        "items"
+                    };
+                    inputs.insert(format!("{source}[{at}]"));
+                    continue;
+                }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
                 Opcode::LoadSlot => scope.slot(
                     plan,
@@ -149,8 +173,8 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     format!("$p[{}]", id - start)
                 }
                 Opcode::LoadDerive => {
-                    let body = plan.derives[id as usize].body;
-                    if !effects(plan, body).nonliteral {
+                    let child = &plan.derives[id as usize];
+                    if !effects(plan, child.body).nonliteral {
                         continue;
                     }
                     if conditional
@@ -158,7 +182,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                         || lazy_input(plan, id)
                         || scope.component_def.is_some()
                     {
-                        pending.push(body);
+                        pending.push((child.body, owner.and(child.owner)));
                         continue;
                     }
                     call(plan, id, scope)?
@@ -171,8 +195,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
             inputs.insert(projected(&ops[at + 1..], value));
         }
     }
-    // A lexical frame is an explicit input, including a row and its index.
-    if !scope.flat {
+    if owner.is_none() && !scope.flat {
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
@@ -427,7 +450,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 body = "$input".into();
                 "[$input]".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let deps = input_set(plan, d.body, &declared, d.owner.filter(|_| joined))?;
+                crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.
