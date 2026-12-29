@@ -1145,7 +1145,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             .map(|v| v.filter(|value| !value.conforms(&self.plan, ty))),
                         decoded => decoded,
                     },
-                    None => exact_plan::Value::from_bytes(&bytes).map(Some),
+                    None => match session.held(target) {
+                        Some(held) => exact_plan::Value::from_bytes_reusing(&bytes, held),
+                        None => exact_plan::Value::from_bytes(&bytes),
+                    }
+                    .map(Some),
                 };
                 match decoded.transpose() {
                     None => Err(WorkFailure::page_limit()),
