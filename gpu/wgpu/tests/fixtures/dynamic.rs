@@ -118,11 +118,13 @@ pub fn frame() -> Frame {
             writes: vec![],
         }),
         SetComputePipeline(h(0)),
-        SetComputeBindGroupOffsets(0, h(0), vec![256]),
-        DispatchWorkgroups(1, 1, 1),
+        // The Vulkan validation layer checks a dynamic binding at its base offset.
+        // Use that slice first, so that the layer sees its barrier.
         SetComputeBindGroup(0, h(0)),
         DispatchWorkgroups(1, 1, 1),
         SetComputeBindGroupOffsets(0, h(0), vec![256]),
+        DispatchWorkgroups(1, 1, 1),
+        SetComputeBindGroup(0, h(0)),
         DispatchWorkgroups(1, 1, 1),
         EndComputePass,
         BeginRenderPass(PassDesc {
@@ -175,5 +177,5 @@ pub fn verify(replies: &[Reply]) {
             _ => None,
         })
         .unwrap();
-    assert_eq!(pixels.as_slice(), &[2, 0, 0, 255, 1, 0, 0, 255]);
+    assert_eq!(pixels.as_slice(), &[1, 0, 0, 255, 2, 0, 0, 255]);
 }

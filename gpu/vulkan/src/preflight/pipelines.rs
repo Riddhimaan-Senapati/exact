@@ -5,17 +5,29 @@ use crate::{convert as cv, *};
 use ash::vk;
 
 impl Preflight<'_> {
+    /// Refuses the storage formats that need `shaderStorageImageExtendedFormats`.
+    pub(super) fn writable(&self, format: Option<Format>) -> Result<(), String> {
+        if !self.cx.extended_storage && matches!(format, Some(Format::R8Unorm | Format::Rg16Float))
+        {
+            return Err("Vulkan shaderStorageImageExtendedFormats unavailable; fix: choose a wider storage format".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn texture(&self, d: &TextureDesc, levels: u32) -> Result<(), String> {
+        self.writable(
+            d.usage
+                .contains(TextureUsage::STORAGE_BINDING)
+                .then_some(d.format),
+        )?;
         check_transient_texture(d, levels, self.cx.profile.transient_attachments)?;
         let usage = cv::texture_usage(d, self.cx.platform().is_some());
         let format = cv::format(d.format);
-        let limits = self
-            .formats
-            .images
-            .get(&(format, usage, cv::image_type(d)))
-            .ok_or(
-                "Vulkan image format and usage unsupported; fix: choose another format or usage",
-            )?;
+        let limits = match cv::image_type(d) {
+            vk::ImageType::TYPE_2D => self.formats.images.get(&(format, usage)).copied(),
+            volume => self.cx.image_limits(format, usage, volume).ok(),
+        }
+        .ok_or("Vulkan image format and usage unsupported; fix: choose another format or usage")?;
         if d.size.width > limits.max_extent.width
             || d.size.height > limits.max_extent.height
             || levels > limits.max_mip_levels

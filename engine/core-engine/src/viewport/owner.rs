@@ -7,6 +7,7 @@ fn measurement(([edges, frame, content], phase): ([[f32; 4]; 3], u8)) -> ScrollM
     let rect = |[x, y, w, h]: [f32; 4]| SegmentRect::new(x, y, w, h);
     ScrollMeasurement {
         phase,
+        gutters: [0; 2],
         adjusted: insets(edges),
         frame: rect(frame),
         content: rect(content),
@@ -135,6 +136,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         exact_core_plan::SCROLL_METRICS && self.admitted.used().contains_key("stdlib.scrollMetrics")
     }
 
+    /// Whether an action can ask at any time what a scroller shows, so that the host reports
+    /// each movement.
+    pub(crate) fn reads_offsets(&self) -> bool {
+        self.reads_scroll_metrics() || self.reads_points()
+    }
+
+    /// Whether an action can ask what is under a point.
+    pub fn reads_points(&self) -> bool {
+        let used = self.admitted.used();
+        exact_core_plan::POINT_READS
+            && exact_core_plan::POINT_KEYS
+                .iter()
+                .any(|key| used.contains_key(*key))
+    }
+
     /// `scrollMetrics` can name any scroller when an action runs, so the host reports the
     /// insets of each, with the fields that a resource reads of the same one.
     #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
@@ -196,11 +212,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             None
         };
-        self.report_geometry(
+        #[cfg(target_os = "macos")]
+        let mut refused = false;
+        let verdict = self.report_geometry(
             revision,
             owner,
             exact_scene::flag::SCROLLS,
             |view, session, slot| {
+                #[cfg(not(target_os = "macos"))]
+                let resized = false;
+                #[cfg(target_os = "macos")]
+                let resized = {
+                    let gutters = sample.map_or([0; 2], |s| s.gutters);
+                    if session.scroll_gutters(slot) != gutters {
+                        if session.set_scroll_gutters(slot, gutters).is_err() {
+                            refused = true;
+                            return false;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
                 #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
                 {
                     // A scroller that left its window has no bars around it.
@@ -219,9 +252,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 #[cfg(all(exact_core_product, not(exact_scroll_metrics)))]
                 let _ = view;
-                DATA && session.set_scroll_geometry(slot, owner.generation, values)
+                (DATA && session.set_scroll_geometry(slot, owner.generation, values)) || resized
             },
-        )
+        );
+        #[cfg(target_os = "macos")]
+        if refused {
+            return Verdict::AppRefused;
+        }
+        verdict
     }
 
     fn report_geometry(

@@ -285,7 +285,8 @@ pub(crate) fn bind(enc: &Encoder, vertex: bool, slot: u8, b: &Bound, offsets: &[
             (Bound::Buffer(b, o, _), false) => {
                 enc.setFragmentBuffer_offset_atIndex(Some(b), o.resolve(offsets), s)
             }
-            (Bound::Heap(textures, ids), vertex) => {
+            (Bound::Heap(heap), vertex) => {
+                let Heap { textures, ids } = &**heap;
                 let stage = if vertex {
                     MTLRenderStages::Vertex
                 } else {

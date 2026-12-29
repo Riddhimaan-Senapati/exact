@@ -907,7 +907,15 @@ fn image_atomics_are_refused_before_creating_static_or_dynamic_layouts() {
     let caps = Capabilities::default();
     let mut metal = exact_gpu_metal::MetalDevice::new(caps).unwrap();
     let mut wgpu = pollster::block_on(exact_gpu_wgpu::WgpuDevice::new(caps)).unwrap();
-    for device in [&mut metal as &mut dyn Device, &mut wgpu] {
+    let metal = (
+        &mut metal as &mut dyn Device,
+        "image atomics require Vulkan",
+    );
+    let wgpu = (
+        &mut wgpu as &mut dyn Device,
+        "image atomics require native Vulkan; fix: keep the values in a storage buffer",
+    );
+    for (device, reason) in [metal, wgpu] {
         for (i, kind) in [
             BindingKind::StorageTextureAtomicR32Uint,
             BindingKind::StorageTextureAtomicR64Uint,
@@ -948,7 +956,7 @@ fn image_atomics_are_refused_before_creating_static_or_dynamic_layouts() {
                     if let Some(reply) = device.poll().into_iter().find(|r| r.submission == id) {
                         match reply.body {
                             ReplyBody::Refused(r) if i < 2 => {
-                                assert_eq!(r.reason, "image atomics require Vulkan")
+                                assert_eq!(r.reason, reason)
                             }
                             ReplyBody::Committed if i == 2 => {}
                             other => panic!("{kind:?}: {other:?}"),

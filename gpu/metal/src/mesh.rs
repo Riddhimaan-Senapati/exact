@@ -43,6 +43,19 @@ pub(super) struct Programs {
 
 impl Programs {
     #[cfg(target_os = "macos")]
+    pub fn unkeyed_draw(&self, vertex: &[u8]) -> Option<&'static MeshProgram> {
+        self.legacy.iter().find(|p| p.vertex.as_bytes() == vertex)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn unkeyed(legacy: &'static [MeshProgram]) -> Self {
+        Self {
+            legacy,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn draw(&self, key: ShaderKey, vertex: &[u8]) -> Option<&'static MeshProgram> {
         self.scoped
             .get(&key)
@@ -125,10 +138,7 @@ impl MetalDevice {
         if self.lost || !self.supports_mesh() || !valid(programs) {
             return false;
         }
-        self.mesh_programs = Programs {
-            legacy: programs,
-            ..Programs::default()
-        };
+        self.mesh_programs = Programs::unkeyed(programs);
         true
     }
 
