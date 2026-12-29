@@ -14,7 +14,9 @@ import UIKit
       if #available(iOS 17.4, *) { return isScrollAnimating }
       return false
     }
-    fileprivate var canRestoreReader: Bool { !isTracking && !readerIsMoving }
+    fileprivate var canRestoreReader: Bool {
+      !isTracking && !readerIsMoving && !isZooming && refreshControl?.isRefreshing != true
+    }
   }
 
   class ViewportScroll: ViewportScrollBase {
@@ -1083,7 +1085,10 @@ import UIKit
       guard prior.size.height == scroll.contentSize.height else { return }
       let live = ViewportScrollInsets.Position(scroll)
       let lost = prior.offset.y + prior.leading.y - live.offset.y - live.leading.y
-      if prior.bottom ? !live.bottom : lost > scroll.halfPixel {
+      // A resting row follows the new top edge. A reader farther down
+      // needs correction only when UIKit clamped away part of the page.
+      let displaced = prior.bottom ? !live.bottom : lost > scroll.halfPixel
+      if prior.top ? !live.top : displaced {
         restoreScrollOrigin(scroll, prior, rebase: true, keepingX: live.offset.x)
       }
     }
@@ -1248,7 +1253,10 @@ extension SessionView {
     #if DEVELOPMENT
       if changed { operationWork["viewport-updates", default: 0] += 1 }
     #endif
-    let response = sendViewportSample(self, session, size, font, sample, changed)
+    let corner = reportDisplayCorner(self, session)
+    guard corner >= 0 else { return sessionError() }
+    var response = sendViewportSample(self, session, size, font, sample, changed)
+    if corner > 0 && (response ?? 0) == 0 { response = corner }
     guard let result = response else { return nil }
     guard result >= 0 else { return sessionError() }
     let previous = viewport
@@ -1270,6 +1278,7 @@ extension SessionView {
 
 // Default zero-cost viewport sample hooks when `FoldHost.swift` is not linked (`P9`).
 // Plans that select fold/env/regions emit concrete `SessionView` overrides in `Links.swift`.
+private func reportDisplayCorner(_: some UIView, _: UnsafeMutableRawPointer) -> Int32 { 0 }
 private func prepareFoldHost(_: some UIView) {}
 private func sampleSheetPresenter(_: some UIView) {}
 private func settleWindowPlacement(_: some UIView, from _: CGSize) {}
