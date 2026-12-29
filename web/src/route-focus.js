@@ -1,4 +1,4 @@
-function routeArrive(visit){
+function routeArrive(visit/*list-focus{*/,field/*}else{*//*}list-focus*/){
   /*native-pop{*/entry/*}else{*/const entry/*}native-pop*/=historyEntry();
   requestAnimationFrame(()=>{
     const active=/*embed{*/r.getRootNode()/*}else{*/document/*}embed*/.activeElement;
@@ -9,7 +9,11 @@ function routeArrive(visit){
       el.focus({preventScroll:true});
       if(el.matches(':focus'))return;
     }
-    /*}else{*//*}arrival-autofocus*//*headings{*/const heading=pane?.querySelector(':scope>header :is(h1,h2,h3,h4,h5,h6,[role=heading])');
+    /*list-focus{*/if(field?.matches('[data-route-list] [autofocus]')&&routeVisible(field)){
+      field.focus({preventScroll:true});
+      if(field.matches(':focus'))return;
+    }
+    /*}else{*//*}list-focus*//*}else{*//*}arrival-autofocus*//*headings{*/const heading=pane?.querySelector(':scope>header :is(h1,h2,h3,h4,h5,h6,[role=heading])');
     /*}else{*//*}headings*/const node=/*headings{*/routeVisible(heading)?heading:/*}else{*//*}headings*/pane;
     if(routeVisible(node)){
       if(!node.hasAttribute('tabindex'))node.tabIndex=-1;

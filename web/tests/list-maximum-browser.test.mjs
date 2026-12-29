@@ -239,6 +239,52 @@ component App:
 
 const read = (page, id) => page.getByTestId(id).textContent();
 
+test('a detail route blocks focus in a covered list but keeps an active filter in a visible list', async () => {
+  const {result, out} = build('split-editor', `routes nav:
+  home "/" split width=280 minWidth=900:
+    detail "/detail"
+
+component App:
+  state edits = 0
+  state query = ""
+  action write(value: string):
+    query = value
+  action save:
+    edits = edits + 1
+  action show:
+    nav = push(nav, "/detail")
+  view:
+    main navigationKey=top(nav).id.toString() position="relative" min-height=380:
+      for entry in stack(nav) key=entry.id:
+        if entry.name == "home":
+          column navigationKey=entry.id.toString() position="absolute" inset=0:
+            input testId="filter" autofocus=true value=query input=write blur=save submit=show aria-label="Filter"
+        if entry.name == "detail":
+          column navigationKey=entry.id.toString() position="absolute" inset=0 testId="results":
+            text edits.toString() testId="edits"
+            if query == "edit":
+              input autofocus=true aria-label="Title" testId="editor"
+`, false, {'app.json': JSON.stringify({app: {id:'dev.exact.catalog', name:'Catalog'}, web_routes:{client_shell:true}})});
+  expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+  await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+    for (const [width, query, expected] of [[450, 'a', 'results'], [1200, 'edit', 'editor'], [1200, 'a', 'filter']]) {
+      await page.setViewportSize({width, height: 640});
+      await page.goto(url.href);
+      const field = page.getByLabel('Filter');
+      await field.fill(query);
+      await field.press('Enter');
+      await page.getByTestId('results').waitFor();
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      expect(await read(page, 'edits')).toBe('1');
+      expect(await page.getByTestId(expected).evaluate(node => node.matches(':focus'))).toBe(true);
+      if (expected === 'filter') {
+        await page.keyboard.type('bc');
+        expect(await field.inputValue()).toBe('abc');
+      }
+    }
+  }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out, path))) : undefined);
+}, 30000);
+
 registerPublications(build, visit, read, cli);
 registerPressRoles(publish, visit, build);
 registerChildLooks(publish, visit);

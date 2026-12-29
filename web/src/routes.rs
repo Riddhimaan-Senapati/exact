@@ -1079,12 +1079,10 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     source = select_template(&source, "overlay-scroll", overlay);
     let framed = plan.nodes.iter().any(|node| entry_frame(plan, &node));
     // A list beside its detail is not on top.
-    let headings = if split::selected(plan) {
-        "' :is(h1,h2,h3,h4,h5,h6,[role=heading]):not([data-route-top=false] *)'"
-    } else {
-        "' :is(h1,h2,h3,h4,h5,h6,[role=heading])'"
-    };
-    source = source.replace("/*headings*/", headings);
+    let columns = split::selected(plan);
+    let visible = pick(columns, ":not([data-route-top=false] *)");
+    let headings = format!("' :is(h1,h2,h3,h4,h5,h6,[role=heading]){visible}'");
+    source = source.replace("/*headings*/", &headings);
     let pane_frames = pane_frames(plan);
     let frame = choose(pane_frames, "data-route-pane", "data-route-frame");
     source = source.replace("/*frame*/", frame);
@@ -1110,7 +1108,13 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let native = ops.shorten || plan.facts.development || one_document(plan);
     let source = select_template(&source, "retry-receipt", native && after_history);
     let source = select_template(&source, "retry-stamp", after_history);
-    let source = select_template(&source, "field-blur", !blur.is_empty());
+    let shell = plan.facts.route_options.client_shell;
+    let autofocus = shell && crate::plan::has_prop(plan.view_bindings(), PropId::Autofocus);
+    let declared = !plan.route_splits.is_empty();
+    let field = !blur.is_empty();
+    let source = select_template(&source, "list-focus", declared && autofocus && field);
+    let source = select_template(&source, "arrival-autofocus", autofocus);
+    let source = select_template(&source, "field-blur", field);
     let source = select_template(&source, "tx-split", plan.facts.tx_split);
     let source = select_template(&source, "cold-continuation", crate::regions::eligible(plan));
     let source = select_template(&source, "continuation", options.has_continuation);
@@ -1131,9 +1135,6 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let bare = crate::tx_opt::no_resources(plan, plan.facts.development);
     let source = select_template(&source, "route-delivery", !options.deferred_local && !bare);
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
-    let autofocus = plan.facts.route_options.client_shell
-        && crate::plan::has_prop(plan.view_bindings(), PropId::Autofocus);
-    let source = select_template(&source, "arrival-autofocus", autofocus);
     let visit_params = parameterized || options.has_continuation;
     let source = select_template(&source, "path-params", parameterized);
     let source = select_template(&source, "visit-params", visit_params);
@@ -1153,8 +1154,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let drop = plan.facts.route_options.restored.as_deref();
     let restored = drop.is_some();
     let source = select_template(&source, "stays", asks || restored);
-    let asked = options.data_module && plan.facts.route_options.client_shell;
-    let source = select_template(&source, "asked", asked);
+    let source = select_template(&source, "asked", options.data_module && shell);
     let fresh = plan.facts.route_options.fresh.is_some();
     let source = select_template(&source, "fresh", fresh);
     let source = select_template(&source, "restored", restored);
@@ -1183,7 +1183,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     }
     let slots = crate::resource::slots(plan);
     let source = kept::session(plan, &source, plan.facts.development)?;
-    let source = select_template(&source, "split-push", !plan.route_splits.is_empty());
+    let source = select_template(&source, "split-push", declared);
     let source = select_template(&source, "mint-id", redo || ops.replace);
     let source = select_template(&source, "redo", redo);
     let source = select_template(&source, "saved-router", redo && ops.saved);
@@ -1216,19 +1216,14 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let arrival_overlay = [pick(overlay, OVERLAY), pick(embed, EMBED_MODAL)].concat();
     // A navigationSplit push moves focus into the detail. Adaptive columns
     // keep focus in an interactive list while its selected detail changes.
-    let covered = if plan.route_splits.is_empty() && split::bound(plan) {
-        ",[data-route-top=false]:not([data-route-width]),[data-route-top=false]:not([data-route-width]) *"
-    } else if !plan.route_splits.is_empty() {
-        ",[data-route-top=false]:not([data-route-list]),[data-route-top=false]:not([data-route-list]) *"
-    } else if split::selected(plan) {
-        ",[data-route-top=false],[data-route-top=false] *"
-    } else {
-        ""
-    };
+    let bound = pick(split::bound(plan), ":not([data-route-width])");
+    let except = choose(declared, ":not([data-route-list])", bound);
+    let inactive = format!("[data-route-top=false]{except}");
+    let covered = format!(",{inactive},{inactive} *");
     crate::bindings::hooks(
         &source,
         &[
-            ("/*arrival.cover*/", covered),
+            ("/*arrival.cover*/", pick(columns, &covered)),
             ("/*arrival.pane*/", &pane),
             ("/*arrival.overlay*/", &arrival_overlay),
             ("/*route.blur*/", &blur),
