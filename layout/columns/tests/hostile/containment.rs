@@ -511,6 +511,36 @@ fn a_child_after_a_forced_break_uses_the_new_column_start() {
 }
 
 #[test]
+fn end_padding_can_preserve_a_signed_margin_through_an_empty_child() {
+    for (count, before, padding, height, x, y) in
+        [(3, 20., 40., 54., 200, -6), (4, 30., 20., 25., 300, -15)]
+    {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut preceding = block(Some(before));
+        preceding.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(root), preceding);
+        let mut wrapper = block(None);
+        wrapper.margin[0] = LengthValue::Px(-15.);
+        wrapper.padding[2] = LengthValue::Px(padding);
+        let parent = tree.insert(Some(root), wrapper);
+        tree.insert(Some(parent), block(Some(0.)));
+        let mut last = block(Some(20.));
+        last.size_containment_mut();
+        last.margin[0] = LengthValue::Px(9.);
+        let node = tree.insert(Some(parent), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.to_f64(), height);
+        let width = 600 / i32::from(count);
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, x * 64, y * 64, width * 64, 20 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_percentage_margin_after_a_forced_break_uses_the_content_width() {
     for (border, padding) in [(0, 0), (0, 10), (10, 0), (10, 10)] {
         let mut tree = SimpleTree::default();

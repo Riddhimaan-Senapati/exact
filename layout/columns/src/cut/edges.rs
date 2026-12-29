@@ -330,9 +330,10 @@ impl FollowingMargin {
         }
         let end = self.height + self.full;
         let content = end - self.decoration;
-        // If the end edge alone spans both runs up to this point,
-        // it sets the floor without taking space from the margin.
-        if self.full > Z && previous + content <= self.decoration {
+        // An end edge spanning both runs sets the floor even for a
+        // negative margin. At a finite cut the preceding run can be
+        // a shorter continuation, so test a lifted box against that cut.
+        if previous + content <= self.decoration && (limit.is_none() || self.full > Z) {
             return keep;
         }
         if let Some(limit) = limit {
