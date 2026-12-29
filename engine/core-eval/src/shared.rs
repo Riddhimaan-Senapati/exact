@@ -4,18 +4,22 @@
 //! Fixed products with no eligible body link [`op::load_derive`] and omit the cache.
 use super::*;
 
-/// Only a body with its own call or callback warrants a lookup. Follow its
-/// inputs through lazy component arguments, which can refuse navigation.
-fn candidate(plan: &Plan, derive: u32) -> bool {
-    use exact_plan::bytecode::{input_instructions, instructions};
+/// Only a body with its own call or callback warrants a lookup.
+fn calling_body(plan: &Plan, derive: u32) -> Option<exact_plan::CodeSlice<'_>> {
     use Opcode::*;
-    let Option::Some(row) = plan.unsettled_body(derive) else {
+    let code = plan.code_at(plan.unsettled_body(derive)?.body);
+    let calls = exact_plan::bytecode::instructions(&code)
+        .any(|s| s.is_ok_and(|s| matches!(s.op, Call | Map | Filter)));
+    calls.then_some(code)
+}
+
+/// Follow inputs through lazy component arguments, which can refuse navigation.
+fn candidate(plan: &Plan, derive: u32) -> bool {
+    use exact_plan::bytecode::input_instructions;
+    use Opcode::*;
+    let Option::Some(code) = calling_body(plan, derive) else {
         return false;
     };
-    let code = plan.code_at(row.body);
-    if !instructions(&code).any(|s| s.is_ok_and(|s| matches!(s.op, Call | Map | Filter))) {
-        return false;
-    }
     let mut steps = input_instructions(plan, &code);
     steps.all(|step| {
         let Ok(step) = step else { return false };
@@ -41,18 +45,9 @@ fn repeatable(call: Stdlib) -> bool {
 
 /// A lone load in an ordinary binding cannot reuse its result. A load in
 /// a callback, an arm or another derive can run again at the same site.
-fn readers(plan: &Plan) -> Vec<Option<bool>> {
+fn readers(plan: &Plan, live: bool) -> Vec<Option<bool>> {
     use exact_plan::bytecode::instructions_of;
-    let mut loads = alloc::vec![0u8; plan.derives.len()];
-    plan.each_step_body(&mut |body| {
-        for step in instructions_of(plan.code_at(body)).flatten() {
-            if step.op == Opcode::LoadDerive {
-                if let Some(n) = loads.get_mut(step.args[0] as usize) {
-                    *n = n.saturating_add(1);
-                }
-            }
-        }
-    });
+    let mut needed = alloc::vec![1u8; plan.derives.len()];
     for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
         for id in node.bindings.iter() {
             let code = plan.code_at(plan.binding(id).expr);
@@ -61,23 +56,42 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
                 if matches!(step.op, Opcode::Map | Opcode::Filter) {
                     end = end.max(step.args[0] as usize);
                 } else if step.op == Opcode::LoadDerive && step.pc >= end {
-                    if let Some(n @ 1) = loads.get_mut(step.args[0] as usize) {
-                        *n = 0;
+                    if let Some(n) = needed.get_mut(step.args[0] as usize) {
+                        *n = 2;
                     }
                 }
             }
         }
     }
-    loads
+    // A running load is already one reader. Count the rest only if an
+    // ordinary binding could be the sole reader of a shareable derive.
+    if live
+        && !needed
+            .iter()
+            .enumerate()
+            .any(|(i, &n)| n == 2 && calling_body(plan, i as u32).is_some())
+    {
+        return alloc::vec![None; needed.len()];
+    }
+    plan.each_step_body(&mut |body| {
+        for step in instructions_of(plan.code_at(body)).flatten() {
+            if step.op == Opcode::LoadDerive {
+                if let Some(n) = needed.get_mut(step.args[0] as usize) {
+                    *n = n.saturating_sub(1);
+                }
+            }
+        }
+    });
+    needed
         .into_iter()
-        .map(|n| (n == 0).then_some(false))
+        .map(|n| (n != 0).then_some(false))
         .collect()
 }
 
 /// Whether a plan has a derive whose value readers can share.
 pub fn shares(plan: &Plan) -> bool {
     plan.derives.iter().any(|d| d.unsettled)
-        && readers(plan)
+        && readers(plan, false)
             .iter()
             .enumerate()
             .any(|(i, v)| v.is_none() && candidate(plan, i as u32))
@@ -105,7 +119,7 @@ mod cache {
         fn get(&self, plan: &Plan, derive: u32) -> bool {
             let mut found = self.0.borrow_mut();
             if found.is_empty() {
-                *found = readers(plan);
+                *found = readers(plan, true);
             }
             *found[derive as usize].get_or_insert_with(|| candidate(plan, derive))
         }
