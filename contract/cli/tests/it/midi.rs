@@ -143,3 +143,54 @@ fn sent_messages_answer_their_own_fields_only() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_test_finds_a_device_only_in_the_literal_grants_of_the_data_module() {
+    let app = crate::diagnostics::App::new("declared-device");
+    let source = "component App\n  view\n    text \"go\"\n";
+    let path = app.write("app.contract", source);
+    let declares = |device: &str| {
+        let (_, map) = contract::compile_path_source_mapped(&path, source).unwrap();
+        map.declares_device(device)
+    };
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"com.example.beat","name":"Beat"},"grants":["device.midi"]}"#,
+    );
+    assert!(!declares("midi"), "app.json grants no data code");
+
+    for (grants, midi) in [
+        ("'device.midi purpose.midi'", true),
+        ("`clock\ncrypto.random\ndevice.midi purpose.midi`", true),
+        ("'device.camera purpose.camera'", false),
+        ("'device.midi'", false),
+        (
+            "'device.midi purpose.midi\\ndevice.unknown purpose.midi'",
+            false,
+        ),
+        ("'device.midi ' + 'purpose.midi'", false),
+    ] {
+        app.write("app.ts", &format!("export const grants = {grants};\n"));
+        assert_eq!(declares("midi"), midi, "{grants}");
+        assert!(!declares("microphone"), "{grants}");
+    }
+
+    #[cfg(unix)]
+    {
+        app.write(
+            "shared.ts",
+            "export const grants = 'device.midi purpose.midi';\n",
+        );
+        std::fs::remove_file(app.0.join("app.ts")).unwrap();
+        std::os::unix::fs::symlink("shared.ts", app.0.join("app.ts")).unwrap();
+        assert!(declares("midi"), "a linked app.ts");
+    }
+
+    std::fs::remove_file(app.0.join("app.ts")).unwrap();
+    app.write("data/Cargo.toml", "[package]\nname = \"beat-data\"\n");
+    app.write(
+        "data/src/lib.rs",
+        "pub fn grants() -> &'static str {\n    \"device.midi purpose.midi\"\n}\n",
+    );
+    assert!(declares("midi"), "a Rust data module");
+}

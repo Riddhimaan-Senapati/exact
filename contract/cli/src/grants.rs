@@ -148,6 +148,7 @@ fn read_literals(path: &Path) -> Option<Vec<literals::Lit>> {
     literals::literals(&text, path.extension().is_some_and(|e| e == "ts"))
 }
 
+/// The data module's grants, if they are one string literal.
 fn literal_grants(root: &Path) -> Option<String> {
     let entry = root.join("app.ts");
     let (entry, typescript) = if entry.is_file() {
@@ -178,16 +179,11 @@ fn literal_grants(root: &Path) -> Option<String> {
 }
 
 impl crate::SourceMap {
-    /// Whether this app's literal data grants name the device for authored tests.
+    /// Whether the app's data module grants `device.<name>`, for a test that supplies the device.
+    /// A computed or malformed grant answers false, as does one only in `app.json`.
     pub fn declares_device(&self, name: &str) -> bool {
-        let root = self.compiled_app_root();
-        if ["app.ts", "data", "data/src", "data/src/lib.rs"]
-            .iter()
-            .any(|file| root.join(file).is_symlink())
-        {
-            return false;
-        }
-        literal_grants(root).is_some_and(|spec| exact_plan_analysis::device::granted(&spec, name))
+        literal_grants(self.compiled_app_root())
+            .is_some_and(|spec| exact_plan_analysis::device::granted(&spec, name))
     }
 }
 
