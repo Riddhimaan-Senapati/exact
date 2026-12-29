@@ -359,7 +359,7 @@ test('crossings cost one turn, two changed bindings, one DOM write and zero reta
 test('per-frame sampling, retained-row walking, duplicate turns and extra DOM writes exceed the same law',async()=>{
  const seeds=[
   s=>once(s,'function platformSample(first=false){platformFrame=null;','function platformSample(first=false){platformFrame=null;platformChanged();'),
-  s=>once(s,"const value=kept('viewport-list:'+id,key,inputs,compute)","const value=(bindingCache.delete(identity),kept('viewport-list:'+id,key,inputs,compute))"),
+  s=>once(s,'bindingEntry(name,key,inputs,compute,undefined,identity,current)','bindingEntry(name,key,inputs,compute,undefined,identity,undefined)'),
   s=>once(s,'return turn(()=>{});','const result=turn(()=>{});turn(()=>{});return result;'),
   s=>once(s,'node._text.data=value;','node._text.data=value;node._text.data=value;'),
   s=>once(s,'function viewportOld(parent){',"function viewportOld(parent){for(const ignored of parent.children||[])$work.domScans++;"),
