@@ -468,14 +468,26 @@ impl ValueBinding {
         let Some((id, inputs)) = self.cache else {
             return self.js;
         };
-        keep(
-            plan,
-            scope,
-            &format!("\"binding:{}\"", runtime_id(plan, id)),
-            inputs,
-            &self.js,
-            census,
-        )
+        let id = format!("\"binding:{}\"", runtime_id(plan, id));
+        // Joined rows often use different labels with the same long input list.
+        // Give them one lookup function, passing the original key and callback.
+        if scope.flat
+            && plan.facts.release_single_session
+            && inputs.len() >= 4
+            && !scope.root_text
+            && scope.uses_route_frames(plan)
+        {
+            let args = crate::shapes::environment(plan, scope).join(",");
+            let deps = crate::shapes::inputs(plan, scope, inputs);
+            let functions = &mut census.view_functions;
+            let lookup = functions.declare(
+                &format!("id,read,k,{args}"),
+                &format!("return kept(id,k,{deps},read)"),
+            );
+            let compute = functions.callback(plan, scope, &census.css_sheet, &self.js);
+            return format!("{lookup}({id},{compute},k,{args})");
+        }
+        keep(plan, scope, &id, inputs, &self.js, census)
     }
 }
 

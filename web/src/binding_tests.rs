@@ -1002,6 +1002,46 @@ if(css()===before || !css().includes('width:88px;'))throw Error(css());
 }
 
 #[test]
+fn flat_labels_share_a_lookup_with_separate_keys_and_values() {
+    let raw = contract::compile("component App:\n  view:\n    text \"Weather\"\n").unwrap();
+    let mut plan = Plan::new(&raw);
+    plan.facts.release_single_session = true;
+    plan.facts.joined.set(true).unwrap();
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut census = crate::census::Census::default();
+    let mut emit = |id, text: &str| {
+        let inputs = (0..4)
+            .map(|i| format!("resources[0].value?.[{i}]"))
+            .collect();
+        ValueBinding {
+            js: text.into(),
+            cache: Some((BindingsId(id), inputs)),
+        }
+        .emit(&plan, &scope, &mut census)
+    };
+    let first = emit(0, "items[0]");
+    let second = emit(1, "items[1]");
+    let lookups = census.view_functions.take();
+    let page = format!("{lookups}{first}{second}");
+    assert_eq!(page.matches("resources[0].value?.[0]").count(), 1, "{page}");
+    crate::tests::run_js(&format!(
+        r#"
+{lookups}
+const resources=[{{}}], k='a', items=['sun',2];
+function kept(id,key,inputs,compute){{
+  return [id,key,inputs.slice(0,-1).join(''),compute(null,key,inputs)].join('/');
+}}
+if({first}!=='binding:0/a//sun')throw Error('absent reply');
+resources[0].value=['a','b','c','d'];
+if({second}!=='binding:1/a/abcd/2')throw Error('other binding');
+resources[0].value=['a','b','c','f'];
+if({first}!=='binding:0/a/abcf/sun')throw Error('changed reply');
+"#
+    ));
+}
+
+#[test]
 fn only_computed_touch_callout_needs_a_runtime_binding() {
     let compiled = contract::compile(
         r#"component App:
