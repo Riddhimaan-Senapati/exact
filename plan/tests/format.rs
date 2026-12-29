@@ -496,10 +496,14 @@ fn the_assembler_resolves_forward_jumps() {
 
 #[test]
 fn control_flow_is_forward_only_and_instruction_aligned() {
-    for number in [false, true] {
+    // Place the number or the jump across a 32-byte block boundary.
+    for (pc, number) in [(0, false), (0, true), (24, true), (29, true), (58, true)] {
         let mut plan = sample();
         let mut asm = Asm::new();
         let end = asm.label();
+        for _ in 0..pc {
+            asm.simple(Opcode::Unit);
+        }
         asm.jump(end);
         if number {
             asm.number(1.0);
@@ -514,17 +518,17 @@ fn control_flow_is_forward_only_and_instruction_aligned() {
             len,
         };
 
-        // The optional number spans two bytes of the jump bitmap.
+        let operand = offset + pc + 1;
         for target in 0..=len + 1 {
-            plan.code.to_mut()[offset + 1..offset + 5].copy_from_slice(&target.to_le_bytes());
-            let expected = if target == 5 || target == len - 1 || target == len {
+            plan.code.to_mut()[operand..operand + 4].copy_from_slice(&target.to_le_bytes());
+            let expected = if target == pc as u32 + 5 || target == len - 1 || target == len {
                 Ok(())
             } else {
                 Err(PlanError::BadCode {
                     table: "slots",
                     row: 0,
                     field: "init",
-                    error: CodeError::BadJump { pc: 0, target },
+                    error: CodeError::BadJump { pc, target },
                 })
             };
             assert_eq!(plan.validate(), expected, "target {target}");

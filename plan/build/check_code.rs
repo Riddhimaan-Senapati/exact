@@ -70,43 +70,56 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
                     $kind::from_le_bytes(value.try_into().unwrap())
                 }};
             }
-            match b {
+            let mask = match b {
 "#,
     );
     // Emit only linked wire bytes. The schema gives each operand its
     // type and table, so the reader never dispatches on a table name.
     for op in opcodes {
-        // A mask covers up to three eight-byte operands, one keyed send
-        // and up to seven bits of alignment.
-        assert!(op.operands.len() <= 3);
         let _ = writeln!(w, "                {} => {{", op.wire_id);
+        let mut width = 0;
         for operand in &op.operands {
-            write_operand(w, op, parse_codec(operand));
+            let codec = parse_codec(operand);
+            width += super::codec_width(&codec);
+            write_operand(w, op, codec);
+        }
+        // The key can add one more blocked byte for the send that follows.
+        assert!(width < 32);
+        if width == 0 {
+            w.push_str("                    continue;\n");
+        } else {
+            let mask = (1u32 << width) - 1;
+            if op.name == "SendKey" {
+                let _ = writeln!(
+                    w,
+                    "                    if cfg!(exact_send_keys) {{ {}u32 }} else {{ {mask}u32 }}",
+                    2 * mask + 1
+                );
+            } else {
+                let _ = writeln!(w, "                    {mask}u32");
+            }
         }
         w.push_str("                }\n");
     }
     w.push_str(
         r#"                _ => return Err(CodeError::UnknownOpcode { pc, byte: b }),
-            }
-            // After the first jump, mark operand bytes in one write. A
-            // keyed send cannot be entered without its preceding key.
-            #[cfg(exact_send_keys)]
-            let end = at + usize::from(keyed.is_some());
-            #[cfg(not(exact_send_keys))]
-            let end = at;
-            let start = pc + 1;
-            if !blocked.is_empty() && end > start {
-                let byte = start / 8;
-                let mask = ((1u32 << (end - start)) - 1) << (start % 8);
-                let word: &mut [u8; 4] = (&mut blocked[byte..byte + 4]).try_into().unwrap();
-                *word = (u32::from_le_bytes(*word) | mask).to_le_bytes();
+            };
+            if !blocked.is_empty() {
+                // Each word covers 32 starts. Its upper half holds the
+                // rest of any operand spanning the next 32 bytes.
+                let start = pc + 1;
+                blocked[1 + start / 32] |= u64::from(mask) << (start % 32);
             }
         }
         if last != Opcode::Return as u8 { return Err(CodeError::NoReturn); }
         for &(pc, target) in jumps.iter() {
             let t = target as usize;
-            if t <= pc || t > bytes.len() || blocked[t / 8] & (1 << (t % 8)) != 0 {
-                return Err(CodeError::BadJump { pc, target });
+            let word = t / 32;
+            // Word zero is empty so the first block has a predecessor.
+            if target <= pc || t > bytes.len()
+                || (blocked[word + 1] | (blocked[word] >> 32)) & (1 << (t % 32)) != 0
+            {
+                return Err(CodeError::BadJump { pc: pc as usize, target });
             }
         }
 "#,
@@ -129,15 +142,15 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
             let mut n = 0;
             for i in (0..kept).chain(from..next) {
                 let (pc, target) = jumps[i];
-                if target as usize <= start { continue; }
-                if (target as usize) < end { return Err(CodeError::BadJump { pc, target }); }
+                if target <= start { continue; }
+                if target < end { return Err(CodeError::BadJump { pc: pc as usize, target }); }
                 jumps[n] = (pc, target);
                 n += 1;
             }
             kept = n;
             for &(pc, target) in &jumps[next..] {
                 if pc >= end { break; }
-                if target as usize > end { return Err(CodeError::BadJump { pc, target }); }
+                if target > end { return Err(CodeError::BadJump { pc: pc as usize, target }); }
             }
         }
 "#,
@@ -152,11 +165,11 @@ fn write_operand(w: &mut String, op: &Opcode, codec: Codec) {
         Codec::U16 => w.push_str("                    let _ = read!(u16);\n"),
         Codec::U32 if matches!(name, "Jump" | "JumpIfFalse" | "JumpIfNone" | "Map" | "Filter") => {
             w.push_str(r#"                    let target = read!(u32);
-                    if blocked.is_empty() { blocked.resize(bytes.len() / 8 + 4, 0); }
-                    jumps.push((pc, target));
+                    if blocked.is_empty() { blocked.resize(bytes.len() / 32 + 2, 0); }
+                    jumps.push((pc as u32, target));
 "#);
             if matches!(name, "Map" | "Filter") {
-                w.push_str("                    bodies.push((pc, target as usize));\n");
+                w.push_str("                    bodies.push((pc as u32, target));\n");
             }
         }
         Codec::U32 => w.push_str("                    let _ = read!(u32);\n"),

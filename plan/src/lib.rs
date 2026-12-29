@@ -221,11 +221,12 @@ pub mod generated {
     use alloc::{string::String, vec, vec::Vec};
     include!(concat!(env!("OUT_DIR"), "/format.rs"));
 
-    // A set bit marks a byte that a jump must not enter in this body.
+    // A set bit marks a byte that a jump must not enter. Positions
+    // within a body fit in u32 because Code.len is a u32.
     struct JumpChecks {
-        blocked: Vec<u8>,
-        jumps: Vec<(usize, u32)>,
-        bodies: Vec<(usize, usize)>,
+        blocked: Vec<u64>,
+        jumps: Vec<(u32, u32)>,
+        bodies: Vec<(u32, u32)>,
         validated: [u64; 512],
     }
 
