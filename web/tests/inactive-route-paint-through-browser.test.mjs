@@ -707,6 +707,48 @@ describe('web inactive-route paint-through refusal', () => {
       }
   }, 60000);
 
+  // `links` has no action, timer or guard. A page that reads its URL runs a session in a release too.
+  test('a page covers the one below it in an app that moves only by links', async () => {
+    const links = (root, render) => `routes nav:
+  home "/" Home render=${render}:
+    far "/far" Far render=${render}
+component App:
+  view:
+    ${root}:
+      outlet
+component Home:
+  view:
+    column testId="home":
+      link "Go" href=path("far") testId="go"
+component Far:
+  view:
+    column testId="far":
+      text "Far"
+`;
+    const look = `['home', 'far'].map(id => get(id) && [getComputedStyle(get(id)).visibility, !!get(id).closest('[inert]')].join())`;
+    const covered = ['hidden,true', 'visible,false'];
+    await Promise.all(['main', 'main navigationKey=top(nav).url'].map(async root => {
+      for (const mode of modes) {
+        const product = await publish('links', mode, links(root, 'client'));
+        await withPage(product, async ({evaluate}) => {
+          expect(await evaluate(look), `${root}/${mode}`).toEqual(['visible,false', null]);
+          await evaluate("get('go').click()");
+          await evaluate(frames);
+          expect(await evaluate(look), `${root}/${mode} link`).toEqual(covered);
+        }, frame);
+        const direct = {...product, html: readFileSync(join(product.out, 'far/index.html'), 'utf8')};
+        await withPage(direct, async ({evaluate}) =>
+          expect(await evaluate(look), `${root}/${mode} address`).toEqual(covered), {...frame, start: '/far'});
+      }
+      // Static documents need no script: each holds its own page alone.
+      const {out, html} = await publish('links', 'release', links(root, 'build'));
+      const far = readFileSync(join(out, 'far/index.html'), 'utf8');
+      expect(html + far, root).not.toContain('<script');
+      expect([html, far].map(text => ['home', 'far'].filter(id => text.includes(`data-testid="${id}"`))), root)
+        .toEqual([['home'], ['far']]);
+    }));
+  }, 60000);
+
   test('a page stays in place under a modal and is covered in its latest size', async () => {
     for (const mode of modes) {
       const product = await publish('under-modal', mode, underModal);

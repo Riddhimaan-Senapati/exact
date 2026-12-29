@@ -45,6 +45,18 @@ pub(crate) fn parse_exact_paths(manifest: &serde_json::Value) -> Result<bool, Bo
     }
 }
 
+/// Whether the routes' `render` alone makes a page run a session: a route that no build can write
+/// needs one, and a development page always has one. An unbuilt not-found route beside built
+/// routes is refused in both.
+pub(crate) fn runs(plan: &Plan) -> bool {
+    let built = |r: &RoutesRow| r.render == RenderPolicy::Build || is_static_pages_route(plan, r);
+    let mut unbuilt = plan.routes.iter().filter(|r| !built(r)).peekable();
+    match unbuilt.peek() {
+        None => plan.facts.development,
+        Some(_) => unbuilt.any(|r| !r.notfound),
+    }
+}
+
 /// True when `plan` has only literal / `pages="@static"` routes plus root scalar
 /// state (no resources, mutations, timers, or owned visit slots), so live routes
 /// can use the scalar route session even when `routes` has multiple root rows (`LLP 1235` D3).

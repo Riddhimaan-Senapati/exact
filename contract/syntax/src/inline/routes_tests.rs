@@ -237,3 +237,35 @@ component Search:
         expanded.visit_inputs
     );
 }
+
+/// An `outlet` keys its screens by visit, so a root key that names the top visit by another field
+/// becomes the visit's id. An id keeps its spelling, and screens with keys of their own keep the root's.
+#[test]
+fn a_root_key_names_the_visit_that_the_outlet_keys() {
+    use crate::Node;
+    // Whether the root's key is as written, and whether it is the visit's id.
+    let key = |root: &str, screen: &str| {
+        let source = format!(
+            "routes nav:\n  home \"/\" Home\ncomponent App:\n  view:\n    main navigationKey={root}:\n      outlet\n\
+             component Home:\n  view:\n    column{screen}:\n      text \"Home\"\n"
+        );
+        let file = crate::parse(&source).unwrap();
+        let written = &file.components[0].view;
+        let view = super::routes::expand_outlets(&file, written).unwrap();
+        let value = |nodes: &[Node]| match &nodes[0] {
+            Node::Element { attrs, .. } => attrs[0].value.clone(),
+            _ => panic!("the root is an element"),
+        };
+        let now = value(&view);
+        let id = matches!(&now, Expr::Template(parts, _) if matches!(parts.as_slice(),
+            [crate::TemplatePart::Expr(Expr::Member(top, field, _))]
+                if field == "id" && matches!(&**top, Expr::Call(name, ..) if name == "top")));
+        (now == value(written), id)
+    };
+    assert_eq!(key("top(nav).url", ""), (false, true));
+    assert_eq!(key("`page-${top(nav).name}`", ""), (false, true));
+    assert_eq!(key("`${top(nav).id}`", ""), (true, true));
+    assert_eq!(key("top(nav).id.toString()", ""), (true, false));
+    assert_eq!(key("\"home\"", ""), (true, false));
+    assert_eq!(key("top(nav).url", " navigationKey=\"/\""), (true, false));
+}

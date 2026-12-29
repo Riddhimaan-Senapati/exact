@@ -254,7 +254,9 @@ pub fn expand_outlets(file: &File, view: &[Node]) -> Option<Vec<Node>> {
     }
     let mut out = view.to_vec();
     if outlet {
-        return rewrite_nodes(&mut out, file, routes).then_some(out);
+        let expanded = rewrite_nodes(&mut out, file, routes);
+        key_root_by_visit(&mut out, file, routes);
+        return expanded.then_some(out);
     }
     let mut held = build_pending_outlet_node(routes, routes.span);
     let Node::When {
@@ -285,6 +287,35 @@ pub fn expand_outlets(file: &File, view: &[Node]) -> Option<Vec<Node>> {
         _ => return None,
     }
     Some(out)
+}
+
+/// An `outlet` keys its screens by their visits' ids. A root key that names the top visit by
+/// another field, such as its URL, would match none of them, so it becomes the id too. Screens that
+/// write their own keys keep the root's.
+fn key_root_by_visit(view: &mut [Node], file: &File, routes: &RoutesDecl) {
+    let written = |n: &Node| matches!(n, Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "navigationKey"));
+    if (file.components.iter().skip(1)).any(|c| Node::walk(&c.view).any(written)) {
+        return;
+    }
+    let Some(Node::Element { attrs, .. }) = view.first_mut() else {
+        return;
+    };
+    let Some(key) = attrs.iter_mut().find(|a| a.name == "navigationKey") else {
+        return;
+    };
+    let is_top = |e: &Expr| {
+        matches!(e, Expr::Call(name, args, _) if name == "top"
+            && matches!(args.as_slice(), [Expr::Ident(slot, _)] if *slot == routes.slot))
+    };
+    let top = key.value.walk().find_map(|e| match e {
+        Expr::Member(visit, _, _) if is_top(visit) => Some(visit.clone()),
+        _ => None,
+    });
+    let reads_id = (key.value.walk()).any(|e| matches!(e, Expr::Member(_, f, _) if f == "id"));
+    if let Some(top) = top.filter(|_| !reads_id) {
+        let id = Expr::Member(top, "id".into(), key.span);
+        key.value = Expr::Template(vec![TemplatePart::Expr(id)], key.span);
+    }
 }
 
 fn reads_route_hold(node: &Node) -> bool {
