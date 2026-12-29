@@ -493,6 +493,7 @@ selection_flags! {
             AccessibilityChecked, AccessibilityPressed, AccessibilitySelected,
         ]),
         button_spinner: true from exact_core_plan::button_spinner(plan),
+        section_disclosures: true from presentation::has_section_disclosures(plan),
         disclosures: true from selection::native_property(plan, &[AccessibilityExpanded]),
         vectors: true from selection::native(plan, "Svg"),
         template_icons: true from exact_apple_stamp::vectors::has_templates(plan),
@@ -606,6 +607,7 @@ selection_flags! {
             .any(|b| b.is_prop(PropId::DropAccept) && b.direct_text(plan).is_some_and(exact_core_plan::file_drop_filter)),
         local_drops: true derived(base.file_drops || selection::local_drops(plan)),
         module_launch: false,
+        rust_streams: false,
         picked_files: false,
         spring_links: true from selection::native_property(plan, &[PropId::Springload]),
         material: true [hint] => "macosHasMaterial" from exact_core_link::plan_uses_material(plan)
