@@ -448,7 +448,7 @@ pageAnswer(row,row.active,{value:['abc',2]});
 if(row.count!==2||row.cursor!==2)throw Error('exact bound');
 forced.add(0);
 pageGate(row,0);
-pageAnswer(row,row.active,{value:['12345',null]});
+pageAnswer(row,row.active,{value:['🛒x',null]});
 if(row.count!==1||row.hasMore)throw Error('new head budget');
 "#;
     let mut script = crate::derive::equality().to_owned();
@@ -457,6 +457,7 @@ if(row.count!==1||row.hasMore)throw Error('new head budget');
         ("prefix?.bytes??0", "0", "page budget"),
         ("prefix?.nodes??1", "1", "page budget"),
         ("measure(value,depth)", "measure(value,0)", "page budget"),
+        ("if(n>65535)i++;", "", "ValueTooLarge"),
     ] {
         let body = runtime.replacen(seed, replacement, 1);
         if !seed.is_empty() {

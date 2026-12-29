@@ -42,7 +42,8 @@ macro_rules! measure_value {
             "if(Array.isArray(v)){for(const part of v)measure(part,depth+1);return}",
             "if(typeof v!=='string')return;if(bytes+v.length>maxBytes)throw Error('ValueTooLarge');",
             "if(/^[\\x00-\\x7f]*$/.test(v))bytes+=v.length;",
-            "else for(const c of v){const n=c.codePointAt(0);bytes+=n<128?1:n<2048?2:n<65536?3:4;",
+            "else for(let i=0;i<v.length;i++){const n=v.codePointAt(i);if(n>65535)i++;",
+            "bytes+=n<128?1:n<2048?2:n<65536?3:4;",
             "if(bytes>maxBytes)throw Error('ValueTooLarge')}}"
         )
     };
