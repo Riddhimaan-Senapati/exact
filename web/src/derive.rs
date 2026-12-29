@@ -437,6 +437,61 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Sibling components can ask for the same calculation at different sites.
+/// Share the code, keeping the cache key and the refusal name of each caller.
+pub(crate) fn emit(plan: &Plan, js: &mut String) {
+    let functions = plan.facts.derive_functions.borrow();
+    if plan.facts.development
+        || !crate::routes::joined(plan)
+        || !crate::resource::guarded(plan, None)
+    {
+        functions.values().for_each(|f| js.push_str(f));
+        return;
+    }
+    let args = if crate::expr::indexed(plan) {
+        "k,items,indices"
+    } else {
+        "k,items"
+    };
+    let mut first = std::collections::HashMap::new();
+    let mut shared = BTreeMap::new();
+    for (&id, source) in functions.iter() {
+        let row = &plan.derives[id as usize];
+        if row.owner.is_none() || crate::expr::capture_thunk(plan, row) {
+            continue;
+        }
+        // Both ends are fixed by define and finish_derive. Compare the entire
+        // input vector and checked expression, including every literal.
+        let start = format!("function d{id}({args}){{const v=items[0];return derived({id},k,");
+        let Some(rest) = source.strip_prefix(&start) else {
+            continue;
+        };
+        let label = crate::resource::quote(plan.str(row.name));
+        let Some(body) = rest.strip_suffix(&format!(",{label}));}}")) else {
+            continue;
+        };
+        let leader = *first.entry(body).or_insert(id);
+        if id != leader {
+            shared.insert(leader, (leader, body));
+            shared.insert(id, (leader, body));
+        }
+    }
+    for (&id, source) in functions.iter() {
+        let Some(&(leader, body)) = shared.get(&id) else {
+            js.push_str(source);
+            continue;
+        };
+        let label = crate::resource::quote(plan.str(plan.derives[id as usize].name));
+        if id == leader {
+            js.push_str(&format!("function d{id}({args},$id={id},$label={label}){{const v=items[0];return derived($id,k,{body},$label));}}"));
+        } else {
+            js.push_str(&format!(
+                "function d{id}({args}){{return d{leader}({args},{id},{label})}}"
+            ));
+        }
+    }
+}
+
 // A trusted browser source runs after commit. Its prior reply may feed a
 // different read on the next turn. Only cut those edges if the full graph
 // cycles. Pending flags, joins, pages and derive edges still impose order.

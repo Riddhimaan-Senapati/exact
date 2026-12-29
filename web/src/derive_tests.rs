@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    emit(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -439,4 +434,54 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
+}
+
+#[test]
+fn shared_row_calculations_keep_their_cache_keys_and_refusal_names() {
+    let source = r#"component App:
+  state quantities = [2, 3]
+  view:
+    column:
+      for n in quantities key=n:
+        column:
+          Price(unit=8 / n)
+          Total(unit=8 / n)
+          Discount(unit=6 / n)
+component Price(unit: number):
+  view:
+    text unit.toString()
+component Total(unit: number):
+  view:
+    text unit.toString()
+component Discount(unit: number):
+  view:
+    text unit.toString()
+"#;
+    let mut compiled = contract::compile(source).unwrap();
+    for row in &mut compiled.derives {
+        row.unsettled = false;
+    }
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    for id in 0..3 {
+        define(&plan, id).unwrap();
+    }
+    let definitions = prelude(&plan);
+    assert_eq!(
+        definitions.matches("return derived(").count(),
+        2,
+        "{definitions}"
+    );
+    let cache = runtime(false, false, false);
+    let name = crate::resource::quote(plan.str(plan.derives[1].name));
+    crate::tests::run_js(&format!(
+        r#"
+{definitions}{cache}
+if(d0('a',[2])!==4||d1('a',[2])!==4||d2('a',[2])!==3)throw Error('row value');
+if(deriveCache.size!==3||d1('a',[4])!==2||d0('a',[2])!==4)throw Error('cache');
+try{{d1('a',[0]);throw Error('accepted')}}
+catch(e){{if(!e.message.includes({name}))throw e}}
+"#
+    ));
 }
