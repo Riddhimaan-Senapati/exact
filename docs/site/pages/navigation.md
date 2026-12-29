@@ -559,7 +559,9 @@ column toolbarPlacement="sidebar":
 
 The `tablist` itself can keep `sidebar-adaptable` on both iOS and macOS.
 
-The page can hide a link while the sidebar shows the groups. Give an element in the tab's page an `id`, and read the bar from there:
+The web, Android, Linux and Windows refuse `sidebar-adaptable`, so an app for them too writes `toolbarPlacement=(page.platform == "ios" || page.platform == "macos" ? "sidebar-adaptable" : "")`, with `page` from `exactPage()`. For a Mac that keeps the row in the page, leave `"macos"` out.
+
+A page can hide its own copy of these links while the sidebar shows the sections. Give an element in the tab's page an `id`, and read the bar from there:
 
 ```text
 type Bars = { tabBarPlacement: string?, isTabBarShowingSections: bool? }
@@ -573,12 +575,10 @@ component Library:
 ```
 
 - On iOS, `tabBarPlacement` is `"top"`, `"bottom"`, `"leading"`, `"trailing"` or `"sidebar"`. On macOS it is `"sidebar"` while the sidebar of the window shows the tabs.
-- `isTabBarShowingSections` is true while an iPad sidebar shows groups, also if a group is collapsed. For any other visible bar or sidebar it is false. A Mac sidebar has no groups.
+- `isTabBarShowingSections` is true while an iPad sidebar shows sections, also if a section is closed. For any other visible bar or sidebar it is false. A Mac sidebar has no sections.
 - Both are `none` before iOS 18, while the native bar or sidebar is hidden, and for an element outside the page of the selected tab. On macOS they are also `none` while the tabs stay in the page.
 
 The web, Android, Linux and Windows refuse these two fields. So do an iOS app with a `canvas` and a UIKit app of your own that embeds an Exact session. For an app that also runs on the other hosts, put this `Library` in `library.ios.contract` and one that always shows the link in `library.contract`, and [choose the file by platform](contract.md#use-another-file-on-one-platform).
-
-The web, Android, Linux and Windows refuse the word, so an app for them too writes `toolbarPlacement=(page.platform == "ios" || page.platform == "macos" ? "sidebar-adaptable" : "")`, with `page` from `exactPage()`. For a Mac that keeps the row in the page, leave `"macos"` out.
 
 [Recipe: tabs](../../@main/contract/reference/docs/recipes/tabs.md) has a tab bar that shrinks as the page scrolls.
 
