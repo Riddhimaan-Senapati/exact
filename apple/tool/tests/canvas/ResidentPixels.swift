@@ -1,5 +1,10 @@
 import UIKit
 
+#if CLOCK
+  /// The clock that the wake check lends to its session. It stands still between the steps.
+  nonisolated(unsafe) private var canvasClock = 1_000_000_000_000.0
+#endif
+
 final class ResidentCanvasPixels {
   private weak var host: SessionView?
   private let url: URL?
@@ -486,7 +491,7 @@ final class ResidentCanvasPixels {
       switch phase {
       case "mount":
         if CommandLine.arguments.contains("--check-same-deadline-canvas-wake") {
-          guard let session = host.session, exact_session_live_clock(session, { 1_000_000_000_000 })
+          guard let session = host.session, exact_session_live_clock(session, { canvasClock })
           else {
             return finish("the Canvas fixture could not lend its fixed clock")
           }
@@ -549,6 +554,8 @@ final class ResidentCanvasPixels {
         else {
           return finish("the Canvas replacement did not publish at the same deadline")
         }
+        // A timer runs only when the session's own clock has reached it.
+        canvasClock = due + 1
         savedWake()
         guard let after = turns(session) else {
           return finish("the Canvas session lost its turn record")
@@ -567,7 +574,7 @@ final class ResidentCanvasPixels {
           guard let token = host.wake.arm else {
             return finish("the replacement Canvas timer has no arm")
           }
-          host.wake.fire(host, token, now: due)
+          host.wake.fire(host, token, now: canvasClock)
           phase = "replacement-wake"
           wakeDeadline = hostNow() + 3_000
           published()

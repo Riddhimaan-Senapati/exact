@@ -1,4 +1,4 @@
-check = "cargo test -p exact-session-ios --test resident_canvas -- --ignored --nocapture --test-threads=1 --exact resident_canvas_presents_only_accepted_drawings release_canvas_presents_only_accepted_drawings one_canvas_changes_with_constant_listener_and_replay_work"
+check = "cargo test -p exact-session-ios --test resident_canvas -- --ignored --nocapture --test-threads=1 --exact resident_canvas_presents_only_accepted_drawings release_canvas_presents_only_accepted_drawings standalone_development_canvas_presents_only_accepted_drawings one_canvas_changes_with_constant_listener_and_replay_work"
 
 builds = "Builds selected Canvas archives and links simulator products from the staged app."
 

@@ -1942,3 +1942,4 @@
 {"command":"bun test game/dev/tests/api.test.mjs","seconds":0.058,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test game/script/tests/script.test.mjs game/script/tests/scene.test.mjs","seconds":1.59,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test --timeout 60000 game/script/tests/page-browser.test.mjs","seconds":5.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-session-ios --test resident_canvas -- --ignored --nocapture --test-threads=1 --exact resident_canvas_presents_only_accepted_drawings release_canvas_presents_only_accepted_drawings standalone_development_canvas_presents_only_accepted_drawings one_canvas_changes_with_constant_listener_and_replay_work","seconds":1007.1,"build_seconds":0.109633041,"evidence":"apportioned"}
