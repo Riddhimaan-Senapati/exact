@@ -46,7 +46,7 @@ impl Parser<'_> {
             }
             p.newline()?;
             Ok(Attr {
-                name:name.into_owned(),
+                name: name.into_owned(),
                 value,
                 span: at,
                 written: true,

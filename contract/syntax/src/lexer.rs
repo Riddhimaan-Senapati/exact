@@ -598,7 +598,7 @@ impl Lexer {
                 {
                     rest.iter().any(|t| matches!(t.kind, TokenKind::Str(_)))
                         && !rest.iter().any(
-                            |t| matches!(&t.kind, TokenKind::Ident(s) if s.as_ref() == "at" || s.as_ref() == "clock"),
+                            |t| matches!(&t.kind, TokenKind::Ident(s) if matches!(s.as_ref(), "at" | "clock")),
                         )
                 }
                 _ => false,
