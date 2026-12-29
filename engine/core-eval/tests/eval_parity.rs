@@ -69,6 +69,36 @@ fn test_plan() -> (Plan, SlotsId, SlotsId) {
     (b.finish().unwrap(), s0, s1)
 }
 
+#[cfg(exact_shared_derives)]
+#[test]
+fn a_derive_borrows_its_body_and_reads_the_callers_slot() {
+    struct Row(TestScope);
+    impl Scope for Row {
+        fn outer_definitions(&self) -> Option<&dyn Scope> {
+            Some(&self.0)
+        }
+        fn slot(&mut self, _: SlotsId, _: usize) -> Result<Value, Trap> {
+            Ok(Value::Number(7.0))
+        }
+        fn cut(&self, owner: Option<u32>) -> Option<u16> {
+            self.0.cut(owner)
+        }
+        fn executable(&self, _: u32) -> Option<Rc<[Step]>> {
+            panic!("the reader walked the row a second time")
+        }
+    }
+
+    let (plan, slot, _) = test_plan();
+    let mut body = Asm::new();
+    body.load_slot(slot);
+    let mut row = Row(TestScope::new(Vec::new()));
+    row.0.derives.push(lower(&body.finish()).unwrap().into());
+    let mut reader = Asm::new();
+    reader.load_derive(exact_plan::DerivesId(0));
+    let steps = lower(&reader.finish()).unwrap();
+    assert_eq!(run(&steps, &plan, &mut row), Ok(Value::Number(7.0)));
+}
+
 /// Even a discarded measurement or navigation refusal belongs to each reader.
 #[test]
 fn a_call_in_a_nested_derive_can_rule_out_sharing() {

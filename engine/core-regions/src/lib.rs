@@ -130,6 +130,10 @@ pub(crate) use forward_reads;
 macro_rules! forward_frame {
     () => {
         #[cfg(exact_shared_derives)]
+        fn outer_definitions(&self) -> Option<&dyn Scope> {
+            Some(&*self.outer)
+        }
+        #[cfg(exact_shared_derives)]
         fn shareable(&self) -> Option<&Shareable> {
             self.outer.shareable()
         }

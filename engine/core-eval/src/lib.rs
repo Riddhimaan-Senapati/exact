@@ -410,8 +410,24 @@ pub type SlotChanges<'a> = (
     &'a alloc::collections::BTreeMap<usize, Value>,
 );
 
+/// A frame can forward a derive's code and sharing policy together.
+pub trait Definitions {
+    #[cfg(exact_shared_derives)]
+    fn definitions(&self) -> &dyn Scope;
+}
+
+impl<S: Scope> Definitions for S {
+    #[cfg(exact_shared_derives)]
+    fn definitions(&self) -> &dyn Scope {
+        match self.outer_definitions() {
+            Some(outer) => outer.definitions(),
+            None => self,
+        }
+    }
+}
+
 /// A body reads its caller's snapshot. Only an action has a write set.
-pub trait Scope {
+pub trait Scope: Definitions {
     /// If `derive` is a value-prop placeholder of the active compiled-once component frame,
     /// evaluate the caller's argument expression in the caller's lexical scope (`LLP 1243.002` D2).
     /// A scope can also answer another at-read derive whose value it can look up.
@@ -468,6 +484,12 @@ pub trait Scope {
     }
     /// A derive's lowered body, which the scope that owns the plan's derives holds.
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>>;
+    /// The enclosing scope that supplies both executable bodies and their sharing policy.
+    /// A frame that overrides either lookup must keep both here.
+    #[cfg(exact_shared_derives)]
+    fn outer_definitions(&self) -> Option<&dyn Scope> {
+        None
+    }
     /// Which expressions this session can share.
     #[cfg(exact_shared_derives)]
     fn shareable(&self) -> Option<&Shareable> {
@@ -975,16 +997,31 @@ pub mod op {
                 .cut(region)
                 .filter(|cut| *cut >= f.cut)
                 .ok_or(Trap::BadScope { pc, depth: 0 })?;
-            #[cfg(exact_shared_derives)]
-            if SHARE {
-                return shared::read(f, derive, region, cut, |f| derive_body(f, derive, cut, pc));
-            }
-            derive_body(f, derive, cut, pc)
+            derive_body::<SHARE>(f, derive, region, cut, pc)
         } else {
             f.scope.derive(derive, pc)
         }
     }
-    fn derive_body(f: &mut Frame<'_>, derive: u32, cut: u16, pc: usize) -> Result<Value, Trap> {
+    fn derive_body<const SHARE: bool>(
+        f: &mut Frame<'_>,
+        derive: u32,
+        _region: Option<u32>,
+        cut: u16,
+        pc: usize,
+    ) -> Result<Value, Trap> {
+        let scope = &*f.scope;
+        #[cfg(exact_shared_derives)]
+        let scope = if SHARE {
+            let source = scope.definitions();
+            if source.shareable().is_some_and(|s| s.get(f.plan, derive)) {
+                return shared::read(f, derive, _region, cut, |f| {
+                    derive_body::<false>(f, derive, _region, cut, pc)
+                });
+            }
+            source
+        } else {
+            scope
+        };
         if f.depth >= super::MAX_CALL_DEPTH {
             return Err(Trap::CallDepth { pc });
         }
@@ -996,7 +1033,7 @@ pub mod op {
         {
             f.fuel.deepest = f.fuel.deepest.max(f.depth + 1);
         }
-        let body = f.scope.executable(derive).ok_or(Trap::Malformed { pc })?;
+        let body = scope.executable(derive).ok_or(Trap::Malformed { pc })?;
         // A derive starts above the caller's values and suspended callbacks.
         // Whoever began the evaluation clears the storage, after a trap too.
         let mut child = Frame {

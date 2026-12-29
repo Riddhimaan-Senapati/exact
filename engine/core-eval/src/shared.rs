@@ -102,7 +102,7 @@ mod cache {
     pub struct Shareable(RefCell<Vec<Option<bool>>>);
 
     impl Shareable {
-        fn get(&self, plan: &Plan, derive: u32) -> bool {
+        pub(crate) fn get(&self, plan: &Plan, derive: u32) -> bool {
             let mut found = self.0.borrow_mut();
             if found.is_empty() {
                 *found = readers(plan);
@@ -162,9 +162,6 @@ mod cache {
         cut: u16,
         body: impl FnOnce(&mut Frame<'_>) -> Result<Value, Trap>,
     ) -> Result<Value, Trap> {
-        if !f.scope.shareable().is_some_and(|s| s.get(f.plan, derive)) {
-            return body(f);
-        }
         if let Some(value) = kept(f, derive, region, cut) {
             return Ok(value);
         }
