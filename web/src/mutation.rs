@@ -533,16 +533,16 @@ pub(crate) fn script(
     if transport.mutations {
         stages::mutation_tables(plan, &mut js);
     }
-    let (range_validation, mut derive_validation, boot_validation) = if f.derive_cache.get() {
+    let mut validation = if f.derive_cache.get() {
         crate::derive::validation(plan)?
     } else {
         Default::default()
     };
-    derive_validation.push_if(
+    validation.turn.push_if(
         plan.facts.tx_split && !plan.derives.is_empty(),
         crate::region_tx::TX_VAL_MARK,
     );
-    js.push_str(&range_validation);
+    js.push_str(&validation.setup);
     // The resident browser helper reads the cause on the host wire.
     let reply_cause = development && census.session_selection && reply_source;
     let read_only = crate::resource::sources::read_only(plan);
@@ -559,7 +559,7 @@ pub(crate) fn script(
         && !census.split_regions
         && plan.timers.is_empty()
         && !plan_hover
-        && range_validation.is_empty();
+        && validation.setup.is_empty();
     if draft {
         head.replace_range(write_span, "");
     }
@@ -760,7 +760,7 @@ pub(crate) fn script(
         &kinds,
         &instance_slots,
         adoption_inputs,
-        &derive_validation,
+        &validation.turn,
         runtime,
     )?;
     let Turn {
@@ -846,11 +846,14 @@ pub(crate) fn script(
     if has_derives {
         definitions.push_str(equality);
         definitions.push_str(&crate::derive::runtime(scoped, journal, root_only));
-        plan.facts
-            .derive_functions
-            .borrow()
-            .values()
-            .for_each(|b| definitions.push_str(b));
+        let share = scoped
+            && !development
+            && !f.test_hooks
+            && !f.tx_split
+            && !census.split_regions
+            && !census.region_template
+            && !crate::expr::Helper::ListSteps.needed(plan);
+        validation.emit(plan, share, &mut runtime, &mut definitions)?;
     }
     crate::webmcp::turn(plan, &mut runtime)?;
     js.push_str(&crate::control_emission::compact(&runtime));
@@ -1105,7 +1108,7 @@ pub(crate) fn script(
         build,
         (&instance_slots, adoption_inputs),
         first.as_ref(),
-        (published, &boot_validation),
+        (published, &validation.boot),
         locals,
         &tools,
     )?;

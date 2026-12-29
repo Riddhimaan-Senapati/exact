@@ -86,7 +86,7 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
     assert_eq!(engine.slot_by_name("zero").unwrap().as_number(), Some(1.));
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
-    let (_, checks, _) = validation(&plan).unwrap();
+    let checks = validation(&plan).unwrap().turn;
     let prelude = prelude(&plan);
     for (seed, check) in [(false, checks.as_str()), (true, "")] {
         let script=format!("{prelude}let s0=1;{plain}{checks}s0=0;let trapped=false;try{{{check}}}catch{{trapped=true;s0=1}}if(!trapped||s0!==1)process.exit(1);");
@@ -498,7 +498,7 @@ fn only_direct_root_traps_validate_before_the_view() {
     let mut compiled = contract::compile(source).unwrap();
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
-    let (_, checks, _) = validation(&plan).unwrap();
+    let checks = validation(&plan).unwrap().turn;
     assert_eq!(checks, "d0('');d3('');");
     assert_eq!(route_validators(&plan), [0, 3]);
     let script = format!(
@@ -537,7 +537,11 @@ fn range_validation_indexes_only_the_root_that_builds_the_range() {
     .unwrap();
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
-    let (lookup, checks, _) = validation(&plan).unwrap();
+    let Validation {
+        setup: lookup,
+        turn: checks,
+        ..
+    } = validation(&plan).unwrap();
     assert_eq!(checks, "validateRanges();");
     assert!(lookup.contains(":d0"), "{lookup}");
     assert!(!lookup.contains(":d1"), "{lookup}");
@@ -602,7 +606,7 @@ fn seeded_release_forwarders_keep_independent_refusals() {
     .unwrap();
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
-    let (_, checks, _) = validation(&plan).unwrap();
+    let checks = validation(&plan).unwrap().turn;
     assert_eq!(checks, "d0('');d3('');");
     assert_eq!(call(&plan, 4, &Scope::default()).unwrap(), "s0");
     assert_eq!(call(&plan, 2, &Scope::default()).unwrap(), "d0('')");
@@ -804,5 +808,44 @@ try {{
 "#,
         prelude(&plan),
         runtime(false, false, false)
+    ));
+}
+
+#[test]
+fn only_the_prepared_view_shares_checked_prices() {
+    let rates: String = (0..8)
+        .map(|i| format!("  derive rate{i} = {i} / units\n"))
+        .collect();
+    let compiled = contract::compile(&format!(
+        "component App:\n  state units = 1\n{rates}  view:\n    text `${{rate7}}`\n"
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let checks = validation(&plan).unwrap();
+    let mut runtime = format!("{}prepared=view();", checks.turn);
+    let mut defs = String::new();
+    checks.emit(&plan, true, &mut runtime, &mut defs).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{defs}
+let s0=1,prepared,routeSeen,refuse=true;
+const scopeNew=()=>[],scopeKeep=(_,child)=>routeSeen.push(...child);
+function finite(x){{return x}}
+function derived(id,k,inputs,read){{routeSeen.push(id);return read()}}
+function view(){{
+    routeSeen=scopeNew();
+    if(refuse)throw Error("refused");
+    return d7('')+d7('');
+}}
+function prepare(){{{runtime}}}
+try{{prepare();throw Error("accepted")}}catch(e){{if(e.message!=="refused")throw e}}
+s0=2;
+if(d7('')!==3.5)throw Error("retained on refusal");
+refuse=false;
+prepare();
+if(prepared!==7||routeSeen.length!==8||new Set(routeSeen).size!==8)throw Error("reads "+routeSeen);
+s0=4;
+if(d7('')!==1.75)throw Error("retained after preparation");
+"#
     ));
 }

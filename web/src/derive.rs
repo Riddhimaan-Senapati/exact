@@ -556,8 +556,59 @@ pub(crate) fn reply_order(plan: &Plan, resources: bool) -> Result<Vec<usize>, &'
         .collect())
 }
 
+#[derive(Default)]
+pub(crate) struct Validation {
+    pub setup: String,
+    pub turn: String,
+    pub boot: String,
+    eager: Vec<usize>,
+}
+
+impl Validation {
+    // A release view can read the answers from the checks that immediately
+    // precede it. The view starts a new scope, so keep the checks and their
+    // dependencies together as a child of that scope.
+    pub fn emit(
+        &self,
+        plan: &Plan,
+        share: bool,
+        runtime: &mut String,
+        definitions: &mut String,
+    ) -> Result<(), String> {
+        let scene = "prepared=view();";
+        let pair = format!("{}{scene}", self.turn);
+        // Sharing replies or settling current between validation and the view
+        // may change resource inputs. Those turns need fresh reads.
+        let mut checked = BTreeMap::new();
+        if share && self.eager.len() >= 8 && runtime.contains(&pair) {
+            let calls = crate::resource::comma(self.eager.iter().map(|id| format!("d{id}('')")));
+            let prepare = format!(
+                "const $reads=routeSeen=scopeNew();$checked=[{calls}];\
+                 try{{{scene}}}finally{{$checked=null;}}\
+                 if($reads!==routeSeen)scopeKeep('checks',$reads);"
+            );
+            runtime.patch(&pair, &prepare)?;
+            definitions.push_str("let $checked;");
+            checked.extend(self.eager.iter().copied().zip(0..));
+        }
+        for (&id, body) in plan.facts.derive_functions.borrow().iter() {
+            if let Some(index) = checked.get(&(id as usize)) {
+                let prefix = format!("function d{id}(k){{");
+                // A constant folded into a document has no cache to bypass.
+                if let Some(rest) = body.strip_prefix(&prefix) {
+                    definitions.push_str(&format!("{prefix}if($checked)return $checked[{index}];"));
+                    definitions.push_str(rest);
+                    continue;
+                }
+            }
+            definitions.push_str(body);
+        }
+        Ok(())
+    }
+}
+
 // A root that can refuse must settle before the view, even if no binding reads it.
-pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String> {
+pub(crate) fn validation(plan: &Plan) -> Result<Validation, String> {
     let mut eager = Vec::new();
     let mut boot = String::new();
     let mut boot_ranges = false;
@@ -604,7 +655,12 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
             .iter()
             .map(|&rank| format!("d{}('');", ids[rank]))
             .collect();
-        return Ok((String::new(), checks, boot));
+        return Ok(Validation {
+            setup: String::new(),
+            turn: checks,
+            boot,
+            eager: eager.into_iter().map(|rank| ids[rank]).collect(),
+        });
     }
     let row = ranges
         .iter()
@@ -633,7 +689,12 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
     let lookup = format!(
         "const ranges={{{row}}},validators={{{functions}}};function validateRanges(){{const checks=new Set({eager});for(const i of new Set(edits.map(e=>e[0])))for(const d of ranges[i]??[]){{{edge}checks.add(d);}}for(const d of [...checks].sort({order})){{{visit}validators[d]('');}}}}"
     );
-    Ok((lookup, "validateRanges();".into(), boot))
+    Ok(Validation {
+        setup: lookup,
+        turn: "validateRanges();".into(),
+        boot,
+        eager: Vec::new(),
+    })
 }
 
 pub(crate) fn dependencies(plan: &Plan, body: Code) -> BTreeSet<u32> {
