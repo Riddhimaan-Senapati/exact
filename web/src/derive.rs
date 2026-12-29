@@ -239,7 +239,28 @@ pub(crate) fn binding_inputs(
                         pending.push((body, offset));
                         continue;
                     }
-                    call(plan, id, scope)?
+                    // Checking a field of a projected record only needs the row.
+                    // The body still reads the cached record on a miss.
+                    let record = ops
+                        .get(at + 1)
+                        .filter(|op| op.op == Opcode::Field)
+                        .and_then(|_| crate::plan::pair(plan, body));
+                    match record {
+                        Some([load, field])
+                            if load.op == Opcode::LoadItem
+                                && field.op == Opcode::Field
+                                && !plan.facts.development
+                                && !plan.facts.test_hooks
+                                && !scope.fixed_fields
+                                && scope.uses_route_frames(plan) =>
+                        {
+                            let owner = scope.owner(plan, plan.derives[id as usize].owner)?;
+                            owner.record_inherited_rows(plan, body);
+                            let row = owner.item(plan, load.args[0]).ok_or("derive item")?;
+                            format!("{row}?.[{}]", field.args[0])
+                        }
+                        _ => call(plan, id, scope)?,
+                    }
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,

@@ -1003,3 +1003,52 @@ if($work.derives[0]!==2||$work.derives[1]!==3)throw Error(JSON.stringify($work))
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn a_row_validates_a_nested_field_without_loading_the_record_again() {
+    let compiled = contract::compile(
+        r#"type Label = { name: string, count: number }
+type Group = { id: number, label: Label }
+component App:
+  state groups = [Group(id=1, label=Label(name="Fruit", count=2))]
+  view:
+    column:
+      for group in groups key=group.id:
+        let label = group.label
+        if group.id > 0:
+          for item in ["a", "b"] key=item:
+            let names = [label.name, item]
+            text names.join(",")
+"#,
+    )
+    .unwrap();
+    for indexed in [false, true] {
+        let plan = Plan::new(&compiled);
+        plan.facts.joined.set(true).unwrap();
+        plan.facts.indexed.set(indexed).unwrap();
+        plan.facts.derive_cache.set(true);
+        define(&plan, 1).unwrap();
+        let args = if indexed {
+            "item,0,group,0"
+        } else {
+            "item,group"
+        };
+        crate::tests::run_js(&format!(
+            r#"{}{}
+let reads=0;
+const load=d0;
+d0=(...args)=>{{reads++;return load(...args)}};
+function names(name,count,item='a'){{
+  const group=[1,[name,count]];
+  return d1('group',[{args}]);
+}}
+const first=names('Fruit',2);
+if(first.join()!=='Fruit,a'||names('Fruit',3)!==first)throw Error('unused field');
+if(reads!==1)throw Error('record reads: '+reads);
+if(names('Berry',3).join()!=='Berry,a'||names('Fruit',2,'b').join()!=='Fruit,b')throw Error('stale label');
+"#,
+            runtime(false, false, false),
+            prelude(&plan),
+        ));
+    }
+}
