@@ -1154,11 +1154,15 @@ impl<'a> NodeContext<'a> {
                 .unwrap_or_default();
             // A flat kept row gets its own site from the cache. A shell moves
             // the row into another function, and an inline child shares its parent's site.
-            let own_site = scope.flat
+            let own_site = level.is_none()
+                && scope.flat
                 && shell_children.is_none()
                 && row_plan
                     .as_ref()
                     .is_some_and(|r| r.key.is_some() && !r.dominated);
+            if own_site {
+                plan.facts.kept_site.set(true);
+            }
             let mut fields = range_rows::fields(census, scope, id, level, own_site, &attrs);
             fields.push_str(&plan.facts.motion.exit_row(
                 plan,

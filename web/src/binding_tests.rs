@@ -965,6 +965,7 @@ fn identical_rows_share_the_reader_and_keep_distinct_keys() {
     plan.facts.release_single_session = true;
     plan.facts.flat_view.set(true);
     plan.facts.binding_graph.set(true);
+    assert!(!cache_runtime(&plan, false, false, false, false).contains("??id"));
     let mut census = Default::default();
     let view = crate::resource::children(&plan, None, None, &mut census).unwrap();
     let functions = census.view_functions.take();
