@@ -55,16 +55,17 @@ check(4,1);
 const first=routeSeen;
 scopeRetire(null,first);
 routeSeen=scopeNew();
-scopeKeep('child0',first.children.get('child0'));
+scopeKeep('moved',first.children.get('child0'));
 scopeRetire(first,routeSeen);
 if(routeLocals.size!==1||bindingCache.size!==1)throw Error('lost shared owner');
 scopeRetire(routeSeen,empty);
+check(4,2);
 if(routeLocals.size||bindingCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
 "#;
     for fast in [false, true] {
         plan.facts.release_single_session = fast;
         let runtime = scope_runtime(&plan, &instances, Some(1));
-        assert_eq!(runtime.contains("function addAll("), fast);
+        assert_eq!(runtime.contains("const it=b?.values()"), fast);
         let run = |source: &str| crate::tests::bun::run(&format!("{counters}{source}{checks}"));
         let result = run(&runtime);
         assert!(

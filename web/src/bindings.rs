@@ -1239,6 +1239,8 @@ pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, Strin
 
 /// The scopes that own cache entries, and the state of the instances in `slots`. Cache entries
 /// still need owners when no instance can read or write local state.
+/// Count new owners before releasing any old ones. A row can change parents in one turn,
+/// including when a blur handler prepares another view before the commit.
 pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) -> String {
     let facts = &plan.facts;
     let locals = slots.is_some();
