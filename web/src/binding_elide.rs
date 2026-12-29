@@ -66,6 +66,15 @@ fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
     {
         return Some(());
     }
+    // Formatting a cached boolean cannot change independently of the flag.
+    if cached_condition
+        && matches!(ops.as_slice(), [read, call, end]
+        if read.op == Opcode::LoadDerive && call.op == Opcode::Call
+            && call.args[0] == Stdlib::ToString as u64 && end.op == Opcode::Return
+            && plan.type_(plan.derives[read.args[0] as usize].ty).kind == TypeKind::Bool)
+    {
+        return Some(());
+    }
     let mut remaining = MAX_LEAF_OPS - ops.len();
 
     // Abstract stack tracks whether each value is statically proven to be a primitive scalar
