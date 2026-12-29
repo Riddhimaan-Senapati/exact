@@ -141,6 +141,19 @@ fn order_is_code_unit_order() {
     assert_eq!(order("b", "ab"), Ordering::Greater);
     assert_eq!(order("", "a"), Ordering::Less);
     assert_eq!(order("é", "é"), Ordering::Equal);
+    let edges = "aé你\u{d7ff}\u{e000}\u{efff}\u{f000}\u{ffff}\u{10000}😀\u{10ffff}";
+    for offset in 0..=8 {
+        let prefix = "p".repeat(offset);
+        let rows: Vec<_> = edges
+            .chars()
+            .map(|c| format!("{prefix}{c}1234567"))
+            .collect();
+        for a in &rows {
+            for b in &rows {
+                assert_eq!(order(a, b), a.encode_utf16().cmp(b.encode_utf16()));
+            }
+        }
+    }
 }
 
 #[test]

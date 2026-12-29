@@ -36,25 +36,27 @@ pub fn count_scalars(f: &mut crate::Frame<'_>, s: &crate::Step) -> Result<(), cr
 /// Rust's `str` order is code-point order, which differs between U+E000…
 /// U+FFFF and the astral planes.
 pub fn order(a: &str, b: &str) -> Ordering {
-    let (ab, bb) = (a.as_bytes(), b.as_bytes());
-    let min_len = ab.len().min(bb.len());
-    let mut i = 0;
-    while i + 8 <= min_len && ab[i..i + 8] == bb[i..i + 8] {
-        i += 8;
+    // UTF-8 preserves scalar order. In UTF-16, surrogate pairs precede
+    // U+E000..U+FFFF. Move just those two lead bytes after all valid bytes.
+    let rank = |b: u8| match b {
+        0xee | 0xef => b + 0x10,
+        _ => b,
+    };
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    for (&x, &y) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        let (x, y) = (u64::from_le_bytes(x), u64::from_le_bytes(y));
+        if x != y {
+            let shift = (x ^ y).trailing_zeros() / 8 * 8;
+            return rank((x >> shift) as u8).cmp(&rank((y >> shift) as u8));
+        }
     }
-    while i < min_len && ab[i] == bb[i] {
-        i += 1;
+    let tail = a.len().min(b.len()) / 8 * 8;
+    for (&x, &y) in a[tail..].iter().zip(&b[tail..]) {
+        if x != y {
+            return rank(x).cmp(&rank(y));
+        }
     }
-    if i == min_len {
-        return ab.len().cmp(&bb.len());
-    }
-    if ab[i] < 0x80 && bb[i] < 0x80 {
-        return ab[i].cmp(&bb[i]);
-    }
-    while i > 0 && (ab[i] & 0xC0) == 0x80 {
-        i -= 1;
-    }
-    a[i..].encode_utf16().cmp(b[i..].encode_utf16())
+    a.len().cmp(&b.len())
 }
 
 /// The result would pass the byte bound.
