@@ -104,6 +104,20 @@ fn derives(c: &Component) -> BTreeMap<String, Expr> {
 }
 
 impl<'a> Lowerer<'a> {
+    /// `value` with each derive that is a literal written in. Expansion does this for every
+    /// derive; a shared body still reads its own by name.
+    pub(crate) fn literal_derives(&self, value: &Expr, scope: &Scope) -> Expr {
+        let literals = free_names(value).into_iter().filter_map(|name| {
+            let Some((Ref::Derive(at), _)) = scope.lookup(&name) else {
+                return None;
+            };
+            let derive = self.root.derives.get(at as usize)?;
+            let literal = matches!(derive.expr, Expr::Str(..) | Expr::Number(..));
+            (literal && derive.name == name).then(|| (name, derive.expr.clone()))
+        });
+        subst_values(value, &literals.collect())
+    }
+
     /// The declarations that the calls need: one for each context in `defs` and set of rows
     /// around a call. `None` where no call loses a style.
     pub(crate) fn styled_defs(
@@ -396,6 +410,26 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// Refuse a design token in a string that a shared body reads at run time: expansion writes
+    /// its value into the string, and the shared body has none to write.
+    fn check_tokens(&self, given: &Attr) -> Result<(), LowerError> {
+        let row = std::slice::from_ref(given);
+        let written = crate::motion::attrs(row, crate::theme::motion_tokens(&self.cx))
+            .and_then(|rows| rows.into_iter().next())
+            .or_else(|| {
+                let grid = given.name.starts_with("grid-template-");
+                grid.then(|| crate::values::grid_tokens(&self.cx, given))?
+            });
+        let Some(Expr::Str(text, _)) = written.map(|row| row.value) else {
+            return Ok(());
+        };
+        err(
+            "lower-attr-value",
+            format!("`{}` takes this string at run time, because a call with `key=` keeps a component frame, and a design token has no value there. Write \"{text}\", or name the token in the component", given.name),
+            given.value.span(),
+        )
+    }
+
     /// Check the styles in the body of `name`. Return the calls there that pass on a string or
     /// a choice by the system's scheme.
     fn check_strings(
@@ -426,8 +460,9 @@ impl<'a> Lowerer<'a> {
             }
         };
         for node in Node::walk(&c.view) {
-            let attrs = match node {
-                Node::Element { attrs, .. } | Node::WithStyle { attrs, .. } => attrs,
+            let (tag, attrs) = match node {
+                Node::Element { tag, attrs, .. } => (tag.as_str(), attrs),
+                Node::WithStyle { attrs, .. } => ("", attrs),
                 Node::Use { name, args, .. } => {
                     let mut inner = named(args);
                     let mut supplied = false;
@@ -462,8 +497,11 @@ impl<'a> Lowerer<'a> {
                 for value in new_strings(&a.value, &first(&a.value)) {
                     let span = value.span();
                     let shapes = &self.types.shapes;
-                    check_style_value(&self.cx, &row(value), rows, &Ty::String, &[], scope, shapes)
+                    let given = row(value);
+                    self.check_tokens(&given)?;
+                    check_style_value(&self.cx, &given, rows, &Ty::String, &[], scope, shapes)
                         .map_err(|e| LowerError { span, ..e })?;
+                    self.check_animation(tag, &given, attrs)?;
                 }
             }
         }

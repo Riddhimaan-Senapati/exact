@@ -859,7 +859,7 @@ pub(crate) fn prepare_with_expanded_tier(
                 types,
                 file,
                 &family_tokens,
-                (keep_ids, strict),
+                (keep_ids, strict, keyed.contains(c.name.as_str())),
                 &style_map,
             )
             .filter(|inputs| !inputs.number_within)
@@ -915,7 +915,7 @@ pub(crate) fn prepare_with_expanded_tier(
                 types,
                 file,
                 &family_tokens,
-                (keep_ids, strict),
+                (keep_ids, strict, false),
                 &style_map,
             ) {
                 // The body's label would include text that the caller's value hides.

@@ -367,3 +367,42 @@ component Badge
     };
     assert!(matches!(compiled, Outcome::Refused(actual) if actual == id));
 }
+
+/// Each keyword that a component keeps in a derive styles its elements as the keyword does where
+/// the call is expanded.
+#[test]
+fn a_keyword_in_a_derive_keeps_the_meaning_of_the_literal() {
+    let mut shared = 0;
+    for &(property, _, ref target) in STYLE_NAMES {
+        let contract_lower::tags::AttrTarget::Styles(&[row, ..]) = target else {
+            continue;
+        };
+        for word in row.enum_names() {
+            for body in [
+                "column ROW\n      text \"x\"",
+                "text \"x\" ROW",
+                "button \"x\" ROW",
+            ] {
+                let view = body.replace("ROW", &format!("{property}=word"));
+                let source = format!("component App\n  view\n    column\n      Card()\n      Card()\ncomponent Card\n  derive word = {word:?}\n  view\n    {view}\n");
+                let name = format!("{property}={word:?} in {body}");
+                // Types refuse some rows on some elements before either form lowers.
+                let Ok(pair) = compile_both_source(&source) else {
+                    continue;
+                };
+                let (Outcome::Accepted(framed), Outcome::Accepted(inline)) = &pair else {
+                    let (Outcome::Refused(framed), Outcome::Refused(inline)) = &pair else {
+                        panic!("{name}: only one form compiles");
+                    };
+                    assert_eq!(framed, inline, "{name}");
+                    continue;
+                };
+                shared += usize::from(!framed.component_defs.is_empty());
+                let [framed, inline] = [framed, inline]
+                    .map(|plan| Some(snap_tree(&boot(plan.redecode().unwrap()).ok()?)));
+                assert_eq!(framed, inline, "{name}");
+            }
+        }
+    }
+    assert!(shared > 100, "{shared}");
+}
