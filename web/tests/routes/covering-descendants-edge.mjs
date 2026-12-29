@@ -474,7 +474,19 @@ export function coveringDescendantEdgeTests({
           await page.evaluate(settle);
           const declBeforeShot = await page.call('Page.captureScreenshot', { format: 'png' });
           assert.ok(countMagentaPixels(declBeforeShot.data) > 1000, `${mode} decl split active home beacon paints`);
-          await visit(page, 'push-detail', '/detail');
+          const reads = await page.evaluate(`(() => {
+            const list = ${node('home-btn')}.closest('[data-route-top]');
+            const read = list.getAnimations, mounted = [];
+            list.getAnimations = function(options) {
+              mounted.push(!!${node('detail-btn')});
+              return read.call(this, options);
+            };
+            try { ${node('push-detail')}.click(); } finally { delete list.getAnimations; }
+            return mounted;
+          })()`);
+          assert.ok(reads.length && reads.every(Boolean), 'settle input once the detail is in place');
+          await fixtureReady(page, 'push-detail', 'location.pathname==="/detail"');
+          await page.evaluate(settle);
           await visit(page, 'push-more', '/detail/more');
           const declCoveredShot = await page.call('Page.captureScreenshot', { format: 'png' });
           assert.equal(

@@ -721,6 +721,15 @@ pub(crate) fn script(
         let keep_rows = local && !deferred_local || transport.after_history;
         runtime = route_turn(plan, runtime, [local, bare], keep_rows)?;
     }
+    // getAnimations flushes style. Check the last pane before restoring focus,
+    // even if the patch throws. A nested paint has its own pending pane.
+    if crate::output::batch_split_input(plan) && crate::routes::split::active(plan, census) {
+        runtime.patch(
+            "function routePaint(){patch(r,prepared);}",
+            "function routePaint(){const outer=routePendingPane;routePendingPane=null;\
+             try{patch(r,prepared);}finally{const pane=routePendingPane;routePendingPane=outer;if(pane)routeSettleNow(pane);}}",
+        )?;
+    }
     crate::texts::prepare(plan, &mut runtime)?;
     let build = Build {
         development,

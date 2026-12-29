@@ -1262,6 +1262,7 @@ pub(crate) fn runtime_for(
     for (choice, selected) in [
         // Panes that ask for a width, or 0 to hide their column. A patch keeps the old content of
         // a column it finds hidden, so showing one takes another turn.
+        ("split-batch", crate::output::batch_split_input(plan)),
         ("split-asks", asks),
         ("leaving", plan.facts.leaving.get().any),
         // A field named style shadows its form's CSS declaration.

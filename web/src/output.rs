@@ -184,8 +184,24 @@ const PANEL_INPUT: &str = "if(node.parentElement?.getAttribute?.('role')==='tabp
 for(const a of node.parentElement.getAnimations?.()||[])\
 if(a.transitionProperty==='pointer-events'||a.transitionProperty==='interactivity')a.cancel();";
 
+pub(crate) fn batch_split_input(plan: &Plan) -> bool {
+    plan.facts.route_blur.get() && !plan.route_splits.is_empty()
+}
+
 pub(crate) fn split_input_js(plan: &Plan) -> String {
     let tab = pick(plan_has_tabpanel(plan), PANEL_INPUT);
+    if batch_split_input(plan) {
+        // Outside a paint the pending pane is undefined. Within one, settle
+        // consecutive writes together, before changing a different pane.
+        return format!(
+            "let routePendingPane;\
+             function routeSettleInput(node,inert){{\
+             if(routePendingPane&&routePendingPane!==node)routeSettleNow(routePendingPane);\
+             node.inert=inert;\
+             if(routePendingPane===undefined)routeSettleNow(node);else routePendingPane=node;}}\
+             function routeSettleNow(node){{{tab}{PANE_INPUT}}}"
+        );
+    }
     format!("function routeSettleInput(node){{{tab}{PANE_INPUT}}}")
 }
 
@@ -193,7 +209,13 @@ pub(crate) fn inert_patch(plan: &Plan, control_end: bool, split: bool) -> (&'sta
     let has_tabpanel = plan_has_tabpanel(plan);
     let has_inert = covered_inert(plan);
     let tab = pick(has_tabpanel && !split, PANEL_INPUT);
-    let snap = choose(split, "routeSettleInput(node);", PANE_INPUT);
+    let batch = split && batch_split_input(plan);
+    let set = pick(!batch, "node.inert=inert;");
+    let snap = match (split, batch) {
+        (_, true) => "routeSettleInput(node,inert);",
+        (true, _) => "routeSettleInput(node);",
+        _ => PANE_INPUT,
+    };
     let end = pick(control_end, "if(node.inert)controlInside(node,controlEnd);");
     if has_tabpanel && has_inert && !split {
         let guard = "if(name==='inert'&&row.inert!==undefined)continue;if(name==='data-route-pane'&&node._cov===undefined)node._cov=node.getAttribute(name)==='';";
@@ -217,7 +239,7 @@ pub(crate) fn inert_patch(plan: &Plan, control_end: bool, split: bool) -> (&'sta
         split && !plan.route_splits.is_empty(),
         "&&!routeSplitPanes.includes(node)",
     );
-    let patch = format!("if(row.inert!==undefined{outside_list}){{const inert=!!row.inert{authored};if(node.inert!==inert){{node.inert=inert;{tab}{snap}{end}}}}}");
+    let patch = format!("if(row.inert!==undefined{outside_list}){{const inert=!!row.inert{authored};if(node.inert!==inert){{{set}{tab}{snap}{end}}}}}");
     (guard, patch)
 }
 

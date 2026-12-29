@@ -191,8 +191,8 @@ function routeSplitInert(pane,next){
     const active=/*split-embed{*/r.getRootNode()/*}else{*/document/*}split-embed*/.activeElement;
     if(active&&pane.contains(active))active.blur?.();
   }
-  pane.inert=next;
-  routeSettleInput(pane);
+  /*split-batch{*/routeSettleInput(pane,next);/*}else{*/pane.inert=next;
+  routeSettleInput(pane);/*}split-batch*/
   /*split-control{*/if(next)controlInside(pane,controlEnd);/*}else{*//*}split-control*/
 }
 function routeSplitCommit(){
