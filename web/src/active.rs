@@ -1286,12 +1286,10 @@ pub(crate) fn focus_placement(plan: &Plan, embedded: bool) -> bool {
 
 /// Whether a turn or a reply can change what the inputs read.
 pub(crate) fn inputs_change(plan: &Plan, inputs: Vec<Code>) -> bool {
-    let mut changes = false;
-    view_inputs(plan, inputs, false, |op, id| match op {
-        Opcode::LoadSlot => changes |= !crate::bindings::fixed_slot(plan, id),
-        op => changes |= reads_request_state(op),
-    });
-    changes
+    any_view_input(plan, inputs, false, |op, id| match op {
+        Opcode::LoadSlot => !crate::bindings::fixed_slot(plan, id),
+        op => reads_request_state(op),
+    })
 }
 
 pub(crate) fn placement<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> + 'a {
@@ -1325,28 +1323,44 @@ pub(crate) fn view_inputs(
     initializers: bool,
     mut read: impl FnMut(Opcode, u32),
 ) {
+    any_view_input(plan, inputs, initializers, |op, id| {
+        read(op, id);
+        false
+    });
+}
+
+fn any_view_input(
+    plan: &Plan,
+    inputs: Vec<Code>,
+    initializers: bool,
+    mut test: impl FnMut(Opcode, u32) -> bool,
+) -> bool {
     if inputs.is_empty() {
-        return;
+        return false;
     }
     let args = prop_arguments(plan);
     let mut entered = BTreeSet::new();
+    let mut found = false;
     visit(plan, inputs, |ops, pending| {
         for op in ops {
             let id = op.args[0] as u32;
-            match op.op {
-                Opcode::LoadDerive => {
-                    if let Some(args) = args.get(&id).filter(|_| entered.insert(id)) {
-                        pending.extend(args);
-                    }
+            if op.op == Opcode::LoadDerive {
+                if let Some(args) = args.get(&id).filter(|_| entered.insert(id)) {
+                    pending.extend(args);
                 }
-                Opcode::LoadSlot if initializers => {
-                    read(op.op, id);
-                    pending.push(plan.slots[id as usize].init);
-                }
-                op => read(op, id),
+                continue;
+            }
+            if test(op.op, id) {
+                found = true;
+                pending.clear();
+                break;
+            }
+            if initializers && op.op == Opcode::LoadSlot {
+                pending.push(plan.slots[id as usize].init);
             }
         }
     });
+    found
 }
 
 // A static document settles its own route. Live navigation has a separate runtime.
