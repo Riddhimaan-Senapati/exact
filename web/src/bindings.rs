@@ -464,6 +464,10 @@ pub(crate) fn value(
         return Ok(value);
     }
     let inputs = crate::derive::inputs(plan, code, scope)?;
+    // A cache hit would still evaluate the whole value to check its one input.
+    if matches!(inputs.as_slice(), [input] if input == &value) {
+        return Ok(value);
+    }
     Ok(keep(
         plan,
         scope,

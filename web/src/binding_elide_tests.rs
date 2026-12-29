@@ -48,10 +48,11 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     );
     let compiled = contract::compile(&src).unwrap();
     let plan = Plan::new(&compiled);
+    crate::bindings::select_graph(&plan);
     let mut scalar_elided = 0usize;
     let mut derive_refused = 0usize;
     let mut list_eq_refused = 0usize;
-    for b in plan.bindings.iter() {
+    for (index, b) in plan.bindings.iter().enumerate() {
         if b.kind != exact_plan::BindingKind::Prop
             || b.id != exact_kernel_style::PropId::Text as u16
         {
@@ -66,6 +67,20 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
                 !is_o1,
                 "LoadDerive binding must NOT be elided as O(1) scalar leaf"
             );
+            // The derive already supplies the text while checking the binding's inputs.
+            let scope = Scope::default();
+            let mut census = crate::census::Census::default();
+            let read = census.expression(&plan, b.expr, &scope, "label");
+            let id = exact_plan::BindingsId(index as u32);
+            let binding = |value, census: &mut crate::census::Census| {
+                crate::bindings::value(&plan, b.expr, &scope, id, value, census).unwrap()
+            };
+            assert_eq!(binding(read.clone(), &mut census), read);
+            let formatted = binding(format!("String({read})"), &mut census);
+            assert!(formatted.starts_with("kept("), "{formatted}");
+            census.development = true;
+            let counted = binding(read, &mut census);
+            assert!(counted.contains("$work.bindings++"), "{counted}");
             derive_refused += 1;
         } else if has_eq && ops.iter().any(|op| op.op == Opcode::LoadSlot) {
             let is_tags_eq = ops.iter().any(|op| {
@@ -99,8 +114,7 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     assert_eq!(derive_refused, 1, "expected LoadDerive leaf refused");
     assert_eq!(list_eq_refused, 1, "expected list-equality leaf refused");
 
-    // End-to-end release check: O(1) scalar leaves inside `for` omit `kept(` while LoadDerive
-    // and list-equality keep `kept(` in the emitted script.
+    // The list comparison and the structural rows still need a cache entry.
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");
     std::fs::write(
@@ -116,7 +130,7 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     );
     assert!(
         html.contains("kept("),
-        "LoadDerive / list-equality / structural region must still retain kept()"
+        "list equality and structural rows still need kept()"
     );
 }
 
