@@ -126,6 +126,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     pub(super) fn sync_input_frames(&mut self, origin: Option<SlotId>) {
+        if !exact_core_plan::LayoutReads::LINKED {
+            return;
+        }
         self.refresh_input_frames(origin);
         #[cfg(any(exact_point_reads, not(exact_core_product)))]
         self.sync_points();
@@ -175,6 +178,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let reader = session.reader();
         let mut geometry = exact_core_plan::Geometry::default();
+        #[cfg(not(exact_core_product))]
+        let page = view.measured.as_ref().map_or([0.; 2], |m| m.page);
+        #[cfg(exact_core_product)]
+        let page = [0_f32; 2];
+        #[cfg(not(any(exact_native, exact_core_product)))]
+        let poses = {
+            #[cfg(exact_engine_development)]
+            let authored = _inspect.dev.as_ref().is_some_and(|dev| dev.authored);
+            #[cfg(not(exact_engine_development))]
+            let authored = false;
+            point_reads::DRAWS_POSES || authored
+        };
+        const LAYERS: bool = cfg!(any(exact_point_reads, not(exact_core_product)));
         // A name and its ancestors are the only rows that can affect its frame. Mark
         // their published positions so duplicate names still resolve in scene order.
         let needed = view.last.as_ref().map(|last| {
@@ -190,16 +206,33 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // action_frames visits each item once. Without a publication index,
         // a hostless action reads every row of its fresh walk.
         let mut rows = needed.into_iter().flatten();
-        (geometry.frames, geometry.transformed) = tables.action_frames(|node| {
+        let read = |node: &exact_scene::Node| {
             if rows.next() == Some(false) {
                 return None;
             }
-            let (slot, parent, name) = reader.with_resolved(node.node, |row| {
-                let name = row.properties.owned(StringProperty::Id).ok().flatten();
-                (row.id, row.layout.and_then(|l| l.parent), name)
+            let mut mounted = reader.with_resolved(node.node, |row| exact_scene::Mounted {
+                key: row.id,
+                parent: row.layout.and_then(|l| l.parent),
+                name: row
+                    .properties
+                    .owned(StringProperty::Id)
+                    .ok()
+                    .flatten()
+                    .filter(|id| {
+                        targets.is_none_or(|map| map.get(id).is_some_and(|t| t.slot == row.id))
+                    }),
+                travel: [0.; 2],
+                #[cfg(any(exact_point_reads, not(exact_core_product)))]
+                stand: view.stand(node, row),
+                #[cfg(not(any(exact_point_reads, not(exact_core_product))))]
+                stand: exact_scene::Stand::Parent,
+                #[cfg(not(any(exact_native, exact_core_product)))]
+                pose: poses
+                    .then(|| terminal_motion::pose(session, view, node, row))
+                    .flatten(),
             })?;
-            let name = name
-                .filter(|id| targets.is_none_or(|map| map.get(id).is_some_and(|t| t.slot == slot)));
+            let slot = mounted.key;
+            let name = &mounted.name;
             if let Some(name) = name.as_ref().filter(|_| reads.langs) {
                 geometry.langs.push((name.clone(), lang(&reader, slot)));
             }
@@ -233,8 +266,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     .fields
                     .insert(id.clone(), [node.node, node.generation]);
             }
-            Some((slot, parent, name, travel))
-        });
+            mounted.travel = travel;
+            Some(mounted)
+        };
+        (geometry.frames, geometry.transformed) =
+            tables.action_frames::<LAYERS, _>(page.map(f64::from), read);
         #[cfg(any(exact_range_frames, not(exact_core_product)))]
         {
             geometry.ranges = view.measured.as_ref().and_then(|m| m.ranges.clone());
@@ -253,13 +289,35 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         view: &PublicationState<SELECT>,
         session: &Session<DATA, SELECT>,
         node: u32,
+        current: u32,
         release: exact_engine_api::MouseRelease,
     ) -> Value {
         let [x, y] = release.client.map(f64::from);
-        let offset = Self::release_offset(view, session, node, release);
+        let target_offset = Self::release_offset(view, session, node, release);
+        // The painted border belongs to the target. An ancestor has its own padding box.
+        let offset = if current == node {
+            target_offset
+        } else {
+            Self::release_offset(
+                view,
+                session,
+                current,
+                exact_engine_api::MouseRelease {
+                    border: None,
+                    ..release
+                },
+            )
+        };
         let record =
             exact_core_plan::mouse_record(release.modifiers, x, y, release.detail.into(), offset);
-        Self::press_facts(view, session, node, release.modifiers, Some(offset), record)
+        Self::press_facts(
+            view,
+            session,
+            node,
+            release.modifiers,
+            Some(target_offset),
+            record,
+        )
     }
 
     /// Adds the fields that this app reads to the record of a press with a pointer. `at` is
@@ -385,48 +443,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         let ([x, y], [w, h], [cw, ch]) = (offset, content, client);
         Some([x, y, w, h, cw, ch])
-    }
-
-    /// How far a scroller's content has travelled across and down.
-    pub(crate) fn travel(
-        session: &Session<DATA, SELECT>,
-        numbers: &exact_core::scene_names::NodeNumbers,
-        id: exact_core::SlotId,
-    ) -> [f64; 2] {
-        #[allow(unused_mut)]
-        let mut travelled = Self::travel_along(session, numbers, id);
-        #[cfg(not(exact_core_product))]
-        if let Some(style) = session.core().computed_style(id) {
-            travelled[usize::from(style.horizontal_scroll())] += numbers.crossed(id);
-        }
-        travelled
-    }
-
-    fn travel_along(
-        session: &Session<DATA, SELECT>,
-        numbers: &exact_core::scene_names::NodeNumbers,
-        id: exact_core::SlotId,
-    ) -> [f64; 2] {
-        if let Some((at, _)) = session.observed_window_position(id) {
-            return if session.lists_across(id) {
-                [at, 0.]
-            } else {
-                [0., at]
-            };
-        }
-        let offset = numbers.scroll_offset(id);
-        let core = session.core();
-        let Some((style, port)) = core.computed_style(id).zip(core.scroll_port(id)) else {
-            return [0., offset];
-        };
-        if !Self::scrolls_across(&style, &port) {
-            [0., offset]
-        } else if style.scrolls_left() {
-            // The children lie to the right of the left edge that a host scrolls from.
-            [port.horizontal_maximum - offset, 0.]
-        } else {
-            [offset, 0.]
-        }
     }
 
     /// Enable account mode on the open session and return its 32-hex-digit header seal.

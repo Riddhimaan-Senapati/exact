@@ -51,7 +51,7 @@ internal object UniformNative {
     @JvmStatic external fun window(view: Long, surface: Surface?)
     @JvmStatic external fun whole(
         view: Long, revision: Long, width: Int, height: Int, scale: Float, dark: Boolean, ground: Int, moves: IntArray,
-        pulled: Int, x: Float, y: Float, due: Long,
+        pulled: Int, x: Float, y: Float, due: Long, by: Long, refresh: Long,
     ): Int
     @JvmStatic external fun rest(view: Long)
     @JvmStatic external fun letGo(view: Long): String?
@@ -239,7 +239,7 @@ internal class UniformPage {
         val scene = host.scene
         for (id in scene.scrollableIds) {
             val node = scene.nodeById(id) ?: continue
-            UniformNative.scroll(view, id, node.scrollX, scene.shownScrollY(node))
+            UniformNative.scroll(view, id, scene.shownScrollX(node), scene.shownScrollY(node))
         }
         if (!opened) {
             opened = true
@@ -305,7 +305,7 @@ internal class UniformPage {
         if (pulled != 0) screen.pull(pulled)
         val news = if (ids.size > still.size) -1 else UniformNative.whole(
             view, host.scene.revision, host.width, host.height, density, host.isDarkMode, colour, moves,
-            pulled, screen.pulledX, screen.pulledY, if (screen.shows) screen.due else 0,
+            pulled, screen.pulledX, screen.pulledY, if (screen.shows) screen.due else 0, screen.by, screen.refresh,
         )
         if (news < 0) {
             val drew = screen.shows
@@ -470,7 +470,7 @@ internal class UniformPage {
         if (cuts) shown.cut(canvas, round)
         canvas.translate(port.left.roundToInt().toFloat(), port.top.roundToInt().toFloat())
         if (host.drawsFields(canvas)) {
-            val x = (node.scrollX * density).roundToInt().toFloat()
+            val x = (scene.shownScrollX(node) * density).roundToInt().toFloat()
             val y = (scene.shownScrollY(node) * density).roundToInt().toFloat()
             canvas.translate(-x, -y)
             (host.parent as? FieldScrollLayout)?.drawFields(canvas, node.id)
