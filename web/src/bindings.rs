@@ -548,10 +548,11 @@ struct VersionInputs {
 fn row_choice(
     plan: &Plan,
     scope: &Scope,
-    derive: &exact_plan::DerivesRow,
+    arm: Option<ArmsId>,
+    body: Code,
     kind: Version,
 ) -> Option<(String, String, Code)> {
-    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadItem, LoadSlot};
+    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadIndex, LoadItem, LoadSlot};
     if !kind.is_view()
         || plan.facts.development
         || !scope.flat
@@ -560,15 +561,17 @@ fn row_choice(
     {
         return None;
     }
-    let arm = derive.owner?;
-    let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body)).map(Result::unwrap);
+    let arm = arm?;
+    let mut ops = exact_plan::bytecode::instructions(plan.code(body)).map(Result::unwrap);
     let (a, b, c) = (ops.next()?, ops.next()?, ops.next()?);
-    let (item, field, read) = match (a.op, b.op, c.op) {
-        (LoadItem, Field, _) => (a, b, c),
-        (_, LoadItem, Field) => (b, c, a),
+    let (item, field, read, comparison) = match (a.op, b.op) {
+        (LoadItem, Field) => (a, Some(b.args[0]), c, ops.next()?.op),
+        (_, LoadItem) if c.op == Field => (b, Some(c.args[0]), a, ops.next()?.op),
+        (LoadIndex, _) => (a, None, b, c.op),
+        (_, LoadIndex) => (b, None, a, c.op),
         _ => return None,
     };
-    if !matches!(ops.next()?.op, Eq | Opcode::Ne) {
+    if !matches!(comparison, Eq | Opcode::Ne) {
         return None;
     }
     let owner = scope.owner(plan, Some(arm)).ok()?;
@@ -585,7 +588,7 @@ fn row_choice(
                 if !scope.instances
                     || scope.visit.is_some()
                     || !plan.instance_value(id)
-                    || u64::from(plan.frame_cut(derive.owner, slot.owner)?) <= item.args[0]
+                    || u64::from(plan.frame_cut(Some(arm), slot.owner)?) <= item.args[0]
                 {
                     return None;
                 }
@@ -605,14 +608,17 @@ fn row_choice(
     ) {
         return None;
     }
-    let row = owner.row_item(plan, item.args[0])?;
+    let row = match field {
+        Some(i) => format!("{}[{i}]", owner.row_item(plan, item.args[0])?),
+        None => owner.index(plan, item.args[0])?,
+    };
     let consumed = ops.next()?.pc as u32;
     Some((
-        format!("{row}[{}]", field.args[0]),
+        row,
         value,
         Code {
-            offset: derive.body.offset + consumed,
-            len: derive.body.len - consumed,
+            offset: body.offset + consumed,
+            len: body.len - consumed,
         },
     ))
 }
@@ -672,7 +678,7 @@ fn version_inputs(
                 let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
                     if let Some((field, selection, rest)) =
-                        row_choice(plan, scope, &plan.derives[id as usize], kind)
+                        row_choice(plan, scope, plan.derives[id as usize].owner, body, kind)
                     {
                         choices.push((field, selection));
                         pending.push(rest);
@@ -866,13 +872,21 @@ fn visit_inputs(
     Ok(deps)
 }
 fn node_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Code> + 'a {
-    let bindings = plan.node(site).bindings;
-    bindings
+    binding_inputs(plan, site).chain(other_inputs(plan, site))
+}
+
+fn binding_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Code> + 'a {
+    plan.node(site)
+        .bindings
         .iter()
         .map(|id| plan.binding(id))
         .filter(|b| !crate::mode::pin(b) && !crate::projection::props::inert_binding(b))
         .map(|b| b.expr)
-        .chain(crate::mode::inputs(plan, site))
+}
+
+fn other_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Code> + 'a {
+    crate::mode::inputs(plan, site)
+        .into_iter()
         .chain(crate::projection::props::artwork::role_inputs(plan, site))
         .chain(crate::drawing::codes(plan, &plan.node(site)))
         .chain(crate::resource::pane_inputs(plan, site.0 as usize))
@@ -902,10 +916,37 @@ enum Reads<'a> {
 }
 
 #[derive(Default)]
-struct Subtree {
+struct Subtree<'a> {
+    row: Option<(&'a Scope, ArmsId)>,
+    choices: BTreeSet<String>,
     codes: Vec<Code>,
     navigation: bool,
     entered: BTreeSet<u32>,
+}
+
+impl Subtree<'_> {
+    // Compare only expressions in this row. A nested arm has its own item and index,
+    // and an inherited mode pin can read its ancestor's item.
+    fn binding(&mut self, plan: &Plan, arm: Option<ArmsId>, code: Code) {
+        let choice = self
+            .row
+            .filter(|&(_, a)| Some(a) == arm)
+            .and_then(|(scope, _)| row_choice(plan, scope, arm, code, Version::Full));
+        if let Some((field, selection, rest)) = choice {
+            self.choices.insert(format!("{field}==={selection}"));
+            self.codes.push(rest);
+        } else {
+            self.codes.push(code);
+        }
+    }
+
+    fn node(&mut self, plan: &Plan, site: NodesId) {
+        let arm = plan.node(site).arm;
+        for code in binding_inputs(plan, site) {
+            self.binding(plan, arm, code);
+        }
+        self.codes.extend(other_inputs(plan, site));
+    }
 }
 
 impl Reads<'_> {
@@ -938,7 +979,7 @@ impl Reads<'_> {
         for (id, node) in plan.nodes_at(parent, arm) {
             let site = NodesId(id as u32);
             if view {
-                inputs.codes.extend(node_inputs(plan, site));
+                inputs.node(plan, site);
                 inputs.navigation |=
                     crate::plan::first_prop(plan, &node, PropId::NavigationKey).is_some();
             }
@@ -946,7 +987,8 @@ impl Reads<'_> {
         }
         for (_, region) in plan.regions_at(parent, arm) {
             if view {
-                inputs.codes.extend([region.subject, region.key]);
+                inputs.binding(plan, arm, region.subject);
+                inputs.codes.push(region.key);
             }
             for arm in region.arms.iter() {
                 if !matches!(self, Self::View(selected) if !selected(arm)) {
@@ -1036,31 +1078,40 @@ pub(crate) struct RowInputs {
 }
 
 pub(crate) fn row_plan(plan: &Plan, id: usize, scope: &Scope) -> Result<RowInputs, String> {
-    let node = plan.node(NodesId(id as u32));
-    let (mut all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
-    all.extend(node_inputs(plan, NodesId(id as u32)));
+    let site = NodesId(id as u32);
+    let node = plan.node(site);
     // Selection reads option values and implicit labels as well as its own model.
     let own = crate::plan::bindings(plan, &node)
         .map(|b| b.expr)
         .collect::<Vec<_>>();
     let select =
         crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "select");
-    let fast = crate::leaf_updates::indices(plan, if select { &all } else { &own });
+    let mut inputs = Subtree {
+        row: node
+            .arm
+            .filter(|_| scope.flat && !select)
+            .map(|arm| (scope, arm)),
+        ..Default::default()
+    };
+    Reads::View(&|_| true).visit(plan, Some(site), node.arm, &mut inputs);
+    inputs.node(plan, site);
+    let fast = crate::leaf_updates::indices(plan, if select { &inputs.codes } else { &own });
     let VersionInputs {
         values: mut deps,
         router,
-    } = visit_inputs(plan, NodesId(id as u32), scope, all)?;
+    } = visit_inputs(plan, site, scope, inputs.codes)?;
+    deps.extend(inputs.choices);
     for slot in &fast {
         deps.push(format!("s{slot}"));
     }
     argument_inputs(plan, id, &mut deps);
     if plan.router.is_some()
-        && (navigation
+        && (inputs.navigation
             || crate::plan::first_prop(plan, &node, exact_kernel_style::PropId::NavigationKey)
                 .is_some())
     {
-        let visibility = (!navigation)
-            .then(|| visit_visibility(plan, NodesId(id as u32), scope))
+        let visibility = (!inputs.navigation)
+            .then(|| visit_visibility(plan, site, scope))
             .flatten();
         let visibility = match (visibility, router) {
             (Some(_), Some(index)) => deps.remove(index),

@@ -1238,6 +1238,45 @@ component App:
 }
 
 #[test]
+fn inline_selection_keeps_other_rows_and_checks_the_rest_of_the_label() {
+    use crate::component_factories::component_dom;
+    let page = crate::expr_tests::build(
+        r#"type Track = { id: number }
+component App:
+  state picked = 0
+  state volume = 2
+  action play(id: number):
+    picked = id
+  action louder:
+    volume = volume + 1
+  view:
+    column:
+      button "Louder" press=louder
+      for track, i in [Track(id=0), Track(id=1), Track(id=2)] key=track.id:
+        button press=play(track.id) aria-pressed=(picked == track.id):
+          if i == picked:
+            text "Now"
+          text (track.id != picked ? "Play" : `Level ${volume}`)
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const [louder, , second, third] = buttons(root);
+const before = third._row;
+assert.ok(before);
+second.onclick(ev());
+assert.deepEqual(walk(root), ['Louder', 'Play', 'Now', 'Level 2', 'Play']);
+assert.equal(buttons(root)[3]._row, before);
+louder.onclick(ev());
+assert.deepEqual(walk(root), ['Louder', 'Play', 'Now', 'Level 3', 'Play']);
+"#,
+    );
+}
+
+#[test]
 fn a_local_selection_keeps_other_tracks_and_players() {
     use crate::component_factories::component_dom;
     let page = crate::expr_tests::build(
