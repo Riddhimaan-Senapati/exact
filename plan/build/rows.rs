@@ -6,15 +6,15 @@ mod rows {
     use alloc::{borrow::Cow, boxed::Box, vec, vec::Vec};
 
     pub trait Row: Copy {
-        type Bytes: Copy + 'static;
-        fn chunks(bytes: &[u8]) -> &[Self::Bytes];
-        fn read(row: &Self::Bytes) -> Self;
+        const WIDTH: usize;
+        fn read(bytes: &[u8]) -> Self;
+        fn get(bytes: &[u8], i: usize) -> Option<Self>;
     }
 
     #[derive(Clone)]
-    enum Storage<R: Row> {
+    enum Storage<R> {
         Owned(Vec<R>),
-        Encoded(Cow<'static, [R::Bytes]>),
+        Encoded(Cow<'static, [u8]>),
         Indexed(Box<Dictionary<R>>),
     }
 
@@ -56,11 +56,11 @@ mod rows {
 
     /// Fixed-width rows, materialized or read from validated plan bytes.
     #[derive(Clone)]
-    pub struct Rows<R: Row> {
+    pub struct Rows<R> {
         storage: Storage<R>,
     }
 
-    impl<R: Row> Default for Rows<R> {
+    impl<R> Default for Rows<R> {
         fn default() -> Self {
             Self { storage: Storage::Owned(Vec::new()) }
         }
@@ -303,11 +303,11 @@ mod rows {
     impl<R: Row> Rows<R> {
         // Only the validating decoder may lend bytes to a table.
         pub(super) fn lent(bytes: &'static [u8]) -> Self {
-            Self { storage: Storage::Encoded(Cow::Borrowed(R::chunks(bytes))) }
+            Self { storage: Storage::Encoded(Cow::Borrowed(bytes)) }
         }
 
         pub(super) fn copied(bytes: &[u8]) -> Self {
-            Self { storage: Storage::Encoded(Cow::Owned(R::chunks(bytes).to_vec())) }
+            Self { storage: Storage::Encoded(Cow::Owned(bytes.to_vec())) }
         }
 
         /// Number of rows.
@@ -315,7 +315,7 @@ mod rows {
         pub fn len(&self) -> usize {
             match &self.storage {
                 Storage::Owned(rows) => rows.len(),
-                Storage::Encoded(bytes) => bytes.len(),
+                Storage::Encoded(bytes) => bytes.len() / R::WIDTH,
                 Storage::Indexed(table) => table.ids.len(),
             }
         }
@@ -332,7 +332,7 @@ mod rows {
             match &self.storage {
                 Storage::Owned(rows) => rows.get(i).copied(),
                 Storage::Indexed(table) => Some(table.values[table.ids.get(i)?]),
-                Storage::Encoded(bytes) => bytes.get(i).map(R::read),
+                Storage::Encoded(bytes) => R::get(bytes, i),
             }
         }
 
@@ -341,7 +341,7 @@ mod rows {
         pub fn iter(&self) -> RowsIter<'_, R> {
             match &self.storage {
                 Storage::Owned(rows) => RowsIter::Owned(rows.iter()),
-                Storage::Encoded(bytes) => RowsIter::Lent(bytes.iter()),
+                Storage::Encoded(bytes) => RowsIter::Lent(bytes.chunks_exact(R::WIDTH)),
                 Storage::Indexed(table) => match &table.ids {
                     Ids::U8(ids) => RowsIter::Indexed8(&table.values, ids.iter()),
                     Ids::U16(ids) => RowsIter::Indexed16(&table.values, ids.iter()),
@@ -369,9 +369,9 @@ mod rows {
     }
 
     /// [`Rows::iter`]: rows by value, encoded rows are read from their bytes in turn.
-    pub enum RowsIter<'a, R: Row> {
+    pub enum RowsIter<'a, R> {
         Owned(core::slice::Iter<'a, R>),
-        Lent(core::slice::Iter<'a, R::Bytes>),
+        Lent(core::slice::ChunksExact<'a, u8>),
         Indexed8(&'a [R], core::slice::Iter<'a, u8>),
         Indexed16(&'a [R], core::slice::Iter<'a, u16>),
     }
