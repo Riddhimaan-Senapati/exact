@@ -142,23 +142,27 @@ mod cache {
                 Self::Many(all) => all,
             }
         }
+
+        fn record(&mut self, input: Input) {
+            match self {
+                Self::Empty => *self = Self::One(input),
+                Self::One(first) if *first != input => *self = Self::Pair([*first, input]),
+                Self::Pair(pair) if !pair.contains(&input) => {
+                    let mut all = Vec::with_capacity(4);
+                    all.extend([pair[0], pair[1], input]);
+                    *self = Self::Many(all);
+                }
+                Self::Many(all) if !all.contains(&input) => all.push(input),
+                _ => {}
+            }
+        }
     }
 
     impl Fuel {
+        #[inline]
         pub(crate) fn record(&mut self, input: Input) {
-            let Some(reads) = &mut self.inputs else {
-                return;
-            };
-            match reads {
-                Inputs::Empty => *reads = Inputs::One(input),
-                Inputs::One(first) if *first != input => *reads = Inputs::Pair([*first, input]),
-                Inputs::Pair(pair) if !pair.contains(&input) => {
-                    let mut all = Vec::with_capacity(4);
-                    all.extend([pair[0], pair[1], input]);
-                    *reads = Inputs::Many(all);
-                }
-                Inputs::Many(all) if !all.contains(&input) => all.push(input),
-                _ => {}
+            if let Some(reads) = &mut self.inputs {
+                reads.record(input);
             }
         }
     }
@@ -303,13 +307,11 @@ mod cache {
     fn repeated_reads_keep_first_use_order_when_they_spill() {
         use Input::*;
         let order = [Item(1), Index(1), Slot(SlotsId(0)), Bound(1), Prop(0)];
-        let mut fuel = Fuel::default();
-        fuel.inputs = Some(Inputs::default());
+        let mut reads = Inputs::default();
         for end in 1..=order.len() {
             for &input in order[..end].iter().rev() {
-                fuel.record(input);
+                reads.record(input);
             }
-            let reads = fuel.inputs.as_ref().unwrap();
             assert!(reads.as_slice() == &order[..end]);
             assert_eq!(matches!(reads, Inputs::Many(_)), end > 2);
         }
