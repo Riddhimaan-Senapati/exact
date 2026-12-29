@@ -391,7 +391,8 @@ async function commandWork(siblings, selection, seed = html => html) {
       for (const name of ['closest','matches','getClientRects','getBoundingClientRect']) {
         const native=Element.prototype[name];
         Element.prototype[name]=function(...args){
-          focusWork[name]++;
+          // The held press guard finds the button of each pointer event before the command runs.
+          if(name!=='closest'||args[0]!=='button')focusWork[name]++;
           return native.apply(this,args);
         };
       }
