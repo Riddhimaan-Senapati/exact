@@ -187,14 +187,15 @@ pub(crate) fn binding_inputs(
         let ops = instructions(plan.code(code))
             .map(Result::unwrap)
             .collect::<Vec<_>>();
-        // A call following a callback consumes the map or filter result.
-        let direct = !ops
-            .iter()
-            .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter));
+        let mut callback_ends = BTreeSet::new();
         for (at, i) in ops.iter().enumerate() {
             let id = i.args[0] as u32;
             let depth = || i.args[0] + u64::from(offset);
             let value = match i.op {
+                Opcode::Map | Opcode::Filter => {
+                    callback_ends.insert(i.args[0] as usize);
+                    continue;
+                }
                 Opcode::LoadIndex if rows => scope.index(plan, depth()).ok_or("derive index")?,
                 Opcode::LoadItem | Opcode::LoadBound if rows => {
                     scope.item(plan, depth()).ok_or("derive item")?
@@ -249,8 +250,8 @@ pub(crate) fn binding_inputs(
                     None => continue,
                 },
             };
-            let collection = direct && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive);
-            inputs.insert(projected(&ops[at + 1..], value, collection));
+            let collection = matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive);
+            inputs.insert(projected(&ops[at + 1..], value, collection, &callback_ends));
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
@@ -341,7 +342,12 @@ fn check_read(plan: &Plan, id: u32) -> bool {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String {
+fn projected(
+    ops: &[Instruction],
+    mut value: String,
+    collection: bool,
+    callback_ends: &BTreeSet<usize>,
+) -> String {
     let mut rest = ops;
     if value == "nav"
         && rest.first().is_some_and(|i| {
@@ -356,7 +362,10 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String
     while let Some(i) = reads.next_if(|i| i.op == Opcode::Field) {
         value.push_str(&format!("?.[{}]", i.args[0]));
     }
-    if let Some(i) = reads.next_if(|i| collection && i.op == Opcode::Call) {
+    // At a callback boundary the call consumes the list produced by map or filter.
+    if let Some(i) =
+        reads.next_if(|i| collection && i.op == Opcode::Call && !callback_ends.contains(&i.pc))
+    {
         match Stdlib::from_wire(i.args[0] as u8) {
             Some(Stdlib::Length | Stdlib::IsEmpty) => value.push_str("?.length"),
             Some(Stdlib::First) => value.push_str("?.[0]"),
