@@ -1446,7 +1446,7 @@ component App:
 }
 
 #[test]
-fn restart_session_links_only_for_a_window_that_can_replace_its_session() {
+fn restart_session_is_refused_without_a_presenter() {
     let plan = contract::compile(
         r#"routes nav:
   home "/"
@@ -1459,27 +1459,18 @@ component App:
 "#,
     )
     .unwrap();
-    let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     for host in [AdmissionHost::UIKit, AdmissionHost::AppKit] {
-        let emit = |plan, restart_session| {
-            emit_apple_product(
-                plan,
+        for reach in [Reach::Plan, Reach::Development] {
+            let result = emit_apple_with_sites(
+                &plan,
                 false,
                 false,
                 host,
                 Some(false),
-                Reach::Plan,
-                AppleProduct {
-                    intents: false,
-                    restart_session,
-                },
+                reach,
                 &mut ProductGaps::default(),
-            )
-        };
-        assert!(emit(&plan, false).unwrap_err().contains("restartSession"));
-        let (links, mask) = emit(&plan, true).unwrap();
-        assert_ne!(mask & exact_core_plan::HOST_COMMANDS, 0);
-        assert!(links.contains(".with_session_restart()"));
-        assert_eq!(emit(&plain, false).unwrap(), emit(&plain, true).unwrap());
+            );
+            assert!(result.unwrap_err().contains("restartSession"));
+        }
     }
 }

@@ -808,10 +808,7 @@ impl CoreArchivePlan {
             if self.appkit_host { AppKit } else { UIKit },
             scene_admission,
             reach,
-            exact_core_link::AppleProduct {
-                intents: self.uikit.app_intents,
-                restart_session: false,
-            },
+            self.uikit.app_intents,
             gaps,
         )?;
         self.restoration_state = plan.has_restoration_state();

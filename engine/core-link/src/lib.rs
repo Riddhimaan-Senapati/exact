@@ -54,7 +54,7 @@ pub use native::{
     emit_images, emit_images_tier2, emit_module_development, emit_native, emit_native_with_colours,
     emit_tier2, emit_uikit, emit_uikit_development, enable_plan_updates, length_refusals,
     linked_styles, paint_refusal, refused_filter, uikit_filter_repair, uikit_paint_repair,
-    unlinked_uikit_paint, AppkitGaps, AppleProduct, IosArchive, PaintGap, PresenterRefusal,
+    unlinked_uikit_paint, AppkitGaps, IosArchive, PaintGap, PresenterRefusal,
     PresenterRefusal as AndroidPresenterRefusal, ProductGaps, ANDROID_FILTER_REPAIR,
     ANDROID_STYLES, COMPOSITION_START_REPAIR, COMPUTED, FILTER_VALUE, MOTION_REPAIR,
     MOTION_THEN_REPAIR, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
@@ -296,7 +296,7 @@ fn link_product<const EMIT: bool>(
     native_target: Option<NativeTarget>,
     literal_colours: bool,
     reach: Reach,
-    product: AppleProduct,
+    intents: bool,
     sites: &mut ProductGaps,
 ) -> Result<(String, bool, u32), String> {
     let _batch = style::theme_batch::enter(p);
@@ -309,19 +309,10 @@ fn link_product<const EMIT: bool>(
     }
     let public_account = host == AdmissionHost::AndroidCanvas && p.account_call().is_some();
     if matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
-        use plan::native_tables::NativeTables;
-        base_links.native = match (host == AdmissionHost::AppKit, product.restart_session) {
-            (true, true) => Some(
-                &const {
-                    NativeTables::DYNAMIC
-                        .with_vertical_text()
-                        .with_session_restart()
-                },
-            ),
-            (true, false) => Some(&const { NativeTables::DYNAMIC.with_vertical_text() }),
-            (false, true) => Some(&const { NativeTables::DYNAMIC.with_session_restart() }),
-            (false, false) => base_links.native,
-        };
+        if host == AdmissionHost::AppKit {
+            base_links.native =
+                Some(&const { plan::native_tables::NativeTables::DYNAMIC.with_vertical_text() });
+        }
         base_links = split_readers(base_links, false);
     } else if p.reads_split() {
         return Err(Plan::SPLIT_REMEDY.into());
@@ -335,7 +326,7 @@ fn link_product<const EMIT: bool>(
         with_images,
         EMIT && host != AdmissionHost::AndroidCanvas,
         false,
-        product.intents,
+        intents,
         sites,
     )?;
     let used = &admission.used;
@@ -701,28 +692,23 @@ fn link_product<const EMIT: bool>(
     let groups =
         selection && exact_core_plan::uses_selection_group(p, host == AdmissionHost::UIKit);
     let native_mask = native_mask | u8::from(groups) * plan::native_tables::PRESENTATION;
-    let restart = has("command.restartSession");
     let vertical = host == AdmissionHost::AppKit && (any || has("style.writing_mode"));
-    let native =
-        if !restart && !vertical && native_mask == 0 && !paragraphs && !groups && !sheet_headers {
-            "None".to_owned()
-        } else {
-            let mut tables =
-                format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
-            if restart {
-                tables.push_str(".with_session_restart()");
-            }
-            if vertical {
-                tables.push_str(".with_vertical_text()");
-            }
-            if paragraphs || groups {
-                write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
-            }
-            if sheet_headers {
-                tables.push_str(".with_sheet_headers()");
-            }
-            format!("Some(const {{ &{tables} }})")
-        };
+    let native = if !vertical && native_mask == 0 && !paragraphs && !groups && !sheet_headers {
+        "None".to_owned()
+    } else {
+        let mut tables =
+            format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
+        if vertical {
+            tables.push_str(".with_vertical_text()");
+        }
+        if paragraphs || groups {
+            write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
+        }
+        if sheet_headers {
+            tables.push_str(".with_sheet_headers()");
+        }
+        format!("Some(const {{ &{tables} }})")
+    };
     // The text and field paint that only this plan's own link can hold.
     let mut own = String::new();
     let canvas = host == AdmissionHost::AndroidCanvas;
@@ -795,7 +781,6 @@ fn link_product<const EMIT: bool>(
     select(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
-            || apple && has("command.restartSession")
             || host == AdmissionHost::UIKit
                 && (has("command.openURL.reply") || has("command.canOpenURL"))
             || (apple || android) && has("command.showPicker")

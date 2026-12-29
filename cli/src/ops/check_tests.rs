@@ -1161,3 +1161,41 @@ type NextProps = { set: string }
         result.findings
     );
 }
+
+#[test]
+fn restart_session_needs_a_presenter_that_can_replace_the_session() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"org.example.restart","name":"Restart"},"host":{"web":{}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"routes nav:
+  home "/" render=build
+  login "/login" render=build
+component App:
+  action leave:
+    restartSession(path("login"))
+  view:
+    button "Leave" press=leave
+"#,
+    )
+    .unwrap();
+    for host in crate::operation("check").unwrap().hosts {
+        let out = crate::run(&["check".into(), host.to_string()], app.path());
+        let [issue] = out.findings.as_slice() else {
+            panic!("{host}: {:?}", out.findings)
+        };
+        assert!(
+            issue.message.contains("restartSession"),
+            "{host}: {issue:?}"
+        );
+        assert!(
+            issue.message.contains("close and reopen"),
+            "{host}: {issue:?}"
+        );
+        assert!(!issue.message.contains("other hosts"), "{host}: {issue:?}");
+    }
+}
