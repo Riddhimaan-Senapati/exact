@@ -451,3 +451,20 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn repeated_large_handlers_keep_their_own_scope_and_arguments() {
+    let mut view = ViewFunctions::default();
+    let padding = " ".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
+    let mut call = |slot, names| {
+        view.action_call(format!("{padding}routeWrite({slot},k,p0);"), names)
+            .unwrap()
+    };
+    let local = || vec!["k".into(), "p0".into()];
+    let first = call(1, local());
+    assert_eq!(first, "j0(k,p0,1);");
+    assert_eq!(call(2, local()), "j0(k,p0,2);");
+    assert_eq!(call(1, vec!["k".into()]), "j1(k,1);");
+    assert_eq!(call(1, local()), first);
+    assert_eq!(view.recent_actions.len(), 3);
+}

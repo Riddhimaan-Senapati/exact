@@ -7,7 +7,7 @@ use exact_plan::{ArmsId, BindingKind, EventKind, NodesId, Opcode, Stdlib};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
 };
 
 #[derive(Clone, Copy)]
@@ -33,6 +33,7 @@ pub(crate) struct Shapes {
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
+    recent_actions: VecDeque<(String, Vec<String>, String)>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -137,10 +138,30 @@ impl ViewFunctions {
         if count < 2 && (!scope.flat || body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES) {
             return Ok(body);
         }
-        let names = action_names(plan, scope, action);
+        self.action_call(body, action_names(plan, scope, action))
+    }
+
+    fn action_call(&mut self, body: String, names: Vec<String>) -> Result<String, String> {
+        // Nearby controls often repeat a large handler. Its free parameters
+        // depend on the names in scope as well as the generated JavaScript.
+        let large = body.len() >= crate::chunk_api::HOIST_THRESHOLD_BYTES;
+        if large {
+            for (source, scope, call) in &self.recent_actions {
+                if *source == body && *scope == names {
+                    return Ok(call.clone());
+                }
+            }
+        }
         let required: Vec<_> = names.iter().map(String::as_str).collect();
-        let (params, args, body) = crate::chunk_api::action_call(&body, &required)?;
-        Ok(format!("{}({args});", self.declare(&params, &body)))
+        let (params, args, shared) = crate::chunk_api::action_call(&body, &required)?;
+        let call = format!("{}({args});", self.declare(&params, &shared));
+        if large {
+            if self.recent_actions.len() == 16 {
+                self.recent_actions.pop_front();
+            }
+            self.recent_actions.push_back((body, names, call.clone()));
+        }
+        Ok(call)
     }
 
     pub fn callback(
