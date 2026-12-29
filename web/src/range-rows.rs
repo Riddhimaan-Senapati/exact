@@ -66,6 +66,12 @@ fn plain_key(plan: &Plan, row: &exact_plan::RegionsRow) -> bool {
         || ops(plan, row.subject).is_some_and(|ops| matches!(ops.as_slice(), [values @ .., list, _] if list.op == Opcode::List && values.iter().all(|i| matches!(i.op, Opcode::Number | Opcode::Bool)))))
 }
 
+// A routed list can also skip copying its enclosing frames for simple keys.
+// Keep the compact traversal used by standalone pages.
+pub(super) fn pass_index(plan: &Plan) -> bool {
+    plan.router.is_some() && !plan.facts.development && crate::expr::indexed(plan)
+}
+
 pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<String> {
     let scoped = crate::projection::nodes::scoped_ids(plan);
     let mut rows = plan
@@ -77,7 +83,7 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
         && plan.router.is_none()
         && rows.peek().is_some()
         && rows.all(|row| plain_key(plan, row));
-    let indexed = flat && !plan.facts.development && crate::expr::indexed(plan);
+    let indexed = flat && pass_index(plan);
     if flat && !scoped {
         if indexed || !plan.facts.development && crate::tx_opt::fast_scopes(plan) {
             let index = pick(indexed, ",i");

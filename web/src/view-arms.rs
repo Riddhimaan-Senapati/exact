@@ -168,9 +168,9 @@ pub(super) fn emit(
                 } else {
                     capture(plan, scope)
                 };
-            // Ordinary published lists get their index from each. A window can
+            // Published routes get the index from each. A window can
             // revisit a row outside that traversal, so it keeps the pair.
-            let direct = !plan.facts.development && lazy.is_none();
+            let direct = super::range_rows::pass_index(plan) && lazy.is_none();
             let pair = index.filter(|_| !direct);
             let pattern = pair.map_or_else(|| item.into(), |i| format!("[{item},{i}]"));
             let argument = index
@@ -296,7 +296,7 @@ pub(super) fn emit(
                     Some(gap) => {
                         let shown = gap.labelled(plan, &item_scope)?;
                         let name = census.view_functions.declare(
-                            &format!("{pattern},[k{layout}]{argument}"),
+                            &format!("{pattern},[k{layout}]"),
                             &format!("{frames}return {shown}"),
                         );
                         format!(",{name}")
@@ -453,7 +453,7 @@ pub(super) fn regions(
             Some(x)
                 if region.kind == RegionKind::Each
                     && page.is_none()
-                    && (!scope.flat || plan.facts.development || lazy_window.is_some()) =>
+                    && (!scope.flat || !range_rows::pass_index(plan) || lazy_window.is_some()) =>
             {
                 (format!("{subject}.map((v,i)=>[v,i])"), format!("[{v},{x}]"))
             }

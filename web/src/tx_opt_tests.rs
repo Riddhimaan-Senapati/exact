@@ -1093,7 +1093,12 @@ component App:
         "for inner in rows key=outer.id:",
         "for inner, n in rows key=n:",
     );
-    let indexed = indexed.replace("text inner.id", "text `${outer.id}:${n}`");
+    let pairs = crate::expr_tests::build(&indexed).unwrap();
+    assert_eq!(pairs.matches("(v){return v[0][0]}").count(), 1);
+    assert_eq!(pairs.matches("(v){return v[1]}").count(), 1);
+    let routed =
+        format!("routes nav:\n  tab home \"/\"\n  tab away \"/away\"\n  notfound\n{indexed}");
+    let indexed = routed.replace("text inner.id", "text `${outer.id}:${n}`");
     let page = crate::expr_tests::build(&indexed).unwrap();
     assert!(!page.contains(".map((v,i)=>[v,i])"));
     assert_eq!(page.matches("(v){return v[0]}").count(), 1);
