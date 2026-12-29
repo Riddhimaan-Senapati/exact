@@ -163,6 +163,20 @@ fn child_index(mask: u16, bit: u16) -> usize {
     (mask & (bit - 1)).count_ones() as usize
 }
 
+#[inline]
+fn branch_child(key: u64, shift: u8, prefix: u64, mask: u16) -> Option<usize> {
+    // The prefix ends above this nibble. Any higher bit left over is a mismatch.
+    let digit = (key ^ prefix) >> shift;
+    if digit >= 16 {
+        return None;
+    }
+    if mask == u16::MAX {
+        return Some(digit as usize);
+    }
+    let bit = 1u16 << digit;
+    (mask & bit != 0).then(|| child_index(mask, bit))
+}
+
 fn fork<T>(shift: u8, a_key: u64, a: Rc<Node<T>>, b_key: u64, b: Rc<Node<T>>) -> Rc<Node<T>> {
     let (na, nb) = (nibble(a_key, shift), nibble(b_key, shift));
     debug_assert_ne!(na, nb);
@@ -195,11 +209,7 @@ fn get_in<T>(mut node: &Node<T>, key: u64) -> Option<(&Node<T>, &T)> {
                 mask,
                 children,
             } => {
-                let bit = 1u16 << nibble(key, *shift);
-                if prefix_of(key, *shift) != *prefix || *mask & bit == 0 {
-                    return None;
-                }
-                node = &children[child_index(*mask, bit)];
+                node = &children[branch_child(key, *shift, *prefix, *mask)?];
             }
         }
     }
@@ -410,11 +420,7 @@ impl<T: Clone> Directory<T> {
                     mask,
                     children,
                 } => {
-                    let bit = 1u16 << nibble(key, *shift);
-                    if prefix_of(key, *shift) != *prefix || *mask & bit == 0 {
-                        return None;
-                    }
-                    let idx = child_index(*mask, bit);
+                    let idx = branch_child(key, *shift, *prefix, *mask)?;
                     if !checked && Rc::strong_count(node) > 1 {
                         get_in(&children[idx], key)?;
                         checked = true;
@@ -620,11 +626,10 @@ impl<T: Clone> Directory<T> {
                     mask,
                     children,
                 } => {
-                    let bit = 1u16 << nibble(key, *shift);
-                    if prefix_of(key, *shift) != *prefix || *mask & bit == 0 {
+                    let Some(idx) = branch_child(key, *shift, *prefix, *mask) else {
                         return false;
-                    }
-                    let idx = child_index(*mask, bit);
+                    };
+                    let bit = 1u16 << nibble(key, *shift);
                     if Rc::strong_count(node) > 1 && get_in(&children[idx], key).is_none() {
                         return false;
                     }

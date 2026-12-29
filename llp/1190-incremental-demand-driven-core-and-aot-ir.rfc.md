@@ -352,8 +352,11 @@ For `if cond { x / y } else { 0 }`, a turn setting `cond = false` and `y = 0` re
 A reverse subscription set stores 64 consecutive binding indices in one
 bitmap. A directory can pack 16 values of up to 32 bytes that need no
 destructor in one leaf. Values with destructors keep individual entries
-so a write to a shared path leaves each sibling in place. Iteration
-holds at most 16 branch cursors on the stack
+so a write to a shared path leaves each sibling in place. A branch
+checks the key prefix and selects its child with one shift. A full
+branch uses the four key bits as the index. A sparse branch counts
+the occupied positions below that index. Iteration holds at most
+16 branch cursors on the stack
 (`dense_directories_pack_entries_and_iterate_without_allocating`).
 
 When a binding runs twice in a turn, compare its reads with its latest
