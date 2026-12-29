@@ -179,8 +179,8 @@ pub(super) fn lower_ops(
     let budget = counted.then_some(scope.page);
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
-    let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
-    let mut deferred_stores: Vec<String> = Vec::new();
+    let mut queued = false;
+    let mut deferred_stores = String::new();
     // Both arms can use the same function-scoped variables. At a join reserve
     // the larger range so later assignments cannot overwrite a captured value.
     let next = std::cell::Cell::new(0usize);
@@ -218,6 +218,17 @@ pub(super) fn lower_ops(
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((at, i)) = remaining.next() {
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
+        // Each write has already captured its input. Queue one callback for
+        // the writes that run together, before entering or leaving an arm.
+        if !deferred_stores.is_empty()
+            && (fns::target(i.op)
+                || joins.last().is_some_and(|j| j.end == i.pc)
+                || callbacks.last().is_some_and(|c| c.0 == i.pc))
+        {
+            statements.push_str(&format!("$stores.push(()=>{{{deferred_stores}}});"));
+            deferred_stores.clear();
+            queued = true;
+        }
         let mut close_branches = || -> Checked<()> {
             loop {
                 if joins
@@ -1173,12 +1184,7 @@ pub(super) fn lower_ops(
                     }
                     if defer_writes {
                         save(&mut value, &mut statements);
-                        let store = format!("nav={};", value.js);
-                        if straight_stores {
-                            deferred_stores.push(store);
-                        } else {
-                            statements.push_str(&format!("$stores.push(()=>nav={});", value.js));
-                        }
+                        deferred_stores.push_str(&format!("nav={};", value.js));
                     } else {
                         statements.push_str(&format!("nav={};", value.js));
                     }
@@ -1222,11 +1228,7 @@ pub(super) fn lower_ops(
                         true => format!("write({},{value});", state()?),
                     };
                     if defer_writes {
-                        if straight_stores {
-                            deferred_stores.push(store);
-                        } else {
-                            statements.push_str(&format!("$stores.push(()=>{{{store}}});"));
-                        }
+                        deferred_stores.push_str(&store);
                     } else {
                         statements.push_str(&store);
                     }
@@ -1456,15 +1458,12 @@ pub(super) fn lower_ops(
                 Ok(entry(String::new(), false))
             }
             (true, 1) => Ok(stack.pop().unwrap()),
-            (false, 0) if straight_stores => {
-                statements.push_str(&deferred_stores.concat());
-                Ok(entry(statements, false))
-            }
-            (false, 0) if defer_writes => Ok(entry(
-                format!("const $stores=[];{statements}for(const $store of $stores)$store();"),
+            // Writes after the last branch are unconditional and follow the queue.
+            (false, 0) if queued => Ok(entry(
+                format!("const $stores=[];{statements}for(const $store of $stores)$store();{deferred_stores}"),
                 false,
             )),
-            (false, 0) => Ok(entry(statements, false)),
+            (false, 0) => Ok(entry(statements + &deferred_stores, false)),
             (false, 1) if ordered || !callback_reads.is_empty() => {
                 let mut result = stack.pop().unwrap();
                 result.js = format!("(()=>{{{statements}return {};}})()", result.js);

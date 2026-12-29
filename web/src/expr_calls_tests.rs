@@ -151,6 +151,7 @@ component App
     count = next
     if was == 0
       count = 2
+      seen = next + 7
     nav = push(nav, path("item", `${next}`))
   view
     main
@@ -176,6 +177,8 @@ component App
         branch.contains("const $stores=[];"),
         "a branching action with deferred stores must keep the $stores list: {branch}"
     );
+    // One callback before the branch and one for both selected writes. Navigation follows.
+    assert_eq!(branch.matches("$stores.push(").count(), 2, "{branch}");
     let probe = format!(
         r#"
 let s0 = 0, s1 = 0, nav = null;
@@ -196,10 +199,15 @@ if (s0 !== 2 || nav !== '/items/1')
 const expectedSame = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 0, 2]];
 if (JSON.stringify(log) !== JSON.stringify(expectedSame))
   throw Error('wrong same-slot write sequence: ' + JSON.stringify(log));
-s0 = 0; s1 = 0; nav = null; log.length = 0;
-{branch}
-if (s0 !== 2 || nav !== '/items/1')
-  throw Error('wrong branching result: ' + JSON.stringify({{ s0, nav, log }}));
+for (const start of [0, 2]) {{
+  s0 = start; s1 = 0; nav = null; log.length = 0;
+  {branch}
+  const url = '/items/' + (start + 1);
+  const writes = [['nav', 'push', url], ['w', 0, start + 1]];
+  if (!start) writes.push(['w', 0, 2], ['w', 1, 8]);
+  if (nav !== url || JSON.stringify(log) !== JSON.stringify(writes))
+    throw Error('wrong branching result: ' + JSON.stringify({{ s0, s1, nav, log }}));
+}}
 "#
     );
     crate::tests::run_js(&probe);
