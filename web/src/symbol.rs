@@ -1,4 +1,5 @@
 use super::{has_prop, Plan, PropId};
+use crate::census::Census;
 use crate::control_emission::pick;
 use crate::expr::{self, Scope};
 use crate::projection::escape;
@@ -354,23 +355,24 @@ impl Symbol {
     }
 }
 
+fn literal(scope: &Scope, census: &mut Census, text: &str) -> String {
+    let value = quote(text);
+    // A split route template can travel without the view's declarations.
+    if scope.turns && !census.development && !census.region_template && !census.split_regions {
+        census.view_functions.literal(&value)
+    } else {
+        value
+    }
+}
+
 pub(super) fn live(
     plan: &Plan,
     site: usize,
     source: &str,
     scope: &Scope,
-    census: &mut crate::census::Census,
+    census: &mut Census,
 ) -> Result<String, String> {
     let art = symbol(plan, source)?;
-    // A split route template can travel without the view's declarations.
-    let mut literal = |s: &str| {
-        let value = quote(s);
-        if scope.turns && !census.development && !census.region_template && !census.split_regions {
-            census.view_functions.literal(&value)
-        } else {
-            value
-        }
-    };
     plan.facts.live_rows.borrow_mut().file_mask |= art.mask.is_some();
     let hidden = symbol_control(plan, NodesId(site as u32)).live(plan, scope)?;
     let role = match hidden.as_deref() {
@@ -387,12 +389,12 @@ pub(super) fn live(
     let mask = art
         .mask
         .as_ref()
-        .map(|m| format!(",mask:{}", literal(m)))
+        .map(|m| format!(",mask:{}", literal(scope, census, m)))
         .unwrap_or_default();
     Ok(format!(
         "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}{mask}{mark}",
-        quote(&art.view_box),
-        literal(&art.content)
+        literal(scope, census, &art.view_box),
+        literal(scope, census, &art.content)
     ))
 }
 
@@ -744,12 +746,13 @@ pub(crate) const METHODS: &str = concat!(
     "paint(n){const s=this.attrs['data-symbol'];if(n.innerHTML!==s)n.innerHTML=s}};"
 );
 
-pub(crate) fn namespace(ns: &str, node: &NodesRow, deferred: bool) -> String {
+pub(crate) fn namespace(node: &NodesRow, scope: &Scope, census: &mut Census) -> String {
     let methods = pick(
-        deferred && node.node_type == NodeType::Image as u8,
+        census.defer_art && node.node_type == NodeType::Image as u8,
         ",...$art",
     );
-    format!(",ns:{}{methods}", quote(ns))
+    let ns = literal(scope, census, crate::projection::nodes::SVG);
+    format!(",ns:{ns}{methods}")
 }
 
 /// Only declared portable art reaches data-symbol. A live string selects an

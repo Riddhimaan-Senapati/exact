@@ -1162,7 +1162,7 @@ impl<'a> NodeContext<'a> {
             let media = crate::media::row_field(plan, &node, inner_scope)?;
             let native_view = crate::modules::view_row_field(plan, &node, inner_scope)?;
             let namespace_field = optional(namespace == crate::projection::nodes::SVG, || {
-                props::artwork::namespace(namespace, &node, census.defer_art)
+                props::artwork::namespace(&node, scope, census)
             });
             let row = format!(
                 "{{tag:'{tag}'{namespace_field}{},{fields},{content}{interaction}{event}{within}{inert}{split_row}{split_ask}{route_frame}{choice}{pins}{pin}{window}{focus}{media}{native_view}{editor}}}",

@@ -89,6 +89,28 @@ fn only_unnamed_symbols_in_controls_are_decorative_by_default() {
 }
 
 #[test]
+fn live_symbols_share_their_namespace_and_view_box() {
+    let tiles = (0..12)
+        .map(|i| format!("        image \"symbol:add\" alt=\"Add {i}\"\n"))
+        .collect::<String>();
+    let html = crate::expr_tests::build(&format!(
+        r#"component Gallery:
+  state shown = false
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle
+      if shown:
+{tiles}"#
+    ))
+    .unwrap();
+    assert_eq!(html.matches("'data-symbol':").count(), 12);
+    assert_eq!(html.matches("http://www.w3.org/2000/svg").count(), 1);
+    assert_eq!(html.matches("\"0 0 24 24\"").count(), 1);
+}
+
+#[test]
 fn a_symbol_alias_in_data_draws_its_role() {
     let source = r#"component App:
   derive icons = ["symbol:mic", "symbol:heart"]
