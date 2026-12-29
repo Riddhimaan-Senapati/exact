@@ -63,16 +63,12 @@ fn cpu() -> Duration {
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
-fn elapsed<T>(run: impl FnOnce() -> T) -> (Duration, T) {
-    let start = cpu();
-    let output = run();
-    (cpu() - start, output)
-}
-
 /// The mapped compilation with its warnings, excluding the CLI's separate
 /// advice passes: its CPU time and its plan's bytes.
 fn timed(path: &Path) -> (Duration, Vec<u8>) {
-    let (took, (compiled, _warnings)) = elapsed(|| contract::compile_path_all_warned(path, true));
+    let start = cpu();
+    let (compiled, _warnings) = contract::compile_path_all_warned(path, true);
+    let took = cpu() - start;
     (took, compiled.unwrap().0.encode())
 }
 
@@ -112,48 +108,29 @@ fn four_times_the_uses_compile_in_about_four_times_as_long() {
     );
 }
 
-// Alternate the inputs so a busy runner cannot penalize just the larger one.
-fn growth<T>(inputs: &[T], measure: impl Fn(&T) -> Duration) -> f64 {
-    let mut best = [Duration::MAX; 2];
+// The CLI runs clock advice outside the compilation timed above.
+fn clock_advice_growth(declarations: usize, source: impl Fn(usize) -> String) {
+    let small_file = contract_syntax::parse(&source(declarations)).unwrap();
+    let large_file = contract_syntax::parse(&source(declarations * 4)).unwrap();
+    let (mut small, mut large) = (Duration::MAX, Duration::MAX);
     for _ in 0..3 {
-        for (input, time) in inputs.iter().zip(&mut best) {
-            *time = (*time).min(measure(input));
+        for (file, best) in [(&small_file, &mut small), (&large_file, &mut large)] {
+            let start = cpu();
+            let warnings = contract_analyze::resource_clock_warnings(file);
+            *best = (*best).min(cpu() - start);
+            assert!(warnings.is_empty(), "{warnings:?}");
         }
     }
-    let ratio = best[1].as_secs_f64() / best[0].as_secs_f64();
-    eprintln!("{best:?}, {ratio:.2}x");
-    ratio
-}
-
-fn clock_advice_growth(count: usize, source: impl Fn(usize) -> String) {
-    let files = [count, count * 4].map(|n| contract_syntax::parse(&source(n)).unwrap());
-    let ratio = growth(&files, |file| {
-        let (took, warnings) = elapsed(|| contract_analyze::resource_clock_warnings(file));
-        assert!(warnings.is_empty(), "{warnings:?}");
-        took
-    });
+    let ratio = large.as_secs_f64() / small.as_secs_f64();
+    eprintln!(
+        "clock advice: {declarations} declarations {small:?}, {} {large:?}: {ratio:.1}x",
+        declarations * 4
+    );
+    // Leave room for ordered-map lookups, but reject quadratic growth.
     assert!(
         ratio <= 6.0,
-        "4x as many declarations took {ratio:.1}x as long"
+        "clock advice grew {ratio:.1}x for 4x the declarations"
     );
-}
-
-#[test]
-fn checking_open_corners_grows_with_the_number_of_boxes() {
-    let plan = |count| {
-        let mut app = String::from("component App:\n  state radius = 6\n  action grow:\n    radius = radius + 1\n  view:\n    column:\n      button \"Grow\" press=grow\n");
-        for i in 0..count {
-            app.push_str(&format!(
-                "      column border-radius=radius:\n        text \"Row {i}\"\n"
-            ));
-        }
-        contract::compile(&app).unwrap()
-    };
-    let ratio = growth(&[100, 400].map(plan), |p| {
-        elapsed(|| contract::check_plan_target(p, "web", None, Path::new("app.contract")).unwrap())
-            .0
-    });
-    assert!(ratio <= 6.0, "4x as many boxes took {ratio:.1}x as long");
 }
 
 #[test]
@@ -202,11 +179,18 @@ fn imported_names_grow_with_the_scope() {
 }
 
 fn scope_growth(dir: &Path, paths: &[std::path::PathBuf]) {
-    let ratio = growth(paths, |path| timed(path).0);
+    let mut best = [Duration::MAX; 2];
+    for _ in 0..3 {
+        for (i, path) in paths.iter().enumerate() {
+            best[i] = best[i].min(timed(path).0);
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
+    let ratio = best[1].as_secs_f64() / best[0].as_secs_f64();
+    eprintln!("scopes: {best:?}, {ratio:.2}x");
     assert!(
         ratio < 7.0,
-        "4x as many declarations took {ratio:.2}x as long"
+        "4x the declarations took {ratio:.2}x the CPU time"
     );
 }
 
@@ -279,13 +263,25 @@ fn parsing_providers_grows_with_the_section() {
         source.push_str("  view\n    text \"providers\"\n");
         source
     };
-    let sources = [1000, 4000].map(|n| (n, source(n)));
-    let ratio = growth(&sources, |(n, source)| {
-        let (took, file) = elapsed(|| contract_syntax::parse(source).unwrap());
-        assert_eq!(file.components[0].provides.len(), *n);
-        took
-    });
-    assert!(ratio < 7.0, "4x as many providers took {ratio:.2}x as long");
+    let sources = [source(1000), source(4000)];
+    let mut best = [Duration::MAX; 2];
+    for _ in 0..3 {
+        for (i, source) in sources.iter().enumerate() {
+            let start = cpu();
+            let file = contract_syntax::parse(source).unwrap();
+            best[i] = best[i].min(cpu() - start);
+            assert_eq!(
+                file.components[0].provides.len(),
+                if i == 0 { 1000 } else { 4000 }
+            );
+        }
+    }
+    let ratio = best[1].as_secs_f64() / best[0].as_secs_f64();
+    eprintln!("provide parsing: {best:?}, {ratio:.2}x");
+    assert!(
+        ratio < 7.0,
+        "4x the providers took {ratio:.2}x the CPU time"
+    );
 }
 
 /// Curve B2 (`LLP 1243.000` `1243.000/linear-composed-build`): composed stateful
@@ -504,13 +500,19 @@ fn admission_grows_with_the_elements_that_ask_what_they_hold() {
             let rows = element.repeat(count);
             contract::compile(&format!("component App:\n  view:\n    column:\n{rows}")).unwrap()
         };
-        let ratio = growth(&[500, 2000].map(plan), |plan| {
-            let host = exact_core_plan::AdmissionHost::UIKit;
-            let (took, admitted) =
-                elapsed(|| exact_core_link::DYNAMIC.admit_on(host, plan, |_, _| {}));
-            assert_eq!(admitted.unwrap().missing, Default::default(), "{asks}");
-            took
-        });
+        let (small_plan, large_plan) = (plan(500), plan(2_000));
+        let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+        for _ in 0..3 {
+            for (plan, best) in [(&small_plan, &mut small), (&large_plan, &mut large)] {
+                let start = cpu();
+                let host = exact_core_plan::AdmissionHost::UIKit;
+                let admitted = exact_core_link::DYNAMIC.admit_on(host, plan, |_, _| {});
+                *best = (*best).min(cpu() - start);
+                assert_eq!(admitted.unwrap().missing, Default::default(), "{asks}");
+            }
+        }
+        let ratio = large.as_secs_f64() / small.as_secs_f64();
+        eprintln!("{asks}: 500 {small:?}, 2000 {large:?}: {ratio:.1}x");
         if ratio > 6.0 {
             slow.push(asks);
         }

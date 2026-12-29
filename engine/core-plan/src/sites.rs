@@ -658,15 +658,22 @@ pub fn cuts_middle(p: &Plan) -> impl Fn(BindingsRow) -> bool + '_ {
     move |b| b.is_style(StyleId::TextOverflow) && middle(&b)
 }
 
-/// Whether the corner of this binding can follow the box around.
-pub fn follows_box_around(p: &Plan) -> impl Fn(BindingsRow) -> bool + '_ {
+/// Whether a corner can follow the box around it. Share the string search across all corners.
+pub fn follows_box_test(p: &Plan) -> impl Fn(&BindingsRow) -> bool + '_ {
+    use StyleId::{
+        BorderRadiusBottomLeft, BorderRadiusBottomRight, BorderRadiusTopLeft, BorderRadiusTopRight,
+    };
+    let corners = [
+        BorderRadiusTopLeft,
+        BorderRadiusTopRight,
+        BorderRadiusBottomRight,
+        BorderRadiusBottomLeft,
+    ];
     let follows = word_test(p, |word| {
         let mut parts = word.split(['(', ',', ')']);
         parts.any(|part| part.trim().eq_ignore_ascii_case("-exact-concentric"))
     });
-    move |b| {
-        b.kind == BindingKind::Style && crate::paint::corner_index(b.id).is_some() && follows(&b)
-    }
+    move |b| corners.into_iter().any(|corner| b.is_style(corner)) && follows(b)
 }
 
 /// Whether a style can read the display's corner radius. Keep the test for all the bindings of a
@@ -897,7 +904,7 @@ pub(super) fn control_box(p: &Plan, n: &NodesRow) -> Option<LayoutKind> {
     Some(if days { LayoutKind::Dates } else { kind })
 }
 
-fn color_input(p: &Plan, n: &NodesRow) -> bool {
+pub(super) fn color_input(p: &Plan, n: &NodesRow) -> bool {
     n.node_type == NodeType::TextInput as u8 && literal_text(p, n, PropId::Type) == Some("color")
 }
 
