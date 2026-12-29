@@ -148,6 +148,8 @@ function check(read,first,last){
      JSON.stringify(after.value)!==JSON.stringify(last))throw Error('shared environment did not repaint');
   if(hit!==after)throw Error('equal shared inputs missed the cache');
 }
+if(shapeSameInputs([-0],[0])||!shapeSameInputs([NaN,[1]],[NaN,[1]]))
+  throw Error('shared inputs changed equality');
 for(const retained of [8,64]){
   bindingCache.clear();
   leafClear();
@@ -156,12 +158,12 @@ for(const retained of [8,64]){
   calls=comparisons=0;
   const start=performance.now();
   check(env=>kept('root',key,env,compute,site),['site',key,'Before'],['site',key,'After']);
-  if(calls!==2||comparisons>2)throw Error('kept environment work exceeded its bound');
+  if(calls!==2||comparisons>1)throw Error('kept environment work exceeded its bound');
   check(env=>leaf('leaf',key,version,compute,[0],site,env),['site',key,1,'Before'],['site',key,1,'After']);
   slot=2;
   if(JSON.stringify(leafNodes.get('leaf|fixed').refresh().value)!=='["site","fixed",2,"After"]')
     throw Error('leaf refresh dropped the environment');
-  if(calls!==5||comparisons>7)throw Error('leaf environment work exceeded its bound');
+  if(calls!==5||comparisons>3)throw Error('leaf environment work exceeded its bound');
   console.log(JSON.stringify({retained,calls,comparisons,ms:performance.now()-start}));
 }
 "#;
@@ -174,8 +176,8 @@ for(const retained of [8,64]){
         };
         let bindings = crate::active::events::replace_once(
             &bindings,
-            "cacheEqual(a[i],b[i])",
-            "measuredEqual(a[i],b[i])",
+            "cacheEqual(x,y)",
+            "measuredEqual(x,y)",
         )
         .unwrap();
         let result = run(&bindings, &scopes, &leaf);
@@ -208,8 +210,8 @@ for(const retained of [8,64]){
         refused(seed, "shared environment did not repaint");
         let excess = crate::active::events::replace_once(
             &bindings,
-            "measuredEqual(a[i],b[i])",
-            "(measuredEqual(a[i],b[i]),measuredEqual(a[i],b[i]))",
+            "measuredEqual(x,y)",
+            "(measuredEqual(x,y),measuredEqual(x,y))",
         )
         .unwrap();
         refused(
