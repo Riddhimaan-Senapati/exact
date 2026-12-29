@@ -7,7 +7,7 @@
 //! site. The selection reads the tabs' carried `aria-selected` and `aria-controls`, so the
 //! link goes with the carried columns' ([`crate::TAB_COLUMNS`]); without it admission
 //! refuses a panel by `navigation.tab-panel`, and with it a panel whose contents the
-//! expansion gave no arm, by `navigation.tab-panel-role` ([`unwrapped_panels`]).
+//! expansion gave no arm, by `navigation.tab-panel-role` ([`unwrapped_panel`]).
 //!
 //! Kept rows keep, for each occurrence, what the selection reads of it, and so for each
 //! occurrence of a keyed region kept inside one, which stands in its occurrence's facts as
@@ -35,7 +35,7 @@ use exact_core::{SlotId, Turn};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_core_regions::template::gated::{self, Gate, Stand};
 use exact_core_regions::template::{address, Forest, Hook, Occurrence, Rendered, Sole, SoleSite};
-use exact_plan::{BindingKind, NodesId, Opcode, Plan, StrId, Value};
+use exact_plan::{BindingKind, NodesId, Plan, Value};
 
 /// Only a literal opt-in can supply a stable scope for system customization.
 pub fn customizable_tabs(plan: &Plan) -> bool {
@@ -162,43 +162,16 @@ pub(crate) fn forest(program: &dyn Any) -> Result<&Forest, Trap> {
 /// binds the back action too.
 #[inline]
 pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
-    let bound =
-        |n: NodesId, prop: PropId| node_bindings(p, &p.node(n)).filter(move |b| b.is_prop(prop));
-    let enclosing = |n| crate::sites::enclosing(p, n);
-    let panel = |n: NodesId| {
-        let role = bound(n, PropId::AccessibilityRole).last();
-        let role = role.and_then(|b| {
-            let code = p.code_at(b.expr);
-            crate::direct(&code, Opcode::Str).or_else(|| {
-                let id = crate::direct(&code, Opcode::LoadDerive)?;
-                let derive = p.derives.get(id as usize)?;
-                crate::direct(&p.code_at(derive.body), Opcode::Str)
-            })
-        });
-        if role.map(|id| p.str(StrId(id))) != Some("tabpanel") {
-            return false;
-        }
-        let mut at = enclosing(n);
-        while let Some(a) = at {
-            if bound(a, PropId::NavigationKey).next().is_some() {
-                return bound(a, PropId::NavigationBack).next().is_some();
-            }
-            at = enclosing(a);
-        }
-        false
-    };
-    (0..p.nodes.len() as u32)
-        .filter(|&n| panel(NodesId(n)))
-        .collect()
+    crate::panels::sites::<true>(p).map(|(n, _)| n).collect()
 }
 
 /// How many tab panels the plan has, for emission.
 #[inline]
 pub fn tab_panels(p: &Plan) -> usize {
-    panel_sites(p).len()
+    crate::panels::sites::<true>(p).count()
 }
 
-/// How many of the plan's panels hold contents the expansion gave no arm of their own. Where
+/// Whether the panel holds contents the expansion gave no arm of their own. Where
 /// a panel's role is written as the literal `tabpanel` the expansion makes its contents one
 /// arm, a conditional on the constant `true`, unless the panel is a virtualized list. A role
 /// that only lowers to that literal, as a template of constants does, gets none: the current
@@ -207,28 +180,27 @@ pub fn tab_panels(p: &Plan) -> usize {
 /// boot. Admission refuses such a plan by `navigation.tab-panel-role`
 /// ([`crate::TAB_COLUMNS`]).
 #[inline]
-pub(crate) fn unwrapped_panels(p: &Plan) -> usize {
-    let unwrapped = |n: u32| {
-        let at = Some(NodesId(n));
-        let listed = node_bindings(p, &p.node(NodesId(n)))
-            .filter(|b| b.is_prop(PropId::Virtualized))
-            .any(|b| crate::literal_value(p, &b) != Some(Value::Bool(false)));
-        let nodes = p.nodes.iter().filter(|c| c.parent == at).count();
-        let mut regions = p.regions.iter().filter(|r| r.parent == at);
-        let arm = match (nodes, regions.next(), regions.next()) {
-            (0, None, _) => true,
-            (0, Some(r), None) => {
-                let subject = crate::code::Scan::default().literal(&p.code_at(r.subject));
-                r.kind == exact_plan::RegionKind::When
-                    && matches!(subject, Ok(crate::code::Value::Bool(true)))
-            }
-            _ => false,
-        };
-        !listed && !arm
-    };
-    (panel_sites(p).into_iter())
-        .filter(|&n| unwrapped(n))
-        .count()
+pub(crate) fn unwrapped_panel(p: &Plan, n: u32) -> bool {
+    let at = Some(NodesId(n));
+    if node_bindings(p, &p.node(NodesId(n)))
+        .filter(|b| b.is_prop(PropId::Virtualized))
+        .any(|b| crate::literal_value(p, &b) != Some(Value::Bool(false)))
+    {
+        return false;
+    }
+    if p.nodes.iter().any(|c| c.parent == at) {
+        return true;
+    }
+    let mut regions = p.regions.iter().filter(|r| r.parent == at);
+    match (regions.next(), regions.next()) {
+        (None, _) => false,
+        (Some(r), None) => {
+            let subject = crate::code::Scan::default().literal(&p.code_at(r.subject));
+            r.kind != exact_plan::RegionKind::When
+                || !matches!(subject, Ok(crate::code::Value::Bool(true)))
+        }
+        _ => true,
+    }
 }
 
 /// The properties the selection reads, as the current engine's selection reads them.

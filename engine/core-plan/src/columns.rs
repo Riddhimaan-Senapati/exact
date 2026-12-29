@@ -103,7 +103,7 @@ pub const COLUMNS: ColumnLink = ColumnLink {
     },
     flags,
     state,
-    admit,
+    admit: admit::<false>,
     publish,
 };
 
@@ -491,7 +491,7 @@ pub(crate) fn rule_of(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> 
     })
 }
 
-fn admit(p: &Plan, a: &mut Admission) {
+fn admit<const TABS: bool>(p: &Plan, a: &mut Admission) {
     let carried = |key: &String| {
         let name = key.strip_prefix("prop.")?;
         let row = catalog::PROPS.iter().find(|row| row.1 == name)?;
@@ -506,18 +506,30 @@ fn admit(p: &Plan, a: &mut Admission) {
     }
     // A panel is refused only beside a carried property: a plan that sets none is
     // admitted as it was before the columns, whichever links admission is run with.
-    let panels = if authored_columns(p) {
-        panels::deferred(p)
-    } else {
-        0
-    };
-    a.count("navigation.tab-panel".into(), panels, false);
+    let carried = authored_columns(p);
+    let mut unwrapped = 0;
+    let mut literals = 0;
+    if carried || TABS {
+        for (site, literal) in panels::sites::<TABS>(p) {
+            literals += usize::from(literal);
+            if TABS && crate::tabs::unwrapped_panel(p, site) {
+                unwrapped += 1;
+            }
+        }
+    }
+    if carried {
+        a.count("navigation.tab-panel".into(), literals, TABS);
+    }
+    if TABS {
+        a.missing.remove("navigation.tab-panel");
+        a.count("navigation.tab-panel-role".into(), unwrapped, false);
+    }
 }
 
 /// The column link for a plan with a navigation tab's panel, which the panel link
 /// ([`crate::TAB_REGIONS`]) makes at its tab's first selection: the panel is admitted.
 pub const TAB_COLUMNS: ColumnLink = ColumnLink {
-    admit: admit_tabbed,
+    admit: admit::<true>,
     ..COLUMNS
 };
 
@@ -548,17 +560,6 @@ fn publish_status(
         }
     }
     publish(store, turn, id, column, kind, value)
-}
-
-/// As [`COLUMNS`] admits, with the panels admitted whose contents are the one arm the
-/// expansion makes of a literal role's; any other panel is refused, whatever the plan
-/// carries, since the panel link is what would run it.
-#[inline]
-fn admit_tabbed(p: &Plan, a: &mut Admission) {
-    (COLUMNS.admit)(p, a);
-    a.missing.remove("navigation.tab-panel");
-    let unwrapped = crate::tabs::unwrapped_panels(p);
-    a.count("navigation.tab-panel-role".into(), unwrapped, false);
 }
 
 #[cfg(test)]
