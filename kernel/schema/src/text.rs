@@ -9,27 +9,19 @@ pub use crate::{FontFeatures, FontVariations};
 use alloc::borrow::Cow;
 
 /// Number of UTF-16 code units in a UTF-8 string.
+#[inline]
 pub fn utf16_units(value: &str) -> usize {
     if value.is_ascii() {
         return value.len();
     }
-    // Each leading byte starts one unit. A four-byte scalar starts two.
-    // Mark the high bit of each byte except 10xxxxxx, and the next bit
-    // for 1111xxxx. Only these bits matter, even across word boundaries.
-    const HIGH: u64 = 0x8080_8080_8080_8080;
-    let (words, tail) = value.as_bytes().as_chunks::<8>();
-    let mut units = 0;
-    for &word in words {
-        let x = u64::from_ne_bytes(word);
-        let starts = (!x | (x << 1)) & HIGH;
-        let top_two = x & (x << 1);
-        let pairs = top_two & (top_two << 2) & HIGH;
-        units += (starts | (pairs >> 1)).count_ones() as usize;
-    }
-    for &b in tail {
-        units += usize::from(b & 0xC0 != 0x80) + usize::from(b >= 0xF0);
-    }
-    units
+    // Each leading byte starts a unit. Four-byte scalars need a second one.
+    // Up to 64 contributions of at most two fit in byte lanes for vectorization.
+    let units = |&b: &u8| u8::from(b & 0xC0 != 0x80) + u8::from(b >= 0xF0);
+    value
+        .as_bytes()
+        .chunks(64)
+        .map(|block| block.iter().map(units).sum::<u8>() as usize)
+        .sum()
 }
 
 /// Typed available-space offer for one layout axis.
