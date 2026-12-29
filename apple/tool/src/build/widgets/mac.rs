@@ -24,7 +24,40 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
     select_mapped(app_dir, plan, None)
 }
 
-pub(crate) fn select_mapped(
+pub(crate) fn package(
+    app: &Path,
+    plan: &Plan,
+    map: Option<&contract::SourceMap>,
+) -> Result<Option<Box<crate::build::native_views::local::MacWidgets>>, String> {
+    use crate::build::native_views::local::MacWidgets as Bundle;
+
+    // The host also accepts app.json without an app section. Only parse a
+    // Contract manifest when the app declares widgets.
+    let json = fs::read(app.join("app.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let Some(json) = json else { return Ok(None) };
+    let declared = if json.get("widgets").is_some() {
+        select_mapped(app, plan, map)?
+    } else {
+        None
+    };
+    let Some(value) = json.pointer("/host/macos/widgetBundle") else {
+        return Ok(declared.map(|widget| Box::new(Bundle::Declared(widget))));
+    };
+    let name = value
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Set /host/macos/widgetBundle to the Swift source folder.")?;
+    if declared.is_some() {
+        return Err("Choose widgets or host.macos.widgetBundle for the Mac extension.".into());
+    }
+    let files =
+        crate::build::widgets::own::sources(app, name, "macos").map_err(|e| e.to_string())?;
+    Ok(Some(Box::new(Bundle::Own(files))))
+}
+
+fn select_mapped(
     app_dir: &Path,
     plan: &Plan,
     map: Option<&contract::SourceMap>,

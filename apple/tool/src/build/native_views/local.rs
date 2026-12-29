@@ -340,30 +340,7 @@ pub(crate) fn check_with_requests(
         ..Packages::default()
     };
     if target == Target::Macos {
-        // The macOS host accepts an app.json without an `app` and reports one it cannot parse.
-        let json = fs::read(app.join("app.json")).ok();
-        let json = json.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-        if json.as_ref().is_some_and(|j| j.get("widgets").is_some()) {
-            result.mac_widgets = crate::mac_widgets::select_mapped(app, plan, map)
-                .map_err(general)?
-                .map(|w| Box::new(MacWidgets::Declared(w)));
-        }
-        if let Some(value) = json
-            .as_ref()
-            .and_then(|j| j.pointer("/host/macos/widgetBundle"))
-        {
-            let name = value.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
-                general("Set /host/macos/widgetBundle to the Swift source folder.".into())
-            })?;
-            if result.mac_widgets.is_some() {
-                return Err(general(
-                    "Choose widgets or host.macos.widgetBundle for the Mac extension.".into(),
-                ));
-            }
-            let files = crate::build::widgets::own::sources(app, name, "macos")
-                .map_err(|e| general(e.to_string()))?;
-            result.mac_widgets = Some(Box::new(MacWidgets::Own(files)));
-        }
+        result.mac_widgets = crate::mac_widgets::package(app, plan, map).map_err(general)?;
         if result.mac_widgets.is_some() && result.routes.contains_key("exact3") {
             return Err(general(
                 "Mac widgets use exact3. Choose another scheme in protocol_handlers.".into(),

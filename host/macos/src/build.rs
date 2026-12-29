@@ -427,9 +427,13 @@ fn compile_presentation(
     reject_if!(!refusals.is_empty() => presentation(plan, map, refusals));
     let used = contract::Manifest::read(app_dir)?.check_assets(app_dir, "macos", &plan);
     used.map_err(BuildError::Admission)?;
+    let packages =
+        local::macos_mapped(&plan, app_dir, Some(&map)).map_err(BuildError::Admission)?;
+    crate::admit::check_widget_account(&packages, account.is_some())
+        .map_err(BuildError::Admission)?;
     let (plan_bytes, plan_digest) = crate::bundle_plan::encode(&plan, envelope.as_deref());
     Ok(PresentedApp {
-        packages: local::macos_mapped(&plan, app_dir, Some(&map)).map_err(BuildError::Admission)?,
+        packages,
         map,
         resources,
         plan_bytes,

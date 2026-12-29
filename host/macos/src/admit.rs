@@ -828,6 +828,15 @@ fn has_drag_strip(plan: &Plan) -> bool {
     true
 }
 
+pub(super) fn check_widget_account(
+    packages: &local::Packages,
+    account: bool,
+) -> Result<(), String> {
+    reject_if!(account && packages.declared_widgets().is_some() =>
+        "Mac widgets cannot publish account collection data. Remove the Mac widget families.".into());
+    Ok(())
+}
+
 // Scroll selection changes only node kinds. Reuse the manifest and preflight
 // for one plan, then check workspace roles and product links on each variant.
 fn macos_checker<'a>(
@@ -874,9 +883,7 @@ fn macos_checker<'a>(
                         .map(|e| refusal(e.message, e.node))
                         .collect::<Vec<_>>()
                 })?;
-                if account && packages.declared_widgets().is_some() {
-                    return Err(general("Mac widgets cannot publish account collection data. Remove the Mac widget families.".into()));
-                }
+                check_widget_account(&packages, account).map_err(general)?;
                 // Give the playback remedy before the general refusal for calls in a collection.
                 if is_origin {
                     if let Some(refusal) = audio_level_refusal(plan, true) {
