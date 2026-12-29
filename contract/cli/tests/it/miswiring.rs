@@ -291,6 +291,31 @@ fn navigation_keys_that_meet_or_that_the_compiler_cannot_read_are_not_named() {
     }
 }
 
+/// An `outlet` keys its screens by their visits, so its root is keyed by the visit on top whatever
+/// key the author gives it. That key is checked all the same.
+#[test]
+fn an_outlets_root_is_keyed_by_the_visit_on_top() {
+    let app = |key: &str| {
+        format!("routes nav\n  rooms \"/\" Rooms\n    far \"/far\" Far\ncomponent App\n  view\n    main navigationKey={key}\n      outlet\ncomponent Rooms\n  view\n    text \"Rooms\"\ncomponent Far\n  view\n    text \"Far\"\n")
+    };
+    // The plans differ only in whether the author wrote the key.
+    let plan = |key: &str| {
+        format!("{:?}", contract::compile(&app(key)).unwrap())
+            .replace("written: true", "written: false")
+    };
+    let by_visit = plan("`${top(nav).id}`");
+    for key in [
+        "top(nav).url",
+        "`${top(nav).url}-${top(nav).name}`",
+        "\"rooms\"",
+    ] {
+        assert_eq!(warned(&app(key)), [], "{key}");
+        assert_eq!(plan(key), by_visit, "{key}");
+    }
+    let unknown = contract::compile(&app("nope(3)")).unwrap_err();
+    assert!(unknown.to_string().contains("`nope`"), "{unknown}");
+}
+
 const SPLIT: &str = "lower-navigation-split";
 
 #[test]

@@ -355,7 +355,8 @@ pub(super) fn navigation_keys(
     fresh: bool,
     out: &mut Vec<LowerError>,
 ) {
-    let Some(root_key) = attr(root, "navigationKey").filter(|_| fresh) else {
+    // Lowering replaces a root key that is the compiler's, as an `outlet`'s can be.
+    let Some(root_key) = attr(root, "navigationKey").filter(|k| fresh && k.written) else {
         return;
     };
     let mut routes = Vec::new();

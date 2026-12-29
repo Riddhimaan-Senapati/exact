@@ -707,15 +707,17 @@ describe('web inactive-route paint-through refusal', () => {
       }
   }, 60000);
 
-  // `links` has no action, timer or guard. A page that reads its URL runs a session in a release too.
+  // `links` has no action, timer or guard. In a release, built pages run a session only for what
+  // the root reads.
   test('a page covers the one below it in an app that moves only by links', async () => {
-    const links = (root, render) => `routes nav:
+    const links = ({root = 'main', render = 'client', declares = '', reads = '', more = ''}) => `type Port = { width: number }
+routes nav:
   home "/" Home render=${render}:
     far "/far" Far render=${render}
 component App:
-  view:
+${declares}  view:
     ${root}:
-      outlet
+${reads}      outlet
 component Home:
   view:
     column testId="home":
@@ -724,24 +726,38 @@ component Far:
   view:
     column testId="far":
       text "Far"
-`;
+${more}`;
+    const byUrl = 'main navigationKey=top(nav).url';
+    const cases = {
+      'no key': {},
+      'a URL key': {root: byUrl},
+      'a URL key beside a keyed component': {
+        root: byUrl, more: 'component Card:\n  view:\n    column navigationKey="card":\n      text "Card"\n'},
+      'a derived key': {root: 'main navigationKey=key', declares: '  derive key = top(nav).url\n'},
+      'a literal key': {root: 'main navigationKey="rooms"'},
+      'built pages that read the URL': {render: 'build', reads: '      text top(nav).url\n'},
+      'built pages that read the window': {render: 'build', reads: '      text `${port.width}`\n',
+        declares: '  resource port = exactViewport() as shape Port\n'},
+    };
     const look = `['home', 'far'].map(id => get(id) && [getComputedStyle(get(id)).visibility, !!get(id).closest('[inert]')].join())`;
     const covered = ['hidden,true', 'visible,false'];
-    await Promise.all(['main', 'main navigationKey=top(nav).url'].map(async root => {
+    await Promise.all(Object.entries(cases).map(async ([name, options]) => {
       for (const mode of modes) {
-        const product = await publish('links', mode, links(root, 'client'));
+        const product = await publish('links', mode, links(options));
         await withPage(product, async ({evaluate}) => {
-          expect(await evaluate(look), `${root}/${mode}`).toEqual(['visible,false', null]);
+          expect(await evaluate(look), `${name}/${mode}`).toEqual(['visible,false', null]);
           await evaluate("get('go').click()");
           await evaluate(frames);
-          expect(await evaluate(look), `${root}/${mode} link`).toEqual(covered);
+          expect(await evaluate(look), `${name}/${mode} link`).toEqual(covered);
         }, frame);
         const direct = {...product, html: readFileSync(join(product.out, 'far/index.html'), 'utf8')};
         await withPage(direct, async ({evaluate}) =>
-          expect(await evaluate(look), `${root}/${mode} address`).toEqual(covered), {...frame, start: '/far'});
+          expect(await evaluate(look), `${name}/${mode} address`).toEqual(covered), {...frame, start: '/far'});
       }
-      // Static documents need no script: each holds its own page alone.
-      const {out, html} = await publish('links', 'release', links(root, 'build'));
+    }));
+    // Static documents need no script: each holds its own page alone.
+    await Promise.all(['main', byUrl].map(async root => {
+      const {out, html} = await publish('links', 'release', links({root, render: 'build'}));
       const far = readFileSync(join(out, 'far/index.html'), 'utf8');
       expect(html + far, root).not.toContain('<script');
       expect([html, far].map(text => ['home', 'far'].filter(id => text.includes(`data-testid="${id}"`))), root)

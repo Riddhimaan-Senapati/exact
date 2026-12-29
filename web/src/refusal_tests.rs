@@ -609,6 +609,36 @@ component Far:
     }
 }
 
+/// Built routes cannot share a client shell, and a release that runs no session ignores the setting.
+/// Its development build is published too.
+#[test]
+fn a_client_shell_beside_built_routes_publishes_alike_in_both_modes() {
+    let (_temp, mut request) = crate::regressions_tests::fixture(
+        r#"routes nav:
+  home "/" Home render=build:
+    far "/far" Far render=build
+component App:
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    link "Far" href=path("far")
+component Far:
+  view:
+    text "Far"
+"#,
+    );
+    let manifest =
+        r#"{"app":{"id":"dev.exact.test","name":"Test"},"web_routes":{"client_shell":true}}"#;
+    fs::write(request.app.join("app.json"), manifest).unwrap();
+    for development in [false, true] {
+        request.development = development;
+        let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{development}: {e:?}"));
+        assert!(site.files.contains_key("far/index.html"), "{development}");
+    }
+}
+
 /// The same holds for a page of a tab, a page that a timer opens, a loop with a text key and
 /// an action that writes a state after it opens a page.
 #[test]

@@ -289,33 +289,47 @@ pub fn expand_outlets(file: &File, view: &[Node]) -> Option<Vec<Node>> {
     Some(out)
 }
 
-/// An `outlet` keys its screens by their visits' ids. A root key that names the top visit by
-/// another field, such as its URL, would match none of them, so it becomes the id too. Screens that
-/// write their own keys keep the root's.
+/// An `outlet` keys its screens by their visits' ids, which no other root key matches: neither the
+/// top visit's URL nor a literal. Marks the root's key as the compiler's, for which lowering puts
+/// the top visit's id. Screens that write their own keys keep the root's.
 fn key_root_by_visit(view: &mut [Node], file: &File, routes: &RoutesDecl) {
-    let written = |n: &Node| matches!(n, Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "navigationKey"));
-    if (file.components.iter().skip(1)).any(|c| Node::walk(&c.view).any(written)) {
+    let screens = routes.rows.iter().filter_map(|r| r.component.as_deref());
+    if screens
+        .into_iter()
+        .any(|name| keyed(file, name, &mut BTreeSet::new()))
+    {
         return;
     }
     let Some(Node::Element { attrs, .. }) = view.first_mut() else {
         return;
     };
-    let Some(key) = attrs.iter_mut().find(|a| a.name == "navigationKey") else {
-        return;
+    let by_id = |key: &Expr| {
+        matches!(key, Expr::Template(parts, _) if matches!(&parts[..],
+            [TemplatePart::Expr(Expr::Member(top, id, _))]
+                if id == "id" && matches!(&**top, Expr::Call(f, ..) if f == "top")))
     };
-    let is_top = |e: &Expr| {
-        matches!(e, Expr::Call(name, args, _) if name == "top"
-            && matches!(args.as_slice(), [Expr::Ident(slot, _)] if *slot == routes.slot))
-    };
-    let top = key.value.walk().find_map(|e| match e {
-        Expr::Member(visit, _, _) if is_top(visit) => Some(visit.clone()),
-        _ => None,
-    });
-    let reads_id = (key.value.walk()).any(|e| matches!(e, Expr::Member(_, f, _) if f == "id"));
-    if let Some(top) = top.filter(|_| !reads_id) {
-        let id = Expr::Member(top, "id".into(), key.span);
-        key.value = Expr::Template(vec![TemplatePart::Expr(id)], key.span);
+    for key in attrs.iter_mut().filter(|a| a.name == "navigationKey") {
+        key.written = by_id(&key.value);
     }
+}
+
+/// Whether the outermost element that component `name` draws writes a `navigationKey`.
+fn keyed<'a>(file: &'a File, name: &'a str, seen: &mut BTreeSet<&'a str>) -> bool {
+    let mut nodes: Vec<&Node> = match file.components.iter().find(|c| c.name == name) {
+        Some(c) if seen.insert(name) => c.view.iter().collect(),
+        _ => return false,
+    };
+    while let Some(node) = nodes.pop() {
+        match node {
+            Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "navigationKey") => {
+                return true
+            }
+            Node::Element { .. } => {}
+            Node::Use { name, .. } if keyed(file, name, seen) => return true,
+            node => nodes.extend(node.child_lists().into_iter().flatten()),
+        }
+    }
+    false
 }
 
 fn reads_route_hold(node: &Node) -> bool {

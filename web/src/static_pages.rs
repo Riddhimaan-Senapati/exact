@@ -46,13 +46,15 @@ pub(crate) fn parse_exact_paths(manifest: &serde_json::Value) -> Result<bool, Bo
 }
 
 /// Whether the routes' `render` alone makes a page run a session: a route that no build can write
-/// needs one, and a development page always has one. An unbuilt not-found route beside built
-/// routes is refused in both.
+/// needs one, and a development page always has one. Built routes cannot share a client shell, and
+/// a release without a session ignores that setting, so its development build keeps no session.
+/// An unbuilt not-found route beside built routes is refused in both.
 pub(crate) fn runs(plan: &Plan) -> bool {
-    let built = |r: &RoutesRow| r.render == RenderPolicy::Build || is_static_pages_route(plan, r);
-    let mut unbuilt = plan.routes.iter().filter(|r| !built(r)).peekable();
+    let mut unbuilt = (plan.routes.iter())
+        .filter(|r| r.render != RenderPolicy::Build)
+        .peekable();
     match unbuilt.peek() {
-        None => plan.facts.development,
+        None => plan.facts.development && !plan.facts.route_options.client_shell,
         Some(_) => unbuilt.any(|r| !r.notfound),
     }
 }

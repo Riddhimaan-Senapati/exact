@@ -238,34 +238,32 @@ component Search:
     );
 }
 
-/// An `outlet` keys its screens by visit, so a root key that names the top visit by another field
-/// becomes the visit's id. An id keeps its spelling, and screens with keys of their own keep the root's.
+/// An `outlet` keys its screens by visit, so the root's key is the compiler's to choose. Only a
+/// screen whose outermost element has a key of its own keeps the root's.
 #[test]
-fn a_root_key_names_the_visit_that_the_outlet_keys() {
+fn the_root_key_is_the_authors_only_for_screens_with_keys() {
     use crate::Node;
-    // Whether the root's key is as written, and whether it is the visit's id.
-    let key = |root: &str, screen: &str| {
+    let written = |root: &str, screen: &str, more: &str| {
         let source = format!(
             "routes nav:\n  home \"/\" Home\ncomponent App:\n  view:\n    main navigationKey={root}:\n      outlet\n\
-             component Home:\n  view:\n    column{screen}:\n      text \"Home\"\n"
+             component Home:\n  view:\n    {screen}\n{more}"
         );
         let file = crate::parse(&source).unwrap();
-        let written = &file.components[0].view;
-        let view = super::routes::expand_outlets(&file, written).unwrap();
-        let value = |nodes: &[Node]| match &nodes[0] {
-            Node::Element { attrs, .. } => attrs[0].value.clone(),
-            _ => panic!("the root is an element"),
+        let view = super::routes::expand_outlets(&file, &file.components[0].view).unwrap();
+        let [Node::Element { attrs, .. }] = &view[..] else {
+            panic!("the root is an element")
         };
-        let now = value(&view);
-        let id = matches!(&now, Expr::Template(parts, _) if matches!(parts.as_slice(),
-            [crate::TemplatePart::Expr(Expr::Member(top, field, _))]
-                if field == "id" && matches!(&**top, Expr::Call(name, ..) if name == "top")));
-        (now == value(written), id)
+        attrs[0].written
     };
-    assert_eq!(key("top(nav).url", ""), (false, true));
-    assert_eq!(key("`page-${top(nav).name}`", ""), (false, true));
-    assert_eq!(key("`${top(nav).id}`", ""), (true, true));
-    assert_eq!(key("top(nav).id.toString()", ""), (true, false));
-    assert_eq!(key("\"home\"", ""), (true, false));
-    assert_eq!(key("top(nav).url", " navigationKey=\"/\""), (true, false));
+    let text = "text \"Home\"";
+    let card = "component Card:\n  view:\n    column navigationKey=\"/\":\n      text \"Card\"\n";
+    let url = "top(nav).url";
+    for root in [url, "`page-${top(nav).id}`", "key", "\"home\""] {
+        assert!(!written(root, text, ""), "{root}");
+    }
+    assert!(written("`${top(nav).id}`", text, ""));
+    assert!(!written(url, text, card), "no screen draws the card");
+    let own = "column navigationKey=\"/\":\n      text \"Home\"";
+    assert!(written(url, own, ""));
+    assert!(written(url, "Card()", card));
 }
