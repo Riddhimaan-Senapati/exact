@@ -434,6 +434,15 @@ fn lower_expanded<'a>(
         None
     };
     let full_ex = transformed_ex.as_ref().unwrap_or(&checked.expanded);
+    // Keep an unfiltered candidate only if publication could reuse it.
+    let reusable = |ex: &contract_syntax::Expanded| {
+        !needs_chrome
+            && !needs_a11y
+            && carried.is_none()
+            && !ex.too_large
+            && ex.decided_arms
+            && ex.owning_arms
+    };
     let env_census = crate::components_census::env_enabled();
     let mut census = (env_census || options.capture_framing_census)
         .then(|| crate::FramingCensus::new(checked.file));
@@ -451,6 +460,7 @@ fn lower_expanded<'a>(
             apart,
             &options,
             reuse.as_mut().and_then(|r| r.prepared.take()),
+            reusable(expanded),
             #[cfg(test)]
             &mut crate::components::AdmissionWork::default(),
         )
@@ -523,7 +533,7 @@ fn lower_expanded<'a>(
     // Collection origins keep both arms.
     let ordinary = origin.is_none();
     let excluded = full_ex.folded_arms || full_ex.decided_arms;
-    let reusable = !full_ex.too_large && full_ex.decided_arms && full_ex.owning_arms;
+    let reusable = reusable(full_ex);
     let retry = (ordinary && excluded).then(|| options.clone());
     let undecided =
         |c: &contract_syntax::Component| crate::buttons::undecided(&c.view).next().is_some();
@@ -681,13 +691,7 @@ fn lower_expanded<'a>(
         } else {
             tier
         };
-        let prepared = selective.filter(|_| {
-            !needs_chrome
-                && !needs_a11y
-                && carried.is_none()
-                && reusable
-                && !checked.expanded.too_large
-        });
+        let prepared = selective.filter(|_| reusable && !checked.expanded.too_large);
         Some(Box::new(Pruned {
             checked,
             tier,

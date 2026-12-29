@@ -362,6 +362,42 @@ pub fn expand_selective_sites(
     capture_callers: bool,
     checked: &Expanded,
 ) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
+    select_sites(file, compiled, sites, capture_callers, checked).finish()
+}
+
+/// The views and action signatures used to decide which calls to keep.
+/// Only [`Self::finish`] produces an expansion with checked action bodies.
+pub struct Selection {
+    root: Pending,
+    called: File,
+    errors: Vec<SyntaxError>,
+}
+
+impl Selection {
+    /// Inspect the candidate views. Action names and arities are final, but
+    /// their parameters and bodies still belong to their original scopes.
+    pub fn views(&self) -> (&Component, &[Component]) {
+        (&self.root.expanded.root, &self.called.components)
+    }
+
+    /// Resolve calls, check task ownership and rename the caller's bindings.
+    pub fn finish(mut self) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
+        let (mut expanded, errors) = self.root.finish(&self.called);
+        hygiene(&mut expanded, &self.called);
+        self.errors.extend(errors);
+        (expanded, self.called.components, self.errors)
+    }
+}
+
+/// Prepare a candidate for [`expand_selective_sites`]. Discarding one after
+/// inspecting its contexts avoids copying each callee into the root's actions.
+pub fn select_sites(
+    file: &File,
+    compiled: &BTreeSet<String>,
+    sites: Option<&KeepSite<'_>>,
+    capture_callers: bool,
+    checked: &Expanded,
+) -> Selection {
     let (called, mut errors) = calls::expand_file(file);
     let mut called = called.into_owned();
     if checked.too_large {
@@ -373,8 +409,7 @@ pub fn expand_selective_sites(
     };
     let flags = (capture_callers, mode);
     // Inlining a prepared body would substitute caller actions into nested defaults.
-    let (mut expanded, root_errors) =
-        owned::expand_prepared(&called, flags, Some(compiled), sites, Root::App);
+    let mut root = owned::expand_prepared(&called, flags, Some(compiled), sites, Root::App);
     let (body_instances, body_errors) =
         vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags);
     let records = record_constructors(&called);
@@ -399,12 +434,14 @@ pub fn expand_selective_sites(
             ascribe_use_args(&mut c.view, file, &declarations);
         }
     }
-    expanded.body_instances = body_instances;
-    ascribe_use_args(&mut expanded.root.view, file, &declarations);
-    calls::hygiene(&mut expanded.root.actions, &records);
+    root.expanded.body_instances = body_instances;
+    ascribe_use_args(&mut root.expanded.root.view, file, &declarations);
     errors.extend(body_errors);
-    errors.extend(root_errors);
-    (expanded, called.components, errors)
+    Selection {
+        root,
+        called,
+        errors,
+    }
 }
 
 /// A kept body can stay as written. A call in it to a component that draws no `children` needs no
@@ -508,7 +545,8 @@ fn expand_with_sites(
     // Same-component calls first, each in its own component's scope (LLP
     // 1089 D7): lifting then substitutes caller and callee alike.
     let (called, mut called_errors) = calls::expand_file(file);
-    let (expanded, mut errors) = owned::expand_prepared(&called, flags, compiled, None, Root::App);
+    let (expanded, mut errors) =
+        owned::expand_prepared(&called, flags, compiled, None, Root::App).finish(&called);
     called_errors.append(&mut errors);
     (expanded, called_errors)
 }
@@ -527,6 +565,31 @@ pub fn page_router(router: &str) -> String {
     format!("{router}@page")
 }
 
+struct Pending {
+    expanded: Expanded,
+    errors: Vec<SyntaxError>,
+    visits: BTreeMap<String, (Owner, String)>,
+    records: BTreeSet<String>,
+}
+
+impl Pending {
+    fn finish(self, file: &File) -> (Expanded, Vec<SyntaxError>) {
+        let mut ex = self.expanded;
+        let mut errors = self.errors;
+        calls::resolve(
+            &mut ex.root.actions,
+            &self.records,
+            file,
+            &mut ex.curried_args,
+            &mut errors,
+        );
+        owned::check_task_actions(&ex.root, &ex.owners, &ex.requests, &mut errors);
+        ex.early = owned::early_states(&ex.root, &ex.owners, &ex.owned, &mut errors);
+        ex.visit_inputs = routes::visit_inputs(&ex.root, &ex.owners, &self.visits, &mut errors);
+        (ex, errors)
+    }
+}
+
 /// One expansion, which also inlines the retained calls at `unshared`. Returns the calls
 /// it retained that should be inlined ([`Ctx::check_fill`]), or `None` when it stopped at
 /// [`owned::MAX_SITES`].
@@ -537,15 +600,19 @@ fn expand_once<'a>(
     compiled_sites: Option<&'a KeepSite<'a>>,
     root_kind: Root<'a>,
     unshared: &'a BTreeSet<crate::Span>,
-) -> (Expanded, Vec<SyntaxError>, Option<BTreeSet<crate::Span>>) {
+) -> (Pending, Option<BTreeSet<crate::Span>>) {
     let Some(source) = file.components.first() else {
         return (
-            Expanded::default(),
-            vec![SyntaxError {
-                id: "analyze-no-component",
-                message: "a file needs a component".into(),
-                span: crate::Span::point(1, 1),
-            }],
+            Pending {
+                expanded: Expanded::default(),
+                errors: vec![SyntaxError {
+                    id: "analyze-no-component",
+                    message: "a file needs a component".into(),
+                    span: crate::Span::point(1, 1),
+                }],
+                records: BTreeSet::new(),
+                visits: BTreeMap::new(),
+            },
             Some(BTreeSet::new()),
         );
     };
@@ -722,18 +789,7 @@ fn expand_once<'a>(
     }
     root.resources.extend(ctx.extra_resources);
     root.mutations.extend(ctx.extra_mutations);
-    calls::resolve(
-        &mut root.actions,
-        &records,
-        file,
-        &mut ctx.curried_args,
-        &mut ctx.errors,
-    );
     root.tasks.extend(ctx.extra_tasks);
-    owned::check_task_actions(&root, &owners, &ctx.requests, &mut ctx.errors);
-    let early = owned::early_states(&root, &owners, &ctx.owned, &mut ctx.errors);
-    let visit_inputs = routes::visit_inputs(&root, &owners, &ctx.visits, &mut ctx.errors);
-    let errors = ctx.errors;
     let expanded = Expanded {
         root,
         framed_tasks: ctx.framed_tasks,
@@ -755,8 +811,8 @@ fn expand_once<'a>(
         owned: ctx.owned,
         instance_mutations: ctx.instance_mutations,
         requests: ctx.requests,
-        visit_inputs,
-        early,
+        visit_inputs: Vec::new(),
+        early: BTreeSet::new(),
         unexpanded: BTreeSet::new(),
         bodies: ctx.bodies,
         decided_arms: ctx.decided_arms,
@@ -764,7 +820,15 @@ fn expand_once<'a>(
         owning_arms: mode.owning(),
         too_large: false,
     };
-    (expanded, errors, misplaced)
+    (
+        Pending {
+            expanded,
+            errors: ctx.errors,
+            visits: ctx.visits,
+            records,
+        },
+        misplaced,
+    )
 }
 
 /// What inlining carries down the tree besides the substitution.

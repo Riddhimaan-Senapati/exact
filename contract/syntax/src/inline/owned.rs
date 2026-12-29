@@ -192,19 +192,19 @@ pub(super) fn expand_prepared(
     compiled: Option<&BTreeSet<String>>,
     sites: Option<&KeepSite<'_>>,
     root: Root<'_>,
-) -> (Expanded, Vec<SyntaxError>) {
+) -> Pending {
     let expand = |unshared: &_| expand_once(file, flags, compiled, sites, root, unshared);
-    let (mut shared, shared_errors, misplaced) = expand(&BTreeSet::new());
+    let (mut shared, misplaced) = expand(&BTreeSet::new());
     let misplaced = misplaced.unwrap_or_default();
     if misplaced.is_empty() || file.vnext().is_some_and(|v| v.share_all_calls) {
-        return (shared, shared_errors);
+        return shared;
     }
-    let (expanded, errors, within_limit) = expand(&misplaced);
+    let (expanded, within_limit) = expand(&misplaced);
     if within_limit.is_none() {
-        shared.too_large = true;
-        return (shared, shared_errors);
+        shared.expanded.too_large = true;
+        return shared;
     }
-    (expanded, errors)
+    expanded
 }
 
 /// Run `compile` on `file`. If that is refused, share every retained call and return what

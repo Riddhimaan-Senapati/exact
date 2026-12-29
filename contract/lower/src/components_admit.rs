@@ -607,6 +607,7 @@ pub(crate) fn prepare(
         &mut BTreeSet::new(),
         &Default::default(),
         None,
+        false,
         work,
     )
 }
@@ -651,6 +652,7 @@ pub(crate) fn prepare_with_expanded_tier(
     apart: &mut BTreeSet<String>,
     options: &crate::LowerOptions,
     mut previous: Option<Prepared>,
+    reusable: bool,
     #[cfg(test)] work: &mut AdmissionWork,
 ) -> Option<Prepared> {
     // Without the checks that `keep_keyed_calls` leaves out, a shared body can lose a style or
@@ -1001,23 +1003,24 @@ pub(crate) fn prepare_with_expanded_tier(
                     .map(|s| *s)
             };
         let reused = cached.and_then(|selection| prune_elements(file, &keep, selection));
-        let (ex, called, errors) = match reused {
-            Some((ex, called)) => (ex, called, Vec::new()),
+        let candidate = match reused {
+            Some(selection) => Candidate::Cached(Box::new(selection)),
             None => {
                 #[cfg(test)]
                 EXPANSIONS.set(EXPANSIONS.get() + 1);
-                contract_syntax::inline::expand_selective_sites(
+                Candidate::Fresh(Box::new(contract_syntax::inline::select_sites(
                     file,
                     &keep,
                     Some(&retain),
                     capture_callers,
                     expanded,
-                )
+                )))
             }
         };
+        let (root, called) = candidate.views();
         // Collect use contexts from the expanded root AND from kept component bodies (for nested DAG uses).
         let mut contexts = use_contexts(
-            (&ex.root, &types.components[0]),
+            (root, &types.components[0]),
             &expanded.task_frames,
             &style_map,
             &svg_tint_props,
@@ -1029,7 +1032,7 @@ pub(crate) fn prepare_with_expanded_tier(
         // A key on another call can keep the frame of a page's component. The page's own call still
         // expands, so that its root element carries the visit's key.
         if let Some(routes) = &file.routes {
-            for (name, at) in crate::components_frames::page_calls(&ex.root.view, &routes.slot) {
+            for (name, at) in crate::components_frames::page_calls(&root.view, &routes.slot) {
                 let sites = contexts.get_mut(name).filter(|_| page_roots.contains(name));
                 for (span, context, why) in sites.into_iter().flatten() {
                     if *span == at {
@@ -1136,7 +1139,7 @@ pub(crate) fn prepare_with_expanded_tier(
                 if let Some(drawings) = icons.get(name.as_str()) {
                     let bodies = called.iter().skip(1).filter(|c| keep.contains(&c.name));
                     let nodes =
-                        Node::walk(&ex.root.view).chain(bodies.flat_map(|c| Node::walk(&c.view)));
+                        Node::walk(&root.view).chain(bodies.flat_map(|c| Node::walk(&c.view)));
                     if !drawings.repay(name, &clean, nodes, options.web_target) {
                         dropped = "conditional-svg";
                         continue;
@@ -1180,8 +1183,11 @@ pub(crate) fn prepare_with_expanded_tier(
         ) {
             SiteStep::Ready => {}
             SiteStep::Filter => {
-                if expanded.decided_arms && allowed_sites.is_none() && errors.is_empty() {
-                    unfiltered = Some(Box::new((ex, called)));
+                if reusable && allowed_sites.is_none() {
+                    let (ex, called, errors) = candidate.finish();
+                    if errors.is_empty() {
+                        unfiltered = Some(Box::new((ex, called)));
+                    }
                 }
                 allowed_sites = Some(site_contexts);
                 continue;
@@ -1224,6 +1230,7 @@ pub(crate) fn prepare_with_expanded_tier(
                 continue;
             }
         }
+        let (ex, called, errors) = candidate.finish();
         let full = &expanded.root;
         let same = errors.is_empty()
             && (allow_frames
@@ -1264,6 +1271,35 @@ pub(crate) fn prepare_with_expanded_tier(
 }
 
 type Selection = (contract_syntax::Expanded, Vec<Component>);
+
+// A cached expansion is already checked. For a new one, admission only reads
+// views and action arities until it decides to publish or cache the tree.
+enum Candidate {
+    Cached(Box<Selection>),
+    Fresh(Box<contract_syntax::inline::Selection>),
+}
+
+impl Candidate {
+    fn views(&self) -> (&Component, &[Component]) {
+        match self {
+            Self::Cached(pair) => (&pair.0.root, &pair.1),
+            Self::Fresh(selection) => selection.views(),
+        }
+    }
+
+    fn finish(
+        self,
+    ) -> (
+        contract_syntax::Expanded,
+        Vec<Component>,
+        Vec<contract_syntax::SyntaxError>,
+    ) {
+        match self {
+            Self::Cached(pair) => (pair.0, pair.1, Vec::new()),
+            Self::Fresh(selection) => selection.finish(),
+        }
+    }
+}
 
 /// A removed element tree adds no calls, declarations or region tags. Keep the
 /// expanded calls and their argument substitutions, then check their contexts again.
