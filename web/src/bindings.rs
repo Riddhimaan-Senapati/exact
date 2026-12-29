@@ -1002,10 +1002,13 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
-            // Flat views without pages already compare nested arrays by index.
+            // Only the flat, unpaged reader uses indexed equality. Keep the
+            // smaller shared comparison for covered regions.
             (
                 "dense",
-                facts.flat_view.get() && plan.resource_pages.is_empty(),
+                facts.flat_view.get()
+                    && plan.resource_pages.is_empty()
+                    && !facts.covered_regions.get(),
             ),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
