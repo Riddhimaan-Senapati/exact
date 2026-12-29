@@ -337,7 +337,9 @@ fn upsert_in<T: Clone, E, const REPLACE: bool>(
                 let val = (absent || REPLACE).then(make).transpose()?;
                 // Cloning a shared leaf would fill the new vector before the insert.
                 if absent && Rc::strong_count(node) > 1 {
-                    let mut copied = Vec::with_capacity((held.len() * 2).min(16));
+                    // Reserve on an empty vector to keep its minimum growth for byte values.
+                    let mut copied = Vec::new();
+                    copied.reserve((held.len() * 2).min(16));
                     copied.extend_from_slice(held);
                     *node = Rc::new(Node::Leaf(*prefix, *mask, copied));
                 }
