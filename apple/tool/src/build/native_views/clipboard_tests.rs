@@ -163,20 +163,28 @@ component App:
 fn clipboard_picture_pastes_only_on_apple() {
     let app = tempfile::tempdir().unwrap();
     let entry = app.path().join("app.contract");
-    fs::write(app.path().join("app.json"), r#"{"app":{"id":"dev.exact.paste","name":"Paste"},"packages":["@exact/clipboard"],"grants":["clipboard.read"]}"#).unwrap();
+    let package = local::clipboard::PACKAGE_ID;
+    let manifest = serde_json::json!({
+        "app": {"id": "dev.exact.paste", "name": "Paste"},
+        "packages": [package],
+        "grants": ["clipboard.read"]
+    });
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
     fs::write(
         &entry,
-        r#"use readImage, ClipboardImage from "@exact/clipboard"
+        format!(
+            r#"use readImage, ClipboardImage from "{package}"
 component App:
   mutation pasted as shape ClipboardImage
-  derive status = match pasted { case some(c) => c.path ?? "No picture", case none => "Ready" }
+  derive status = match pasted {{ case some(c) => c.path ?? "No picture", case none => "Ready" }}
   action paste:
     send pasted = readImage()
   view:
     column:
       button "Paste" press=paste
       text status
-"#,
+"#
+        ),
     )
     .unwrap();
     for target in [Target::Ios, Target::Macos] {
