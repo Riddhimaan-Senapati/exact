@@ -34,6 +34,7 @@ private final class GroupMenuButton: ProjectedBarButton {
     let buttons = Array(run)
     let menu = UIMenu(title: group.title, children: overflowCommands(buttons))
     let button = GroupMenuButton()
+    button.toolbarGroup = id
     button.members = buttons
     button.isEnabled = buttons.contains(where: \.isEnabled)
     button.title = group.title
@@ -46,6 +47,30 @@ private final class GroupMenuButton: ProjectedBarButton {
     groups.append(native)
   }
   return groups
+}
+
+// A compact button and its expanded members occupy one slot between module items.
+@MainActor func replaceGroupSlots(_ current: [UIBarButtonItem], with buttons: [UIBarButtonItem])
+  -> [UIBarButtonItem]
+{
+  func takeSlot(_ items: inout ArraySlice<UIBarButtonItem>) -> ArraySlice<UIBarButtonItem> {
+    let start = items.startIndex
+    let all = items
+    if let id = (items.popFirst() as? ProjectedBarButton)?.toolbarGroup {
+      items = items.drop { ($0 as? ProjectedBarButton)?.toolbarGroup == id }
+    }
+    return all[start..<items.startIndex]
+  }
+  var old = current[...]
+  var next = buttons[...]
+  var result: [UIBarButtonItem] = []
+  while let first = old.first {
+    let slot = takeSlot(&old)
+    if first is ProjectedBarSpace { continue }
+    result += first is ProjectedBarButton ? takeSlot(&next) : slot
+  }
+  result += next
+  return result
 }
 
 // A module can set the item arrays, which clears UIKit's groups on that side.
@@ -65,10 +90,10 @@ private final class GroupMenuButton: ProjectedBarButton {
         }
     }
     if bar.leadingItemGroups.isEmpty {
-      bar.leadingItemGroups = restored(left, bar.leftBarButtonItems ?? [])
+      bar.leadingItemGroups = restored(left, bar.leadingButtons ?? [])
     }
     if bar.trailingItemGroups.isEmpty {
-      bar.trailingItemGroups = restored(right, Array((bar.rightBarButtonItems ?? []).reversed()))
+      bar.trailingItemGroups = restored(right, Array((bar.trailingButtons ?? []).reversed()))
     }
   }
 }

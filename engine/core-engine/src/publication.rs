@@ -1058,7 +1058,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         let placed = false;
         if authored.is_some() || state.0 != 0 || placed {
             #[cfg(exact_native)]
-            if (cfg!(any(exact_host_appkit, exact_bar_placement)) || crate::native::UIKIT_BAR_MENUS)
+            if (cfg!(any(exact_host_appkit, exact_bar_groups)) || crate::native::UIKIT_BAR_MENUS)
                 && role == exact_scene::Role::Group as u32
             {
                 use exact_core::style_ir::{Display, FlexDirection};

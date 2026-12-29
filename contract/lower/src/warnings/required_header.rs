@@ -164,6 +164,8 @@ impl Check<'_> {
             let name = &attr.name;
             let placement = name == "toolbarPlacement";
             if placement && literal(attrs, "toolbarPlacement") == Some("menu") {
+                let styled = super::styled_attrs(tag, attrs, self.styles);
+                let attrs = styled.as_deref().unwrap_or(attrs);
                 if parent != Items::Header || tag != "row"
                     || literal(attrs, "role") != Some("group")
                     || !literal(attrs, "aria-label").is_some_and(|s| !s.trim().is_empty())

@@ -1079,6 +1079,10 @@ component App:
     for invalid in [
         group.replace("header:", "column:"),
         group.replace("row role", r#"row flex-direction="column" role"#),
+        format!(
+            "style Vertical:\n  flex-direction=\"column\"\n{}",
+            group.replace("row role", "row class=Vertical role")
+        ),
         group.replace("row role", "column role"),
         group.replace(r#"aria-label="Text size""#, ""),
     ] {

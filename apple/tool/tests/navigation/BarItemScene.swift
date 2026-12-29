@@ -638,6 +638,54 @@ struct ChromeBarItemsMain {
       navigation.trailingItemGroups.flatMap(\.barButtonItems).map(\.title) == [
         "Text size", "Module",
       ], "module replaced group")
+    snap.kids[23] = [50]
+    snap.kinds[50] = .box
+    snap.paints[50] = ExactScenePaint()
+    for label in ["Reset", "Default"] {
+      snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 23] =
+        "0:0:\(label.utf8.count):\(label)"
+      session.applyNavigationChrome(changed: true, coverage: [21])
+      let menu = navigation.trailingItemGroups.first?.barButtonItems.first?.menu
+      check(menu?.children[1].title == label, "compact badge kept a stale label")
+    }
+    let inner = UIBarButtonItem(title: "Inner")
+    let options = UIBarButtonItem(title: "Options")
+    let restore = preserveBarGroups(navigation)
+    navigation.leftBarButtonItems = [options]
+    navigation.rightBarButtonItems = [extra, inner]
+    restore?()
+    check(
+      navigation.leadingButtons == [options]
+        && navigation.trailingButtons?.prefix(2).elementsEqual([extra, inner]) == true,
+      "lost module items on an empty side or beside a group")
+    navigation.leadingItemGroups = []
+    let inside = navigation.trailingItemGroups.remove(at: 1)
+    navigation.trailingItemGroups.insert(inside, at: 0)
+    snap.compact = false
+    session.applyNavigationChrome(changed: true, coverage: [21])
+    check(
+      navigation.trailingItemGroups.map { $0.barButtonItems.count } == [1, 3, 1],
+      "module split expanded group")
+    navigation.trailingItemGroups.removeAll { $0.barButtonItems.contains(inner) }
+    snap.compact = true
+    let readout = ProjectedBarButton()
+    readout.owner = detailVC
+    readout.customView = UILabel()
+    navigation.leadingItemGroups = [
+      UIBarButtonItemGroup(barButtonItems: [readout], representativeItem: nil)
+    ]
+    navigation.leftItemsSupplementBackButton = true
+    readout.detachReadout()
+    check(
+      navigation.leadingItemGroups.isEmpty && !navigation.leftItemsSupplementBackButton,
+      "detached readout left an empty group or supplemented Back")
+    readout.customView = UILabel()
+    navigation.trailingItemGroups.append(
+      UIBarButtonItemGroup(barButtonItems: [readout], representativeItem: nil))
+    readout.detachReadout()
+    check(
+      navigation.trailingItemGroups.map { $0.barButtonItems.count } == [3, 1],
+      "trailing readout changed its neighbours")
     snap.kids[21] = [40, 60]
     snap.groups.insert(60)
     snap.labelled.insert(60)
@@ -662,6 +710,13 @@ struct ChromeBarItemsMain {
       navigation.trailingItemGroups.isEmpty && navigation.rightBarButtonItems?.first === extra
         && navigation.rightBarButtonItems?.contains(session.projectedBarItems[23]!) == true,
       "lost ordinary or module button")
+    snap.labelled = [40]
+    for flags: UInt32 in [1 << 6, 1 | (1 << 23), 1 | (2 << 23)] {
+      snap.chromeItems[22]?.flags = flags
+      snap.chromeItems[23]?.flags = flags
+      updateGroups()
+      check(navigation.trailingItemGroups.isEmpty, "placed actions grouped the navigation bar")
+    }
     snap.labelled = [40, 60]
     snap.chromeItems[22]?.flags = 2
     snap.chromeItems[23]?.flags = 0
