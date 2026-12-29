@@ -49,22 +49,39 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(None, scoped, journal, root_only)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(Some(plan), scoped, journal, root_only)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+// Only large release pages with several shared declarations pay for the index.
+pub(crate) fn index_roots(plan: &Plan) -> bool {
+    !plan.facts.development
+        && !plan.facts.test_hooks
+        && (plan.facts.tx_split || plan.facts.release_single_session)
+        && plan
+            .derives
+            .iter()
+            .filter(|d| d.owner.is_none())
+            .nth(7)
+            .is_some()
+}
+
+fn cache_runtime(plan: Option<&Plan>, scoped: bool, journal: bool, root_only: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
-            ("groups", groups),
+            ("groups", plan.is_some_and(group_lists)),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            (
+                "indexed",
+                scoped && !root_only && plan.is_some_and(index_roots),
+            ),
         ],
     )
 }

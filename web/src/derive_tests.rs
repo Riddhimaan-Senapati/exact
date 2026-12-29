@@ -842,3 +842,43 @@ try {{
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn indexed_roots_follow_retirement_and_refusal() {
+    let roots = (0..8)
+        .map(|n| format!("  derive price{n} = cost + {n}\n"))
+        .collect::<String>();
+    let source = format!("component App\n  state cost = 1\n{roots}  view\n    text \"Catalog\"\n");
+    let compiled = contract::compile(&source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.cache_journal.set(true);
+    let runtime = for_page(&plan, true, true, false);
+    let journal = crate::bindings::field_runtime(&plan, true);
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    let equality = crate::bindings::EQUALITY;
+    let checks = r#"
+let calls=0;
+const read=(x,key='')=>derived(0,key,[x],()=>{calls++;return [x]});
+const first=read(1);
+const lookup=deriveCache.get;
+deriveCache.get=()=>{throw Error('repeated map lookup')};
+routeSeen=scopeNew();
+if(read(1)!==first||!routeSeen.entries.has('d|0|'))throw Error('lost second owner');
+deriveCache.get=lookup;
+if(read(1,'a|')===first||calls!==2)throw Error('aliased row');
+scopeRetire(null,routeSeen);
+cacheUndo=[];
+read(2);
+deriveCache.delete('0|');
+read(3);
+cacheRefuse();
+if(read(1)!==first||calls!==4)throw Error('lost rollback');
+scopeRetire(routeSeen,null);
+if(deriveCache.size||read(1)===first||calls!==5)throw Error('stale owner');
+deriveCache.clear();
+read(1);
+if(calls!==6)throw Error('stale index');
+"#;
+    crate::tests::run_js(&format!("{equality}{journal}{runtime}{scopes}{checks}"));
+}
