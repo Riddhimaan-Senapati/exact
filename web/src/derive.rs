@@ -174,6 +174,13 @@ pub(crate) fn binding_inputs(
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
+    // A binding compares all visible frames, so it has no owner offset.
+    // Only guard its item when the row is the sole bound value.
+    let can_guard = scope.component_def.is_none()
+        && (rows
+            || scope
+                .frame_region(0)
+                .is_some_and(|r| scope.only_item_frame(r)));
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
@@ -187,6 +194,15 @@ pub(crate) fn binding_inputs(
         let ops = instructions(plan.code(code))
             .map(Result::unwrap)
             .collect::<Vec<_>>();
+        if can_guard {
+            if let Some(resource) = row_fallback(plan, &ops) {
+                let depth = ops[0].args[0] + u64::from(offset);
+                let item = scope.item(plan, depth).ok_or("derive item")?;
+                inputs.insert(format!("{item}===null&&{resource}"));
+                inputs.insert(item);
+                continue;
+            }
+        }
         // A call following a callback consumes the map or filter result.
         let direct = !ops
             .iter()
@@ -266,6 +282,29 @@ pub(crate) fn binding_inputs(
             && scope.uses_route_frames(plan)
             && !plan.facts.development,
     })
+}
+
+// A present row in `item ?? fallback` does not depend on the resource.
+// Keep the item itself so a change of branch still runs the checked body.
+fn row_fallback(plan: &Plan, ops: &[Instruction]) -> Option<String> {
+    use Opcode::*;
+    if ops.len() != 10
+        || !ops[..8].iter().map(|i| i.op).eq([
+            LoadItem, JumpIfNone, Unwrap, BindLocal, LoadLocal, DropLocal, Jump, Pop,
+        ])
+        || ops[9].op != Return
+        || ops[1].args[0] != ops[7].pc as u64
+        || ops[4].args[0] != 0
+        || ops[6].args[0] != ops[9].pc as u64
+    {
+        return Option::None;
+    }
+    let mut read = ops[8];
+    if read.op == LoadDerive {
+        let fallback = &plan.derives[read.args[0] as usize];
+        read = crate::plan::direct(plan, fallback.body)?;
+    }
+    (read.op == LoadResource).then(|| resource_input(plan, read.args[0] as u32))
 }
 
 // A refusing input stays at the body read. Its declared dependencies still
