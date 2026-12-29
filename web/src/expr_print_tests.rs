@@ -96,3 +96,31 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn conditional_checks_only_the_selected_label() {
+    let app = contract::compile(
+        r#"component App:
+  state first = true
+  state label = "Cup"
+  action pick:
+    label = first ? "A" + label : label + "B"
+  view:
+    button label press=pick
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&app);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let js = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert!(js.contains("?$concat("), "{js}");
+    crate::tests::run_js(&format!(
+        r#"for(const s0 of [false,true]) {{
+    let reads=0, out;
+    const s1="Cup", write=(_,value)=>out=value, $concat=(a,b)=>{{ reads++; return a+b }};
+    {js}
+    if(reads!==1 || out!==(s0?"ACup":"CupB")) throw Error(out)
+}}"#
+    ));
+}

@@ -77,8 +77,12 @@ pub(super) fn lower_ops(
                     let condition = test.condition();
                     let mut no_statements = statements.split_off(join.prefix);
                     let mut yes_statements = join.statements;
-                    let pure = yes_statements.is_empty() && no_statements.is_empty();
-                    let staged = ordered && !pure;
+                    let pure = yes_statements.is_empty()
+                        && no_statements.is_empty()
+                        && !join.value.as_ref().is_some_and(|yes| {
+                            yes.checked_arm || stack.last().is_some_and(|no| no.checked_arm)
+                        });
+                    let mut staged = ordered && !pure;
                     for (prefix, values, saved) in [
                         ("l", &mut locals[..], join.locals),
                         ("b", &mut stack[..base], join.stack),
@@ -99,8 +103,14 @@ pub(super) fn lower_ops(
                             scope.spend(arms + yes.js.len() + no.js.len())?;
                             let js = if staged {
                                 let name = format!("b{}", i.pc);
-                                materialize(name.clone(), &mut yes, &mut yes_statements);
-                                materialize(name.clone(), &mut no, &mut no_statements);
+                                if yes_statements.is_empty() && no_statements.is_empty() {
+                                    let value = condition.select(&yes.js, &no.js);
+                                    statements.push_str(&format!("var {name}={value};"));
+                                    staged = false;
+                                } else {
+                                    materialize(name.clone(), &mut yes, &mut yes_statements);
+                                    materialize(name.clone(), &mut no, &mut no_statements);
+                                }
                                 name
                             } else if pure {
                                 condition.select(&yes.js, &no.js)
@@ -192,6 +202,25 @@ pub(super) fn lower_ops(
                 continue;
             }
         }
+        // A value immediately before Jump finishes the first arm. The
+        // second arm ends at the jump target. Never defer across a callback
+        // boundary or change the work budget of a resource page.
+        let join = joins
+            .last()
+            .filter(|j| j.callbacks == callbacks.len())
+            .map(|j| j.end);
+        let callback = callbacks.last().map(|c| c.0);
+        let checked = |prefix: &str, value: &mut Entry, out: &mut String| {
+            if !scope.page
+                && ops.get(at + 1).is_some_and(|next| {
+                    Some(next.pc) == join || next.op == Opcode::Jump && Some(next.pc) != callback
+                })
+            {
+                value.checked_arm = true;
+            } else {
+                materialize(format!("{prefix}{}", i.pc), value, out);
+            }
+        };
         let id = i.args[0] as u32;
         let state = || {
             slots(plan)
@@ -757,7 +786,7 @@ pub(super) fn lower_ops(
                                 .get(at + 1)
                                 .is_some_and(|next| next.op == Opcode::StoreSlot)
                             {
-                                materialize(format!("c{}", i.pc), &mut value, &mut statements);
+                                checked("c", &mut value, &mut statements);
                             }
                         }
                     } else if matches!(
@@ -769,7 +798,7 @@ pub(super) fn lower_ops(
                     } else {
                         value.scalar_text = args.iter().all(|a| a.scalar_text);
                         if ordered && matches!(op, Opcode::Div | Opcode::Rem) {
-                            materialize(format!("$v{}", i.pc), &mut value, &mut statements);
+                            checked("$v", &mut value, &mut statements);
                         }
                     }
                     Some(value)
@@ -890,7 +919,7 @@ pub(super) fn lower_ops(
                         && printer::can_refuse(plan, i)
                         && printed.value.is_none()
                     {
-                        materialize(format!("$v{}", i.pc), &mut printed, &mut statements);
+                        checked("$v", &mut printed, &mut statements);
                     }
                     Some(if let Some(known) = known {
                         alternatives::attach(printed, known)
@@ -1166,7 +1195,7 @@ pub(super) fn lower_ops(
                 }
                 if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id)
                 {
-                    materialize(format!("$v{}", i.pc), &mut next, &mut statements);
+                    checked("$v", &mut next, &mut statements);
                 }
                 stack.push(next);
             } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {

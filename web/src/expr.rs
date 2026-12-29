@@ -151,6 +151,8 @@ pub(crate) struct Scope {
 /// knows it.
 #[derive(Clone, Default)]
 struct Entry {
+    // The next branch join evaluates this checked result, even if it is discarded.
+    checked_arm: bool,
     js: String,
     template: Option<Box<finite_eval::Template>>,
     style_type: Option<StyleType>,
