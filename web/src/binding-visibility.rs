@@ -110,12 +110,20 @@ pub(crate) fn hidden(
         && !membership.deeper
         && (membership.arms.len() > 1 || wide && !membership.arms.is_empty())
         && !local(membership.codes.clone());
+    let mut membership_len = None;
     let mut flags = ",m";
     let version = if !membership.collection {
         None
     } else if !partitioned && !wide {
+        // A skipped walk must not drop a local or derived owner's registration.
+        let pure =
+            scope.flat && !plan.any_instruction(all.clone(), |op| op.op == Opcode::LoadDerive);
         let narrow = version_inputs(plan, all, scope, Version::Membership(&deps), false)?.values;
         deps.retain(|dep| !narrow.contains(dep));
+        if pure && !deps.is_empty() {
+            plan.facts.reuse_members.set(true);
+            membership_len = Some(narrow.len() + crate::shapes::environment(plan, scope).len());
+        }
         deps.extend(narrow.iter().cloned());
         let narrow = print(narrow);
         let spaced = scope.flat && !crate::viewport_list::enabled(plan);
@@ -223,7 +231,14 @@ pub(crate) fn hidden(
             .callback(plan, scope, &census.css_sheet, &body);
         let members = members.map_or_else(
             || "null".into(),
-            |body| census.view_functions.read(plan, scope, &body),
+            |body| {
+                let Some(n) = membership_len else {
+                    return census.view_functions.read(plan, scope, &body);
+                };
+                // The visible vector ends with the same inputs a covered visit reads.
+                let body = format!("old&&!old.invalid&&shapeSameInputs(inputs.slice(-{n}),old.memberInputs.slice(-{n}))?old.members:{body}");
+                census.view_functions.read_with(plan, scope, ",old,inputs", &body)
+            },
         );
         let env = crate::shapes::capture(plan, scope);
         format!("{region}({id},k,{shown},{version},{compute},{members}{env})")

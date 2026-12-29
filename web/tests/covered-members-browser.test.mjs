@@ -618,7 +618,12 @@ describe('covered collection membership', () => {
 
   function countGateReads(source) {
     const region = 'function region(id,key,visible,version,compute,members,site){';
+    const key = 'JSON.stringify(key(v,site))';
+    source = once(source, key, '(comparingMembers&&coveredVisits++,' + key + ')');
     return once(source, region, region + `
+      if(visible&&members)members=new Proxy(members,{apply(target,self,args){
+        return compareMembers(()=>Reflect.apply(target,self,args));
+      }});
       version=new Proxy(version,{apply(target,self,args){
         const values=Reflect.apply(target,self,args);
         if(visible)gateReads+=values.filter(value=>value===true).length;
@@ -631,26 +636,29 @@ describe('covered collection membership', () => {
     for (const mode of modes) for (const gates of [1, 16]) {
       readings.push(await page(mode, 0, async evaluate => {
         expect(await evaluate(`get('rows').children.length`)).toBe(gates);
-        const ms = await evaluate(`gateReads=0;const start=performance.now();click('row-0');performance.now()-start`);
+        const ms = await evaluate(`gateReads=coveredVisits=0;const start=performance.now();click('row-0');performance.now()-start`);
         await evaluate(frames);
         expect(await evaluate(`[get('count').textContent,!!get('rows').closest('[inert]')]`)).toEqual(['1', false]);
-        return { mode, gates, reads: await evaluate('gateReads'), ms };
+        return { mode, gates, reads: await evaluate('gateReads'), visits: await evaluate('coveredVisits'), ms };
       }, { fixture: 'member-gates-' + gates, mutate: source => countGateReads(seed(source)) }));
     }
     return readings;
   }
 
-  test('a visible cache miss reads each membership gate once per publication attempt', async () => {
+  test('a visible cache miss reads each gate once and keeps the list keys', async () => {
     const readings = await visibleReadings();
     console.info('VISIBLE_GATE_READS=' + JSON.stringify(readings));
     expect(readings.map(({ reads }) => reads)).toEqual([1, 16, 1, 16]);
+    expect(readings.map(({ visits }) => visits)).toEqual([0, 0, 0, 0]);
   }, 30000);
 
-  test('reading the narrow version separately exceeds the main visible gate counts', async () => {
-    const readings = await visibleReadings(source => once(source, 'memberInputs:inputs,members:members?',
-      'memberInputs:version(site,key,true),members:members?'));
+  test('reading the version and keys again exceeds both visible work counts', async () => {
+    const readings = await visibleReadings(source => once(source,
+      'memberInputs:inputs,members:members?members(site,key,old,inputs)',
+      'memberInputs:version(site,key,true),members:members?members(site,key)'));
     console.info('VISIBLE_GATE_READS_SEED=' + JSON.stringify(readings));
     expect(readings.map(({ reads }) => reads)).toEqual([2, 32, 2, 32]);
+    expect(readings.map(({ visits }) => visits)).toEqual([1, 16, 1, 16]);
   }, 30000);
 
   async function retirementReadings(seed = s => s) {
