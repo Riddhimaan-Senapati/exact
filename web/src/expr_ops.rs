@@ -139,7 +139,15 @@ pub(super) fn lower_ops(
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
-    let mut deferred_stores: Vec<String> = Vec::new();
+    let mut deferred_stores = String::new();
+    // Use the complete write as the key. Two stores to the same slot can
+    // have different checks or persistence effects.
+    let mut writers = std::collections::BTreeMap::new();
+    let mut enqueue = |out: &mut String, store: String, input: String| {
+        let next = writers.len();
+        let id = writers.entry(store).or_insert(next);
+        out.push_str(&format!("$stores.push({id},{input});"));
+    };
     let materialize = |name: String, value: &mut Entry, out: &mut String| {
         out.push_str(&format!("var {name}={};", value.js));
         value.js = name;
@@ -1031,14 +1039,11 @@ pub(super) fn lower_ops(
                                 && joins.is_empty(),
                         );
                     }
-                    if defer_writes {
+                    if straight_stores {
                         materialize(format!("$s{}", i.pc), &mut value, &mut statements);
-                        let store = format!("nav={};", value.js);
-                        if straight_stores {
-                            deferred_stores.push(store);
-                        } else {
-                            statements.push_str(&format!("$stores.push(()=>nav={});", value.js));
-                        }
+                        deferred_stores.push_str(&format!("nav={};", value.js));
+                    } else if defer_writes {
+                        enqueue(&mut statements, "nav=v;".into(), value.js);
                     } else {
                         statements.push_str(&format!("nav={};", value.js));
                     }
@@ -1047,9 +1052,12 @@ pub(super) fn lower_ops(
                 Opcode::StoreSlot => {
                     let slot = &plan.slots[id as usize];
                     let mut value = pop(&mut stack)?;
-                    if defer_writes {
+                    if straight_stores {
                         materialize(format!("$s{}", i.pc), &mut value, &mut statements);
                     }
+                    // The queue takes the input now. Only the checks and the write run later.
+                    let input = (defer_writes && !straight_stores)
+                        .then(|| std::mem::replace(&mut value.js, "v".into()));
                     let value =
                         crate::list_maximum::write(plan, slot.ty, value.js, plan.str(slot.name));
                     let site = finite_writes::Site::Store(code, i.pc);
@@ -1081,12 +1089,10 @@ pub(super) fn lower_ops(
                         false => format!("s{}={value};", state()?),
                         true => format!("write({},{value});", state()?),
                     };
-                    if defer_writes {
-                        if straight_stores {
-                            deferred_stores.push(store);
-                        } else {
-                            statements.push_str(&format!("$stores.push(()=>{{{store}}});"));
-                        }
+                    if let Some(input) = input {
+                        enqueue(&mut statements, store, input);
+                    } else if straight_stores {
+                        deferred_stores.push_str(&store);
                     } else {
                         statements.push_str(&store);
                     }
@@ -1316,13 +1322,19 @@ pub(super) fn lower_ops(
             }
             (true, 1) => Ok(stack.pop().unwrap()),
             (false, 0) if straight_stores => {
-                statements.push_str(&deferred_stores.concat());
+                statements.push_str(&deferred_stores);
                 Ok(entry(statements, false))
             }
-            (false, 0) if defer_writes => Ok(entry(
-                format!("const $stores=[];{statements}for(const $store of $stores)$store();"),
-                false,
-            )),
+            (false, 0) if defer_writes => {
+                let cases = writers
+                    .into_iter()
+                    .map(|(store, id)| format!("case {id}:{store}break;"))
+                    .collect::<String>();
+                Ok(entry(
+                    format!("const $stores=[];{statements}for(let i=0;i<$stores.length;i+=2){{const v=$stores[i+1];switch($stores[i]){{{cases}}}}}"),
+                    false,
+                ))
+            }
             (false, 0) => Ok(entry(statements, false)),
             (false, 1) if ordered || !callback_reads.is_empty() => {
                 let mut result = stack.pop().unwrap();

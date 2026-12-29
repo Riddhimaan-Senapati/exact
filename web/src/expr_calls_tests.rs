@@ -151,6 +151,8 @@ component App
     count = next
     if was == 0
       count = 2
+      count = 3
+      seen = was
     nav = push(nav, path("item", `${next}`))
   view
     main
@@ -173,8 +175,8 @@ component App
         "straight-line actions should emit deferred stores directly without $stores: {straight} / {same_slot}"
     );
     assert!(
-        branch.contains("const $stores=[];"),
-        "a branching action with deferred stores must keep the $stores list: {branch}"
+        branch.contains("const $stores=[];") && !branch.contains("$stores.push(()=>"),
+        "queue each input without a closure per write: {branch}"
     );
     let probe = format!(
         r#"
@@ -196,9 +198,10 @@ if (s0 !== 2 || nav !== '/items/1')
 const expectedSame = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 0, 2]];
 if (JSON.stringify(log) !== JSON.stringify(expectedSame))
   throw Error('wrong same-slot write sequence: ' + JSON.stringify(log));
-s0 = 0; s1 = 0; nav = null; log.length = 0;
+s0 = 0; s1 = -1; nav = null; log.length = 0;
 {branch}
-if (s0 !== 2 || nav !== '/items/1')
+const expectedBranch = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 0, 2], ['w', 0, 3], ['w', 1, 0]];
+if (s0 !== 3 || s1 !== 0 || nav !== '/items/1' || JSON.stringify(log) !== JSON.stringify(expectedBranch))
   throw Error('wrong branching result: ' + JSON.stringify({{ s0, nav, log }}));
 "#
     );
