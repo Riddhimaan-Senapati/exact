@@ -152,6 +152,19 @@ fn seeded_bun_checker_confines_inputs_and_maps_diagnostics() {
     };
     let (path, versioned) = named("tsc-7.0.2");
     assert_eq!(versioned.unwrap().checker(), path.canonicalize().unwrap());
+    #[cfg(unix)]
+    for (link, name, followed) in [
+        ("links/bun", "bun", false),
+        ("links/tsc", "tsc-7.0.2", true),
+    ] {
+        let link = tools_dir.path().join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let target = tools_dir.path().canonicalize().unwrap().join(name);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let tools = Tools::resolve_in(tools_dir.path()).unwrap();
+        let expected = if followed { &target } else { &link };
+        assert_eq!(tools.with_checker(&link).unwrap().checker(), expected);
+    }
     let missing = named("absent").1.unwrap_err();
     assert_eq!(missing.code, "contract-ts-tools-missing");
     assert!(missing.message.contains(CHECKER_ENV), "{missing}");
