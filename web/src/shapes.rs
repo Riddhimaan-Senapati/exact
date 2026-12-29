@@ -38,6 +38,9 @@ pub(crate) struct ViewFunctions {
     literals: bool,
 }
 
+#[path = "reader_factories.rs"]
+mod reader_factories;
+
 impl ViewFunctions {
     // Quoted JS strings escape NUL, so only a marked argument can delimit a literal.
     pub fn literal(&mut self, value: &str) -> String {

@@ -352,3 +352,23 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
         assert_eq!(html.contains("exactoffset"), reads, "{body}");
     }
 }
+
+#[test]
+fn large_readers_share_code_but_keep_their_site_and_live_inputs() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Tree\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let mut readers = ViewFunctions::default();
+    for i in 0..64 {
+        let child = readers.declare("k", &format!("return k+{i}"));
+        readers.declare("_,k,env", &format!(
+            r#"return {{key:'n{i}'+k,child:{child}(k),text:"j{i}",read:()=>slot+env[0],kind:"seedling"}}"#
+        ));
+    }
+    readers.share_readers(&plan, &Default::default());
+    let js = readers.take();
+    assert_eq!(js.matches("seedling").count(), 1);
+    let out = crate::tests::run_js(&format!(
+        "{js}let slot=1;const row=j127(null,2,[3]);slot=4;console.log(JSON.stringify([row.key,row.child,row.text,row.read()]))"
+    ));
+    assert_eq!(out, b"[\"n632\",65,\"j63\",7]\n");
+}

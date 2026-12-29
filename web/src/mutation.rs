@@ -480,8 +480,17 @@ pub(crate) fn script(
     let adopt_windows = page.window_baked || continued;
     let component_keys = !census.emitted_component_defs.is_empty();
     census.emitted_component_defs.clear();
-    let view_functions = census.view_functions.take();
     let mut view = view?;
+    // Route splitters move declarations between modules after this pass.
+    if !development
+        && !plan.facts.tx_split
+        && !census.split_regions
+        && !census.data_regions
+        && !module_url
+    {
+        census.view_functions.share_readers(plan, &census.css_sheet);
+    }
+    let view_functions = census.view_functions.take();
     let direct_ranges = plan.facts.range_selection.get()
         || plan.facts.fixed_text_range.get()
         || plan.facts.fixed_buttons.get().is_some()

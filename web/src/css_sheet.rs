@@ -692,19 +692,28 @@ impl Sheet {
         })
     }
 
-    /// `script` with an empty style for each mark, so that it parses before the table is final.
+    /// Preserve source offsets when parsing readers before the style table is final.
+    /// A temporary property with no literals keeps the mark out of the argument list.
     pub(crate) fn parseable(&self, script: &str) -> String {
         if self.mark.is_empty() {
             return script.to_owned();
         }
-        let parts = script.split(&self.mark).enumerate();
-        parts
-            .map(|(i, part)| match part.as_bytes().first() {
-                _ if i % 2 == 0 => part,
-                Some(b'Q') => "style:''+",
-                _ => "style:''",
-            })
-            .collect()
+        let mut source = String::with_capacity(script.len());
+        for (i, part) in script.split(&self.mark).enumerate() {
+            if i % 2 == 0 {
+                source.push_str(part);
+            } else {
+                let width = part.len() + self.mark.len() * 2;
+                let property = if part.starts_with('Q') {
+                    "s:[]+"
+                } else {
+                    "s:[]"
+                };
+                source.push_str(property);
+                source.extend(std::iter::repeat_n(' ', width - property.len()));
+            }
+        }
+        source
     }
 
     pub(crate) fn snapshot_uses(&self) -> Vec<usize> {
