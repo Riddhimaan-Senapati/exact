@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    super::definitions(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -893,5 +888,59 @@ if($work.derives[0]!==2||$work.derives[1]!==3)throw Error(JSON.stringify($work))
 "#,
         prelude(&plan),
         runtime(false, false, false)
+    ));
+}
+
+#[test]
+fn equal_input_lists_read_current_values_in_each_scope() {
+    let mut source = String::from("component App\n");
+    for i in 0..16 {
+        source.push_str(&format!("  state flag{i} = true\n"));
+    }
+    let flags = (0..16)
+        .map(|i| format!("flag{i}"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    for i in 0..4 {
+        source.push_str(&format!(
+            "  derive label{i} = {flags} ? \"On {i}\" : \"Off {i}\"\n"
+        ));
+    }
+    source.push_str("  view\n    column\n      for item, i in [true, false] key=i\n");
+    for i in 0..4 {
+        source.push_str(&format!(
+            "        let row{i} = item && {flags} ? \"Yes {i}\" : \"No {i}\"\n"
+        ));
+    }
+    for i in 0..4 {
+        source.push_str(&format!("        text label{i}\n        text row{i}\n"));
+    }
+    let compiled = contract::compile(&source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.release_single_session = true;
+    for id in 0..8 {
+        define(&plan, id).unwrap();
+    }
+    let declarations = prelude(&plan);
+    assert_eq!(
+        declarations.matches("function $ri").count(),
+        2,
+        "{declarations}"
+    );
+    let states = (0..16)
+        .map(|i| format!("let s{i}=true;"))
+        .collect::<String>();
+    let runtime = runtime(false, false, false);
+    crate::tests::run_js(&format!(
+        r#"
+{states}{runtime}{declarations}
+if(d0('')!=='On 0'||d1('')!=='On 1'||d4('x',[true])!=='Yes 0'||d5('y',[false])!=='No 1')throw Error('first');
+s15=false;
+if(d0('')!=='Off 0'||d4('x',[true])!=='No 0'||deriveCache.size!==4)throw Error('state');
+s15=true;
+if(d5('y',[true])!=='Yes 1'||d4('x',[false])!=='No 0')throw Error('item');
+"#
     ));
 }

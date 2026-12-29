@@ -569,6 +569,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
+            let params_end = definition.len();
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
@@ -585,6 +586,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 }
                 crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
             };
+            let no_locals = definition.len() == params_end;
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
             // Without the counter, neither this derive nor one it reads takes a list step.
@@ -596,9 +598,26 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str("return ");
                 ""
             };
-            definition.push_str(&format!(
-                "derived({id},k,{deps},()=>{body}{nested}){close};"
-            ));
+            let start = definition.len();
+            definition.push_str(&format!("derived({id},k,"));
+            // A local slot shadows the session variable with the same name.
+            // Leave its inputs in the function that declares it.
+            if plan.facts.release_single_session
+                && no_locals
+                && (!frames || joined)
+                && nested.is_empty()
+                && deps.len() >= 26
+            {
+                plan.facts.derive_inputs.borrow_mut().insert(
+                    id,
+                    Reader {
+                        args: if frames { ",items,v" } else { "" },
+                        start,
+                        inputs: definition.len()..definition.len() + deps.len(),
+                    },
+                );
+            }
+            definition.push_str(&format!("{deps},()=>{body}{nested}){close};"));
         }
         definition.push('}');
         entry.insert(definition);
@@ -606,6 +625,56 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
     Ok(())
+}
+
+pub(crate) struct Reader {
+    args: &'static str,
+    start: usize,
+    inputs: std::ops::Range<usize>,
+}
+
+/// Share the code that constructs equal dependency vectors. Each reader
+/// still runs in its own scope and checks the current values in order.
+pub(crate) fn definitions(plan: &Plan, js: &mut String) {
+    use std::fmt::Write;
+    let functions = plan.facts.derive_functions.borrow();
+    let readers = plan.facts.derive_inputs.borrow();
+    let mut groups = std::collections::HashMap::new();
+    for (&id, reader) in readers.iter() {
+        if let Some(body) = functions.get(&id) {
+            let inputs = &body[reader.inputs.clone()];
+            let group = groups.entry((reader.args, inputs)).or_insert((id, 0usize));
+            group.1 += 1;
+        }
+    }
+    for (&id, body) in functions.iter() {
+        if let Some(Reader {
+            start,
+            args,
+            inputs,
+        }) = readers.get(&id)
+        {
+            let values = &body[inputs.clone()];
+            let (first, count) = groups[&(*args, values)];
+            if count > 1 {
+                let name = format!("$ri{first}");
+                let saved = "derived".len() + values.len() + 1;
+                let extra = name.len() + args.len();
+                let declaration =
+                    "function ($id,k,$compute){return derived($id,k,,$compute)}".len();
+                if count * saved > (count + 1) * extra + declaration + values.len() {
+                    if first == id {
+                        write!(js,"function {name}($id,k{args},$compute){{return derived($id,k,{values},$compute)}}").unwrap();
+                    }
+                    js.push_str(&body[..*start]);
+                    write!(js, "{name}({id},k{args}").unwrap();
+                    js.push_str(&body[inputs.end..]);
+                    continue;
+                }
+            }
+        }
+        js.push_str(body);
+    }
 }
 
 // A trusted browser source runs after commit. Its prior reply may feed a
