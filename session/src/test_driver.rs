@@ -38,6 +38,7 @@ pub(crate) mod fetch;
 mod input;
 pub(crate) mod launch;
 pub(crate) mod layout;
+mod midi;
 pub use launch::stored;
 mod request;
 pub(crate) mod secrets;
@@ -1244,6 +1245,7 @@ fn drive(
         find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
     };
     let event = match step {
+        Step::Midi { step, .. } => return midi::run(client, step),
         Step::Pick {
             target,
             paths,

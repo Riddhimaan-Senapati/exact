@@ -196,6 +196,9 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Change one host fact for an authored test.
     fn test_preference(&mut self, name: &str, value: &str) -> Verdict;
+    fn test_midi(&mut self, _: &api::TestMidi) -> Result<bool, String> {
+        Err("No authored MIDI host".into())
+    }
     /// Read `persist` state from `store` at the first open, as a relaunched app does.
     fn keep_settings(&mut self, _store: std::sync::Arc<dyn exact_core_plan::RootSettings>) {}
     /// Drain the calls released since the last drain.
@@ -289,6 +292,18 @@ impl Carries for CoreEngine {
 
     fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
         CoreEngine::test_preference(self, name, value)
+    }
+    fn test_midi(&mut self, action: &api::TestMidi) -> Result<bool, String> {
+        match action {
+            api::TestMidi::Prefer {
+                state,
+                inputs,
+                outputs,
+            } => self.prefer_midi(state.as_deref(), inputs.as_deref(), outputs.as_deref())?,
+            api::TestMidi::Receive { input, packets } => self.deliver_midi(input, packets)?,
+            api::TestMidi::Sent { output, data, at } => return self.sent_midi(output, data, *at),
+        }
+        Ok(true)
     }
 
     fn test_viewport(&mut self, sample: ViewportSample) -> Verdict {

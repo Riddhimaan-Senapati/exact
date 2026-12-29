@@ -556,6 +556,16 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Op::TestValue(path) => return Ok(Answer::TestValue(self.read_test_value(&path))),
             Op::TestPreference { .. } | Op::TestViewport(..) => return Ok(self.configure_test(op)),
             Op::TestDeadline => return Ok(Answer::TestDeadline(self.test_schedule())),
+            Op::TestMidi(ref action) => {
+                let result = self
+                    .require_test()
+                    .and_then(|()| self.engine.test_midi(action));
+                if result.is_ok() && !matches!(action, crate::api::TestMidi::Sent { .. }) {
+                    self.absorb(None);
+                    self.journal_call(op);
+                }
+                return Ok(Answer::TestMidi(result));
+            }
             Op::TestClock(step) => {
                 Answer::TestClock(self.require_test().and_then(|()| self.advance_test(step)))
             }

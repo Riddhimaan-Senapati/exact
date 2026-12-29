@@ -198,6 +198,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                             ));
                         }
                     }
+                    Op::TestMidi(action) => {
+                        engine.test_midi(action)?;
+                    }
                     Op::TestPreference { name, value } => {
                         let verdict = engine.test_preference(name, value);
                         if !matches!(verdict, Verdict::Accepted | Verdict::Idle) {

@@ -22,6 +22,24 @@ pub struct Request {
     pub seq: u64,
     pub op: Op,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum TestMidi {
+    Prefer {
+        state: Option<String>,
+        inputs: Option<Vec<String>>,
+        outputs: Option<Vec<String>>,
+    },
+    Receive {
+        input: String,
+        packets: Vec<(f64, Vec<u8>)>,
+    },
+    Sent {
+        output: String,
+        data: Vec<u8>,
+        at: Option<f64>,
+    },
+}
 /// A scalar observation or an authored literal. A read reports only list
 /// emptiness. A comparison sends its literal to the session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,6 +167,7 @@ pub enum Op {
     TestDeadline,
     /// Advance through the next release or the end of the authored interval.
     TestClock(TestClock),
+    TestMidi(TestMidi),
     TestSound {
         src: String,
         at: Option<f64>,
@@ -418,6 +437,7 @@ pub enum Answer {
     TestClock(Result<Option<TestClock>, String>),
     TestMatches(Result<(), String>),
     TestSound(Result<bool, String>),
+    TestMidi(Result<bool, String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
     ImageNodes(Vec<u32>),
