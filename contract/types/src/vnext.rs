@@ -200,158 +200,96 @@ pub(crate) fn check_file(
     }
 }
 
-/// Infer concrete `Ty::Action(Some(params))` signatures for legacy untyped `prop: action`
-/// declarations when every call site across `file` agrees on one complete parameter list.
-/// Propagates through nested `Node::Use` chains via fixpoint so compile-once framing
-/// (`ComponentTier::Frames`) can admit components without requiring manual `action(T...)`
-/// annotations on every legacy component.
+/// A handler can supply an optional event record. Only its callers can tell
+/// whether a bare action takes that record. Keep conflicting or incomplete
+/// bindings bare so lowering can decide which uses to share (LLP 1243.002).
 pub(crate) fn infer_untyped_action_props(
     file: &File,
     types: &mut Types,
     expanded: &contract_syntax::Expanded,
 ) {
-    let comp_index: BTreeMap<&str, usize> = file
-        .components
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.name.as_str(), i))
-        .collect();
-    // Run up to 8 fixpoint passes to propagate inferred action types down nested wrapper chains.
-    for _ in 0..8 {
-        // (ci, prop_idx) -> Option<Vec<Ty>> (None = conflict / incomplete)
-        let mut inferred: BTreeMap<(usize, usize), Option<Vec<Ty>>> = BTreeMap::new();
-        let mut record = |ci: usize, pi: usize, params: Option<Vec<Ty>>| {
-            let entry = inferred.entry((ci, pi));
-            match params {
-                Some(ps) if ps.iter().all(Ty::is_complete) => {
-                    entry
-                        .and_modify(|existing| {
-                            if let Some(prev) = existing {
-                                if prev.len() != ps.len()
-                                    || !prev.iter().zip(&ps).all(|(a, b)| a == b)
-                                {
-                                    *existing = None;
-                                }
-                            }
-                        })
-                        .or_insert(Some(ps));
-                }
-                _ => {
-                    entry.and_modify(|e| *e = None).or_insert(None);
-                }
-            }
-        };
-        fn walk_uses(
-            nodes: &[Node],
-            scope: &Scope,
-            types: &Types,
-            file: &File,
-            comp_index: &BTreeMap<&str, usize>,
-            record: &mut impl FnMut(usize, usize, Option<Vec<Ty>>),
-        ) {
-            for node in nodes {
-                match node {
-                    Node::Use {
-                        name,
-                        args,
-                        children,
-                        ..
-                    } => {
-                        walk_uses(children, scope, types, file, comp_index, record);
-                        let Some(&target_ci) = comp_index.get(name.as_str()) else {
-                            continue;
-                        };
-                        let target = &file.components[target_ci];
-                        for (pi, p) in target.props.iter().enumerate() {
-                            if !matches!(
-                                types.components[target_ci].props.get(pi),
-                                Some(Ty::Action(None))
-                            ) {
-                                continue;
-                            }
-                            let Some(arg) = args.iter().find(|a| a.name == p.name) else {
-                                continue;
-                            };
-                            match infer(&arg.value, scope, &types.shapes) {
-                                Ok(Ty::Action(Some(ps))) => record(target_ci, pi, Some(ps)),
-                                _ => record(target_ci, pi, None),
-                            }
-                        }
-                    }
-                    Node::Element { children, .. } => {
-                        walk_uses(children, scope, types, file, comp_index, record);
-                    }
-                    Node::When {
-                        then, otherwise, ..
-                    } => {
-                        walk_uses(then, scope, types, file, comp_index, record);
-                        walk_uses(otherwise, scope, types, file, comp_index, record);
-                    }
-                    Node::Each {
-                        var,
-                        index,
-                        list,
-                        body,
-                        ..
-                    } => {
-                        let mut inner = scope.clone();
-                        let item_ty = infer(list, scope, &types.shapes)
-                            .ok()
-                            .and_then(|t| match t {
-                                Ty::List(inner) | Ty::BoundedList(inner, _) => Some(*inner),
-                                _ => None,
-                            })
-                            .unwrap_or(Ty::Unknown);
-                        let mut bindings = vec![(var.clone(), Ref::Local(0), item_ty)];
-                        if let Some(idx) = index {
-                            bindings.push((idx.clone(), Ref::Local(1), Ty::Number));
-                        }
-                        inner.push(bindings);
-                        walk_uses(body, &inner, types, file, comp_index, record);
-                    }
-                    Node::Match {
-                        subject,
-                        some,
-                        none,
-                        ..
-                    } => {
-                        let mut inner = scope.clone();
-                        let val_ty = infer(subject, scope, &types.shapes)
-                            .ok()
-                            .and_then(|t| match t {
-                                Ty::Option(inner) => Some(*inner),
-                                _ => None,
-                            })
-                            .unwrap_or(Ty::Unknown);
-                        inner.push(vec![(some.0.clone(), Ref::Local(0), val_ty)]);
-                        walk_uses(&some.1, &inner, types, file, comp_index, record);
-                        walk_uses(none, scope, types, file, comp_index, record);
-                    }
-                    Node::WithStyle { body, .. } => {
-                        walk_uses(body, scope, types, file, comp_index, record);
-                    }
-                    _ => {}
-                }
+    let mut targets = BTreeMap::new();
+    for (ci, c) in file.components.iter().enumerate() {
+        for (pi, prop) in c.props.iter().enumerate() {
+            if matches!(types.components[ci].props[pi], Ty::Action(None)) {
+                targets
+                    .entry(c.name.as_str())
+                    .or_insert_with(Vec::new)
+                    .push((ci, pi, prop.name.as_str()));
             }
         }
-        for (ci, c) in file.components.iter().enumerate() {
-            let scope = if ci == 0 {
-                types.component_scope(&expanded.root, &types.components[0])
-            } else {
-                types.component_scope(c, &types.components[ci])
+    }
+    if targets.is_empty() {
+        return;
+    }
+
+    // Resolve names once, while the caller's lexical bindings are in scope.
+    let mut bindings = BTreeMap::new();
+    let mut forwarded = BTreeSet::new();
+    for (ci, c) in file.components.iter().enumerate() {
+        let caller = if ci == 0 { &expanded.root } else { c };
+        let scope = types.component_scope(caller, &types.components[ci]);
+        visit_scoped(&c.view, &scope, &types.shapes, &mut |node, scope| {
+            let Node::Use { name, args, .. } = node else {
+                return;
             };
-            walk_uses(&c.view, &scope, types, file, &comp_index, &mut record);
-        }
-        let mut changed = false;
-        for ((ci, pi), maybe_ps) in inferred {
-            if let Some(ps) = maybe_ps {
-                if matches!(types.components[ci].props.get(pi), Some(Ty::Action(None))) {
-                    types.components[ci].props[pi] = Ty::Action(Some(ps));
-                    changed = true;
-                }
+            let Some(props) = targets.get(name.as_str()) else {
+                return;
+            };
+            for &(target, pi, prop) in props {
+                let arg = args.iter().find(|a| a.name == prop);
+                let binding = arg.and_then(|a| {
+                    let Expr::Ident(id, _) = &a.value else {
+                        return None;
+                    };
+                    let (reference, ty) = scope.lookup(id)?;
+                    if let (Ref::Prop(i), Ty::Action(None)) = (reference, ty) {
+                        forwarded.insert((ci, i as usize));
+                        forwarded.insert((target, pi));
+                    }
+                    Some((ci, reference))
+                });
+                bindings
+                    .entry((target, pi))
+                    .or_insert_with(Vec::new)
+                    .push(binding);
             }
-        }
-        if !changed {
+        });
+    }
+
+    // Standalone handlers keep the callee-side checks in bare_signature.
+    bindings.retain(|key, _| forwarded.contains(key));
+
+    // Each successful round resolves at least one prop. Cycles without a
+    // complete signature stop when no remaining binding can be resolved.
+    loop {
+        let before = bindings.len();
+        bindings.retain(|&(target, pi), sources| {
+            let params = |source: &Option<(usize, Ref)>| {
+                let (ci, reference) = (*source)?;
+                let caller = &types.components[ci];
+                match reference {
+                    Ref::Action(i) => Some(&caller.actions[i as usize]),
+                    Ref::Prop(i) => match &caller.props[i as usize] {
+                        Ty::Action(params) => params.as_ref(),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            };
+            let Some(first) = params(&sources[0]) else {
+                return true;
+            };
+            if !first.iter().all(Ty::is_complete)
+                || sources.iter().skip(1).any(|s| params(s) != Some(first))
+            {
+                return true;
+            }
+            let signature = Ty::Action(Some(first.clone()));
+            types.components[target].props[pi] = signature;
+            false
+        });
+        if bindings.len() == before {
             break;
         }
     }
