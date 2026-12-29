@@ -311,19 +311,17 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     if let Some(flat) = page_derive(plan, id as usize) {
         return Ok(format!("{}.value", field_view(flat)));
     }
-    let owner = scope.owner(plan, d.owner)?;
     let functions = &plan.facts.derive_functions;
-    if d.owner.is_none() {
+    let args = if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
             functions.borrow_mut().entry(id).or_insert_with(|| {
                 format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}")
             });
             return Ok(format!("d{id}()"));
         }
-    }
-    let joined = d.owner.is_some() && crate::routes::joined(plan);
-    let args = if joined {
-        let offset = owner.shift();
+        String::new()
+    } else if crate::routes::joined(plan) {
+        let offset = scope.owner_shift(plan, d.owner)?;
         let slice = optional(offset != 0, || format!(".slice({offset})"));
         if crate::expr::indexed(plan) {
             format!("items{slice},indices{slice}")
@@ -331,7 +329,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             format!("items{slice}")
         }
     } else {
-        owner.values(plan).join(",")
+        scope.owner(plan, d.owner)?.values(plan).join(",")
     };
     if !functions.borrow().contains_key(&id) {
         if let Some(pending) = &scope.pending_derives {

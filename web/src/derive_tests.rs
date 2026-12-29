@@ -153,6 +153,12 @@ fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let mut scope = Scope::at_arm(&plan, plan.derives[1].owner.unwrap());
     scope.turns = true;
     let expr = call(&plan, 1, &scope).unwrap();
+    let inner = scope.with(None, None, false);
+    assert_eq!(
+        call(&plan, 1, &inner).unwrap(),
+        "d1(k,items.slice(1),indices.slice(1))"
+    );
+    assert!(call(&plan, 1, &Scope::default()).is_err());
     let script = format!(
         r#"{}{plain}
 const $work={{derives:{{}}}};
