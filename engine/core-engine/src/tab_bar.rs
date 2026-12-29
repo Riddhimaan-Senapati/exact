@@ -21,6 +21,24 @@ use exact_scene::{
 use exact_schema::PropId;
 use std::collections::BTreeSet;
 
+/// Marks an authored `aside toolbarPlacement="sidebar"` subtree hosted inside the native window
+/// sidebar split pane (`bar == 0`, distinct from iPadOS's 1024/2048/4096 tab-sidebar slots).
+#[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+pub(crate) const CUSTOM_SIDEBAR_FLAG: u32 = 8192;
+
+#[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+pub(crate) fn is_custom_sidebar_aside(row: &TextNode) -> bool {
+    row.properties
+        .string(StringProperty::SemanticTag)
+        .is_some_and(|tag| tag == "aside")
+        && row.properties.carried().is_some_and(|c| {
+            matches!(
+                c.get(PropId::ToolbarPlacement as u16),
+                Some(Value::Str(s)) if s.with_str(|w| w == "sidebar")
+            )
+        })
+}
+
 impl<const SELECT: u32> Sites<SELECT> {
     pub(super) fn publish_tab_bars(
         &self,
@@ -35,6 +53,47 @@ impl<const SELECT: u32> Sites<SELECT> {
                 positions: &projection.rows,
             };
             publish(nav.tabbed, &rows, &mut projection.tables, !self.drawn_bars);
+        }
+        #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+        self.publish_custom_sidebar(core, numbers, projection);
+    }
+
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+    fn publish_custom_sidebar(
+        &self,
+        core: &exact_core::CoreSession,
+        numbers: &NodeNumbers,
+        projection: &mut Projection,
+    ) {
+        projection
+            .tables
+            .sides
+            .tab_bar_items
+            .retain(|_, (item, _)| item.flags != CUSTOM_SIDEBAR_FLAG);
+        if self.drawn_bars || !projection.tables.sides.tab_bars.is_empty() {
+            return;
+        }
+        let rows = TabRows {
+            reader: &core.reader(),
+            numbers,
+            positions: &projection.rows,
+        };
+        let mut stack: Vec<u32> = projection.tables.roots.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            let Some(idx) = rows.index(id) else { continue };
+            let Some(row) = rows.get(id) else { continue };
+            if row.layout.is_some_and(|l| l.display == Display::None) {
+                continue;
+            }
+            let authored_none = row.layout.is_some_and(|l| l.appearance & 0x0b == 10);
+            if is_custom_sidebar_aside(&row) && !authored_none {
+                side(
+                    &mut projection.tables.sides,
+                    TabBarItem::new(id, 0, 0, CUSTOM_SIDEBAR_FLAG),
+                );
+                return;
+            }
+            stack.extend(projection.tables.items[idx].children.iter().rev().copied());
         }
     }
 

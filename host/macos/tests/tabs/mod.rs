@@ -109,3 +109,25 @@ fn each_window_finds_its_sidebar_as_it_was() {
     );
     run_window(&home, "Sidebars", Some("again"));
 }
+
+#[test]
+#[ignore = "drives a custom aside projected into the native Mac sidebar in AppKit"]
+fn a_custom_aside_lives_in_the_native_sidebar_of_the_window() {
+    let ws = workspace_root();
+    let out = ws.join("target/macos-custom-sidebar-window");
+    let home = exercise_window(
+        &ws.join("apps/custom-sidebar"),
+        &out,
+        "CustomSidebar",
+        concat!(
+            include_str!("SidebarChecks.swift"),
+            include_str!("CustomSidebarWindow.swift")
+        ),
+        true,
+    );
+    fs::copy(
+        home.path().join("custom-sidebar.png"),
+        out.join("custom-sidebar.png"),
+    )
+    .unwrap();
+}

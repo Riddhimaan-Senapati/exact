@@ -24,9 +24,15 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
   }
 
   let list = MacTabList()
+  let listScroll: NSScrollView
+  let edgeContainer: NSView
+  var customStorage: AnyObject?
   private let side: NSSplitViewItem
   unowned let host: SessionView
   private var tabs: [Tab] = []
+  private var customActive = false
+  var hasTabs: Bool { !tabs.isEmpty }
+  var hasSidebar: Bool { !tabs.isEmpty || customActive }
   /// Whether the sidebar was hidden when the last page with tabs went away.
   private var closed: Bool?
   /// Set once the window has shown a sidebar. A constraint then keeps the page under the toolbar.
@@ -52,10 +58,15 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
+    scroll.autoresizingMask = [.width, .height]
     scroll.documentView = list
+    let edgeRoot = NSView(frame: scroll.frame)
+    edgeRoot.addSubview(scroll)
+    listScroll = scroll
+    edgeContainer = edgeRoot
     let (edge, content) = (NSViewController(), NSViewController())
     let body = NSView(frame: page.frame)
-    (edge.view, content.view) = (scroll, body)
+    (edge.view, content.view) = (edgeRoot, body)
     body.addSubview(page)
     page.translatesAutoresizingMaskIntoConstraints = false
     below = page.topAnchor.constraint(equalTo: body.safeAreaLayoutGuide.topAnchor)
@@ -108,7 +119,10 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
       break
     }
     let old = tabs
+    let wasActive = hasSidebar
     tabs = next
+    customActive = macSyncCustomSidebar(self, snapshot)
+    let nowActive = hasSidebar
     list.setAccessibilityLabel(label)
     list.inert = IndexSet(next.indices.filter { next[$0].inert })
     list.setAccessibilityElement(!next.allSatisfy(\.inert))
@@ -122,9 +136,9 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
       let changed = IndexSet(next.indices.filter { old[$0] != next[$0] })
       if !changed.isEmpty { list.reloadData(forRowIndexes: changed, columnIndexes: [0]) }
     }
-    if old.isEmpty != next.isEmpty {
-      showButton(!next.isEmpty)
-      if next.isEmpty {
+    if wasActive != nowActive {
+      showButton(nowActive)
+      if !nowActive {
         closed = side.isCollapsed
         // AppKit saves what the person chose, and not that this page has no tabs.
         splitView.autosaveName = nil
@@ -135,6 +149,7 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
         splitView.autosaveName = saved
         // The saved state can be older than what this window last showed.
         if let closed { side.isCollapsed = closed }
+        if customActive { macCustomSidebarPane(host)?.needsLayout = true }
       }
     }
     let selected = next.firstIndex(where: \.selected)
@@ -146,7 +161,7 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
   /// The key of the saved width. AppKit brings a width past the limits back into them.
   private var saved: String? {
     if host.isPrimaryWindow { return "ExactSidebar.main" }
-    let name = (host.window?.delegate as? MacWindowRegistry)?.windowName(host.sessionId) ?? ""
+    let name = macSidebarWindowName(host)
     return name.isEmpty ? nil : "ExactSidebar." + name
   }
 
@@ -198,7 +213,17 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
   private static let items: [NSToolbarItem.Identifier] = [
     .toggleSidebar, .sidebarTrackingSeparator,
   ]
-  var toolbarItems: [NSToolbarItem.Identifier]? { tabs.isEmpty ? nil : Self.items }
+  var toolbarItems: [NSToolbarItem.Identifier]? { hasSidebar ? Self.items : nil }
+
+  override func splitView(
+    _ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
+    forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int
+  ) -> NSRect {
+    guard hasSidebar else { return .zero }
+    return super.splitView(
+      splitView, effectiveRect: proposedEffectiveRect, forDrawnRect: drawnRect,
+      ofDividerAt: dividerIndex)
+  }
 
   private func showButton(_ shown: Bool) {
     guard let window = host.window else { return }
@@ -279,7 +304,7 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
       return super.validateUserInterfaceItem(item)
     }
     (item as? NSMenuItem)?.title = macMenuTitle(side.isCollapsed ? "Show Sidebar" : "Hide Sidebar")
-    return !tabs.isEmpty
+    return hasSidebar
   }
 
   func outlineView(_ list: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -426,7 +451,9 @@ func macSidebarDivider(_ owner: MacToolbarHost, _ id: NSToolbarItem.Identifier) 
 
 @MainActor func updateMacSidebar(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {
   sampleTabPresentation(host)
-  let (bar, label) = (SceneTable.tabbar.rawValue, SceneTable.label.rawValue)
+  let (bar, item, label) = (
+    SceneTable.tabbar.rawValue, SceneTable.tabbaritem.rawValue, SceneTable.label.rawValue
+  )
   let isTab = { (id: UInt32) in
     (snapshot.row(id, .tabbaritem) as ExactSceneTabBarItem?) != nil
   }
@@ -434,7 +461,8 @@ func macSidebarDivider(_ owner: MacToolbarHost, _ id: NSToolbarItem.Identifier) 
     revision.header.whole != 0 || !revision.tab_bars.isEmpty || !revision.tab_bar_items.isEmpty
       || revision.labels.contains(where: { isTab($0.node) })
       || revision.removals.contains(where: {
-        $0.table == bar || $0.table == label && isTab(UInt32(truncatingIfNeeded: $0.key))
+        $0.table == bar || $0.table == item
+          || ($0.table == label && isTab(UInt32(truncatingIfNeeded: $0.key)))
       })
   else { return }
   (host.window?.contentViewController as? MacTabSidebar)?.sync(snapshot)
@@ -451,7 +479,8 @@ func macSidebarTab(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
 @MainActor func appendMacSidebar(_ host: SessionView, _ stops: inout [NSView], in window: NSWindow)
 {
   guard let sidebar = window.contentViewController as? MacTabSidebar,
-    !sidebar.splitViewItems[0].isCollapsed, sidebar.list.isAccessibilityElement()
+    !sidebar.splitViewItems[0].isCollapsed, sidebar.hasTabs,
+    sidebar.list.isAccessibilityElement()
   else { return }
   stops.append(sidebar.list)
 }

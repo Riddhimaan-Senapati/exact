@@ -32,9 +32,21 @@ extension NSView {
 
 extension SessionView {
   func contentHit(at point: NSPoint, in pane: NSView? = nil) -> NSView? {
-    let root = pane ?? pointerRoot
-    guard root.bounds.contains(root.convert(point, from: nil)), let hit = root.windowHit(at: point),
-      hit.isDescendant(of: root)
+    if let pane {
+      guard pane.bounds.contains(pane.convert(point, from: nil)),
+        let hit = pane.windowHit(at: point), hit.isDescendant(of: pane)
+      else { return nil }
+      return hit
+    }
+    let root = pointerRoot
+    if root === self, let side = macCustomSidebarPane(self),
+      side.bounds.contains(side.convert(point, from: nil)),
+      let hit = side.windowHit(at: point), hit.isDescendant(of: side)
+    {
+      return hit
+    }
+    guard root.bounds.contains(root.convert(point, from: nil)),
+      let hit = root.windowHit(at: point), hit.isDescendant(of: root)
     else { return nil }
     return hit
   }

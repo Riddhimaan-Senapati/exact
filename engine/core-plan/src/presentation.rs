@@ -774,13 +774,23 @@ pub fn grouped_row(b: &BindingsRow) -> bool {
     !b.written && b.is_prop(PropId::GroupedRowSeparator)
 }
 
-/// Whether `b` can say no more than that root tabs may be a sidebar. A host without one draws the
-/// row where it is written.
+/// Whether `b` can say no more than that root tabs or an `aside` may be a sidebar. A host without
+/// native sidebar projection draws the authored element where it is written.
 pub fn optional_sidebar(plan: &Plan, b: &BindingsRow) -> bool {
-    b.is_prop(PropId::ToolbarPlacement)
-        && crate::literal_values(plan, b).is_some_and(|all| {
-            (all.iter()).all(|v| matches!(v.as_str(), Some("" | "sidebar-adaptable")))
+    if !b.is_prop(PropId::ToolbarPlacement) {
+        return false;
+    }
+    let aside = plan.nodes.iter().any(|n| {
+        node_bindings(plan, &n).any(|p| p.kind == b.kind && p.id == b.id && p.expr == b.expr)
+            && node_bindings(plan, &n)
+                .any(|p| p.is_prop(PropId::SemanticTag) && p.direct_text(plan) == Some("aside"))
+    });
+    crate::literal_values(plan, b).is_some_and(|all| {
+        (all.iter()).all(|v| {
+            matches!(v.as_str(), Some("" | "sidebar-adaptable"))
+                || (aside && v.as_str() == Some("sidebar"))
         })
+    })
 }
 
 fn generated_delete(plan: &Plan, b: &BindingsRow) -> bool {

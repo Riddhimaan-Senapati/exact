@@ -47,6 +47,27 @@ pub fn plan_uses_sidebar_sections(p: &Plan) -> bool {
     uses_placement(p, "sidebar")
 }
 
+/// Whether `p` declares an `aside` with `toolbarPlacement="sidebar"` (without `appearance="none"`)
+/// that projects custom Contract views into a native window sidebar pane.
+pub fn plan_uses_custom_sidebar(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| {
+        let mut aside = false;
+        let mut sidebar = false;
+        let mut plain = false;
+        for b in node_bindings(p, &n) {
+            if b.is_prop(PropId::SemanticTag) && b.direct_text(p) == Some("aside") {
+                aside = true;
+            } else if b.is_prop(PropId::ToolbarPlacement) && any_word(p, &b, |w| w == "sidebar") {
+                sidebar = true;
+            } else if b.style_id() == Some(StyleId::Appearance) && b.direct_text(p) == Some("none")
+            {
+                plain = true;
+            }
+        }
+        aside && sidebar && !plain
+    })
+}
+
 pub fn plan_uses_sidebar_content(p: &Plan) -> bool {
     p.nodes.iter().any(|n| {
         node_bindings(p, &n).any(|b| {

@@ -276,17 +276,17 @@ let macKeyFlags = SceneFlag.fieldKey
                 writeln!(swift, "private let readsDisplay: UInt32 = {display}").unwrap();
             }
             if selected.native_chain
-                && (selected.route_sheets || selected.dialog_sheets)
+                && (selected.route_sheets || selected.dialog_sheets || selected.custom_sidebar)
                 && selected.captured.is_some()
             {
                 header.push_str("typedef struct { ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets pane_safe, presenter_safe, session_safe, content, screen; uint32_t has_screen; ExactWindowRect auxiliary[2]; bool reads_auxiliary; } ExactSheetGeometry;\n");
                 bindings! { header, swift, prefix;
                     true, "int32_t", "update_sheet",
                         "void *, ExactContentOwnerId, const ExactOwnerSample *, const ExactSheetGeometry *" => "private let reportSheet";
-                    selected.route_inspectors, "int32_t", "update_column",
+                    selected.route_inspectors || selected.custom_sidebar, "int32_t", "update_column",
                         "void *, ExactContentOwnerId, const ExactOwnerSample *, const ExactSheetGeometry *, const ExactWindowFrames *" => "private let reportColumn";
                 }
-                swift_sources!(swift; !selected.route_inspectors => ["private func reportColumn(_ h: UnsafeMutableRawPointer, _ id: ExactContentOwnerId, _ sample: UnsafePointer<ExactOwnerSample>, _ geometry: UnsafePointer<ExactSheetGeometry>, _ frames: UnsafePointer<ExactWindowFrames>) -> Int32 { -1 }\n"]);
+                swift_sources!(swift; !(selected.route_inspectors || selected.custom_sidebar) => ["private func reportColumn(_ h: UnsafeMutableRawPointer, _ id: ExactContentOwnerId, _ sample: UnsafePointer<ExactOwnerSample>, _ geometry: UnsafePointer<ExactSheetGeometry>, _ frames: UnsafePointer<ExactWindowFrames>) -> Int32 { -1 }\n"]);
             }
             swift.push_str(include_str!("../swift/WindowInsets.swift"));
             swift_sources!(swift; selected.system_scheme => [include_str!("../swift/SystemScheme.swift")]
@@ -502,6 +502,11 @@ func macTabContainer(_ role: SceneRole) -> Bool {{
 }
 "#)
     ]);
+    swift_sources!(swift; selected.custom_sidebar => [
+        include_str!("../swift/CustomSidebar.swift")
+    ] else r#"@MainActor @inline(__always) func macSyncCustomSidebar(_ sidebar: AnyObject, _ snapshot: Snapshot) -> Bool { false }
+@MainActor @inline(__always) func macCustomSidebarPane(_ host: SessionView) -> NSView? { nil }
+"#);
     let menus = selected.sidebar_menus && selected.context_menus && selected.native_hints;
     swift_sources!(swift; menus => [
         include_str!("../swift/SidebarMenus.swift")

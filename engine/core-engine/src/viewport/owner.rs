@@ -565,8 +565,25 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(not(all(exact_native, any(not(exact_core_product), exact_sidebar_content))))]
         let sidebar = false;
         #[cfg(exact_native)]
+        let custom_sidebar = {
+            #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+            {
+                snapshot
+                    .row::<exact_scene::TabBarItem>(owner.node)
+                    .is_some_and(|(item, _)| item.flags == crate::tab_bar::CUSTOM_SIDEBAR_FLAG)
+            }
+            #[cfg(not(all(
+                exact_host_appkit,
+                any(not(exact_core_product), exact_sidebar_content)
+            )))]
+            {
+                false
+            }
+        };
+        #[cfg(exact_native)]
         let mounted = mounted
             || sidebar
+            || custom_sidebar
             || dialog
             || (next.is_none() && session.has_content_owner(slot))
             || crate::carried::controller_child(snapshot, owner.node);

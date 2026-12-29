@@ -80,7 +80,7 @@ pub(crate) fn emit_router_and_href_links(
 "#,
         );
     }
-    if captured && (selected.route_sheets || selected.dialog_sheets) {
+    if captured && (selected.route_sheets || selected.dialog_sheets || selected.custom_sidebar) {
         crate::links_desktop::emit_route_owners(selected, header, swift);
         swift_sources!(swift; selected.dialog_sheets => [include_str!("../swift/DialogOwner.swift")]);
     } else {

@@ -324,6 +324,33 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         if let Some(fresh) = fresh_stacking.take_if(|_| {
                             direct
                                 && sites.keeps_scene_wide(core, &self.view.numbers, last, &built)
+                                && {
+                                    #[cfg(all(
+                                        exact_host_appkit,
+                                        any(not(exact_core_product), exact_sidebar_content)
+                                    ))]
+                                    let custom_sidebar =
+                                        last.tables.sides.tab_bar_items.values().any(
+                                            |(item, _)| {
+                                                item.flags == crate::tab_bar::CUSTOM_SIDEBAR_FLAG
+                                            },
+                                        ) || sites.plan.nodes.iter().any(|n| {
+                                            exact_core_plan::node_bindings(&sites.plan, &n).any(
+                                                |b| {
+                                                    exact_core_plan::BindingKey::is_prop(
+                                                        &b,
+                                                        exact_schema::PropId::ToolbarPlacement,
+                                                    )
+                                                },
+                                            )
+                                        });
+                                    #[cfg(not(all(
+                                        exact_host_appkit,
+                                        any(not(exact_core_product), exact_sidebar_content)
+                                    )))]
+                                    let custom_sidebar = false;
+                                    !custom_sidebar
+                                }
                                 && (const { SELECT & exact_core_plan::NATIVE_BAR == 0 }
                                     || !sites.navigation
                                     || built.stage_nav(last, pushed, scene))

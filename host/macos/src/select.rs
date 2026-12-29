@@ -238,6 +238,7 @@ selection_flags! {
         literal_colours: true from true,
         debug_info: false from release,
         appkit_host: true from true,
+        sidebar_content: true [shown] from exact_core_link::plan_uses_custom_sidebar(plan),
         mac_reader: false,
         reader_fetch: false [shown] derived(!base.illustrations.is_empty()),
         reader_links: false [shown] derived(!base.reader_navigations.is_empty()),
@@ -500,8 +501,10 @@ selection_flags! {
         date_time_picker: true from selection::native(plan, "DateTimeLocal"),
         tab_strips: true from selection::segments(plan, Role::Tablist, Role::Tab, AccessibilitySelected),
         radio_strips: true from selection::segments(plan, Role::Radiogroup, Role::Radio, AccessibilityChecked),
-        tab_sidebar: true from exact_core_link::plan_uses_native_tab_bar(plan)
-            && exact_core_link::plan_uses_sidebar_tabs(plan),
+        custom_sidebar: true [shown] from exact_core_link::plan_uses_custom_sidebar(plan),
+        tab_sidebar: true from exact_core_link::plan_uses_custom_sidebar(plan)
+            || (exact_core_link::plan_uses_native_tab_bar(plan)
+                && exact_core_link::plan_uses_sidebar_tabs(plan)),
         tab_presentation: true [hint] derived(base.tab_sidebar && plan.resources.iter().any(|r| exact_core_plan::geometry_tab_presentation(plan, r))),
         sidebar_menus: true derived(base.tab_sidebar
             && (selection::tab_menus(plan) || selection::tab_contexts(plan))),
@@ -1165,7 +1168,7 @@ pub(crate) fn select_with_modules(
     s.archive_plan.title_segments &= s.native_hints;
     // The row, its reader and the drawing file need the dialog host and the native tables.
     s.archive_plan.apple_backdrop &= s.dialogs && s.native_hints;
-    s.nav_chrome |= s.archive_plan.bar_placement;
+    s.nav_chrome |= s.archive_plan.bar_placement || s.custom_sidebar;
     if s.native_hints && !s.nav_chrome {
         let controls = selection::headers::controls(plan);
         s.nav_chrome = controls.action
