@@ -502,6 +502,66 @@ component App:
     assert!(html.contains("$step(a.length+b.length)"));
 }
 
+const ITEM_ROUTES: &str = r#"routes nav:
+  home "/"
+    item "/items/:id"
+  notfound render=build
+"#;
+
+#[test]
+fn a_route_builder_cannot_assume_a_record_field_was_checked() {
+    let source = format!(
+        r#"{ITEM_ROUTES}
+type Boxed = {{ n: number }}
+fn address(n: number) -> string = path("item", `${{n}}`)
+
+component App:
+  state n = 1
+  state boxed = Boxed(n=2)
+  action open:
+    nav = push(nav, address(n))
+  action other:
+    nav = push(nav, address(boxed.n))
+  view:
+    column:
+      button "Open" press=open
+      button "Other" press=other
+      text top(nav).url
+"#
+    );
+    let html = build(&source).unwrap();
+    assert!(html.contains("PathParameter:"));
+    assert!(html.contains(".replace('+','%2B')"));
+    assert!(html.len() <= in_place(&source).unwrap().len());
+}
+
+#[test]
+fn a_route_builder_keeps_the_short_encoding_of_numeric_text() {
+    let source = format!(
+        r#"{ITEM_ROUTES}
+fn address(id: string) -> string = path("item", id)
+
+component App:
+  state n = 1e21
+  action open:
+    nav = push(nav, address(`${{n}}`))
+  action next:
+    nav = push(nav, address(`${{n + 1}}`))
+  action bump:
+    n = n + 1
+  view:
+    column:
+      button "Open" press=open
+      button "Next" press=next
+      button "Bump" press=bump
+      text top(nav).url
+"#
+    );
+    let html = build(&source).unwrap();
+    assert!(html.len() <= in_place(&source).unwrap().len());
+    assert!(!html.contains("PathParameter:"));
+}
+
 #[test]
 fn an_action_with_a_list_budget_shares_its_scalar_calls() {
     let source = r#"fn label(i: number) -> string =

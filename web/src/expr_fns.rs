@@ -20,6 +20,8 @@ pub(crate) struct Call {
     body: usize,
     /// No other call is around this one in the code that holds it.
     outer: bool,
+    /// A scalar conversion in this expression can affect a path segment in this call.
+    interpolated_segment: bool,
 }
 
 /// A body whose parameters are its first locals and whose offsets start at zero.
@@ -74,6 +76,11 @@ fn closed(i: &Instruction) -> bool {
 
 fn same(a: &Instruction, b: &Instruction) -> bool {
     (a.pc, a.op, a.args) == (b.pc, b.op, b.args) && a.number.to_bits() == b.number.to_bits()
+}
+
+fn calls_stdlib(ops: &[Instruction], f: Stdlib) -> bool {
+    ops.iter()
+        .any(|i| i.op == Opcode::Call && i.args[0] == f as u64)
 }
 
 impl Body {
@@ -132,6 +139,16 @@ impl Body {
             && self.ops.len() == other.ops.len()
             && self.ops.iter().zip(&other.ops).all(|(a, b)| same(a, b))
     }
+
+    /// A declared number or bool can come from an unchecked record field. Conversely,
+    /// a string may already be the bounded spelling of a checked number or bool.
+    fn needs_caller_for_segment(&self, args: &[Entry]) -> bool {
+        let unchecked = args.iter().zip(&self.params).any(|(arg, kind)| {
+            matches!(kind, TypeKind::Number | TypeKind::Bool) && !arg.scalar_text
+        });
+        args.iter().any(|arg| arg.number_text || arg.bool_text)
+            || unchecked && calls_stdlib(&self.ops, Stdlib::ToString)
+    }
 }
 
 /// Calls found in the order of their ends, put in the order of their starts.
@@ -147,6 +164,7 @@ impl Bodies {
         for (code, notes) in notes {
             let ops: Result<Vec<_>, _> = exact_plan::bytecode::instructions(code).collect();
             let Ok(ops) = ops else { continue };
+            let interpolates = calls_stdlib(&ops, Stdlib::ToString);
             // A body is noted when it ends, so those inside it are the last ones found.
             let mut calls: Vec<Call> = Vec::new();
             for note in notes {
@@ -163,6 +181,8 @@ impl Bodies {
                     .for_each(|call| call.outer = false);
                 calls.push(Call {
                     outer: true,
+                    interpolated_segment: interpolates
+                        && calls_stdlib(&body.ops, Stdlib::EncodeRouteSegment),
                     start,
                     end,
                     args: note.params.iter().map(|p| (p.0, u64::from(p.1))).collect(),
@@ -204,6 +224,33 @@ fn live(plan: &Plan, code: Code) -> bool {
     })
 }
 
+/// An interpolated segment can keep a call inline. Count only the calls that
+/// survive in the probe, where each function's number is its body index.
+fn count_calls(probe: &Plan, code: Code, calls: &[Call], prints: &mut [usize]) {
+    let outer = calls.iter().filter(|call| call.outer);
+    let mut uses = HashMap::new();
+    if outer.clone().any(|call| call.interpolated_segment) {
+        let scope = Scope {
+            shares_fns: true,
+            ..Scope::default()
+        };
+        if let Ok(js) = super::lower(probe, code, &scope) {
+            for id in shared_calls(&js).filter_map(|name| name[1..].parse::<usize>().ok()) {
+                *uses.entry(id).or_insert(0usize) += 1;
+            }
+        }
+    }
+    for call in outer {
+        if call.interpolated_segment {
+            let Some(n) = uses.get_mut(&call.body).filter(|n| **n > 0) else {
+                continue;
+            };
+            *n -= 1;
+        }
+        prints[call.body] += 1;
+    }
+}
+
 /// The place of each shared body in the page's functions.
 ///
 /// Sharing pays when the copies saved are longer than the function and its calls. An outer body
@@ -214,16 +261,6 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
             return Vec::new();
         };
         let mut prints = vec![0usize; bodies.all.len()];
-        for &code in &crate::active::reached(plan).codes {
-            let Some(calls) = bodies.calls.get(plan.code(code)) else {
-                continue;
-            };
-            if !calls.is_empty() && live(plan, code) {
-                for call in calls.iter().filter(|call| call.outer) {
-                    prints[call.body] += 1;
-                }
-            }
-        }
         // Measure each body with every call inside it printed as a call. The lengths and the
         // helpers that measuring selects stay out of the page.
         let probe = plan.selection();
@@ -232,6 +269,14 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
             .shared_fns
             .set((0..prints.len()).map(Some).collect());
         let ordered = crate::resource::transactional(plan);
+        for &code in &crate::active::reached(plan).codes {
+            let Some(calls) = bodies.calls.get(plan.code(code)) else {
+                continue;
+            };
+            if !calls.is_empty() && live(plan, code) {
+                count_calls(&probe, code, calls, &mut prints);
+            }
+        }
         let mut selected = vec![None; prints.len()];
         let mut count = 0;
         for (id, body) in bodies.all.iter().enumerate().rev() {
@@ -415,9 +460,13 @@ impl Call {
             return Ok(None);
         }
         let bodies = bodies(plan).expect("a noted call");
+        let body = &bodies.all[self.body];
+        if self.interpolated_segment && body.needs_caller_for_segment(&args) {
+            return Ok(None);
+        }
         // The expanded body includes nested calls and all their list operations.
         let work = if counted {
-            list_work(&bodies.all[self.body].ops)
+            list_work(&body.ops)
         } else {
             ListWork::None
         };
@@ -429,9 +478,8 @@ impl Call {
         let helpers = &plan.facts.expr_helpers;
         helpers.set(helpers.get().union(function.helpers));
         let args = crate::resource::comma(args.iter().map(|arg| arg.js.as_str()));
-        let result = bodies.all[self.body].result;
         Ok(Some((
-            typed(format!("{name}({}{args})", work.parameters()), result),
+            typed(format!("{name}({}{args})", work.parameters()), body.result),
             function.refuses,
         )))
     }
