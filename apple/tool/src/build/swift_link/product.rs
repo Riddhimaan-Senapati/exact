@@ -276,6 +276,7 @@ pub(super) fn link_and_finalize(
         hooks.video, "video", "VideoView.swift and VideoResolution.swift" => ["SceneVideoView", "VideoResolution", "videoResolution"];
         hooks.canvas_capture || hooks.images || hooks.video || ctx.own.config.playback.audio || ctx.own.config.uikit.show_file || ctx.own.packages.picked_files || ctx.own.packages.writes_clipboard_image() || hooks.app_upload || hooks.app_download || hooks.drag_files, "images, video, audio, clipboard pictures, app files in requests or temporary file grants", "ExactAppFiles.swift" => ["ExactAppFiles"];
         hooks.ibex_carrier, "app.ts", "IbexCarrier.swift" => ["exact_ibex_carrier_create", "IbexCarrierHost"];
+        hooks.resident, "the development host", "LiveReload.swift" => ["LiveDevReloader"];
         hooks.app_http && !hooks.background_tasks.is_empty(), "background_tasks and `exact:http`", "WakeHTTP.swift" => ["WakeHTTP", "exact_wake_http_install", "exact_wake_http_cancel", "exact_wake_http_free"];
         hooks.app_upload, "an uploaded app file", "HttpUpload.swift" => ["HttpUpload"];
         hooks.app_download, "a reply saved to an app file", "HttpDownload.swift" => ["exact_http_download_install"];
@@ -360,19 +361,9 @@ pub(super) fn link_and_finalize(
             archive_icon,
         )?;
     }
-    let mut plist = ctx
+    let plist = ctx
         .own
         .named(exact_apple_stamp::plist::render_info_plist(&opts));
-    if let Ok(live) = std::env::var("EXACT_IOS_LIVE_SERVER") {
-        let trimmed = live.trim();
-        if !trimmed.is_empty() {
-            let escaped = super::xml_escape(trimmed);
-            plist = plist.replace(
-                "</dict></plist>",
-                &format!("<key>ExactLiveDevServer</key><string>{escaped}</string></dict></plist>"),
-            );
-        }
-    }
     if ctx.manifest.json.get("share_target").is_some() {
         share_target::package(ctx, &opts, &entitlements)?;
     }

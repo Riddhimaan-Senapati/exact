@@ -454,6 +454,15 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
                      \x20   return (try? loadBundledPlan()).flatMap {{ IbexCarrierHost.loadBundled(plan: $0) }}\n\
                      \x20 }}"
                 );
+            } else if self.resident {
+                out.push_str(
+                    "  func prepareIbexCarrier() -> AnyObject? {\n\
+    if let rev = LiveDevReloader.attached(to: self)?.currentRevision {\n\
+      return rev.ibc.map { IbexCarrierHost(plan: rev.plan, ibc: $0) }\n\
+    }\n\
+    return (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) }\n\
+  }\n",
+                );
             } else {
                 out.push_str("  func prepareIbexCarrier() -> AnyObject? { (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) } }\n");
             }

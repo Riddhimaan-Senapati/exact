@@ -3,9 +3,6 @@ import UIKit
 
 @inline(never)
 func loadBundledPlan() throws -> Data {
-  if let live = LiveDevReloader.shared.overridePlan() {
-    return live
-  }
   guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
     throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
   }
@@ -502,7 +499,7 @@ final class SessionView: UIView {
             openImmediately)
         }
         if raw == nil {
-          let bytes = try loadDeliveryPlan(self) ?? loadBundledPlan()
+          let bytes = try loadDeliveryPlan(self) ?? liveDevPlan(for: self) ?? loadBundledPlan()
           #if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS || AUTHORED_INERT)
             let flags = bytes.withUnsafeBytes {
               exact_session_plan_flags($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
@@ -1084,6 +1081,7 @@ private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
 private func prepareDeliveryHost(_: some UIView) {}
 
 private func loadDeliveryPlan(_: some UIView) -> Data? { nil }
+@MainActor private func liveDevPlan(for _: some UIView) -> Data? { nil }
 
 /// `Moments.swift` has the functions of this kind for what an app links.
 private func closeLinkedHosts(_: some UIView) {}

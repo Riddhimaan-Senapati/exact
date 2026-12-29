@@ -516,3 +516,104 @@ impl App for Demo {{
         assert!(built.source_paths.contains(&part), "{text:?}");
     }
 }
+
+#[test]
+fn ios_revisions_serve_immutable_paired_plan_and_bytecode_and_refuse_unknown_revisions() {
+    let state = ActiveState {
+        revision: "run-2".into(),
+        ios_revisions: vec![
+            IosRevision {
+                revision: "run-1".into(),
+                plan: b"EXPL-plan-1".to_vec(),
+                ibc: Some(b"IBC0-code-1".to_vec()),
+            },
+            IosRevision {
+                revision: "run-2".into(),
+                plan: b"EXPL-plan-2".to_vec(),
+                ibc: Some(b"IBC0-code-2".to_vec()),
+            },
+        ],
+        ..ActiveState::default()
+    };
+
+    // Older revision remains pinned to its own plan and bytecode even after rev 2 publishes.
+    let manifest1 = match resolve_request(&state, "/__exact_dev/ios/run-1/manifest.json") {
+        Resolved::Inline(200, _, body) => {
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        }
+        _ => panic!("expected 200 manifest for run-1"),
+    };
+    assert_eq!(manifest1["revision"], "run-1");
+    assert_eq!(manifest1["plan"], "/__exact_dev/ios/run-1/ios.plan");
+    assert_eq!(manifest1["ibc"], "/__exact_dev/ios/run-1/ios.ibc");
+
+    assert!(matches!(
+        resolve_request(&state, "/__exact_dev/ios/run-1/ios.plan"),
+        Resolved::Inline(200, _, body) if body == b"EXPL-plan-1"
+    ));
+    assert!(matches!(
+        resolve_request(&state, "/__exact_dev/ios/run-1/ios.ibc"),
+        Resolved::Inline(200, _, body) if body == b"IBC0-code-1"
+    ));
+    assert!(matches!(
+        resolve_request(&state, "/__exact_dev/ios/run-2/ios.plan"),
+        Resolved::Inline(200, _, body) if body == b"EXPL-plan-2"
+    ));
+    assert!(matches!(
+        resolve_request(&state, "/__exact_dev/ios/run-2/ios.ibc"),
+        Resolved::Inline(200, _, body) if body == b"IBC0-code-2"
+    ));
+    assert!(matches!(
+        resolve_request(&state, "/__exact_dev/ios/run-99/manifest.json"),
+        Resolved::Inline(404, _, _)
+    ));
+}
+
+#[test]
+fn compile_ios_revision_pairs_plan_and_bytecode_and_refuses_broken_app_ts() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    fs::write(
+        root.join("app.json"),
+        r#"{"app":{"id":"com.example.ioslive","name":"IosLive"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("app.contract"),
+        "component App:\n  resource loud = shout(\"hi\") as shape string\n  view:\n    text loud\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app.ts"),
+        "export const shout = (word: string): string => word.toUpperCase();\n",
+    )
+    .unwrap();
+
+    let mut compiler = contract::CompileSession::new();
+    let ok1 = compile_ios_revision(&mut compiler, root, "rev-1").expect("valid iOS revision");
+    assert_eq!(ok1.revision, "rev-1");
+    assert!(ok1.plan.starts_with(b"EXPL"));
+    let ibc1 = ok1.ibc.expect("expected compiled ios.ibc");
+    assert!(ibc1.starts_with(b"IBC0"));
+
+    // Breaking app.ts must not publish a partial plan without bytecode.
+    fs::write(
+        root.join("app.ts"),
+        "export const shout = (word: string): number => word;\n",
+    )
+    .unwrap();
+    assert!(compile_ios_revision(&mut compiler, root, "rev-2").is_none());
+
+    // Fixing app.ts publishes a complete third revision with updated bytecode.
+    fs::write(
+        root.join("app.ts"),
+        "export const shout = (word: string): string => word + \"!\";\n",
+    )
+    .unwrap();
+    let ok3 = compile_ios_revision(&mut compiler, root, "rev-3").expect("recovered iOS revision");
+    assert_eq!(ok3.revision, "rev-3");
+    assert!(ok3.plan.starts_with(b"EXPL"));
+    let ibc3 = ok3.ibc.expect("expected recovered ios.ibc");
+    assert!(ibc3.starts_with(b"IBC0"));
+    assert_ne!(ibc1, ibc3);
+}

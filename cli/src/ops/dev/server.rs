@@ -54,10 +54,18 @@ pub struct RouteRow {
     pub redirect: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+struct IosRevision {
+    revision: String,
+    plan: Vec<u8>,
+    ibc: Option<Vec<u8>>,
+}
+
 #[derive(Debug, Default)]
 struct ActiveState {
     revision: String,
     retained: Vec<PathBuf>,
+    ios_revisions: Vec<IosRevision>,
     routes: Vec<RouteRow>,
     error_html: Option<String>,
 }
@@ -85,6 +93,7 @@ pub struct DevServer {
     public_url: String,
     generation: u64,
     session: exact_static_web::DevSession,
+    ios_compiler: contract::CompileSession,
     state: Arc<Publication>,
     warnings: Vec<String>,
     /// The last `app.rs` compile error kept off screen while a working build stayed up.
@@ -148,6 +157,7 @@ impl DevServer {
             public_url,
             generation: 0,
             session: exact_static_web::DevSession::with_surfaces(crate::web_surfaces::compile),
+            ios_compiler: contract::CompileSession::new(),
             state,
             warnings: Vec::new(),
             last_app_code_error: None,
@@ -219,14 +229,25 @@ impl DevServer {
             };
         }
         self.last_app_code_error = None;
+        let ios_candidate = (passed && std::env::var_os("EXACT_DEV_EMIT_IOS").is_some())
+            .then(|| compile_ios_revision(&mut self.ios_compiler, &self.app, &revision))
+            .flatten();
         let mut next = ActiveState {
             revision: revision.clone(),
             retained: active.retained.clone(),
+            ios_revisions: active.ios_revisions.clone(),
             ..ActiveState::default()
         };
+        let ios_changed = ios_candidate.as_ref().is_some_and(|cand| {
+            active
+                .ios_revisions
+                .last()
+                .is_none_or(|prev| prev.plan != cand.plan || prev.ibc != cand.ibc)
+        });
         let same = if passed {
             let shown = active.retained.last();
-            active.error_html.is_none()
+            !ios_changed
+                && active.error_html.is_none()
                 && shown.is_some_and(|shown| same_tree(shown, &out).unwrap_or(false))
         } else {
             let _ = fs::remove_dir_all(&out);
@@ -251,6 +272,12 @@ impl DevServer {
             if passed {
                 next.routes = read_routes(&out);
                 next.retained.push(out);
+                if let Some(ios) = ios_candidate {
+                    next.ios_revisions.push(ios);
+                    if next.ios_revisions.len() > 4 {
+                        next.ios_revisions.remove(0);
+                    }
+                }
             }
             let expired = (next.retained.len() > 2).then(|| next.retained.remove(0));
             *self.state.active.lock().unwrap() = Arc::new(next);
@@ -653,8 +680,82 @@ enum Resolved {
     Inline(u16, &'static str, Vec<u8>),
 }
 
+fn compile_ios_revision(
+    compiler: &mut contract::CompileSession,
+    app: &Path,
+    revision: &str,
+) -> Option<IosRevision> {
+    let app_dir = app.canonicalize().ok()?;
+    let entry = app_dir.join("app.contract");
+    match compiler.compile_path_ported_for_target(&entry, "ios") {
+        Ok(contract::PortCompiled::Ordinary(ios_plan, ios_map)) => {
+            match exact_apple_tool::build::resolve_app_bytecode(
+                &app_dir, &ios_plan, &ios_map, true, false,
+            ) {
+                Ok(ibc) => Some(IosRevision {
+                    revision: revision.to_owned(),
+                    plan: ios_plan.encode(),
+                    ibc,
+                }),
+                Err(err) => {
+                    eprintln!("exact dev: skipped ios revision {revision} ({err})");
+                    None
+                }
+            }
+        }
+        Ok(_) => None,
+        Err(errs) => {
+            eprintln!(
+                "exact dev: skipped ios revision {revision} ({} errors)",
+                errs.len()
+            );
+            None
+        }
+    }
+}
+
+fn resolve_ios_revision(revisions: &[IosRevision], raw_path: &str) -> Option<Resolved> {
+    let rest = raw_path.strip_prefix("/__exact_dev/ios/")?;
+    let (rev_id, artifact) = rest.split_once('/')?;
+    let rev = revisions.iter().rev().find(|r| r.revision == rev_id)?;
+    match artifact {
+        "manifest.json" => {
+            let ibc = rev
+                .ibc
+                .as_ref()
+                .map(|_| format!("/__exact_dev/ios/{rev_id}/ios.ibc"));
+            let body = serde_json::json!({
+                "revision": rev.revision,
+                "plan": format!("/__exact_dev/ios/{rev_id}/ios.plan"),
+                "ibc": ibc,
+            })
+            .to_string()
+            .into_bytes();
+            Some(Resolved::Inline(
+                200,
+                "application/json; charset=utf-8",
+                body,
+            ))
+        }
+        "ios.plan" => Some(Resolved::Inline(
+            200,
+            "application/octet-stream",
+            rev.plan.clone(),
+        )),
+        "ios.ibc" => rev
+            .ibc
+            .as_ref()
+            .map(|bytes| Resolved::Inline(200, "application/octet-stream", bytes.clone())),
+        _ => None,
+    }
+}
+
 fn resolve_request(state: &ActiveState, raw_target: &str) -> Resolved {
     let raw_path = raw_target.split('?').next().unwrap_or("/");
+    if raw_path.starts_with("/__exact_dev/ios/") {
+        return resolve_ios_revision(&state.ios_revisions, raw_path)
+            .unwrap_or_else(|| Resolved::Inline(404, TEXT, b"Not Found".to_vec()));
+    }
     // A document can reach its development scripts after a rebuild. Only immutable
     // scripts named by their own digest can come from a previous publication.
     let retained_script = |dirs: &[PathBuf]| {
