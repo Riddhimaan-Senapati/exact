@@ -440,3 +440,39 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn repeated_row_reads_stay_lazy_and_local_to_the_expression() {
+    let source = include_str!("../tests/fixtures/turn-lifetime.contract").replace(
+        "text label",
+        "text (id == 0 ? \"Empty\" : `${label} ${label}`)",
+    );
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let code = plan
+        .bindings
+        .iter()
+        .map(|b| b.expr)
+        .find(|&code| {
+            instructions(plan.code(code))
+                .flatten()
+                .filter(|op| op.op == Opcode::LoadDerive)
+                .count()
+                == 2
+        })
+        .unwrap();
+    let mut scope = Scope::at_arm(&plan, plan.derives[0].owner);
+    scope.flat = true;
+    let (value, errors) = crate::expr::collect(&plan, code, &scope);
+    assert!(errors.is_empty(), "{errors:?}");
+    crate::tests::run_js(&format!(
+        r#"
+let calls=0;
+function d0(k,items){{ calls++; return String(items[0]); }}
+const read=items=>{{const k='row';return {value};}};
+if(read([0])!=='Empty'||calls) throw Error('untaken read');
+if(read([1])!=='1 1'||read([2])!=='2 2'||calls!==2) throw Error('row reuse '+calls);
+"#
+    ));
+}

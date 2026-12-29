@@ -418,7 +418,7 @@ pub(super) fn lower_ops(
                 {
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
-                    let mut read = crate::derive::call(plan, id, scope)?;
+                    let mut read = scope.row_read(plan, id)?;
                     // The root cannot change during a derive. Wait for the
                     // first taken read so empty lists and short circuits
                     // retain their refusal boundary.

@@ -680,7 +680,7 @@ pub(super) fn lazy_derive_entry(
     {
         return Ok(None);
     }
-    let js = crate::derive::call(plan, id, scope)?;
+    let js = scope.row_read(plan, id)?;
     *traps |= crate::derive::read_may_refuse(plan, id)
         || (crate::active::numeric(plan, d.ty) && crate::resource::guarded(plan, None));
     Ok(Some(Entry {

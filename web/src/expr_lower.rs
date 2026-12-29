@@ -1,5 +1,6 @@
 //! The ways into the lowering: one value, every refusal of a value, or its finite leaves.
 use super::*;
+use std::collections::BTreeSet;
 
 /// Code `code` as a script expression, or the statements of an action.
 pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
@@ -53,8 +54,12 @@ pub(crate) fn collect_with_sites(
     scope: &Scope,
 ) -> (String, Vec<CollectedError>) {
     let mut errors = vec![];
-    let value = match lower_checked(plan, code, scope, Some(&mut errors), &mut false, None) {
-        Ok(value) => value.js,
+    let lowered = with_row_reads(plan, code, scope, |scope| {
+        let value = lower_checked(plan, code, scope, Some(&mut errors), &mut false, None)?;
+        Ok((value.js, false))
+    });
+    let value = match lowered {
+        Ok((js, _)) => js,
         Err(why) => {
             errors.push(CollectedError {
                 message: why,
@@ -74,5 +79,63 @@ pub(crate) fn finite(
     scope: &Scope,
     map: &mut impl FnMut(&Value) -> Checked<String>,
 ) -> Checked<(String, bool)> {
-    finite_eval::finite_lower(plan, code, scope, map)
+    with_row_reads(plan, code, scope, |scope| {
+        finite_eval::finite_lower(plan, code, scope, map)
+    })
+}
+
+// A binding can test the same row several times. Read its derive on the
+// first taken branch, and discard the value when this expression finishes.
+fn with_row_reads(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    emit: impl FnOnce(&Scope) -> Checked<(String, bool)>,
+) -> Checked<(String, bool)> {
+    if !scope.flat
+        || !plan.facts.derive_cache.get()
+        || plan.facts.development
+        || scope.page
+        || !scope.uses_route_frames(plan)
+        || plan.is_action_body(code)
+    {
+        return emit(scope);
+    }
+    let mut seen = BTreeSet::new();
+    let mut shared = BTreeSet::new();
+    for op in exact_plan::bytecode::instructions(plan.code(code)).flatten() {
+        if op.op == Opcode::LoadDerive {
+            let id = op.args[0] as u32;
+            let derive = &plan.derives[id as usize];
+            if derive.owner.is_some() && !seen.insert(id) && !capture_thunk(plan, derive) {
+                shared.insert(id);
+            }
+        }
+    }
+    if shared.is_empty() {
+        return emit(scope);
+    }
+    let mut local = scope.clone();
+    let names = shared
+        .iter()
+        .map(|id| format!("$row{id}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    local.row_reads = Some(std::rc::Rc::new(shared));
+    let (js, traps) = emit(&local)?;
+    Ok((format!("(()=>{{let {names};return {js};}})()"), traps))
+}
+
+impl Scope {
+    pub(super) fn row_read(&self, plan: &Plan, id: u32) -> Checked<String> {
+        let call = crate::derive::call(plan, id, self)?;
+        if self
+            .row_reads
+            .as_ref()
+            .is_some_and(|rows| rows.contains(&id))
+        {
+            return Ok(format!("($row{id}??={call})"));
+        }
+        Ok(call)
+    }
 }
