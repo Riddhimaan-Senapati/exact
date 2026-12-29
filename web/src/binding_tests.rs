@@ -42,10 +42,11 @@ fn covered_runtime(seed: &str) -> String {
 }
 
 #[test]
-fn a_list_count_does_not_retain_the_items() {
+fn a_count_or_empty_check_retains_only_what_it_reads() {
     let compiled = contract::compile(
         r#"component App:
   state tags: number[] = [1]
+  state note = ""
   derive count = tags.length
   derive empty = tags.isEmpty()
   derive head = first(tags) ?? 0
@@ -55,11 +56,18 @@ fn a_list_count_does_not_retain_the_items() {
   derive copies = [1].map(tag => tags).length
   derive many = tags.length > 1
   derive any = ids.length != 0
+  derive blank = note == ""
+  derive filled = note != ""
+  derive label = note == "new"
+  derive echo = filled ? note : "Add one"
+  action edit(value: string):
+    note = value
   action add:
     tags = tags.concat([2])
   view:
     column:
       text `${count} ${empty} ${head} ${size} ${top} ${copies}`
+      input value=note input=edit aria-label="Note"
       button "Add" press=add
 "#,
     )
@@ -88,6 +96,17 @@ fn a_list_count_does_not_retain_the_items() {
     assert_eq!(read(&[6]), ["s0"]);
     assert_eq!(read(&[7]), ["s0?.length"]);
     assert_eq!(read(&[8]), ["d3('')?.length>0"]);
+    for i in [9, 10] {
+        let body = plan.derives[i].body;
+        let key = read(&[i]);
+        assert_eq!(key, ["s1?.length>0"]);
+        assert_eq!(
+            crate::derive::inputs(&plan, body, &Scope::default()).unwrap(),
+            key
+        );
+        assert_eq!(read(&[i, 11]), ["s1"]);
+    }
+    assert_eq!(read(&[12]), ["s1"]);
 }
 
 #[test]

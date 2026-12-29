@@ -251,7 +251,7 @@ pub(crate) fn binding_inputs(
                     i.op,
                     Opcode::LoadSlot | Opcode::LoadDerive | Opcode::LoadItem | Opcode::LoadBound
                 );
-            inputs.insert(projected(&ops[at + 1..], value, collection));
+            inputs.insert(projected(plan, &ops[at + 1..], value, collection));
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
@@ -339,11 +339,23 @@ fn check_read(plan: &Plan, id: u32) -> bool {
             && lower_scalar().map_or(true, |lowered| !lowered.value.finite_by_construction())
 }
 
-// A direct length comparison with zero observes only whether the list is empty.
-// Consume only the count and an optional zero. Neither reads another input.
+// An empty check on text or a list needs only the presence bit. A direct
+// count needs the full length. Neither consumes another input.
 pub(crate) fn count_input(
+    plan: &Plan,
     ops: &mut std::iter::Peekable<impl Iterator<Item = Instruction>>,
 ) -> Option<bool> {
+    if ops
+        .next_if(|i| {
+            i.op == Opcode::Str && plan.str(exact_plan::StrId(i.args[0] as u32)).is_empty()
+        })
+        .is_some()
+    {
+        return ops
+            .peek()
+            .is_some_and(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
+            .then_some(true);
+    }
     let call = ops.next_if(|i| {
         i.op == Opcode::Call
             && matches!(
@@ -372,7 +384,7 @@ pub(crate) fn count_field(presence: bool) -> &'static str {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String {
+fn projected(plan: &Plan, ops: &[Instruction], mut value: String, collection: bool) -> String {
     let calls = |i: &Instruction, f: Stdlib| i.op == Opcode::Call && i.args[0] == f as u64;
     let mut reads = ops.iter().copied().peekable();
     if value == "nav" && reads.next_if(|i| calls(i, Stdlib::Top)).is_some() {
@@ -385,7 +397,7 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String
         return value;
     }
     let stack = value == "nav" && reads.next_if(|i| calls(i, Stdlib::Stack)).is_some();
-    let field = if let Some(presence) = count_input(&mut reads) {
+    let field = if let Some(presence) = count_input(plan, &mut reads) {
         count_field(presence)
     } else if reads.next_if(|i| calls(i, Stdlib::First)).is_some() {
         "?.[0]"

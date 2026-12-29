@@ -653,14 +653,16 @@ fn version_inputs(
                 && !callback
                 && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive)
             {
-                crate::derive::count_input(&mut ops)
+                crate::derive::count_input(plan, &mut ops)
             } else {
                 None
             };
             if i.op == Opcode::LoadDerive {
                 if let Some(presence) = count.filter(|_| {
-                    plan.type_(plan.derives[id as usize].ty).kind == TypeKind::List
-                        && crate::derive::validates(plan, id)
+                    matches!(
+                        plan.type_(plan.derives[id as usize].ty).kind,
+                        TypeKind::List | TypeKind::String
+                    ) && crate::derive::validates(plan, id)
                 }) {
                     record_count(crate::derive::call(plan, id, scope)?, presence);
                     continue;
@@ -712,7 +714,10 @@ fn version_inputs(
                         format!("$bv[{index}]")
                     } else if let Some(presence) = count.filter(|_| {
                         plan.slots[id as usize].owner.is_none()
-                            && plan.type_(plan.slots[id as usize].ty).kind == TypeKind::List
+                            && matches!(
+                                plan.type_(plan.slots[id as usize].ty).kind,
+                                TypeKind::List | TypeKind::String
+                            )
                     }) {
                         record_count(format!("s{index}"), presence);
                         continue;
@@ -766,8 +771,8 @@ fn version_inputs(
         }
         values.insert(slot);
     }
-    // A whole-list read covers the count. Membership also reuses a whole
-    // list from the visible view so its inputs stay a suffix of that view.
+    // A whole value covers the count. Membership reuses the whole
+    // value from the visible view so its inputs stay a suffix of that view.
     for (value, presence) in counts {
         if matches!(kind, Version::Membership(view) if view.contains(&value)) {
             values.insert(value);
