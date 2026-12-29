@@ -363,15 +363,19 @@ impl<'a> CodeSlice<'a> {
     pub fn digest(&self) -> u64 {
         let bytes = self.as_slice();
         let mut h = (bytes.len() as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        // Swap halves so an operand across a word boundary does not
+        // fold its two bytes into the same bits.
         let mut chunks = bytes.chunks_exact(8);
         for chunk in &mut chunks {
             let word = u64::from_le_bytes(chunk.try_into().unwrap());
-            h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+            h = (h.rotate_left(32) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
         for &b in chunks.remainder() {
-            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+            h = (h.rotate_left(32) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
-        h
+        // The interner masks the low bits. Only the high bits see a field
+        // index in the second half of the last word.
+        h.rotate_left(16)
     }
 }
 
