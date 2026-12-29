@@ -315,9 +315,13 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
-            functions.borrow_mut().entry(id).or_insert_with(|| {
-                format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}")
-            });
+            functions
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| Definition {
+                    source: format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}"),
+                    inputs: None,
+                });
             return Ok(format!("d{id}()"));
         }
     }
@@ -345,6 +349,41 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         if d.owner.is_none() { "''" } else { "k" },
         if args.is_empty() { "" } else { "," }
     ))
+}
+
+pub(crate) struct Definition {
+    source: String,
+    inputs: Option<(String, std::ops::Range<usize>)>,
+}
+
+// Share the code that reads a repeated input list. Each call still reads
+// every input in order and keeps its own cache entry and refusal boundary.
+pub(crate) fn write_definitions(plan: &Plan, out: &mut String) {
+    use std::fmt::Write;
+    let functions = plan.facts.derive_functions.borrow();
+    let mut readers = std::collections::HashMap::new();
+    for (&id, d) in functions.iter() {
+        if let Some((args, range)) = &d.inputs {
+            let key = (args, &d.source[range.clone()]);
+            readers.entry(key).or_insert((id, 0)).1 += 1;
+        }
+    }
+    for (&id, d) in functions.iter() {
+        if let Some((args, range)) = &d.inputs {
+            let inputs = &d.source[range.clone()];
+            let (first, count) = readers[&(args, inputs)];
+            if count > 1 {
+                if first == id {
+                    write!(out, "function $di{id}({args}){{return {inputs}}}").unwrap();
+                }
+                out.push_str(&d.source[..range.start]);
+                write!(out, "$di{first}({args})").unwrap();
+                out.push_str(&d.source[range.end..]);
+                continue;
+            }
+        }
+        out.push_str(&d.source);
+    }
 }
 
 // A body needs only the names of its callees. Queue them in read order so
@@ -386,6 +425,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             crate::shapes::environment(plan, &declared).join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
+        let mut reader = None;
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined, "const v=items[0];");
         if trivial_tx {
@@ -413,9 +453,11 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.
+            let mut captures_slot = false;
             for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
                 if plan.instance_value(slot) {
                     if let Ok(i) = slots(plan).binary_search(&slot) {
+                        captures_slot = true;
                         definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
                     }
                 }
@@ -427,10 +469,23 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             } else {
                 definition.push_str("return ");
             }
-            definition.push_str(&format!("derived({id},k,{deps},()=>{body});"));
+            definition.push_str(&format!("derived({id},k,"));
+            // Two copies of 128 bytes pay for the helper and both calls even
+            // with the longest joined parameter list and a ten-digit id.
+            if !captures_slot && deps.len() >= 128 && (joined || d.owner.is_none()) {
+                reader = Some((
+                    format!("k{comma}{params}"),
+                    definition.len()..definition.len() + deps.len(),
+                ));
+            }
+            definition.push_str(&deps);
+            definition.push_str(&format!(",()=>{body});"));
         }
         definition.push('}');
-        entry.insert(definition);
+        entry.insert(Definition {
+            source: definition,
+            inputs: reader,
+        });
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);

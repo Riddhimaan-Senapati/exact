@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    write_definitions(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -259,7 +254,7 @@ fn seeded_callback_read_is_lazy_and_local_to_one_evaluation() {
     plan.facts.derive_cache.set(true);
     let read = call(&plan, 1, &Scope::default()).unwrap();
     let functions = plan.facts.derive_functions.borrow();
-    let body = &functions[&1];
+    let body = &functions[&1].source;
     let check = r#"
 function verify(items, wanted, expected, n) {
     s0=items;
@@ -439,4 +434,36 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
+}
+
+#[test]
+fn repeated_input_readers_still_see_each_edit() {
+    let mut source = String::from("component App\n");
+    let mut names = vec![];
+    let mut slots = String::new();
+    for i in 0..40 {
+        source.push_str(&format!("  state value{i} = 0\n"));
+        names.push(format!("value{i}"));
+        slots.push_str(&format!("let s{i}=0;"));
+    }
+    let sum = names.join(" + ");
+    source.push_str(&format!(
+        "  derive first = {sum}\n  derive second = {sum} + 1\n  view\n    text (first + second).toString()\n"
+    ));
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let first = call(&plan, 0, &Scope::default()).unwrap();
+    let second = call(&plan, 1, &Scope::default()).unwrap();
+    let js = prelude(&plan);
+    assert_eq!(js.matches("[s0,s1,s10,").count(), 1);
+    let runtime = runtime(false, false, false);
+    crate::tests::run_js(&format!(
+        "{js}{runtime}{slots}
+         if({first}!==0)throw Error('initial');
+         s39=2;
+         if({second}!==3||{first}!==2)throw Error('late edit');
+         s0=-1;
+         if({first}!==1||{second}!==2)throw Error('early edit');"
+    ));
 }
