@@ -926,13 +926,9 @@ fn build_at(
             dialogs.emit(&mut create, &mut header, &mut registry, is_resident);
         }
         if hooks.list_acceptance {
-            sources.push(root().join("apple/tool/tests/list/ListChecks.swift"));
             fs::write(bundle.join("fixtures.json"), list_fixtures(app_dir)?)
                 .map_err(|e| e.to_string())?;
         }
-        hooks.image_acceptance =
-            images && development && matches!(app, "apple-images" | "apple-image-mount");
-        sources.swift(hooks.image_acceptance, "tool/tests/images/ProductChecks");
         hooks.source_pictures = plan.has_pictures() || reloadable && transport;
         hooks.attach_image_sources(&mut sources, own.config.playback.audio);
         let (measure_type, measure) = swift_hooks::measurement(text_styles);
@@ -1048,8 +1044,6 @@ fn build_at(
             ],
             elapsed_only.then_some(swift(worker_engine, "worker", "session")),
         );
-        hooks.fields_acceptance =
-            development && matches!(app, "apple-fields" | "phase-field-composition");
         sources.swift(hooks.field_keys, "keyboard/FieldKeys");
         sources.swift(
             hooks.field_keys && hooks.key_releases,
@@ -1078,10 +1072,6 @@ fn build_at(
             hooks.accessibility && development && (accessibility_fixture || is_resident && !canvas);
         sources.swift(hooks.access_options, "accessibility/AccessOptions");
         hooks.attach_accessibility(&out, &plan, (images, reloadable), &mut sources)?;
-        sources.swift(
-            hooks.image_accessibility_acceptance,
-            "tool/tests/images/MixedChecks",
-        );
         sources.swift(
             hooks.gestures || hooks.layout_pan.is_some() || flags.back_guards || hooks.snap,
             "swift/GestureScroll",

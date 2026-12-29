@@ -447,6 +447,7 @@ impl SwiftHooks {
         self.list_acceptance = (app == "apple-list-captured-inputs"
             || (development || simulator) && matches!(app, "apple-list" | "apple-list-loopback"))
             && !is_resident;
+        sources.swift(self.list_acceptance, "tool/tests/list/ListChecks");
         self.navigation_acceptance = simulator
             && (matches!(app, "apple-navigation" | "navigation-inset-work")
                 || app.starts_with("navigation-late-scroll-"));
@@ -477,6 +478,15 @@ impl SwiftHooks {
         }
         self.alerts_acceptance = (development || simulator) && app == "apple-alerts";
         sources.swift(self.alerts_acceptance, "tool/tests/alerts/Checks");
+        self.fields_acceptance =
+            development && matches!(app, "apple-fields" | "phase-field-composition");
+        self.image_acceptance =
+            self.images && development && matches!(app, "apple-images" | "apple-image-mount");
+        sources.swift(self.image_acceptance, "tool/tests/images/ProductChecks");
+        sources.swift(
+            self.image_accessibility_acceptance,
+            "tool/tests/images/MixedChecks",
+        );
         accessibility_fixture
     }
 }
