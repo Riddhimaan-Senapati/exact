@@ -304,3 +304,31 @@ fn a_gate_that_reads_an_item_answer_through_a_derive_checks_for_changes() {
     let wired = super::wire(&plan, runtime, &Default::default(), false, false).unwrap();
     assert!(wired.contains("before=state()"));
 }
+
+#[test]
+fn each_mutation_keeps_its_own_reply_sources() {
+    let raw = contract::compile(
+        r#"component App:
+  mutation first as shape string
+  mutation second as shape string
+  mutation third as shape string
+  action save:
+    send first = local()
+    send second = remote()
+    send third = remote()
+  action retry:
+    send third = local()
+  view:
+    column:
+      button "Save" press=save
+      button "Retry" press=retry
+"#,
+    )
+    .unwrap();
+    let mut plan = crate::plan::Plan::new(&raw);
+    plan.facts.app_module.exports.insert("local".into());
+    assert_eq!(
+        [2, 1, 0].map(|i| super::sends_app(&plan, i)),
+        [true, false, true]
+    );
+}

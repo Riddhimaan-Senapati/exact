@@ -307,6 +307,7 @@ pub(crate) struct Facts {
     pub(crate) command_key: Cell<bool>,
     pub(crate) modules: crate::modules::Modules,
     pub(crate) app_module: crate::app_data::esm::AppModule,
+    pub(crate) app_mutations: OnceCell<BTreeSet<usize>>,
     pub(crate) motion: crate::motion::Motion,
     pub(crate) media: crate::media::Media,
     pub(crate) web_tools: OnceCell<Result<crate::webmcp::Offered, String>>,
