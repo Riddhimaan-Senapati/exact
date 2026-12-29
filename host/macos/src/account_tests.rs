@@ -703,6 +703,16 @@ fn seeded_macos_account_windows_leave_together() {
     }
 }
 
+fn read_plist(path: &std::path::Path) -> serde_json::Value {
+    let json = std::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(json.status.success(), "{json:?}");
+    serde_json::from_slice(&json.stdout).unwrap()
+}
+
 #[test]
 fn staged_bundle_declares_the_apps_languages() {
     use super::{compile_presented_app, MacosAppConfig};
@@ -717,7 +727,7 @@ fn staged_bundle_declares_the_apps_languages() {
         "component App:\n  view:\n    text \"Shop\"\n",
     )
     .unwrap();
-    let stage = |keys, expected: &[&str]| {
+    let stage = |keys, expected: &[&str], preview_region: &str| {
         let doc = json!({
             "app": {"id": "com.example.shop", "name": "Shop"}, "lang": "de",
             "host": {"macos": {"infoPlist": keys}}
@@ -726,28 +736,33 @@ fn staged_bundle_declares_the_apps_languages() {
         let config = MacosAppConfig::load(app).unwrap();
         let presented = compile_presented_app(app, None, false).unwrap();
         presented.stage(app, &contents, &config).unwrap();
-        let xml = fs::read_to_string(contents.join("Info.plist")).unwrap();
-        let strings: String = expected
-            .iter()
-            .map(|tag| format!("<string>{tag}</string>"))
-            .collect();
-        let languages = format!("<key>CFBundleLocalizations</key><array>{strings}</array>");
-        let region = format!(
-            "<key>CFBundleDevelopmentRegion</key><string>{}</string>",
-            expected[0]
-        );
-        assert_eq!(xml.matches("<key>CFBundleLocalizations</key>").count(), 1);
-        assert!(xml.contains(&languages) && xml.contains(&region), "{xml}");
+        let preview = app.join("Preview.plist");
+        fs::write(&preview, crate::plist::render_info_plist(&config).unwrap()).unwrap();
+        let staged = contents.join("Info.plist");
+        for (path, region) in [(&staged, expected[0]), (&preview, preview_region)] {
+            let xml = fs::read_to_string(path).unwrap();
+            assert_eq!(
+                xml.matches("<key>CFBundleDevelopmentRegion</key>").count(),
+                1
+            );
+            let plist = read_plist(path);
+            assert_eq!(plist["CFBundleDevelopmentRegion"], region, "{path:?}");
+            if path == &staged {
+                assert_eq!(xml.matches("<key>CFBundleLocalizations</key>").count(), 1);
+                assert_eq!(plist["CFBundleLocalizations"], json!(expected));
+            }
+        }
     };
-    stage(json!({}), &["de"]);
+    stage(json!({}), &["de"], "de");
     fs::create_dir(app.join("strings")).unwrap();
     for tag in ["en", "ja"] {
         fs::write(app.join(format!("strings/{tag}.json")), "{}").unwrap();
     }
-    stage(json!({}), &["en", "ja"]);
+    stage(json!({}), &["en", "ja"], "de");
     stage(
         json!({"CFBundleLocalizations": ["fr", "ja"]}),
         &["fr", "ja"],
+        "fr",
     );
 }
 
@@ -788,12 +803,7 @@ fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("Info.plist");
     fs::write(&path, xml).unwrap();
-    let json = std::process::Command::new("/usr/bin/plutil")
-        .args(["-convert", "json", "-o", "-"])
-        .arg(&path)
-        .output()
-        .unwrap();
-    let written: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let written = read_plist(&path);
     let written = written.as_object().unwrap();
     for (key, value) in keys.as_object().unwrap() {
         assert_eq!(written.get(key), Some(value));
