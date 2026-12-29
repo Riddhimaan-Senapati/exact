@@ -438,3 +438,51 @@ fn an_item_of_a_literal_list_is_one_of_its_literals() {
         "{js}"
     );
 }
+
+#[test]
+fn a_root_that_exhausts_the_guard_budget_can_retry_after_an_input_settles() {
+    use exact_plan::DerivesId;
+    let source = r#"component App:
+  derive large = true
+  derive input = true
+  derive ready = input
+  view:
+    column:
+      if large:
+        text "Large"
+      if input:
+        text "Input"
+      if ready:
+        text "Ready"
+"#;
+    let mut builder = PlanBuilder::from_plan(contract::compile(source).unwrap());
+    let text = builder.str(&"x".repeat(BUDGET / 256));
+    for (id, copies) in [(0, 256), (1, 144), (2, 144)] {
+        let mut body = Asm::new();
+        body.str(text).bind_local();
+        for _ in 1..copies {
+            body.load_local(0).simple(Opcode::Pop);
+        }
+        body.drop_local();
+        if id == 2 {
+            body.load_derive(DerivesId(1));
+        } else {
+            body.bool(true);
+        }
+        let code = builder.code(body);
+        builder.set_derive_body(DerivesId(id), code);
+    }
+    let raw = builder.finish().unwrap();
+    let plan = Plan::new(&raw);
+    let scan = Scope::proof_scan();
+    let read = |id: usize| {
+        let scope = scan.clone().probe();
+        let answer = constant(&plan, plan.regions[id].subject, &scope);
+        (answer, scope.budget.unwrap().get())
+    };
+    assert_eq!(read(0).0, None);
+    assert_eq!(read(2).0, None);
+    assert_eq!(read(1).0, Some(Value::Bool(true)));
+    assert_eq!(read(2).0, Some(Value::Bool(true)));
+    assert_eq!(read(0), (None, usize::MAX));
+}

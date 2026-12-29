@@ -3,7 +3,7 @@ use crate::plan::Plan;
 use crate::visit_writes::finite_writes;
 use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, Value};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
 };
 
@@ -139,7 +139,9 @@ pub(super) enum ProofKind {
 type Proof = (Option<Value>, Option<Box<super::IdText>>);
 #[derive(Default)]
 pub(super) struct ProofCache {
-    derives: RefCell<BTreeMap<(u32, ProofKind), Proof>>,
+    // None records a root that cannot fit even with a full budget.
+    derives: RefCell<BTreeMap<(u32, ProofKind), Option<Proof>>>,
+    last_miss: Cell<u32>,
     subjects: RefCell<BTreeMap<RegionsId, Option<Value>>>,
 }
 
@@ -152,14 +154,34 @@ pub(super) fn proof_read(
 ) -> super::Checked<Entry> {
     let d = &plan.derives[id as usize];
     let owner = scope.owner(plan, d.owner)?;
-    let cache = &scope.proofs.as_ref().expect("proof scope").derives;
+    let scan = scope.proofs.as_ref().expect("proof scope");
+    let cache = &scan.derives;
+    let spent = scope.budget.as_ref().expect("proof budget");
     let key = (id, kind);
     if !cache.borrow().contains_key(&key) {
-        let entry = lower_checked(plan, d.body, &owner, None, &mut false, None)?;
-        cache.borrow_mut().insert(key, (entry.value, entry.id_text));
+        scan.last_miss.set(id);
+        let start = spent.get();
+        let entry =
+            lower_checked(plan, d.body, &owner, None, &mut false, None).inspect_err(|_| {
+                // Roots read no row frames. A later attempt can cost less only if
+                // this one had to compute another derive that is now cached.
+                if kind == ProofKind::Constant
+                    && d.owner.is_none()
+                    && scan.last_miss.get() == id
+                    && spent.get() - start > super::alternatives::BUDGET
+                {
+                    cache.borrow_mut().insert(key, None);
+                }
+            })?;
+        cache
+            .borrow_mut()
+            .insert(key, Some((entry.value, entry.id_text)));
     }
     let proofs = cache.borrow();
-    let (value, id_text) = &proofs[&key];
+    let Some((value, id_text)) = &proofs[&key] else {
+        spent.set(usize::MAX);
+        return Err(super::alternatives::EXHAUSTED.into());
+    };
     // The short derive name hides the cost of copying its expanded ID.
     if kind == ProofKind::IdText {
         scope.spend(match id_text.as_deref() {
@@ -301,10 +323,10 @@ impl Scope {
                     // prop a general constant for string operations.
                     for (prop, arg) in def.props.iter().zip(call.args.iter()) {
                         let text = id_text(plan, plan.arg(arg).expr, &caller);
-                        proofs
-                            .derives
-                            .get_mut()
-                            .insert((prop.0, ProofKind::IdText), (None, text.map(Box::new)));
+                        proofs.derives.get_mut().insert(
+                            (prop.0, ProofKind::IdText),
+                            Some((None, text.map(Box::new))),
+                        );
                     }
                     body.proofs = Some(proofs.into());
                     scopes.push(body);
