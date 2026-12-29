@@ -175,14 +175,14 @@ impl Site<'_> {
         // Adjacent declarations with the same inputs always change together.
         // Keep their order and the first cache key. Development counts each read.
         if !census.development {
-            styles.dedup_by(|(_, next), (_, prev)| {
-                let (Some((_, a)), Some((_, b))) = (&next.cache, &prev.cache) else {
+            styles.dedup_by(|(_, later), (_, prev)| {
+                let (Some((_, a)), Some((_, b))) = (&later.cache, &prev.cache) else {
                     return false;
                 };
                 if a != b {
                     return false;
                 }
-                prev.js = format!("({})+({})", prev.js, next.js);
+                prev.js = format!("({})+({})", prev.js, later.js);
                 true
             });
         }
