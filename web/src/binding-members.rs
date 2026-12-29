@@ -225,16 +225,18 @@ pub(super) fn tree(
                     region.key,
                     &scope.with(Some(v.clone()), x.clone(), false),
                 )?;
-                let (subject, row) = if let Some(x) = x {
+                // Membership only needs the index when the key or children read a frame.
+                let direct = crate::resource::key_field(&key, "items[0]").filter(|_| joined);
+                let key = match direct {
+                    Some(field) => format!("{v}{field}"),
+                    None => frame(Some(&key), "v", "x"),
+                };
+                let framed = joined && a.is_some_and(|body| body.contains("items"));
+                let x = x.filter(|_| !joined || framed || key.contains("items"));
+                let (subject, row) = if let Some(x) = &x {
                     (format!("{subject}.map((v,i)=>[v,i])"), format!("[{v},{x}]"))
                 } else {
                     (subject, v.clone())
-                };
-                // Only a key that reads the row itself can drop the joined frame.
-                let key = if joined && key == "items[0]" {
-                    v
-                } else {
-                    frame(Some(&key), "v", "x")
                 };
                 // Extend the encoded path once. A leaf needs no child frame.
                 // Inside another list the path already holds that list's row.
@@ -252,16 +254,16 @@ pub(super) fn tree(
                     None | Some("[]") => format!("['p|'+{path}]"),
                     Some(a) => {
                         let body = format!("['p|'+k,...{a}]");
-                        if joined && indexed {
+                        if framed && indexed {
                             format!("((items,k)=>{body})([v,x,...items],{path})")
-                        } else if joined {
+                        } else if framed {
                             format!("((items,k)=>{body})([v,...items],{path})")
                         } else {
                             format!("(k=>{body})({path})")
                         }
                     }
                 };
-                let read = if indexed {
+                let read = if x.is_some() {
                     format!("({row})=>{key}")
                 } else {
                     format!("{row}=>{key}")

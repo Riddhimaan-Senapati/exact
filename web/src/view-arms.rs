@@ -214,15 +214,7 @@ pub(super) fn emit(
                 let position = index.map_or_else(String::new, |i| format!(",{i}"));
                 format!("const items=[{item}{position},...a];")
             });
-            // Match the lowered expression so a guard or a projection on an
-            // outer frame can never be dropped with the unused parameters.
-            let simple = key_expr.strip_prefix(item).filter(|path| {
-                path.is_empty()
-                    || path
-                        .strip_prefix('[')
-                        .and_then(|s| s.strip_suffix(']'))
-                        .is_some_and(|field| field.parse::<u32>().is_ok())
-            });
+            let simple = super::key_field(&key_expr, item);
             // A single list outside a component has no other key function to share.
             let share = compact
                 && !joined

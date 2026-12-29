@@ -25,6 +25,18 @@ pub(crate) use walk::{adopts_by_key, children, key_expr, row_key, row_suffix, vi
 #[path = "js_value.rs"]
 mod js_value;
 pub(crate) use js_value::{comma, js_value, quote};
+
+// Check the entire lowered key so a guard or a read of an outer row is never lost.
+pub(crate) fn key_field<'a>(key: &'a str, item: &str) -> Option<&'a str> {
+    key.strip_prefix(item).filter(|path| {
+        path.is_empty()
+            || path
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .is_some_and(|field| field.parse::<u32>().is_ok())
+    })
+}
+
 pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) -> bool {
     b.id == exact_kernel_style::StyleId::TextColor as u16
         && tag == "a"

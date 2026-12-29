@@ -210,3 +210,27 @@ fn covered_rows_extend_the_encoded_owner_path() {
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
+
+#[test]
+fn covered_record_keys_use_the_row_and_keep_outer_reads() {
+    let source = r#"type Product = { id: string }
+component App:
+  state rows = [Product(id="a"), Product(id="b")]
+  view:
+    column:
+      for product, i in rows key=product.id:
+        text `Item ${i}`
+      for group in rows key=group.id:
+        for product in rows key=(group.id + product.id):
+          text product.id
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    let mut membership = members::Membership::default();
+    let rows = members::tree(&plan, None, None, &Scope::default(), &mut membership).unwrap();
+    let code = rows.join(",");
+    assert!(code.contains("v=>v[0]"), "{code}");
+    assert_eq!(code.matches("[v,x,...items]").count(), 2, "{code}");
+    assert_eq!(code.matches(".map((v,i)=>[v,i])").count(), 2, "{code}");
+}
