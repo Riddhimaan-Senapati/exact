@@ -127,7 +127,7 @@ fn shared_environment_layout_keeps_keyed_lists_on_ordinary_rows() {
 
 #[test]
 fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
-    let source = r#"type Item = { value: number }
+    let source = r#"type Item = { values: number[8] }
 component App:
   state items: Item[64] = []
   view:

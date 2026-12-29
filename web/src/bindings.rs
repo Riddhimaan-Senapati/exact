@@ -959,20 +959,18 @@ pub(crate) fn cache_runtime(
     // The only region returned a kept group. No other cache owns it.
     let single =
         root_only && shaped && plan.regions.len() == 1 && facts.fixed_text_range.get() && !viewport;
-    // Siblings can share a long prefix when state or a reply carries a
-    // list of records. The router's own list of visits doesn't qualify.
+    // Siblings can share a long prefix when rows carry lists of their
+    // own. Leave simple tables and the router's own stack alone.
     use exact_plan::TypeKind;
-    let records = |ty| {
-        let row = plan.type_(ty);
-        row.kind == TypeKind::List
-            && row
-                .elem
-                .is_some_and(|t| plan.type_(t).kind == TypeKind::Record)
+    let fields = |ty| plan.type_(ty).fields.iter().map(|id| plan.field(id).ty);
+    let nested = |ty| {
+        let list = plan.type_(ty);
+        list.kind == TypeKind::List
+            && list.elem.is_some_and(|row| {
+                fields(row).any(|field| plan.type_(field).kind == TypeKind::List)
+            })
     };
-    let carries = |ty| {
-        let fields = plan.type_(ty).fields;
-        records(ty) || fields.iter().any(|id| records(plan.field(id).ty))
-    };
+    let carries = |ty| nested(ty) || fields(ty).any(nested);
     let router = plan.router.map(|id| id.0 as usize);
     let mut state = plan.slots.iter().enumerate();
     let miss = journal
