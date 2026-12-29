@@ -2,7 +2,7 @@ use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 #[test]
 fn seeded_the_presenter_must_verify_a_package_that_an_older_one_refuses() {
-    use exact_linux_api::Provider::{Commands, Plain};
+    use exact_linux_api::Provider::{Commands, Plain, Sends};
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = dir.path();
     let cli = root.join("exact");
@@ -32,6 +32,15 @@ fn seeded_the_presenter_must_verify_a_package_that_an_older_one_refuses() {
       textarea aria-label="Draft" value="**a**" markup="markdown"
       text formats
 "#;
+    let search = r#"source found(query: string) -> string:
+  url "https://example.com/search"
+  method "POST"
+  body json
+component App:
+  mutation kept as shape string
+  view:
+    text "Search"
+"#;
     for (provider, source, before, after) in [
         (Plain, counter, "n = 0", "n = 0 persist"),
         (
@@ -39,6 +48,12 @@ fn seeded_the_presenter_must_verify_a_package_that_an_older_one_refuses() {
             draft,
             r#"="markdown""#,
             r#"="markdown" select=remember"#,
+        ),
+        (
+            Sends,
+            search,
+            "mutation kept as",
+            "resource kept = found(\"cats\") as",
         ),
     ] {
         let presenter = root.join(provider.runner());
@@ -136,7 +151,7 @@ fn seeded_an_optional_part_needs_a_presenter_that_links_it() {
 }
 
 #[test]
-fn a_presenter_that_reports_no_failed_import_is_refused() {
+fn a_presenter_that_lacks_an_event_is_refused() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = dir.path();
     let cli = root.join("exact");
@@ -170,13 +185,15 @@ fn a_presenter_that_reports_no_failed_import_is_refused() {
     };
     let (built, reply) = build(&current);
     assert!(built, "{reply}");
-    // `gtk4-v17` is the last word of the presenters without the event.
-    let (built, reply) = build(&current.replace(word, "gtk4-v17"));
-    assert!(!built, "{reply}");
-    assert!(
-        reply.contains("install the matching Linux toolchain"),
-        "{reply}"
-    );
+    // The last presenters without a failed import and without `beforeunload`.
+    for old in ["gtk4-v17", "gtk4-v20"] {
+        let (built, reply) = build(&current.replace(word, old));
+        assert!(!built, "{old}: {reply}");
+        assert!(
+            reply.contains("install the matching Linux toolchain"),
+            "{old}: {reply}"
+        );
+    }
 }
 
 #[test]
