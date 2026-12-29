@@ -174,6 +174,31 @@ fn check_eval_and_ir_read_the_apps_design() {
 }
 
 #[test]
+fn eval_json_resolves_the_selected_mode_without_rounding_colors() {
+    let dir = app("json", &format!(
+        "{DESIGN}  ink = color(srgb 0.123456 0 0 / 0.25)\n  space: length = 2.5px\n  caption: type = 400 14px/1.2\n  shade: box-shadow = 0 1px 2px surface.card\nicons\n  icon.home = icon(sf \"house\")\n"
+    ));
+    let at = dir.to_str().unwrap();
+    let (ok, out, err) = contract(&["forma", "eval", "--json", at, "--mode", "dark-style=dim"]);
+    assert!(ok, "{err}");
+    let tokens: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let pair = &tokens["ink"]["rgba"];
+    assert_eq!(pair[0], pair[1]);
+    assert!((pair[0][0].as_f64().unwrap() - 0.123456).abs() < 1e-10);
+    assert_eq!(pair[0][3], 0.25);
+    assert_eq!(tokens["surface.card"]["fallback"][1], "#15202bff");
+    assert_eq!(tokens["space"]["px"], "2.5");
+    assert_eq!(tokens["caption"]["font-size"], "14px");
+    assert_eq!(
+        tokens["shade"]["fallback"],
+        "0px 1px 2px light-dark(#ffffffff, #15202bff)"
+    );
+    assert_eq!(tokens["icon.home"]["sf"], "house");
+    assert!(!contract(&["forma", "eval", at, "--json", "--json"]).0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn fmt_writes_the_layout_and_check_writes_nothing() {
     let dir = app("fmt", "forma t\ntheme\n    ink=#000000\n");
     let at = dir.to_str().unwrap();

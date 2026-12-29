@@ -5,6 +5,48 @@
 use crate::check::DialValue;
 use crate::{Folding, Value};
 
+impl Value {
+    /// A resolved token for tools that need the parts of a value alongside its CSS.
+    pub fn resolved(&self, vocab: &crate::Vocab) -> serde_json::Value {
+        use crate::{fallback, Half, Length};
+        use serde_json::json;
+        let mut token = json!({"kind": self.kind().name(), "css": self.css()});
+        match self {
+            Value::Color(color) => {
+                token["fallback"] = json!(fallback(color, vocab));
+                // A host role only has fallbacks. Avoid inventing a precise color for it.
+                if let (Ok(light), Ok(dark)) = (color.side(false), color.side(true)) {
+                    let rgba = |h: &Half| {
+                        let wide = h.wide();
+                        let [r, g, b] = wide
+                            .linear_srgb()
+                            .map(|v| exact_color::linear_to_srgb(v.clamp(0., 1.)));
+                        [r, g, b, wide.alpha]
+                    };
+                    token["rgba"] = json!([rgba(&light), rgba(&dark)]);
+                }
+            }
+            Value::Shadow(layers) => {
+                token["fallback"] = json!(layers.css_with(|color| match fallback(color, vocab) {
+                    Some([light, dark]) if light != dark => format!("light-dark({light}, {dark})"),
+                    Some([light, _]) => light,
+                    None => color.css(),
+                }));
+            }
+            Value::Length(Length::Px(px)) => token["px"] = json!(Value::Number(*px).css()),
+            Value::Type(t) => {
+                token["font-size"] = json!(t.size.css());
+                token["line-height"] = json!(t.leading);
+                token["font-weight"] = json!(t.weight);
+                token["font-family"] = json!(t.family);
+                token["font-style"] = json!(t.style);
+            }
+            _ => {}
+        }
+        token
+    }
+}
+
 /// The IR's format number; a reader refuses another.
 pub const FORMAT: u32 = 1;
 
