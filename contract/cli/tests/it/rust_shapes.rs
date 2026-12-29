@@ -212,7 +212,7 @@ mod generated {
 
 fn dispatches_typed_sources() {
     use exact_plan::Value;
-    use generated::{dispatch_source, Hud, Sources};
+    use generated::{dispatch_source, dispatch_source_bytes, Hud, Sources};
 
     struct App;
     impl Sources for App {
@@ -223,12 +223,20 @@ fn dispatches_typed_sources() {
             Ok(Hud {
                 score: arg1,
                 label: arg0,
-                note: None,
+                note: (arg1 == 0.0).then(|| "🗒".into()),
                 tags: vec!["x".into()],
             })
         }
     }
-    let call = |name: &str, args: &[Value]| dispatch_source(&mut App, name, args);
+    let call = |name: &str, args: &[Value]| {
+        let answer = dispatch_source(&mut App, name, args);
+        assert_eq!(
+            dispatch_source_bytes(&mut App, name, args),
+            answer.as_ref().map(Value::to_bytes).map_err(Clone::clone)
+        );
+        answer
+    };
+    call("loadStats", &[Value::str("café"), Value::Number(-0.0)]).unwrap();
     let answer = call("loadStats", &[Value::str("a"), Value::Number(2.0)]).unwrap();
     assert_eq!(
         answer,

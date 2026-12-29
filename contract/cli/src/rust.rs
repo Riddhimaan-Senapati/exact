@@ -225,13 +225,18 @@ pub fn rust_with_options(
         }
         app_sources.push(row);
     }
+    let emit_sources = opts.emit_sources && !app_sources.is_empty();
+    let emit_bytes = emit_sources && opts.value_crate == ValueCrate::Plan;
     let mut reserved = Vec::new();
     if opts.emit_value {
         reserved.push("ContractValue");
     }
-    if opts.emit_sources && !app_sources.is_empty() {
+    if emit_sources {
         reserved.push("Sources");
         reserved.push("dispatch_source");
+        if emit_bytes {
+            reserved.push("dispatch_source_bytes");
+        }
     }
     if opts.emit_json {
         reserved.push("ContractJson");
@@ -374,6 +379,25 @@ pub fn rust_with_options(
             )
             .unwrap();
         }
+        if emit_bytes {
+            writeln!(
+                out,
+                "impl ::exact_plan::value::EncodeValue for {name} {{\n    \
+                    fn write_value(&self, out: &mut ::std::vec::Vec<::core::primitive::u8>) {{\n        \
+                        ::exact_plan::value::record_header({}, out);",
+                fields.len()
+            )
+            .unwrap();
+            for field in fields {
+                writeln!(
+                    out,
+                    "        ::exact_plan::value::EncodeValue::write_value(&self.{}, out);",
+                    field_name(plan.str(field.name))
+                )
+                .unwrap();
+            }
+            out.push_str("    }\n}\n");
+        }
         if opts.emit_json {
             writeln!(out, "impl ContractJson for {name} {{").unwrap();
             out.push_str(
@@ -394,8 +418,12 @@ pub fn rust_with_options(
             out.push_str("        out.write_str(\"}\")\n    }\n}\n");
         }
     }
-    if opts.emit_sources && !app_sources.is_empty() {
-        emit_sources_trait(plan, &app_sources, v, &mut out)?;
+    if emit_sources {
+        emit_sources_trait(plan, &app_sources, &mut out)?;
+        emit_dispatch(plan, &app_sources, v, false, &mut out)?;
+        if emit_bytes {
+            emit_dispatch(plan, &app_sources, v, true, &mut out)?;
+        }
     }
     Ok(out)
 }
@@ -478,7 +506,6 @@ fn emit_json_prelude(out: &mut String) {
 fn emit_sources_trait(
     plan: &Plan,
     sources: &[&exact_plan::SourcesRow],
-    v: &str,
     out: &mut String,
 ) -> Result<(), String> {
     check_fields("Sources", sources.iter().map(|s| plan.str(s.name)))?;
@@ -498,13 +525,32 @@ fn emit_sources_trait(
         .unwrap();
     }
     out.push_str("}\n");
+    Ok(())
+}
+
+fn emit_dispatch(
+    plan: &Plan,
+    sources: &[&exact_plan::SourcesRow],
+    v: &str,
+    bytes: bool,
+    out: &mut String,
+) -> Result<(), String> {
+    let (function, result, convert) = if bytes {
+        (
+            "dispatch_source_bytes",
+            "::std::vec::Vec<::core::primitive::u8>",
+            "::exact_plan::value::EncodeValue::value_bytes",
+        )
+    } else {
+        ("dispatch_source", v, "ContractValue::to_value")
+    };
     writeln!(
         out,
-        "pub fn dispatch_source<S: Sources>(\n    \
+        "pub fn {function}<S: Sources>(\n    \
              sources: &mut S,\n    \
              name: &::core::primitive::str,\n    \
              args: &[{v}],\n\
-         ) -> ::core::result::Result<{v}, ::std::string::String> {{\n    \
+         ) -> ::core::result::Result<{result}, ::std::string::String> {{\n    \
              match name {{"
     )
     .unwrap();
@@ -536,7 +582,11 @@ fn emit_sources_trait(
             }
             write!(out, "arg{idx}").unwrap();
         }
-        out.push_str(")?;\n            ::core::result::Result::Ok(ContractValue::to_value(&answer))\n        }\n");
+        writeln!(
+            out,
+            ")?;\n            ::core::result::Result::Ok({convert}(&answer))\n        }}"
+        )
+        .unwrap();
     }
     out.push_str(
         "        other => ::core::result::Result::Err(::std::format!(\"unknown source `{other}`\")),\n    }\n}\n",
