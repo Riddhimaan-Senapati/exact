@@ -33,6 +33,7 @@ pub(crate) struct Shapes {
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
+    switches: HashMap<String, (usize, usize)>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -155,6 +156,17 @@ impl ViewFunctions {
         sheet: &crate::css_sheet::Sheet,
         body: &str,
     ) -> String {
+        self.reader(plan, scope, sheet, body, false)
+    }
+
+    pub fn reader(
+        &mut self,
+        plan: &Plan,
+        scope: &crate::expr::Scope,
+        sheet: &crate::css_sheet::Sheet,
+        body: &str,
+        group: bool,
+    ) -> String {
         if scope.root_text {
             return self.declare("_,k", body);
         }
@@ -179,12 +191,46 @@ impl ViewFunctions {
             .filter(|(_, name)| used.contains(name))
             .map(|(at, name)| format!("const {name}=env.at(-{});", env.len() - at))
             .collect::<String>();
+        if group
+            && !locals.is_empty()
+            && locals.len() + body.len() + 64 < crate::chunk_api::HOIST_THRESHOLD_BYTES
+        {
+            return self.grouped(&locals, body);
+        }
         let params = if locals.is_empty() && crate::routes::joined(plan) {
             "_,k"
         } else {
             "_,k,env"
         };
         self.declare(params, &format!("{locals}{body}"))
+    }
+
+    // The binding cache passes the site to the callback on a miss. Use it
+    // to select the expression after reading the row inputs shared by all cases.
+    fn grouped(&mut self, locals: &str, body: &str) -> String {
+        let prefix = format!("{locals}switch(_){{");
+        let key = (prefix.clone(), body.to_owned());
+        if let Some(call) = self.interned.get(&key) {
+            return call.clone();
+        }
+        // Bound the work to compile a group on the first miss.
+        let (index, case) = self.switches.entry(prefix.clone()).or_default();
+        if *case == 0
+            || *case == 8
+            || self.bodies[*index].len() + body.len() + "case 0:;".len()
+                >= crate::chunk_api::HOIST_THRESHOLD_BYTES
+        {
+            *index = self.bodies.len();
+            *case = 0;
+            self.bodies
+                .push(format!("function j{index}(_,k,env){{{prefix}}}}}"));
+        }
+        let group = &mut self.bodies[*index];
+        group.insert_str(group.len() - 2, &format!("case {case}:{body};"));
+        let call = format!("j{index},{case}");
+        *case += 1;
+        self.interned.insert(key, call.clone());
+        call
     }
 
     pub fn read(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {

@@ -764,9 +764,16 @@ pub(crate) fn keep(
 ) -> String {
     let deps = crate::shapes::inputs(plan, scope, deps);
     if scope.flat {
-        let compute = census
-            .view_functions
-            .callback(plan, scope, &census.css_sheet, body);
+        // Splitters assign whole functions to modules. Sharing one across
+        // routes would pull the other routes' data into the first load.
+        let group = plan.facts.release_single_session && !census.data_regions && !census.tx_split;
+        let compute = census.view_functions.reader(
+            plan,
+            scope,
+            &census.css_sheet,
+            &format!("return {body}"),
+            group,
+        );
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")

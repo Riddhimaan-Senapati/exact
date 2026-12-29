@@ -352,3 +352,44 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
         assert_eq!(html.contains("exactoffset"), reads, "{body}");
     }
 }
+
+#[test]
+fn cached_expressions_share_the_reader_but_keep_their_own_case_and_inputs() {
+    let source = "component App:\n  view:\n    column:\n      for n in [1, 2] key=n:\n        text n.toString()\n";
+    let compiled = contract::compile(source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.flat_view.set(true);
+    let mut scope = crate::expr::Scope::at_arm(&plan, ArmsId(0));
+    scope.flat = true;
+    let mut census = Census::default();
+    let v = &environment(&plan, &scope)[0];
+    let expressions = (0..18)
+        .map(|i| {
+            let value = format!("[{v}, k, {}]", i % 17);
+            crate::bindings::keep(
+                &plan,
+                &scope,
+                &format!("'n{i}'"),
+                vec![],
+                &value,
+                &mut census,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let functions = census.view_functions.take();
+    assert!(functions.matches("function ").count() < 17);
+    let runtime = form(crate::bindings::RUNTIME, &["shaped"]);
+    let equality = crate::bindings::EQUALITY;
+    crate::tests::run_js(&format!(
+        r#"import assert from "node:assert/strict";
+{equality}{runtime}{functions}
+function read({v}, k) {{ return [{expressions}] }}
+for (const input of [1, 2]) {{
+    const rows = read(input, 'key');
+    rows.forEach((row,i) => assert.deepEqual(row,[input, 'key', i % 17]));
+    assert.equal(rows[0],read(input, 'key')[0]);
+}}"#
+    ));
+}
