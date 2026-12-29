@@ -333,10 +333,13 @@ fn reads_page(plan: &Plan, step: &exact_plan::bytecode::Instruction) -> bool {
 fn resource_steps(
     plan: &exact_plan::Plan,
 ) -> Result<Vec<exact_plan::bytecode::Instruction>, String> {
-    let mut steps = crate::resource::sources::steps_in_use(plan)
-        .map_err(|error| format!("cannot read plan code ({error:?})"))?;
-    steps.retain(|step| crate::active::uses_resource(step.op));
-    Ok(steps)
+    crate::resource::sources::steps_in_use(plan)
+        .filter(|step| {
+            step.as_ref()
+                .map_or(true, |step| crate::active::uses_resource(step.op))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|error| format!("cannot read plan code ({error:?})"))
 }
 
 fn fold(

@@ -40,19 +40,20 @@ pub(crate) fn platforms(plan: &Plan) -> bool {
 
 /// The instructions of the bodies in use, placed by their offset in the pool. Lowering leaves unused
 /// bodies there, and their resource ids go stale when [`omit_unread_viewport`] drops a resource.
-pub(crate) fn steps_in_use(plan: &exact_plan::Plan) -> Result<Vec<Instruction>, DecodeError> {
+pub(crate) fn steps_in_use(
+    plan: &exact_plan::Plan,
+) -> impl Iterator<Item = Result<Instruction, DecodeError>> + '_ {
     let mut bodies = std::collections::BTreeSet::new();
     plan.each_code(&mut |body| {
         bodies.insert((body.offset, body.len));
     });
-    let steps = bodies.into_iter().flat_map(|(offset, len)| {
+    bodies.into_iter().flat_map(|(offset, len)| {
         instructions_of(plan.code_at(Code { offset, len })).map(move |step| {
             let mut step = step?;
             step.pc += offset as usize;
             Ok(step)
         })
-    });
-    steps.collect()
+    })
 }
 
 /// Native and browser names share the runner's field inventory. An unavailable
@@ -62,21 +63,10 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
     // Lowered comparisons remain in the bytecode pool after their bindings
     // become literals. Only a reachable read needs a viewport subscription.
     let viewport = exact_plan_analysis::viewport::SOURCE;
-    let steps = if plan
-        .resources
-        .iter()
-        .any(|r| plan.str(r.source) == viewport)
-    {
-        steps_in_use(plan)
-    } else {
-        instructions(&plan.code_bytes()).collect()
-    };
-    let Ok(steps) = steps else {
-        return;
-    };
     let mut read = std::collections::BTreeSet::new();
     let mut references = Vec::new();
-    for i in steps {
+    let scan = |step: Result<Instruction, DecodeError>| {
+        let i = step?;
         let mut offset = i.pc + 1;
         for (operand, arg) in i.op.operands().iter().zip(i.args) {
             if *operand == Operand::Idx("resources") {
@@ -90,6 +80,19 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
                 _ => 4,
             };
         }
+        Ok::<_, DecodeError>(())
+    };
+    let scanned = if plan
+        .resources
+        .iter()
+        .any(|r| plan.str(r.source) == viewport)
+    {
+        steps_in_use(plan).try_for_each(scan)
+    } else {
+        instructions(&plan.code_bytes()).try_for_each(scan)
+    };
+    if scanned.is_err() {
+        return;
     }
     read.extend(
         plan.resources

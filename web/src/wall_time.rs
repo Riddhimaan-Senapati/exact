@@ -68,18 +68,21 @@ pub(crate) fn reads<'a>(plan: &'a Plan) -> &'a BTreeSet<String> {
         if !plan.resources.iter().any(|r| plan.str(r.source) == SOURCE) {
             return names;
         }
-        let ops = crate::resource::sources::steps_in_use(plan).unwrap_or_default();
-        let mut ops = ops.iter().peekable();
-        while let Some(op) = ops.next() {
+        let mut ops = crate::resource::sources::steps_in_use(plan).peekable();
+        while let Some(step) = ops.next() {
+            let Ok(op) = step else { return BTreeSet::new() };
             if op.op != Opcode::LoadResource {
                 continue;
             }
-            let row = &plan.resources[op.args[0] as usize];
+            let Some(row) = plan.resources.get(op.args[0] as usize) else {
+                return BTreeSet::new();
+            };
             if plan.str(row.source) != SOURCE {
                 continue;
             }
             let mut fields = field_names(plan, row);
-            if let Some(field) = ops.peek().filter(|next| next.op == Opcode::Field) {
+            let field = ops.peek().and_then(|step| step.as_ref().ok());
+            if let Some(field) = field.filter(|next| next.op == Opcode::Field) {
                 names.extend(fields.nth(field.args[0] as usize).map(str::to_owned));
             } else {
                 names.extend(fields.map(str::to_owned));
