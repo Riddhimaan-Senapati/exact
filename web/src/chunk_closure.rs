@@ -181,3 +181,41 @@ pub fn missing_session_helpers(
         missing
     })
 }
+
+/// The outer record fields read by a nested row. Keep the whole frame if
+/// any free reference passes it on or reads a dynamic position.
+pub(crate) fn row_fields(source: &str) -> Result<BTreeMap<String, Option<BTreeSet<u32>>>, String> {
+    module(source, |semantic| {
+        let index = |node| match node {
+            AstKind::ComputedMemberExpression(access) => access
+                .expression
+                .span()
+                .source_text(source)
+                .parse::<u32>()
+                .ok(),
+            _ => None,
+        };
+        let mut reads = BTreeMap::new();
+        let scope = semantic.scoping();
+        for (name, refs) in scope.root_unresolved_references() {
+            let name = name.as_str();
+            if !matches!(name, "items" | "indices") {
+                continue;
+            }
+            let fields = refs.iter().try_fold(BTreeSet::new(), |mut fields, &id| {
+                let node = scope.get_reference(id).node_id();
+                let mut path = semantic.nodes().ancestor_kinds(node);
+                match index(path.next()?)? {
+                    0 => (),
+                    1 if name == "items" => {
+                        fields.insert(index(path.next()?)?);
+                    }
+                    _ => return None,
+                }
+                Some(fields)
+            });
+            reads.insert(name.to_owned(), fields);
+        }
+        reads
+    })
+}

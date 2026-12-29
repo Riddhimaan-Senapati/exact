@@ -163,56 +163,77 @@ impl ViewFunctions {
         if scope.root_text {
             return self.declare("_,k", body);
         }
+        // A nested row can compare its parent's entire list once per sibling.
+        // Regions and leaves share a fixed layout with a version reader.
+        use exact_plan::RegionKind::{Each, When};
+        let narrow = inputs.is_some()
+            && scope.uses_route_frames(plan)
+            && scope.frame_region(1).is_some_and(|outer| {
+                plan.region(outer).kind == Each
+                    && match scope.frame_region(0).map(|id| plan.region(id).kind) {
+                        Some(Each) => true,
+                        // A visit's route guards have no sibling list to skip.
+                        Some(When) => crate::route_scroll::entries(plan, outer, false).is_none(),
+                        _ => false,
+                    }
+            });
+        let mut projections = BTreeMap::new();
         let mut env = environment(plan, scope);
         // A route's text and styles can mention a row name. Treating them as
         // reads gives otherwise shared startup functions different signatures.
         let mut used: Vec<_> = env.iter().filter(|n| body.contains(*n)).cloned().collect();
         if !used.is_empty() && scope.uses_route_frames(plan) {
-            let names: Vec<_> = used.iter().map(String::as_str).collect();
             // Parse plain JavaScript. Keep the marks in the body we intern for literal sharing.
             let mut js = sheet.parseable(&format!("()=>{{{body}}}"));
             if self.literals {
                 js.retain(|c| c != '\0');
             }
-            let read = crate::chunk_api::missing_session_helpers(&js, &names);
-            debug_assert!(read.is_ok(), "{read:?} in {js}");
-            used = read.unwrap_or(used);
+            if narrow {
+                let read = crate::chunk_api::row_fields(&js);
+                debug_assert!(read.is_ok(), "{read:?} in {js}");
+                if let Ok(read) = read {
+                    used.retain(|name| read.contains_key(name));
+                    projections = read;
+                }
+            } else {
+                let names: Vec<_> = used.iter().map(String::as_str).collect();
+                let read = crate::chunk_api::missing_session_helpers(&js, &names);
+                debug_assert!(read.is_ok(), "{read:?} in {js}");
+                used = read.unwrap_or(used);
+            }
         }
-        // A nested row can compare its parent's entire list once per
-        // sibling. Limit projection to these rows to keep simple lists
-        // compact. Regions and leaves share a fixed layout with a reader.
-        let narrow = inputs.is_some()
-            && scope.uses_route_frames(plan)
-            && [0, 1].into_iter().all(|depth| {
-                scope
-                    .frame_region(depth)
-                    .is_some_and(|id| plan.region(id).kind == exact_plan::RegionKind::Each)
-            });
         if narrow {
             env.retain(|name| used.contains(name));
         }
         let mut locals = String::new();
         let width = env.len();
+        let mut extra = Vec::new();
         for (at, name) in env.iter_mut().enumerate() {
             if !used.contains(name) {
                 continue;
             }
             let read = format!("env.at(-{})", width - at);
-            // Keep the whole array for any other use, including forwarding it.
-            // A name in a literal can only prevent this optimization.
-            if narrow
-                && body
-                    .split(name.as_str())
-                    .skip(1)
-                    .all(|tail| tail.starts_with("[0]"))
-            {
-                locals.push_str(&format!("const {name}=[{read}];"));
+            if let Some(Some(fields)) = projections.get(name) {
+                // A retained handler closes over the projected fields, never
+                // the rest of the old parent record.
+                let mut parent = Vec::new();
+                for field in fields.iter().rev() {
+                    extra.push(format!("items[1][{field}]"));
+                    parent.push(format!("{field}:env.at(-{})", width + extra.len()));
+                }
+                let outer = if parent.is_empty() {
+                    String::new()
+                } else {
+                    format!(",{{{}}}", parent.join(","))
+                };
+                locals.push_str(&format!("const {name}=[{read}{outer}];"));
                 name.push_str("[0]");
             } else {
                 locals.push_str(&format!("const {name}={read};"));
             }
         }
         if let Some(inputs) = inputs {
+            inputs.extend(extra.into_iter().rev());
             inputs.extend(env);
         }
         let params = if locals.is_empty() && crate::routes::joined(plan) {
