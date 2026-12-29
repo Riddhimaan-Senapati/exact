@@ -2,7 +2,7 @@
 //! test, records each hit (LLP 1125 D5).
 use super::*;
 use crate::refusal::Reason;
-use crate::sounds::{Notes, Op, Voices};
+use crate::sounds::{Notes, Op, Voices, STALLED};
 use exact_core_plan::host_facts::Transport;
 
 /// The most hits that one test records.
@@ -56,7 +56,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     /// The next instant in `(now, until)` at which the sequence needs a turn.
-    pub(super) fn sequence_wake(&self, now: f64, until: f64) -> Option<f64> {
+    pub(crate) fn sequence_wake(&self, now: f64, until: f64) -> Option<f64> {
         self.inspect.dev.as_ref()?.transport.as_ref()?;
         let at = self.timing.arm.sequence_at?;
         (now < at && at < until).then_some(at)
@@ -73,43 +73,55 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return verdict;
         };
         let authored = dev.authored;
-        let result = self.capture_sequence(&mut recorder, authored);
+        let mut refusal = None;
+        let moved = self.capture_sequence(&mut recorder, authored, &mut refusal);
         self.inspect.dev.as_mut().unwrap().transport = Some(recorder);
-        match result {
-            Ok(false) => verdict,
+        let verdict = match moved {
             // The new position can mount what this turn has yet to present.
             Ok(true) => self.present_authored(verdict, writes),
+            Ok(false) => verdict,
             Err(reason) => {
-                let reason = Reason::Named(reason);
-                self.log.refused.push((self.recorded(), reason));
-                Verdict::AppRefused
+                refusal.get_or_insert(reason);
+                verdict
             }
-        }
+        };
+        let Some(reason) = refusal else {
+            return verdict;
+        };
+        let reason = Reason::Named(reason);
+        self.log.refused.push((self.recorded(), reason));
+        Verdict::AppRefused
     }
 
-    /// Whether the position changed, or why the session cannot do what the turn asked.
+    /// Whether the position changed. `refusal` takes the first thing that the turn asked and the
+    /// session cannot do. The turn has committed by then, so its position is published all the
+    /// same.
     fn capture_sequence(
         &mut self,
         recorder: &mut Recorder,
         authored: bool,
+        refusal: &mut Option<&'static str>,
     ) -> Result<bool, &'static str> {
         let session = self.session.as_mut().unwrap();
         let refused =
             session.drain_matching_commands(|name| matches!(name, "share" | "requestMIDIAccess"));
         if !refused.is_empty() {
-            return Err("share and requestMIDIAccess need a device; run them on one");
+            *refusal = Some("share and requestMIDIAccess need a device; run them on one");
         }
         let now = session.now();
         recorder.voices.notes = Some(Notes::default());
         let ops = self.take_sounds(&mut recorder.voices);
-        let playing = recorder.voices.position(now).is_some();
         for op in ops {
             match op {
                 // Nobody hears a preview, and one jump of its clock can pass issued sounds.
-                Op::Dropped(_) if !authored && playing => {}
-                Op::Dropped(reason) => return Err(reason),
+                Op::Dropped(STALLED) if !authored => {}
+                Op::Dropped(reason) => {
+                    refusal.get_or_insert(reason);
+                }
                 Op::Set { .. } => {
-                    return Err("setSounds needs a device; a silent session keeps no levels")
+                    refusal.get_or_insert(
+                        "setSounds needs a device; a silent session keeps no levels",
+                    );
                 }
                 Op::Play { .. } | Op::End { .. } if !authored => {}
                 Op::Play {
@@ -122,7 +134,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     looped,
                 } => {
                     if recorder.history.len() == HITS {
-                        return Err("a test records at most 65536 sounds; split it");
+                        refusal.get_or_insert("a test records at most 65536 sounds; split it");
+                        continue;
                     }
                     let mut files = self.plan.sounds.iter();
                     let file = files.find(|r| self.plan.str(r.src) == src).unwrap();

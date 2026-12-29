@@ -7,6 +7,8 @@ use exact_plan::{Plan, Value};
 mod segment;
 #[cfg(not(any(exact_core_no_std, exact_core_product)))]
 mod sequence;
+#[cfg(exact_engine_development)]
+pub(crate) use sequence::STALLED;
 
 #[derive(Debug, PartialEq)]
 pub enum Op {

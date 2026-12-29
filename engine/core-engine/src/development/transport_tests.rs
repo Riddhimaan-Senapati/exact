@@ -158,13 +158,31 @@ fn a_view_that_the_position_mounts_takes_its_focus() {
     assert_eq!(state(&engine, "focused"), "true");
 }
 
+/// A timer that opens the gate within an advance also moves the next stop.
+#[test]
+fn a_timer_that_starts_the_sequence_keeps_its_hits() {
+    let more = "  state ticks = 0\n  action begin:\n    playing = true\n  action tick:\n    ticks = ticks + 1\n  task start when !playing:\n    every(100, begin)\n  task slow when ticks < 9:\n    every(1900, tick)\n";
+    let (_dir, app) = compile(more, "");
+    let mut engine = open(&app);
+    advance(&mut engine, 4000.);
+    let expected = [100., 700., 1300., 1900., 2500., 3100., 3700.];
+    assert_eq!(starts(&engine)[..7], expected);
+    assert_eq!(state(&engine, "ticks"), "2");
+}
+
 #[test]
 fn a_refusal_names_what_the_silent_session_cannot_do() {
-    let more = "  action follow:\n    external = \"input\"\n    playing = true\n  action send:\n    share(text=\"beat\")\n";
-    let view = "      button \"Follow\" press=follow testId=\"follow\"\n      button \"Share\" press=send testId=\"share\"\n";
+    let more = "  action follow:\n    external = \"input\"\n  action send:\n    playing = !playing\n    share(text=\"beat\")\n  action ask:\n    requestMIDIAccess()\n  action quiet:\n    setSounds(gain=0.5)\n";
+    let view = "      button \"Follow\" press=follow testId=\"follow\"\n      button \"Share\" press=send testId=\"share\"\n      button \"Ask\" press=ask testId=\"ask\"\n      button \"Quiet\" press=quiet testId=\"quiet\"\n";
     let (_dir, app) = compile(more, view);
-    for (id, reason) in [("follow", "MIDI"), ("share", "share")] {
+    for (id, reason, shows) in [
+        ("follow", "MIDI", "stopped gate"),
+        ("share", "share", "stopped gate"),
+        ("ask", "requestMIDIAccess", "countin "),
+        ("quiet", "setSounds", "countin "),
+    ] {
         let mut engine = open(&app);
+        assert_eq!(press(&mut engine, "toggle"), Verdict::Accepted);
         let turn = engine.next_turn_index();
         assert_eq!(press(&mut engine, id), Verdict::AppRefused, "{id}");
         let refusal = engine.detail(turn).and_then(|d| d.refusal.clone());
@@ -172,11 +190,28 @@ fn a_refusal_names_what_the_silent_session_cannot_do() {
             refusal.as_deref().is_some_and(|r| r.contains(reason)),
             "{refusal:?}"
         );
+        // The position is the one that the refused turn left.
+        assert_eq!(engine.screen().unwrap()[0], shows, "{id}");
         // The refused effect does not refuse the turns after it.
-        if id == "share" {
-            assert_eq!(press(&mut engine, "faster"), Verdict::Accepted);
-        }
+        assert_eq!(press(&mut engine, "faster"), Verdict::Accepted, "{id}");
     }
+}
+
+/// A preview excuses only the hits that a jump of its clock passed.
+#[test]
+fn a_preview_refuses_more_voices_than_a_device_plays() {
+    let (dir, _) = compile("", "");
+    let entry = dir.path().join("app.contract");
+    let steps = vec!["hit(1)"; 33].join(", ");
+    let source = std::fs::read_to_string(&entry).unwrap();
+    std::fs::write(&entry, source.replace("[hit(1)]", &format!("[{steps}]"))).unwrap();
+    let app = Compiled::new(&entry).unwrap();
+    let mut engine = CoreEngine::compiled(&app, 1).unwrap();
+    engine.open("/").unwrap();
+    let turn = engine.next_turn_index();
+    assert_eq!(press(&mut engine, "toggle"), Verdict::AppRefused);
+    let refusal = engine.detail(turn).and_then(|d| d.refusal.clone());
+    assert_eq!(refusal.as_deref(), Some("32 voices sounding"));
 }
 
 #[test]
