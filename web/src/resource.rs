@@ -692,6 +692,9 @@ impl<'a> NodeContext<'a> {
                             plan, node_site, prop, b.expr, &value, tag, namespace, scope, census,
                             keep,
                         )?;
+                        if expr.is_empty() {
+                            return Ok(());
+                        }
                         if tag == "img" && prop == PropId::Loading {
                             attrs.insert(0, expr);
                         } else {
