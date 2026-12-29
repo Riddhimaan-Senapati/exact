@@ -23,6 +23,7 @@ pub(crate) use operations::{
 };
 pub(crate) use reach::{reached, Reached};
 use std::{
+    borrow::Cow,
     collections::{btree_map::Entry, BTreeMap, BTreeSet},
     rc::Rc,
 };
@@ -947,11 +948,21 @@ pub(crate) fn walks_through(plan: &Plan, root: Code, code: Code) -> bool {
 }
 
 pub(crate) fn access(plan: &Plan, code: Code, wanted: Opcode) -> BTreeSet<u32> {
+    with_access(plan, code, wanted, |ids| ids.into_owned())
+}
+
+// A predicate can read a saved set in place. Only a caller that keeps the set needs a copy.
+fn with_access<T>(
+    plan: &Plan,
+    code: Code,
+    wanted: Opcode,
+    read: impl FnOnce(Cow<'_, BTreeSet<u32>>) -> T,
+) -> T {
     let key = (code.offset, code.len);
     let cache = &plan.facts.slot_reads;
     if wanted == Opcode::LoadSlot {
         if let Some(slots) = cache.borrow().get(&key) {
-            return slots.clone();
+            return read(Cow::Borrowed(slots));
         }
     }
     let mut ids = BTreeSet::new();
@@ -963,9 +974,35 @@ pub(crate) fn access(plan: &Plan, code: Code, wanted: Opcode) -> BTreeSet<u32> {
         }
     });
     if wanted == Opcode::LoadSlot && indirect {
-        cache.borrow_mut().insert(key, ids.clone());
+        let result = read(Cow::Borrowed(&ids));
+        cache.borrow_mut().insert(key, ids);
+        result
+    } else {
+        read(Cow::Owned(ids))
     }
-    ids
+}
+
+#[test]
+fn slot_tests_borrow_the_complete_set_and_other_readers_can_keep_a_copy() {
+    let raw = contract::compile(
+        "component App:\n  state cost = 1\n  state tax = 2\n  derive fee = tax + 1\n  derive total = cost + fee\n  view:\n    text `${total}`\n",
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let code = plan.derives.iter().last().unwrap().body;
+    let test = || {
+        with_access(&plan, code, Opcode::LoadSlot, |ids| {
+            assert!(matches!(ids, Cow::Borrowed(_)));
+            assert_eq!(*ids, BTreeSet::from([0, 1]));
+        })
+    };
+    test();
+    let mut copy = access(&plan, code, Opcode::LoadSlot);
+    assert!(copy.remove(&1));
+    test();
+    assert!(reads_any(&plan, code, &BTreeSet::from([1])));
+    assert!(!reads_any(&plan, code, &BTreeSet::from([2])));
+    assert_eq!(access(&plan, code, Opcode::LoadDerive), BTreeSet::from([0]));
 }
 
 fn list_source(plan: &Plan, id: RegionsId) -> Option<(Code, Option<ArmsId>)> {
@@ -1162,7 +1199,7 @@ pub(crate) fn depends(plan: &Plan, code: Code) -> bool {
 }
 
 pub(crate) fn reads_any(plan: &Plan, code: Code, slots: &BTreeSet<u32>) -> bool {
-    !access(plan, code, Opcode::LoadSlot).is_disjoint(slots)
+    with_access(plan, code, Opcode::LoadSlot, |ids| !ids.is_disjoint(slots))
 }
 
 pub(crate) fn depends_on_route(plan: &Plan, code: Code) -> bool {
@@ -1170,7 +1207,7 @@ pub(crate) fn depends_on_route(plan: &Plan, code: Code) -> bool {
         .facts
         .validation_writes
         .get_or_init(|| stores(plan, crate::regions::codes(plan), false));
-    !access(plan, code, Opcode::LoadSlot).is_disjoint(writes)
+    reads_any(plan, code, writes)
 }
 
 pub(crate) fn changing_regions(plan: &Plan) -> bool {
@@ -1209,9 +1246,10 @@ fn changes_regions(plan: &Plan) -> bool {
     changes
 }
 pub(crate) fn reads_state(plan: &Plan, code: Code) -> bool {
-    access(plan, code, Opcode::LoadSlot)
-        .into_iter()
-        .any(|id| plan.router != Some(exact_plan::SlotsId(id)))
+    with_access(plan, code, Opcode::LoadSlot, |ids| {
+        ids.iter()
+            .any(|&id| plan.router != Some(exact_plan::SlotsId(id)))
+    })
 }
 
 pub(crate) fn takes_focus(plan: &Plan) -> bool {
