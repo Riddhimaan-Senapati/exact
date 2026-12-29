@@ -1145,11 +1145,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             .map(|v| v.filter(|value| !value.conforms(&self.plan, ty))),
                         decoded => decoded,
                     },
-                    None => match session.held(target) {
-                        Some(held) => exact_plan::Value::from_bytes_reusing(&bytes, held),
-                        None => exact_plan::Value::from_bytes(&bytes),
+                    None => {
+                        use exact_plan::{TypeKind, Value};
+                        let held = match self.plan.type_(ty).kind {
+                            TypeKind::List | TypeKind::Record => session.held(target),
+                            _ => None,
+                        };
+                        match held {
+                            Some(held) => Value::from_bytes_reusing(&bytes, held),
+                            None => Value::from_bytes(&bytes),
+                        }
+                        .map(Some)
                     }
-                    .map(Some),
                 };
                 match decoded.transpose() {
                     None => Err(WorkFailure::page_limit()),
