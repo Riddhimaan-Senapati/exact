@@ -517,12 +517,17 @@ fn paged_budget(raw_len: usize) -> Option<(usize, usize, usize)> {
     Some((page_count, budget, max_payload))
 }
 
-// Use the same block selection and stop at the same budget in the build and the decoder.
-fn encode_pages(raw: &[u8], max_payload: usize, mut emit: impl FnMut(&[u8])) -> bool {
+// The build probes the same blocks and budget that the decoder uses.
+fn encode_pages<const PROBE: bool>(
+    raw: &[u8],
+    max_payload: usize,
+    mut emit: impl FnMut(&[u8]),
+) -> bool {
     let mut table4 = [[0u16; 2]; HASH4_SIZE];
     let mut table8 = [0u16; HASH8_SIZE];
     let mut scratch = [0u8; PAGE_SIZE];
     let mut total = 0;
+    let mut remaining = raw.len();
     for chunk in raw.chunks(PAGE_SIZE) {
         let page = match lz4_compress_block(chunk, &mut table4, &mut table8, &mut scratch) {
             Some(len) => &scratch[..len],
@@ -532,13 +537,19 @@ fn encode_pages(raw: &[u8], max_payload: usize, mut emit: impl FnMut(&[u8])) -> 
         if total > max_payload {
             return false;
         }
+        // No page grows. Once even the raw suffix fits, the build has
+        // its answer. The decoder still needs every page.
+        remaining -= chunk.len();
+        if PROBE && total + remaining <= max_payload {
+            return true;
+        }
         emit(page);
     }
     true
 }
 
 fn fits_paged_budget(raw: &[u8]) -> bool {
-    paged_budget(raw.len()).is_some_and(|(_, _, limit)| encode_pages(raw, limit, |_| {}))
+    paged_budget(raw.len()).is_some_and(|(_, _, limit)| encode_pages::<true>(raw, limit, |_| {}))
 }
 
 /// Store the pages only when the payload, offsets and one hot page save at least an eighth.
@@ -549,7 +560,7 @@ fn compress(raw: &[u8]) -> Option<(Vec<u32>, Vec<u8>, usize)> {
     offsets.push(0);
     const SAMPLE: usize = 4;
     let mut payload = Vec::with_capacity(SAMPLE * (PAGE_SIZE / 2));
-    let fits = encode_pages(raw, max_payload, |page| {
+    let fits = encode_pages::<false>(raw, max_payload, |page| {
         payload.extend_from_slice(page);
         // The budget is bounded by the input size, which fits in u32.
         offsets.push(payload.len() as u32);
