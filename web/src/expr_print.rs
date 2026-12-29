@@ -77,7 +77,14 @@ impl Condition {
     pub(super) fn select(&self, yes: &str, no: &str) -> String {
         if let (None, Some(s)) = (self.taken, &self.subject) {
             if yes == s.name {
-                return format!("({}??{no})", s.argument);
+                // A list lookup normalizes a missing item with (lookup??null).
+                // The fallback already handles both null and undefined.
+                let value = s
+                    .argument
+                    .strip_prefix('(')
+                    .and_then(|v| v.strip_suffix("??null)"))
+                    .unwrap_or(&s.argument);
+                return format!("({value}??{no})");
             }
         }
         let body = match self.taken {

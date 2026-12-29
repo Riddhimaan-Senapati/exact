@@ -134,6 +134,7 @@ component App:
     })
     .unwrap();
     assert_eq!(chain.matches(".split(").count(), 5);
+    assert_eq!(chain.matches("??").count(), 5, "{chain}");
     assert_eq!(nested.matches(".split(").count(), 2);
     let probe = format!(
         r#"let reads = 0;
