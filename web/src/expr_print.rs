@@ -103,16 +103,20 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     let negated = condition
         .strip_prefix("(!")
         .and_then(|test| test.strip_suffix(')'));
-    // A known right side that decides nothing leaves the left side.
+    // The short arm supplies a literal. Older plans repeat the left operand.
+    if yes == "true" && no == "false" {
+        return condition.into();
+    }
     if yes == "true" && condition == no || yes == "false" && negated == Some(no) {
         return no.into();
     }
-    // A short-circuit branch keeps its left operand on the stack. Printing
-    // that operand twice doubles the script at each link in a chain.
-    // Keep the established spelling for a single test. Fold a conjunction
-    // when its operand already contains a branch.
-    if condition == no && (no.contains('?') || no.contains("||") || no.contains("&&")) {
-        return format!("({no}&&{yes})");
+    if no == "false"
+        || condition == no && (no.contains('?') || no.contains("||") || no.contains("&&"))
+    {
+        return format!("({condition}&&{yes})");
+    }
+    if yes == "true" {
+        return format!("({condition}||{no})");
     }
     if negated == Some(no) {
         return format!("({no}||{yes})");

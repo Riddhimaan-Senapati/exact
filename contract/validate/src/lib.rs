@@ -443,22 +443,19 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
         Expr::Binary(op, a, b, _) => {
             let (va, vb) = (eval_ast_expr(arena, ctx, a)?, eval_ast_expr(arena, ctx, b)?);
             Ok(match op {
-                BinOp::And => {
-                    let no = arena.mk(DagNode::Bool(false));
-                    arena.mk_ternary(va, vb, no)
-                }
-                BinOp::Or => {
-                    let yes = arena.mk(DagNode::Bool(true));
-                    arena.mk_ternary(va, yes, vb)
+                BinOp::And | BinOp::Or => {
+                    let or = matches!(op, BinOp::Or);
+                    let lit = arena.mk(DagNode::Bool(or));
+                    let (yes, no) = if or { (lit, vb) } else { (vb, lit) };
+                    arena.mk_ternary(va, yes, no)
                 }
                 BinOp::Add if ctx.is_str(arena, va) || ctx.is_str(arena, vb) => {
                     arena.mk(DagNode::Concat(va, vb))
                 }
-                _ => arena.mk(DagNode::Binary(
-                    bin_code(*op).ok_or("unsupported op")?,
-                    va,
-                    vb,
-                )),
+                _ => {
+                    let code = bin_code(*op).ok_or("unsupported op")?;
+                    arena.mk(DagNode::Binary(code, va, vb))
+                }
             })
         }
         Expr::Ternary(c, t, e, _) => {
