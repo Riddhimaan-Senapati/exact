@@ -65,9 +65,10 @@ function routeSheetMount(node,{sheet:stops,attrs/*limit{*/,left/*}else{*//*}limi
     if(node.inert||!node.isConnected)return;
     const owner=node.closest('[data-sheet-back]'),name=owner?.dataset.sheetBack;
     if(name){
+      const ids=/^[\w-]+$/.test(name)?`[id^="${name}"]`:'[id]';
       const matches=n=>(n.id===name||n.id.startsWith(name+'@'))&&!n.closest('[inert]');
-      const control=[...node.querySelectorAll('[id]')].find(matches)||
-        [...owner.querySelectorAll('[id]')].find(n=>matches(n)&&!n.closest('[data-route-pane],[data-route-top]'));
+      const control=[...node.querySelectorAll(ids)].find(matches)||
+        [...owner.querySelectorAll(ids)].find(n=>matches(n)&&!n.closest('[data-route-pane],[data-route-top]'));
       if(control){control.click();return}
     }
     /*page-fade{*/routeSlide(()=>/*}else{*//*}page-fade*/turn(()=>{nav=routeMove('back',nav);})/*page-fade{*/)/*}else{*//*}page-fade*/;
