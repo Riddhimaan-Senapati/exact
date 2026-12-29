@@ -510,6 +510,28 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn instruction_operands_stop_at_their_declared_width() {
+        for (op, width) in [
+            (Opcode::Return, 0),
+            (Opcode::Bool, 1),
+            (Opcode::LoadLocal, 2),
+            (Opcode::Str, 4),
+            (Opcode::Number, 8),
+        ] {
+            let mut bytes = [0xff; 9];
+            bytes[0] = op as u8;
+            let value =
+                u64::from_le_bytes(core::array::from_fn(|i| if i < width { 0xff } else { 0 }));
+            for end in 1..=bytes.len() {
+                let mut reader = Reader::new(&bytes[..end]);
+                let expected = (end > width).then_some((op, [value, 0, 0]));
+                assert_eq!(Opcode::read_raw(&mut reader), expected);
+                assert_eq!(reader.position(), if end > width { width + 1 } else { 1 });
+            }
+        }
+    }
+
+    #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
         use stack::{Detail::Plain, Expression, Input, Resume, StackTypes};
         let builder = PlanBuilder::new(0, 0);

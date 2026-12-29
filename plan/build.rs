@@ -974,20 +974,33 @@ fn main() {
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
-        let op = Self::from_wire(r.u8().ok()?)?;
-        let args = match op {
 ",
     );
+    let mut layouts = vec!["None".to_owned(); wire_count];
     for op in &schema.opcodes {
-        let mut args = vec!["0".to_owned(); 3];
+        let mut widths = [0; 3];
         for (i, operand) in op.operands.iter().enumerate() {
-            let bits = codec_width(&parse_codec(operand)) * 8;
-            assert!(bits != 64 || (op.name == "Number" && i == 0));
-            args[i] = format!("r.u{bits}().ok()? as u64");
+            let width = codec_width(&parse_codec(operand));
+            assert!(matches!(width, 1 | 2 | 4) || (width == 8 && op.name == "Number" && i == 0));
+            widths[i] = width;
         }
-        let _ = writeln!(w, "            Self::{} => [{}],", op.name, args.join(", "));
+        layouts[op.wire_id] = format!("Some((Opcode::{}, {widths:?}))", op.name);
     }
-    w.push_str("        };\n        Some((op, args))\n    }\n");
+    let _ = writeln!(
+        w,
+        "        const LAYOUTS: &[Option<(Opcode, [u8; 3])>] = &[{}];
+        let (op, [first, second, third]) = LAYOUTS.get(r.u8().ok()? as usize).copied().flatten()?;
+        let mut args = [r.operand(first)?, 0, 0];
+        if second != 0 {{
+            args[1] = r.operand(second)?;
+            if third != 0 {{
+                args[2] = r.operand(third)?;
+            }}
+        }}
+        Some((op, args))
+    }}",
+        layouts.join(", ")
+    );
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
 

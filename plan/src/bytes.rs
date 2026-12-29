@@ -80,6 +80,25 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    // Widths come from the opcode schema. Read a full word when available
+    // but consume only this operand, even on a short final instruction.
+    #[inline]
+    pub(crate) fn operand(&mut self, width: u8) -> Option<u64> {
+        let rest = self.bytes.get(self.pos..)?;
+        let bits = if let Some(word) = rest.first_chunk::<8>() {
+            u64::from_le_bytes(*word) & ((1u128 << (8 * width)) - 1) as u64
+        } else {
+            match rest.get(..width as usize)? {
+                [] => 0,
+                [byte] => u64::from(*byte),
+                [a, b] => u64::from(u16::from_le_bytes([*a, *b])),
+                bytes => u64::from(u32::from_le_bytes(bytes.try_into().ok()?)),
+            }
+        };
+        self.pos += width as usize;
+        Some(bits)
+    }
+
     /// A count that will be allocated from: bounded before it is trusted.
     #[inline]
     pub fn count(&mut self) -> Result<usize, PlanError> {
