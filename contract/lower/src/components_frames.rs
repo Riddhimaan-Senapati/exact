@@ -1363,10 +1363,22 @@ pub(crate) fn scoped_style_results(value: &Expr) -> impl Iterator<Item = (&Expr,
                     bound.push(var.as_str());
                     pending.push((some, bound));
                 }
+                Expr::EnumMatch { arms, .. } => {
+                    for arm in arms.iter().rev() {
+                        let mut bound = bound.clone();
+                        if let contract_syntax::MatchPattern::Variant { bindings, .. } =
+                            &arm.pattern
+                        {
+                            bound.extend(bindings.iter().map(String::as_str));
+                        }
+                        pending.push((&arm.body, bound));
+                    }
+                }
                 Expr::Let { name, body, .. } => {
                     bound.push(name.as_str());
                     pending.push((body, bound));
                 }
+                Expr::Typed(inner, ..) => pending.push((inner, bound)),
                 _ => return Some((value, bound)),
             }
         }

@@ -248,13 +248,23 @@ pub(crate) fn shared_inputs<'a>(
     // A colour shows a state's start value, so it reads what that value reads.
     let mut sources = derives.clone();
     sources.extend(c.states.iter().map(|s| (s.name.as_str(), &s.expr)));
+    // A name that the view binds can hide a prop, a state or a derive of another type.
+    let view_names: BTreeSet<&str> = Node::walk(&c.view)
+        .flat_map(Node::scoped_child_lists)
+        .flat_map(|(_, binds)| binds.iter())
+        .collect();
     let scope = std::cell::OnceCell::new();
     let resolved = std::cell::OnceCell::new();
-    // The names that a loop or a `match` of the view binds hide the component's own.
-    let shadowed: BTreeSet<&str> = Node::walk(&c.view)
-        .flat_map(Node::scoped_child_lists)
-        .flat_map(|(_, names)| names.iter())
-        .collect();
+    let infers = |value: &Expr, ty: Ty| {
+        let scope = scope.get_or_init(|| {
+            let mut scope = all.component_scope(c, types).for_probe();
+            for name in &view_names {
+                scope.push_let(name, 0, Ty::Unknown);
+            }
+            scope
+        });
+        contract_types::infer(value, scope, &all.shapes) == Ok(ty)
+    };
     let numbers = std::cell::OnceCell::new();
 
     for node in Node::walk(&c.view) {
@@ -308,8 +318,9 @@ pub(crate) fn shared_inputs<'a>(
             } else {
                 &a.name
             };
+            // An authored test does not start when a shared body computes `outline-style`.
             let literal = tags::requires_authored_value(name)
-                || matches!(name, "a11y-merge" | "accept")
+                || matches!(name, "a11y-merge" | "accept" | "outline-style")
                 || matches!(
                     name,
                     "-exact-safe-area-extend"
@@ -339,12 +350,16 @@ pub(crate) fn shared_inputs<'a>(
                         _ => return None,
                     }
                     // A constant derive can inline to a string that needs checking or rewriting.
-                    let reads = style_prop_reads(&a.value, &derives)?;
-                    if reads.is_empty()
-                        || !reads
-                            .iter()
-                            .all(|id| matches!(props.get(id), Some(Ty::Bool)))
-                    {
+                    let reads_bools = || {
+                        style_prop_reads(&a.value, &derives).is_some_and(|reads| {
+                            !reads.is_empty()
+                                && reads.iter().all(|id| {
+                                    !view_names.contains(id)
+                                        && matches!(props.get(id), Some(Ty::Bool))
+                                })
+                        })
+                    };
+                    if !infers(&a.value, Ty::Bool) && !reads_bools() {
                         return None;
                     }
                     // Label extraction skips a literal aria-hidden=true after substitution.
@@ -390,16 +405,13 @@ pub(crate) fn shared_inputs<'a>(
                             let all = all.unwrap_or_default().into_iter();
                             all.map(|(d, value)| (d.name.clone(), value)).collect()
                         });
-                        let scope = scope.get_or_init(|| all.component_scope(c, types).for_probe());
-                        let number = |e: &Expr| {
-                            contract_types::infer(e, scope, &all.shapes) == Ok(Ty::Number)
-                        };
+                        let number = |e: &Expr| infers(e, Ty::Number);
                         !values::box_words(rows)
-                            && one_side(&a.value, file, resolved, &shadowed, &number)
+                            && one_side(&a.value, file, resolved, &view_names, &number)
                     }
                     StyleSyntax::Shorthand => {
                         matches!(target, AttrTarget::Flex)
-                            && literal_flex(&a.value, &derives, &shadowed)
+                            && literal_flex(&a.value, &derives, &view_names)
                     }
                     StyleSyntax::FontFamily
                     | StyleSyntax::IntrinsicHeight
@@ -414,10 +426,7 @@ pub(crate) fn shared_inputs<'a>(
                 if matches!(target, AttrTarget::Flex) {
                     continue;
                 }
-                let is_number = || {
-                    let scope = scope.get_or_init(|| all.component_scope(c, types).for_probe());
-                    contract_types::infer(&a.value, scope, &all.shapes) == Ok(Ty::Number)
-                };
+                let is_number = || infers(&a.value, Ty::Number);
                 let number_props = read.as_ref().is_some_and(|read| {
                     // A number that reads no input is constant, and can be one its row refuses.
                     (!read.is_empty() || !is_number())
@@ -704,7 +713,6 @@ fn image_needs_caller(value: &Expr, icons: bool) -> bool {
                 || crate::symbols::symbol(e)
                 || crate::symbols::constant(parts).is_some_and(|s| s.starts_with("symbol:"))
         }
-        Expr::Typed(inner, ..) => image_needs_caller(inner, icons),
         _ => false,
     })
 }
