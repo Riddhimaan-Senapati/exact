@@ -200,3 +200,53 @@ fn a_forest_knows_from_its_plan_which_rows_can_pass_on_their_children() {
         assert!(!forest.scoped(arm.0 as usize), "arm {}", arm.0);
     }
 }
+
+#[test]
+fn nested_item_fields_keep_their_scope_and_instruction_offsets() {
+    use exact_core_eval::{lower, run, run_marked};
+
+    let (p, _) = keyed_region_plan(None);
+    let mut root = ListScope {
+        list: Value::list(vec![Value::Unit]),
+    };
+    let item = Value::record(vec![Value::str("first")]);
+    let mut row = Item::row(&mut root, Some(0), &item, 0);
+    let scope = &mut Item::branch(&mut row, Some(1), None);
+
+    for (index, expected) in [
+        (0, Ok(Value::str("first"))),
+        (1, Err(Trap::BadField { pc: 3, index: 1 })),
+    ] {
+        let mut a = Asm::new();
+        a.load_item(1).field(index);
+        let wire = a.finish();
+        let mut steps = lower(&wire).unwrap();
+        assert_eq!(run(&steps, &p, scope), expected);
+        let mut seen = false;
+        let marked = run_marked(&steps, &wire, &p, scope, &[3], |_, _, _, _| {
+            seen = true;
+            Ok(None)
+        });
+        assert!(seen);
+        assert_eq!(marked, expected);
+        steps[1].run = exact_core_eval::op::unit;
+        assert_eq!(run(&steps, &p, scope), Ok(Value::Unit));
+    }
+
+    // The field belongs to the result of Map, outside its callback.
+    let mut a = Asm::new();
+    let end = a.label();
+    a.load_slot(SlotsId(0))
+        .each_item(Opcode::Map, end)
+        .load_item(1)
+        .place(end)
+        .field(0);
+    let steps = lower(&a.finish()).unwrap();
+    assert_eq!(
+        run(&steps, &p, scope),
+        Err(Trap::TypeMismatch {
+            pc: steps[3].pc,
+            op: Opcode::Field
+        })
+    );
+}

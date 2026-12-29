@@ -492,6 +492,16 @@ pub trait Scope {
     fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         Err(Trap::BadScope { pc, depth })
     }
+    /// Read a field without retaining the enclosing row when the scope owns it.
+    fn item_field(
+        &self,
+        depth: u16,
+        pc: usize,
+        index: u16,
+        field_pc: usize,
+    ) -> Result<Value, Trap> {
+        op::record_field(&self.item(depth, pc)?, index, field_pc)
+    }
     fn store(&mut self, slot: SlotsId, _: Value, pc: usize) -> Result<(), Trap> {
         Err(Trap::WriteNotDeclared { pc, slot: slot.0 })
     }
@@ -674,6 +684,7 @@ pub struct Frame<'a> {
     depth: usize,
     cut: u16,
     done: bool,
+    marked: bool,
 }
 impl<'a> Frame<'a> {
     #[inline]
@@ -699,6 +710,7 @@ impl<'a> Frame<'a> {
             callback_base: 0,
             depth: 0,
             cut: 0,
+            marked: false,
             done: false,
         }
     }
@@ -831,6 +843,7 @@ where
 {
     let (mut scratch, mut eval) = <(Scratch, Evaluation)>::default();
     let mut f = Frame::new(steps, plan, scope, &mut scratch, &mut eval);
+    f.marked = true;
     execute_with(&mut f, |f, step| {
         if f.callbacks.is_empty() {
             if let Ok(index) = markers.binary_search(&(step.pc as u32)) {
@@ -1015,6 +1028,7 @@ pub mod op {
             callback_end: usize::MAX,
             depth: f.depth + 1,
             cut,
+            marked: false,
         };
         let result = execute(&mut child)?;
         child.stack.truncate(child.stack_base);

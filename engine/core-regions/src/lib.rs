@@ -215,6 +215,26 @@ impl Scope for Item<'_> {
             self.outer.item(depth - 1, pc)
         }
     }
+    fn item_field(
+        &self,
+        depth: u16,
+        pc: usize,
+        index: u16,
+        field_pc: usize,
+    ) -> Result<Value, Trap> {
+        if self.forwards_payload() {
+            return self.outer.item_field(depth, pc, index, field_pc);
+        }
+        if depth == 0 {
+            let value = self
+                .value
+                .filter(|_| self.index.is_some())
+                .ok_or(Trap::BadScope { pc, depth })?;
+            exact_core_eval::op::record_field(value, index, field_pc)
+        } else {
+            self.outer.item_field(depth - 1, pc, index, field_pc)
+        }
+    }
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if self.forwards_payload() {
             return self.outer.index(depth, pc);
@@ -330,6 +350,16 @@ impl Scope for ComponentFrame<'_> {
     }
     fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         self.outer.item(caller_depth(depth, pc)?, pc)
+    }
+    fn item_field(
+        &self,
+        depth: u16,
+        pc: usize,
+        index: u16,
+        field_pc: usize,
+    ) -> Result<Value, Trap> {
+        self.outer
+            .item_field(caller_depth(depth, pc)?, pc, index, field_pc)
     }
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         self.outer.index(caller_depth(depth, pc)?, pc)

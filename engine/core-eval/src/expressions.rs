@@ -40,6 +40,22 @@ pub fn item(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let depth = scope_depth(f, s)?;
     #[cfg(exact_shared_derives)]
     f.fuel.record(shared::Input::Item(depth));
+    // A callback can end between the load and the field. Keep both steps
+    // for marked execution and for branches that enter at the field.
+    if !f.marked && f.next < f.callback_end {
+        if let Some(field) = f
+            .steps
+            .get(f.next)
+            .filter(|s| core::ptr::fn_addr_eq(s.run, field as Handler))
+        {
+            f.stack.push(
+                f.scope
+                    .item_field(depth, s.pc, field.operand as u16, field.pc)?,
+            );
+            f.next += 1;
+            return Ok(());
+        }
+    }
     f.stack.push(f.scope.item(depth, s.pc)?);
     Ok(())
 }

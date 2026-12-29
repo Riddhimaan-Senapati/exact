@@ -2076,6 +2076,11 @@ The refresh also needs a list of such rows with a computed style, and the
 moved rows a computed `translate`
 (`a_product_links_the_code_for_moving_rows_only_if_its_plan_can_use_it`).
 
+A field read immediately after a row load in the same callback can borrow
+the row and copy just the field. Keep the field step for jumps and marked
+execution. Report a missing row at the load and a missing field at the
+field step (`nested_item_fields_keep_their_scope_and_instruction_offsets`).
+
 ### C9.3. Native list callbacks
 
 A `map` or `filter` that reads a field path from the item uses one shared
