@@ -149,7 +149,7 @@ fn read_literals(path: &Path) -> Option<Vec<literals::Lit>> {
 }
 
 /// The data module's grants, if they are one string literal.
-fn literal_grants(root: &Path) -> Option<String> {
+fn literal_grants(root: &Path, read: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
     let entry = root.join("app.ts");
     let (entry, typescript) = if entry.is_file() {
         (entry, true)
@@ -158,14 +158,14 @@ fn literal_grants(root: &Path) -> Option<String> {
     } else {
         return None;
     };
-    let allowed = read_literals(&entry)
+    let source = read(&entry)?;
+    let mut allowed = literals::literals(&source, typescript)?
         .into_iter()
-        .flatten()
-        .filter(|lit| lit.grant && !lit.joined)
-        .collect::<Vec<_>>();
-    let [literal] = allowed.as_slice() else {
+        .filter(|lit| lit.grant && !lit.joined);
+    let literal = allowed.next()?;
+    if allowed.next().is_some() {
         return None;
-    };
+    }
     let mut text = literals::decode_grant(&literal.text, typescript)?;
     // Only app.ts takes these two lines; the data-module grammar would refuse the whole set.
     if typescript {
@@ -180,16 +180,26 @@ fn literal_grants(root: &Path) -> Option<String> {
 
 impl crate::SourceMap {
     /// Whether the app's data module grants `device.<name>`, for a test that supplies the device.
-    /// A computed or malformed grant answers false, as does one only in `app.json`.
+    /// The grant set must be a valid literal in a source file inside the app.
     pub fn declares_device(&self, name: &str) -> bool {
-        literal_grants(self.compiled_app_root())
-            .is_some_and(|spec| exact_plan_analysis::device::granted(&spec, name))
+        let root = self.compiled_app_root();
+        let spec = literal_grants(root, |entry| {
+            let path = entry.canonicalize().ok()?;
+            if !path.starts_with(root) || !path.is_file() {
+                return None;
+            }
+            std::fs::read_to_string(path).ok()
+        });
+        spec.is_some_and(|spec| {
+            exact_data_seam::grants::parse(&spec).is_ok()
+                && exact_plan_analysis::device::granted(&spec, name)
+        })
     }
 }
 
 /// Kept secret names declared as literal data-module grants.
 pub fn kept_names(root: &Path) -> Vec<String> {
-    let Some(text) = literal_grants(root) else {
+    let Some(text) = literal_grants(root, |entry| std::fs::read_to_string(entry).ok()) else {
         return Vec::new();
     };
     exact_data_seam::grants::parse(&text)

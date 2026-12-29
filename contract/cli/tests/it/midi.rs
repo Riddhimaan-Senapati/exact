@@ -144,20 +144,28 @@ fn sent_messages_answer_their_own_fields_only() {
     }
 }
 
+fn device_map(app: &crate::diagnostics::App) -> contract::SourceMap {
+    let source = "component App\n  action ask\n    requestMIDIAccess()\n  view\n    button \"go\" press=ask\n";
+    let path = app.write("app.contract", source);
+    contract::compile_path_source_mapped(&path, source)
+        .unwrap()
+        .1
+}
+
 #[test]
 fn a_test_finds_a_device_only_in_the_literal_grants_of_the_data_module() {
     let app = crate::diagnostics::App::new("declared-device");
-    let source = "component App\n  view\n    text \"go\"\n";
-    let path = app.write("app.contract", source);
-    let declares = |device: &str| {
-        let (_, map) = contract::compile_path_source_mapped(&path, source).unwrap();
-        map.declares_device(device)
-    };
+    for (file, text) in exact_module_schema::local::install::files("midi").unwrap() {
+        app.write(&format!("modules/midi/{file}"), &text);
+    }
     app.write(
         "app.json",
-        r#"{"app":{"id":"com.example.beat","name":"Beat"},"grants":["device.midi"]}"#,
+        r#"{"app":{"id":"com.example.beat","name":"Beat"},"packages":["local/midi"],"grants":["device.midi"]}"#,
     );
-    assert!(!declares("midi"), "app.json grants no data code");
+    assert!(
+        !device_map(&app).declares_device("midi"),
+        "the installed module and its manifest grant"
+    );
 
     for (grants, midi) in [
         ("'device.midi purpose.midi'", true),
@@ -168,29 +176,57 @@ fn a_test_finds_a_device_only_in_the_literal_grants_of_the_data_module() {
             "'device.midi purpose.midi\\ndevice.unknown purpose.midi'",
             false,
         ),
+        ("'device.midi purpose.midi\\nnot-a-grant'", false),
+        ("'device.midi purpose.midi\\nnet.fetch'", false),
+        ("'device.midi purpose.midi\\nsecret.keep'", false),
         ("'device.midi ' + 'purpose.midi'", false),
     ] {
         app.write("app.ts", &format!("export const grants = {grants};\n"));
-        assert_eq!(declares("midi"), midi, "{grants}");
-        assert!(!declares("microphone"), "{grants}");
-    }
-
-    #[cfg(unix)]
-    {
-        app.write(
-            "shared.ts",
-            "export const grants = 'device.midi purpose.midi';\n",
-        );
-        std::fs::remove_file(app.0.join("app.ts")).unwrap();
-        std::os::unix::fs::symlink("shared.ts", app.0.join("app.ts")).unwrap();
-        assert!(declares("midi"), "a linked app.ts");
+        let map = device_map(&app);
+        assert_eq!(map.declares_device("midi"), midi, "{grants}");
+        assert!(!map.declares_device("microphone"), "{grants}");
     }
 
     std::fs::remove_file(app.0.join("app.ts")).unwrap();
     app.write("data/Cargo.toml", "[package]\nname = \"beat-data\"\n");
-    app.write(
-        "data/src/lib.rs",
-        "pub fn grants() -> &'static str {\n    \"device.midi purpose.midi\"\n}\n",
+    for (line, midi) in [
+        ("secret.keep beat", true),
+        ("clock", false),
+        ("crypto.random", false),
+    ] {
+        let grants = format!("device.midi purpose.midi\\n{line}");
+        app.write(
+            "data/src/lib.rs",
+            &format!("pub fn grants() -> &'static str {{ \"{grants}\" }}\n"),
+        );
+        assert_eq!(device_map(&app).declares_device("midi"), midi, "{line}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_device_grant_must_stay_in_the_app() {
+    use crate::diagnostics::App;
+    use std::os::unix::fs::symlink;
+
+    let app = App::new("linked-device");
+    let other = App::new("outside-device");
+    for (root, inside) in [(&app, true), (&other, false)] {
+        let target = root.write(
+            "shared.ts",
+            "export const grants = 'device.midi purpose.midi';\n",
+        );
+        let entry = app.0.join("app.ts");
+        symlink(target, &entry).unwrap();
+        assert_eq!(device_map(&app).declares_device("midi"), inside, "app.ts");
+        std::fs::remove_file(entry).unwrap();
+    }
+
+    app.write("data/Cargo.toml", "[package]\nname = \"beat-data\"\n");
+    other.write(
+        "src/lib.rs",
+        "pub fn grants() -> &'static str { \"device.midi purpose.midi\" }\n",
     );
-    assert!(declares("midi"), "a Rust data module");
+    symlink(other.0.join("src"), app.0.join("data/src")).unwrap();
+    assert!(!device_map(&app).declares_device("midi"), "linked data/src");
 }
