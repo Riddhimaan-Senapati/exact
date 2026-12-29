@@ -1060,7 +1060,7 @@ export function scrollOwnershipTests({test, afterAll}) {
     root = mkdtempSync(join(tmpdir(), 'exact-scroll-ownership-'));
     const fixtures = new Set([
       ...[...asserted, ...taskPlacement, ...placementChecks].map(([, fixture]) => fixture),
-      'receipt', 'receipt-window-only', 'deferred-refusal', 'fallback-back', 'split-handler',
+      'receipt', 'receipt-window-only', 'receipt-marked', 'deferred-refusal', 'fallback-back', 'split-handler',
       'cold-link-placement-8', 'cold-link-placement-64', ...literalFixtures,
     ]);
     for (const fixture of fixtures) {
@@ -1074,7 +1074,11 @@ export function scrollOwnershipTests({test, afterAll}) {
         mkdirSync(app);
         copyFileSync(join(import.meta.dir, 'history-app.json'), join(app, 'app.json'));
         const contract = join(app, 'app.contract');
-        if (fixture === 'receipt' || fixture === 'receipt-window-only') {
+        if (fixture === 'receipt-marked') {
+          // Enough scroll boxes for the publisher to mark them.
+          writeFileSync(contract, readFileSync(join(import.meta.dir, 'history.contract'), 'utf8')
+            + '            if ordinaryRows == 7:\n' + '              scroll height=80\n'.repeat(7));
+        } else if (fixture === 'receipt' || fixture === 'receipt-window-only') {
           const history = readFileSync(join(import.meta.dir, 'history.contract'), 'utf8');
           writeFileSync(contract, fixture === 'receipt' ? history : once(once(history,
             'scroll height=180 overflow="auto"', 'column height=180'),
@@ -1245,6 +1249,17 @@ export function scrollOwnershipTests({test, afterAll}) {
       test(label('seed-retained-walk-' + rows, 'chromium', mode), () => seededFailure(
         () => checkRetained(seedRetainedWalk), retainedLaw, {task:1,frame:1,ordinary:rows}, retainedWork), 30_000);
     }
+  }
+
+  for (const mode of modes) {
+    const law = 'a pane that opens after the first view keeps its offset across tabs';
+    const check = async mutate => assert.equal(await observe('receipt-marked', '/', async page => {
+      await page.evaluate(() => { scrollProbe.click('push-collection'); return scrollProbe.settle(); });
+      return (await retainedTabWork(page, {rows:8, count:false})).settled;
+    }, 'chromium', mode, false, mutate), 320, law);
+    const omitRowMark = html => once(html, 'if(marked||', 'if(');
+    test(label('retained-new-pane', 'chromium', mode), () => check(), 30_000);
+    test(label('seed-retained-new-pane', 'chromium', mode), () => seededFailure(() => check(omitRowMark), law, 0, 320), 30_000);
   }
 
   const deferredCheck = 'a failed deferred link leaves the window and pane in place';
