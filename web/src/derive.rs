@@ -695,28 +695,44 @@ pub(crate) struct Effects {
 
 pub(crate) fn effects(plan: &Plan, code: Code) -> Effects {
     let mut cache = plan.facts.effects.borrow_mut();
-    *cache.entry(code).or_insert_with(|| summarize(plan, code))
-}
-
-fn summarize(plan: &Plan, code: Code) -> Effects {
-    let mut e = Effects::default();
-    for i in crate::active::walk(plan, vec![code]) {
-        if literal_op(i.op) {
-            continue;
-        }
-        e.nonliteral = true;
-        match i.op {
-            _ if arithmetic(&i) => e.arithmetic = true,
-            Opcode::Concat => e.concat = true,
-            Opcode::Call => match Stdlib::from_wire(i.args[0] as u8) {
-                Some(Stdlib::Range) => e.range = true,
-                Some(Stdlib::ToFixed) => e.to_fixed = true,
-                Some(f) => e.lengthens |= stdlib_checks_string_extent(f),
-                None => (),
-            },
-            op => e.resource |= crate::active::uses_resource(op),
-        }
+    if let Some(&known) = cache.get(&code) {
+        return known;
     }
+    let mut e = Effects::default();
+    crate::active::visit_bodies(plan, vec![code], |ops, inputs, pending| {
+        // Only completed walks are cached, so a cycle still sees every reachable effect.
+        for input in inputs {
+            if let Some(known) = cache.get(input) {
+                e.nonliteral |= known.nonliteral;
+                e.arithmetic |= known.arithmetic;
+                e.resource |= known.resource;
+                e.concat |= known.concat;
+                e.lengthens |= known.lengthens;
+                e.range |= known.range;
+                e.to_fixed |= known.to_fixed;
+            } else {
+                pending.push(*input);
+            }
+        }
+        for i in ops {
+            if literal_op(i.op) {
+                continue;
+            }
+            e.nonliteral = true;
+            match i.op {
+                _ if arithmetic(i) => e.arithmetic = true,
+                Opcode::Concat => e.concat = true,
+                Opcode::Call => match Stdlib::from_wire(i.args[0] as u8) {
+                    Some(Stdlib::Range) => e.range = true,
+                    Some(Stdlib::ToFixed) => e.to_fixed = true,
+                    Some(f) => e.lengthens |= stdlib_checks_string_extent(f),
+                    None => (),
+                },
+                op => e.resource |= crate::active::uses_resource(op),
+            }
+        }
+    });
+    cache.insert(code, e);
     e
 }
 

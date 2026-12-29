@@ -19,6 +19,27 @@ fn doubled(links: usize) -> String {
 }
 
 #[test]
+fn a_shared_input_keeps_its_refusal_checks() {
+    let plan = contract::compile(
+        r#"component App:
+  state n: number = 1
+  derive ratio = 1 / n
+  derive caption = `Rate ${n}`
+  derive label = ratio > 0 ? caption : ""
+  view:
+    text label
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&plan);
+    let checks = |i: usize| crate::derive::effects(&plan, plan.derives[i].body);
+    assert!(checks(0).arithmetic);
+    assert!(checks(1).concat);
+    let label = checks(2);
+    assert!(label.arithmetic && label.concat);
+}
+
+#[test]
 fn a_refusal_names_its_resource_after_a_long_chain_of_derives() {
     let source = format!(
         r#"type Post = {{ id: number, title: string }}

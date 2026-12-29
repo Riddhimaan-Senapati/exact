@@ -903,7 +903,7 @@ pub(crate) fn visit(
 
 // Keep decoded bodies and direct edges. A walk owns the cache until it
 // returns, so even a nested walk sees its own marks.
-fn visit_bodies(
+pub(crate) fn visit_bodies(
     plan: &Plan,
     mut pending: Vec<Code>,
     mut emit: impl FnMut(&[Instruction], &[Code], &mut Vec<Code>),
