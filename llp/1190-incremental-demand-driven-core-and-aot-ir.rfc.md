@@ -1571,9 +1571,10 @@ preview bands. Check both root shapes against complete scene deltas with
 `cargo test -p exact-core-plan --lib sibling_tests`.
 
 The last sibling can extend the owned frame address with its position.
-Earlier siblings need separate paths because the next sibling still needs
-the prefix. A node keeps its path and lends it to the renderer for its
-children. The byte charge still counts each address in full. Extending
+Earlier siblings keep the prefix intact. When a site stands, the next
+sibling can reuse its path buffer. A condition or match extends its site
+path with the selected arm's key. A node keeps its path and lends it to
+the renderer for its children. Each address still counts in full. Extending
 two stationary text keys by 500 bytes each adds at most 2,000 requested
 bytes per edit for the identities and paths
 (`edited_text_rows_allocate_the_identity_and_path_once`).

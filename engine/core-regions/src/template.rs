@@ -425,11 +425,16 @@ pub fn window_inputs<T>(
 pub fn address(path: &str, key: &str) -> String {
     let mut out = String::with_capacity(path.len() + key.len() + 8);
     out.push_str(path);
+    append_key(&mut out, key);
+    out
+}
+
+#[inline]
+pub(super) fn append_key(out: &mut String, key: &str) {
     out.push(':');
-    push_decimal(&mut out, key.len());
+    push_decimal(out, key.len());
     out.push(':');
     out.push_str(key);
-    out
 }
 
 /// Frame address for a single ASCII tag followed by a decimal index (e.g. `u12` or `s0`).

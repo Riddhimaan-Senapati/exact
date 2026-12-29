@@ -481,7 +481,7 @@ impl Region {
         &self,
         p: &Plan,
         scope: &mut dyn Scope,
-        (region, path, watch_row, subject): (u32, &str, Option<u32>, Option<Value>),
+        (region, path, watch_row, subject): (u32, &mut String, Option<u32>, Option<Value>),
         run: &mut Run<'_, '_>,
         mut emit: impl FnMut(usize, String, &mut Item<'_>, &mut Run<'_, '_>) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
@@ -505,7 +505,9 @@ impl Region {
                     (usize::from(!cond), None)
                 }
             };
-            let prefix = template::address(path, if branch == 0 { "0" } else { "1" });
+            // A condition or match has a single occurrence. Its arm takes the site path.
+            let mut prefix = core::mem::take(path);
+            template::append_key(&mut prefix, if branch == 0 { "0" } else { "1" });
             return emit(
                 branch,
                 prefix,

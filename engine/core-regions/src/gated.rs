@@ -503,30 +503,39 @@ impl<G: Gate> Walk<'_, G> {
             Group::Node(_) if REFRESHES => self.list.take(),
             _ => None,
         };
+        // Retained sites leave their path buffer here for the next sibling.
+        let mut spare = String::new();
         for (position, &packed) in children.iter().enumerate() {
-            // Only the final sibling can extend the arm address in place.
-            let mut path = match &mut prefix {
-                Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
-                s => {
-                    let mut path = String::with_capacity(s.len() + 4);
-                    path.push_str(s);
-                    path
-                }
-            };
-            path.push('/');
-            push_decimal(&mut path, position);
             let site = packed.unpack();
             let list = match site {
                 Site::Branch(i) if p.regions[i as usize].kind == RegionKind::Each => Some(i),
                 _ => None,
             };
             let condition = list.is_none() && matches!(site, Site::Branch(_));
+            // Only the final sibling can extend the arm address in place.
+            let mut path = match &mut prefix {
+                Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
+                s if !spare.is_empty() => {
+                    spare.truncate(s.len());
+                    core::mem::take(&mut spare)
+                }
+                s => {
+                    // A condition adds its key and can pass the buffer to its child.
+                    let extra = if condition { 10 } else { 4 };
+                    let mut path = String::with_capacity(s.len() + extra);
+                    path.push_str(s);
+                    path
+                }
+            };
+            path.push('/');
+            push_decimal(&mut path, position);
             // One of the root's lists is a site among its siblings: it can stand as they do.
             let among = split && list.is_some() && self.least.is_some();
             let stands = self.gate.may_stand(site);
             let mut subject = None;
             if among {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
+                    spare = path;
                     continue;
                 }
                 self.enter(scope, position);
@@ -546,6 +555,7 @@ impl<G: Gate> Walk<'_, G> {
             }
             if split && !among {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
+                    spare = path;
                     continue;
                 }
                 self.enter(scope, position);
@@ -585,10 +595,11 @@ impl<G: Gate> Walk<'_, G> {
                         let forward =
                             split && (is_when || forest.forwards(ArmsId(spec.arms.start)));
                         let watch_row = is_when.then_some(self.row_region).flatten();
+                        let path_len = path.len();
                         region.visit(
                             p,
                             scope,
-                            (i, &path, watch_row, list),
+                            (i, &mut path, watch_row, list),
                             run,
                             |branch, prefix, frame, run| {
                                 let row = frame.index.filter(|_| split_rows);
@@ -604,7 +615,7 @@ impl<G: Gate> Walk<'_, G> {
                                         selected = forest.selected_keys(p, i, frame.outer);
                                     }
                                     let unchanged = selected.as_ref().is_some_and(|keys| {
-                                        let mut ids = super::occurrences(&prefix[path.len()..]);
+                                        let mut ids = super::occurrences(&prefix[path_len..]);
                                         ids.next().is_some_and(|id| {
                                             !id.starts_with('d')
                                                 && !keys.iter().any(|key| key == id)
