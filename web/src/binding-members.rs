@@ -116,6 +116,7 @@ pub(super) fn tree(
     arm: Option<ArmsId>,
     scope: &Scope,
     membership: &mut Membership,
+    functions: &mut crate::shapes::ViewFunctions,
 ) -> Result<Vec<String>, String> {
     let mut rows = Vec::new();
     if let (None, Some(arm)) = (parent, arm) {
@@ -137,7 +138,7 @@ pub(super) fn tree(
             continue;
         }
         let site = NodesId(id as u32);
-        rows.extend(tree(plan, Some(site), arm, scope, membership)?);
+        rows.extend(tree(plan, Some(site), arm, scope, membership, functions)?);
     }
     let joined = scope.uses_route_frames(plan);
     let indexed = crate::expr::indexed(plan);
@@ -191,7 +192,7 @@ pub(super) fn tree(
             }
             let inner = scope.clone().in_arm(plan, arm);
             let start = membership.codes.len();
-            let body = tree(plan, None, Some(arm), &inner, membership)?;
+            let body = tree(plan, None, Some(arm), &inner, membership, functions)?;
             if let Some(guard) = guard
                 .as_ref()
                 .filter(|_| n == 0 && membership.codes.len() > start)
@@ -199,7 +200,21 @@ pub(super) fn tree(
                 let branch = membership.arms.entry(guard.clone()).or_default();
                 branch.extend(membership.codes.drain(start..));
             }
-            arms.push((!body.is_empty()).then(|| format!("[{}]", body.join(","))));
+            arms.push((!body.is_empty()).then(|| {
+                let rows = format!("[{}]", body.join(","));
+                // A joined choice needs only the row frame and owner path. Keep
+                // a large branch out of the reader until that branch runs.
+                if joined
+                    && scope.flat
+                    && region.kind == RegionKind::When
+                    && rows.len() >= crate::chunk_api::HOIST_THRESHOLD_BYTES
+                {
+                    let name = functions.read(plan, &inner, &rows);
+                    format!("{name}(items,k)")
+                } else {
+                    rows
+                }
+            }));
         }
         let a = arms.first().and_then(Option::as_deref);
         let b = arms.get(1).and_then(Option::as_deref);

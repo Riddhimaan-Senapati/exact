@@ -192,7 +192,15 @@ fn covered_text_guards_keep_refusals_without_building_frames() {
     let plan = Plan::new(&compiled);
     plan.facts.joined.set(true).unwrap();
     let mut membership = members::Membership::default();
-    let rows = members::tree(&plan, None, None, &Scope::default(), &mut membership).unwrap();
+    let rows = members::tree(
+        &plan,
+        None,
+        None,
+        &Scope::default(),
+        &mut membership,
+        &mut Default::default(),
+    )
+    .unwrap();
     let code = rows.join(",");
     assert!(!code.contains("items") && !code.contains("s0"), "{code}");
     assert_eq!(code.matches("$range(").count(), 1, "{code}");
@@ -209,4 +217,43 @@ fn covered_rows_extend_the_encoded_owner_path() {
         .unwrap();
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
+}
+
+#[test]
+fn large_covered_choices_keep_the_enclosing_row_and_path() {
+    let rows = "          for item in [group] key=item:\n            text `${item}`\n".repeat(64);
+    let compiled = contract::compile(&format!(
+        "component App:\n  state shown = true\n  view:\n    column:\n      for group in [1, 2] key=group:\n        if shown:\n{rows}"
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut membership = members::Membership::default();
+    let mut functions = crate::shapes::ViewFunctions::default();
+    let body = members::tree(&plan, None, None, &scope, &mut membership, &mut functions)
+        .unwrap()
+        .join(",");
+    assert_eq!(body.matches("each(").count(), 1);
+    let definitions = functions.take();
+    let each = crate::resource::RUNTIME
+        .lines()
+        .find(|s| s.starts_with("function each("))
+        .unwrap();
+    crate::tests::run_js(&format!(
+        r#"
+{each}
+{definitions}
+const items=[],k="";
+function read(s0){{return [{body}]}}
+if(read(false).length!==2)throw Error("hidden rows");
+const shown=read(true);
+if(shown.length!==130)throw Error("missing rows");
+for(const key of shown){{
+  const path=JSON.parse(key.slice(2));
+  if(path[0][1]!==path.at(-1)[1])throw Error(key);
+}}
+"#
+    ));
 }

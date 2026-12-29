@@ -86,7 +86,14 @@ pub(crate) fn hidden(
         }
     }
     let members = if scoped(plan) && plan.router.is_some() {
-        let rows = members::tree(plan, Some(site), node.arm, scope, &mut membership)?;
+        let rows = members::tree(
+            plan,
+            Some(site),
+            node.arm,
+            scope,
+            &mut membership,
+            &mut census.view_functions,
+        )?;
         Some(format!("[{}]", rows.join(",")))
     } else {
         None
