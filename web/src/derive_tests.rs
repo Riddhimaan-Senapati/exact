@@ -141,6 +141,44 @@ fn a_cached_derive_reads_a_visit_draft_once() {
 }
 
 #[test]
+fn nested_row_derives_receive_their_arguments_without_slicing() {
+    let compiled = contract::compile(
+        r#"component App:
+  state n = 3
+  view:
+    column:
+      for a, i in range(n) key=a:
+        column:
+          for b, j in range(n) key=b:
+            Total(value=a + b + i)
+component Total(value: number):
+  derive result = value > 3 ? value : 0
+  view:
+    text result.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let scope = Scope::at_arm(&plan, plan.derives[1].owner.unwrap());
+    let expr = call(&plan, 1, &scope.with(None, None, false)).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+function read(b,a,j,i) {{
+    const k='row', items=[undefined,b,a], indices=[undefined,j,i];
+    items.slice=indices.slice=()=>{{throw Error('copied frames')}};
+    Object.defineProperty(indices,1,{{get(){{throw Error('unused index')}}}});
+    return {expr};
+}}
+if ([read(1,2,0,1),read(1,2,0,0),read(1,4,0,0),read(2,4,1,0)].join()!=='4,0,5,6') throw Error('stale row');
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
+
+#[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let plain = runtime(false, false, false);
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";

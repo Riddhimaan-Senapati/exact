@@ -86,14 +86,17 @@ impl Scope {
             })
             .collect()
     }
-    /// Component factories bind row arguments by name, including on a routed page.
+    /// A derive or component factory binds its arguments by name. Only the
+    /// surrounding routed view needs to read them from the frame arrays.
     pub(crate) fn uses_route_frames(&self, plan: &Plan) -> bool {
-        self.component_def.is_none() && crate::routes::joined(plan)
+        self.pending_derives.is_none()
+            && self.component_def.is_none()
+            && crate::routes::joined(plan)
     }
     pub(super) fn visible_frames(&self) -> &[Frame] {
         &self.frames[..self.frames.len() - self.shift as usize]
     }
-    pub(super) fn frame(&self, depth: u64) -> Option<&Frame> {
+    pub(crate) fn frame(&self, depth: u64) -> Option<&Frame> {
         self.visible_frames().iter().rev().nth(depth as usize)
     }
 }

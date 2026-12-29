@@ -1,6 +1,5 @@
 //! The declared dependency graph is emitted data, not discovered by executing a derive.
-use crate::control_emission::{optional, select};
-use crate::events::Template;
+use crate::control_emission::select;
 use crate::visit_writes::finite_writes;
 use crate::{expr::Scope, plan::Plan, resource::slots};
 use exact_plan::bytecode::{
@@ -171,8 +170,8 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
             inputs.insert(projected(&ops[at + 1..], value));
         }
     }
-    // A lexical frame is an explicit input, including a row and its index.
-    if !scope.flat {
+    // A cached derive adds its selected arguments at the definition site.
+    if !scope.flat && scope.pending_derives.is_none() {
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
@@ -187,6 +186,7 @@ fn lazy_input(plan: &Plan, id: u32) -> bool {
 
 #[derive(Default)]
 pub(crate) struct BodyChecks {
+    frames: std::cell::OnceCell<Box<[(u64, bool)]>>,
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
 }
@@ -268,6 +268,59 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
     value
 }
 
+// A nested derive passes on the rows its callees read, even in untaken branches.
+// Frame depths in a callee start at its own arm. Count back from the caller's arm.
+fn arguments(plan: &Plan, scope: &Scope, id: u32) -> Result<Vec<String>, String> {
+    let root = &plan.derives[id as usize];
+    if root.owner.is_none() || !crate::routes::joined(plan) {
+        return Ok(scope.values(plan));
+    }
+    let frames = &checks(plan, id).frames;
+    if frames.get().is_none() {
+        let arms = plan.lexical_arms(root.owner);
+        let mut slots = BTreeSet::new();
+        let mut pending = vec![id];
+        let mut seen = BTreeSet::new();
+        while let Some(at) = pending.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let d = &plan.derives[at as usize];
+            let Some(owner) = d.owner else { continue };
+            let shift = arms
+                .iter()
+                .position(|&(_, region)| region == plan.arm(owner).region)
+                .ok_or("missing derive owner")?;
+            for i in instructions(plan.code(d.body)).map(Result::unwrap) {
+                match i.op {
+                    Opcode::LoadDerive => pending.push(i.args[0] as u32),
+                    Opcode::LoadItem | Opcode::LoadBound | Opcode::LoadIndex => {
+                        slots.insert((i.args[0] + shift as u64, i.op == Opcode::LoadIndex));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        frames.set(slots.into_iter().collect()).unwrap();
+    }
+    frames
+        .get()
+        .unwrap()
+        .iter()
+        .map(|&(depth, index)| {
+            if scope.uses_route_frames(plan) {
+                let name = if index { "indices" } else { "items" };
+                Ok(format!("{name}[{}]", depth + u64::from(scope.shift())))
+            } else {
+                let frame = scope.frame(depth).ok_or("missing derive frame")?;
+                (if index { &frame.1 } else { &frame.0 })
+                    .clone()
+                    .ok_or_else(|| "missing derive argument".into())
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -321,18 +374,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             return Ok(format!("d{id}()"));
         }
     }
-    let joined = d.owner.is_some() && crate::routes::joined(plan);
-    let args = if joined {
-        let offset = owner.shift();
-        let slice = optional(offset != 0, || format!(".slice({offset})"));
-        if crate::expr::indexed(plan) {
-            format!("items{slice},indices{slice}")
-        } else {
-            format!("items{slice}")
-        }
-    } else {
-        owner.values(plan).join(",")
-    };
+    let args = arguments(plan, &owner, id)?.join(",");
     if !functions.borrow().contains_key(&id) {
         if let Some(pending) = &scope.pending_derives {
             pending.borrow_mut().push_back(id);
@@ -359,10 +401,11 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         };
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
-        let mut declared = Scope::at_arm(plan, d.owner);
+        let mut declared = Scope::default();
         declared.turns = true;
         declared.shares_fns = true;
         declared.pending_derives = Some(pending.clone());
+        let mut declared = declared.in_arms(plan, d.owner);
         // A cached root can be reached first by either a view or a request.
         declared.page = d.owner.is_none() && !plan.resource_pages.is_empty();
         declared.ordered = string_checks(plan, d.body)
@@ -382,12 +425,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     literal_op(i.op) && !matches!(i.op, List | Record)
                         || matches!(i.op, LoadItem | LoadIndex | Field)
                 });
-        let params = optional(d.owner.is_some(), || {
-            crate::shapes::environment(plan, &declared).join(",")
-        });
+        let args = arguments(plan, &declared, id)?;
+        let params = args.join(",");
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
-        definition.push_if(joined, "const v=items[0];");
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
         } else {
@@ -409,7 +450,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 body = "$input".into();
                 "[$input]".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let mut deps = inputs(plan, d.body, &declared)?;
+                deps.extend(args);
+                crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.
