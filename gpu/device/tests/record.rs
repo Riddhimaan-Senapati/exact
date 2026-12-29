@@ -89,3 +89,96 @@ fn three_workers_record_at_once_and_mixed_passes_keep_the_input_order() {
         ]
     );
 }
+
+#[test]
+fn one_batch_records_on_the_caller() {
+    let caller = std::thread::current().id();
+    for (passes, workers) in [(&[1, 2][..], 1), (&[1][..], 4), (&[][..], 4)] {
+        let frame = record_passes(passes, workers.try_into().unwrap(), |pass, commands| {
+            assert_eq!(std::thread::current().id(), caller);
+            compute(pass, commands);
+        })
+        .unwrap();
+        assert_eq!(frame.commands.len(), 2 * passes.len());
+    }
+}
+
+#[test]
+fn binding_borrows_recorded_commands_and_owned_templates_return_their_storage() {
+    let mut device = Recorder::new(1, Capabilities::default());
+    let frame = record_passes(&[1], 1.try_into().unwrap(), compute).unwrap();
+    let commands = frame.commands.as_ptr();
+    for id in [1, 2] {
+        let mut bound = CommandTemplate::checked(&mut device, &frame, move |device, id, work| {
+            assert_eq!(work.commands.as_ptr(), commands);
+            device.submit(id, work);
+        })
+        .unwrap();
+        bound.replay(SubmissionId(id));
+        assert_eq!(bound.poll()[0].body, ReplyBody::Committed);
+    }
+    let owned = CommandTemplate::checked(&mut device, frame, Recorder::submit).unwrap();
+    let mut work = owned.into_frame();
+    assert_eq!(work.commands.as_ptr(), commands);
+    work.commands
+        .push(Command::Destroy(Kind::Buffer, Handle::new(1, 1)));
+    let refusal = CommandTemplate::checked(&mut device, &work, Recorder::submit)
+        .err()
+        .unwrap();
+    assert_eq!(refusal.command_index, 2);
+}
+
+#[test]
+fn replay_rechecks_once_per_change_and_never_accepts_foreign_state() {
+    let mut state = ReplayState::default();
+    let mut stamp = state.stamp(1);
+    let skipped = || panic!("unchanged or foreign replay must not validate");
+    stamp.check(&state, 1, skipped).unwrap();
+    state.invalidate();
+    for _ in 0..2 {
+        let error = stamp
+            .check(&state, 1, || {
+                Err(Refusal {
+                    command_index: 3,
+                    reason: "invalidated".into(),
+                })
+            })
+            .unwrap_err();
+        assert_eq!(error.command_index, 3);
+    }
+    stamp.check(&state, 1, || Ok(())).unwrap();
+    stamp.check(&state, 1, skipped).unwrap();
+    assert!(stamp.check(&state, 2, skipped).is_err());
+    drop(state);
+    let mut other = ReplayState::default();
+    other.invalidate();
+    assert!(stamp.check(&other, 1, skipped).is_err());
+}
+
+#[test]
+fn detached_recording_preserves_storage_across_interleaved_submissions() {
+    let mut device = Recorder::new(1, Capabilities::default());
+    let frame = record_passes(&[1], 1.try_into().unwrap(), compute).unwrap();
+    let commands = frame.commands.as_ptr();
+    let mut prepared = PreparedCommands::checked(frame, move |d: &mut Recorder, id, work| {
+        assert_eq!(work.commands.as_ptr(), commands);
+        d.submit(id, work);
+    })
+    .unwrap();
+    prepared.replay(&mut device, SubmissionId(1));
+    device.submit(
+        SubmissionId(2),
+        &Frame {
+            commands: vec![],
+            bytes: vec![],
+        },
+    );
+    prepared.replay(&mut device, SubmissionId(3));
+    let commits: Vec<_> = device
+        .poll()
+        .into_iter()
+        .filter_map(|reply| (reply.body == ReplyBody::Committed).then_some(reply.submission.0))
+        .collect();
+    assert_eq!(commits, [1, 2, 3]);
+    assert_eq!(prepared.into_frame().commands.as_ptr(), commands);
+}

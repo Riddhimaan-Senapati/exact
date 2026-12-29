@@ -6,6 +6,46 @@ use super::compiler_work_dir;
 use std::{fs, os::unix::fs::symlink};
 
 #[test]
+fn quit_drains_only_providers_with_rust_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let module = app.join("modules/meter");
+    fs::create_dir_all(module.join("rust")).unwrap();
+    fs::write(module.join("rust/lib.rs"), "").unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"name":"Meter","id":"org.example.meter"},"packages":["local/meter"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"use read from "local/meter"
+component App:
+  mutation answer as shape string
+  action start:
+    send answer = read(label="a")
+  view:
+    button "Read" press=start
+"#,
+    )
+    .unwrap();
+    for streams in [false, true] {
+        let mut declaration = String::from("module:\n  async read(label: string) -> string\n");
+        if streams {
+            declaration.push_str("  stream newest: number latest-value\n");
+        }
+        fs::write(module.join("module.contract"), declaration).unwrap();
+        let compiled = super::compile_presented_app(app, None, false).unwrap();
+        let mut config = super::MacosAppConfig::defaults_for("Meter");
+        let selected = compiled.select(&mut config, true);
+        assert!(selected.archive_plan.app_modules);
+        let links = super::emit_links(&selected).1;
+        assert_eq!(links.contains("func finishMacStreams() {}"), !streams);
+        assert_eq!(links.contains("ExactMacClosingStreams"), streams);
+    }
+}
+
+#[test]
 fn seeded_output_alias_keeps_one_compiler_path() {
     let temp = tempfile::tempdir().unwrap();
     let real = temp.path().join("original");
@@ -190,8 +230,12 @@ fn seeded_workspace_and_popover_readers_match_the_release_archive() {
         ] {
             assert_eq!(links.contains(symbol), source == modal, "{symbol}");
         }
+        assert_eq!(
+            links.contains("func moveMacPopover("),
+            source == modal || source == panel || source == named
+        );
         let flag = args.iter().any(|arg| arg.contains("exact_popover_anchor"));
-        let linked = links.contains("private func macBox(");
+        let linked = links.contains("private func macNamedBox(");
         assert_eq!((flag, linked), (source == named, source == named));
         let scene = read("Scene.h");
         if let Some((before, guarded)) = scene.split_once("#ifdef EXACT_MAC_TYPE_SELECT") {

@@ -474,6 +474,23 @@ impl HostedWorld {
         })
     }
 
+    /// Encode a recovery point between frames without releasing live input
+    /// or advancing the lifecycle clock. A cold mount releases saved holds.
+    pub fn capture(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
+        self.healthy()?;
+        let sim = self.session.save_whole().map_err(session_refusal)?;
+        let queue = self.queue.snapshot()?;
+        let settings = self.session.settings().encode();
+        let record = self.publications.snapshot()?;
+        envelope::write(
+            self.away.unwrap_or(at),
+            self.returning,
+            self.least_origin,
+            self.focused,
+            [&sim, &settings, &queue, &record],
+        )
+    }
+
     fn healthy(&self) -> Result<(), Refusal> {
         if self.detached {
             return Err(refusal("world is detached; mount a new world"));
@@ -801,6 +818,8 @@ impl World<DeviceEvent> for HostedWorld {
         }
         if !self.session.arrived() {
             self.session.advance(0).map_err(session_refusal)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.session.reuse(std::mem::take(out));
             *out = self.session.upload().map_err(session_refusal)?;
             answer.next = Next::Frame;
             return Ok(answer);
@@ -1057,23 +1076,12 @@ impl World<DeviceEvent> for HostedWorld {
     }
 
     fn save(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
-        self.healthy()?;
         if self.last_save.is_some_and(|last| at.0 < last.0) {
             return Err(refusal(
                 "save predates the last capture; retain the newer envelope",
             ));
         }
-        let sim = self.session.save_whole().map_err(session_refusal)?;
-        let queue = self.queue.snapshot()?;
-        let settings = self.session.settings().encode();
-        let record = self.publications.snapshot()?;
-        let bytes = envelope::write(
-            self.away.unwrap_or(at),
-            self.returning,
-            self.least_origin,
-            self.focused,
-            [&sim, &settings, &queue, &record],
-        )?;
+        let bytes = self.capture(at)?;
         self.release()?;
         self.last_save = Some(at);
         Ok(bytes)

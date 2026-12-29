@@ -4,6 +4,13 @@ use exact_plan::Plan;
 use std::fmt::Write;
 use std::path::Path;
 
+/// AppKit may exit as soon as the last session closes. All hooks share one deadline.
+pub const FINISH_MAC_STREAMS: &str = r#"@MainActor func finishMacStreams() {
+  NotificationCenter.default.post(
+    name: Notification.Name("ExactMacClosingStreams"), object: DispatchTime.now() + 1)
+}
+"#;
+
 pub const WORKER: &str = "\
 bool exact_mac_calls_transfer(void *, void *);\n\
 void *exact_ibex_local_bridge_create(void);\n\
@@ -196,8 +203,11 @@ pub(in crate::build) fn adapter(
                 input(schema, &op.args)
             ),
         };
-        let activation = if op.requires_user_activation {
+        let guard = if op.requires_user_activation {
             r#"    guard context.userActivation && context.foreground else { throw ModuleCallError.presentationRefused }
+"#
+        } else if op.requires_foreground {
+            r#"    guard context.foreground else { throw ModuleCallError.declaredRefusal(reason: "\(name) requires a foreground app") }
 "#
         } else {
             ""
@@ -205,7 +215,7 @@ pub(in crate::build) fn adapter(
         writeln!(
             out,
             r#"  case {name:?}:
-{activation}    let args = {decode}
+{guard}    let args = {decode}
     try args.validate()
     let call: (CallContext, {arg}) async throws -> {result} = provider.{method}(context:args:)"#
         )

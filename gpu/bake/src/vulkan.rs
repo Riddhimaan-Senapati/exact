@@ -14,24 +14,41 @@ use std::{
     process::{Command, Stdio},
 };
 
+/// The oldest SPIRV-Tools that a build takes, and the one that the checks of this repository use.
+/// An older `spirv-val` can accept an invalid module, such as one whose vector constant has a
+/// constituent of another type.
+pub(crate) const OLDEST: (u32, u32) = (2025, 1);
+
+/// Reads the version from a line such as `SPIRV-Tools v2025.1 v2025.1.rc1-0-gabc`.
+pub(crate) fn version(line: &[u8]) -> Option<(u32, u32)> {
+    let line = std::str::from_utf8(line).ok()?;
+    let (year, rest) = line.strip_prefix("SPIRV-Tools v")?.split_once('.')?;
+    let number = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    Some((year.parse().ok()?, number.parse().ok()?))
+}
+
 pub struct SpirvValidator(PathBuf);
 
 impl SpirvValidator {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
+        let (year, number) = OLDEST;
+        let fix = format!(
+            "fix: install SPIRV-Tools {year}.{number} or later, on a Mac with `brew install spirv-tools`, and put its spirv-val on the PATH or its path in EXACT_SPIRV_VAL"
+        );
         let result = Command::new(path)
             .arg("--version")
             .output()
-            .map_err(|err| {
-                format!("cannot run spirv-val: {err}; fix: install the pinned SPIRV-Tools 2025.1")
-            })?;
-        if !result.status.success() || !result.stdout.starts_with(b"SPIRV-Tools v2025.1 ") {
-            return Err("SPIR-V validator version mismatch; fix: use SPIRV-Tools 2025.1".into());
+            .map_err(|err| format!("cannot run spirv-val: {err}; {fix}"))?;
+        if !result.status.success() || version(&result.stdout) < Some(OLDEST) {
+            let line = String::from_utf8_lossy(&result.stdout);
+            let found = line.lines().next().unwrap_or("no version");
+            return Err(format!("SPIR-V validator version mismatch, {found}; {fix}"));
         }
         Ok(Self(path.into()))
     }
 
-    /// Validates one compiled SPIR-V module against Vulkan 1.1 with the pinned validator.
+    /// Validates one compiled SPIR-V module against Vulkan 1.1 with this validator.
     pub fn validate_module(&self, words: &[u32]) -> Result<(), String> {
         let mut child = Command::new(&self.0)
             .args(["--target-env", "vulkan1.1", "-"])
@@ -127,11 +144,13 @@ pub(crate) fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String
                     BindingInfo {
                         descriptor_set: b.group,
                         binding: b.binding,
-                        binding_array_size: matches!(
-                            shader.module.types[v.ty].inner,
-                            naga::TypeInner::BindingArray { .. }
-                        )
-                        .then_some(4),
+                        binding_array_size: match shader.module.types[v.ty].inner {
+                            naga::TypeInner::BindingArray {
+                                size: naga::ArraySize::Constant(n),
+                                ..
+                            } => Some(n.get()),
+                            _ => None,
+                        },
                         external_texture: false,
                     },
                 ))
@@ -253,6 +272,55 @@ mod tests {
         );
     }
 
+    const ATOMIC_DEPTH: &str = "
+        @group(0) @binding(0) var depth: texture_storage_2d<r32uint,atomic>;
+        @group(0) @binding(1) var<storage,read_write> result: array<u32>;
+        @compute @workgroup_size(1) fn clear() {
+            textureStore(depth, vec2i(0), vec4u(0xffffffffu));
+        }
+        @compute @workgroup_size(1) fn reduce(@builtin(global_invocation_id) id: vec3u) {
+            textureAtomicMin(depth, vec2i(0), 8u - id.x);
+        }
+        @compute @workgroup_size(1) fn resolve() {
+            result[0] = textureLoad(depth, vec2i(0)).x;
+        }";
+
+    #[test]
+    fn fragment_cannot_load_an_atomic_storage_image() {
+        let wgsl = "
+        @group(0) @binding(0) var depth: texture_storage_2d<r32uint,atomic>;
+        @fragment fn read() -> @location(0) u32 {
+            return textureLoad(depth, vec2i(0)).x;
+        }";
+        let Err(reason) = Shader::parse(wgsl) else {
+            panic!("accepted atomic fragment binding")
+        };
+        assert!(reason.contains("compute"), "{reason}");
+    }
+
+    #[test]
+    fn atomic_depth_image() {
+        let artifact = visibility_modules(Shader::parse(ATOMIC_DEPTH).unwrap());
+        assert!(crate::translate_metal(ATOMIC_DEPTH, &[]).is_err());
+        assert!(artifact.modules[1].contains(&(7 << 16 | spirv::Op::AtomicUMin as u32)));
+        let bytes =
+            exact_gpu_manifest::encode_vulkan_manifest(std::slice::from_ref(&artifact)).unwrap();
+        assert_eq!(
+            exact_gpu_manifest::decode_vulkan_manifest(&bytes).unwrap(),
+            std::slice::from_ref(&artifact)
+        );
+        for entry in &artifact.reflection.entries {
+            assert_eq!(
+                entry.bindings[0].kind,
+                exact_gpu_device::BindingKind::StorageTextureAtomicR32Uint
+            );
+        }
+        let mut forged = artifact;
+        forged.reflection.entries[0].bindings[0].kind =
+            exact_gpu_device::BindingKind::StorageTextureWriteR32Uint;
+        assert!(forged.verify().is_err());
+    }
+
     #[test]
     fn visibility_image_atomic64() {
         let shader = Shader::parse(
@@ -283,6 +351,7 @@ mod tests {
     #[ignore = "requires the pinned SPIR-V validator"]
     fn vulkan_bake_passes_the_pinned_validator() {
         let validator = pinned_validator();
+        bake_vulkan(ATOMIC_DEPTH, &[], &validator).unwrap();
         bake_vulkan(SUBGROUP, &[&[]], &validator).unwrap();
         let artifact = bake_vulkan(SHADER, &[&[]], &validator).unwrap();
         assert_eq!(artifact.modules[0][1], 0x0001_0300);

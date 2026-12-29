@@ -1079,6 +1079,7 @@ fn core_and_origin_archives_run_the_wrapper_snapshot() {
         (
             false,
             crate::selection::OriginArchive {
+                widget_values: false,
                 markdown_runs: false,
                 list_pins: false,
                 list_selection: false,
@@ -1094,7 +1095,9 @@ fn core_and_origin_archives_run_the_wrapper_snapshot() {
                 text_language: false,
                 box_edges: false,
                 scroll_clip: false,
+                scroll_zoom: false,
                 inset_clip: false,
+                button_subtitles: false,
                 text_size_limit: false,
                 conditional_pan: false,
                 slider_limits: false,

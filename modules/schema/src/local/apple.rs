@@ -119,11 +119,7 @@ pub(super) fn check_provider_requirements(
                 .into(),
         );
     }
-    for (capability, base) in [
-        (RECORDING, Some("geolocation")),
-        (CALLS, Some("media.microphone")),
-        (LAUNCH, None),
-    ] {
+    for (capability, base) in [(RECORDING, "geolocation"), (CALLS, "media.microphone")] {
         if !requires(capability) {
             continue;
         }
@@ -139,11 +135,17 @@ pub(super) fn check_provider_requirements(
                 target.as_str()
             ));
         }
-        if let Some(base) = base.filter(|base| !requires(base)) {
+        if !requires(base) {
             return Err(format!(
                 "Declare requires {base} alongside requires {capability} in module.contract."
             ));
         }
+    }
+    if requires(LAUNCH) && !matches!(target, Target::Ios | Target::Macos | Target::Android) {
+        return Err(format!(
+            "{LAUNCH} requires iOS, macOS or Android. On {}, select a module without {LAUNCH}.",
+            target.as_str()
+        ));
     }
     if requires(SPOTLIGHT) && !matches!(target, Target::Ios | Target::Macos) {
         return Err(format!(
@@ -795,7 +797,8 @@ pub fn apple_provider(
             .ok_or_else(|| format!("No browser provider for {}", target.as_str()))?;
         let sources = paths.iter().map(|path| folder.join(path)).collect();
         (schema, folder, sources)
-    } else if let package @ (background::PACKAGE_ID
+    } else if let package @ (app_icon::PACKAGE_ID
+    | background::PACKAGE_ID
     | clipboard::PACKAGE_ID
     | contacts::PACKAGE_ID
     | device::PACKAGE_ID
@@ -812,6 +815,7 @@ pub fn apple_provider(
     | photos::PACKAGE_ID) = provider_interface(id)
     {
         let schema = match package {
+            app_icon::PACKAGE_ID => app_icon_provider(plan, id),
             background::PACKAGE_ID => background_provider(plan, id, background_schema()),
             clipboard::PACKAGE_ID => clipboard_provider(plan, id, clipboard_schema(), target),
             contacts::PACKAGE_ID => contacts_provider(plan, id, contacts_schema()),
@@ -850,10 +854,10 @@ pub fn apple_provider(
             sources.extend(paths.iter().map(|path| folder.join(path)));
         }
         (schema, folder, sources.into_iter().collect())
-    } else if target == Target::Ios && id == SCANNER_PROVIDER {
+    } else if matches!(target, Target::Ios | Target::Macos) && id == SCANNER_PROVIDER {
         let schema = scanner::linked(plan)?;
         let folder = root.join("modules/packages/barcode-scanner");
-        let sources = scanner::sources(&schema);
+        let sources = scanner::sources(&schema, target);
         let sources = sources.into_iter().map(|name| folder.join(name)).collect();
         (schema, folder, sources)
     } else if matches!(target, Target::Ios | Target::Macos)

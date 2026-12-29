@@ -287,6 +287,39 @@ component App:
 
 #[cfg(exact_host_appkit)] // The portable host admits no `toggle`.
 #[test]
+fn scrolling_popover_receives_its_close_toggle() {
+    use exact_engine_api::{Engine, Event, Verdict};
+    use exact_scene::{NativeEvent, Target};
+    let mut host = presented(
+        r#"component App:
+  state label = "open"
+  action changed(e: ToggleEvent):
+    label = e.newState
+  view:
+    column:
+      text label testId="label"
+      scroll height=100 popover="auto" id="panel" testId="panel" toggle=changed:
+        text "Options"
+"#,
+    );
+    let panel = host.node("panel");
+    let generation = host.scene.item(panel).unwrap().node.generation;
+    let event = Event::Native {
+        target: Target::new(host.scene.header.revision, panel, generation),
+        kind: NativeEvent::Toggle,
+        value: "open,closed".into(),
+        request: 0,
+    };
+    assert_eq!(host.engine.post(event), Verdict::Queued);
+    assert_eq!(host.engine.run(), Verdict::Accepted);
+    host.apply(&Op::Present);
+    let id = host.node("label");
+    let label = host.scene.row::<exact_scene::Text>(id);
+    assert_eq!(label.unwrap().1, "closed");
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
 fn a_header_search_reports_its_state_and_closes_by_id() {
     use exact_engine_api::{DialogAction, DialogCommands, Engine, Event, Verdict};
     use exact_scene::{NativeEvent, Target};
@@ -464,6 +497,7 @@ fn a_press_guard_is_complete_when_bars_are_built() {
         let nav = projection.nav.as_mut().unwrap();
         let deferred = nav
             .publish(
+                engine.session.as_ref().unwrap().core(),
                 &engine.session.as_ref().unwrap().reader(),
                 &engine.view.numbers,
                 sides,
@@ -529,16 +563,26 @@ component App:
         column navigationKey=`${e.id}`:
           header:
             h2 "Review"
-            button "12 of 40" testId="count" press=play -exact-bar-axis="horizontal-only"
+            button "12 of 40" testId="count" press=play toolbarPlacement="pinned-trailing" -exact-bar-axis="horizontal-only" -exact-visibility-priority=(reset ? "standard" : "high")
+            button "Archive" testId="archive" disabled=true toolbarPlacement="overflow" press=play
           row role="toolbar" toolbarPlacement="bottom":
-            button "Play" testId="play" press=play -exact-bar-axis=(reset ? "automatic" : "vertical-preferred")
+            button "Play" testId="play" press=play -exact-bar-axis=(reset ? "automatic" : "vertical-preferred") -exact-visibility-priority="low"
 "#,
     );
+    let archive = host.node("archive");
+    let flags = host.scene.row::<ChromeItem>(archive).unwrap().0.flags;
+    assert_eq!((flags >> 23 & 3, flags & 2), (2, 2));
     let count = host.node("count");
+    assert_eq!(
+        host.scene.row::<ChromeItem>(count).unwrap().0.flags >> 23 & 3,
+        1
+    );
     let play = host.node("play");
     for expected in [2, 0, 2] {
         let axis = |id| (host.scene.row::<ChromeItem>(id).unwrap().0.flags >> 18) & 3;
         assert_eq!((axis(count), axis(play)), (1, expected));
+        let priority = |id| (host.scene.row::<ChromeItem>(id).unwrap().0.flags >> 21) & 3;
+        assert_eq!((priority(count), priority(play)), (expected, 1));
         assert!(host.apply(&Op::Press("play")).contains("Accepted"));
         host.apply(&Op::Present);
     }

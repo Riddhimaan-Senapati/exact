@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { publishedPage, scriptIn, webPublisher, withBrowserApp, withDelayedWebModule, withWebModule } from './support/browser.mjs';
+import { publishedPage, scriptIn, until, webPublisher, withBrowserApp, withDelayedWebModule, withWebModule } from './support/browser.mjs';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 
 test('an image-only page renders one error for a missing image after a live mount', async () => {
@@ -1375,3 +1375,238 @@ component App:
     expect(await page.locator('canvas').count()).toBe(0);
   });
 }, 30000);
+
+test('trusted sources resend only the granted file slice across redirects and a reload', async () => {
+  await withBrowserApp('upload', async (app, browser) => {
+    const site = join(app, 'site');
+    writeFileSync(join(app, 'app.json'), JSON.stringify({
+      app: { id: 'org.exact.fixture.upload', name: 'Upload' }, modules: ['app-sources'],
+    }));
+    writeFileSync(join(app, 'app.contract'), `component App:
+  resource answer = upload() as shape string
+  view:
+    text answer testId="answer"
+`);
+    writeFileSync(join(app, 'app.ts'), `
+import { fetch } from 'exact:http'
+export const grants = "net.fetch self\\nfs.read app:/data/clip"
+export async function upload() {
+  const fs = import.meta.storage.fs
+  const path = 'app:/data/clip'
+  const first = !(await fs.readdir(fs.directories.data)).includes('clip')
+  if (first) {
+    await fs.writeFile(path, new File(['abcdef'], 'clip', {type:'video/mp4'}))
+    await fs.writeFile(path + '2', new Uint8Array([1]))
+  }
+  const part = {path, start: 1, end: 4}
+  const pending = fetch('/part', {method: 'PUT', exactBodyFrom: part})
+  part.start = 0
+  const reply = await pending
+  if (first) return String(reply.status)
+  await fetch('/tail', {method:'PUT', exactBodyFrom:{path, start:4}})
+  await fetch('/whole', {method:'PUT', exactBodyFrom:path})
+  await fs.writeFile(path, new Uint8Array([1,2]))
+  for (const [method, exactBodyFrom, reason] of [
+    ['PUT', part, 'has 2 bytes'], ['PUT', path + '2', 'fs.read'],
+    ['PUT', {path, start:0.5}, 'whole number'], ['PUT', {path, start:2, end:1}, 'exactBodyFrom'],
+    ['GET', path, 'GET'], ['HEAD', path, 'HEAD']
+  ] as const) {
+    try { await fetch('/bad', {method, exactBodyFrom}); return 'sent' }
+    catch (e) { if (!String(e).includes(reason)) return String(e) }
+  }
+  return String(reply.status)
+}`);
+    const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site]);
+    expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
+    const received = [];
+    let tries = 0;
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (request.method === 'GET' && path !== '/bad') {
+          return new Response(Bun.file(join(site, path === '/' ? 'index.html' : path)));
+        }
+        received.push([path, await request.text(), request.headers.get('content-length'), request.headers.get('content-type')]);
+        if (path === '/part') return new Response(null, {status: ++tries === 1 ? 307 : 308, headers: {location: '/sink'}});
+        return new Response(null, {status: tries === 1 ? 503 : 200});
+      },
+    });
+    try {
+      const page = await browser.newPage();
+      await page.goto(server.url.href);
+      await page.getByTestId('answer').filter({hasText: '503'}).waitFor();
+      await page.reload();
+      await page.getByTestId('answer').filter({hasText: '200'}).waitFor();
+      expect(received).toEqual([
+        ['/part', 'bcd', '3', null], ['/sink', 'bcd', '3', null],
+        ['/part', 'bcd', '3', null], ['/sink', 'bcd', '3', null],
+        ['/tail', 'ef', '2', null], ['/whole', 'abcdef', '6', null],
+      ]);
+    } finally {
+      server.stop(true);
+    }
+  });
+}, 30000);
+
+const support = name => readFileSync(new URL('./support/' + name + '.contract', import.meta.url), 'utf8');
+
+async function openReadingRoom(app, browser, source, measured, settings = {}) {
+  const manifest = {
+    ...settings,
+    app: {id: 'dev.example.placements', name: 'Reading desk'},
+    modules: ['app-sources'],
+    web_routes: {client_shell: true, ...(measured ? {report_visible_visits: true} : {})},
+  };
+  const seat = {id: "front-desk", interactive: true, width: 17};
+  const provider = measured ? '' : `
+    const seat = ${JSON.stringify(seat)};
+    globalThis.exact.surfaceRecord("exact.navigation", JSON.stringify({entries: [seat]}));`;
+  mkdirSync(join(app, 'modules/web'), {recursive: true});
+  writeFileSync(join(app, 'modules/web/index.mjs'), 'export function implementation() {' + provider + 'return {}}');
+  writeFileSync(join(app, 'app.json'), JSON.stringify(manifest));
+  writeFileSync(join(app, 'app.contract'), source);
+  const page = await publishedPage(app, join(app, 'site'), browser);
+  const check = (panes, supplied = 'front-desk:true:17') => until(() => page.evaluate(({panes, measured, supplied}) => {
+    const get = id => document.querySelector('[data-testid="' + id + '"]');
+    const entries = [];
+    for (const [name, interactive] of Object.entries(panes)) {
+      const id = get(name + '-visit')?.textContent, width = get(name + '-pane')?.getBoundingClientRect().width;
+      if (!id || !width) return false;
+      entries.push([id, interactive, width].join(':'));
+    }
+    return get('allocations')?.textContent === (measured ? entries.join(',') : supplied);
+  }, {panes, measured, supplied}), (measured ? 'pane measurements' : 'host-supplied seat') + ' at ' + JSON.stringify(panes));
+  return {page, check, seat};
+}
+
+for (const measured of [false, true]) {
+  const title = measured ? 'the navigation record lists visible visits at their current widths' :
+    'a host keeps its navigation record when browser measurements are off';
+  test(title, () => withBrowserApp('placements', async (app, browser) => {
+    const {page, check, seat} = await openReadingRoom(app, browser, support('route-allocations'), measured);
+    const resize = width => page.setViewportSize({width, height: 700});
+    await resize(393);
+    await check({home: true});
+    const supply = json => page.evaluate(json => globalThis.exact.surfaceRecord('exact.navigation', json), json);
+    await supply(null);
+    await check({home: true}, '');
+    await supply(JSON.stringify({entries: [seat]}));
+    await check({home: true});
+    const root = page.getByTestId('reading-pane');
+    for (const pixels of [1, 0, -1, 0, 1]) {
+      const height = await root.evaluate((root, pixels) => new Promise(resolve => {
+        const pane = root.querySelector('[data-testid="home-pane"]');
+        root.scrollTop = pane.offsetHeight - pixels;
+        const sample = new IntersectionObserver(([entry]) => {
+          sample.disconnect();
+          resolve(entry.intersectionRect.height);
+        });
+        sample.observe(pane);
+      }), pixels);
+      expect(height).toBe(Math.max(0, pixels));
+      await check(pixels > 0 ? {home: true} : {});
+    }
+    await root.evaluate(root => { root.scrollTop = 0; });
+    await page.getByTestId('open-detail').click();
+    await check({detail: true});
+    await resize(1220);
+    const ask = async (button, panes) => {
+      await page.getByTestId(button).click();
+      const dialog = page.getByRole('dialog', {name: 'Remove this bookmark?'});
+      await dialog.waitFor({state: 'visible'});
+      await check(panes);
+      await dialog.getByRole('button', {name: 'Keep bookmark'}).click();
+      await dialog.waitFor({state: 'hidden'});
+    };
+    await check({home: true, detail: true});
+    await ask('ask-in-detail', {home: false, detail: false});
+    await check({home: true, detail: true});
+    await resize(393);
+    await check({detail: true});
+    await page.getByTestId('open-sheet').click();
+    await check({detail: false, sheet: true});
+    await ask('ask-in-sheet', {detail: false, sheet: false});
+    await check({detail: false, sheet: true});
+    await page.getByTestId('open-reader').click();
+    await check({reader: true});
+    await page.getByTestId('close-reader').click();
+    await check({detail: false, sheet: true});
+    await page.getByRole('button', {name: 'Close'}).click();
+    await check({detail: true});
+    await page.getByTestId('go-back').click();
+    await check({home: true});
+  }), 30000);
+}
+
+test('a chapter keeps its visit ID and its settings dialog can take a click', () =>
+  withBrowserApp('chapter-settings', async (app, browser) => {
+    const {page, check} = await openReadingRoom(app, browser, support('chapter-settings'), true);
+    await check({home: true});
+    await page.getByRole('button', {name: 'Settings'}).click();
+    await check({home: false, sheet: true});
+
+    // The native modal can receive clicks even though an ancestor is inert.
+    const [x, y, hit] = await page.getByTestId('close-sheet').evaluate(button => {
+      const rect = button.getBoundingClientRect(), x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return [x, y, button.contains(document.elementFromPoint(x, y))];
+    });
+    expect(hit).toBe(true);
+    await page.mouse.click(x, y);
+    await page.getByTestId('sheet-pane').waitFor({state: 'hidden'});
+    await check({home: true});
+  }), 30000);
+
+test('a pane reports its visit whatever its key is, and a hidden or removed pane is left out', () =>
+  withBrowserApp('pane-keys', async (app, browser) => {
+    const {page, check} = await openReadingRoom(app, browser, support('pane-keys'), true,
+      {web_mounted_references: true});
+    await check({home: true});
+    await page.evaluate(() => {
+      globalThis.detachedPanes = 0;
+      const observe = IntersectionObserver.prototype.observe;
+      IntersectionObserver.prototype.observe = function (node) {
+        if (!node.isConnected) globalThis.detachedPanes++;
+        observe.call(this, node);
+      };
+    });
+    const turns = async (visibility, panes) => {
+      await until(() => page.getByTestId('home-pane').evaluate(
+        (pane, visibility) => getComputedStyle(pane).visibility === visibility, visibility), visibility + ' pane');
+      await check(panes);
+    };
+    await page.getByTestId('fold').click();
+    await turns('hidden', {});
+    await page.getByTestId('fold').click();
+    await turns('visible', {home: true});
+    await page.setViewportSize({width: 480, height: 700});
+    await turns('hidden', {});
+    await page.setViewportSize({width: 1000, height: 700});
+    await turns('visible', {home: true});
+    await page.getByTestId('tab-library').click();
+    await check({library: true});
+    await page.getByTestId('tab-home').click();
+    await check({home: true});
+    await page.getByTestId('open-detail').click();
+    await check({detail: true});
+    await page.getByTestId('open-sheet').click();
+    await check({detail: false, sheet: true});
+    expect(await page.evaluate(() => globalThis.detachedPanes)).toBe(0);
+  }), 30000);
+
+for (const split of [false, true]) {
+  test('pages in an outlet report their visits ' + (split ? 'beside each other in a split' : 'without a split'), () =>
+    withBrowserApp('outlet-panes', async (app, browser) => {
+      const source = support('outlet-panes');
+      const {page} = await openReadingRoom(app, browser,
+        split ? source : source.replace(/ split Home .*:/, ' Home:'), true);
+      const reports = panes => until(async () =>
+        await page.getByTestId('allocations').textContent() === panes, panes);
+      await page.setViewportSize({width: 1000, height: 700});
+      await reports(split ? '0:true:240' : '0:true:1000');
+      await page.getByTestId('open-detail').click();
+      await reports(split ? '0:true:240,1:true:760' : '1:true:1000');
+      await page.setViewportSize({width: 500, height: 700});
+      await reports('1:true:500');
+    }), 30000);
+}

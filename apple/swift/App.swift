@@ -62,14 +62,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private func activityLocation(_ activity: NSUserActivity) -> String? {
     if let raw = activity.userInfo?["exactUrl"] as? String, !raw.isEmpty { return raw }
-    guard let web = activity.webpageURL,
-      let parts = URLComponents(url: web, resolvingAgainstBaseURL: true)
-    else { return nil }
-    var path = parts.percentEncodedPath
-    if path.isEmpty { path = "/" }
-    if let query = parts.percentEncodedQuery, !query.isEmpty { path += "?\(query)" }
-    if let fragment = parts.percentEncodedFragment, !fragment.isEmpty { path += "#\(fragment)" }
-    return path
+    // The engine reads a web address by the web's rule only while it has its scheme.
+    return activity.webpageURL?.absoluteString
   }
   // A launch by URL carries it here, never to scene(_:openURLContexts:).
   func scene(
@@ -149,11 +143,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     guard let screen = window?.rootViewController as? ScreenController else { return }
     refreshWallClock(screen)
     screen.sessions.forEach { $0.syncWindowAuthFence() }
+    resumeRestoration(screen, scene)
     observeLaunchForeground(screen)
     receiveSharedText(screen, foreground: true)
     askForMicrophone(screen)
   }
   func sceneDidDisconnect(_ scene: UIScene) {
+    suspendRestoration(window?.rootViewController as? ScreenController)
     (window?.rootViewController as? ScreenController)?.sessions.forEach { $0.dispose() }
   }
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
@@ -603,6 +599,8 @@ private func observedKeyboardOverlap<V: UIView>(_: V) -> CGRect? { nil }
 @inline(__always) private func sceneLocation<T: UIViewController>(
   _ controller: T, _ raw: String, _ entries: @autoclosure () -> Int
 ) -> String? { raw }
+@MainActor private func resumeRestoration(_: some UIViewController, _: UIScene) {}
+@MainActor private func suspendRestoration<T: UIViewController>(_: T?) {}
 private func supportsWindowRestoration(_: some UIViewController) -> Bool { false }
 
 @inline(__always) private func freshWindowLocation<T: UIViewController>(_: T) -> String {

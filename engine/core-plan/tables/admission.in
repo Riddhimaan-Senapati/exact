@@ -44,6 +44,7 @@ admission! {
         KeepMounted,
         NavigationInitialDetent,
         NavigationHistory,
+        ConfirmLeave,
         TypeSelect,
         // Only the Apple hosts turn them off.
         WritingSuggestions,
@@ -354,6 +355,7 @@ admission! {
         ("table.route_inspectors", Metadata),
         ("table.route_sheet_sizes", Metadata),
         ("table.route_results", Metadata),
+        ("table.route_sheet_placements", Metadata),
         ("table.route_form_widths", Metadata),
         ("table.route_sheet_options", Metadata),
         ("table.visit_inputs", Metadata),

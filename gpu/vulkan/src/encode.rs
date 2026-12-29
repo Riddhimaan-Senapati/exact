@@ -42,6 +42,7 @@ impl<'a> Recording<'a> {
     pub fn run(
         &mut self,
         encoder: &ffi::Encoder,
+        work: &Work,
         frame: &Frame,
         r: &Resources<'_>,
         belt: &mut Belt,
@@ -55,6 +56,24 @@ impl<'a> Recording<'a> {
         count: &mut Counters,
     ) -> Result<(), (u32, ffi::Error)> {
         use Command::*;
+        if let Work::BufferPages {
+            index, clear, word, ..
+        } = work
+        {
+            let buffer = r.buffer(*index);
+            for bytes in clear {
+                self.access
+                    .buffer(*index, buffer, bytes.clone(), TRANSFER_WRITE, true);
+            }
+            self.access.flush(encoder, count);
+            for bytes in clear {
+                encoder.fill_buffer(buffer, bytes.clone(), *word);
+            }
+        }
+        if let Work::Atlas { clear, .. } = work {
+            self.clear_atlas_tiles(encoder, r, belt, clear, count)
+                .map_err(|e| (0, e))?;
+        }
         let mut i = 0;
         while let Some(c) = frame.commands.get(i) {
             let fail = |e: ffi::Error| (i as u32, e);
@@ -64,7 +83,11 @@ impl<'a> Recording<'a> {
                     self.access
                         .buffer(h.index, buffer, 0..buffer.size, TRANSFER_WRITE, true);
                     self.access.flush(encoder, count);
-                    encoder.zero_buffer(buffer);
+                    let word = match work {
+                        Work::InitializeAtlas(word) => *word,
+                        _ => 0,
+                    };
+                    encoder.fill_buffer(buffer, 0..buffer.size, word);
                 }
                 CreateTexture(h, _) | CreateMipTexture(h, ..) => {
                     let texture = r.texture(h.index);
@@ -77,10 +100,16 @@ impl<'a> Recording<'a> {
                         }
                         self.access.initialize_image(h.index, texture);
                         self.access.flush(encoder, count);
-                        if texture.desc.format.is_compressed() {
+                        if let Work::InitializeAtlas(word) = work {
+                            let clear =
+                                sparse::ImageClear::dense(h.index, texture.desc.size, *word);
+                            self.write_atlas_tiles(encoder, texture, belt, &clear, count)
+                                .map_err(fail)?;
+                        } else if texture.desc.format.is_compressed() {
                             self.zero_compressed_image(encoder, texture, belt, count)
                                 .map_err(fail)?;
-                        } else {
+                        } else if texture.raw.allocated().pages.is_none() {
+                            // A new sparse image has no bound pages to initialize.
                             encoder.zero_image(
                                 texture.raw.allocated(),
                                 texture.range(0, texture.levels, 0, texture.desc.array_layers()),
@@ -537,6 +566,63 @@ impl<'a> Recording<'a> {
         Ok(())
     }
 
+    /// All new pages share one subresource transition and one upload span.
+    fn clear_atlas_tiles(
+        &mut self,
+        encoder: &ffi::Encoder,
+        r: &Resources<'_>,
+        belt: &mut Belt,
+        clear: &sparse::ImageClear,
+        count: &mut Counters,
+    ) -> Result<(), ffi::Error> {
+        if clear.regions.is_empty() {
+            return Ok(());
+        }
+        let id = clear.texture;
+        let texture = r.texture(id);
+        let range = texture.range(0, 1, 0, 1);
+        self.access.define(encoder, count, id, texture, range);
+        self.access.image(
+            id,
+            texture,
+            range,
+            Layout::TRANSFER_DST_OPTIMAL,
+            TRANSFER_WRITE,
+            true,
+        );
+        self.access.flush(encoder, count);
+        self.write_atlas_tiles(encoder, texture, belt, clear, count)
+    }
+
+    fn write_atlas_tiles(
+        &mut self,
+        encoder: &ffi::Encoder,
+        texture: &resources::Texture,
+        belt: &mut Belt,
+        clear: &sparse::ImageClear,
+        count: &mut Counters,
+    ) -> Result<(), ffi::Error> {
+        let span = self
+            .transfers
+            .reserve(&encoder.cx, belt, clear.bytes, 4, count)?;
+        let bytes = self.transfers.write(span);
+        if clear.word == 0 {
+            // The final D16 tile can end on a half word.
+            bytes.fill(0);
+        } else {
+            bytes.as_chunks_mut().0.fill(clear.word.to_le_bytes());
+        }
+        self.transfers.prepare(span, encoder, count);
+        for area in &clear.regions {
+            encoder.write_image(
+                self.transfers.buffer(span),
+                texture.raw.allocated(),
+                copy(texture, span.offset, area, 0, 0),
+            );
+        }
+        Ok(())
+    }
+
     /// Initializes every mip level and array layer of a block-compressed texture
     /// using valid block-buffer copies instead of `vkCmdClearColorImage`, which
     /// Vulkan forbids for compressed formats (LLP 1226.001 D1).
@@ -719,7 +805,23 @@ fn copy(
 pub(super) enum Work {
     None,
     Surfaces,
-    NativePresent { tail: usize },
+    NativePresent {
+        tail: usize,
+    },
+    InitializeAtlas(u32),
+    /// A slot reserved before the sparse binding was submitted.
+    Atlas {
+        serial: u64,
+        wait: Option<vk::Semaphore>,
+        clear: sparse::ImageClear,
+    },
+    BufferPages {
+        serial: u64,
+        wait: Option<vk::Semaphore>,
+        index: u32,
+        word: u32,
+        clear: Vec<std::ops::Range<u64>>,
+    },
     Commands,
 }
 
@@ -727,7 +829,10 @@ impl Work {
     pub(super) fn records_after_skipped_acquires(&self, frame: &Frame) -> bool {
         match *self {
             Self::NativePresent { tail } => frame.commands[tail..].iter().any(records_commands),
-            Self::Commands => true,
+            Self::Atlas { .. }
+            | Self::BufferPages { .. }
+            | Self::InitializeAtlas(_)
+            | Self::Commands => true,
             Self::Surfaces | Self::None => false,
         }
     }

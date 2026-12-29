@@ -770,6 +770,7 @@ component App:
               button press=save popovertarget=`card-${e.id}` popovertargetaction="hide":
                 image "symbol:heart"
                 text "Save"
+                text "Personal"
               button popovertarget=`inner-${e.id}` testId="opener":
                 text "Collections"
               column id=`inner-${e.id}` popover="auto" role="menu" testId="inner":
@@ -1004,7 +1005,8 @@ fn check_ios_refuses_url_opens_the_build_cannot_run() {
     let canvas = keys(check_ios_plan(&canvas, &drawers, false, false).unwrap_err());
     assert!(canvas.iter().any(|k| k == "command.openURL"), "{canvas:?}");
     let (dir, reply) = compile_ios_plan(&source("openURL(\"https://example.com/\", \"status\")"));
-    let reply = keys(check_ios_plan(&reply, dir.path(), false, false).unwrap_err());
+    check_ios_plan(&reply, dir.path(), false, false).unwrap();
+    let reply = keys(check_ios_plan(&reply, dir.path(), true, false).unwrap_err());
     assert!(
         reply.iter().any(|k| k == "command.openURL.reply"),
         "{reply:?}"
@@ -1412,7 +1414,7 @@ fn canvas_refuses_local_size_classes_by_name() {
     let drawers = crate::root().join("apple/tool/tests/canvas/resident");
     for field in ["horizontalSizeClass", "verticalSizeClass"] {
         let plan = contract::compile(&format!(
-            r#"type Box = {{ {field}: string? }}
+            r#"type Box = {{ {field}: string?, tabAccessoryEnvironment: string? }}
 component App
   resource card = exactGeometry("card") as shape Box
   view
@@ -1423,12 +1425,14 @@ component App
         ))
         .unwrap();
         let errors = admit_ios_plan(&plan, &drawers, false).unwrap_err();
-        assert!(
-            errors.iter().any(|e| e.message.contains(field)),
-            "{errors:?}"
-        );
-        for resident in [false, true] {
-            assert!(canvas_hosts(&plan, resident).any(|message| message.contains(field)));
+        for field in [field, "tabAccessoryEnvironment"] {
+            assert!(
+                errors.iter().any(|e| e.message.contains(field)),
+                "{errors:?}"
+            );
+            for resident in [false, true] {
+                assert!(canvas_hosts(&plan, resident).any(|message| message.contains(field)));
+            }
         }
     }
 }

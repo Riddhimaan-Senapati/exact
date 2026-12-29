@@ -393,6 +393,12 @@ component App:
         manifest["apple"]["permissions"][key] = "Find an item.".into();
         fs::write(root.join("app.json"), manifest.to_string()).unwrap();
         let package = ios(&plan, root).unwrap();
+        let short = package.short_purposes();
+        let health = grant.starts_with("device.health-");
+        assert_eq!(short.len(), usize::from(health), "{short:?}");
+        assert!(short
+            .iter()
+            .all(|(at, text)| *at == field && text.contains(&field)));
         assert_eq!(package.purposes.len(), 1);
         assert_eq!(package.purposes[key], "Find an item.");
         assert_eq!(package.needs_capture_permission(), capture);
@@ -459,6 +465,14 @@ component App:
     let mac = resolve(&plan, root, Target::Macos).unwrap();
     assert_eq!(mac.url_schemes(), ios.url_schemes());
     assert_eq!(mac.routes, ios.routes);
+    manifest["host"]["macos"] =
+        serde_json::json!({"urlSchemes":["appauth","exact3"], "widgetBundle":"modules"});
+    fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+    let error = resolve(&plan, root, Target::Macos).unwrap_err();
+    assert!(
+        error.contains("widgetBundle") && error.contains("exact3"),
+        "{error}"
+    );
 }
 
 #[test]

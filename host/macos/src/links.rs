@@ -201,7 +201,7 @@ func deliverySessionRefusal(_ plan: Data) -> String? {
 }
 "#);
     }
-    crate::launch::emit(&selected.launch, &mut swift);
+    crate::launch::emit(&selected.launch, selected.module_launch, &mut swift);
     let settings = selected.archive_plan.root_settings && selected.account.is_none();
     if selected.menu_titles && selected.menu_languages {
         let choice = settings && selected.menu_language_choice;
@@ -581,6 +581,7 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
                 companion: false,
                 accessible: false,
                 navigation: !selected.worker_engine && (selected.router || selected.multi_window),
+                restoration_lookup: false,
                 back_history: selected.video_picture,
                 live_routes: false,
                 dialog_owner: selected.dialog_sheets && !selected.worker_engine,
@@ -725,6 +726,25 @@ mod transport_links;
 use transport_links::emit_transport_and_clock_links;
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
+    if selected.scroll && selected.archive_plan.development {
+        swift.push_str(
+            r#"func macScrollerLaunch(_ args: [String]) -> MacScrollerStyle? {
+  guard let index = args.firstIndex(of: "--exact-scroller-style") else { return nil }
+  guard index + 1 < args.count, let style = MacScrollerStyle(rawValue: args[index + 1]) else {
+    fputs("Use --exact-scroller-style system, overlay or legacy.\n", stderr)
+    exit(EXIT_FAILURE)
+  }
+  return style
+}
+let macScrollerFlags = ["--exact-scroller-style"]
+"#,
+        );
+    } else {
+        swift.push_str("let macScrollerFlags: [String] = []\n");
+        if selected.scroll {
+            swift.push_str("func macScrollerLaunch(_: [String]) -> MacScrollerStyle? { nil }\n");
+        }
+    }
     selected.emit_swift_flags(swift);
     swift_sources!(swift; selected.native_hints || selected.tier2 || selected.archive_plan.images => [include_str!("../swift/SideText.swift")]);
     swift_sources!(swift; selected.scroll && !selected.transform && !selected.pinned_headers => [include_str!("../swift/DocumentMotion.swift")]
@@ -745,6 +765,12 @@ struct MacDocumentMotion {
 
     swift_sources!(swift; selected.visual_effects => ["func snapshotEffectRow(_ snapshot: Snapshot, _ id: UInt32) -> ExactSceneEffect? { snapshot.row(id, .effect) }\n"]
         else "struct StubEffect { let opacity: Float = 1; let interactive: UInt32 = 1; let disabled_styled: UInt32 = 0 }\n@inline(__always) func snapshotEffectRow(_ snapshot: Snapshot, _ id: UInt32) -> StubEffect? { nil }\n");
+    swift_sources!(swift; selected.vertical_text => [
+        include_str!("../../../apple/vertical/VerticalText.swift"),
+        include_str!("../swift/VerticalMetrics.swift"),
+        include_str!("../swift/VerticalParagraph.swift"),
+        optional(selected.worker_engine, include_str!("../swift/VerticalWorker.swift"))
+    ]);
     swift_sources!(swift; selected.text_box => [include_str!("../swift/TextBox.swift")]
         else r#"typealias MacTextBox = MacTextBase
 extension MacTextBox {
@@ -844,6 +870,8 @@ struct ScrollPositionWrites {
         }
     ] else r#"struct MacSwipe {
   struct Presentation {}
+  @inline(__always) func offsetWritten(_ scroll: NSView) {}
+  @inline(__always) static func pageMoved(_ page: NSView) {}
   @inline(__always) static func needsPlacement(_ view: NSView) -> Bool { false }
   @inline(__always) func close(_ scroll: NSView) {}
   @inline(__always) static func applyAccessibility(_ host: SessionView, _ scene: Snapshot, _ ids: [UInt32]) {}

@@ -198,11 +198,11 @@ class UISceneSession {{
 class SceneDelegate {{}}
 func appSceneDelegate(_ type: AnyClass) -> AnyClass {{ type }}
 {hooks}
-class AppDelegate {{
+@MainActor class AppDelegate {{
 {method}
 }}
 let session = UISceneSession()
-func connect() -> UISceneConfiguration {{
+@MainActor func connect() -> UISceneConfiguration {{
   AppDelegate().application(UIApplication(), configurationForConnecting: session, options: .init())
 }}
 precondition(connect().delegateClass === SceneDelegate.self)
@@ -215,6 +215,7 @@ precondition(session.configuration.delegateClass == nil)
     let file = dir.path().join("main.swift");
     fs::write(&file, source).unwrap();
     assert!(std::process::Command::new("swift")
+        .args(["-swift-version", "6"])
         .arg(file)
         .status()
         .unwrap()
@@ -436,6 +437,27 @@ fn apple_sign_in_links_only_apple_when_called() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn app_icon_links_both_calls_on_ios() {
+    let app = root().join("modules/packages/app-icon/tests/settings");
+    let pkg = packages_for(&app, "ios");
+    let provider = &pkg.providers[0];
+    assert_eq!(provider.module, "ExactAppIcon");
+    assert!(provider.bindings.contains("setAppIcon"));
+    assert!(provider.bindings.contains("appIcon"));
+    compile("ios", &pkg);
+
+    let path = &provider.sources[0];
+    assert!(path.ends_with("swift/AppIcon.swift"));
+    let source = fs::read_to_string(path)
+        .unwrap()
+        .replace("import ExactAppModules", "")
+        .replace("import ExactModules", "")
+        .replace("import UIKit", "");
+    run_provider(include_str!("../../../tests/AppIconTest.swift"), &source);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "compiles the Swift sign-in provider"]
 fn builds_the_apple_sign_in_provider_for_both_apple_hosts() {
     compile_example("sign-in/tests/apple");
@@ -457,6 +479,10 @@ fn builds_the_search_for_nearby_services_for_both_apple_hosts() {
 
 #[path = "audio_provider_tests.rs"]
 mod audio;
+
+#[cfg(target_os = "macos")]
+#[path = "secret_tests.rs"]
+mod secrets;
 
 #[cfg(target_os = "macos")]
 fn compile_example(app: &str) {
@@ -606,7 +632,15 @@ fn speech_reader_retires_voice_lookups_and_rejects_stale_ranges() {
 #[cfg(target_os = "macos")]
 #[test]
 fn audio_mixes_before_replacement_and_retires_pending_starts() {
-    run_installed("audio", include_str!("../../../tests/AudioTest.swift"));
+    let fixture = include_str!("../../../tests/AudioTest.swift");
+    let provider = provider_source("audio") + "\n" + &provider_source("microphone");
+    run_provider(fixture, &provider);
+    run_provider(
+        &fixture.replace("#if os(iOS)", "#if true"),
+        &provider
+            .replace("#if os(iOS)", "#if true")
+            .replace("import UIKit", ""),
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -879,6 +913,7 @@ fn provider_reads_only_its_sessions_picks_until_the_operation_ends() {
         .arg(sdk.join("ExactTemporaryFiles.swift"))
         .arg(sdk.join("ExactFileSnapshot.swift"))
         .arg(sdk.join("ExactPickedFiles.swift"))
+        .arg(root.join("modules/apple-runtime/UnsafeInteger.swift"))
         .arg(root.join("apple/image-pipeline/ExactAppFiles.swift"))
         .arg(root.join("apple/scene/PickedFiles.swift"))
         .arg(root.join("apple/tool/tests/PickedFileTest.swift"))
@@ -1196,16 +1231,34 @@ fn window_scene_belongs_to_the_live_page_also_when_a_screen_covers_it() {
         "perform(scene)",
         "host.requests[call.requestId]?.presenting = true\n      perform(scene)",
     );
-    for (name, source, passes) in [
-        ("sdk", &source, true),
-        ("own", &own_only, false),
-        ("strong", &strong, false),
-        ("reserved", &reserved, false),
+    // Exercise the context sent to providers before the SDK reserves a presenter.
+    let calls = fs::read_to_string(root.join("apple/native-views/NativeCalls.swift")).unwrap();
+    let (_, body) = calls.split_once("MainActor.assumeIsolated {").unwrap();
+    let (context, _) = body.split_once("view.startNativeRequest(").unwrap();
+    let press = fs::read_to_string(root.join("apple/tool/tests/WindowSceneTest.swift"))
+        .unwrap()
+        .replace(
+            "// Insert the call context from NativeCalls.swift.",
+            context,
+        );
+    let background = press.replace(
+        "window?.windowScene?.activationState == .foregroundActive",
+        "window != nil",
+    );
+    assert_ne!(background, press);
+    for (name, source, test, passes) in [
+        ("sdk", &source, &press, true),
+        ("background", &source, &background, false),
+        ("own", &own_only, &press, false),
+        ("strong", &strong, &press, false),
+        ("reserved", &reserved, &press, false),
     ] {
         fs::write(dir.path().join("ExactSDK.swift"), source).unwrap();
+        fs::write(dir.path().join("Press.swift"), test).unwrap();
         output(
             swift()
-                .args(["ExactModules.o", "ExactSDK.swift", "-o", name])
+                .args(["-D", "NAVIGATION", "ExactModules.o", "ExactSDK.swift"])
+                .args(["Press.swift", "-o", name])
                 .args(
                     [
                         "ExactAppModules",
@@ -1216,8 +1269,7 @@ fn window_scene_belongs_to_the_live_page_also_when_a_screen_covers_it() {
                     .map(|file| runtime.join(format!("{file}.swift"))),
                 )
                 .arg(root.join("apple/image-pipeline/ExactAppFiles.swift"))
-                .arg(root.join("apple/scene/PickedFiles.swift"))
-                .arg(root.join("apple/tool/tests/WindowSceneTest.swift")),
+                .arg(root.join("apple/scene/PickedFiles.swift")),
         );
         let result = std::process::Command::new(dir.path().join(name))
             .output()
@@ -1433,3 +1485,32 @@ mod scanner;
 #[cfg(target_os = "macos")]
 #[path = "outline_tests.rs"]
 mod outline;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn documents_open_text_in_place_on_both_apple_hosts() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    for (file, content) in local::install::files("documents").unwrap() {
+        let path = app.join("modules/documents").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    fs::write(app.join("app.json"),r#"{"app":{"id":"example.editor","name":"Editor"},"packages":["local/documents"],"grants":["storage.documents"]}"#).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        include_str!("../../../../../modules/schema/src/local/install/documents/text.contract"),
+    )
+    .unwrap();
+    compile_app(app);
+    let source = include_str!(
+        "../../../../../modules/schema/src/local/install/documents/TextDocuments.swift"
+    );
+    let provider = source
+        .replace("import ExactAppModules", "")
+        .replace("import ExactModules", "");
+    run_provider(
+        include_str!("../../../tests/TextDocumentsTest.swift"),
+        &provider,
+    );
+}
