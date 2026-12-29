@@ -166,6 +166,9 @@ component App:
                       text "First" min-width=680
                 else:
                   text \`List \${count}\` testId="list"
+          if tab.name == "one":
+            column navigationSplit="placeholder" inert=(count != 1):
+              input aria-label="New item" testId="new-item"
 `;
 
 const splitRoots = `routes nav:
@@ -216,7 +219,7 @@ const foldedLinks = readFileSync(new URL('./split-widths.contract', import.meta.
 export const coveringDescendantEdgeFixtures = [
   { id: 'folded-links', entries: ['/book'], source: foldedLinks },
   { id: 'split-roots', entries: ['/item', '/form'], source: splitRoots },
-  { id: 'resized-detail', entries: ['/item'], source: resizedDetail },
+  { id: 'resized-detail', entries: ['/', '/item'], source: resizedDetail },
   { id: 'fixed-split-discrete', entries: ['/'], source: fixedSplitDiscreteSource },
   { id: 'decl-split-discrete', entries: ['/'], source: declarativeSplitDiscreteSource },
   { id: 'decl-split-tabs', entries: ['/'], source: declarativeSplitDiscreteSource
@@ -381,6 +384,25 @@ export function coveringDescendantEdgeTests({
         ] : [['FORM', '2', 'true', 240, null, '', true]]);
         assert.deepEqual(await read(false), initial, path);
       }
+    }, 180_000);
+
+    test(`an empty split pane keeps its own input state after a sheet closes (${mode})`, async () => {
+      await observe('resized-detail', mode, '/', {
+        prepare: page => size(page, 1024),
+        check: async page => {
+          const accepts = () => page.evaluate(`(field => {
+            field.focus();
+            return document.activeElement === field;
+          })(${node('new-item')})`);
+          await visit(page, 'sheet', '/sheet');
+          await visit(page, 'back', '/');
+          assert.equal(await accepts(), false);
+          await visit(page, 'bump', '/');
+          assert.equal(await accepts(), true);
+          await visit(page, 'bump', '/');
+          assert.equal(await accepts(), false);
+        },
+      });
     }, 180_000);
 
     test(`a resized detail keeps its scroll position under a sheet and across tabs (${mode})`, async () => {

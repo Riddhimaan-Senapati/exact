@@ -1246,6 +1246,11 @@ pub(crate) fn runtime_for(
         js.push(';');
     }
     let has_modal = has_route_modal(plan) || has_presentation(plan);
+    // An empty pane has no visit. Pages without a binding graph keep no row to read at commit.
+    let empty_inert = decl_split
+        && has_modal
+        && (0..plan.nodes.len())
+            .any(|site| is_placeholder(plan, site) && props::has_prop(plan, site, PropId::Inert));
     js.push_str(&crate::output::split_input_js(plan));
     // Tabs keep their visits mounted. The split's host is the parent of the current stack's first
     // one, and `split-tabs` releases the lists of the other stacks.
@@ -1270,6 +1275,9 @@ pub(crate) fn runtime_for(
                     .view_nodes()
                     .any(|(_, node)| crate::active::events::form(plan, &node)),
         ),
+        ("empty-row", plan.facts.binding_graph.get()),
+        ("empty-save", empty_inert && !plan.facts.binding_graph.get()),
+        ("empty-inert", empty_inert),
         ("split-overlay", has_modal),
         ("split-tabs", super::tab_contexts(plan)),
         // `Number` reads `0x10`, `0o10` and `0b10`. Rust, and so the engine, does not.

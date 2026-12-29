@@ -170,7 +170,8 @@ function routeSplitKeep(pane){
   return n>0&&Number.isFinite(n)?n:0;
 }
 /*}else{*//*}split-width*/function routeSplitRemember(node,row){
-  /*split-modal{*/const modal=row.attrs['data-route-modal'];
+  /*empty-save{*/if(row.attrs['data-route-split-empty']==='')node._emptyInert=row.attrs.inert==='';
+  /*}else{*//*}empty-save*//*split-modal{*/const modal=row.attrs['data-route-modal'];
   if(modal!==undefined)routeSplitModals.set(node,modal);/*}else{*//*}split-modal*/
   /*split-decl{*/const visit=row.attrs['data-exact-visit'];
   if(visit!==undefined)/*split-asks{*/{routeSplitNodes.set(Number(visit),node);routeSplitAsk(Number(visit),row.ask);}/*}else{*/routeSplitNodes.set(Number(visit),node);/*}split-asks*//*}else{*//*}split-decl*/
@@ -350,7 +351,8 @@ function routeSplitPlace(root,host,stack,w,fold){
   }
   /*split-overlay{*/if(hasEmpty){
     for(const node of host.children){
-      if(node.matches('[data-route-split-empty]'))routeSplitInert(node,!!modal);
+      if(node.matches('[data-route-split-empty]'))routeSplitInert(node,!!modal/*empty-inert{*/||
+        /*empty-row{*/node._row?.attrs.inert===''/*}else{*/node._emptyInert===true/*}empty-row*//*}else{*//*}empty-inert*/);
     }
   }/*}else{*//*}split-overlay*/
   splitStyle(host)?.setProperty('--exact-detail-offset',offset+'px');
