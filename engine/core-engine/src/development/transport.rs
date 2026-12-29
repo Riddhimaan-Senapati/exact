@@ -1,14 +1,20 @@
+//! A session with no device runs its sequence, publishes its position and, in an authored
+//! test, records each hit (LLP 1125 D5).
 use super::*;
-use crate::sounds::{Op, Voices};
-use exact_core_plan::host_facts::{alarm_operation, Transport};
+use crate::refusal::Reason;
+use crate::sounds::{Notes, Op, Voices};
+use exact_core_plan::host_facts::Transport;
+
+/// The most hits that one test records.
+const HITS: usize = 65536;
 
 #[derive(Clone, Default)]
 pub(super) struct Recorder {
-    pub(super) voices: Voices,
-    position: Transport,
+    voices: Voices,
     history: Vec<Hit>,
 }
 
+/// One sound as an authored test sees it. Times are in ms of the session's clock.
 #[derive(Clone)]
 pub struct Hit {
     id: u64,
@@ -18,18 +24,45 @@ pub struct Hit {
     pub ends: f64,
     pub rate: f64,
     pub pan: f64,
+    /// Why it ends, in the words of `expect sound … by`.
     pub by: &'static str,
     pub impact: Option<&'static str>,
+}
+
+impl Hit {
+    fn end(&mut self, at: f64, notes: &Notes) {
+        // It ran out before this could end it.
+        if at >= self.ends {
+            return;
+        }
+        let waiting = self.at >= at;
+        self.by = if notes.edited.contains(&self.id) {
+            "edit"
+        } else if notes.cut.contains(&self.id) {
+            ["group", "cut"][usize::from(waiting)]
+        } else {
+            ["stop", "cancelled"][usize::from(waiting)]
+        };
+        self.ends = at.max(self.at);
+    }
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    /// The sounds of an authored test whose app declares a sequence, in the order issued.
     pub fn sequence_hits(&self) -> Option<&[Hit]> {
         Some(&self.inspect.dev.as_ref()?.transport.as_ref()?.history)
     }
 
-    pub(crate) fn record_sequence(&mut self, verdict: Verdict) -> Verdict {
+    /// The next instant in `(now, until)` at which the sequence needs a turn.
+    pub(super) fn sequence_wake(&self, now: f64, until: f64) -> Option<f64> {
+        self.inspect.dev.as_ref()?.transport.as_ref()?;
+        let at = self.timing.arm.sequence_at?;
+        (now < at && at < until).then_some(at)
+    }
+
+    pub(crate) fn record_sequence(&mut self, verdict: Verdict, writes: &mut Vec<Write>) -> Verdict {
         if verdict != Verdict::Accepted || self.session.is_none() {
             return verdict;
         }
@@ -42,32 +75,43 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let authored = dev.authored;
         let result = self.capture_sequence(&mut recorder, authored);
         self.inspect.dev.as_mut().unwrap().transport = Some(recorder);
-        result
+        match result {
+            Ok(false) => verdict,
+            // The new position can mount what this turn has yet to present.
+            Ok(true) => self.present_authored(verdict, writes),
+            Err(reason) => {
+                let reason = Reason::Named(reason);
+                self.log.refused.push((self.recorded(), reason));
+                Verdict::AppRefused
+            }
+        }
     }
 
-    fn capture_sequence(&mut self, recorder: &mut Recorder, authored: bool) -> Verdict {
-        let session = self.session.as_ref().unwrap();
-        if session.commands().iter().any(|(name, _)| {
-            matches!(name.as_str(), "share" | "requestMIDIAccess")
-                || self
-                    .plan
-                    .module_named(name)
-                    .is_some_and(|m| m.send && alarm_operation(&self.plan, m))
-        }) {
-            return Verdict::AppRefused;
+    /// Whether the position changed, or why the session cannot do what the turn asked.
+    fn capture_sequence(
+        &mut self,
+        recorder: &mut Recorder,
+        authored: bool,
+    ) -> Result<bool, &'static str> {
+        let session = self.session.as_mut().unwrap();
+        let refused =
+            session.drain_matching_commands(|name| matches!(name, "share" | "requestMIDIAccess"));
+        if !refused.is_empty() {
+            return Err("share and requestMIDIAccess need a device; run them on one");
         }
         let now = session.now();
-        recorder.voices.impacts.get_or_insert_default().clear();
-        recorder.voices.reasons.get_or_insert_default().clear();
+        recorder.voices.notes = Some(Notes::default());
         let ops = self.take_sounds(&mut recorder.voices);
-        let position = recorder.voices.position(now).unwrap_or_else(|| Transport {
-            playing: false,
-            counting: false,
-            ..recorder.position.clone()
-        });
+        let playing = recorder.voices.position(now).is_some();
         for op in ops {
             match op {
-                Op::Dropped(_) | Op::Set { .. } => return Verdict::AppRefused,
+                // Nobody hears a preview, and one jump of its clock can pass issued sounds.
+                Op::Dropped(_) if !authored && playing => {}
+                Op::Dropped(reason) => return Err(reason),
+                Op::Set { .. } => {
+                    return Err("setSounds needs a device; a silent session keeps no levels")
+                }
+                Op::Play { .. } | Op::End { .. } if !authored => {}
                 Op::Play {
                     id,
                     src,
@@ -76,64 +120,65 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     rate,
                     pan,
                     looped,
-                } if authored => {
-                    if recorder.history.len() >= 65536 {
-                        return Verdict::AppRefused;
+                } => {
+                    if recorder.history.len() == HITS {
+                        return Err("a test records at most 65536 sounds; split it");
                     }
-                    let file = self
-                        .plan
-                        .sounds
-                        .iter()
-                        .find(|r| self.plan.str(r.src) == src)
-                        .unwrap();
-                    let ends = if looped {
-                        f64::INFINITY
-                    } else {
-                        at + 1000. * file.frames as f64 / file.rate as f64 / rate
-                    };
+                    let mut files = self.plan.sounds.iter();
+                    let file = files.find(|r| self.plan.str(r.src) == src).unwrap();
+                    let length = 1000. * file.frames as f64 / file.rate as f64 / rate;
+                    let notes = recorder.voices.notes.as_ref().unwrap();
+                    let impact = notes.impacts.iter().find(|(of, _)| *of == id);
                     recorder.history.push(Hit {
-                        impact: recorder
-                            .voices
-                            .impacts
-                            .as_ref()
-                            .and_then(|v| v.iter().find(|h| h.0 == id))
-                            .map(|h| h.1),
+                        impact: impact.map(|(_, kind)| *kind),
                         id,
                         src,
                         at,
                         gain,
                         rate,
                         pan,
-                        ends,
+                        ends: if looped { f64::INFINITY } else { at + length },
                         by: "end",
                     });
                 }
-                Op::End { id, at } if authored => {
-                    let hit = recorder.history.iter_mut().rev().find(|h| h.id == id);
-                    // A group cut can be scheduled after the clip has run out.
-                    if let Some(hit) = hit.filter(|h| at < h.ends) {
-                        let reasons = recorder.voices.reasons.iter().flatten();
-                        let reason = reasons.rev().find(|r| (r.0, r.1) == (id, at));
-                        hit.by = if let Some(&(.., by)) = reason {
-                            by
-                        } else if at > now {
-                            // Only a later voice of its group ends one ahead of time.
-                            "group"
-                        } else if hit.at >= at {
-                            "cancelled"
-                        } else {
-                            "stop"
-                        };
-                        hit.ends = at.max(hit.at);
+                Op::End { id, at } => {
+                    let notes = recorder.voices.notes.as_ref().unwrap();
+                    if let Some(hit) = recorder.history.iter_mut().rev().find(|h| h.id == id) {
+                        hit.end(at, notes);
                     }
                 }
-                _ => {}
             }
         }
-        if position == recorder.position {
-            return Verdict::Accepted;
+        let before = self
+            .host
+            .facts
+            .as_ref()
+            .and_then(|f| f.transport.as_deref());
+        let position = match recorder.voices.position(now) {
+            Some(position) => {
+                if position.counting {
+                    let end = recorder.voices.count_in_end();
+                    let wake = &mut self.timing.arm.sequence_at;
+                    *wake = wake.zip(end).map(|(refill, end)| refill.min(end));
+                }
+                Some(position)
+            }
+            None => before.map(|last| Transport {
+                playing: false,
+                counting: false,
+                ..last.clone()
+            }),
+        };
+        if position.as_ref() == before {
+            return Ok(false);
         }
-        recorder.position = position.clone();
-        self.update_host_facts(|facts| facts.transport = position)
+        self.try_update_host_facts(|facts| {
+            facts.transport = position.map(Box::new);
+            Ok(())
+        })
     }
 }
+
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod tests;

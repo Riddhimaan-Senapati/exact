@@ -37,10 +37,7 @@ pub enum Op {
 #[derive(Clone, Default)]
 pub struct Voices {
     #[cfg(exact_engine_development)]
-    pub(crate) impacts: Option<Vec<(u64, &'static str)>>,
-    /// Ends that [`Op::End`] alone does not explain, by voice and time.
-    #[cfg(exact_engine_development)]
-    pub(crate) reasons: Option<Vec<(u64, f64, &'static str)>>,
+    pub(crate) notes: Option<Notes>,
     next: u64,
     voices: Vec<Voice>,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
@@ -48,6 +45,17 @@ pub struct Voices {
     /// Whether the app is in the background.
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     hidden: bool,
+}
+
+/// What a recorder needs to know of the latest operations and a player does not.
+#[cfg(exact_engine_development)]
+#[derive(Clone, Default)]
+pub(crate) struct Notes {
+    pub(crate) impacts: Vec<(u64, &'static str)>,
+    /// Voices that an edit of the sequence retracted.
+    pub(crate) edited: Vec<u64>,
+    /// Voices that a later one of their group cut.
+    pub(crate) cut: Vec<u64>,
 }
 
 #[derive(Clone)]
@@ -310,9 +318,8 @@ impl Voices {
                 w.cut = at;
                 ops.push(Op::End { id: w.id, at });
                 #[cfg(exact_engine_development)]
-                if let Some(reasons) = &mut self.reasons {
-                    let by = if w.start < at { "group" } else { "cut" };
-                    reasons.push((w.id, at, by));
+                if let Some(notes) = &mut self.notes {
+                    notes.cut.push(w.id);
                 }
                 return w.start < at;
             }
@@ -330,6 +337,10 @@ impl Voices {
         });
         if cut.is_finite() {
             ops.push(Op::End { id, at: cut });
+            #[cfg(exact_engine_development)]
+            if let Some(notes) = &mut self.notes {
+                notes.cut.push(id);
+            }
         }
         self.voices.push(v);
     }

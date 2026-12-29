@@ -200,11 +200,20 @@ impl Voices {
         let anchor = t.anchor;
         Some(exact_core_plan::host_facts::Transport {
             playing: true,
-            counting: anchor.beat_at(now) < 0.,
+            counting: self.count_in_end().is_some_and(|end| now < end),
             bpm: anchor.bpm,
             anchor_at: anchor.at,
             anchor_beat: anchor.beat,
         })
+    }
+
+    /// When beat 0 falls, for a tempo that began before it.
+    #[cfg(exact_engine_development)]
+    pub(crate) fn count_in_end(&self) -> Option<f64> {
+        let Transport::Playing(t) = self.transport.as_ref()? else {
+            return None;
+        };
+        (t.anchor.beat < 0.).then(|| t.anchor.time(0.))
     }
 
     /// Says whether the app is in the background, where a sequence stops. It starts again only
@@ -235,8 +244,8 @@ impl Voices {
                     at: now,
                 });
                 #[cfg(exact_engine_development)]
-                if let Some(reasons) = self.reasons.as_mut().filter(|_| !stop) {
-                    reasons.push((voice.id, now, "edit"));
+                if let Some(notes) = self.notes.as_mut().filter(|_| !stop) {
+                    notes.edited.push(voice.id);
                 }
             }
             false
@@ -282,7 +291,7 @@ impl Voices {
         ops: &mut Vec<Op>,
     ) -> Result<(), Failure> {
         #[cfg(exact_engine_development)]
-        let impacts = self.impacts.is_some();
+        let impacts = self.notes.is_some();
         #[cfg(not(exact_engine_development))]
         let impacts = false;
         let pattern = Pattern::read(plan, &inputs, impacts)?;
@@ -340,8 +349,8 @@ impl Voices {
                     let voice = self.voices.last_mut().unwrap();
                     voice.beat = Some(beat);
                     #[cfg(exact_engine_development)]
-                    if let (Some(impacts), Some(impact)) = (&mut self.impacts, step.impact) {
-                        impacts.push((voice.id, impact));
+                    if let (Some(notes), Some(impact)) = (&mut self.notes, step.impact) {
+                        notes.impacts.push((voice.id, impact));
                     }
                 }
             }
