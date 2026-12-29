@@ -472,7 +472,10 @@ fn dev_watch_wakes_for_atomic_and_in_place_saves() {
     let staged = dir.path().join(".tmp");
     fs::write(&staged, "new").unwrap();
     let wait = idle(dir.path());
+    let log = dir.path().join("activity.log");
+    fs::write(&log, "ignored").unwrap();
     assert!(!wait(Duration::ZERO));
+    fs::write(&log, "before a save").unwrap();
     fs::write(&source, "old").unwrap();
     assert!(wait(Duration::ZERO));
     fs::rename(staged, source).unwrap();

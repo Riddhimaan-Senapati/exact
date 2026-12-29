@@ -32,18 +32,51 @@ pub fn idle(_app: &Path) -> impl Fn(Duration) -> bool {
     move |delay: Duration| {
         #[cfg(target_os = "linux")]
         if let Some(fd) = &events {
-            use rustix::event::{poll, PollFd, PollFlags};
-            let mut descriptors = [PollFd::new(fd, PollFlags::IN)];
-            let timeout = delay.try_into().unwrap();
-            match poll(&mut descriptors, Some(&timeout)) {
-                Ok(0) => return false,
-                Ok(_) if rustix::io::read(fd, &mut [0; 4096]).is_ok() => return true,
-                _ => {}
+            if let Ok(saved) = wait_for_input(fd, delay) {
+                return saved;
             }
         }
         std::thread::sleep(delay);
         false
     }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_input(fd: &rustix::fd::OwnedFd, delay: Duration) -> rustix::io::Result<bool> {
+    use rustix::event::{poll, PollFd, PollFlags};
+    use rustix::fs::inotify::Reader;
+    let start = std::time::Instant::now();
+    let mut descriptors = [PollFd::new(fd, PollFlags::IN)];
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 4096];
+    let mut events = Reader::new(fd, &mut buffer);
+    let mut left = delay;
+    loop {
+        if poll(&mut descriptors, Some(&left.try_into().unwrap()))? == 0 {
+            return Ok(false);
+        }
+        // A log and a save can arrive in the same batch.
+        loop {
+            let event = events.next()?;
+            if event
+                .file_name()
+                .is_none_or(|s| s.to_str().is_ok_and(listed))
+            {
+                return Ok(true);
+            }
+            if events.is_buffer_empty() {
+                break;
+            }
+        }
+        left = delay.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Ok(false);
+        }
+    }
+}
+
+// A program can write to its log all the time. A log that the app reads is an import.
+fn listed(name: &str) -> bool {
+    !matches!(name, "target" | "node_modules") && !name.starts_with('.') && !name.ends_with(".log")
 }
 
 type Stamp = (u64, Option<SystemTime>, (u64, u64));
@@ -469,12 +502,7 @@ fn walk(dir: &Path, entries: &mut Vec<(PathBuf, Stamp)>) {
     let Ok(read) = fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let name = entry.file_name();
-        if !name
-            .to_str()
-            .is_some_and(|n| !matches!(n, "target" | "node_modules") && !n.starts_with('.'))
-            // A program can write to its log all the time. A log that the app reads is an import.
-            || name.to_string_lossy().ends_with(".log")
-        {
+        if !name.to_str().is_some_and(listed) {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
