@@ -440,3 +440,47 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn a_choice_reads_only_its_selected_inputs() {
+    let compiled = contract::compile(
+        r#"type Filter = { enabled: bool }
+component App:
+  state filter = Filter(enabled=false)
+  state first = false
+  state a = 1
+  state b = 1
+  derive enabled = filter.enabled
+  derive inverse = 1 / a
+  derive direct = first ? inverse : b
+  derive projected = enabled ? inverse : b
+  view:
+    text `${direct} ${projected}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let plain = runtime(false, false, false);
+    for id in [2, 3] {
+        let read = call(&plan, id, &Scope::default()).unwrap();
+        let script = format!(
+            r#"{}{plain}
+let s0=[false],s1=false,s2=0,s3=2;
+if({read}!==2)throw Error("unselected divide");
+const old=deriveCache.get('{id}|');
+s2=2;
+if({read}!==2||old!==deriveCache.get('{id}|'))throw Error("inactive change");
+s0=[true];s1=true;
+if({read}!==0.5)throw Error("same inputs, different branch");
+s2=4;
+if({read}!==0.25)throw Error("active change");
+s0=[false];s1=false;s3=3;
+if({read}!==3)throw Error("return");
+"#,
+            prelude(&plan)
+        );
+        assert!(execute(&script));
+        assert!(!execute(&script.replace("?[1,", "?[0,")));
+    }
+}

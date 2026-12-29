@@ -115,9 +115,18 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
 }
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
-    let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    collect_inputs(plan, code, scope, conditional)
+}
+
+fn collect_inputs(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    conditional: bool,
+) -> Result<Vec<String>, String> {
+    let mut inputs = BTreeSet::new();
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut pending = vec![code];
@@ -176,6 +185,63 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
+}
+
+// A direct boolean selects which arm can affect the result. Never evaluate
+// the arm to find its inputs: a read in a nested choice can refuse.
+fn guarded_inputs(plan: &Plan, code: Code, scope: &Scope) -> Option<String> {
+    if plan.facts.development || plan.facts.test_hooks {
+        return None;
+    }
+    let mut ops = instructions(plan.code(code)).map(Result::unwrap);
+    let read = ops.next()?;
+    let branch = ops.next()?;
+    if branch.op != Opcode::JumpIfFalse {
+        return None;
+    }
+    let id = read.args[0] as u32;
+    let guard = match read.op {
+        Opcode::LoadSlot if plan.slots[id as usize].owner.is_none() => {
+            scope.slot(plan, id, slots(plan).binary_search(&id).ok()?)
+        }
+        Opcode::LoadDerive if settled_root(plan, id as usize) => {
+            let body = plan.derives[id as usize].body;
+            let [source, field] = crate::plan::pair(plan, body)?;
+            if !matches!(source.op, Opcode::LoadResource | Opcode::LoadSlot)
+                || field.op != Opcode::Field
+                || lazy_input(plan, id)
+                || plan.facts.tx_constant_derives.contains_key(&id)
+            {
+                return None;
+            }
+            crate::expr::lower(plan, body, scope).ok()?
+        }
+        _ => return None,
+    };
+    let start = ops.next()?.pc;
+    let other = branch.args[0] as usize;
+    let jump = ops.by_ref().take_while(|op| op.pc < other).last()?;
+    let end = ops.last()?;
+    if jump.op != Opcode::Jump || end.op != Opcode::Return || jump.args[0] != end.pc as u64 {
+        return None;
+    }
+    let arm = |start: usize, end: usize| {
+        let body = Code {
+            offset: code.offset + start as u32,
+            len: (end - start) as u32,
+        };
+        collect_inputs(plan, body, scope, true).ok()
+    };
+    let mut yes = arm(start, jump.pc)?;
+    let mut no = arm(other, end.pc)?;
+    if yes == no {
+        return None;
+    }
+    // Distinguish a switch even when the new inputs equal the previous ones.
+    yes.insert(0, "1".into());
+    no.insert(0, "0".into());
+    let keys = |values| crate::shapes::inputs(plan, scope, values);
+    Some(format!("{guard}?{}:{}", keys(yes), keys(no)))
 }
 
 // A refusing input stays at the body read. Its declared dependencies still
@@ -408,6 +474,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
                 "[$input]".into()
+            } else if let Some(keys) = guarded_inputs(plan, d.body, &declared) {
+                keys
             } else {
                 crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
             };
