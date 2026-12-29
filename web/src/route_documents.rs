@@ -666,7 +666,7 @@ pub(crate) fn project(
                 .is_none_or(|(js, _)| js != &page.activation)
             {
                 last_reader = output::session_asset(&page.activation).map(|(path, tag, script)| {
-                    out.files.entry(path).or_insert_with(|| script.to_vec());
+                    out.files.entry(path).or_insert(script);
                     (page.activation.clone(), tag)
                 });
             }

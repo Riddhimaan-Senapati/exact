@@ -300,18 +300,22 @@ pub(crate) fn document_sheet(css: &str) -> String {
 }
 
 /// Keep the script in place so it can still read its parent through document.currentScript.
-pub(crate) fn session_asset(activation: &str) -> Option<(String, String, &[u8])> {
-    let script = activation
-        .strip_prefix("<script>")?
-        .strip_suffix("</script>")?;
-    if script.contains("</script>") {
+pub(crate) fn session_asset(activation: &str) -> Option<(String, String, Vec<u8>)> {
+    let source = activation.strip_suffix("</script>")?;
+    if source.contains("</script>") {
         return None;
     }
-    let digest = Sha256::digest(script.as_bytes());
+    // Chromium can reparse the enclosing function to locate a request at startup.
+    // It reparses a large session faster in an ordinary function than in an arrow.
+    let script = match source.strip_prefix(crate::expr::SCRIPT_START) {
+        Some(body) => ["(function(){", body].concat().into_bytes(),
+        None => source.strip_prefix("<script>")?.as_bytes().to_vec(),
+    };
+    let digest = Sha256::digest(&script);
     let file = format!("assets/session.{}.js", &format!("{digest:x}")[..12]);
     let integrity = STANDARD.encode(digest);
     let tag = format!(r#"<script src="/{file}" integrity="sha256-{integrity}"></script>"#);
-    Some((file, tag, script.as_bytes()))
+    Some((file, tag, script))
 }
 
 /// Hash the final script after CSS expansion.
@@ -327,9 +331,8 @@ pub(crate) fn cache_session(
         let Some((file, tag, script)) = session_asset(activation) else {
             continue;
         };
-        let bytes = script.to_vec();
         html.splice(range.clone(), tag.bytes());
-        files.insert(file, bytes);
+        files.insert(file, script);
     }
 }
 
