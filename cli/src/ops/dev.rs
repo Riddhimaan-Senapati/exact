@@ -109,7 +109,8 @@ pub fn run(request: &Request) -> Outcome {
     // These start no web server unless the person presses `w` (`LLP 1258.002` D1).
     let native = matches!(host, Some("ios" | "macos"));
     let mut last_poll = Instant::now();
-    let mut interval = poll_interval(host == Some("macos"), Duration::ZERO);
+    // Start Web at the normal interval until we measure an idle scan.
+    let mut interval = poll_interval(false, host == Some("macos"), Duration::ZERO);
 
     let mut server: Option<DevServer> = if native {
         None
@@ -241,7 +242,7 @@ pub fn run(request: &Request) -> Outcome {
                 }
                 scan = Instant::now();
             });
-            interval = poll_interval(macos.active, scan.elapsed());
+            interval = poll_interval(server.is_some(), macos.active, scan.elapsed());
         }
     }
 
@@ -285,8 +286,8 @@ fn dev_result(
 
 // Keep the normal cadence on large trees. InputWatch finishes each
 // rebuild with a clean scan, so compiler time never sets the interval.
-fn poll_interval(mac: bool, scan: Duration) -> Duration {
-    if mac && scan <= Duration::from_millis(1) {
+fn poll_interval(web: bool, mac: bool, scan: Duration) -> Duration {
+    if (web || mac) && scan <= Duration::from_millis(1) {
         Duration::from_millis(100)
     } else {
         Duration::from_millis(300)
