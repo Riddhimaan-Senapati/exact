@@ -843,17 +843,19 @@ pub(crate) fn script(
         runtime =
             events::replace_once(&runtime, "/*turn.equality*/", pick(!has_derives, equality))?;
     }
-    let share = scoped
+    let omit_dead_each = !development
+        && !plan
+            .regions
+            .iter()
+            .any(|r| r.kind == exact_plan::RegionKind::Each);
+    let share = !omit_dead_each
+        && scoped
         && !development
         && !census.literal_regions
         && !census.split_regions
         && !plan.facts.tx_split
         && !crate::expr::Helper::ListSteps.needed(plan)
-        && !plan.facts.direct_roots.borrow().is_empty()
-        && plan
-            .regions
-            .iter()
-            .any(|r| r.kind == exact_plan::RegionKind::Each);
+        && !plan.facts.direct_roots.borrow().is_empty();
     let mut definitions = String::new();
     if has_derives {
         definitions.push_str(equality);
@@ -873,11 +875,6 @@ pub(crate) fn script(
     }
     crate::webmcp::turn(plan, &mut runtime)?;
     js.push_str(&crate::control_emission::compact(&runtime));
-    let omit_dead_each = !development
-        && !plan
-            .regions
-            .iter()
-            .any(|r| r.kind == exact_plan::RegionKind::Each);
     let needs_each = plan.facts.view_each.get() || plan.facts.filtered_text.get();
     if needs_each || !cold && !ranges_only && !omit_dead_each {
         let each = crate::resource::RUNTIME

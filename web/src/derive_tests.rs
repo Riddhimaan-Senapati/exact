@@ -112,8 +112,12 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 fn a_refused_dependency_leaves_its_caller_uncached() {
     let compiled = contract::compile(
         r#"component App:
+  state a = 0
+  state b = 0
+  state c = 0
+  state d = 0
   derive clock = performanceNow()
-  derive seconds = clock / 1000
+  derive seconds = a > 0 ? clock / 1000 : a + b + c + d
   view:
     text seconds.toString()
 "#,
@@ -126,6 +130,7 @@ fn a_refused_dependency_leaves_its_caller_uncached() {
             call(&plan, 1, &Scope::default()).unwrap_err(),
             "resource standard function:PerformanceNow"
         );
+        assert!(plan.facts.direct_roots.borrow().is_empty());
     }
 }
 

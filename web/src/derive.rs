@@ -353,6 +353,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     let pending = Pending::default();
     pending.borrow_mut().push_back(root);
     let mut definitions = BTreeMap::new();
+    let mut direct_roots = Vec::new();
     for id in std::iter::from_fn(|| pending.borrow_mut().pop_front()) {
         let std::collections::btree_map::Entry::Vacant(entry) = definitions.entry(id) else {
             continue;
@@ -414,7 +415,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 // row. Only share checks of direct state and response fields.
                 if d.owner.is_none() && inputs.len() >= 4 && inputs.iter().all(|v| !v.contains('('))
                 {
-                    plan.facts.direct_roots.borrow_mut().insert(id);
+                    direct_roots.push(id);
                 }
                 crate::shapes::inputs(plan, &declared, inputs)
             };
@@ -441,6 +442,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
+    plan.facts.direct_roots.borrow_mut().extend(direct_roots);
     Ok(())
 }
 
