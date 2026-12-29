@@ -3,6 +3,14 @@ import ObjectiveC.runtime
 
 @MainActor private let playerKey = unsafeBitCast(SoundPlayer.self, to: UnsafeRawPointer.self)
 
+#if os(iOS)
+  @_cdecl("exact_sequence_background_audio")
+  @MainActor public func sequenceBackgroundAudio() -> Bool {
+    let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+    return soundSession.playback && modes?.contains("audio") == true
+  }
+#endif
+
 /// Hands the committed operations to the session's player (LLP 1096 D8).
 @MainActor
 func drainSounds(_ view: SessionView) {
@@ -36,6 +44,9 @@ func drainSounds(_ view: SessionView) {
     }
   }
   if !operations.isEmpty { player?.send(operations) }
+  #if os(iOS)
+    view.rearmWakeIfClock()
+  #endif
 }
 
 @MainActor

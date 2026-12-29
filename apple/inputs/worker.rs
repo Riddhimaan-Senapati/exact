@@ -268,6 +268,8 @@ impl WorkerCore {
             }
             self.loaded.engine.shown_identity()
         };
+        #[cfg(any(exact_sounds, not(exact_core_product)))]
+        self.refresh_sounds();
         let armed = self.loaded.engine.armed_deadline();
         let kept = self.loaded.take_kept();
         let mut m = self.meta.0.lock().unwrap();
@@ -345,6 +347,14 @@ impl WorkerCore {
                 },
                 #[cfg(any(exact_page, test))]
                 Some(WorkerSignal::Page { focused, hidden }) => {
+                    #[cfg(not(exact_core_product))]
+                    self.meta
+                        .0
+                        .lock()
+                        .unwrap()
+                        .sounds
+                        .voices
+                        .set_sequence_hidden(hidden);
                     let engine = &mut self.loaded.engine;
                     match engine.set_window_visibility(focused, hidden) {
                         Ok(true) => self.run(),
