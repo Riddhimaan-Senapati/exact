@@ -476,19 +476,41 @@ pub(crate) fn define_used(plan: &Plan, pending: Pending, js: &str) -> Result<(),
 
 // A short predicate can cost less than comparing its enclosing list.
 // An ordering can read two long strings unless one operand is numeric.
-fn row_predicate(body: &[u8]) -> bool {
+fn row_predicate(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
+    use exact_plan::{StrId, TypeKind};
     use Opcode::*;
-    let mut numeric = false;
-    instructions(body).enumerate().all(|(at, op)| {
-        let op = op.unwrap().op;
-        let cheap = match op {
+    let mut previous = Return;
+    let mut targets = Vec::new();
+    let mut field_ops = 0;
+    instructions(plan.code(d.body)).enumerate().all(|(at, op)| {
+        let op = op.unwrap();
+        let cheap = match op.op {
             LoadItem | LoadIndex | Field | Bool | Number | Not | BindLocal | LoadLocal
-            | DropLocal | Jump | JumpIfFalse | Return => true,
-            Lt | Gt | Le | Ge => numeric,
+            | DropLocal | Return => true,
+            Jump | JumpIfFalse => {
+                targets.push(op.args[0] as usize);
+                true
+            }
+            Str => plan.str(StrId(op.args[0] as u32)).len() <= 64,
+            LoadDerive => {
+                let child = &plan.derives[op.args[0] as usize];
+                // Count each named field read, even if two branches share it.
+                field_ops += 3;
+                child.owner == d.owner
+                    && matches!(plan.type_(child.ty).kind, TypeKind::Bool | TypeKind::String)
+                    && instructions(plan.code(child.body))
+                        .map(|i| i.unwrap().op)
+                        .eq([LoadItem, Field, Return])
+            }
+            Lt | Gt | Le | Ge => matches!(previous, Number | LoadIndex),
+            // A jump to the comparison can skip the short literal.
+            Eq | Ne => {
+                matches!(previous, Number | LoadIndex | Bool | Str) && !targets.contains(&op.pc)
+            }
             _ => false,
         };
-        numeric = matches!(op, Number | LoadIndex);
-        at < 64 && cheap
+        previous = op.op;
+        at + field_ops < 64 && cheap
     })
 }
 
@@ -540,7 +562,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             && !plan.facts.development
             && !plan.facts.test_hooks
             && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
-            && row_predicate(plan.code(d.body));
+            && row_predicate(plan, d);
         if trivial_tx || predicate {
             if predicate {
                 finite_writes::finish_derive(plan, id, &mut body, true);

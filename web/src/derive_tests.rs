@@ -675,18 +675,25 @@ component App:
       for p in products key=p.id:
         let available = !p.hidden && p.count > 0
         let first = p.label < p.code
+        let ready = p.code == "P" && p.count != 0
+        let code = p.code
+        let popular = !p.hidden && code == "P"
+        let same = p.label == (p.hidden ? p.code : "Apple")
+        text (ready && popular && same ? "Ready" : "Pending")
         text (available ? "Available" : "Sold out")
         text (first ? p.label : p.code)
 "#,
     )
     .unwrap();
-    for development in [false, true] {
+    for (development, test_hooks) in [(false, false), (true, false), (false, true)] {
         let mut plan = Plan::new(&compiled);
         plan.facts.development = development;
+        plan.facts.test_hooks = test_hooks;
         plan.facts.joined.set(true).unwrap();
         plan.facts.derive_cache.set(true);
-        define(&plan, 0).unwrap();
-        define(&plan, 1).unwrap();
+        for id in 0..6 {
+            define(&plan, id).unwrap();
+        }
         let script = format!(
             r#"{}{}
 const $work={{derives:{{}}}};
@@ -695,10 +702,16 @@ const read=(count,hidden)=>d0('p',item(count,hidden));
 if(!read(1,false)||read(0,false)||read(1,true)) process.exit(1);
 if(deriveCache.size!=={expected}) process.exit(2);
 if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
+if(!d2('p',item(1,false))||d2('p',item(0,false))) process.exit(4);
+if(deriveCache.size!==2*{expected}+1) process.exit(5);
+if(!d4('p',item(1,false))||d4('p',item(1,true))) process.exit(6);
+if(deriveCache.has('4|p')!==Boolean({expected})) process.exit(7);
+if(!d5('p',item(1,false))||d5('p',item(1,true))) process.exit(8);
+if(!deriveCache.has('5|p')) process.exit(9);
 "#,
             prelude(&plan),
             runtime(false, false, false),
-            expected = usize::from(development),
+            expected = usize::from(development || test_hooks),
         );
         assert!(execute(&script), "{script}");
     }
