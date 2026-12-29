@@ -1089,6 +1089,7 @@ component App:
   state picked = 0
   state another = 1
   derive next = picked + 1
+  derive visible = picked == another ? next : picked
   state stations = [Station(id=0), Station(id=1)]
   action selectStation(id: number):
     picked = id
@@ -1097,7 +1098,7 @@ component App:
       for station in stations key=station.id:
         let active = picked == station.id
         let upcoming = station.id == next || station.id == another
-        let later = next != station.id
+        let later = visible != station.id
         text (upcoming ? "Next" : "")
         text (later ? "Later" : "")
         button press=selectStation(station.id) aria-pressed=active:
@@ -1127,7 +1128,7 @@ component App:
         ["s1", "v[0]===d0('')"]
     );
     let (mut all, _) = codes(&plan, None, arm);
-    let expected = ["s0", "s1", "v[0]===d0('')"];
+    let expected = ["s0", "s1", "v[0]===d0('')", "v[0]===d1('')"];
     assert_eq!(inputs_for(all.clone()), expected);
     all.reverse();
     assert_eq!(inputs_for(all), expected);
