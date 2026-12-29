@@ -101,6 +101,15 @@ impl FetchGrants {
                     exact_data_seam::grants::admitting(line, None, plan.str(row.origin)).is_some()
                 })
         })?;
+        // The web gives the grants of trusted sources to the app's Rust sources as well.
+        let in_page = crate::Manifest::read(root).is_ok_and(|manifest| {
+            let mut tags = manifest.json["modules"].as_array().into_iter().flatten();
+            manifest.json["rust"]["module"]["package"].is_string()
+                && tags.any(|tag| tag == "app-sources")
+        });
+        if in_page {
+            return None;
+        }
         let name = if exact_grants::GrantSet::parse(grant).is_ok() {
             grant.as_str()
         } else {

@@ -110,6 +110,26 @@ export function probe() {{ return typeof fetch; }}"#
             "{module}"
         );
     }
+    app.write(
+        "app.ts",
+        r#"export const grants = "net.fetch https://api.example.test";
+export function probe() { return 1; }"#,
+    );
+    for (modules, warnings) in [("[]", 1), (r#"["app-sources"]"#, 0)] {
+        app.write(
+            "app.json",
+            &format!(r#"{{"app":{{"id":"org.example.probe","name":"Probe"}},"rust":{{"module":{{"package":"probe"}}}},"modules":{modules}}}"#),
+        );
+        let report = contract::check_path(&path);
+        let found = report.diagnostics.iter();
+        let found = found.filter(|d| d.error.id == "grant-stateless-fetch");
+        assert_eq!(
+            found.count(),
+            warnings,
+            "{modules}: {:?}",
+            report.diagnostics
+        );
+    }
 }
 
 #[test]

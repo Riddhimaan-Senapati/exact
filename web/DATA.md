@@ -127,6 +127,89 @@ Call `sendPart` from a mutation. The browser sends bytes from `start` up to but 
 
 The web import supports file uploads and returns a browser `Response`. It sends no cookies. Grant `net.fetch self` for the page origin or name an exact HTTP or HTTPS origin per line. The browser follows redirects and replays the part on 307 and 308. Exact checks the initial and final origins. Use a trusted endpoint because the browser can send the body before Exact sees the final URL.
 
+#### Send the parts from Rust
+
+A [Rust data crate](../docs/site/pages/rust-data.md) can answer sources in the same app. Keep `"modules": ["app-sources"]` in `app.json`, name the crate with `"rust": {"module": {"package": "upload-logic"}}` and put it in `logic/`. The sources that `app.ts` exports stay in TypeScript, and the crate answers the others. The build compiles it to a WebAssembly module, which the page loads at the first call to a Rust source.
+
+`app.ts` keeps `pickFiles`, which needs the browser, and the `grants` for both languages:
+
+```ts
+export const grants = "net.fetch self\nfs.read app:/data/clip"
+
+export async function pickFiles(files: File[]) {
+  const path = "app:/data/clip"
+  const [file] = files
+  if (!file) return []
+  await import.meta.storage.fs.writeFile(path, file)
+  return [{path, name: file.name, type: file.type, size: file.size}]
+}
+```
+
+`logic/Cargo.toml` takes two crates from a clone of the Exact repository, here beside the app:
+
+```toml
+[package]
+name = "upload-logic"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+exact-data-seam = { path = "../../exact/data/seam" }
+exact-logic-abi = { path = "../../exact/logic/abi" }
+```
+
+`logic/src/lib.rs` returns the request from `answer` and reads the reply in `parse`:
+
+```rust
+use exact_data_seam::{Answer, DataError, DataSource, Outcome, Request, Store, Value};
+
+struct Upload;
+
+impl DataSource for Upload {
+    fn query(&mut self, source: &str, _args: &[Value]) -> Result<Value, DataError> {
+        Err(DataError::UnknownSource(source.into()))
+    }
+
+    fn answer(&mut self, _: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {
+        let ("sendPart", [path, start, end]) = (source, args) else {
+            return self.query(source, args).map(Answer::Now);
+        };
+        let (Some(path), Some(start), Some(end)) = (path.as_str(), start.as_number(), end.as_number()) else {
+            return Err(DataError::BadArguments("expected a path and two offsets".into()));
+        };
+        let mut request = Request::post_json(&format!("/part?start={start}"), "")
+            .body_from(path)
+            .body_range(start as u64, end as u64);
+        request.method = "PUT".into();
+        request.headers.clear();
+        Ok(Answer::Later(request))
+    }
+
+    fn parse(&mut self, _: &mut Store, _: &str, _: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+        match outcome {
+            Outcome::Response(reply) => Ok(Answer::Now(Value::Number(reply.status.into()))),
+            Outcome::Failed { message, .. } => Err(DataError::Unavailable(message)),
+            _ => Err(DataError::Unavailable("unexpected reply".into())),
+        }
+    }
+}
+
+exact_logic_abi::export!(Upload, Upload);
+```
+
+Declare it in Contract as you would a TypeScript source: `mutation sent as shape number`, then `send sent = sendPart(path, start, end)`. The checks, the redirects and the retry are those of the TypeScript sender above. A refused range or path reaches `parse` as `Outcome::Failed`, and nothing is sent.
+
+- **Install the target** with `rustup target add wasm32-unknown-unknown`. The build runs `cargo` in `logic/`. The code can be in that crate, as here, or in one that it depends on, as in [live queries](../docs/site/pages/rust-data.md#live-queries).
+- **A Rust source can answer at once or ask for an ordinary HTTP request.** `Request::get` and a body in memory work too. A stream, a WebSocket, a long poll, storage, a kept secret, a preload and an upload's progress fail with a message that names them.
+- **Requests go out one at a time** in the order that they were asked. To send parts side by side, set `request.http` to `HttpScheduling::Independent` with the largest reply to accept.
+- **A reply holds up to 16 MiB.** A larger one reaches `parse` as `Outcome::Failed`.
+- **Exact calls `activate`, `answer` and `parse` in the page.** It does not call `bind` or `grants`. After a panic, the call fails and the next one starts with a new value of the source.
+- **Test it with `exact test web`.** `exact test` runs without a page and needs every source in `app.ts`.
+- **On the web only.** Android, iOS, Linux, macOS and Windows do not make the requests of a Rust source. Send the part there with [`exactBodyFrom` in `app.ts`](../docs/site/pages/typescript.md#send-an-app-file).
+
 To supply a separate web implementation, export `implementation()` from `modules/web/index.mjs` and return an object with a method for each app source. The presence of `modules/web` disables the `app.ts` bundle. An `index.js` page module alone cannot provide app sources. Return any `pickFiles`, `saveFile` and `shareFiles` handlers on the same object as the source methods. To use the TypeScript bundle instead, move `modules/web` outside the app and export the handlers and sources by name from `app.ts`.
 
 To receive each choice, bind `change=receive` to an `input type="file"` and declare `action receive(files: Picked[])`. The browser passes the chosen files to `pickFiles` as an array of `File` objects. Return one picked record per file in order, or a promise of them. The picker clears after each choice so a person can choose the same file twice. The browser then says that no file is chosen. Show the file name in the app.

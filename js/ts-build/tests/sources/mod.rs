@@ -327,6 +327,7 @@ export function countLetters(text: string) { return text.length + word.length + 
                 &[],
                 false,
                 None,
+                None,
                 |path| {
                     observed.insert(path.to_owned());
                 },
@@ -434,6 +435,7 @@ fn web_uploads_follow_runtime_http_imports() {
             &[],
             false,
             None,
+            None,
             |_| {},
         )
     };
@@ -459,4 +461,54 @@ fn web_uploads_follow_runtime_http_imports() {
     }
     let typed = "import type { fetch } from 'exact:http'";
     assert_eq!(bundle("", typed, wildcard).unwrap(), plain);
+}
+
+#[test]
+fn a_rust_module_answers_the_sources_that_app_ts_leaves_out() {
+    let Some(tools) = resolve_tools_or_skip("rust_module") else {
+        return;
+    };
+    let app = tempfile::tempdir().unwrap();
+    let (types, sources) = compile_contract_seam(&corpus_dir("web-fixture").join("app.contract"));
+    let mut asked = Vec::new();
+    let mut bundle = |code: &str, account| {
+        std::fs::write(app.path().join("app.ts"), code).unwrap();
+        exact_js_ts_build::bundle_app_sources(
+            &tools,
+            app.path(),
+            "org.exact.test",
+            &Default::default(),
+            &Default::default(),
+            &types,
+            &sources,
+            &[],
+            account,
+            Some(&mut |names: &[String]| {
+                asked.push(names.to_vec());
+                Ok(exact_js_ts_build::RustModule {
+                    types: serde_json::json!({"countLetters": [[2], 0]}),
+                    wasm: b"module".to_vec(),
+                })
+            }),
+            None,
+            |_| {},
+        )
+        .unwrap()
+    };
+    let exported = "export function countLetters(text: string) { return text.length }";
+    let typescript = bundle(exported, false);
+    assert!(!typescript.contains_key("exact-rust.wasm"));
+    assert!(!String::from_utf8_lossy(&typescript["index.mjs"]).contains("WebAssembly"));
+
+    for account in [false, true] {
+        let files = bundle("export const grants = 'net.fetch self'", account);
+        assert_eq!(files["exact-rust.wasm"], b"module");
+        let index = std::str::from_utf8(&files["index.mjs"]).unwrap();
+        assert!(index.contains("countLetters") && index.contains("exact-rust.wasm"));
+        assert!(!index.contains("__EXACT_"), "{index}");
+        // Each login makes its own module, and signing out ends its work.
+        assert_eq!(index.contains("export async function create("), account);
+        assert_eq!(index.contains("throwIfAborted"), account);
+    }
+    assert_eq!(asked, [["countLetters"], ["countLetters"]]);
 }

@@ -1,0 +1,185 @@
+import { expect, test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { staticPublication } from '../serve/static-publication.mjs';
+import { webPublisher, withBrowserApp } from './support/browser.mjs';
+
+const CONTRACT = `type Part = { path: string, start: number, end: number? }
+type Sent = { status: number, etag: string?, tags: string[] }
+component App:
+  state path = ""
+  resource note = greet("Ada", ["a", "b"]) as shape string
+  mutation sent as shape Sent
+  action choose(files: Picked[]):
+    path = files.map(file => file.path).join("")
+  action send(start: number, end: number?):
+    send sent = sendPart(Part(path=path, start=start, end=end))
+  action stray:
+    send sent = sendPart(Part(path="app:/data/other", start=0, end=none))
+  action crash:
+    send sent = sendPart(Part(path="", start=0, end=none))
+  view:
+    column:
+      text note testId="note"
+      text path testId="path"
+      input type="file" aria-label="Clip" change=choose testId="file"
+      button "Part" press=send(1, some(4))
+      button "Rest" press=send(4, none)
+      button "Past" press=send(4, some(9))
+      button "Stray" press=stray
+      button "Crash" press=crash
+      if pending(sent):
+        text "Sending" testId="answer"
+      else:
+        match failure(sent):
+          some(f):
+            text f.message testId="answer"
+          none:
+            text \`\${sent?.status ?? 0} \${sent?.etag ?? "-"} \${(sent?.tags ?? []).length}\` testId="answer"
+`;
+
+const APP = `export const grants = "net.fetch self\\nfs.read app:/data/clip"
+export async function pickFiles(files: File[]) {
+  await import.meta.storage.fs.writeFile('app:/data/clip', files[0])
+  await import.meta.storage.fs.writeFile('app:/data/other', files[0])
+  return [{path: 'app:/data/clip', name: files[0].name, type: files[0].type, size: files[0].size}]
+}`;
+
+const RUST = `use exact_data_seam::{Answer, DataError, DataSource, Outcome, Request, Store, Value};
+
+#[derive(Default)]
+struct Upload { asked: u32 }
+
+fn text(value: &Value) -> &str { value.as_str().unwrap_or_default() }
+
+impl DataSource for Upload {
+    fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+        match (source, args) {
+            ("greet", [name, Value::List(marks)]) => Ok(Value::str(&format!("{} {}", text(name), marks.len()))),
+            _ => Err(DataError::UnknownSource(source.into())),
+        }
+    }
+    fn answer(&mut self, store: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {
+        let (true, [Value::Record(part)]) = (source == "sendPart", args) else {
+            return self.answer_now(store, source, args);
+        };
+        let [path, start, Value::Option(end)] = &part[..] else { unreachable!() };
+        assert!(!text(path).is_empty(), "no path");
+        self.asked += 1;
+        let end = end.as_deref().and_then(Value::as_number).map(|n| n as u64);
+        let mut request = Request::post_json("/part", "").body_from(text(path))
+            .body_range(start.as_number().unwrap() as u64, end);
+        request.method = "PUT".into();
+        request.headers = vec![("x-asked".into(), self.asked.to_string())];
+        Ok(Answer::Later(request))
+    }
+    fn parse(&mut self, _: &mut Store, _: &str, _: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+        match outcome {
+            Outcome::Response(reply) => {
+                let etag = reply.headers.iter().find(|(name, _)| name == "etag").map(|(_, tag)| Value::str(tag));
+                let tags = reply.body.split(|b| *b == b',').map(|_| Value::str("t")).collect();
+                Ok(Answer::Now(Value::record(vec![
+                    Value::Number(reply.status as f64), Value::Option(etag.map(Into::into)), Value::list(tags),
+                ])))
+            }
+            Outcome::Failed { kind, message } => Err(DataError::Unavailable(format!("{kind:?}: {message}"))),
+            _ => unreachable!(),
+        }
+    }
+}
+impl Upload {
+    fn answer_now(&mut self, _: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {
+        self.query(source, args).map(Answer::Now)
+    }
+}
+exact_logic_abi::export!(Upload, Upload::default());
+`;
+
+test('a Rust source sends a range of a picked file', async () => {
+  await withBrowserApp('rust-upload', async (app, browser) => {
+    const site = join(app, 'site');
+    const write = (file, text) => writeFileSync(join(app, file), text);
+    mkdirSync(join(app, 'logic/src'), {recursive: true});
+    // A page with a policy of its own must still be allowed to run the module.
+    write('app.json', JSON.stringify({
+      app: {id: 'org.exact.fixture.rust-upload', name: 'Upload'}, modules: ['app-sources'],
+      rust: {module: {package: 'upload-logic'}},
+      host: {web: {csp: {'img-src': ['https://pictures.example.com']}}},
+    }));
+    write('app.contract', CONTRACT);
+    write('app.ts', APP);
+    write('logic/src/lib.rs', RUST);
+    write('logic/Cargo.toml', `[workspace]
+[package]
+name = "upload-logic"
+version = "0.1.0"
+edition = "2021"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+exact-data-seam = { path = ${JSON.stringify(join(process.cwd(), 'data/seam'))} }
+exact-logic-abi = { path = ${JSON.stringify(join(process.cwd(), 'logic/abi'))} }
+`);
+    // Later runs compile only the source above.
+    const env = {...process.env, CARGO_TARGET_DIR: join(process.cwd(), 'target/rust-upload')};
+    const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site, '--json'], {env});
+    expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
+    writeFileSync(site + '.json', build.stdout);
+    const {policy} = (await staticPublication(site)('/')).found;
+    expect(policy).toContain("'wasm-unsafe-eval'");
+
+    const received = [];
+    const answers = [
+      new Response(null, {status: 307, headers: {location: '/moved'}}), new Response(null, {status: 503}),
+      new Response(null, {status: 308, headers: {location: '/moved'}}),
+      new Response('a,b,c', {status: 200, headers: {etag: 'e1'}}), new Response('', {status: 200}),
+    ];
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (request.method === 'GET') {
+          return new Response(Bun.file(join(site, path === '/' ? 'index.html' : path)),
+            path === '/' ? {headers: {'content-security-policy': policy}} : {});
+        }
+        const {headers} = request;
+        received.push([path, await request.text(), headers.get('content-length'), headers.get('content-type'), headers.get('x-asked')]);
+        return answers.shift();
+      },
+    });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10000);
+      const answer = async (button, text) => {
+        await page.getByRole('button', {name: button}).click();
+        await page.getByTestId('answer').filter({hasText: text}).waitFor();
+      };
+      const choose = async text => {
+        await page.getByTestId('file').setInputFiles({name: 'clip.mp4', mimeType: 'video/mp4', buffer: Buffer.from(text)});
+        await page.getByTestId('path').filter({hasText: 'app:/data/clip'}).waitFor();
+      };
+      await page.goto(server.url.href);
+      await page.getByTestId('note').filter({hasText: 'Ada 2'}).waitFor();
+      await choose('abcdef');
+      await answer('Part', '503 - 1');
+      await answer('Part', '200 e1 3');
+      await answer('Rest', '200 - 1');
+      const sent = [
+        ['/part', 'bcd', '3', null, '1'], ['/moved', 'bcd', '3', null, '1'],
+        ['/part', 'bcd', '3', null, '2'], ['/moved', 'bcd', '3', null, '2'],
+        ['/part', 'ef', '2', null, '3'],
+      ];
+      expect(received).toEqual(sent);
+
+      await answer('Past', 'Refused: exactBodyFrom: app:/data/clip has 6 bytes, not the bytes from 4 to 9');
+      await answer('Stray', 'Refused: Grant fs.read for the exactBodyFrom path');
+      await answer('Crash', 'unreachable');
+      // The file got shorter, and the crash left a new module that has counted nothing.
+      await choose('ab');
+      await answer('Part', 'has 2 bytes, not the bytes from 1 to 4');
+      expect(received).toEqual(sent);
+    } finally {
+      server.stop(true);
+    }
+  });
+}, 180000);

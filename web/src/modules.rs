@@ -2,11 +2,13 @@
 //! Emits zero bytes and zero files when a plan reaches no native modules, views, or events.
 pub(crate) mod local;
 mod split;
+use crate::app_data::rust_module;
 use crate::control_emission::{optional, pick};
 use crate::diagnostic::{input_error, Refused};
 use crate::regions::data_library::word;
 use crate::routes::select_template;
 use crate::{plan::Plan, projection::props, resource::quote, ResolveInput};
+use exact_js_ts_build::RustBuild;
 use exact_kernel_style::{NodeType, PropId};
 use exact_module_schema::local::clipboard::{
     PACKAGE_ID as CLIPBOARD, WRITE_HTML, WRITE_IMAGE, WRITE_TEXT, WRITE_URL,
@@ -469,6 +471,14 @@ impl Modules {
                 .into_iter()
                 .filter_map(|(used, name)| used.then_some(name))
                 .collect();
+                let watched = std::cell::RefCell::new(&mut *resolve);
+                let observe = |path: &Path| {
+                    let _ = (watched.borrow_mut())(path);
+                };
+                let package = manifest["rust"]["module"]["package"].as_str();
+                let mut rust = package.map(|package| {
+                    |names: &[String]| rust_module::build(app, package, plan, names, observe)
+                });
                 let files = exact_js_ts_build::bundle_app_sources(
                     &crate::app_data::types::required(app)?,
                     app,
@@ -479,10 +489,9 @@ impl Modules {
                     &names,
                     &handlers,
                     account,
+                    rust.as_mut().map(|build| build as RustBuild<'_>),
                     app_bundle,
-                    |path| {
-                        let _ = resolve(path);
-                    },
+                    observe,
                 )
                 .map_err(|e| Refused::build(e, |e| format!("app.ts [{}]: {e}", e.code())))?;
                 for (name, bytes) in files {

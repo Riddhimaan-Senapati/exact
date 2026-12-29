@@ -219,6 +219,7 @@ export function staticPublication(dist) {
   }
   const policies = new Map(Object.entries(result.regions?.policies ?? reader ?? {}));
   const gestures = [...files.keys()].some(file => /^motion\.[0-9a-f]{12}\.wasm$/.test(file));
+  const rust = [...files.keys()].some(file => /^exact-app-modules\/[0-9a-f]{12}\/exact-rust\.wasm$/.test(file));
   const shape = policyShape(!!result.head_policies);
   const plain = new Map(Object.entries(result.head_policies ?? {}));
   for (const [file, policy] of plain) {
@@ -229,7 +230,7 @@ export function staticPublication(dist) {
     if (!files.has(file) || !HTML.test(file) || typeof policy !== 'string' || !shape.test(policy)
         || policy.includes("; worker-src 'self';") !== (!!worker && !plain.has(file) || localWorkers || ['exact-offline.js', 'exact-oauth-worker.js', 'exact-pkg/notifications/push-worker.js'].some(file => files.has(file)))
         || (worker && loadsBlobs(policy))
-        || policy.includes(" 'wasm-unsafe-eval'") !== ((!!reader || split?.client_shell === true && gestures) && !plain.has(file))) {
+        || policy.includes(" 'wasm-unsafe-eval'") !== (plain.has(file) ? rust : !!reader || split?.client_shell === true && gestures)) {
       throw Error('Invalid recorded policy for ' + file);
     }
   }

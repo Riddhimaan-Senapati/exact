@@ -1301,7 +1301,9 @@ fn prepare_inner(
                 &files,
                 &import_map,
                 false,
-                false,
+                files.keys().any(|file| {
+                    file.starts_with("exact-app-modules/") && file.ends_with("/exact-rust.wasm")
+                }),
                 plan.facts.modules.local_workers,
                 &collected.head_sources,
             )
