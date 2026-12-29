@@ -1175,7 +1175,7 @@ for(const name of ['blur-leaf','blur-leaf-release']){
  const changed=[['kept','changed'],['kept','changed']];
  test(name+' paints both actions under reused parents and restores both on refusal',async()=>{
   expect(await run('modal-blur')).toEqual([[changed],original,changed,'/other',[]]);
-  const stale=await run('modal-blur',s=>once(s,'cacheUndo?.push([patch,group,[node._row]]);',''));
+  const stale=await run('modal-blur',s=>once(s,'cacheUndo?.push({undo:patch,key:group,old:[node._row]});',''));
   expect(stale).toEqual([[changed],changed,changed,'/other',[]]);
   const lost=await run('modal-blur',s=>once(s,'for(const [node,row]of leafPaint)pending.set(node,row);',''));
   expect(lost).toEqual([[outer],original,outer,'/other',[]]);

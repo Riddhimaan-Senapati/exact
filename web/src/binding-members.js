@@ -17,4 +17,4 @@ if(kept!==child){changed=true;/*viewport-members{*/const entry=regionCache.get(i
 return changed?b:a;
 }
 return prune(scope);}
-/*narrow{*/function cacheMembership(entry,inputs){const previous=entry.memberInputs;if(previous.length===inputs.length&&inputs.every((v,i)=>v===previous[i]))return;cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);entry.memberInputs=inputs;}/*}else{*//*}narrow*/
+/*narrow{*/function cacheMembership(entry,inputs){const previous=entry.memberInputs;if(previous.length===inputs.length&&inputs.every((v,i)=>v===previous[i]))return;cacheUndo?.push({undo:Object.assign,key:entry,old:{memberInputs:previous}});entry.memberInputs=inputs;}/*}else{*//*}narrow*/

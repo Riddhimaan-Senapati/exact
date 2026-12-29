@@ -313,7 +313,7 @@ describe('covered collection membership', () => {
 
   function acceptedJournalProbe(source, seed) {
     source = once(source, 'commitView();cacheUndo=null;',
-      "globalThis.journalReading={entries:cacheUndo.length,replaced:globalThis.replaced};commitView();cacheUndo=null;");
+      "globalThis.journalReading={entries:cacheUndo.length,arrays:cacheUndo.filter(Array.isArray).length,replaced:globalThis.replaced};commitView();cacheUndo=null;");
     source = once(source, 'cacheUndo=[];', 'cacheUndo=[];globalThis.replaced=0;');
     source = once(source, 'function save(key,value){',
       'function save(key,value){if(cacheUndo&&!Object.is(cache.get(key),value))globalThis.replaced++;');
@@ -330,6 +330,7 @@ describe('covered collection membership', () => {
   function acceptedJournalBound(row) {
     expect(row.count).toBe('1');
     expect(row.entries).toBe(row.replaced);
+    expect(row.arrays).toBe(0);
     expect(row.rows).toBe(0);
   }
 
@@ -1060,14 +1061,14 @@ describe('covered collection membership', () => {
           const {entry,previous,inputs}=globalThis.rejectedMembership;
           globalThis.equalIdentity=[entry.memberInputs===previous,entry.memberInputs===inputs];
         }`);
-      const undo = source.includes('cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);')
-        ? 'cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);'
-        : 'cacheUndo?.push(()=>entry.memberInputs=previous);';
+      const undo = 'cacheUndo?.push({undo:Object.assign,key:entry,old:{memberInputs:previous}});';
       return seed ? once(source, undo, '') : source;
     } });
   }
 
   const collectionProjection = "Array.from(get('rows').children,n=>[n.dataset.testid,n.textContent])";
+
+  const rollback = 'for(const {undo,key,old}of cacheUndo.reverse())undo(key,old);';
 
   async function changedCoveredInput(mode, seed = false) {
     return page(mode, 8, async evaluate => {
@@ -1080,8 +1081,7 @@ describe('covered collection membership', () => {
         projection: await evaluate(collectionProjection),
       };
     }, { fixture: 'member-draft-routed', mutate: source => seed ? once(source,
-      'if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);',
-      'if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);regionCache.clear();') : source });
+      rollback, rollback + 'regionCache.clear();') : source });
   }
 
   for (const mode of modes) {
@@ -1163,7 +1163,6 @@ describe('covered collection membership', () => {
     }, 30000);
   }
   test('clearing retained regions on refusal fails the same draft and node check', async () => {
-    const rollback = 'if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);';
     const result = await refusedDetail('release', source => once(source, rollback, rollback + 'regionCache.clear();'));
     console.info('COVERED_REFUSAL_SEED=' + JSON.stringify(result));
     expect(result).toEqual({ draft: [null, ['/detail', '']], nodes: [false, false] });
@@ -1183,10 +1182,10 @@ describe('covered collection membership', () => {
       }, {
         fixture,
         counted: true,
-        mutate: source => once(source, 'for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);',
+        mutate: source => once(source, rollback,
           `{const start=performance.now(),writes=cacheUndo.length,preparedRows=coveredVisits;let work=0;
            ${seed ? 'for(const _ of bindingCache)work++;' : ''}
-           for(const [undo,key,value]of cacheUndo.reverse()){work++;undo(key,value);}
+           for(const {undo,key,old}of cacheUndo.reverse()){work++;undo(key,old);}
            globalThis.rollbackWork={writes,work,preparedRows,retainedRows:coveredVisits-preparedRows,
              ms:performance.now()-start};}`),
       }));
