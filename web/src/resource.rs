@@ -1152,7 +1152,14 @@ impl<'a> NodeContext<'a> {
                 })
                 .map(|kind| events::node_field(plan, node_id, kind))
                 .unwrap_or_default();
-            let mut fields = range_rows::fields(census, scope, id, level, &attrs);
+            // A flat kept row gets its own site from the cache. A shell moves
+            // the row into another function, and an inline child shares its parent's site.
+            let own_site = scope.flat
+                && shell_children.is_none()
+                && row_plan
+                    .as_ref()
+                    .is_some_and(|r| r.key.is_some() && !r.dominated);
+            let mut fields = range_rows::fields(census, scope, id, level, own_site, &attrs);
             fields.push_str(&plan.facts.motion.exit_row(
                 plan,
                 scope,

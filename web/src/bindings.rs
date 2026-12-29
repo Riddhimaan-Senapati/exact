@@ -963,8 +963,8 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
-            ("shaped", shaped),
             ("flat", facts.flat_view.get()),
+            ("shaped", shaped),
             ("scoped", scoped),
             ("root", root_only && facts.flat_view.get() && !viewport),
             ("leaves", leaves),
