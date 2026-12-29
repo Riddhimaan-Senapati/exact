@@ -75,6 +75,30 @@ fn harmless_form_ids_skip_the_guard_scan() {
 }
 
 #[test]
+fn harmless_names_skip_the_number_checks_in_a_derived_condition() {
+    let view = format!("      input id=alias {FIELD} submit=flip");
+    let app = source(&view).replacen(
+        "  action set",
+        "  derive amount = value.length + 1\n  derive ready = amount > 1\n  derive alias = ready ? \"email\" : \"phone\"\n  action set",
+        1,
+    );
+    let compiled = contract::compile(&app).unwrap();
+    let plan = super::Plan::new(&compiled);
+    let id = (0..plan.nodes.len())
+        .find_map(|site| super::binding(&plan, site, super::PropId::Id))
+        .unwrap();
+    super::collect(
+        &plan,
+        &|_| true,
+        None,
+        id.expr,
+        &mut Default::default(),
+        &mut Vec::new(),
+    );
+    assert!(plan.facts.finite_writes.get().is_none());
+}
+
+#[test]
 fn a_submitting_field_keeps_every_id_that_its_form_does_not_use() {
     let view = format!("      input id=\"name\" {FIELD} submit=flip\n      input id=\"children\" {FIELD}\n      Field(id=\"title\", value=value, set=set, save=flip)\n      Field(id=\"email\", value=value, set=set, save=flip)\n      input id=`field-${{name}}` {FIELD} submit=flip");
     let (ids, page) = published(&view, None);

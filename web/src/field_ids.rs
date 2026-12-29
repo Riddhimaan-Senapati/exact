@@ -32,7 +32,11 @@ const USED: &str = "addEventListener animate append appendChild blur checkVisibi
     setPointerCapture shadowRoot style tabIndex tagName textContent \
     toggleAttribute";
 
-/// The names in `USED` that the id of each field in a form can take.
+fn properties() -> impl Iterator<Item = &'static str> {
+    USED.split_ascii_whitespace().chain(["end"])
+}
+
+/// The properties that each field in a form might hide.
 pub(super) type Names = BTreeMap<usize, Vec<&'static str>>;
 
 pub(super) fn find(plan: &Plan) -> Names {
@@ -41,7 +45,7 @@ pub(super) fn find(plan: &Plan) -> Names {
     // Helpers that a proof selects must stay out of the page's script.
     let plan = &plan.unselected();
     // The end of a range in a viewport list; the script looks for it on every parent.
-    let range = crate::viewport_list::enabled(plan);
+    let range = std::cell::LazyCell::new(|| crate::viewport_list::enabled(plan));
     let fields = (0..plan.nodes.len()).filter(|site| crate::control::submit::owns(plan, *site));
     fields
         .filter_map(|site| {
@@ -50,8 +54,9 @@ pub(super) fn find(plan: &Plan) -> Names {
             let mut texts = Vec::new();
             let mut props = BTreeSet::new();
             collect(plan, &visible, arm, id.expr, &mut props, &mut texts);
-            let names = USED.split_ascii_whitespace().chain(range.then_some("end"));
-            let names = names.filter(|name| texts.iter().any(|text| text.could_be(name)));
+            let names = properties()
+                .filter(|name| texts.iter().any(|text| text.could_be(name)))
+                .filter(|name| *name != "end" || *range);
             Some((site, names.collect::<Vec<_>>()))
                 .filter(|(_, names)| !names.is_empty() && visible(arm))
         })
@@ -77,6 +82,32 @@ fn hiding<'a>(plan: &'a Plan, site: usize) -> &'a [&'static str] {
     names.get(&site).map(Vec::as_slice).unwrap_or_default()
 }
 
+// If neither literal hides a property, the condition cannot change the answer.
+// Following its derives can require checking every write to a number on the page.
+fn harmless_choice(plan: &Plan, code: Code) -> bool {
+    use Opcode::{Jump, JumpIfFalse, Return, Str};
+    let Ok(ops) = crate::plan::decode(plan, code) else {
+        return false;
+    };
+    let [condition @ .., test, yes, jump, no, end] = ops.as_slice() else {
+        return false;
+    };
+    test.op == JumpIfFalse
+        && test.args[0] == no.pc as u64
+        && jump.op == Jump
+        && jump.args[0] == end.pc as u64
+        && end.op == Return
+        && condition
+            .iter()
+            .all(|i| i.op != Return && !crate::expr::fns::target(i.op))
+        && yes.op == Str
+        && no.op == Str
+        && [yes, no].iter().all(|i| {
+            let id = plan.str(exact_plan::StrId(i.args[0] as u32));
+            !properties().any(|name| name == id)
+        })
+}
+
 /// Every text that this code can give an id. Text that only the page knows
 /// counts with its literal start and end.
 fn collect(
@@ -87,30 +118,28 @@ fn collect(
     props: &mut BTreeSet<u32>,
     texts: &mut Vec<IdText>,
 ) {
-    let read = crate::plan::direct(plan, code).filter(|op| op.op == Opcode::LoadDerive);
-    let passed = read.and_then(|op| {
-        let prop = op.args[0] as u32;
-        let mut defs = plan.component_defs.iter().map(|def| def.props);
-        let def = defs.position(|p| (p.start..p.start + p.len).contains(&prop))?;
-        Some((prop, def))
-    });
-    if let Some((prop, def)) = passed {
+    let derive = crate::plan::direct(plan, code)
+        .filter(|op| op.op == Opcode::LoadDerive)
+        .map(|op| op.args[0] as u32);
+    let passed = derive.and_then(|id| plan.component_prop(id));
+    if let (Some(prop), Some((def, index))) = (derive, passed) {
         // Each call of the component passes its own text, and a prop that is
         // passed on to the same component adds none.
         if props.insert(prop) {
-            let calls = plan.component_uses.iter();
-            for call in calls.filter(|call| call.def.0 as usize == def) {
+            for call in plan.component_uses.iter().filter(|call| call.def == def) {
                 let caller = plan.caller_arm(call);
                 if !visible(caller) {
                     continue;
                 }
-                let own = plan.component_def(call.def).props;
-                let mut args = own.iter().zip(call.args.iter());
-                if let Some((_, arg)) = args.find(|(own, _)| own.0 == prop) {
+                if let Some(arg) = call.args.iter().nth(index as usize) {
                     collect(plan, visible, caller, plan.arg(arg).expr, props, texts);
                 }
             }
         }
+        return;
+    }
+    let body = derive.map_or(code, |id| plan.derives[id as usize].body);
+    if harmless_choice(plan, body) {
         return;
     }
     let mut scope = Scope::in_body(plan, arm);
