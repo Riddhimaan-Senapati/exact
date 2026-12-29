@@ -87,9 +87,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         // A large plan can have thousands of actions. Inspect only the
         // handlers that receive input and retain their answers for this mount.
-        self.handler(target, kind).is_none_or(|action| {
-            *state.layout_actions[action.0 as usize]
-                .get_or_init(|| LayoutReads::action(&self.plan, action))
+        let node = (self.node_site(target)).and_then(|site| self.plan.nodes.get(site.0 as usize));
+        // The payload of a message can select any of the node's message handlers.
+        node.is_some_and(|node| {
+            (node.handlers.iter().map(|id| self.plan.handler(id)))
+                .filter(|handler| handler.event == kind)
+                .any(|handler| {
+                    *state.layout_actions[handler.action.0 as usize]
+                        .get_or_init(|| LayoutReads::action(&self.plan, handler.action))
+                })
         })
     }
 
