@@ -821,6 +821,24 @@ fn pick(points: number) -> string = points >= 16 ? "1rem" : `${{points}}%`
                 "scroll-padding-top:calc(1px * 20);",
             ],
         ),
+        (
+            "scroll-padding-top=`calc(${points}px + 1.5ch - 1lh)`",
+            [
+                "scroll-padding-top:calc(12px + 12px - 16px);",
+                "scroll-padding-top:calc(20px + 12px - 16px);",
+            ],
+        ),
+        (
+            "padding-left=`max(${points}px, 2ch, 1lh)`",
+            [
+                "padding-left:max(12px, 16px, 1lh);",
+                "padding-left:max(20px, 16px, 1lh);",
+            ],
+        ),
+        (
+            "perspective=`${points - 12}px`",
+            ["perspective:none;", "perspective:8px;"],
+        ),
     ];
     // The style of a shared body, computed from `$p`.
     let printed = |style: &str| {
@@ -861,7 +879,6 @@ fn pick(points: number) -> string = points >= 16 ? "1rem" : `${{points}}%`
             "FontSize",
         ),
         ("letter-spacing=`${points}cqw`", "LetterSpacing"),
-        ("scroll-padding-top=`calc(${points}px + 1ch)`", "in pixels"),
     ] {
         let error = build(style).expect_err(style);
         assert!(error.contains(refusal), "{style}: {error}");

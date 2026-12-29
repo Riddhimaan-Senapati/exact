@@ -395,11 +395,6 @@ fn numeric_css(
             {
                 return Err(error());
             }
-            // A literal writes these units in pixels. The browser gives them another size.
-            let mut words = shape.split(|c: char| !c.is_ascii_alphanumeric() && c != '.');
-            if free && words.any(|word| exact_kernel_style::style::cells::parse(word).is_some()) {
-                return Err(format!("{prop} needs its `ch` and `lh` lengths in pixels"));
-            }
             if !template.direct_divisors() {
                 return Err(format!(
                     "{prop} needs a nonzero number or a single numeric slot as each divisor"
@@ -408,7 +403,9 @@ fn numeric_css(
             map(&Value::str(&shape.replace('#', "100")))?;
         }
         let shape = if math {
-            crate::projection::styles::length_template(shape).ok_or_else(error)?
+            let shape = cells_in_pixels(id, shape);
+            let css = crate::projection::styles::length_template(&shape);
+            css.ok_or_else(error)?.into_owned()
         } else {
             shape.into()
         };
@@ -467,18 +464,44 @@ fn numeric_css(
         if !sign.is_empty() {
             css.push_str("+'-'");
         }
-        // A `ch` is a column of a terminal, and an `lh` that layout does not resolve is a row.
-        // No browser unit has these sizes, so the page writes pixels.
-        use exact_kernel_style::style::cells;
         let slot = &template.slots[0];
-        let (number, unit) = match cells::parse(&format!("1{unit}")) {
-            Some(scale) if !unit.eq_ignore_ascii_case("lh") || !cells::admits_lines(id) => {
-                (&format!("({slot})*{scale}"), "px")
-            }
-            _ => (slot, unit),
+        let (number, unit) = match cell_pixels(id, &format!("1{unit}")) {
+            Some(scale) => (&format!("({slot})*{scale}"), "px"),
+            None => (slot, unit),
         };
-        Ok(format!("({css}+{}+'{unit}{end}')", checked(number, signed)))
+        let number = checked(number, signed);
+        // A literal zero is no perspective. The browser reads `0px` as the nearest one.
+        if id == Perspective {
+            return Ok(format!("({css}+((v)=>v?v+'px':'none')({number})+'{end}')"));
+        }
+        Ok(format!("({css}+{number}+'{unit}{end}')"))
     }
+}
+
+/// A `ch` is a column of a terminal, and an `lh` that layout does not resolve is a row. No browser
+/// unit has these sizes, so the page writes pixels, as for a literal.
+fn cell_pixels(id: exact_kernel_style::StyleId, length: &str) -> Option<f32> {
+    use exact_kernel_style::style::cells;
+    let lines = length.to_ascii_lowercase().ends_with("lh");
+    cells::parse(length).filter(|_| !lines || !cells::admits_lines(id))
+}
+
+/// `shape` with each length that [`cell_pixels`] gives written in pixels.
+fn cells_in_pixels(id: exact_kernel_style::StyleId, shape: &str) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '.';
+    let mut css = String::with_capacity(shape.len());
+    for piece in shape.split_inclusive(|c| !part(c)) {
+        let word = piece.trim_end_matches(|c| !part(c));
+        // The sign of an exponent is no boundary: `1e+1ch` is one number.
+        let exponent = css
+            .strip_suffix(['+', '-'])
+            .is_some_and(|n| n.ends_with(['e', 'E']));
+        match cell_pixels(id, word).filter(|_| !exponent) {
+            Some(px) => css.push_str(&format!("{px}px{}", &piece[word.len()..])),
+            None => css.push_str(piece),
+        }
+    }
+    css
 }
 
 // Subject probes need only the derives they reach. Mark a cycle nonconstant.
