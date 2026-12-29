@@ -628,21 +628,6 @@ impl GestureRuntime {
         })
     }
 
-    /// Returns all nodes currently registered with a `Property::Height` `GestureProgram`.
-    pub fn height_program_nodes(&self) -> Vec<u64> {
-        self.programs
-            .values()
-            .filter_map(|p| match p {
-                RegisteredProgram::Single { program, .. }
-                    if program.property == Property::Height =>
-                {
-                    Some(program.node)
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     fn apply_arena_event(
         &mut self,
         ev: GestureEvent,
