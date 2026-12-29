@@ -44,7 +44,8 @@ function update(p){
         p.closest('[data-exact-tabs]')!==mount)return;
     /*grid{*/const grid=p.role==='grid'&&rows(p);/*}else{*//*}grid*/
     const all=/*panels{*/p.role==='tablist'?members(p):[]/*}else{*//*grid{*/grid?grid.flatMap(line):/*}else{*//*}grid*/members(p)/*}panels*/;
-    const live=all.filter(eligible),active=doc.activeElement;
+    const live=/*menus{*/automatic(p)&&!p.matches(':popover-open,dialog[open],[data-exact-closing]')?[]:
+        /*}else{*//*}menus*/all.filter(eligible),active=doc.activeElement;
     const prev=state.get(p),old=prev?.stop;
     /*panels{*/
     if(!all.some(n=>n.getAttribute('aria-controls')?.split(/\s+/)
