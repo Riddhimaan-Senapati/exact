@@ -1093,9 +1093,18 @@ component App:
         "for inner in rows key=outer.id:",
         "for inner, n in rows key=n:",
     );
-    let pairs = crate::expr_tests::build(&indexed).unwrap();
-    assert_eq!(pairs.matches("(v){return v[0][0]}").count(), 1);
-    assert_eq!(pairs.matches("(v){return v[1]}").count(), 1);
+    let indexed = indexed.replace("text inner.id", "text `${outer.id}:${n}`");
+    let page = crate::expr_tests::build(&indexed).unwrap();
+    assert!(!page.contains(".map((v,i)=>[v,i])"));
+    assert_eq!(page.matches("(v){return v[0]}").count(), 1);
+    assert_eq!(page.matches("(v,s,i){return i}").count(), 1);
+    crate::component_factories::component_dom::run(
+        &crate::component_factories::component_dom::extract_scripts(&page),
+        r#"
+const expected = ['a:b', 'a:b', 'a"b'].flatMap(id => [0,1,2].map(i => id + ':' + i));
+require("node:assert/strict").deepEqual(walk(root).slice(-9), expected);
+"#,
+    );
     assert_eq!(js.matches("(v){return v[0]}").count(), 1);
     assert!(js.contains("return v[0]") && js.contains("JSON.stringify(key("));
     let js = js.replacen("function each(", "globalThis.loop=each;function each(", 1);

@@ -168,7 +168,14 @@ pub(super) fn emit(
                 } else {
                     capture(plan, scope)
                 };
-            let pattern = index.map_or_else(|| item.into(), |i| format!("[{item},{i}]"));
+            // Ordinary published lists get their index from each. A window can
+            // revisit a row outside that traversal, so it keeps the pair.
+            let direct = !plan.facts.development && lazy.is_none();
+            let pair = index.filter(|_| !direct);
+            let pattern = pair.map_or_else(|| item.into(), |i| format!("[{item},{i}]"));
+            let argument = index
+                .filter(|_| direct)
+                .map_or_else(String::new, |i| format!(",{i}"));
             let layout = match (joined, env.as_slice()) {
                 (true, [_, _]) => ",[a,b]".into(),
                 (true, _) => ",a".into(),
@@ -182,7 +189,8 @@ pub(super) fn emit(
             });
             // Match the lowered expression so a guard or a projection on an
             // outer frame can never be dropped with the unused parameters.
-            let simple = key_expr.strip_prefix(item).filter(|path| {
+            let value = choose(joined, "items[0]", item);
+            let simple = key_expr.strip_prefix(value).filter(|path| {
                 path.is_empty()
                     || path
                         .strip_prefix('[')
@@ -190,9 +198,9 @@ pub(super) fn emit(
                         .is_some_and(|field| field.parse::<u32>().is_ok())
             });
             // A single list outside a component has no other key function to share.
-            let share = compact
-                && !joined
-                && (scope.component_def.is_some()
+            let share = !census.development
+                && (joined
+                    || scope.component_def.is_some()
                     || *plan.facts.multiple_lists.get_or_init(|| {
                         plan.regions
                             .iter()
@@ -200,16 +208,21 @@ pub(super) fn emit(
                             .nth(1)
                             .is_some()
                     }));
-            let key = if share && index == Some(key_expr.as_str()) {
-                census.view_functions.declare("v", "return v[1]")
+            let position = index.map(|name| choose(joined, "indices[0]", name));
+            let key = if share && position == Some(key_expr.as_str()) {
+                if direct {
+                    census.view_functions.declare("v,s,i", "return i")
+                } else {
+                    census.view_functions.declare("v", "return v[1]")
+                }
             } else if let Some(path) = simple.filter(|_| share) {
-                let value = choose(index.is_some(), "v[0]", "v");
+                let value = choose(pair.is_some(), "v[0]", "v");
                 census
                     .view_functions
                     .declare("v", &format!("return {value}{path}"))
             } else {
                 census.view_functions.declare(
-                    &format!("{pattern},[k{layout}]"),
+                    &format!("{pattern},[k{layout}]{argument}"),
                     &format!("{frames}return {key_expr}"),
                 )
             };
@@ -245,7 +258,7 @@ pub(super) fn emit(
             let arm = arm.as_deref().unwrap_or("[]");
             let mut row_function = |value: &str| {
                 census.view_functions.declare(
-                    &format!("{pattern},key,[parentKey{layout}]"),
+                    &format!("{pattern},key,[parentKey{layout}]{argument}"),
                     &format!("const k={instance};{frames}return {value}"),
                 )
             };
@@ -283,7 +296,7 @@ pub(super) fn emit(
                     Some(gap) => {
                         let shown = gap.labelled(plan, &item_scope)?;
                         let name = census.view_functions.declare(
-                            &format!("{pattern},[k{layout}]"),
+                            &format!("{pattern},[k{layout}]{argument}"),
                             &format!("{frames}return {shown}"),
                         );
                         format!(",{name}")
@@ -437,7 +450,11 @@ pub(super) fn regions(
             }
         };
         let (subject, row) = match &index {
-            Some(x) if region.kind == RegionKind::Each && page.is_none() => {
+            Some(x)
+                if region.kind == RegionKind::Each
+                    && page.is_none()
+                    && (!scope.flat || plan.facts.development || lazy_window.is_some()) =>
+            {
                 (format!("{subject}.map((v,i)=>[v,i])"), format!("[{v},{x}]"))
             }
             _ => (subject, v.clone()),

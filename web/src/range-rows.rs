@@ -77,14 +77,20 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
         && plan.router.is_none()
         && rows.peek().is_some()
         && rows.all(|row| plain_key(plan, row));
+    let indexed = flat && !plan.facts.development && crate::expr::indexed(plan);
     if flat && !scoped {
-        if !plan.facts.development && crate::tx_opt::fast_scopes(plan) {
-            let (counts, out, id) = if primitive {
-                ("c", "a", "key(v,site)")
+        if indexed || !plan.facts.development && crate::tx_opt::fast_scopes(plan) {
+            let index = pick(indexed, ",i");
+            let (counts, out) = if primitive {
+                ("c", "a")
             } else {
-                ("counts", "out", "JSON.stringify(key(v,site))")
+                ("counts", "out")
             };
-            return Ok(format!("function each(rows,key,emit,site){{const {counts}=new Map(),{out}=[];for(let i=0;i<rows.length;i++){{const v=rows[i],id={id},o={counts}.get(id)||0;{counts}.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++){out}.push(r[j]);}}return {out};}}"));
+            let mut id = format!("key(v,site{index})");
+            if !primitive {
+                id = format!("JSON.stringify({id})");
+            }
+            return Ok(format!("function each(rows,key,emit,site){{const {counts}=new Map(),{out}=[];for(let i=0;i<rows.length;i++){{const v=rows[i],id={id},o={counts}.get(id)||0;{counts}.set(id,o+1);const r=emit(v,id+':'+o,site{index});for(let j=0;j<r.length;j++){out}.push(r[j]);}}return {out};}}"));
         }
         if primitive {
             return Ok("function each(rows,key,emit,s){const c=new Map();return rows.flatMap(v=>{const id=key(v,s),o=c.get(id)||0;c.set(id,o+1);return emit(v,id+':'+o,s);});}".into());
@@ -97,8 +103,14 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
     }
     if flat {
         each.patch("rows,key,emit)", "rows,key,emit,site)")?;
-        each.patch("key(v)", "key(v,site)")?;
-        let named = "return emit(v,id+':'+ordinal,site);";
+        let named = if indexed {
+            each.patch("flatMap(v=>", "flatMap((v,i)=>")?;
+            each.patch("key(v)", "key(v,site,i)")?;
+            "return emit(v,id+':'+ordinal,site,i);"
+        } else {
+            each.patch("key(v)", "key(v,site)")?;
+            "return emit(v,id+':'+ordinal,site);"
+        };
         each.patch(emit, named)?;
         emit = named;
     } else if plan.facts.each_prefix.get() {
