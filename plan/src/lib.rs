@@ -221,8 +221,8 @@ pub mod generated {
     use alloc::{string::String, vec, vec::Vec};
     include!(concat!(env!("OUT_DIR"), "/format.rs"));
 
-    // Reused across a validation pass. Each bit marks an instruction
-    // end in the current body, including a jump to its end.
+    // Reused across a validation pass. Each set bit marks a valid jump
+    // target in the current body, including its end.
     struct JumpChecks {
         boundaries: Vec<u64>,
         jumps: Vec<(usize, u32)>,

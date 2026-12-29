@@ -40,7 +40,9 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         let bytes = bytes.as_slice();
         if bytes.is_empty() { return Err(CodeError::Empty); }
         let mut at = 0usize;
-        let mut last = 0;
+        let mut pc = 0;
+        #[cfg(not(exact_send_keys))]
+        let keyed = None::<u32>;
         #[cfg(exact_send_keys)]
         let mut keyed = None;
         let JumpChecks { boundaries, jumps, bodies, validated } = scratch;
@@ -48,8 +50,7 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         bodies.clear();
         boundaries.clear();
         while let Some(&b) = bytes.get(at) {
-            last = b;
-            let pc = at;
+            pc = at;
             at += 1;
             #[cfg(exact_count_scalars)]
             if b == Opcode::CountScalars as u8 && self.scalar_counts.is_empty() {
@@ -61,6 +62,11 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
                     Opcode::from_wire(b).ok_or(CodeError::UnknownOpcode { pc, byte: b })?;
                     return Err(CodeError::BadIndex { pc, table: "send_keys", index });
                 }
+            }
+            // Record only actual instruction starts. A branch cannot enter
+            // a keyed send after skipping its key.
+            if !boundaries.is_empty() && keyed.is_none() {
+                boundaries[pc / 64] |= 1 << (pc % 64);
             }
             // Read in wire order so an invalid index before a missing
             // operand still reports the index error first.
@@ -87,17 +93,11 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
     w.push_str(
         r#"                _ => return Err(CodeError::UnknownOpcode { pc, byte: b }),
             }
-            // A forward jump can only target instruction ends from here on.
-            // A branch must not enter the send after skipping its key.
-            #[cfg(exact_send_keys)]
-            if keyed.is_some() {
-                continue;
-            }
-            if !boundaries.is_empty() {
-                boundaries[at / 64] |= 1 << (at % 64);
-            }
         }
-        if last != Opcode::Return as u8 { return Err(CodeError::NoReturn); }
+        // An operand with no value check only advances the cursor. A
+        // short operand ends the loop at the instruction that owns it.
+        if at != bytes.len() { return Err(CodeError::Truncated { pc }); }
+        if bytes[pc] != Opcode::Return as u8 { return Err(CodeError::NoReturn); }
 "#,
     );
     let _ = writeln!(w, "        for &(pc, target) in jumps.iter() {{ let t = target as usize; if t <= pc || t > bytes.len() || boundaries[t / 64] & (1 << (t % 64)) == 0 {{ return Err(CodeError::BadJump {{ pc, target }}); }} }}");
@@ -140,18 +140,22 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
 fn write_operand(w: &mut String, op: &Opcode, codec: Codec) {
     let name = op.name.as_str();
     match codec {
-        Codec::U8 => w.push_str("                    let _ = read!(u8);\n"),
-        Codec::U16 => w.push_str("                    let _ = read!(u16);\n"),
+        Codec::U8 => w.push_str("                    at += 1;\n"),
+        Codec::U16 => w.push_str("                    at += 2;\n"),
         Codec::U32 if matches!(name, "Jump" | "JumpIfFalse" | "JumpIfNone" | "Map" | "Filter") => {
             w.push_str(r#"                    let target = read!(u32);
-                    if boundaries.is_empty() { boundaries.resize(bytes.len() / 64 + 1, 0); }
+                    if boundaries.is_empty() {
+                        let end = bytes.len();
+                        boundaries.resize(end / 64 + 1, 0);
+                        boundaries[end / 64] = 1 << (end % 64);
+                    }
                     jumps.push((pc, target));
 "#);
             if matches!(name, "Map" | "Filter") {
                 w.push_str("                    bodies.push((pc, target as usize));\n");
             }
         }
-        Codec::U32 => w.push_str("                    let _ = read!(u32);\n"),
+        Codec::U32 => w.push_str("                    at += 4;\n"),
         Codec::F64 => w.push_str("                    if !read!(f64).is_finite() { return Err(CodeError::NonFinite { pc }); }\n"),
         Codec::Enum(kind) => {
             let _ = writeln!(w, r#"                    let value = read!(u8);

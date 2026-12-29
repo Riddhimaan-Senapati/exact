@@ -382,6 +382,26 @@ fn loading_is_a_validation_pass() {
 }
 
 #[test]
+fn a_short_operand_cannot_supply_a_jump_target_or_a_return() {
+    let mut plan = Plan::default();
+    let mut body = vec![Opcode::Jump as u8, 64, 0, 0, 0];
+    body.resize(62, Opcode::Unit as u8);
+    body.extend([Opcode::LoadLocal as u8, Opcode::Return as u8]);
+    plan.replace_code(body);
+    let mut code = Code { offset: 0, len: 64 };
+    assert_eq!(plan.check_code(code), Err(CodeError::Truncated { pc: 62 }));
+
+    plan.code.to_mut().extend([0, Opcode::Return as u8]);
+    code.len = 66;
+    assert_eq!(
+        plan.check_code(code),
+        Err(CodeError::BadJump { pc: 0, target: 64 })
+    );
+    plan.code.to_mut()[1] = 66;
+    assert_eq!(plan.check_code(code), Ok(()));
+}
+
+#[test]
 fn command_checks_its_name_before_reading_the_argument_count() {
     let mut plan = Plan::default();
     plan.replace_code(vec![Opcode::Unit as u8, Opcode::Command as u8, 0, 0, 0, 0]);
