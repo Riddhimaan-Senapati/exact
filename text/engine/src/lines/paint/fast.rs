@@ -407,11 +407,16 @@ impl PaintJob {
         };
         let mut glyphs = Vec::with_capacity(total_glyphs);
         let mut pen = aligned;
+        // The shaper supplies byte offsets. Only remapped text needs
+        // the cell index at each cluster boundary.
+        let identity = p.flow.has_identity_source();
+        let boundary = |byte| if identity { byte } else { p.flow.index(byte) };
+        let fit_end = p.flow.byte(self.fit_end);
         let mut draw = |cache: &CachedRun| {
-            let mut end = p.flow.index(cache.run.bytes.end).min(self.fit_end);
+            let mut end = boundary(cache.run.bytes.end.min(fit_end));
             let mut clusters = cache.glyphs[indices(cache)]
                 .chunk_by(|a, b| a.cluster == b.cluster)
-                .map(|cluster| (p.flow.index(cluster[0].cluster as usize), cluster))
+                .map(|cluster| (boundary(cluster[0].cluster as usize), cluster))
                 .peekable();
             while let Some((start, cluster)) = clusters.next() {
                 // The next source boundary is the next visual cluster in
@@ -421,7 +426,11 @@ impl PaintJob {
                 } else {
                     core::mem::replace(&mut end, start)
                 };
-                let source = p.flow.source_start(start)..p.flow.source_end(after - 1);
+                let source = if identity {
+                    start..after
+                } else {
+                    p.flow.source_start(start)..p.flow.source_end(after - 1)
+                };
                 let mut advance = 0.;
                 let mut inline = pen;
                 for glyph in cluster {

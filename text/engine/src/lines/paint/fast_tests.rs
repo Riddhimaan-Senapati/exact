@@ -399,7 +399,11 @@ fn streaming_measure_and_paint_match_slow_across_fallback_fonts() {
 fn mixed_cached_runs_match_cell_order_and_source_ranges() {
     let mut shaper = DeterministicShaper { em: 13.3 };
     for direction in [Direction::Ltr, Direction::Rtl] {
-        for text in ["ab אב مرحبا 123.45 דה cd", &"aב٣".repeat(10)] {
+        for text in [
+            "ab אב مرحبا 123.45 דה cd",
+            "ab   אב مرحبا 123.45 דה cd",
+            &"aב٣".repeat(10),
+        ] {
             let p = Prepared::new(
                 &Items::plain(text),
                 &[TextStyle::default()],
