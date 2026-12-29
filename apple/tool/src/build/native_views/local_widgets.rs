@@ -41,6 +41,24 @@ pub(super) fn package(
 }
 
 impl Packages {
+    pub(super) fn check_widget_scheme<'a>(
+        &self,
+        field: &str,
+        mut schemes: impl Iterator<Item = &'a String>,
+    ) -> Result<(), String> {
+        let declaration = match self.mac_widgets.as_deref() {
+            Some(MacWidgets::Own(_)) => "host.macos.widgetBundle",
+            Some(MacWidgets::Declared(_)) => "widgets",
+            None => return Ok(()),
+        };
+        if schemes.any(|s| s.eq_ignore_ascii_case("exact3")) {
+            return Err(format!(
+                "The extension declared by {declaration} uses exact3. Choose another scheme in {field}."
+            ));
+        }
+        Ok(())
+    }
+
     pub fn declared_widgets(&self) -> Option<&crate::mac_widgets::MacWidgets> {
         match self.mac_widgets.as_deref()? {
             MacWidgets::Declared(widgets) => Some(widgets),

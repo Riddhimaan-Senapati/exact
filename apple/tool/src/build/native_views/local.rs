@@ -339,11 +339,9 @@ pub(crate) fn check_with_requests(
     };
     if target == Target::Macos {
         result.mac_widgets = widgets::package(app, plan, map).map_err(general)?;
-        if result.mac_widgets.is_some() && result.routes.contains_key("exact3") {
-            return Err(general(
-                "Mac widgets use exact3. Choose another scheme in protocol_handlers.".into(),
-            ));
-        }
+        result
+            .check_widget_scheme("protocol_handlers", result.routes.keys())
+            .map_err(general)?;
     }
     if !uses.is_empty() || !reachable_hatches.is_empty() {
         let legacy = super::discover_swift_sources(app).map_err(general)?;
@@ -373,17 +371,9 @@ pub(crate) fn check_with_requests(
         }
     }
     let result = resolve_packages(plan, app, target, result).map_err(|error| vec![error])?;
-    if result.mac_widgets.is_some()
-        && result
-            .callbacks
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case("exact3"))
-    {
-        return Err(general(
-            "Mac widgets use exact3. Choose another callback scheme in host.macos.urlSchemes."
-                .into(),
-        ));
-    }
+    result
+        .check_widget_scheme("host.macos.urlSchemes", result.callbacks.iter())
+        .map_err(general)?;
     Ok(result)
 }
 
