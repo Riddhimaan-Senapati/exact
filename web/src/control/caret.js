@@ -13,15 +13,17 @@ function watchCaret(n){
   if(n===n.getRootNode().activeElement)start();
 }
 function caretView(n){
-  const mirror=document.createElement('div'),style=getComputedStyle(n),{clientWidth:width,clientHeight:height}=n;
-  for(const name of ['fontFamily','fontSize','fontStyle','fontWeight','lineHeight','letterSpacing','wordSpacing','tabSize','direction','textAlign','textIndent','textTransform','whiteSpace','wordBreak','overflowWrap','padding'])mirror.style[name]=style[name];
+  const layout={},style=getComputedStyle(n),{clientWidth:width,clientHeight:height}=n;
+  for(const name of ['fontFamily','fontSize','fontStyle','fontWeight','lineHeight','letterSpacing','wordSpacing','tabSize','direction','textAlign','textIndent','textTransform','whiteSpace','wordBreak','overflowWrap','padding'])layout[name]=style[name];
   // Keep the fractional width unless a border or scrollbar takes some of it. Rounding can hide a thin border.
   const sameBox=width===n.offsetWidth&&style.borderInlineWidth==='0px';
-  Object.assign(mirror.style,{position:'fixed',visibility:'hidden',display:'block',border:0,margin:0,left:0,top:0,
-    boxSizing:sameBox?style.boxSizing:'border-box',width:sameBox?style.width:width+'px'});
-  return {mirror,width,height,top:n.scrollTop,extent:n.scrollHeight,value:n.value};
+  layout.boxSizing=sameBox?style.boxSizing:'border-box';
+  layout.width=sameBox?style.width:width+'px';
+  return {layout,width,height,top:n.scrollTop,extent:n.scrollHeight,value:n.value};
 }
-function caretLine(n,{mirror,height,extent,value}){
+function caretLine(n,{layout,height,extent,value}){
+  const mirror=document.createElement('div');
+  Object.assign(mirror.style,layout,{position:'fixed',visibility:'hidden',display:'block',border:0,margin:0,left:0,top:0});
   const at=n.selectionDirection==='backward'?n.selectionStart:n.selectionEnd,rest=document.createElement('span');
   // At the end, measure up from the field's own bottom instead of wrapping the text again.
   const end=at&&extent>height&&at===value.length&&value===n.value;
@@ -37,7 +39,7 @@ function keepCaret(n){
   if(!n.isConnected){caretResize.unobserve(n);n._caret=null;}
   if(!n.clientHeight)return;
   const seen=n._caret,view=caretView(n);
-  if(seen&&!n.readOnly&&(seen.mirror.style.cssText!==view.mirror.style.cssText||seen.height!==view.height)&&view.extent>view.height){
+  if(seen&&!n.readOnly&&(seen.height!==view.height||Object.keys(view.layout).some(key=>seen.layout[key]!==view.layout[key]))&&view.extent>view.height){
     const old=caretLine(n,seen),middle=old&&old[0]+old[1]/2-seen.top,line=middle>=0&&middle<seen.height&&caretLine(n,view);
     if(line)n.scrollTo({top:Math.min(line[0],Math.max(n.scrollTop,line[0]+line[1]-view.height)),behavior:'instant'});
   }

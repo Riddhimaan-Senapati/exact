@@ -642,8 +642,13 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
     })()`));
     const exactRow = 'width:24ch;height:100px;font:16px/20px monospace;padding:0;border:0;scrollbar-width:none;overflow-wrap:anywhere';
     test(`${mode} a textarea measures through the active line and skips later paragraphs`, async () => {
-      const {copies, gap, away} = await resizeProbe(`
-        const copies = [];
+      const {copies, made, gap, away} = await resizeProbe(`
+        const copies = [], created = [], create = document.createElement.bind(document);
+        document.createElement = (...args) => {
+          const node = create(...args);
+          created.push(node);
+          return node;
+        };
         new MutationObserver(records => {
           for (const record of records) for (const node of record.addedNodes) {
             if (node.style?.visibility === 'hidden') copies.push(node.textContent.length);
@@ -667,8 +672,11 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
         await frame();
         entry.style.width = '16ch';
         await frame();
-        return {copies, gap:entry.scrollHeight - entry.scrollTop - entry.clientHeight, away};
+        const made = created.filter(n => n.style?.visibility === 'hidden').length;
+        return {copies, made, gap:entry.scrollHeight - entry.scrollTop - entry.clientHeight, away};
       `);
+      // Focus and scrolling record styles without building unused copies.
+      expect(made).toBe(copies.length);
       // At the end only the marker is needed, even when the field must scroll.
       const throughLine = 9 * row.length + 1;
       expect({away, visible:gap <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, 1, 1, 1]});
@@ -804,7 +812,7 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
       ['that ignores the viewport', 'middle>=0&&middle<seen.height&&', '', ['away','sliver']],
       ['that takes a move of the text for a scroll', 'if(seen&&seen.width===n.clientWidth&&seen.height===n.clientHeight)',
         'if(seen)', ['moved']],
-      ['that compares only the size', 'seen.mirror.style.cssText!==view.mirror.style.cssText', 'seen.width!==view.width', ['padded']],
+      ['that compares only the size', 'Object.keys(view.layout).some(key=>seen.layout[key]!==view.layout[key])', 'seen.width!==view.width', ['padded']],
       ['that scrolls smoothly', "line[0]+line[1]-view.height)),behavior:'instant'",
         "line[0]+line[1]-view.height)),behavior:'auto'", ['smooth']],
       ['in a read-only field', '&&!n.readOnly', '', ['readonly']],
