@@ -83,6 +83,67 @@ pub struct LayoutReads {
 
 #[cfg(not(exact_core_no_std))]
 impl LayoutReads {
+    /// Contract permits layout reads only inside actions. Ordinary calls are
+    /// inlined. Propagate reads back through component callbacks so a shared
+    /// handler sees the layout if any of its callers can measure it.
+    pub(super) fn actions(self, plan: &Plan) -> Box<[bool]> {
+        use exact_plan::Stdlib::*;
+        if !self.any {
+            return Box::default();
+        }
+        let mut callers = vec![Vec::new(); plan.actions.len()];
+        let mut pending = Vec::new();
+        for (id, action) in plan.actions.iter().enumerate() {
+            let body = plan.code_at(action.body);
+            for step in exact_plan::bytecode::transitive_instructions(plan, &body) {
+                let step = step.expect("validated action");
+                match step.op {
+                    Opcode::CallActionProp => callers[step.args[0] as usize].push(id),
+                    Opcode::Call => {
+                        let call = exact_plan::Stdlib::from_wire(step.args[0] as u8);
+                        if matches!(
+                            call,
+                            Some(
+                                Frame
+                                    | Measure
+                                    | RangeFrame
+                                    | ScrollMetrics
+                                    | LangOf
+                                    | ElementFromPoint
+                                    | ElementsFromPoint
+                            )
+                        ) {
+                            pending.push(id);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for frame in &plan.component_use_frames {
+            let site = plan.component_use(frame.use_id);
+            let Some(def) = plan.def_frame(site.def) else {
+                continue;
+            };
+            for (arg, prop) in frame.action_args.iter().zip(def.action_props.iter()) {
+                let action = plan.component_use_action(arg).target;
+                callers[action.0 as usize].push(prop.0 as usize);
+            }
+        }
+        // A result can run a receiver chosen by the previous visit.
+        #[cfg(exact_route_results)]
+        pending.extend(plan.route_results.iter().map(|r| r.action.0 as usize));
+        let mut reads = vec![false; plan.actions.len()];
+        while let Some(id) = pending.pop() {
+            if !reads[id] {
+                reads[id] = true;
+                pending.extend_from_slice(&callers[id]);
+            }
+        }
+        reads.into_boxed_slice()
+    }
+
     pub(super) fn of(used: &crate::Counts) -> Self {
         let langs = used.contains_key("stdlib.langOf");
         let reads = ["frame", "measure", "rangeFrame", "scrollMetrics"];

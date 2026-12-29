@@ -66,6 +66,29 @@ pub(super) fn resolve_action_prop<const DATA: bool, const SELECT: u32>(
 }
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
+    /// Whether dispatching this input can observe the last published layout.
+    #[cfg(not(exact_core_no_std))]
+    pub fn handler_reads_layout(&self, target: SlotId, kind: EventKind) -> bool {
+        let Some(state) = self.state.as_ref() else {
+            return false;
+        };
+        if state.action_hook.is_some() {
+            return true;
+        }
+        if !state.layout_reads.any {
+            return false;
+        }
+        #[cfg(exact_list_selection)]
+        if const { SELECT & crate::WINDOWS != 0 }
+            && kind == EventKind::Press
+            && self.row_selection(target).is_some_and(|row| row.editing())
+        {
+            return true;
+        }
+        self.handler(target, kind)
+            .is_none_or(|action| state.layout_actions[action.0 as usize])
+    }
+
     pub(super) fn press_invocation(
         &self,
         target: SlotId,

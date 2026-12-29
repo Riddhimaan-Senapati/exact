@@ -278,13 +278,17 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     } else {
         (None, None)
     };
+    #[cfg(not(exact_core_no_std))]
+    let layout_reads = LayoutReads::of(used);
     let mut state = State {
         #[cfg(exact_dials)]
         dials: crate::dials::Inks::of(p, &links),
         #[cfg(not(exact_core_no_std))]
         settings: admitted.settings.clone(),
         #[cfg(not(exact_core_no_std))]
-        layout_reads: LayoutReads::of(used),
+        layout_reads,
+        #[cfg(not(exact_core_no_std))]
+        layout_actions: layout_reads.actions(p),
         #[cfg(not(exact_core_product))]
         sent: admitted
             .development
