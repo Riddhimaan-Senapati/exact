@@ -171,17 +171,35 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
     let plain = runtime(false, false, false);
     let prefix = "type Inner = {\n  value: number,\n}\ntype Box = {\n  inner: Inner,\n  other: number,\n  items: number[],\n}\ncomponent App:\n  state box = Box(inner=Inner(value=1), other=9, items=[3, 4])\n  state selected = true\n  state index = 0\n";
     for (body, expected, calls) in [
-        ("box.inner.value", vec![1, 1, 2], 2),
-        ("selected ? box.inner.value : box.other", vec![1, 1, 2], 3),
+        ("box.inner.value", vec![1, 1, 1, 2], 2),
+        ("first(box.items) ?? 0", vec![3, 3, 3, 7], 2),
+        ("box.items.at(0) ?? 0", vec![3, 3, 3, 7], 2),
+        ("box.items.at(-1) ?? 0", vec![4, 4, 5, 5], 2),
+        ("box.items.at(1) ?? 0", vec![4, 4, 5, 5], 2),
+        (
+            "(box.items.at(0) ?? 0) + sum(box.items)",
+            vec![10, 10, 11, 19],
+            3,
+        ),
+        (
+            "sum([0].map(i => box.items).at(0) ?? [0])",
+            vec![7, 7, 8, 12],
+            3,
+        ),
+        (
+            "selected ? box.inner.value : box.other",
+            vec![1, 1, 1, 2],
+            3,
+        ),
         (
             "match box.items.at(index) { case some(n) => n, case none => 0 }",
-            vec![3, 3, 7],
-            2,
+            vec![3, 3, 3, 7],
+            3,
         ),
         (
             "(match box.items.at(index) { case some(n) => n, case none => 0 }) + box.inner.value",
-            vec![4, 4, 9],
-            2,
+            vec![4, 4, 4, 9],
+            3,
         ),
     ] {
         let compiled = contract::compile(&format!(
@@ -203,13 +221,24 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
                 )
             })
             .collect::<String>();
-        let script = format!("{prelude}{initial}const $work={{derives:{{}}}};{plain}const values=[{expr}];s0=[[1],10,[3,4]];values.push({expr});s0=[[2],10,[7,4]];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", serde_json::to_string(&expected).unwrap());
+        let script = format!(
+            r#"{prelude}{initial}const $work={{derives:{{}}}};{plain}
+const values=[{expr}];
+for(const box of [[[1],10,[3,4]],[[1],10,[3,5]],[[2],10,[7,5]]]){{
+  s0=box;
+  values.push({expr});
+}}
+if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);"#,
+            serde_json::to_string(&expected).unwrap()
+        );
         assert!(execute(&script), "{body}: {script}");
-        if body == "box.inner.value" {
-            let seed = script.replace("[s0?.[0]?.[0]]", "[]");
-            assert_ne!(script, seed);
-            assert!(!execute(&seed));
-        }
+        let seed = match body {
+            "box.inner.value" => script.replace("[s0?.[0]?.[0]]", "[]"),
+            "first(box.items) ?? 0" => script.replace("[s0?.[2]?.[0]]", "[s0?.[2]]"),
+            _ => continue,
+        };
+        assert_ne!(script, seed);
+        assert!(!execute(&seed));
     }
 }
 
@@ -221,6 +250,7 @@ component App:
   resource feed = read(cursor) pages cursor: string next page => page.token limit 3 as shape Page
   derive rows = feed.map(page => page.items).flat()
   derive count = feed.length + rows.length
+  derive recent = feed.at(-1)
   view:
     text count.toString()
 "#,
@@ -231,6 +261,7 @@ component App:
     let scope = Scope::default();
     let code = plan.derives[1].body;
     let deps = inputs(&plan, code, &scope).unwrap();
+    assert_eq!(deps, inputs(&plan, plan.derives[2].body, &scope).unwrap());
     let body = crate::expr::lower(&plan, code, &scope).unwrap();
     let script = format!(
         r#"

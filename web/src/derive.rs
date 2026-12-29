@@ -129,9 +129,14 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         let ops = instructions(plan.code(code))
             .map(Result::unwrap)
             .collect::<Vec<_>>();
+        let mut callback_end = 0;
         for (at, i) in ops.iter().enumerate() {
             let id = i.args[0] as u32;
             let value = match i.op {
+                Opcode::Map | Opcode::Filter => {
+                    callback_end = callback_end.max(id as usize);
+                    continue;
+                }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
                 Opcode::LoadSlot => scope.slot(
                     plan,
@@ -168,7 +173,12 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     None => continue,
                 },
             };
-            inputs.insert(projected(&ops[at + 1..], value));
+            // An index just beyond a callback selects from its caller's list.
+            // A page contributes a version token instead of its rows.
+            let project_item = i.pc >= callback_end
+                && !(i.op == Opcode::LoadResource
+                    && plan.pagination(exact_plan::ResourcesId(id)).is_some());
+            inputs.insert(projected(&ops[at + 1..], value, project_item));
         }
     }
     // A lexical frame is an explicit input, including a row and its index.
@@ -251,19 +261,32 @@ fn check_read(plan: &Plan, id: u32) -> bool {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> String {
-    let mut rest = ops;
-    if value == "nav"
-        && rest.first().is_some_and(|i| {
-            i.op == Opcode::Call
-                && exact_plan::Stdlib::from_wire(i.args[0] as u8) == Some(exact_plan::Stdlib::Top)
-        })
-    {
+fn projected(mut rest: &[Instruction], mut value: String, project_item: bool) -> String {
+    let calls = |i: &Instruction, f: Stdlib| i.op == Opcode::Call && i.args[0] == f as u64;
+    if value == "nav" && rest.first().is_some_and(|i| calls(i, Stdlib::Top)) {
         value = "routeTop()".into();
         rest = &rest[1..];
     }
-    for i in rest.iter().take_while(|i| i.op == Opcode::Field) {
-        value.push_str(&format!("?.[{}]", i.args[0]));
+    while let Some(field) = rest.first().filter(|i| i.op == Opcode::Field) {
+        value.push_str(&format!("?.[{}]", field.args[0]));
+        rest = &rest[1..];
+    }
+    if project_item {
+        let index = match rest {
+            [f, ..] if calls(f, Stdlib::First) => 0.,
+            [n, f, ..] if n.op == Opcode::Number && calls(f, Stdlib::At) => n.number,
+            [n, neg, f, ..]
+                if n.op == Opcode::Number && neg.op == Opcode::Neg && calls(f, Stdlib::At) =>
+            {
+                -n.number
+            }
+            _ => return value,
+        };
+        if index == 0. {
+            value.push_str("?.[0]");
+        } else {
+            value.push_str(&format!("?.at({})", exact_plan::bytecode::js_number(index)));
+        }
     }
     value
 }
