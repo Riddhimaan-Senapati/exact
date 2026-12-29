@@ -24,8 +24,8 @@ fn a_shake_crosses_to_the_world_at_its_time() {
     adapter.set_resumed(true, HostTime(1), WallTime(1));
     adapter.set_window_focused(true, HostTime(2), WallTime(2));
     adapter.on_shell_input(SHAKE);
-    let shake = AndroidEvent::Shake { at: HostTime(5) };
-    assert_eq!(adapter.drain(), [shake.clone()]);
+    let [shake] = adapter.drain().try_into().unwrap();
+    assert_eq!(shake, AndroidEvent::Shake { at: HostTime(5) });
     let Posted::Device { at, event } = posted(shake) else {
         panic!("a shake is a device event");
     };

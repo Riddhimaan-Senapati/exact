@@ -35,7 +35,7 @@ impl Game for Roll {
 }
 
 enum Joined {
-    Records(History),
+    Records(Box<History>),
     Supplies(Supply),
 }
 impl Tape for Joined {
@@ -162,7 +162,7 @@ fn a_recorded_shake_replays_with_no_device_at_the_same_tick() {
     let start = live.save().unwrap();
     live.tape(|sim| {
         let history = History::start(sim, None).map_err(Error::into_fragment)?;
-        Ok(Box::new(Joined::Records(history)))
+        Ok(Box::new(Joined::Records(Box::new(history))))
     })
     .unwrap();
     live.advance(4).unwrap();
