@@ -84,7 +84,7 @@ pub fn shares(plan: &Plan) -> bool {
 }
 
 #[cfg(exact_shared_derives)]
-pub(crate) use cache::{read, Input};
+pub(crate) use cache::{read, Input, Inputs};
 #[cfg(exact_shared_derives)]
 pub use cache::{Shareable, Shared};
 
@@ -122,12 +122,43 @@ mod cache {
         Bound(u16),
     }
 
+    // Two inputs fit in the space of the vector on 64-bit targets. The first reader and
+    // each later reader must observe the inputs in the same order.
+    #[derive(Default)]
+    pub(crate) enum Inputs {
+        #[default]
+        Empty,
+        One(Input),
+        Pair([Input; 2]),
+        Many(Vec<Input>),
+    }
+
+    impl Inputs {
+        fn as_slice(&self) -> &[Input] {
+            match self {
+                Self::Empty => &[],
+                Self::One(first) => core::slice::from_ref(first),
+                Self::Pair(pair) => pair,
+                Self::Many(all) => all,
+            }
+        }
+    }
+
     impl Fuel {
         pub(crate) fn record(&mut self, input: Input) {
-            if let Some(reads) = &mut self.inputs {
-                if !reads.contains(&input) {
-                    reads.push(input);
+            let Some(reads) = &mut self.inputs else {
+                return;
+            };
+            match reads {
+                Inputs::Empty => *reads = Inputs::One(input),
+                Inputs::One(first) if *first != input => *reads = Inputs::Pair([*first, input]),
+                Inputs::Pair(pair) if !pair.contains(&input) => {
+                    let mut all = Vec::with_capacity(4);
+                    all.extend([pair[0], pair[1], input]);
+                    *reads = Inputs::Many(all);
                 }
+                Inputs::Many(all) if !all.contains(&input) => all.push(input),
+                _ => {}
             }
         }
     }
@@ -136,7 +167,7 @@ mod cache {
     struct Kept {
         value: Value,
         cells: BTreeSet<usize>,
-        inputs: Vec<Input>,
+        inputs: Inputs,
         cut: u16,
         lists: usize,
         calls: usize,
@@ -168,7 +199,7 @@ mod cache {
         if let Some(value) = kept(f, derive, region, cut) {
             return Ok(value);
         }
-        let outer = f.fuel.inputs.replace(Vec::new());
+        let outer = f.fuel.inputs.replace(Inputs::default());
         let (lists, calls) = (f.fuel.lists, f.fuel.calls);
         let deepest = core::mem::replace(&mut f.fuel.deepest, f.depth);
         let earlier = f.scope.reads().map(core::mem::take);
@@ -183,7 +214,7 @@ mod cache {
         };
         let inputs = core::mem::replace(&mut f.fuel.inputs, outer).unwrap();
         let value = result?;
-        for &input in &inputs {
+        for &input in inputs.as_slice() {
             // Only a window subscribes to an owned slot. Replay it through the
             // next reader's scope instead of copying the window's subscription.
             if let Input::Slot(id) = input {
@@ -191,10 +222,10 @@ mod cache {
             }
             f.fuel.record(input);
         }
-        let frame = region.filter(|_| !inputs.is_empty());
+        let local = !inputs.as_slice().is_empty();
         let levels = f.fuel.deepest - f.depth;
         f.fuel.deepest = f.fuel.deepest.max(deepest);
-        if region.is_none() && !inputs.is_empty() {
+        if region.is_none() && local {
             return Ok(value);
         }
         let kept = Kept {
@@ -206,7 +237,7 @@ mod cache {
             calls: f.fuel.calls - calls,
             levels,
         };
-        if let Some(values) = f.scope.values(frame) {
+        if let Some(values) = f.scope.values(region.filter(|_| local)) {
             if let Err(at) = values.find(derive) {
                 values.0.insert(at, (derive, Rc::new(kept)));
             }
@@ -230,7 +261,7 @@ mod cache {
         // Replay the same local reads through this reader's window and key observers.
         // The derive may have been filled by a reader at a different lexical depth.
         let depth = |d: u16| d.checked_sub(kept.cut)?.checked_add(cut);
-        for &input in &kept.inputs {
+        for &input in kept.inputs.as_slice() {
             use Input::*;
             let input = match input {
                 Slot(id) => {
@@ -266,5 +297,21 @@ mod cache {
             reads.extend(&kept.cells);
         }
         Some(kept.value.clone())
+    }
+
+    #[test]
+    fn repeated_reads_keep_first_use_order_when_they_spill() {
+        use Input::*;
+        let order = [Item(1), Index(1), Slot(SlotsId(0)), Bound(1), Prop(0)];
+        let mut fuel = Fuel::default();
+        fuel.inputs = Some(Inputs::default());
+        for end in 1..=order.len() {
+            for &input in order[..end].iter().rev() {
+                fuel.record(input);
+            }
+            let reads = fuel.inputs.as_ref().unwrap();
+            assert!(reads.as_slice() == &order[..end]);
+            assert_eq!(matches!(reads, Inputs::Many(_)), end > 2);
+        }
     }
 }

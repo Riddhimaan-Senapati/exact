@@ -850,7 +850,7 @@ struct Fuel {
     #[cfg(exact_shared_derives)]
     deepest: usize,
     #[cfg(exact_shared_derives)]
-    inputs: Option<Vec<shared::Input>>,
+    inputs: Option<shared::Inputs>,
 }
 
 #[inline(never)]
