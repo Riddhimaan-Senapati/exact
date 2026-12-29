@@ -316,7 +316,7 @@ pub(crate) fn shared_inputs<'a>(
             } else {
                 &a.name
             };
-            // A native link refuses an `outline-style` that a shared body computes.
+            // An authored test does not start when a shared body computes `outline-style`.
             let literal = tags::requires_authored_value(name)
                 || matches!(
                     name,

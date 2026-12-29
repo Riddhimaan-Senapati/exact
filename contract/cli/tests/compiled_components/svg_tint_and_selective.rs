@@ -763,6 +763,30 @@ component Item(on: bool, open: bool?, word: string, count: number, kind: Kind):
     }
 }
 
+/// An authored test runs without a presenter and does not read the outline.
+#[test]
+fn a_computed_outline_style_starts_in_an_authored_test() {
+    use exact_core_plan::{native_tables::NativeTables, StyleColumn};
+    let src = r#"component App:
+  view:
+    column:
+      Item(on=true)
+      Item(on=false)
+component Item(on: bool):
+  view:
+    column:
+      button "x" outline-style=(on ? "none" : "unset")
+"#;
+    let (framed, inline) = lower_frames_and_inline(src, None);
+    for plan in [framed.unwrap(), inline.unwrap()] {
+        let plan = plan.redecode().unwrap();
+        let links = exact_core_link::development(&plan, StyleColumn::Ios, false);
+        let mut links = exact_core_link::lenient(links);
+        links.native = Some(&NativeTables::UNPAINTED);
+        exact_core_plan::boot_selected(plan, 1, Default::default(), "/", 0., links).unwrap();
+    }
+}
+
 #[test]
 fn a_word_from_the_caller_keeps_the_inline_refusal() {
     for element in [
