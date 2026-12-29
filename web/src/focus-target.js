@@ -69,7 +69,6 @@ function focusRowTargets(rows,key,nodes){
     if(row?.size===1&&!blocked(row.values().next().value))return row;
     const path=JSON.parse(key).map(part=>JSON.stringify(part));
     let best=-1,match;
-    // Each qualified key is a JSON array of [site, key] pairs. Compare whole pairs in place.
     for(const node of nodes){
       const other=focusRows.get(node)?.[1];
       let depth=0,offset=1;
@@ -108,10 +107,14 @@ function commandTargets({nodes,rows},key){
   const own=page=>page?.dataset.k?.replace(/^n[0-9]+/,'').slice(0,-1);
   const holds=page=>own(page)&&key?.startsWith(own(page));
   let covered;
-  return only(node=>{
+  const mine=from=>only(node=>{
     const page=node.closest('PAGE');
     return holds(page)||!inCoveredPage(node)&&(!own(page)||!(covered??=[...r.querySelectorAll('COVERED')].some(holds)));
-  },row??nodes);
+  },from);
+  const kept=mine(row??nodes);
+  if(kept.size||!row)return kept;
+  const rest=mine(nodes);
+  return focusRowTargets(rows,key,rest)??rest;
 }
 
 /*}else{*//*}covered*/function focusById(id,key/*control.target-arg*/){
