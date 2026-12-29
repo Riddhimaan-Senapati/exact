@@ -549,11 +549,13 @@ impl<V: Clone + Default> Siblings<V> {
         }
         part.leaves = None;
         part.reads = shared;
-        // A shared set leaves its reads in place. They already represent
-        // the full union when the caller had no other reads.
-        if reads.is_empty() || !frame.earlier.is_empty() {
+        // On a match we still own both sets. Add the smaller set to the
+        // larger one instead of rebuilding a deep child's full union.
+        if reads.len() <= frame.earlier.len() {
             *reads = frame.earlier;
             part.merge_reads(reads);
+        } else if !frame.earlier.is_empty() {
+            reads.extend(frame.earlier);
         }
         part.flat = frame.flat;
         part.rows = if part.flat {

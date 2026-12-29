@@ -81,13 +81,16 @@ fn corresponding_descendants_share_only_equal_reads() {
             assert!(parts
                 .begin(index, &path, &mut reads, start, 100, false, |_| true)
                 .is_none());
+            if level == 1 {
+                reads.insert(10 + i);
+            }
         }
-        reads.insert(cell);
+        reads.extend([cell, 7]);
         for index in [0, 0, i] {
             parts.finish(index, &mut reads, end, false);
         }
     }
-    assert_eq!(reads, BTreeSet::from([3, 4]));
+    assert_eq!(reads, BTreeSet::from([3, 4, 7, 10, 11, 12]));
     let leaf = |i: usize| {
         parts.parts[i].child_slice()[0].child_slice()[0]
             .reads
@@ -95,5 +98,5 @@ fn corresponding_descendants_share_only_equal_reads() {
             .unwrap()
     };
     assert!(Rc::ptr_eq(leaf(0), leaf(1)));
-    assert_eq!(**leaf(2), BTreeSet::from([4]));
+    assert_eq!(**leaf(2), BTreeSet::from([4, 7]));
 }
