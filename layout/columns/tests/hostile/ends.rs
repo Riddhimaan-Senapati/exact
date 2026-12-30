@@ -192,6 +192,35 @@ fn a_nested_forced_break_beyond_the_parent_is_not_deferred_padding() {
 }
 
 #[test]
+fn end_padding_keeps_the_collapsed_margin_before_a_forced_break() {
+    for (padding, margin, kept) in [(0., 8., 0), (10., 8., 8), (10., 0., 0)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(20.));
+        let mut outer = block(None);
+        outer.padding[2] = LengthValue::Px(padding);
+        let outer = tree.insert(Some(root), outer);
+        let inner = tree.insert(Some(outer), block(None));
+        let mut whole = contained(20.);
+        whole.margin[2] = LengthValue::Px(margin);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        tree.insert(Some(outer), block(Some(8.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), (40 + kept) * 64);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [
+                (0, 0, 20 * 64, w, (20 + kept) * 64),
+                (1, w, 0, w, (8 + padding as i32) * 64)
+            ]
+        );
+    }
+}
+
+#[test]
 fn a_forced_sibling_break_stops_at_the_containing_blocks_end() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));

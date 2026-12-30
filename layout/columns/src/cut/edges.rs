@@ -307,15 +307,15 @@ pub(super) fn run_height(
         let child = ctx.arena.borrow(c.fragment);
         let trailing = if margin && i + 1 == children.len() {
             let own = end_margin(ctx, frag, child.node)?;
-            // Unbroken flow already accounts for collapsed margins. A
-            // continuation needs the strut unless only the static position
-            // remains, in which case the preceding run counted it.
+            // At the row level unbroken flow includes collapsed margins.
+            // Inside a block, end padding keeps the child's strut in this
+            // run. A static position alone adds no further margin.
             let previous =
                 row.and_then(|(from, _)| from.open.iter().find(|b| b.node == child.node));
             match previous.map(|b| b.end) {
                 Some(BlockEnd::Placed) => Z,
-                Some(_) => with_end_strut(own, &child).max(Z),
-                None => own.max(Z),
+                None if row.is_some() => own.max(Z),
+                _ => with_end_strut(own, &child).max(Z),
             }
         } else {
             Z
