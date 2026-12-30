@@ -388,7 +388,8 @@ impl WindowState {
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
         let mut focus = None;
         let mut held = None;
-        let mut autofocus = None;
+        let mut autofocus = Vec::new();
+        let mut entries = Vec::new();
         let mut siblings = native::Siblings::new();
         let mut headers = Vec::new();
         #[cfg(feature = "showcase")]
@@ -613,20 +614,14 @@ impl WindowState {
                 extent.0 = extent.0.max(c.rect.x.saturating_add(c.rect.w));
                 extent.1 = extent.1.max(c.rect.y.saturating_add(c.rect.h));
             }
-            // A box around it is hidden only once the whole frame is in.
-            let player = self.motion.as_ref();
-            let conceals =
-                |w: &Widget| native::concealed(w) || player.is_some_and(|m| !m.shows(target));
             if !reuse
-                && autofocus.is_none()
                 && c.enabled
                 && !c.hidden
                 && c.modal == frame.dialog.is_some()
                 && c.kind == Kind::Field
                 && c.meta.preferences.as_ref().is_some_and(|p| p.autofocus)
-                && !conceals(&native.widget)
             {
-                autofocus = Some(
+                autofocus.push(
                     native::editor(&native.widget)
                         .map_or_else(|| native.widget.clone(), |view| view.upcast()),
                 );
@@ -644,14 +639,8 @@ impl WindowState {
             {
                 focus = Some(native.widget.clone());
             }
-            if modal_changed
-                && c.enabled
-                && focus.is_none()
-                && c.modal
-                && native.widget.is_focusable()
-                && !conceals(&native.widget)
-            {
-                focus = Some(native.widget.clone());
+            if modal_changed && c.enabled && c.modal && native.widget.is_focusable() {
+                entries.push(native.widget.clone());
             }
             self.widgets.insert(target, native);
         }
@@ -728,6 +717,9 @@ impl WindowState {
         if let Some(motion) = &self.motion {
             motion.commit(frame.receipt.revision);
         }
+        // The window can place a control before the box that hides it, so ask now.
+        let first = |list: Vec<Widget>| list.into_iter().find(|w| !native::concealed(w));
+        let (autofocus, focus) = (first(autofocus), focus.or(first(entries)));
         self.spare = recycle(old, self.widgets.len());
         self.sources.retire();
         for header in headers {

@@ -364,12 +364,16 @@ pub(super) fn hollows(widget: &Widget) -> bool {
     widget.is::<Group>()
 }
 
-/// Take the pointer, the focus and the name from a box and leave them to what it holds.
-pub(super) fn hollow(widget: &Widget, on: bool, name: &str, focusable: bool) {
+/// Take what the box draws over its style and its place under the pointer, or give them back.
+pub(super) fn hollow(widget: &Widget, on: bool) {
     if let Some(group) = widget.downcast_ref::<Group>() {
         group.imp().hollow.set(on);
         group.queue_draw();
     }
+}
+
+/// Give a box this name, and take the focus from it or give it back.
+pub(super) fn take_name(widget: &Widget, on: bool, name: &str, focusable: bool) {
     if focusable {
         if on && widget.is_focus() {
             if let Some(root) = widget.root() {

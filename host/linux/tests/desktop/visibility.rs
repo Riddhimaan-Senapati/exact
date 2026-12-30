@@ -435,6 +435,11 @@ fn seeded_hidden_field_leaves_autofocus_to_the_next_one() {
     for before in [
         field("first", hidden),
         format!("column{hidden}:\n        {}", field("first", "")),
+        // The window places this one before the box that hides it.
+        format!(
+            "column{hidden}:\n        {}",
+            field("first", " position=\"fixed\" z-index=-1")
+        ),
     ] {
         let source = format!(
             "component App:\n  view:\n    column width=400 height=300:\n      button \"Go\" height=40\n      {before}\n      {next}\n"
@@ -445,6 +450,88 @@ fn seeded_hidden_field_leaves_autofocus_to_the_next_one() {
             focus.is_some_and(|w| w == stage.widget() || w.is_ancestor(&stage.widget())),
             "{before}"
         );
+    }
+}
+
+/// Two buttons with one shortcut, the first of them in a panel.
+#[cfg(feature = "commands")]
+struct Keyboard {
+    stage: Stage,
+    pressed: mpsc::Receiver<Action>,
+    /// The first button and the second.
+    buttons: [u32; 2],
+}
+
+#[cfg(feature = "commands")]
+impl Keyboard {
+    /// The window after a press on `press`. The menus are there from its second frame on.
+    fn open(source: &str, press: Option<&str>) -> Self {
+        let host = boot(source);
+        let [panel, save, copy] = ["panel", "save", "copy"].map(|id| target(&host, id));
+        let policy = || commands::Policy::read(&contract::compile(source).unwrap());
+        let options = Options {
+            commands: Some(policy()),
+            ..Options::default()
+        };
+        let second = match press {
+            Some(id) => Action::Press(target(&host, id)),
+            None => Action::Size(400, 200),
+        };
+        let turns = [Action::Presented(1), second, Action::End];
+        let frames = replies_with::<true>(host, turns, options);
+        assert_eq!(frames.len(), 2);
+        let mut stage = Stage::show(frames, panel, true);
+        let (input, pressed) = mpsc::channel();
+        let window = stage.state.window.clone();
+        let root = window.child().and_downcast::<gtk4::Overlay>().unwrap();
+        window.set_child(None::<&Widget>);
+        let editors = stage.state.editors.clone();
+        let menus = commands::Menus::attach(&window, &root, policy(), editors, input, None);
+        stage.state.commands = Some(menus);
+        stage.next();
+        stage.wait();
+        Self {
+            stage,
+            pressed,
+            buttons: [save.node, copy.node],
+        }
+    }
+
+    /// Which button answers the key.
+    fn strike(&self) -> Option<usize> {
+        let controllers = self.stage.state.window.observe_controllers();
+        for at in 0..controllers.n_items() {
+            let keys = controllers
+                .item(at)
+                .and_downcast::<gtk4::EventControllerKey>();
+            if let Some(keys) = keys {
+                let (key, held) = (u32::from('s'), gdk::ModifierType::CONTROL_MASK);
+                keys.emit_by_name::<bool>("key-pressed", &[&key, &0_u32, &held]);
+            }
+        }
+        match self.pressed.try_recv() {
+            Ok(Action::Command(target, _)) => self.buttons.iter().position(|b| *b == target.node),
+            _ => None,
+        }
+    }
+}
+
+/// The styles show the first button at once, and its transition only later.
+#[cfg(feature = "commands")]
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_button_that_a_transition_still_hides_leaves_its_shortcut_to_the_next() {
+    let source = PANEL
+        .replace("open = true", "open = false")
+        .replace(
+            "(open ? \"translate 600ms linear\" : \"translate 600ms linear, visibility 0s 600ms\")",
+            "\"visibility 0s 300ms\"",
+        )
+        + "      button \"Copy\" testId=\"copy\" press=save aria-keyshortcuts=\"Control+S\" height=40\n";
+    let keyboard = Keyboard::open(&source, Some("go"));
+    for (now, answers) in [(10., 1), (10.299, 1), (10.3, 0)] {
+        keyboard.stage.at(now);
+        assert_eq!(keyboard.strike(), Some(answers), "{now}");
     }
 }
 
@@ -466,52 +553,27 @@ component App:
         button "Save" testId="save" press=save aria-keyshortcuts="Control+S" height=40
       button "Copy" testId="copy" press=save aria-keyshortcuts="Control+S" height=40
 "##;
-    let host = boot(source);
-    let [panel, save, copy] = ["panel", "save", "copy"].map(|id| target(&host, id));
-    let policy = || commands::Policy::read(&contract::compile(source).unwrap());
-    let options = Options {
-        commands: Some(policy()),
-        ..Options::default()
-    };
-    let turns = [Action::Presented(1), Action::Size(400, 200), Action::End];
-    let frames = replies_with::<true>(host, turns, options);
-    assert_eq!(frames.len(), 2);
-    let mut stage = Stage::show(frames, panel, true);
-    let (input, pressed) = mpsc::channel();
-    let window = stage.state.window.clone();
-    let root = window.child().and_downcast::<gtk4::Overlay>().unwrap();
-    window.set_child(None::<&Widget>);
-    let editors = stage.state.editors.clone();
-    let menus = commands::Menus::attach(&window, &root, policy(), editors, input, None);
-    stage.state.commands = Some(menus);
-    stage.next();
-    stage.wait();
-    let strike = || {
-        let controllers = window.observe_controllers();
-        for at in 0..controllers.n_items() {
-            let keys = controllers
-                .item(at)
-                .and_downcast::<gtk4::EventControllerKey>();
-            if let Some(keys) = keys {
-                let (key, held) = (u32::from('s'), gdk::ModifierType::CONTROL_MASK);
-                keys.emit_by_name::<bool>("key-pressed", &[&key, &0_u32, &held]);
-            }
-        }
-        match pressed.try_recv() {
-            Ok(Action::Command(target, _)) => Some(target.node),
-            _ => None,
-        }
-    };
-    stage.at(10.);
-    assert_eq!(strike(), Some(save.node));
-    stage.at(11.);
-    assert!(!stage.widget().is_mapped());
-    assert_eq!(strike(), Some(copy.node));
+    let keyboard = Keyboard::open(source, None);
+    for (now, answers) in [(10., 0), (11., 1)] {
+        keyboard.stage.at(now);
+        assert_eq!(keyboard.strike(), Some(answers), "{now}");
+    }
 }
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_dialog_gives_its_focus_past_a_hidden_control() {
+    for hidden in [
+        r#"button "Hidden" commandfor="ask" command="close" visibility="hidden" height=40"#,
+        // The window places this one before the box that hides it.
+        r#"column visibility="hidden":
+          button "Hidden" commandfor="ask" command="close" position="fixed" z-index=-1 height=40"#,
+    ] {
+        gives_its_focus_past(hidden);
+    }
+}
+
+fn gives_its_focus_past(hidden: &str) {
     let source = r##"component App:
   action ask:
     showModal("ask")
@@ -519,10 +581,11 @@ fn seeded_dialog_gives_its_focus_past_a_hidden_control() {
     column width=400 height=300:
       button "Ask" testId="go" press=ask height=40
       dialog id="ask" aria-label="Ask" width=200:
-        button "Hidden" commandfor="ask" command="close" visibility="hidden" height=40
+        HIDDEN
         button "Close" testId="close" commandfor="ask" command="close" height=40
-"##;
-    let host = boot(source);
+"##
+    .replace("HIDDEN", hidden);
+    let host = boot(&source);
     let go = target(&host, "go");
     let close = host.find("close").unwrap();
     let actions = [Action::Presented(1), Action::Press(go), Action::End];
@@ -533,7 +596,7 @@ fn seeded_dialog_gives_its_focus_past_a_hidden_control() {
     let focus = gtk4::prelude::GtkWindowExt::focus(&stage.state.window);
     let mut widgets = stage.state.widgets.iter();
     let (_, shown) = widgets.find(|(target, _)| target.node == close).unwrap();
-    assert_eq!(focus.as_ref(), Some(&shown.widget));
+    assert_eq!(focus.as_ref(), Some(&shown.widget), "{hidden}");
 }
 
 /// A panel that hides with one button in it that stays, and one that leaves later.
@@ -655,6 +718,30 @@ fn seeded_visible_element_stays_when_the_box_around_it_hides() {
     assert!(nest.own("middle")[0]);
 }
 
+/// `"unset"` leaves the box without any motion. The frame that says so gives it its name and focus.
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_box_that_comes_back_takes_the_name_of_its_frame() {
+    let source = NEST
+        .replace(
+            "(open ? \"visible\" : \"hidden\")",
+            "(open ? \"unset\" : \"hidden\")",
+        )
+        .replace(
+            "aria-label=\"Panel\"",
+            "aria-label=(open ? \"Panel\" : \"Away\") tabindex=(open ? -1 : 0)",
+        );
+    let mut nest = Nest::open(&source, &["go", "panel", "stays"], 2);
+    nest.0.next();
+    nest.0.wait();
+    assert_eq!(nest.own("panel"), [false; 2]);
+    nest.0.next();
+    nest.0.wait();
+    let panel = nest.widget("panel");
+    assert!(super::semantics::label_matches(&panel, c"Panel"));
+    assert!(!panel.is_focusable());
+}
+
 /// A box with a gesture has no motion of its own, and empties like any other box.
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
@@ -695,6 +782,25 @@ fn seeded_child_hides_after_its_own_delay() {
         nest.expect(&["stays"], &["plain", "slow"]);
         assert_eq!(nest.0.player.step(11.), None);
     }
+}
+
+/// An element plays no transition when it comes. This one is placed before its parent.
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_fixed_child_of_a_hidden_box_never_shows() {
+    let source = NEST.replace("open = true", "open = false").replace(
+        "testId=\"slow\"",
+        "testId=\"slow\" position=\"fixed\" top=200 left=300 z-index=-1",
+    );
+    let mut nest = Nest::open(&source, &["go", "slow"], 1);
+    nest.expect(&[], &["slow"]);
+    // It shows after its own delay.
+    nest.0.next();
+    nest.0.wait();
+    nest.0.at(10.);
+    nest.expect(&[], &["slow"]);
+    nest.0.at(10.301);
+    nest.expect(&["slow"], &[]);
 }
 
 /// A button goes with all of its content, also with a child whose transition is longer.

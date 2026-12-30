@@ -25,7 +25,7 @@ pub(super) struct Motion {
     /// Its own `visibility`, `None` when it takes that of `within`.
     visible: Option<bool>,
     /// In an app that nests, the nearest element around it that can have a `visibility`.
-    nest: Option<Option<Element>>,
+    nest: Option<Box<Option<Element>>>,
     /// `None` where neither the box nor its keyframes have a `transform`.
     list: Option<TransformList>,
     /// From the center: pixels across and down, then percentages of the box.
@@ -36,7 +36,7 @@ pub(super) struct Motion {
     follows: Option<Follow>,
     /// The element around one with an exit, also one without a widget. The exit does not
     /// outlive it.
-    around: Option<Element>,
+    around: Option<Box<Element>>,
 }
 
 /// The drag that an animation follows instead of the clock.
@@ -125,7 +125,7 @@ impl Motion {
     }
 
     pub fn inside(mut self: Box<Self>, within: Option<Element>, nests: bool) -> Box<Self> {
-        self.nest = nests.then_some(within);
+        self.nest = nests.then(|| Box::new(within));
         self
     }
 
@@ -141,13 +141,13 @@ impl Motion {
         node: u32,
     ) -> Box<Self> {
         if !self.exit.0.is_empty() {
-            self.around = around(scene, companion, node);
+            self.around = around(scene, companion, node).map(Box::new);
         }
         self
     }
 
     pub fn around(&self) -> Option<Element> {
-        self.around
+        self.around.as_deref().copied()
     }
 
     pub fn transitions(&self) -> &Transitions {
@@ -212,8 +212,6 @@ pub(super) trait Play {
     fn place(&self, c: &Control, widget: &Widget);
     /// Whether the widget shows this box and its `visibility` hides it now, with all that it holds.
     fn hides(&self, target: Target, widget: &Widget) -> bool;
-    /// Whether its `visibility` lets this box show now.
-    fn shows(&self, target: Target) -> bool;
     /// Take the dialog's new opacity, and draw its card on the way there.
     fn fade(&self, dialog: &worker::Modal, card: &Widget);
     /// These elements are gone, and every exit inside them with them.
@@ -262,8 +260,8 @@ pub(super) struct Moved {
     posed: Cell<bool>,
     kept: bool,
     exit: Animations,
-    around: Option<Element>,
-    leaving: Option<Leaving>,
+    around: Option<Box<Element>>,
+    leaving: Option<Box<Leaving>>,
 }
 
 /// `State::veil` decides whether such a box is `hidden` or `hollow`.
@@ -415,8 +413,11 @@ impl Moved {
             return;
         }
         shell.hollow = hollow;
-        let name = if hollow { "" } else { &shell.name };
-        native::hollow(&self.widget, hollow, name, shell.focusable);
+        native::hollow(&self.widget, hollow);
+        if hollow || !placed {
+            let name = if hollow { "" } else { &shell.name };
+            native::take_name(&self.widget, hollow, name, shell.focusable);
+        }
         self.recover();
     }
 
@@ -519,7 +520,7 @@ impl Moved {
         let [x, y, across, down] = self.origin.map(f64::from);
         let origin = [part(x, across + 50., wide), part(y, down + 50., high)];
         let mut placed = parent.child_transform(w).unwrap_or_default();
-        if let Some(Leaving { root, place, .. }) = &self.leaving {
+        if let Some(Leaving { root, place, .. }) = self.leaving.as_deref() {
             if root == w {
                 placed = place.clone();
             } else {
@@ -623,6 +624,8 @@ impl State {
             if heirs.is_empty() {
                 break;
             }
+            let played: Vec<_> = heirs.iter().map(|(key, _)| self.tracks(*key)).collect();
+            let engine = &mut self.engine;
             for &(node, value) in &heirs {
                 let _ = engine.observe(Change {
                     node,
@@ -634,11 +637,12 @@ impl State {
             if let Some(now) = now {
                 let _ = engine.present_frame(now).and_then(|_| engine.advance(now));
             }
-            for (key, _) in heirs {
-                let value = engine.sampled_value(key, Slot::Visibility);
-                if let Some((value, moved)) = value.zip(boxes.get_mut(&key)) {
+            for ((key, _), played) in heirs.into_iter().zip(played) {
+                let value = self.engine.sampled_value(key, Slot::Visibility);
+                if let Some((value, moved)) = value.zip(self.boxes.get_mut(&key)) {
                     moved.show(Slot::Visibility, value);
                 }
+                self.changed(key, played);
             }
         }
         self.veil(now.is_none());
@@ -859,8 +863,6 @@ impl Player {
         if state.draw() {
             self.request_pose();
         }
-        let now = state.engine.now();
-        state.inherit(Some(now));
     }
 
     #[cfg(test)]
@@ -1001,10 +1003,14 @@ impl Player {
         if let Some(shell) = &mut shell {
             shell.hollow = hollow;
         }
-        let within = (motion.nest.flatten()).map(|(node, generation)| numbered(generation, node));
-        let visible = motion.visible.unwrap_or_else(|| {
-            let around = within.and_then(|around| state.boxes.get(&around));
-            around.is_none_or(Moved::visible)
+        let within = (motion.nest.as_deref().copied().flatten()).map(|(node, generation)| numbered(generation, node));
+        let visible = motion.visible.or_else(|| {
+            let Some(around) = within else {
+                return Some(true);
+            };
+            // The window can place that box later in this frame. `inherit` takes its value then.
+            let around = state.boxes.get(&around).filter(|m| m.kept);
+            around.map(Moved::visible)
         });
         // The viewport or the box moved it, and not the app.
         let resized = (before.as_ref()).is_some_and(|m| motion.calculation.stays(m.calculation))
@@ -1018,16 +1024,16 @@ impl Player {
                 animations: motion.animations.clone(),
                 exit: motion.exit.clone(),
                 follows: motion.follows,
-                around: motion.around,
+                around: motion.around.clone(),
                 leaving: None,
                 paint,
                 styled,
                 ink,
                 hidden: before.as_ref().and_then(|m| m.hidden),
-                nest: motion.nest.map(|_| {
+                nest: motion.nest.as_ref().map(|_| {
                     let heir = within.filter(|_| motion.visible.is_none());
                     Box::new(Nest {
-                        visible,
+                        visible: visible.unwrap_or(true),
                         heir,
                         shell,
                     })
@@ -1061,8 +1067,11 @@ impl Player {
             Value::scalar(motion.degrees),
             colour(paint.background_light),
             ink.unwrap_or(Value::ZERO),
-            Value::scalar(f64::from(visible)),
+            Value::scalar(f64::from(visible.unwrap_or(true))),
         ]) {
+            if property == Slot::Visibility && visible.is_none() {
+                continue;
+            }
             let _ = state.engine.observe(Change {
                 node: key,
                 property,
@@ -1135,11 +1144,6 @@ impl Play for Rc<Player> {
         moved.is_some_and(|m| m.hidden.is_some() && m.widget == *widget)
     }
 
-    fn shows(&self, target: Target) -> bool {
-        let state = self.state.borrow();
-        state.boxes.get(&key(target)).is_none_or(Moved::visible)
-    }
-
     fn fade(&self, dialog: &worker::Modal, card: &Widget) {
         let Some(motion) = &dialog.motion else { return };
         let look = Look {
@@ -1158,7 +1162,11 @@ impl Play for Rc<Player> {
     fn lose(&self, gone: &[Element]) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        let inside = |m: &Moved| m.around.is_some_and(|around| gone.contains(&around));
+        let inside = |m: &Moved| {
+            m.around
+                .as_ref()
+                .is_some_and(|around| gone.contains(around))
+        };
         if let Some(ends) = &mut state.ends {
             let lost = state.boxes.iter().filter(|(_, m)| inside(m));
             lost.for_each(|(key, _)| ends.cut(*key));
@@ -1195,7 +1203,7 @@ impl Play for Rc<Player> {
         root.set_can_target(false);
         root.set_can_focus(false);
         root.update_state(&[gtk4::accessible::State::Hidden(true)]);
-        moved.leaving = Some(Leaving { parts, root, place });
+        moved.leaving = Some(Box::new(Leaving { parts, root, place }));
         state.changed(target, played);
     }
 
