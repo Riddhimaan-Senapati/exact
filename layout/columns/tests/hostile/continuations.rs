@@ -1256,6 +1256,32 @@ fn a_zero_height_positioned_child_fits_at_the_preceding_column_end() {
 }
 
 #[test]
+fn an_enclosing_blocks_deferred_padding_does_not_repeat_a_forced_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(10.));
+    }
+    let mut parent = relative_block(Some(20.), 0.);
+    parent.margin[2] = LengthValue::Px(-3.);
+    let parent = tree.insert(Some(root), parent);
+    let mut nested = parent;
+    for padding in [2., 2., 5.] {
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(padding);
+        nested = tree.insert(Some(nested), padded);
+    }
+    tree.insert(Some(nested), block(Some(10.)));
+    let child = position_after(&mut tree, nested, contained(12.), 10.);
+    let next = tree.insert(Some(root), contained(8.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, child), [(0, 3 * w, 0, 20 * 64, 10 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, 3 * w, 0, w, 8 * 64)]);
+}
+
+#[test]
 fn a_wrapper_cannot_repeat_a_break_inside_a_previous_piece() {
     for own in [false, true] {
         let mut tree = SimpleTree::default();

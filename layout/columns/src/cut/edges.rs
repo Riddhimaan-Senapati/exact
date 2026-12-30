@@ -913,18 +913,16 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    /// A cut in trailing space leaves the descendant breaks behind once
-    /// the block fits. A deferred end edge has already used the last
-    /// child's break, even if the edge itself overflows a full column.
+    /// A cut in trailing space leaves descendant breaks behind once the
+    /// block fits. Deferring any enclosing edge consumes the child's break,
+    /// even when the child's own block has finished.
     fn break_after_piece(&self, id: FragmentId, end: U) -> ColumnBreak {
         let through = self
             .after
             .filter(|at| at.ordinal == u32::MAX)
             .filter(|at| {
                 if at.forced {
-                    self.open
-                        .iter()
-                        .any(|b| b.node == at.owner && b.end == BlockEnd::Deferred)
+                    self.open.iter().any(|b| b.end == BlockEnd::Deferred)
                 } else {
                     end <= self.end
                 }
