@@ -169,10 +169,6 @@ impl Declared {
             .iter()
             .map(|(id, _)| (*id, Reads::default()))
             .collect();
-        // Executable rows return operands to their callers. Scanning their
-        // returns as independent uses would turn every shared field into Whole.
-        // Dependencies precede readers, so summaries need no recursive expansion.
-        let mut returned = vec![Operand::Other; plan.derives.len()];
         let mut entries = BTreeMap::new();
         for code in codes {
             *entries.entry((code.offset, code.len)).or_insert(0_usize) += 1;
@@ -190,10 +186,13 @@ impl Declared {
                 }
             }
         }
-        for (at, row) in plan.derives.iter().enumerate() {
-            if reachable.contains(&at) {
-                returned[at] = reads.scan(plan, row.body, &fields, &returned, &[]);
-            }
+        // A single style condition may reach none of the plan's derives.
+        // Keep results in ID order. Dependencies precede their readers, so
+        // a caller can look up the operand its derive returned.
+        let mut returned = Vec::with_capacity(reachable.len());
+        for at in reachable {
+            let value = reads.scan(plan, plan.derives[at].body, &fields, &returned, &[]);
+            returned.push((at, value));
         }
         let mut actions = BTreeSet::new();
         let mut args = BTreeSet::new();
@@ -237,7 +236,7 @@ impl Declared {
         plan: &Plan,
         body: Code,
         fields: &[(ResourcesId, Vec<Option<usize>>)],
-        returned: &[Operand],
+        returned: &[(usize, Operand)],
         params: &[Operand],
     ) -> Operand {
         let Ok(code) = instructions(plan.code(body)).collect::<Result<Vec<_>, _>>() else {
@@ -276,7 +275,9 @@ impl Declared {
                     .iter()
                     .position(|(r, _)| r.0 as u64 == i.args[0])
                     .map_or(Operand::Other, Operand::Resource),
-                Opcode::LoadDerive => returned[i.args[0] as usize].clone(),
+                Opcode::LoadDerive => returned
+                    .binary_search_by_key(&(i.args[0] as usize), |&(id, _)| id)
+                    .map_or(Operand::Other, |index| returned[index].1.clone()),
                 Opcode::LoadParam => params
                     .get(i.args[0] as usize)
                     .cloned()
