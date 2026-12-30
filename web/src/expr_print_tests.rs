@@ -317,3 +317,40 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn action_comparisons_share_one_disjunction_group() {
+    let compiled = contract::compile(
+        r#"component App:
+  state label = ""
+  state enabled = false
+  state count = 0
+  action check:
+    if label != "red":
+      count = 2
+    if (label == "amber" || label == "blue" || label == "cobalt") && enabled:
+      count = 1
+  view:
+    button press=check:
+      text `${label} ${enabled} ${count}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert!(body.contains(r#"if(s0!=="red")"#), "{body}");
+    assert!(
+        body.contains(r#"(s0==="amber"||s0==="blue"||s0==="cobalt")"#),
+        "{body}"
+    );
+    crate::tests::run_js(&format!(
+        r#"for (const s0 of ["amber","blue","cobalt","red"]) for (const s1 of [false,true]) {{
+    const writes = [], write = (slot,value) => writes.push([slot,value]);
+    {body}
+    const want = s0 === "red" ? [] : s1 ? [[2,2],[2,1]] : [[2,2]];
+    if (JSON.stringify(writes) !== JSON.stringify(want)) throw Error(s0 + s1);
+}}"#
+    ));
+}

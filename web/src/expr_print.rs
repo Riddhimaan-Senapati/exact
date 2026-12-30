@@ -35,6 +35,13 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
 }
 
 impl Entry {
+    pub(super) fn or_operand(&self) -> Option<&str> {
+        self.or_group
+            .then_some(self.js.as_str())?
+            .strip_prefix('(')?
+            .strip_suffix(')')
+    }
+
     pub(super) fn simple_read(&self) -> bool {
         !self.js.starts_with('[')
             && self
@@ -89,10 +96,13 @@ impl Condition {
             None => body,
         }
     }
+}
 
+impl Entry {
     pub(super) fn branch(&self, yes: &str, no: &str) -> String {
         let between = if no.is_empty() { "" } else { "}else{" };
-        let body = ["if(", &self.js, "){", yes, between, no, "}"].concat();
+        let test = self.or_operand().unwrap_or(&self.js);
+        let body = ["if(", test, "){", yes, between, no, "}"].concat();
         match &self.subject {
             Some(s) => ["{const ", &s.name, "=", &s.argument, ";", &body, "}"].concat(),
             None => body,

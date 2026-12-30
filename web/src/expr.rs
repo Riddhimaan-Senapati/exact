@@ -187,6 +187,8 @@ struct Entry {
     bool_text: bool,
     scalar_text: bool,
     bool_val: bool,
+    // The outer pair encloses a comparison or an OR of comparisons.
+    or_group: bool,
     lazy_derive: Option<(u32, Option<exact_plan::ArmsId>)>,
 }
 

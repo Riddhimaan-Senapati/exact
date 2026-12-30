@@ -162,6 +162,7 @@ pub(super) fn lower_ops(
                                 + no_statements.len()
                                 + condition.printed_len();
                             scope.spend(arms + yes.js.len() + no.js.len())?;
+                            let mut or_group = false;
                             let js = if staged
                                 && yes.js == no.js
                                 && temporary_id(&yes.js).is_some()
@@ -202,13 +203,23 @@ pub(super) fn lower_ops(
                                 }
                                 name
                             } else if pure {
-                                condition.select(&yes.js, &no.js)
+                                if let Some((left, right)) = test
+                                    .or_operand()
+                                    .zip(no.or_operand())
+                                    .filter(|_| yes.js == "true" && condition.js != no.js)
+                                {
+                                    or_group = true;
+                                    format!("({left}||{right})")
+                                } else {
+                                    condition.select(&yes.js, &no.js)
+                                }
                             } else {
                                 let yes = format!("{yes_statements}return {};", yes.js);
                                 let no = format!("{no_statements}return {};", no.js);
-                                format!("(()=>{{{}}})()", condition.branch(&yes, &no))
+                                format!("(()=>{{{}}})()", test.branch(&yes, &no))
                             };
                             let mut result = entry(js, yes.scalar && no.scalar);
+                            result.or_group = or_group;
                             result.style_type = yes.join_type(&no);
                             if scope.string_choices && (yes.empty || no.empty) {
                                 let empty = test.arm(yes.empty);
@@ -242,7 +253,7 @@ pub(super) fn lower_ops(
                         None => return Err("resource statement branch leaves a value".into()),
                     }
                     if emit_branch {
-                        statements.push_str(&condition.branch(&yes_statements, &no_statements));
+                        statements.push_str(&test.branch(&yes_statements, &no_statements));
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     check.take(); // A callback owns its own checks.
@@ -346,6 +357,7 @@ pub(super) fn lower_ops(
                     let local = locals.pop().ok_or("resource local")?;
                     if let Some((argument, start)) = local.binding {
                         if let Some(body) = stack.last_mut() {
+                            body.or_group = false;
                             body.js = format!("(({})=>{})({argument})", local.js, body.js);
                         } else {
                             let body = statements.split_off(start);
@@ -765,6 +777,7 @@ pub(super) fn lower_ops(
                     Some(Entry {
                         scalar_text: true,
                         bool_val: true,
+                        or_group: action && !scope.alternatives,
                         condition_key: scope.string_choices.then(|| {
                             let condition_args = args.each_ref().map(Entry::condition_identity);
                             primitive(i.op, &condition_args, scalar)
