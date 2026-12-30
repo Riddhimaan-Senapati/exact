@@ -325,6 +325,8 @@ component Menu:
         button "Close" commandfor="menu" command="close"
 ```
 
+On an iPhone this box lies inside the safe area. With `viewport-fit="cover"` on the app's root it lies in the whole window instead, so one of full height reaches under the status bar and the home indicator. To keep its content clear of them, write `padding-top="var(--exact-safe-area-inset-top)"` and `padding-bottom="var(--exact-safe-area-inset-bottom)"` on the `dialog`. Android shows the box as a sheet that ends below the status bar, where the top padding is 0. `env(safe-area-inset-top)` would leave a gap there.
+
 A `dialog role="alertdialog"` is the platform's alert, such as iOS's. Its `aria-label` is the question, a `text` the message, each action a `button` with a `press` that also closes it, and one Cancel button that only closes it:
 
 ```contract
