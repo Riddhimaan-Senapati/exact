@@ -9,6 +9,7 @@ use crate::expr::{request_expr, request_refusal};
 use crate::plan::Plan;
 use crate::routes::select_template;
 use exact_plan::{Code, MutationMode, ResourcesId, TypeKind, TypesId};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "sources_failures.rs"]
 mod failure_reads;
@@ -163,6 +164,31 @@ pub(crate) fn app_records(plan: &Plan) -> bool {
         || (plan.mutations.iter().enumerate())
             .any(|(i, m)| holds_record(plan, m.ty) && sends_app(plan, i))
 }
+
+// Count the paths to a record once per enclosing reader. Repeating a group
+// shares its reader, so it does not multiply the uses of its children.
+fn repeated_records(plan: &Plan, root: TypesId) -> BTreeMap<u32, String> {
+    let mut seen = BTreeSet::new();
+    let mut shared = BTreeMap::new();
+    let mut pending = vec![(root, 0)];
+    while let Some((ty, depth)) = pending.pop() {
+        if depth > 64 {
+            return BTreeMap::new();
+        }
+        let row = plan.type_(ty);
+        if row.kind == TypeKind::Record {
+            if seen.insert(ty.0) {
+                pending.extend(row.fields.iter().map(|f| (plan.field(f).ty, depth + 1)));
+            } else {
+                shared.insert(ty.0, String::new());
+            }
+        } else if let Some(element) = row.elem {
+            pending.push((element, depth + 1));
+        }
+    }
+    shared
+}
+
 fn decode_reply(
     plan: &Plan,
     ty: TypesId,
@@ -180,11 +206,13 @@ fn decode_reply(
         strict: bool,
         page: bool,
         app: Option<&str>,
+        readers: &mut BTreeMap<u32, String>,
     ) -> Checked<String> {
         reject_if(depth > 64, "a shape nests deeper than 64")?;
         let row = plan.type_(ty);
-        let child =
-            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page, app);
+        let mut child = |ty, v: &str, path: Option<&str>| {
+            at(plan, ty, v, path, depth + 1, strict, page, app, readers)
+        };
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
                 let words = crate::resource::comma(
@@ -296,8 +324,15 @@ fn decode_reply(
                 let record = if let Some(app) = app {
                     let names = names.join(",");
                     let kinds = kinds.join(",");
-                    let record =
-                        format!("$fields({value},[{names}],{app},[{fields}],[{kinds}]{scalar})");
+                    let columns = format!("[{names}],{app},[{fields}],[{kinds}]{scalar}");
+                    if let Some(reader) = readers.get_mut(&ty.0) {
+                        // Even two uses pay for the declaration and the shared factory.
+                        if columns.len() >= 100 {
+                            *reader = columns;
+                            return Ok(format!("$r{}({value})", ty.0));
+                        }
+                    }
+                    let record = format!("$fields({value},{columns})");
                     if page {
                         format!("(charge({}),{record})", row.fields.len)
                     } else {
@@ -333,7 +368,13 @@ fn decode_reply(
             decoded
         })
     }
-    at(
+    // Page readers charge each field. A bounded list reports its exact field path.
+    let mut readers = if app.is_some() && !page && plan.list_maxima.is_empty() {
+        repeated_records(plan, ty)
+    } else {
+        BTreeMap::new()
+    };
+    let body = at(
         plan,
         ty,
         value,
@@ -342,7 +383,20 @@ fn decode_reply(
         extended(plan),
         page,
         app,
-    )
+        &mut readers,
+    )?;
+    readers.retain(|_, columns| !columns.is_empty());
+    if readers.is_empty() {
+        return Ok(body);
+    }
+    let declarations = crate::resource::comma(
+        readers
+            .into_iter()
+            .map(|(id, columns)| format!("$r{id}=$reader({columns})")),
+    );
+    Ok(format!(
+        "(()=>{{const $reader=(n,a,r,k,s)=>v=>$fields(v,n,a,r,k,s),{declarations};return {body}}})()"
+    ))
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {
     let pointer = plan.str(pointer);
