@@ -117,11 +117,13 @@ fn a_replacement_list_is_compared_by_content_only_once() {
         r#"{equality}{plain}{bindings}
 for(const cache of [derived,kept]){{
 let reads=0, calls=0;
-const read=list=>cache(0,'',[list],()=>{{calls++;return list}});
+const read=(list,key=0)=>cache(0,'',[true,list,key],()=>{{calls++;return list}});
 const first=read([1]), copy=[1];
 Object.defineProperty(copy,0,{{get(){{reads++;return 1;}}}});
 if(read(copy)!==first||read(copy)!==first||reads!==1||calls!==1)process.exit(1);
-if(read([2])[0]!==2||calls!==2)process.exit(2);
+const equal=[1];
+if(read(equal,1)!==equal||calls!==2)process.exit(2);
+if(read([2],1)[0]!==2||calls!==3)process.exit(3);
 }}"#
     )));
 }
