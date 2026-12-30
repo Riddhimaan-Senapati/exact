@@ -468,6 +468,9 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             return Ok(format!("d{id}()"));
         }
     }
+    if scope.inline_flag == Some(id) {
+        return crate::expr::lower(plan, d.body, &owner);
+    }
     let frames = d.owner.is_some() && needs_frames(plan, d.body);
     let local = d.owner.is_some() && (frames || effects(plan, d.body).instance);
     let mut key = if local { "k" } else { "''" };
@@ -553,9 +556,29 @@ pub(crate) fn define_used(plan: &Plan, pending: Pending, js: &str) -> Result<(),
     Ok(())
 }
 
+// A shared switch at the start of a row is read on both cache hits and
+// misses. Use the source's reader once and take the field at that read.
+fn leading_flag(plan: &Plan, body: Code) -> Option<u32> {
+    use Opcode::{Field, LoadDerive, LoadResource, LoadSlot};
+    let first = instructions(plan.code(body)).next()?.ok()?;
+    if first.op != LoadDerive {
+        return None;
+    }
+    let id = first.args[0] as u32;
+    let child = &plan.derives[id as usize];
+    if !settled_root(plan, id as usize) || plan.type_(child.ty).kind != TypeKind::Bool {
+        return None;
+    }
+    let [read, field] = crate::plan::pair(plan, child.body)?;
+    (matches!(read.op, LoadDerive | LoadResource | LoadSlot)
+        && field.op == Field
+        && !lazy_input(plan, id))
+    .then_some(id)
+}
+
 // A short scalar expression can cost less than comparing its enclosing list.
 // An ordering can read two long strings unless one operand is numeric.
-fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
+fn row_scalar(plan: &Plan, body: Code, flag: Option<u32>, remaining: &mut usize) -> bool {
     use Opcode::*;
     let mut numeric = false;
     instructions(plan.code(body)).all(|i| {
@@ -570,11 +593,12 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
             LoadItem | LoadIndex | Field | Bool | Number | Str | Not | BindLocal | LoadLocal
             | DropLocal | Jump | JumpIfFalse | Return => true,
             Lt | Gt | Le | Ge => numeric,
+            LoadDerive if i.pc == 0 && flag == Option::Some(i.args[0] as u32) => true,
             LoadDerive => {
                 let child = &plan.derives[i.args[0] as usize];
                 child.owner.is_some()
                     && plan.type_(child.ty).kind == TypeKind::Bool
-                    && row_scalar(plan, child.body, remaining)
+                    && row_scalar(plan, child.body, Option::None, remaining)
             }
             _ => false,
         };
@@ -632,7 +656,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32)
                     })
                 }));
-        let mut body = crate::expr::lower(plan, d.body, &declared)?;
         // A literal has no input that could change it. Development still counts its evaluation.
         let literal = !plan.facts.development
             && !d.unsettled
@@ -659,7 +682,16 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 _ => false,
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
-        let scalar = release_scalar && (field || direct || row_scalar(plan, d.body, &mut 64));
+        let scalar = release_scalar
+            && (field || direct || {
+                let flag = leading_flag(plan, d.body);
+                let cheap = row_scalar(plan, d.body, flag, &mut 64);
+                if cheap {
+                    declared.inline_flag = flag;
+                }
+                cheap
+            });
+        let mut body = crate::expr::lower(plan, d.body, &declared)?;
         if literal || scalar {
             if scalar {
                 finite_writes::finish_derive(plan, id, &mut body, true);
