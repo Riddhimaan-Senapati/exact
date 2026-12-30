@@ -704,3 +704,94 @@ fn a_lifted_leaf_stays_beside_the_previous_sibling_when_its_whole_sibling_moves(
         assert_eq!(geometry(&job, id, whole), [(0, x + w, 0, w, 3 * 64)]);
     }
 }
+
+#[test]
+fn the_last_slice_of_a_divided_leaf_can_share_a_column_with_a_lifted_whole_child() {
+    for (lead, margin, top, bottom, first, last, tail, height) in [
+        (17, -11, 0, 8, 2, 12, 12, 16),
+        (27, -20, 5, 12, 2, 16, 8, 22),
+        (15, -24, 3, 12, 5, 15, 7, 14),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        let previous = tree.insert(Some(root), block(Some(lead as f32)));
+        let mut padded = block(None);
+        padded.margin[0] = LengthValue::Px(margin as f32);
+        padded.padding[0] = LengthValue::Px(top as f32);
+        padded.padding[2] = LengthValue::Px(bottom as f32);
+        let parent = tree.insert(Some(root), padded);
+        tree.insert(Some(parent), contained(first as f32));
+        let whole = tree.insert(Some(parent), contained(last as f32));
+        let next = tree.insert(Some(root), contained(tail as f32));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        let continued = lead - height;
+        let y = continued + margin;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, height * 64)]);
+        assert_eq!(
+            geometry(&job, id, previous),
+            [(0, 0, 0, w, height * 64), (1, w, 0, w, continued * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, w, y * 64, w, (top + first + last + bottom) * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, whole),
+            [(0, w, (y + top + first) * 64, w, last * 64)]
+        );
+        assert_eq!(geometry(&job, id, next), [(0, 2 * w, 0, w, tail * 64)]);
+    }
+}
+
+#[test]
+fn a_lifted_whole_child_can_start_at_the_origin_of_the_previous_leafs_last_slice() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+    let previous = tree.insert(Some(root), block(Some(31.)));
+    let mut padded = block(None);
+    padded.margin[0] = LengthValue::Px(-17.);
+    padded.padding[2] = LengthValue::Px(13.);
+    let parent = tree.insert(Some(root), padded);
+    tree.insert(Some(parent), block(Some(2.)));
+    let whole = tree.insert(Some(parent), contained(16.));
+    let tail = tree.insert(Some(root), block(Some(23.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 120 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 5 * w, 25 * 64)]);
+    assert_eq!(
+        geometry(&job, id, previous),
+        [(0, 0, 0, w, 25 * 64), (1, w, 0, w, 6 * 64)]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, w, -9 * 64, w, 16 * 64)]);
+    assert_eq!(
+        geometry(&job, id, tail),
+        [(0, w, 20 * 64, w, 5 * 64), (1, 2 * w, 0, w, 18 * 64)]
+    );
+}
+
+#[test]
+fn a_block_starting_above_the_row_can_keep_its_first_leaf_beside_an_unsplit_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), block(Some(16.)));
+    let mut padded = block(None);
+    padded.margin[0] = LengthValue::Px(-20.);
+    padded.padding[0] = LengthValue::Px(5.);
+    padded.padding[2] = LengthValue::Px(12.);
+    let parent = tree.insert(Some(root), padded);
+    let leaf = tree.insert(Some(parent), block(Some(2.)));
+    let whole = tree.insert(Some(parent), contained(16.));
+    tree.insert(Some(root), contained(8.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, -4 * 64, w, 32 * 64), (1, w, 0, w, 28 * 64)]
+    );
+    assert_eq!(geometry(&job, id, leaf), [(0, 0, 64, w, 2 * 64)]);
+    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 16 * 64)]);
+}

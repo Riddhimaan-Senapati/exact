@@ -42,6 +42,34 @@ pub(super) fn lifted_end(
     Ok(end + margin.min(Z))
 }
 
+struct LiftedBlock {
+    whole: std::ops::Range<U>,
+    edge: U,
+}
+
+impl LiftedBlock {
+    fn new(ctx: &StepContext<'_>, child: &Fragment, top: U) -> Option<Self> {
+        let style = ctx.tree.style(child.node);
+        let edge = child.padding.bottom + child.border.bottom;
+        if edge <= Z
+            || !style.size[1].is_auto()
+            || !style.max_size[1].is_auto()
+            || style.display != Display::Block
+            || monolithic(ctx.tree, child.node)
+        {
+            return None;
+        }
+        let last = edges::last_in_flow(ctx, child)?;
+        let whole = ctx.arena.borrow(last.fragment);
+        ctx.tree.style(whole.node).size_containment()?;
+        let start = top + last.offset.y;
+        Some(Self {
+            whole: start..bottom(&whole, start),
+            edge,
+        })
+    }
+}
+
 impl Cutter<'_, '_> {
     /// When a resumed child fills the column, only breaks inside that
     /// child can make room for the outer padding. Overlapping siblings
@@ -190,45 +218,96 @@ impl Cutter<'_, '_> {
         });
     }
 
-    fn lifted_sibling(
+    // A negative margin can lift the last child to the start of
+    // the preceding leaf's final slice. Try that slice before charging
+    // the end decoration to every column.
+    pub(super) fn lifted_decoration(
         &self,
+        parent: NodeKey,
+        previous: Option<(FragmentId, U, bool)>,
+        child: &PlacedChild,
+        top: U,
+    ) -> U {
+        let Some((id, fit, _)) = previous else {
+            return Z;
+        };
+        let ctx = self.ctx;
+        if parent != ctx.node || top >= fit || !self.row.kind.balances() {
+            return Z;
+        }
+        let preceding = ctx.arena.borrow(id);
+        if fit - preceding.size.height != self.start
+            || !leading::divisible(ctx, &preceding)
+            || edge_break(ctx, id, 1) == ColumnBreak::Force
+            || edge_break(ctx, child.fragment, 0) == ColumnBreak::Force
+        {
+            return Z;
+        }
+        let block = ctx.arena.borrow(child.fragment);
+        let Some(LiftedBlock { whole, edge }) = LiftedBlock::new(ctx, &block, top) else {
+            return Z;
+        };
+        let visible = whole.end - whole.start.max(self.start);
+        let trial = self.tallest.max(visible).max(edge);
+        if whole.end + edge == bottom(&block, top)
+            && trial < preceding.size.height
+            && whole.start <= fit - last_slice(preceding.size.height, trial)
+        {
+            edge
+        } else {
+            Z
+        }
+    }
+
+    fn lifted_sibling(
+        &mut self,
         child: &Fragment,
         top: U,
         previous_top: U,
         fit: U,
     ) -> Option<SiblingCut> {
-        let ctx = self.ctx;
-        let style = ctx.tree.style(child.node);
-        let end_edge = child.padding.bottom + child.border.bottom;
-        if end_edge == Z || !style.size[1].is_auto() || !style.max_size[1].is_auto() {
-            return None;
+        let LiftedBlock { whole, edge } = LiftedBlock::new(self.ctx, child, top)?;
+        let end = bottom(child, top);
+        // The child fits beside the preceding leaf's continuation.
+        // Offer a cut before the padding so the next column can also
+        // contribute its shortage to the balancing trial.
+        if whole.start <= self.start
+            && self.start < whole.end
+            && whole.end <= self.end
+            && self.end < end
+            && fit <= self.end
+            && whole.end + edge == end
+        {
+            self.required_growth = Some(end - self.end);
+            self.push_division(child.node, whole.end, false);
+            return Some(SiblingCut::KeepTogether);
         }
-        let last = edges::last_in_flow(ctx, child)?;
-        let whole = ctx.arena.borrow(last.fragment);
-        ctx.tree.style(whole.node).size_containment()?;
         let start_edge = child.padding.top + child.border.top;
         // If the last child starts inside the preceding sibling,
         // the earlier content fits beside that sibling's last piece.
-        if top + last.offset.y < fit
-            && last.offset.y > start_edge
+        if (top > self.start || previous_top == self.start)
+            && whole.start < fit
+            && whole.start > top + start_edge
             && fit <= self.end
-            && bottom(child, top) > self.end
+            && end > self.end
         {
             return Some(SiblingCut::KeepTogether);
         }
 
         // A soft break discards the negative start margin. A break
         // inside the preceding sibling already has its own origin.
+        if top <= self.start || previous_top < self.start {
+            return None;
+        }
         let covered = top + start_edge <= fit.min(self.end);
         let room = fit < self.end
-            && start_edge <= end_edge
-            && whole.size.height + start_edge < self.end - self.start;
-        (previous_top >= self.start && (covered || room))
-            .then_some(SiblingCut::Cut { pos: top, fit })
+            && start_edge <= edge
+            && whole.end - whole.start + start_edge < self.end - self.start;
+        (covered || room).then_some(SiblingCut::Cut { pos: top, fit })
     }
 
     pub(super) fn sibling_cut(
-        &self,
+        &mut self,
         parent: &Fragment,
         previous: FragmentId,
         next: &Sibling,
@@ -306,7 +385,10 @@ impl Cutter<'_, '_> {
             }
             return SiblingCut::Cut { pos: top, fit };
         }
-        if parent.node == ctx.node && self.row.kind.balances() && top > self.start {
+        if parent.node == ctx.node
+            && self.row.kind.balances()
+            && (top > self.start || leading::divisible(ctx, &previous))
+        {
             if let Some(cut) = self.lifted_sibling(&child, top, previous_top, fit) {
                 return cut;
             }

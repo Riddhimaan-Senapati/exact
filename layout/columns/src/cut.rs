@@ -1027,7 +1027,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
                         full
                     }
                 });
-                [lead, trail]
+                let detached = self.lifted_decoration(frag.node, previous, c, child_top);
+                [lead, trail - detached]
             });
             if parallel || monolithic(ctx.tree, child.node) {
                 let [lead, trail] = kept.filter(|_| keeps_edges).unwrap_or([Z; 2]);
