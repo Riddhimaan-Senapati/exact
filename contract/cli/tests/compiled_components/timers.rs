@@ -442,6 +442,7 @@ fn keyed_tasks_cannot_read_the_clock_at_commit() {
         ),
         ("key=now", "3000", "analyze-task-gate-clock"),
         ("key=id", "clock()", "analyze-task-delay-clock"),
+        ("mount", "clock()", "analyze-task-delay-clock"),
         ("when title == \"first\"", "3000", "analyze-task-gate-clock"),
     ] {
         let source = card
