@@ -16,17 +16,19 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
     let mut out = String::new();
     let mut rest = form;
     while let Some(at) = rest.find('{') {
-        out.push_str(&rest[..at]);
         match rest[at + 1..]
             .split_once('}')
             .and_then(|(n, after)| Some((args.get(n.parse::<usize>().ok()?)?, after)))
         {
             Some((arg, after)) => {
-                out.push_str(arg.as_ref());
+                let text = arg.as_ref();
+                out.reserve(at + text.len() + after.len());
+                out.push_str(&rest[..at]);
+                out.push_str(text);
                 rest = after;
             }
             None => {
-                out.push('{');
+                out.push_str(&rest[..=at]);
                 rest = &rest[at + 1..];
             }
         }
