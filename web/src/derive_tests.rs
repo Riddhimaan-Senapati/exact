@@ -1092,12 +1092,16 @@ check("A");
 
 #[test]
 fn repeated_derive_names_still_check_inputs_and_owners() {
-    let compiled = contract::compile(include_str!(
-        "../../apps/web-fixture/navigation-shell/app.contract"
-    ))
-    .unwrap();
+    let source = include_str!("../tests/fixtures/turn-covered.contract").replace(
+        "                Editor(id=id)",
+        "                column:\n                  let price = id * 2\n                  Editor(id=price)",
+    );
+    let compiled = contract::compile(&source).unwrap();
     let mut plan = Plan::new(&compiled);
     plan.facts.release_single_session = true;
+    plan.facts.derive_cache.set(true);
+    assert!(!for_page(&plan, true, true, false).contains("deriveName"));
+    define(&plan, 0).unwrap();
     let js = for_page(&plan, true, true, false);
     let checks = r#"
 let conversions=0,adds=0;
@@ -1114,6 +1118,7 @@ routeSeen=scopeNew();
 if(read(key,2)!==2 || conversions!==1)throw Error('repeated name or stale value');
 if(!first.entries.has('d|1|row|a')||!routeSeen.entries.has('d|1|row|a'))throw Error('lost owner');
 if(read('row|b',3)!==3 || read(key,2)!==2)throw Error('shared row value');
+if(read('row|c',5)!==5||!routeSeen.entries.has('d|1|row|c'))throw Error('missing cold key');
 cacheRefuse();
 if(deriveCache.size || read(key,4)!==4)throw Error('failed rollback');
 "#;

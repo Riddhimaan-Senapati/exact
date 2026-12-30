@@ -49,30 +49,25 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false, false)
+    cache_runtime(None, scoped, journal, root_only)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    // Each owner keeps its registrations until retirement. A prune builds a fresh set.
+    cache_runtime(Some(plan), scoped, journal, root_only)
+}
+
+fn cache_runtime(plan: Option<&Plan>, scoped: bool, journal: bool, root_only: bool) -> String {
+    // A prune builds a fresh owner set. Only readers with a row path need the shortcut.
     let names = scoped
         && journal
         && !root_only
-        && !plan.facts.development
-        && crate::tx_opt::fast_scopes(plan);
-    cache_runtime(scoped, journal, root_only, group_lists(plan), names)
-}
-
-fn cache_runtime(
-    scoped: bool,
-    journal: bool,
-    root_only: bool,
-    groups: bool,
-    names: bool,
-) -> String {
+        && plan.is_some_and(|p| {
+            !p.facts.development && p.facts.cached_row_derive.get() && crate::tx_opt::fast_scopes(p)
+        });
     select(
         include_str!("derive.js"),
         &[
-            ("groups", groups),
+            ("groups", plan.is_some_and(group_lists)),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
@@ -679,6 +674,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
+            if frames {
+                plan.facts.cached_row_derive.set(true);
+            }
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();

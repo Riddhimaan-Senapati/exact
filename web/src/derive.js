@@ -16,9 +16,10 @@ const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal
   let row=names?.get(id);
   if(!row||row.key!==key){
     const name=id+'|'+key;
-    row={key,name,tag:'d|'+name,owner:null};
+    if(row?.cold){scopeUse('d',name);return name}
+    row={key,name,tag:'d|'+name,owner:null,cold:!!row};
     names?.set(id,row);
-  }
+  }else row.cold=false;
   const entries=routeSeen.entries??=new Set();
   if(row.owner!==entries)row.owner=entries.add(row.tag);
   return row.name;
