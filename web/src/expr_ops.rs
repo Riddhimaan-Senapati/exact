@@ -44,6 +44,7 @@ pub(super) fn lower_ops(
     let check = std::cell::Cell::new(0..0);
     let mut joins: Vec<Join> = vec![];
     let mut found_at = None;
+    let mut path = None;
     // Open callbacks remember the caller's stack and the start of their statements.
     let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
@@ -281,7 +282,15 @@ pub(super) fn lower_ops(
             }
         };
         close_branches()?;
-        if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
+        if path.is_some_and(|(_, end)| i.pc == end) {
+            // Evaluate the selected prefix before the first check that can refuse.
+            save(
+                stack.last_mut().ok_or("missing path prefix")?,
+                &mut statements,
+            );
+            path = None;
+        }
+        if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc).filter(|_| path.is_none()) {
             if let Some((mut value, refuses)) =
                 shared.print(plan, &locals, ordered, counted, &mut each, traps)?
             {
@@ -376,6 +385,16 @@ pub(super) fn lower_ops(
                     locals.branch();
                     stack.branch();
                     choices.push((test, statements.len(), base, next.get()));
+                    if ordered && scope.budget.is_none() && i.op == Opcode::JumpIfFalse {
+                        if path.is_none() {
+                            path = slots::path_choice(&ops[at..]);
+                        }
+                        if let Some((skip, _)) = path {
+                            remaining.nth(skip);
+                            let text = plan.str(exact_plan::StrId(ops[at + 1].args[0] as u32));
+                            return Ok(known(Value::str(text)));
+                        }
+                    }
                     None
                 }
                 Opcode::Unwrap => {
@@ -424,7 +443,7 @@ pub(super) fn lower_ops(
                     }
                     joins.push(Join {
                         check: check.take(),
-                        end: id as usize,
+                        end: path.map_or(id as usize, |(_, end)| end),
                         used,
                         callbacks: callbacks.len(),
                         test: condition,

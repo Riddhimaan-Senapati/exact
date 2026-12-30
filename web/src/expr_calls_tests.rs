@@ -842,3 +842,35 @@ s0.push(1);
 expect(double, 'IterationLimit', []);"#
     ));
 }
+
+#[test]
+fn a_path_choice_shares_only_the_same_segment_checks() {
+    let source = r#"routes nav:
+  home "/"
+    books "/books/:id"
+    prints "/prints/:id"
+    music "/music/:id"
+  notfound render=build
+component App:
+  state tab = "books"
+  state id = "a"
+  state song = "b"
+  state url = ""
+  action select:
+    url = tab == "books" ? path("books", id) : tab == "prints" ? path("prints", id) : path("music", id)
+  action alternate:
+    url = tab == "books" ? path("books", id) : path("music", song)
+  view:
+    column:
+      button url press=select
+      button "Alternate" press=alternate
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    for (index, checks) in [1, 2].into_iter().enumerate() {
+        let js = crate::expr::lower(&plan, plan.actions[index].body, &scope).unwrap();
+        assert_eq!(js.matches("PathParameter:").count(), checks, "{js}");
+    }
+}

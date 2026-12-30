@@ -119,3 +119,70 @@ pub(super) fn checked_arm(
     }
     statements.truncate(start);
 }
+
+/// A choice of paths can select its prefix first, then encode the same
+/// segments once. Return the number of operations after each prefix and
+/// the point where the last arm starts that common suffix.
+pub(super) fn path_choice(ops: &[exact_plan::bytecode::Instruction]) -> Option<(usize, usize)> {
+    use Opcode::{Call, Concat, Eq, Field, Jump, JumpIfFalse, LoadLocal, LoadParam, LoadSlot, Str};
+    let [test, first, read, encode, ..] = ops else {
+        return None;
+    };
+    if test.op != JumpIfFalse
+        || first.op != Str
+        || !matches!(read.op, LoadLocal | LoadParam | LoadSlot)
+        || encode.op != Call
+        || encode.args[0] != Stdlib::EncodeRouteSegment as u64
+    {
+        return None;
+    }
+    let split = ops.partition_point(|i| i.pc < test.args[0] as usize);
+    let [_, _, tail @ .., jump] = &ops[..split] else {
+        return None;
+    };
+    if jump.op != Jump
+        || !tail.iter().all(|i| match i.op {
+            LoadLocal | LoadParam | LoadSlot | Str | Concat => true,
+            Call => i.args == encode.args,
+            _ => false,
+        })
+    {
+        return None;
+    }
+    let mut more = &ops[split..];
+    let mut branch = test;
+    loop {
+        if more.first()?.pc != branch.args[0] as usize {
+            return None;
+        }
+        let last = more[0].op == Str;
+        if !last {
+            let at = more.iter().position(|i| {
+                !matches!(i.op, LoadLocal | LoadParam | LoadSlot | Field | Eq | Str)
+            })?;
+            branch = &more[at];
+            if branch.op != JumpIfFalse {
+                return None;
+            }
+            more = &more[at + 1..];
+        }
+        let n = tail.len();
+        if more.first()?.op != Str
+            || !more
+                .get(1..=n)?
+                .iter()
+                .zip(tail)
+                .all(|(a, b)| a.op == b.op && a.args == b.args)
+        {
+            return None;
+        }
+        let end = more.get(n + 1)?;
+        if last {
+            return (end.pc == jump.args[0] as usize).then_some((n, more[1].pc));
+        }
+        if end.op != Jump || end.args != jump.args {
+            return None;
+        }
+        more = &more[n + 2..];
+    }
+}
