@@ -165,23 +165,34 @@ fn retained_list_journals_restore_reused_versions_and_nested_publications() {
     let check = r#"
 const assert=Object.assign(value=>{if(!value)throw Error('cache assertion');},{equal:(actual,expected)=>{if(!Object.is(actual,expected))throw Error('cache assertion '+actual+' != '+expected);}});let version=0,value=0,calls=0;
 const read=id=>viewportList(id,'k',[version],()=>({value,calls:++calls}));read(0);read(1);
+const beforeHit=maps;
+viewportBegin();read(0);viewportEnd();
+assert.equal(maps-beforeHit,0);
 let reads=0;
 const inputs=Object.defineProperty([],0,{get(){reads++;return 0;}});
 viewportList(0,'k',inputs,()=>{throw Error('lost version')});
 assert.equal(reads,1);
+lookups=0;
 viewportBegin();version=1;value=1;read(0);viewportBegin();read(1);viewportEnd();
+assert.equal(lookups,2);
 viewportRollback();cacheRefuse();version=0;value=0;viewportEnd();
 const before=calls;assert.equal(read(0).value,0);assert.equal(read(1).value,0);assert.equal(calls,before);
 viewportBegin();version=1;value=2;read(0);viewportRollback();cacheRefuse();viewportEnd();
 version=0;value=0;viewportBegin();version=1;value=3;assert.equal(read(0).value,3);viewportEnd();
-viewportBegin();viewportForget('viewport-list:0|k');viewportRollback();viewportEnd();assert(viewportRegions.has('viewport-list:0|k'));
+viewportBegin();viewportBegin();viewportForget('viewport-list:0|k');viewportEnd();
+viewportRollback();viewportEnd();assert(viewportRegions.has('viewport-list:0|k'));
 viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.equal(viewportRegions.size,0);
 "#;
     check_edits(
         RUNTIME,
         |runtime| {
             format!(
-                "{}{}{runtime}{check}",
+                r#"let maps=0,lookups=0;
+class Map extends globalThis.Map{{
+  constructor(){{super();maps++}}
+  get(key){{if(this===viewportRegions)lookups++;return super.get(key)}}
+}}
+{}{}{runtime}{check}"#,
                 crate::bindings::EQUALITY,
                 crate::bindings::tests::plain_runtime()
             )
@@ -199,8 +210,19 @@ viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.e
             ),
             (
                 "cache assertion",
-                "if(parent)for(const [identity,entry]of journal)",
-                "if(false)for(const [identity,entry]of journal)",
+                "if(parent){for(const [identity,entry]of journal)",
+                "if(parent){for(const [identity,entry]of [])",
+            ),
+            ("cache assertion", "else viewportJournals[i]=journal;", ""),
+            (
+                "cache assertion 1 != 0",
+                "viewportJournals.push(null)",
+                "viewportJournals.push(new Map())",
+            ),
+            (
+                "cache assertion 4 != 2",
+                "viewportRemember(identity,old)",
+                "viewportRemember(identity,viewportRegions.get(identity))",
             ),
         ],
     );
@@ -324,7 +346,7 @@ fn filtered_indexes_follow_the_source_and_release_the_predecessor() {
 const all=[2,1,2,3],other=all.slice(),identity='viewport-list:5|';
 function see(items,selected,source=all){
   const compared=viewportEach(5,[selected],items,x=>x,(x,key)=>[{key,on:x===selected}],[''],source);
-  viewportRemember(identity);
+  viewportRemember(identity,viewportRegions.get(identity));
   viewportRegions.set(identity,{value:{compared}});
   return compared;
 }

@@ -883,12 +883,12 @@ function viewportShorter(unit,cursor){
 "#;
 const RUNTIME: &str = r#"
 const viewportRegions=new Map(),viewportJournals=[];
-function viewportBegin(){viewportJournals.push(new Map());}
-function viewportRemember(identity){const journal=viewportJournals.at(-1);if(journal&&!journal.has(identity))journal.set(identity,viewportRegions.get(identity));}
+function viewportBegin(){viewportJournals.push(null);}
+function viewportRemember(identity,entry){const i=viewportJournals.length-1;if(i<0)return;const journal=viewportJournals[i]??=new Map();if(!journal.has(identity))journal.set(identity,entry);}
 function viewportRollback(){const journal=viewportJournals.at(-1);if(!journal)return;for(const [identity,entry]of journal)if(entry)viewportRegions.set(identity,entry);else viewportRegions.delete(identity);journal.clear();}
-function viewportEnd(){const journal=viewportJournals.pop(),parent=viewportJournals.at(-1);if(parent)for(const [identity,entry]of journal)if(!parent.has(identity))parent.set(identity,entry);}
-function viewportForget(identity){viewportRemember(identity);viewportRegions.delete(identity);}
-function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+'|'+key,old=viewportRegions.get(identity);if(old&&bindingCache.get(identity)!==old&&inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i])))bindingCache.set(identity,old);const value=kept('viewport-list:'+id,key,inputs,compute),entry=bindingCache.get(identity);if(entry!==old){viewportRemember(identity);viewportRegions.set(identity,entry);}return value;}
+function viewportEnd(){const journal=viewportJournals.pop(),i=viewportJournals.length-1;if(!journal||i<0)return;const parent=viewportJournals[i];if(parent){for(const [identity,entry]of journal)if(!parent.has(identity))parent.set(identity,entry);}else viewportJournals[i]=journal;}
+function viewportForget(identity){viewportRemember(identity,viewportRegions.get(identity));viewportRegions.delete(identity);}
+function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+'|'+key,old=viewportRegions.get(identity);if(old&&bindingCache.get(identity)!==old&&inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i])))bindingCache.set(identity,old);const value=kept('viewport-list:'+id,key,inputs,compute),entry=bindingCache.get(identity);if(entry!==old){viewportRemember(identity,old);viewportRegions.set(identity,entry);}return value;}
 
 function viewportFlatten(rows){/*viewport.flatten*/return rows.flatMap(row=>row.group?viewportFlatten(row.children):[row]);}
 function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
