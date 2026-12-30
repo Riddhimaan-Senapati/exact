@@ -2,7 +2,7 @@ import {expect, test} from 'bun:test';
 import {join} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {staticPublication} from '../serve/static-publication.mjs';
-import {prose, publishedPages, requested, rows, sections} from './support/published-pages.mjs';
+import {heading, press, prose, publishedPages, requested, rows, sections} from './support/published-pages.mjs';
 
 const {publish, published} = publishedPages();
 
@@ -62,6 +62,54 @@ for (const [what, slug, source] of [
   await shows(second);
   await page.getByRole('button', {name: 'Second action'}).click();
   expect(new URL(page.url()).search).toBe('?page=second');
+});
+
+// Every page is built. The action sends each link to the sign-in, itself or through another action.
+for (const [what, slug, actions, signIn = ''] of [
+  ['an action', 'address-redirect', `  action follow(url: string):
+    nav = push(nav, "/login")`],
+  ['an action that it calls', 'address-redirect-called', `  action open(url: string):
+    nav = push(nav, url)
+  action follow(url: string):
+    open("/login")`],
+  ['what the person has done', 'address-redirect-state', `  state member = false
+  action enter:
+    member = true
+  action follow(url: string):
+    nav = push(nav, member ? url : "/login")`, `
+        button "Sign in" press=enter`],
+]) published(`a link of a built page opens the address that ${what} chooses`, slug, `routes nav:
+  home "/" render=build
+  about "/about" render=build
+  login "/login" render=build
+  notfound render=build
+component App:
+${actions}
+  view:
+    main navigationKey=\`\${top(nav).id}\` navigate=follow:
+      h1 top(nav).name
+      link "About" href=path("about")
+      if top(nav).name == "login":
+        text "Members only"${signIn}
+`, '/', async page => {
+  const shows = async (name, path) => {
+    await heading(page, name);
+    expect(new URL(page.url()).pathname).toBe(path);
+  };
+  const about = page.getByRole('link', {name: 'About'});
+  await about.click();
+  await shows('login', '/login');
+  await page.goBack();
+  await shows('home', '/');
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), about.click({button: 'middle'})]);
+  await heading(tab, 'about');
+  expect(new URL(tab.url()).pathname).toBe('/about');
+  await tab.close();
+  if (!signIn) return;
+  await about.click();
+  await press(page, 'Sign in');
+  await about.click();
+  await shows('about', '/about');
 });
 
 published('a reloaded page shows the arm that its earlier visits choose', 'address-depth', `routes nav:

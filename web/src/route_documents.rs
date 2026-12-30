@@ -307,6 +307,7 @@ pub(crate) fn project(
         let projecting = timed();
         let mut share_url_reader = false;
         let mut undrawn = BTreeSet::new();
+        let mut redirected = None;
         let (mut page, route_proof, route_draws, own_selection, tx_doc) = runner
             .and_then(|mut runner| {
                 if !readers.is_empty() {
@@ -340,6 +341,7 @@ pub(crate) fn project(
                     && !route_draws)
                     .then(|| native_route::prove(plan, map, app, url, Some(&runner)));
                 census.native = proof.as_ref().is_some_and(native_route::Proof::is_static);
+                redirected = proof.as_ref().and_then(native_route::Proof::redirected);
                 census.mixed |= census.native;
                 let independent = census.native || !shared.routed && !options.development;
                 let drawless_page = own.map(|own| plan::Plan::new(&own.plan));
@@ -559,6 +561,9 @@ pub(crate) fn project(
                 Ok((page, proof, route_draws, own_selection, tx_doc))
             })
             .map_err(|mut d| {
+                if let Some(target) = &redirected {
+                    native_route::explain_redirect(&mut d, target);
+                }
                 if file == "404.html" {
                     d.message = format!("Authored notfound route: {}", d.message);
                 }
@@ -571,11 +576,15 @@ pub(crate) fn project(
             })
         });
         let comparing = timed();
-        if file == "404.html" {
-            for (key, d) in &mut census.refusals {
-                if !previous.contains(key) {
-                    d.message = format!("Authored notfound route: {}", d.message);
-                }
+        for (key, d) in &mut census.refusals {
+            if previous.contains(key) {
+                continue;
+            }
+            if let Some(target) = &redirected {
+                native_route::explain_redirect(d, target);
+            }
+            if file == "404.html" {
+                d.message = format!("Authored notfound route: {}", d.message);
             }
         }
         if let Some(status) = page.head.status {

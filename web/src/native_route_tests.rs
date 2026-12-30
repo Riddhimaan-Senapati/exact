@@ -143,3 +143,63 @@ fn a_component_is_static_only_where_its_values_are() {
     assert!(matches!(proof("/"), Proof::Refused(_)));
     assert_eq!(proof("/b"), Proof::Static);
 }
+
+#[test]
+fn a_page_is_static_only_where_its_links_open_their_own_address() {
+    let redirect = Proof::Refused(Reason::LinkRedirect {
+        target: "/about".into(),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    for (moved, expected) in [
+        ("push(nav, url)", Proof::Static),
+        (r#"push(nav, "/login")"#, redirect.clone()),
+        (r#"push(nav, member ? url : "/login")"#, redirect.clone()),
+        // A stored choice and the query of the page can differ from those of the build.
+        (r#"push(nav, banned ? "/login" : url)"#, redirect.clone()),
+        (
+            r#"push(nav, searchParam(top(nav), "from") == "mail" ? "/login" : url)"#,
+            redirect.clone(),
+        ),
+        (
+            r#"url == "/about" ? nav : push(nav, url)"#,
+            redirect.clone(),
+        ),
+        (
+            r#"push(nav, url == "/private" ? "/login" : url)"#,
+            Proof::Static,
+        ),
+        (
+            r#"top(nav).name == "about" ? replace(nav, url) : go(nav, url)"#,
+            Proof::Static,
+        ),
+        // The router refuses to replace the first page of a stack.
+        ("replace(nav, url)", Proof::Static),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+  login "/login" render=build
+  notfound render=build
+component App:
+  state member = false
+  state banned = false persist
+  action follow(url: string):
+    nav = {moved}
+  view:
+    column navigationKey=`${{top(nav).id}}` navigate=follow:
+      if top(nav).name == "home":
+        link "About" href="/about"
+      else:
+        text "No links"
+"#
+        );
+        std::fs::write(&entry, source).unwrap();
+        let (raw, map) = contract::compile_path_mapped(&entry).unwrap();
+        let plan = Plan::new(&raw);
+        let proof = |url| prove(&plan, &map, dir.path(), url, None);
+        assert_eq!(proof("/"), expected, "{moved}");
+        assert_eq!(proof("/login"), Proof::Static, "{moved}: no links");
+    }
+}

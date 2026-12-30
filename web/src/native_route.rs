@@ -2,6 +2,7 @@
 use crate::plan::Plan;
 use exact_core_engine::DevStyleSnapshot;
 use exact_core_eval::{lower as lower_eval, run as eval_run, Scope, Step, Trap};
+use exact_diag::Diagnostic;
 use exact_kernel_style::PropId;
 use exact_plan::{EventKind, Opcode, RenderPolicy, SlotsId, StrId, Value};
 use serde::Serialize;
@@ -19,6 +20,23 @@ impl Proof {
     pub(crate) fn is_static(&self) -> bool {
         matches!(self, Self::Static)
     }
+
+    /// The link that the app's `navigate` action can send elsewhere, if that is why the page has
+    /// a script.
+    pub(crate) fn redirected(&self) -> Option<String> {
+        match self {
+            Self::Refused(Reason::LinkRedirect { target }) => Some(target.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// Adds to a refusal of a page why it has a script at all.
+pub(crate) fn explain_redirect(d: &mut Diagnostic, target: &str) {
+    d.message.push_str(&format!(
+        ". The page needs a script because the `navigate` action can open another address than its link to `{target}`"
+    ));
+    d.fixes[0].title = "Choose the address in the link's `href`, and let the `navigate` action open the address it receives".into();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -89,6 +107,10 @@ pub(crate) enum Reason {
     LinkSlotWrite {
         target: String,
         slot: String,
+    },
+    /// The app's action can open another address than the link's, or none.
+    LinkRedirect {
+        target: String,
     },
     LinkFailed {
         target: String,
@@ -265,6 +287,8 @@ pub(crate) struct Invariants {
     persisted: BTreeSet<u32>,
     boot: Written,
     persist_refusal: Option<Reason>,
+    /// The `navigate` actions that can open another address than the one they receive.
+    redirecting: BTreeSet<u32>,
 }
 
 /// Extend `written` with the actions in `pending`, the mutations they send and
@@ -354,6 +378,7 @@ fn invariants<'a>(plan: &'a Plan) -> &'a Invariants {
             persisted,
             boot,
             persist_refusal,
+            redirecting: crate::regions::redirecting(plan),
         }
     })
 }
@@ -519,6 +544,23 @@ struct NavigateProbe<'a> {
     params: Vec<Value>,
     sent: bool,
     commanded: bool,
+    refused: bool,
+}
+
+impl NavigateProbe<'_> {
+    /// Whether the router now shows the address that a push of `target` gives. A move that the
+    /// router refused, such as a `replace` of the root page, leaves the link to the browser.
+    fn opened(&self, target: &str) -> bool {
+        let shown = || {
+            let slot = self.plan.router?.0 as usize;
+            let (routes, router) = (self.routes?, self.slots.get(slot)?);
+            let router = routes.router(router)?;
+            let url = exact_route::top(&router)?.url.clone();
+            let (pushed, refused) = exact_route::push(&routes.table, router, target);
+            Some(refused.is_none() && exact_route::top(&pushed)?.url == url)
+        };
+        self.refused || shown() == Some(true)
+    }
 }
 
 impl Scope for NavigateProbe<'_> {
@@ -569,6 +611,9 @@ impl Scope for NavigateProbe<'_> {
         self.sent = true;
         Ok(())
     }
+    fn refuse(&mut self, _intent: &str, _message: &str) {
+        self.refused = true;
+    }
     fn command(&mut self, _name: StrId, _args: Vec<Value>, _pc: usize) -> Result<(), Trap> {
         self.commanded = true;
         Ok(())
@@ -614,6 +659,7 @@ pub(crate) fn prove(
         persisted,
         boot,
         persist_refusal,
+        redirecting,
     } = invariants(plan);
     if let Some(reason) = persist_refusal {
         return Proof::Refused(reason.clone());
@@ -766,8 +812,12 @@ pub(crate) fn prove(
         })
         .collect();
     let routes = plan.evaluation_router().ok().flatten();
-    for action in owners.into_values() {
-        let action = plan.action(action);
+    for id in owners.into_values() {
+        let action = plan.action(id);
+        let redirecting = !targets.is_empty() && redirecting.contains(&id.0);
+        // One run answers for the action only while what it reads stays as it is.
+        let changes = redirecting
+            && check_expr_reason(plan, action.body, None, persisted, written, None).is_some();
         let Ok(steps) = lower_eval(plan.code(action.body)) else {
             return Proof::Refused(Reason::BootFailed);
         };
@@ -779,6 +829,7 @@ pub(crate) fn prove(
                 params: vec![Value::str(target)],
                 sent: false,
                 commanded: false,
+                refused: false,
             };
             if eval_run(&steps, plan, &mut probe).is_err() {
                 return Proof::Refused(Reason::LinkFailed {
@@ -801,6 +852,11 @@ pub(crate) fn prove(
                 return Proof::Refused(Reason::LinkSlotWrite {
                     target: target.clone(),
                     slot: authored_name(plan.str(plan.slots[i].name)),
+                });
+            }
+            if redirecting && (changes || !probe.opened(target)) {
+                return Proof::Refused(Reason::LinkRedirect {
+                    target: target.clone(),
                 });
             }
         }

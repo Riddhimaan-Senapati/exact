@@ -493,6 +493,14 @@ pub(crate) fn forwards_link(plan: &Plan, handler: &exact_plan::HandlersRow) -> b
     )
 }
 
+/// The `navigate` actions that can open another address than the one they receive.
+pub(crate) fn redirecting(plan: &Plan) -> BTreeSet<u32> {
+    navigate_handlers(plan)
+        .filter(|h| moves(plan, h) && !forwards_link(plan, h))
+        .map(|h| h.action.0)
+        .collect()
+}
+
 fn navigation(plan: &Plan, hints: &mut BTreeSet<String>) -> bool {
     let scope = Plan::new(plan);
     let mut redirects = false;

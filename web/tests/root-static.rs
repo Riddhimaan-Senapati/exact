@@ -327,6 +327,8 @@ fn static_route_reasons_cover_every_proof_stop() {
         "",
     );
     let (handler_line, handler_col) = source_position(&handler_src, "button press=add");
+    let redirect_src =
+        template("", "", "", "", "", "", "").replace("go(nav, url)", "push(nav, \"/b\")");
     let command_src = template("", "", "    setScheme(\"dark\")\n", "", "", "", "");
     let effect_src = template("", "", "    value = value + 1\n", "", "", "", "");
 
@@ -428,6 +430,18 @@ fn static_route_reasons_cover_every_proof_stop() {
             },
         ),
         (
+            "link_redirect",
+            redirect_src,
+            ExpectedReason {
+                kind: "link_redirect",
+                field: "target",
+                name: "/",
+                extra: None,
+                line: None,
+                column: None,
+            },
+        ),
+        (
             "effect",
             effect_src,
             ExpectedReason {
@@ -452,7 +466,7 @@ fn static_route_reasons_cover_every_proof_stop() {
         check_reason(name, reason, &expected).unwrap();
         println!("SHAPE_REASON {name}: {}", reason.unwrap());
     }
-    assert_eq!(accepted, 9, "every table row shape must publish");
+    assert_eq!(accepted, 10, "every table row shape must publish");
 }
 
 #[test]
@@ -697,4 +711,20 @@ fn url_input_reasons_name_known_fields_and_preserve_merged_fallback() {
         .unwrap();
     }
     assert_eq!(accepted, 6);
+}
+
+#[test]
+fn a_redirect_beside_documents_with_markdown_names_the_link() {
+    let source = |moved: &str| {
+        format!("routes nav:\n  home \"/\" render=build\n  article \"/a/:slug\" render=build pages=[\"first\"]\n  login \"/login\" render=build\n  notfound render=build\ncomponent App:\n  action follow(url: string):\n    nav = push(nav, {moved})\n  view:\n    column navigationKey=`${{top(nav).id}}` navigate=follow:\n      link \"Home\" href=\"/\"\n      if top(nav).name == \"article\":\n        text(top(nav).params.slug, markup=\"markdown\")\n")
+    };
+    let (_dir, _, built) = build_source(&source("url"));
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let (_dir, _, built) = build_source(&source("\"/login\""));
+    assert_ne!(built.exit_code, 0);
+    let found = format!("{:?}", built.findings);
+    assert!(
+        found.contains("the `navigate` action can open another address than its link to `/`"),
+        "{found}"
+    );
 }
