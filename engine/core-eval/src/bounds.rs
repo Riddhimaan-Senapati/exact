@@ -4,6 +4,8 @@ use alloc::collections::BTreeMap;
 use exact_plan::bytecode::{MAX_STRING, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
 use exact_plan::Items;
 
+const SHARE_AT: u64 = 64;
+
 #[derive(Clone, Copy)]
 pub struct Size {
     nodes: u64,
@@ -94,6 +96,54 @@ impl Sizes {
             v => Ok(self.scalar(v)),
         }
     }
+
+    // Count by arity only if the entire record fits in two levels and
+    // no part qualifies for sharing. On failure, leave even the NaN flag
+    // untouched so the ordinary walk can stop at the first refusal.
+    #[inline(always)]
+    fn shallow(&mut self, fields: &[Value]) -> Option<Size> {
+        let mut out = Size {
+            nodes: 1 + fields.len() as u64,
+            bytes: 0,
+            depth: usize::from(!fields.is_empty()),
+        };
+        let mut nan = false;
+        for field in fields {
+            let children = match field {
+                Value::Option(Some(inner)) => core::slice::from_ref(inner.as_ref()),
+                Value::List(xs) | Value::Record(xs) if xs.is_empty() => continue,
+                Value::List(xs) | Value::Record(xs) => {
+                    out.nodes += xs.len() as u64;
+                    if out.nodes >= SHARE_AT {
+                        return None;
+                    }
+                    xs.as_slice()
+                }
+                Value::Number(n) => {
+                    nan |= n.is_nan();
+                    continue;
+                }
+                _ => {
+                    out.bytes = out.bytes.saturating_add(field.text_len());
+                    continue;
+                }
+            };
+            out.depth = 2;
+            for item in children {
+                match item {
+                    Value::List(_) | Value::Record(_) | Value::Option(Some(_)) => return None,
+                    Value::Number(n) => nan |= n.is_nan(),
+                    _ => out.bytes = out.bytes.saturating_add(item.text_len()),
+                }
+            }
+        }
+        if out.bytes > MAX_STRING {
+            return None;
+        }
+        self.saw_nan |= nan;
+        Some(out)
+    }
+
     fn measure(
         &mut self,
         v: &Value,
@@ -112,6 +162,14 @@ impl Sizes {
                 out.add(self.measure(inner, level + 1, true, seen, pc)?, pc)?;
             }
             Value::List(xs) | Value::Record(xs) => {
+                if xs.len() as u64 + 1 < SHARE_AT
+                    && level + 2 <= MAX_VALUE_DEPTH as usize
+                    && matches!(v, Value::Record(_))
+                {
+                    if let Some(size) = self.shallow(xs) {
+                        return Ok(size);
+                    }
+                }
                 if let Some((held, size)) = &self.largest {
                     if Items::ptr_eq(held, xs) && level + size.depth <= MAX_VALUE_DEPTH as usize {
                         return Ok(*size);
@@ -147,7 +205,7 @@ impl Sizes {
                 }
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
-                if out.nodes >= 64 && (through_option || Items::strong_count(xs) > 1) {
+                if out.nodes >= SHARE_AT && (through_option || Items::strong_count(xs) > 1) {
                     if self
                         .largest
                         .as_ref()
