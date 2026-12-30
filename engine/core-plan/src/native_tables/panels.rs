@@ -147,7 +147,8 @@ fn collect_commands<'a, T>(
     for row in plan.actions.iter() {
         let mut joins = alloc::collections::BTreeSet::new();
         let mut args = [None; 2];
-        for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {
+        let body = plan.code_at(row.body);
+        for ins in exact_plan::bytecode::instructions(&body) {
             let ins = ins.ok()?;
             if joins.remove(&ins.pc) {
                 args = [None; 2];
@@ -159,7 +160,15 @@ fn collect_commands<'a, T>(
                     continue;
                 }
                 Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone => {
-                    joins.insert(ins.args[0] as usize);
+                    // Only a literal or a command can use an earlier argument.
+                    // Every other instruction clears the pair on its own.
+                    let target = ins.args[0] as usize;
+                    if matches!(
+                        body.get(target).and_then(|&byte| Opcode::from_wire(byte)),
+                        Some(Opcode::Str | Opcode::None | Opcode::Command)
+                    ) {
+                        joins.insert(target);
+                    }
                 }
                 Opcode::Command if (!ranges_only || ins.args[1] == 4) && candidate(word()) => {
                     #[cfg(not(exact_core_product))]
