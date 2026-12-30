@@ -487,6 +487,7 @@ pub(crate) fn scroll_session(
     // A fragment has no split runtime, also when its routes declare a split.
     let split = plan.facts.split_navigation;
     let columns = split && !plan.route_splits.is_empty();
+    const PENDING: &str = "/*native-pop{*//*private-rows{*/if(pending){if(fields)pending.opener=fields;return;}/*}else{*//*}private-rows*//*}else{*//*}native-pop*/";
     const SAVE: &str = "/*private-rows{*/savePaths/*}else{*/writeRecord/*}private-rows*/";
     let svg = plan.nodes.iter().enumerate().any(|(site, node)| {
         crate::routes::split::pane(plan, site)
@@ -507,14 +508,20 @@ pub(crate) fn scroll_session(
         SCROLL_NODE.into()
     };
     let nodes = capture_nodes(plan, kinds, "routeScrollers()", &node, direct);
-    let scroll = format!(
-        "(fields??={{}}).scroll={{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}};"
-    );
     let places = places(plan);
-    let (runtime, capture, restore, commit) = if !places {
+    let capture = if !places && !private {
+        format!("if(focus.length){SAVE}({FOCUS});")
+    } else {
+        let key = pick(keep_rows, "const key=historyEntry().key;");
+        let wait = choose(keep_rows, "routeScrollWaiting!==key", "!scrollWait()");
+        let scroll = optional(places, || {
+            format!("{key}if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/{wait})(fields??={{}}).scroll={{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}};")
+        });
+        format!("let fields=focus.length?{FOCUS}:null;{PENDING}{scroll}if(fields){SAVE}(fields);")
+    };
+    let (runtime, restore, commit) = if !places {
         (
             String::new(),
-            format!("if(focus.length){SAVE}({FOCUS});"),
             "",
             "if(published&&moved&&traversing!==true/*native-pop{*/&&!target/*}else{*//*}native-pop*/)scrollTo({left:0,top:0,behavior:'instant'});",
         )
@@ -526,13 +533,6 @@ pub(crate) fn scroll_session(
                 let selector = scroll_selector(plan, kinds, literal);
                 let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
                 crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?
-            },
-            if keep_rows {
-                format!(
-                    "let fields=focus.length?{FOCUS}:null;const key=historyEntry().key;if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/routeScrollWaiting!==key){{{scroll}}}if(fields){SAVE}(fields);"
-                )
-            } else {
-                format!("let fields=focus.length?{FOCUS}:null;if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/!scrollWait()){scroll}if(fields){SAVE}(fields);")
             },
             "routeScrollRestore(/*continuation{*/sameVisit?'same':/*}else{*//*}continuation*/true);",
             if task {
@@ -549,8 +549,7 @@ pub(crate) fn scroll_session(
     let runtime = select_template(&runtime, "bound-offsets", offsets);
     let runtime = select_template(&runtime, "no-parts", !names_parts(plan));
     let runtime = crate::page_scroll::session(plan, &runtime);
-    let holds = crate::list_window::holds_end(plan);
-    let runtime = select_template(&runtime, "holds-end", holds);
+    let runtime = select_template(&runtime, "holds-end", crate::list_window::holds_end(plan));
     let runtime = select_template(&runtime, "split-placement", carry);
     let runtime = select_template(&runtime, "scroll-task", task);
     let runtime = select_template(&runtime, "split-decl", columns);
@@ -578,7 +577,7 @@ pub(crate) fn scroll_session(
     let source = [
         paths.as_deref().unwrap_or_default(),
         &crate::page_scroll::session(plan, &crate::routes::session_template()?),
-        r#"function routeCapture(/*startup{*/event/*}else{*//*shell-travel{*/event/*}else{*//*}shell-travel*//*}startup*/){/*startup{*/if(adoption&&event){if(!event.destination.sameDocument&&event.downloadRequest===null)adoption=event.signal;return;}/*}else{*//*}startup*/if(!published||traversing||publishing/*split-blur{*/||turn.waits?.arrival/*}else{*//*}split-blur*//*native-pop{*/||pending/*}else{*//*}native-pop*/||routeAddress()!==routeTop()[2])return;
+        r#"function routeCapture(/*startup{*/event/*}else{*//*shell-travel{*/event/*}else{*//*}shell-travel*//*}startup*/){/*startup{*/if(adoption&&event){if(!event.destination.sameDocument&&event.downloadRequest===null)adoption=event.signal;return;}/*}else{*//*}startup*/if(!published||traversing||publishing/*split-blur{*/||turn.waits?.arrival/*}else{*//*}split-blur*/||/*native-pop{*//*private-rows{*/pending&&pending.visit!==routeTop()||!pending&&/*}else{*/pending||/*}private-rows*//*}else{*//*}native-pop*/routeAddress()!==routeTop()[2])return;
 "#,
         pick(slide, "if(slideUpdate?.arrival)return;"),
         "const node=/*shell-travel{*/routeOpener(document.activeElement,event)/*}else{*/document.activeElement/*}shell-travel*/,focus=routePath(node);",
@@ -608,9 +607,8 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     ]
     .concat();
     let simple = !private && !shell_travel && plan.route_guards.is_empty() && back_or_select(plan);
-    let plain = simple && !places;
-    let source = select_template(&source, "focus-only", plain);
-    let source = select_template(&source, "recent-push", plain || simple && single);
+    let source = select_template(&source, "focus-only", simple && !places);
+    let source = select_template(&source, "recent-push", simple && (!places || single));
     let source = select_template(&source, "private-rows", paths.is_some());
     let claims = crate::commands::selected(plan).claims_focus;
     let source = select_template(&source, "focus-claim", claims);
