@@ -252,9 +252,13 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
   state first = true
   action pick:
     name = first ? name + "!" : (name + "?").trim()
+  action repeat:
+    name = first ? (name + name) + "!" : (name + name) + "?"
   view:
-    button press=pick:
-      text name
+    column:
+      button press=pick:
+        text name
+      button "Repeat" press=repeat
 "#,
     )
     .unwrap();
@@ -263,13 +267,20 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
     scope.turns = true;
     let pick = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
     assert_eq!(pick.matches("var ").count(), 1, "{pick}");
+    let repeat = crate::expr::lower(&plan, plan.actions[1].body, &scope).unwrap();
+    assert_eq!(repeat.matches("$concat(").count(), 3, "{repeat}");
     crate::tests::run_js(&format!(
-        r#"for (const s1 of [true, false]) {{
+        r#"for (const first of [true, false]) {{
+    let s1 = first;
     const s0 = " item", trace = [];
-    const $concat = (a,b) => {{ trace.push(b); return a+b; }};
+    const $concat = (a,b) => {{ s1 = !s1; trace.push(b); return a+b; }};
     const write = (id, value) => trace.push(value);
     {pick}
-    if (trace.join() !== (s1 ? "!, item!" : "?,item?")) throw Error(trace);
+    if (trace.join() !== (first ? "!, item!" : "?,item?")) throw Error(trace);
+    trace.length = 0;
+    s1 = first;
+    {{ {repeat} }}
+    if (trace.join() !== (first ? " item,!, item item!" : " item,?, item item?")) throw Error(trace);
 }}"#
     ));
 }

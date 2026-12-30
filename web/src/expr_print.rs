@@ -35,6 +35,13 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
 }
 
 impl Entry {
+    pub(super) fn assign(&self, name: &str, out: &mut String) {
+        use std::fmt::Write;
+        if name != self.js {
+            write!(out, "var {name}={};", self.js).unwrap();
+        }
+    }
+
     pub(super) fn simple_read(&self) -> bool {
         !self.js.starts_with('[')
             && self

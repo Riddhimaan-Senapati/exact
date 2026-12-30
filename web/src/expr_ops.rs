@@ -190,15 +190,9 @@ pub(super) fn lower_ops(
         format!("{prefix}{id}")
     };
     let temporary_id = |name: &str| name.strip_prefix('l')?.parse::<usize>().ok();
-    let assign = |name: &str, value: &Entry, out: &mut String| {
-        use std::fmt::Write;
-        if name != value.js {
-            write!(out, "var {name}={};", value.js).unwrap();
-        }
-    };
     let save = |value: &mut Entry, out: &mut String| {
         let name = temporary();
-        assign(&name, value, out);
+        value.assign(&name, out);
         value.js = name;
     };
     let store_input = |stack: &mut Slots, out: &mut String| -> Checked<Entry> {
@@ -279,34 +273,42 @@ pub(super) fn lower_ops(
                             } else if staged {
                                 let mut names = String::new();
                                 if condition.subject.is_none() {
-                                    for (out, result, tail) in [
-                                        (&mut yes_statements, &mut yes.js, join.check),
-                                        (&mut no_statements, &mut no.js, no_check),
-                                    ] {
+                                    let mut peel = |out: &mut String, result: &mut String, tail| {
                                         checked_arm(out, result, join.prefix, tail, &mut names);
+                                    };
+                                    peel(&mut yes_statements, &mut yes.js, join.check);
+                                    if yes_statements.is_empty() || yes_statements != no_statements
+                                    {
+                                        peel(&mut no_statements, &mut no.js, no_check);
                                     }
                                 }
                                 // A name beyond the shorter arm's range is free in that
                                 // arm. Let it write directly to the longer arm's result.
                                 let result = if join.used > no_used { &yes } else { &no };
-                                let name = if temporary_id(&result.js)
-                                    .is_some_and(|id| id >= join.used.min(no_used))
-                                {
-                                    result.js.clone()
-                                } else {
-                                    temporary()
-                                };
+                                let name = temporary_id(&result.js)
+                                    .filter(|&id| id >= join.used.min(no_used))
+                                    .map_or_else(temporary, |_| result.js.clone());
                                 if yes_statements.is_empty() && no_statements.is_empty() {
                                     let value = condition.select(&yes.js, &no.js);
                                     statements.push_str(&format!("var {names}{name}={value};"));
+                                    emit_branch = false;
+                                } else if condition.subject.is_none()
+                                    && yes_statements == no_statements
+                                {
+                                    // Both arms start with the same checks. Save the decision
+                                    // before those checks run, even when one can refuse.
+                                    statements.push_str(&format!(
+                                        "{{const $take={};{yes_statements}var {names}{name}=$take?{}:{};}}",
+                                        condition.js, yes.js, no.js
+                                    ));
                                     emit_branch = false;
                                 } else {
                                     if !names.is_empty() {
                                         names.pop();
                                         statements.push_str(&format!("var {names};"));
                                     }
-                                    assign(&name, &yes, &mut yes_statements);
-                                    assign(&name, &no, &mut no_statements);
+                                    yes.assign(&name, &mut yes_statements);
+                                    no.assign(&name, &mut no_statements);
                                 }
                                 name
                             } else if pure {
