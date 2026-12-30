@@ -5,6 +5,11 @@ use exact_core::vm::KeyTable;
 use exact_plan::{Code, CodeSlice, StrId};
 use AdmissionHost::AppKit;
 
+pub(super) struct Census {
+    pub(super) counts: KeyTable<usize>,
+    pub(super) modals: BTreeSet<(u32, u32)>,
+}
+
 /// Returns how often the plan uses each body of code. `pooled` says that `code_at` reads from
 /// one block and does not copy.
 pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
@@ -15,7 +20,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     record: &mut impl FnMut(&str, usize),
-) -> KeyTable<usize> {
+) -> Census {
     let preview = links.preview(host);
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     let silent = links
@@ -115,6 +120,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     let keep_codes = links.product.is_some() && links.body.admits.is_some();
     let mut opcodes = [0; Opcode::WIRE_COUNT];
     let mut calls = [0; Stdlib::ALL.len()];
+    let mut modals = BTreeSet::new();
     let mut code_counts = KeyTable::<usize>::new();
     p.each_step_body(&mut |body| {
         if !keep_codes && pooled {
@@ -135,6 +141,9 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
             }
             if i.op == Opcode::Command {
                 let name = p.str(StrId(i.args[0] as u32));
+                if cfg!(not(any(exact_core_product, exact_core_no_std))) && name == "showModal" {
+                    modals.insert((offset, len));
+                }
                 let copy = i.args[1] == 1
                     && admits_clipboard(ClipboardSite::Command(name))
                     && (apple || name != COPY_IMAGE || p.module_named(name).is_some());
@@ -198,5 +207,8 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
         resources::completions(p, sources, controls(), site, record);
     }
-    code_counts
+    Census {
+        counts: code_counts,
+        modals,
+    }
 }

@@ -1033,6 +1033,7 @@ pub(crate) fn check_dialog_bindings(
     sheet_host: crate::AdmissionHost,
     admission: &mut crate::Admission,
     _site: &mut impl FnMut(crate::AdmissionSite, &str),
+    mut _modals: alloc::collections::BTreeSet<(u32, u32)>,
 ) {
     #[cfg(not(exact_native))]
     if admission.used.contains_key("prop.navigationDetent")
@@ -1051,7 +1052,11 @@ pub(crate) fn check_dialog_bindings(
     #[cfg(not(exact_core_product))]
     if supports_sheets(sheet_host) && admission.used.contains_key("prop.popover") {
         use crate::sites::{dialog_block, literal_text};
-        let Some(calls) = panel_commands(plan, true).filter(|c| !c.is_empty()) else {
+        // Only the set of targets matters. Check each action body that issued
+        // a modal command once, including jumps into the command's arguments.
+        let calls =
+            panels::commands_in(plan, true, |body| _modals.remove(&(body.offset, body.len)));
+        let Some(calls) = calls.filter(|c| !c.is_empty()) else {
             return;
         };
         let names: alloc::collections::BTreeSet<_> = calls.iter().map(|c| c.target).collect();

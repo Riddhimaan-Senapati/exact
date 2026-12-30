@@ -1,5 +1,4 @@
 use super::*;
-use exact_core::vm::KeyTable;
 use exact_plan::{Code, CodeSlice, NodesId};
 use AdmissionHost::AndroidCanvas;
 
@@ -45,8 +44,8 @@ pub(super) fn code_counts<'a, const DATA: bool, const SELECT: u32>(
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     mut record: impl FnMut(&str, usize),
-) -> (KeyTable<usize>, Vec<usize>) {
-    let code_counts =
+) -> (census::Census, Vec<usize>) {
+    let bodies =
         census::count::<DATA, SELECT>(p, links, host, scan, (pooled, code_at), site, &mut record);
     events::inspect::<SELECT>(p, links, host, &mut record);
     crate::admission_support::check_derives(p, scan, code_at, &mut record);
@@ -54,7 +53,7 @@ pub(super) fn code_counts<'a, const DATA: bool, const SELECT: u32>(
         record(reason, 1);
         Default::default()
     });
-    (code_counts, order)
+    (bodies, order)
 }
 
 pub(super) fn text_root(p: &Plan, links: Links, mut record: impl FnMut(&str, usize)) {

@@ -101,11 +101,25 @@ pub fn panel_commands(
     plan: &Plan,
     #[cfg(not(exact_core_product))] modals: bool,
 ) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+    commands_in(
+        plan,
+        #[cfg(not(exact_core_product))]
+        modals,
+        |_| true,
+    )
+}
+
+pub(super) fn commands_in(
+    plan: &Plan,
+    #[cfg(not(exact_core_product))] modals: bool,
+    include: impl FnMut(exact_plan::Code) -> bool,
+) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
     collect_commands(
         plan,
         #[cfg(not(exact_core_product))]
         modals,
         false,
+        include,
         |opens, count, args| {
             let (target, source) = match (opens, count) {
                 (true, 2) => (args[0]?, args[1]),
@@ -126,15 +140,20 @@ pub fn panel_commands(
 /// AppKit only needs to prove the identities of range anchors.
 #[cfg(not(exact_core_product))]
 pub fn range_sources(plan: &Plan) -> Option<alloc::vec::Vec<&str>> {
-    collect_commands(plan, false, true, |opens, _, [target, source]| {
-        source.filter(|_| opens && target != source)
-    })
+    collect_commands(
+        plan,
+        false,
+        true,
+        |_| true,
+        |opens, _, [target, source]| source.filter(|_| opens && target != source),
+    )
 }
 
 fn collect_commands<'a, T>(
     plan: &'a Plan,
     #[cfg(not(exact_core_product))] modals: bool,
     ranges_only: bool,
+    mut include: impl FnMut(exact_plan::Code) -> bool,
     command: impl Fn(bool, u64, [Option<&'a str>; 2]) -> Option<T>,
 ) -> Option<alloc::vec::Vec<T>> {
     let mut commands = alloc::vec::Vec::new();
@@ -144,7 +163,7 @@ fn collect_commands<'a, T>(
     if !plan.strings.iter().any(candidate) {
         return Some(commands);
     }
-    for row in plan.actions.iter() {
+    for row in plan.actions.iter().filter(|r| include(r.body)) {
         let mut joins = alloc::collections::BTreeSet::new();
         let mut args = [None; 2];
         for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {

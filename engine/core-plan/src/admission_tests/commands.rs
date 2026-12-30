@@ -84,3 +84,40 @@ component App:
         assert!(!accepts(links));
     }
 }
+
+#[test]
+fn repeated_modal_commands_keep_one_finding_per_target() {
+    let plan = contract::compile(
+        r#"component App:
+  state active = true
+  action first:
+    showModal("menu")
+  action again:
+    showModal("menu")
+  action choose:
+    showModal(active ? "menu" : "other")
+  view:
+    column:
+      button "Open" press=first
+      button "Repeat" press=again
+      button "Choose" press=choose
+      column id="menu" popover="auto":
+        text "One"
+      column id="other" popover="auto":
+        text "Two"
+"#,
+    )
+    .unwrap();
+    let mut targets = Vec::new();
+    DYNAMIC
+        .admit_on(AdmissionHost::UIKit, &plan, |at, key| {
+            if key == "command.showModal.target" {
+                let AdmissionSite::Node(id) = at else {
+                    panic!("expected a node finding")
+                };
+                targets.push(literal_text(&plan, &plan.node(id), PropId::Id));
+            }
+        })
+        .unwrap();
+    assert_eq!(targets, [Some("menu")]);
+}

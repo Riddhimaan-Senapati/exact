@@ -87,7 +87,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     };
     // Support depends on the key and links, so check it once after the census.
     let mut record = |key: &str, n| a.count_str(key, n, true);
-    let (code_counts, order) = plan_checks::code_counts::<DATA, SELECT>(
+    let (bodies, order) = plan_checks::code_counts::<DATA, SELECT>(
         p,
         links,
         host,
@@ -1307,9 +1307,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     }
     #[cfg(not(any(exact_core_no_std, all(exact_native, exact_core_product))))]
     if words {
-        native_tables::check_dialog_bindings(p, sheet_host, &mut a, &mut site);
+        native_tables::check_dialog_bindings(p, sheet_host, &mut a, &mut site, bodies.modals);
     }
-    unlinked::evaluator::<SELECT>(p, links, &code_counts, code_at, &mut a);
+    unlinked::evaluator::<SELECT>(p, links, &bodies.counts, code_at, &mut a);
     let mut admission = state::delivered::admitted::<SELECT>(p, &links, a);
     if regions::LIVE_OPTIONS {
         regions::check_options(&opt_outs.mounts, &mut admission, &mut site);
