@@ -1089,3 +1089,61 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn short_readers_register_hits_and_recheck_changed_inputs() {
+    let mut src = String::from(
+        r#"source loadWidth() -> number:
+  url "https://measure.example/size"
+source loadInset() -> number:
+  url "https://measure.example/inset"
+component App:
+  resource width = loadWidth() as shape number else empty()
+  resource inset = loadInset() as shape number else empty()
+  derive raw = width - inset
+  derive half = raw / 2
+"#,
+    );
+    for i in 2..128 {
+        src.push_str(&format!("  derive amount{i} = width - inset + {i}\n"));
+    }
+    src.push_str("  view:\n    text raw.toString()\n");
+    let compiled = contract::compile(&src).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    for id in 0..128 {
+        define(&plan, id).unwrap();
+    }
+    let mut definitions = String::new();
+    push_readers(&plan, true, &mut definitions);
+    let mut plain = String::new();
+    push_readers(&plan, false, &mut plain);
+    assert!(definitions.len() < plain.len());
+    let probe = r#"
+const resources=[{value:8},{value:2}];
+if(d0('')!==6||d1('')!==3)throw Error('first');
+const old=deriveCache.get('0|').inputs;
+routeSeen={};
+if(d0('')!==6||!routeSeen.entries.has('d|0|')||old!==deriveCache.get('0|').inputs)throw Error('owner');
+resources[1].value=4;
+if(d1('')!==2)throw Error('second');
+resources[0].value=10;
+if(d1('')!==3||d0('')!==6)throw Error('both');
+resources[1].value=0;
+for(const n of [0,-0]){
+  resources[0].value=n;
+  if(!Object.is(d1(''),n))throw Error('sign');
+}
+scopeRetire(null,routeSeen);
+scopeRetire(routeSeen,null);
+if(deriveCache.size)throw Error('retained');
+if(d0('')!==0||!deriveCache.has('0|'))throw Error('recreated');
+"#;
+    let runtime = runtime(true, false, false);
+    let equal = crate::bindings::EQUALITY;
+    let finite = include_str!("finite.js");
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    crate::tests::run_js(&format!(
+        "{equal}{finite}{scopes}{runtime}{definitions}{probe}"
+    ));
+}

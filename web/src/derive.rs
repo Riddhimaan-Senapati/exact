@@ -60,6 +60,8 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
     select(
         include_str!("derive.js"),
         &[
+            ("short", false),
+            ("entry", false),
             ("groups", groups),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
@@ -553,6 +555,31 @@ pub(crate) fn define_used(plan: &Plan, pending: Pending, js: &str) -> Result<(),
     Ok(())
 }
 
+// A scoped page can pass a short tuple as arguments. Keep the ordinary
+// readers when the shared fast path would add bytes to the page.
+pub(crate) fn push_readers(plan: &Plan, scoped: bool, out: &mut String) {
+    let functions = plan.facts.derive_functions.borrow();
+    let short = plan.facts.short_derives.borrow();
+    if scoped && !short.is_empty() {
+        let helper = select(
+            include_str!("derive.js"),
+            &[("short", true), ("entry", true), ("groups", false)],
+        );
+        let saved: usize = short
+            .iter()
+            .map(|(id, body)| functions[id].len() - body.len())
+            .sum();
+        if saved > helper.len() {
+            out.push_str(&helper);
+            for (id, body) in functions.iter() {
+                out.push_str(short.get(id).unwrap_or(body));
+            }
+            return;
+        }
+    }
+    functions.values().for_each(|body| out.push_str(body));
+}
+
 // A short scalar expression can cost less than comparing its enclosing list.
 // An ordering can read two long strings unless one operand is numeric.
 fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
@@ -602,6 +629,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     let pending = Pending::default();
     pending.borrow_mut().push_back(root);
     let mut definitions = BTreeMap::new();
+    let mut short = BTreeMap::new();
     for id in std::iter::from_fn(|| pending.borrow_mut().pop_front()) {
         let std::collections::btree_map::Entry::Vacant(entry) = definitions.entry(id) else {
             continue;
@@ -666,6 +694,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
+            let mut small = None;
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
@@ -680,7 +709,19 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let values = inputs(plan, d.body, &declared)?;
+                // call() passes an empty key for readers without a frame or local state.
+                if matches!(values.len(), 1 | 2)
+                    && !declared.flat
+                    && !frames
+                    && !effects(plan, d.body).instance
+                    && !plan.facts.development
+                    && !plan.facts.test_hooks
+                    && !plan.facts.tx_split
+                {
+                    small = Some(values.join(","));
+                }
+                crate::shapes::inputs(plan, &declared, values)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
@@ -693,6 +734,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str("return ");
                 ""
             };
+            if let (Some(args), "", "") = (small, nested, close) {
+                short.insert(id, format!("{definition}$d('{id}|',()=>{body},{args});}}"));
+            }
             definition.push_str(&format!(
                 "derived({id},k,{deps},()=>{body}{nested}){close};"
             ));
@@ -702,6 +746,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);
+    plan.facts.short_derives.borrow_mut().extend(short);
     Ok(())
 }
 
