@@ -217,3 +217,26 @@ fn a_computed_dash_list_reads_as_the_compiler_reads_a_literal_one() {
     }
     assert_eq!(solid, 12);
 }
+
+#[test]
+fn an_unreadable_default_does_not_hide_a_computed_write() {
+    let source = r#"component App
+  state width = 10
+  action change(next: number)
+    width = next
+  view
+    box width=(width)
+"#;
+    for (assignment, open) in [("20", false), ("next", true)] {
+        let plan =
+            contract::compile(&source.replace("= next", &format!("= {assignment}"))).unwrap();
+        let width = plan
+            .bindings
+            .iter()
+            .find(|b| b.is_style(exact_schema::StyleId::Width))
+            .unwrap();
+        for bind in [bind_scalar_style, bind_painted_style] {
+            assert_eq!(bind(&plan, &width, |_, _, _| None, None).is_some(), open);
+        }
+    }
+}

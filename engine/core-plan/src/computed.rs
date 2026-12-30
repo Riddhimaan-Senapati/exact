@@ -387,21 +387,19 @@ pub fn bind_scalar_style(
     parse: StyleLink,
     _: Option<Mounted<'_>>,
 ) -> Option<Binding> {
-    if let Some(table) = alternatives::<GUARD_CALLS>(p, b, parse) {
-        return Some(Box::new(table));
+    match choices::<GUARD_CALLS>(p, b, parse)? {
+        Choices::Fixed(table) => Some(Box::new(table)),
+        Choices::Open => dynamic_style(b, parse, crate::rule_of(b, None)?.style()?, None),
     }
-    dynamic_style(p, b, parse, crate::rule_of(b, None)?.style()?, None)
 }
 
 fn dynamic_style(
-    p: &Plan,
     b: &BindingsRow,
     parse: StyleLink,
     property: P,
     tracked: Option<(u16, bool)>,
 ) -> Option<Binding> {
-    let is_open = guarded_values::<GUARD_CALLS>(p, b, |_| Some(())).is_none();
-    (is_open && property != P::LINE_HEIGHT && open_style_supported(property)).then(|| {
+    (property != P::LINE_HEIGHT && open_style_supported(property)).then(|| {
         Box::new(DynamicStyle {
             binding: *b,
             parse,
@@ -1020,15 +1018,13 @@ pub fn bind_painted_style(
     let property = crate::rule_of(b, None)?.style()?;
     let dimension = at.is_some_and(|at| crate::native_tables::tracks_dimension(p, b, at));
     let tracked = (property.paints_edge() || dimension).then_some((b.id, dimension));
-    if let Some(table) =
-        alternatives::<{ GUARD_CALLS | DISPLAY_TOGGLE | OPTIONAL_DISPLAY }>(p, b, parse)
-    {
-        return Some(match tracked {
+    match choices::<{ GUARD_CALLS | DISPLAY_TOGGLE | OPTIONAL_DISPLAY }>(p, b, parse)? {
+        Choices::Fixed(table) => Some(match tracked {
             Some((id, height)) => Box::new(BorderBinding(id, height, table)),
             None => Box::new(table),
-        });
+        }),
+        Choices::Open => dynamic_style(b, parse, property, tracked),
     }
-    dynamic_style(p, b, parse, property, tracked)
 }
 
 fn choice_scalar(d: &Declaration, height: bool) -> Result<u32, CoreFault> {
@@ -1240,8 +1236,24 @@ pub(crate) fn alternatives<const SELECT: u32>(
     b: &BindingsRow,
     parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Alternatives> {
+    match choices::<SELECT>(p, b, parse)? {
+        Choices::Fixed(table) => Some(table),
+        Choices::Open => None,
+    }
+}
+
+enum Choices {
+    Fixed(Alternatives),
+    Open,
+}
+
+fn choices<const SELECT: u32>(
+    p: &Plan,
+    b: &BindingsRow,
+    parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
+) -> Option<Choices> {
     let mut out = Alternatives::default();
-    guarded_values::<SELECT>(p, b, |v: Value| {
+    let mut read = |v: Value| {
         let d = parse(p, b, &v)?;
         // Direct line heights retain their view number. The region check
         // separately refuses invalid alternatives in a row.
@@ -1252,8 +1264,18 @@ pub(crate) fn alternatives<const SELECT: u32>(
             return None;
         }
         out.insert(v, d)
-    })?;
-    Some(out)
+    };
+    // An unreadable default can precede a computed write. Finish checking
+    // the writers, but stop parsing after the first unreadable choice.
+    let mut readable = true;
+    let closed = guarded_values::<SELECT>(p, b, |v| {
+        readable = readable && read(v).is_some();
+        Some(())
+    });
+    match closed {
+        None => Some(Choices::Open),
+        Some(()) => readable.then_some(Choices::Fixed(out)),
+    }
 }
 
 /// Whether a closed alternative of a computed style binding is a named text style: what
