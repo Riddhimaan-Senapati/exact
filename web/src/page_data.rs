@@ -171,7 +171,7 @@ impl Reads {
         reads
     }
 
-    fn resource(&mut self, plan: &Plan, id: u32, pending: &mut Vec<Code>) {
+    fn resource(&mut self, plan: &Plan, id: u32, pending: &mut impl Extend<Code>) {
         if !self.resources.insert(id) {
             return;
         }

@@ -243,12 +243,16 @@ fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
                 return;
             }
         }
-        pending.extend_from_slice(inputs);
+        pending.stack.extend_from_slice(inputs);
     });
     let bodies = plan.facts.bodies.take();
-    let walked = (bodies.decoded.iter()).filter(|(_, body)| body.0 == bodies.walk);
-    result.codes = walked.map(|(code, _)| *code).collect();
-    // The names and the order of shared code follow this list, so a page must not depend on the map.
+    result.codes = bodies
+        .decoded
+        .iter()
+        .zip(&bodies.pending.codes)
+        .filter_map(|(body, &code)| (body.seen == bodies.walk).then_some(code))
+        .collect();
+    // The order of visits must not affect the names or order of shared code.
     result
         .codes
         .sort_unstable_by_key(|code| (code.offset, code.len));
@@ -262,7 +266,7 @@ fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
                 pending.push(plan.slots[id as usize].init);
             }
         }
-        pending.extend_from_slice(inputs);
+        pending.stack.extend_from_slice(inputs);
     });
     result.stack |= result.alias_top;
     result.slots = slots

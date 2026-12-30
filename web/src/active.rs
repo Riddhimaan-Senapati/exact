@@ -888,16 +888,68 @@ pub(crate) fn walk(plan: &Plan, pending: Vec<Code>) -> Vec<Instruction> {
 #[derive(Default)]
 pub(crate) struct Bodies {
     walk: u64,
-    decoded: std::collections::HashMap<Code, (u64, Box<[Instruction]>, Box<[Code]>)>,
+    pending: Pending,
+    decoded: Vec<Body>,
+}
+
+#[derive(Default)]
+struct Body {
+    seen: u64,
+    ops: Box<[Instruction]>,
+    inputs: Box<[usize]>,
+}
+
+// An input shared by many roots needs a lookup only when its parent is
+// decoded. Callers can still add code or stop the walk as they visit it.
+#[derive(Default)]
+pub(crate) struct Pending {
+    ids: std::collections::HashMap<Code, usize>,
+    codes: Vec<Code>,
+    stack: Vec<usize>,
+    roots: Vec<Code>,
+}
+
+impl Pending {
+    fn id(&mut self, code: Code) -> usize {
+        *self.ids.entry(code).or_insert_with(|| {
+            self.codes.push(code);
+            self.codes.len() - 1
+        })
+    }
+
+    // An early answer can discard thousands of roots before their first lookup.
+    fn pop(&mut self) -> Option<usize> {
+        self.stack
+            .pop()
+            .or_else(|| self.roots.pop().map(|code| self.id(code)))
+    }
+
+    pub(crate) fn push(&mut self, code: Code) {
+        let id = self.id(code);
+        self.stack.push(id);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.stack.clear();
+        self.roots.clear();
+    }
+}
+
+impl Extend<Code> for Pending {
+    fn extend<T: IntoIterator<Item = Code>>(&mut self, codes: T) {
+        for code in codes {
+            self.push(code);
+        }
+    }
 }
 
 pub(crate) fn visit(
     plan: &Plan,
     pending: Vec<Code>,
-    mut emit: impl FnMut(&[Instruction], &mut Vec<Code>),
+    mut emit: impl FnMut(&[Instruction], &mut Pending),
 ) {
     visit_bodies(plan, pending, |ops, inputs, pending| {
-        pending.extend_from_slice(inputs);
+        pending.stack.extend_from_slice(inputs);
         emit(ops, pending);
     })
 }
@@ -906,13 +958,23 @@ pub(crate) fn visit(
 // returns, so even a nested walk sees its own marks.
 fn visit_bodies(
     plan: &Plan,
-    mut pending: Vec<Code>,
-    mut emit: impl FnMut(&[Instruction], &[Code], &mut Vec<Code>),
+    roots: Vec<Code>,
+    mut emit: impl FnMut(&[Instruction], &[usize], &mut Pending),
 ) {
     let mut bodies = plan.facts.bodies.take();
     bodies.walk += 1;
-    while let Some(code) = pending.pop() {
-        let (seen, ops, inputs) = bodies.decoded.entry(code).or_insert_with(|| {
+    let pending = &mut bodies.pending;
+    pending.roots = roots;
+    while let Some(id) = pending.pop() {
+        if id >= bodies.decoded.len() {
+            bodies.decoded.resize_with(id + 1, Body::default);
+        }
+        let body = &mut bodies.decoded[id];
+        if body.seen == bodies.walk {
+            continue;
+        }
+        if body.seen == 0 {
+            let code = pending.codes[id];
             let ops: Box<[_]> = exact_plan::bytecode::instructions(plan.code(code))
                 .map(Result::unwrap)
                 .collect();
@@ -926,14 +988,13 @@ fn visit_bodies(
                 }
             }
             crate::route_results::codes(plan, code, &mut inputs);
-            (0, ops, inputs.into_boxed_slice())
-        });
-        if *seen == bodies.walk {
-            continue;
+            body.ops = ops;
+            body.inputs = inputs.into_iter().map(|code| pending.id(code)).collect();
         }
-        *seen = bodies.walk;
-        emit(ops, inputs, &mut pending);
+        body.seen = bodies.walk;
+        emit(&body.ops, &body.inputs, pending);
     }
+    pending.roots = Vec::new();
     plan.facts.bodies.set(bodies);
 }
 
@@ -941,8 +1002,8 @@ fn visit_bodies(
 pub(crate) fn walks_through(plan: &Plan, root: Code, code: Code) -> bool {
     let mut found = false;
     visit_bodies(plan, vec![root], |_, inputs, pending| {
-        found |= inputs.contains(&code);
-        pending.extend_from_slice(inputs);
+        found |= inputs.iter().any(|&id| pending.codes[id] == code);
+        pending.stack.extend_from_slice(inputs);
     });
     found
 }
@@ -958,7 +1019,7 @@ pub(crate) fn access(plan: &Plan, code: Code, wanted: Opcode) -> BTreeSet<u32> {
     let mut ids = BTreeSet::new();
     let mut indirect = false;
     visit(plan, vec![code], |ops, work| {
-        indirect |= !work.is_empty();
+        indirect |= !work.stack.is_empty() || !work.roots.is_empty();
         for i in ops.iter().filter(|i| i.op == wanted) {
             ids.insert(i.args[0] as u32);
         }
@@ -1337,7 +1398,7 @@ pub(crate) fn view_inputs(
             match op.op {
                 Opcode::LoadDerive => {
                     if let Some(args) = args.get(&id).filter(|_| entered.insert(id)) {
-                        pending.extend(args);
+                        pending.extend(args.iter().copied());
                     }
                 }
                 Opcode::LoadSlot if initializers => {
