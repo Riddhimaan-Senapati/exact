@@ -111,6 +111,11 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
         Some(fields) if fields.contains(&None) || fields.contains(&Some(field.args[0])) => {
             return None
         }
+        // Every child compares this record. Omit trailing unread fields
+        // when the fields it needs already occupy the first positions.
+        Some(fields) if (0..).zip(fields).all(|(i, &field)| field == Some(i)) => {
+            format!("v.slice(0,{})", fields.len())
+        }
         Some(fields) => {
             let used = fields
                 .iter()
