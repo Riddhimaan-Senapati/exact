@@ -357,6 +357,21 @@ impl Pieces<'_, '_> {
         {
             return Err(refuse("uncut overflow inside a resumed column block"));
         }
+        // A sibling in the same enclosing piece needs its own origin
+        // when the nested block spends its maximum and ends later
+        // than its unbroken offset suggests.
+        if unbroken_end < piece.end
+            && maximum == Some(piece.end - piece.start)
+            && self.stop_at.is_none_or(|cut| cut.owner == self.ctx.node)
+            && self.after.is_some_and(|at| {
+                at.moved_child(self.ctx, frag).is_some()
+                    && self.open.last().is_some_and(|outer| {
+                        outer.node != frag.node && !at.in_last_child(self.ctx, outer.node)
+                    })
+            })
+        {
+            return Err(refuse("overflow across a following column sibling"));
+        }
         // Earlier pieces can spend more of a maximum than their
         // unbroken offsets suggest.
         // At a full column the next top-level sibling already has

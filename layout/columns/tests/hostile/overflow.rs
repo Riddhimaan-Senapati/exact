@@ -565,6 +565,86 @@ fn a_nested_maximum_cannot_drop_the_first_piece_of_a_divisible_sibling() {
 }
 
 #[test]
+fn a_nested_limit_keeps_a_sibling_after_the_moved_child() {
+    for limit in [16., 10.] {
+        let mut tree = SimpleTree::default();
+        let mut columns = container(3, None, ColumnFill::Balance);
+        columns.position = Position::Relative;
+        let root = tree.insert(None, columns);
+        tree.insert(Some(root), contained(12.));
+        let outer = tree.insert(Some(root), block(None));
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px(limit);
+        capped.padding[2] = LengthValue::Px(2.);
+        let parent = tree.insert(Some(outer), capped);
+        tree.insert(Some(parent), contained(16.));
+        tree.insert(Some(parent), contained(12.));
+        let mut absolute = block(Some(2.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(10.);
+        tree.insert(Some(outer), absolute);
+        let next = tree.insert(Some(outer), contained(40.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if limit == 16. {
+            let w = 200 * 64;
+            assert_eq!(
+                geometry(&job, result.unwrap(), next),
+                [(0, w, 0, w, 40 * 64)]
+            );
+        } else {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overflow across a following column sibling"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_nested_limit_cannot_separate_a_float_and_an_adjoining_sibling() {
+    for limit in [14., 12., 10.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(5.));
+        let outer = tree.insert(Some(root), block(None));
+        let inner = tree.insert(Some(outer), block(None));
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px(limit);
+        let parent = tree.insert(Some(inner), capped);
+        let mut first = contained(10.);
+        first.margin[2] = LengthValue::Px(2.);
+        tree.insert(Some(parent), first);
+        tree.insert(Some(parent), contained(2.));
+        let mut float = block(Some(3.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(10.);
+        let float = tree.insert(Some(inner), float);
+        let next = tree.insert(Some(inner), contained(2.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if limit == 14. {
+            let id = result.unwrap();
+            let w = 200 * 64;
+            assert_eq!(
+                geometry(&job, id, float),
+                [(0, 2 * w, 2 * 64, 10 * 64, 3 * 64)]
+            );
+            assert_eq!(geometry(&job, id, next), [(0, 2 * w, 2 * 64, w, 2 * 64)]);
+        } else {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overflow across a following column sibling"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
 fn an_empty_continuation_cannot_lift_its_following_sibling() {
     for (limit, gap, y) in [(10., 0., 0), (15., 0., 0), (15., 2., 0), (16., 2., 2)] {
         let mut tree = SimpleTree::default();
