@@ -2,6 +2,8 @@
 use super::*;
 
 mod items;
+mod nodes;
+use nodes::Nodes;
 #[cfg(exact_route_flights)]
 mod shared;
 
@@ -69,7 +71,7 @@ pub(crate) struct NavUpdate {
 #[derive(Clone, Default)]
 pub(crate) struct Navigation {
     column_routes: Box<[u32]>,
-    pub(crate) nodes: BTreeMap<u32, NavNode>,
+    pub(crate) nodes: Nodes,
     pub(crate) routes: BTreeMap<u32, NavRoute>,
     names: NamedNodes,
     #[cfg(exact_route_flights)]
@@ -101,7 +103,7 @@ fn node_in_subtree(
     false
 }
 
-struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
+struct RouteTree<'a>(&'a Nodes, Option<&'a str>);
 impl Tree for RouteTree<'_> {
     const TITLE_GROUPS: bool = crate::bar::TITLE_GROUPS;
     type Node = u32;
@@ -290,7 +292,7 @@ impl Navigation {
     pub fn apply(&mut self, node: u32, update: NavUpdate) {
         #[cfg(exact_route_flights)]
         self.shared.set(node, update.shared);
-        let held = self.nodes.entry(node).or_default();
+        let held = self.nodes.ensure(node);
         if held.props.name != update.props.name {
             remove_named_node(&mut self.names, held.props.name.take(), node);
             if let Some(name) = &update.props.name {
