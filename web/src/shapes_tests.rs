@@ -564,3 +564,49 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn shared_binding_keys_read_a_record_once() {
+    use crate::{bindings::value, expr::Scope};
+    use exact_plan::BindingsId;
+
+    let compiled = contract::compile(
+        r#"type Place = { street: string, city: string, country: string }
+component App:
+  state street = "Market"
+  derive place = Place(street=street, city="Lyon", country="France")
+  view:
+    text `${place.street} ${place.city} ${place.country}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.binding_graph.set(true);
+    plan.facts.derive_cache.set(true);
+    plan.facts.flat_view.set(true);
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut census = crate::census::Census::default();
+    let code = plan.bindings.iter().next().unwrap().expr;
+    let mut read =
+        |body: &str| value(&plan, code, &scope, BindingsId(0), body.into(), &mut census).unwrap();
+    let first = read(r#"[d0('')[2],d0('')[1],d0('')[0],"d0('')[0]"]"#);
+    let second = read("label()");
+    crate::tests::run_js(&format!(
+        r#"{}
+let reads=0, place=["Park","Lyon","France"];
+const k="home", items=[], d0=()=>{{reads++;return place}};
+const label=()=>[...place].reverse().concat("d0('')[0]");
+const kept=(id,key,args,compute)=>[args,compute(items,key,args)];
+const check=([key,text])=>{{
+  if(JSON.stringify(key)!==JSON.stringify(place)||JSON.stringify(text)!==JSON.stringify(label()))throw Error(JSON.stringify([key,text]));
+}};
+check({first});
+place=["Oak","Lyon","France"];
+check({second});
+if(reads!==2)throw Error("reads "+reads);
+"#,
+        census.view_functions.take()
+    ));
+}

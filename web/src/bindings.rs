@@ -491,7 +491,7 @@ fn projected_value(
             run.len() >= 3
                 && d.owner.is_none()
                 && !d.unsettled
-                && plan.type_(d.ty).kind == TypeKind::Record
+                && plan.type_(d.ty).kind == exact_plan::TypeKind::Record
         });
         for (i, dep) in run.iter().enumerate() {
             if let Some((call, _)) = head {
