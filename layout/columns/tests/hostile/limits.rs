@@ -866,6 +866,27 @@ fn a_sibling_break_spends_the_height_available_under_a_maximum() {
 }
 
 #[test]
+fn a_negative_inset_can_require_a_cut_before_the_spanner() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(60.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(10.));
+    tree.insert(Some(root), contained(5.));
+    let mut span = block(Some(5.));
+    span.column_style_mut().spans_all = true;
+    tree.insert(Some(root), span);
+    let parent = tree.insert(Some(root), relative_block(None, 0.));
+    tree.insert(Some(parent), from_top(2., -1., 0.));
+    tree.insert(Some(parent), contained(100.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a positioned box starting before its row of columns"
+        ))
+    );
+}
+
+#[test]
 fn a_maximum_cannot_hide_a_forced_break_inside_a_fitting_row() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));

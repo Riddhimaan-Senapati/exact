@@ -194,6 +194,8 @@ struct Columns {
     segment: usize,
     /// Where the current row of columns starts, below the content edge.
     row: U,
+    /// Last column index and end before any intervening spanners.
+    previous_column_end: Option<(u32, U)>,
     resume: Resume,
     column: u32,
     /// The columns of the container's last cut this layout may take back,
@@ -607,6 +609,11 @@ impl Columns {
         let Some(spanner) = content.children.get(segment.end) else {
             return self.start_positioning(ctx, &content, row_origin, shift, starts, _budget);
         };
+        // There is an initial column even before a leading spanner.
+        // Consecutive spanners have no column between them.
+        if self.segment == 0 || !segment.is_empty() {
+            self.previous_column_end = Some((self.column, row_origin + used.max(U::from_raw(64))));
+        }
         let node = ctx.arena.borrow(spanner.fragment).node;
         let style = ctx.tree.style(node);
         if !matches!(

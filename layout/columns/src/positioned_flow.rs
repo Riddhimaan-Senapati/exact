@@ -655,9 +655,21 @@ impl Columns {
                 "a positioned box beyond the representable column extent",
             ));
         }
+        let (column, y) = match self.previous_column_end {
+            Some(_) if k == 0 && start < band => {
+                return Err(LayoutRefusal::UnsupportedFragmentation(
+                    "a positioned box starting before its row of columns",
+                ));
+            }
+            Some((last, bottom)) if k == 0 && start == band && f.size.height == ZERO => {
+                (last, bottom - self.row)
+            }
+            _ => (k, start - band + shift),
+        };
         let offset = LayoutPoint {
-            x: child.offset.x + (self.track_x(k, direction) - self.track_x(original, direction)),
-            y: start - band - py + shift,
+            x: child.offset.x
+                + (self.track_x(column, direction) - self.track_x(original, direction)),
+            y: y - py,
         };
         let height = (bottom.min(end) - start).max(ZERO);
         let fragment = if whole || height == f.size.height {

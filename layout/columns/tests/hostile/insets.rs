@@ -736,6 +736,38 @@ fn a_nested_float_can_outlast_the_block_before_a_static_position() {
 }
 
 #[test]
+fn a_zero_height_position_at_a_spanner_fits_the_previous_column() {
+    for (preceding, consecutive, x, end) in [
+        (false, false, 0, 1),
+        (true, false, 300, 10),
+        (true, true, 300, 10),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(60.), ColumnFill::Auto));
+        if preceding {
+            tree.insert(Some(root), first_block());
+            tree.insert(Some(root), contained(5.));
+        }
+        tree.insert(Some(root), spanner());
+        if consecutive {
+            tree.insert(Some(root), spanner());
+        }
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let empty = tree.insert(Some(parent), at_static_position(0., 0.));
+        let nonempty = tree.insert(Some(parent), from_top(1., 0., 0.));
+        tree.insert(Some(parent), contained(100.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let y = if preceding { 10 } else { 0 } + if consecutive { 10 } else { 5 };
+        assert_eq!(geometry(&job, id, nonempty), [(0, 0, y * 64, 20 * 64, 64)]);
+        assert_eq!(
+            geometry(&job, id, empty),
+            [(0, x * 64, end * 64, 20 * 64, 0)]
+        );
+    }
+}
+
+#[test]
 fn a_static_position_after_a_spanner_uses_only_its_own_row() {
     for following in [false, true] {
         let mut tree = SimpleTree::default();
