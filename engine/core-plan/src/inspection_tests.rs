@@ -570,3 +570,41 @@ fn a_fixed_product_names_the_reader_that_a_closed_paint_lacks() {
     let missing = links.admit(&plan).unwrap().missing;
     assert_eq!(missing.get("style.value-unlinked"), Some(&1), "{missing:?}");
 }
+
+#[cfg(not(any(exact_core_no_std, exact_core_product)))]
+#[test]
+fn modal_targets_follow_literal_values_across_admission() {
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    for (target, reports) in [
+        (r#""menu""#, 1),
+        (r#""sheet""#, 0),
+        (r#"on ? "sheet" : "menu""#, 0),
+    ] {
+        let app = format!(
+            r#"component App
+  state on = true
+  action open
+    showModal({target})
+  view
+    column
+      button "Open" press=open
+      column id="menu" popover="auto"
+        text "Menu"
+      dialog id="sheet" aria-label="Sheet"
+        text "Sheet"
+"#
+        );
+        let plan = contract::compile(&app).unwrap();
+        let report = links.admit(&plan).unwrap();
+        assert_eq!(
+            report
+                .missing
+                .get("command.showModal.target")
+                .copied()
+                .unwrap_or(0),
+            reports,
+            "{target}"
+        );
+    }
+}

@@ -5,6 +5,12 @@ use exact_core::vm::KeyTable;
 use exact_plan::{Code, CodeSlice, StrId};
 use AdmissionHost::AppKit;
 
+pub(super) struct Counts {
+    pub(super) bodies: KeyTable<usize>,
+    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+    pub(super) modals: BTreeSet<StrId>,
+}
+
 /// Returns how often the plan uses each body of code. `pooled` says that `code_at` reads from
 /// one block and does not copy.
 pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
@@ -15,7 +21,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     record: &mut impl FnMut(&str, usize),
-) -> KeyTable<usize> {
+) -> Counts {
     let preview = links.preview(host);
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     let silent = links
@@ -127,7 +133,11 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
         }
         code_counts.bump_pair(body.offset, body.len);
     });
+    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+    let mut modals = BTreeSet::new();
     for (offset, len, count) in code_counts.iter_pairs() {
+        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        let mut previous = None;
         scan.walk(&code_at(Code { offset, len }), |i| {
             opcodes[i.op as usize] += count;
             if i.op == Opcode::Call {
@@ -135,6 +145,10 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
             }
             if i.op == Opcode::Command {
                 let name = p.str(StrId(i.args[0] as u32));
+                #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+                if let ("showModal", Some(id)) = (name, previous) {
+                    modals.insert(id);
+                }
                 let copy = i.args[1] == 1
                     && admits_clipboard(ClipboardSite::Command(name))
                     && (apple || name != COPY_IMAGE || p.module_named(name).is_some());
@@ -165,6 +179,10 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                     }
                     _ => record(&format!("command.{name}"), count),
                 }
+            }
+            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+            {
+                previous = (i.op == Opcode::Str).then_some(StrId(i.args[0] as u32));
             }
             if DATA
                 && i.op == Opcode::StoreSlot
@@ -198,5 +216,9 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
         resources::completions(p, sources, controls(), site, record);
     }
-    code_counts
+    Counts {
+        bodies: code_counts,
+        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        modals,
+    }
 }
