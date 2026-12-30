@@ -1454,3 +1454,34 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+fn rows_that_read_only_the_tab_keep_their_inputs_across_a_push() {
+    let raw = contract::compile(
+        r#"routes nav:
+  tab home "/"
+  tab saved "/saved"
+  notfound
+component App:
+  derive tab = nav.tab
+  derive label = tab
+  derive page = top(nav).name
+  view:
+    text (label + page)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let scope = Scope::default();
+    let read = |codes, navigation| subtree_inputs(&plan, codes, &scope, navigation).unwrap();
+    let tab = plan.derives[1].body;
+    let page = plan.derives[2].body;
+    assert_eq!(read(vec![tab], false), ["nav?.[0]"]);
+    assert_eq!(read(vec![tab], true), ["nav"]);
+    assert_eq!(read(vec![tab, page], false), ["nav"]);
+    let view = read(vec![page, tab], false);
+    assert_eq!(view, ["nav"]);
+    let kind = Version::Membership(&view);
+    let guard = version_inputs(&plan, vec![tab], &scope, kind, false).unwrap();
+    assert_eq!(guard.values, view);
+}

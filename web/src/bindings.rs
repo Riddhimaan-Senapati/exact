@@ -631,6 +631,7 @@ fn version_inputs(
         values.insert("!!liveReader".to_owned());
     }
     let mut router = navigation && plan.router.is_some();
+    let mut tab = false;
     let mut counts = BTreeMap::new();
     // One exact count anywhere in the view needs the full length.
     let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
@@ -699,7 +700,15 @@ fn version_inputs(
             }
             let value = match i.op {
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
-                    router = true;
+                    // A push can change the stack without changing the selected tab.
+                    if ops
+                        .peek()
+                        .is_some_and(|i| i.op == Opcode::Field && i.args[0] == 0)
+                    {
+                        tab = true;
+                    } else {
+                        router = true;
+                    }
                     continue;
                 }
                 Opcode::LoadSlot
@@ -762,6 +771,13 @@ fn version_inputs(
                 },
             };
             values.insert(value);
+        }
+    }
+    if tab && !router {
+        if matches!(kind, Version::Membership(view) if view.iter().any(|input| input == "nav")) {
+            router = true;
+        } else {
+            values.insert("nav?.[0]".into());
         }
     }
     for (index, fields) in slots {
