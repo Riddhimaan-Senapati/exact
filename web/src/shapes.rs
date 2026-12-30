@@ -26,13 +26,15 @@ pub(crate) struct Shapes {
     bodies: RefCell<BTreeMap<(Option<exact_plan::ActionsId>, String), usize>>,
 }
 
+type Callbacks = BTreeMap<String, (usize, String)>;
+
 /// The environment keeps version inputs first and the lexical frame at the end.
 /// Slots in the session stay live. Items, indices and the instance key keep
 /// the values they had when the view prepared the record.
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
-    interned: HashMap<(String, String), String>,
+    interned: BTreeMap<String, Callbacks>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -111,13 +113,22 @@ impl ViewFunctions {
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
-        let key = (params.to_owned(), body.to_owned());
-        if let Some(existing) = self.interned.get(&key) {
-            return existing.clone();
+        // Compare borrowed strings. Many sites submit the same long action.
+        if let Some((_, name)) = self.interned.get(params).and_then(|group| group.get(body)) {
+            return name.clone();
         }
-        let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
-        self.interned.insert(key, name.clone());
+        let id = self.bodies.len();
+        let name = format!("j{id}");
+        // Only a declaration with marked literals needs a mutable copy.
+        if params.contains('\0') || body.contains('\0') {
+            self.declare_named(&name, params, body);
+        } else {
+            self.bodies.push(String::new());
+        }
+        self.interned
+            .entry(params.to_owned())
+            .or_default()
+            .insert(body.to_owned(), (id, name.clone()));
         name
     }
 
@@ -221,7 +232,33 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let Self {
+            bodies, interned, ..
+        } = std::mem::take(self);
+        if interned.is_empty() {
+            return bodies.concat();
+        }
+        // Restore declaration order from the slots reserved by declare. Print
+        // each pending function straight into the script, once.
+        let mut pending = vec![None; bodies.len()];
+        let mut bytes: usize = bodies.iter().map(String::len).sum();
+        for (params, group) in &interned {
+            for (body, (id, name)) in group {
+                if bodies[*id].is_empty() {
+                    bytes += "function (){}".len() + name.len() + params.len() + body.len();
+                    pending[*id] = Some((name, params, body));
+                }
+            }
+        }
+        let mut out = String::with_capacity(bytes);
+        for (text, function) in bodies.into_iter().zip(pending) {
+            if let Some((name, params, body)) = function {
+                out.extend(["function ", name, "(", params, "){", body, "}"]);
+            } else {
+                out.push_str(&text);
+            }
+        }
+        out
     }
 }
 

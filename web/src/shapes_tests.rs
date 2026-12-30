@@ -564,3 +564,29 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn callbacks_keep_their_place_across_shared_literals() {
+    let mut view = ViewFunctions::default();
+    let body = "return x + 1";
+    assert_eq!(view.declare("x", body), "j0");
+    view.constant("42", None);
+    let literal = view.literal("'a long value repeated across callbacks'");
+    let marked = format!("return {literal}");
+    assert_eq!(view.declare("", &marked), "j2");
+    assert_eq!(view.declare("x", &marked), "j3");
+    view.share_literals(&mut String::new());
+    assert_eq!(view.declare("x", body), "j0");
+    assert_eq!(view.declare("", &marked), "j2");
+    assert!(!view.bodies.iter().any(|text| text.contains(body)));
+    assert_eq!(
+        view.take(),
+        concat!(
+            "function j0(x){return x + 1}const j1=42;",
+            "function j2(){return j4}function j3(x){return j4}",
+            "const j4='a long value repeated across callbacks';"
+        )
+    );
+    assert_eq!(view.declare("", ""), "j0");
+    assert_eq!(view.take(), "function j0(){}");
+}
