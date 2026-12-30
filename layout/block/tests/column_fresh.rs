@@ -644,6 +644,54 @@ fn a_new_sibling_changes_the_resume_offset_of_an_empty_continuation() {
 }
 
 #[test]
+fn a_distant_sibling_changes_the_cut_inside_the_preceding_block() {
+    fn row(column: f32, height: f32) -> (SimpleTree, NodeKey, NodeKey) {
+        let (mut tree, root) = sequential(column);
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(column));
+        }
+        tree.insert(Some(root), contained(10.));
+        let mut relative = common::sized(100., height);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let wrapper = tree.insert(Some(parent), block());
+        tree.insert(Some(wrapper), common::sized(100., 10.));
+        let mut child = contained(15.);
+        set_break(&mut child, 1, ColumnBreak::Force);
+        tree.insert(Some(wrapper), child);
+        let mut absolute = common::sized(10., 1.);
+        absolute.position = Position::Absolute;
+        tree.insert(Some(wrapper), absolute);
+        (tree, root, root)
+    }
+
+    fn append_after_break(tree: &mut SimpleTree, root: NodeKey) -> NodeKey {
+        let mut sibling = common::sized(100., 1.);
+        sibling.margin[0] = LengthValue::Px(10.);
+        set_break(&mut sibling, 0, ColumnBreak::Force);
+        tree.insert(Some(root), sibling)
+    }
+
+    let appended = edited_equals_fresh(
+        || row(32., 20.),
+        |tree, root| {
+            append_after_break(tree, root);
+        },
+    );
+    let removed = edited_equals_fresh(
+        || {
+            let (mut tree, root, _) = row(35., 30.);
+            let sibling = append_after_break(&mut tree, root);
+            (tree, root, sibling)
+        },
+        SimpleTree::remove,
+    );
+    if cfg!(debug_assertions) {
+        assert!(appended[1] > 0 && removed[1] > 0);
+    }
+}
+
+#[test]
 fn a_sibling_changes_how_a_margin_at_the_first_column_break_is_cut() {
     fn after_margin(tree: &mut SimpleTree, root: NodeKey) {
         let mut child = common::sized(100., 10.);

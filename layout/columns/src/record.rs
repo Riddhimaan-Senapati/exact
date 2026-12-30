@@ -81,9 +81,14 @@ impl Retained {
         if (new_len == 1) != (old_len == 1) {
             return None;
         }
+        // Appending or removing a sibling changes which box ends the row.
+        // A cut inside that box can depend on a sibling beyond its reach.
         let prefix = (0..new_len.min(old_len))
-            .find(|&i| new.children.get(i) != old.children.get(i))
-            .unwrap_or(new_len.min(old_len));
+            .take_while(|&i| {
+                (i + 1 == new_len) == (i + 1 == old_len)
+                    && new.children.get(i) == old.children.get(i)
+            })
+            .count();
         let mut moved = None;
         let mut tail = 0;
         while tail < new_len - prefix && tail < old_len - prefix {
