@@ -21,6 +21,17 @@ pub(super) fn with_end_strut(own: U, block: &Fragment) -> U {
     own.max(strut.positive) + own.min(strut.negative)
 }
 
+/// Only a negative margin can bring the end decoration inside the child.
+pub(super) fn lifted_end(
+    ctx: &StepContext<'_>,
+    parent: &Fragment,
+    child: &Fragment,
+    end: U,
+) -> Result<U, LayoutRefusal> {
+    let margin = with_end_strut(end_margin(ctx, parent, child.node)?, child);
+    Ok(end + margin.min(Z))
+}
+
 pub(super) fn collapsed_end_margin(
     ctx: &StepContext<'_>,
     frag: &Fragment,

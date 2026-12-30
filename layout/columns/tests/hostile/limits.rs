@@ -444,6 +444,127 @@ fn an_oversized_child_cannot_hide_an_uncut_edge_under_a_maximum() {
 }
 
 #[test]
+fn an_oversized_edge_can_stand_alone_at_the_column_start() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    let outer = tree.insert(Some(root), relative_block(None, 17.));
+    let inner = tree.insert(Some(outer), block(None));
+    let mut child = contained(16.);
+    child.margin[2] = LengthValue::Px(-20.);
+    let child = tree.insert(Some(inner), child);
+    let position = tree.insert(Some(inner), at_static_position(5., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, outer), [(0, 0, 0, w, 17 * 64)]);
+    for node in [inner, child] {
+        assert_eq!(geometry(&job, id, node), [(0, 0, 0, w, 16 * 64)]);
+    }
+    assert_eq!(
+        geometry(&job, id, position),
+        [(0, 0, -4 * 64, 20 * 64, 5 * 64)]
+    );
+}
+
+#[test]
+fn a_maximum_cannot_hide_a_break_in_lifted_padding() {
+    for (limit, margin, edge) in [(15., -14., 3.), (16., -5., 16.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let outer = tree.insert(Some(root), block(None));
+        let mut inner = block(None);
+        inner.max_size[1] = LengthValue::Px(limit);
+        inner.padding[2] = LengthValue::Px(edge);
+        let inner = tree.insert(Some(outer), inner);
+        let mut child = contained(30.);
+        child.margin[2] = LengthValue::Px(margin);
+        tree.insert(Some(inner), child);
+        tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "uncut end decoration around a whole child"
+            ))
+        );
+    }
+}
+
+#[test]
+fn two_deferred_edges_cannot_overflow_together_after_a_soft_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    let mut outer = block(None);
+    outer.padding[2] = LengthValue::Px(4.);
+    let outer = tree.insert(Some(root), outer);
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(16.);
+    let inner = tree.insert(Some(outer), inner);
+    let mut child = contained(30.);
+    child.margin[2] = LengthValue::Px(-14.);
+    tree.insert(Some(inner), child);
+    tree.insert(Some(inner), at_static_position(5., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut overflow inside a resumed column block"
+        ))
+    );
+}
+
+#[test]
+fn a_negative_margin_can_pull_deferred_padding_inside_a_whole_child() {
+    let w = 150 * 64;
+    for (outer_edge, inner_edge) in [(3, 0), (0, 4), (3, 4)] {
+        for (height, limit) in [
+            (30, LengthValue::Auto),
+            (30, LengthValue::Px(1000.)),
+            (20, LengthValue::Auto),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+            let mut outer = block(None);
+            outer.padding[2] = LengthValue::Px(outer_edge as f32);
+            let outer = tree.insert(Some(root), outer);
+            let mut inner = block(None);
+            inner.max_size[1] = limit;
+            inner.padding[2] = LengthValue::Px(inner_edge as f32);
+            let inner = tree.insert(Some(outer), inner);
+            let mut child = contained(height as f32);
+            child.margin[2] = LengthValue::Px(-5.);
+            let child = tree.insert(Some(inner), child);
+            let position = tree.insert(Some(inner), at_static_position(5., 0.));
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            assert_eq!(
+                geometry(&job, id, outer),
+                [
+                    (0, 0, 0, w, (height - 5) * 64),
+                    (1, w, 0, w, (outer_edge + inner_edge) * 64)
+                ]
+            );
+            if inner_edge == 0 {
+                assert_eq!(geometry(&job, id, inner), [(0, 0, 0, w, height * 64)]);
+            } else {
+                assert_eq!(
+                    geometry(&job, id, inner),
+                    [
+                        (0, 0, 0, w, (height - 5) * 64),
+                        (1, w, 0, w, inner_edge * 64)
+                    ]
+                );
+            }
+            assert_eq!(geometry(&job, id, child), [(0, 0, 0, w, height * 64)]);
+            assert_eq!(
+                geometry(&job, id, position),
+                [(0, 0, (height - 5) * 64, 20 * 64, 5 * 64)]
+            );
+        }
+    }
+}
+
+#[test]
 fn an_oversized_child_can_leave_its_margin_before_the_next_column() {
     let w = 150 * 64;
     for limit in [

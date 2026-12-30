@@ -294,7 +294,10 @@ impl Pieces<'_, '_> {
         piece: std::ops::Range<U>,
     ) -> Result<(), LayoutRefusal> {
         let content_end = piece.end - frag.padding.bottom - frag.border.bottom;
-        let split = piece.start < content_end && content_end <= self.end && self.end < piece.end;
+        let split = piece.start < content_end
+            && content_end < piece.end
+            && self.end < piece.end
+            && (content_end <= self.end || edges::starts_with_whole(self.ctx, frag));
         if split
             || children.iter().any(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
@@ -409,15 +412,19 @@ impl Pieces<'_, '_> {
             }
             let y = top + p.offset.y;
             let whole = monolithic(self.ctx.tree, child.node);
-            // A whole child may cross the edge, but its block still
-            // needs a break if the padding straddles the column end.
+            // A single oversized edge can overflow from the column
+            // start. After the child it can need a column of its own.
             let end = bottom(frag, top);
+            let edge = frag.padding.bottom + frag.border.bottom;
             if !fits
                 && top == self.start
                 && parent.size[1].is_auto()
-                && end - frag.padding.bottom - frag.border.bottom <= self.end
-                && bottom(&child, y) < end
+                && edge > Z
+                && end - edge > top
                 && edges::starts_with_whole(self.ctx, frag)
+                && (edge > self.end - self.start
+                    || end - edge <= self.end
+                        && margins::lifted_end(self.ctx, frag, &child, bottom(&child, y))? < end)
             {
                 return Err(refuse("uncut end decoration around a whole child"));
             }

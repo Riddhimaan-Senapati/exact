@@ -983,6 +983,24 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }
         if let Some(previous) = previous {
             self.trailing_break(frag, top, previous, tail != TailPath::Overflowing, limit)?;
+            // Only the margin can move this soft break inside a whole
+            // child. A maximum can shorten the block independently.
+            let edge = frag.padding.bottom + frag.border.bottom;
+            let ceiling = bottom(frag, top) - edge;
+            if top == self.start
+                && edge > Z
+                && self.end <= ceiling
+                && ceiling < content_end
+                && self.candidates.is_empty()
+                && ctx.tree.style(frag.node).size[1].is_auto()
+                && edges::starts_with_whole(ctx, frag)
+                && edge_break(ctx, previous.0, 1) != ColumnBreak::Force
+            {
+                let child = ctx.arena.borrow(previous.0);
+                if margins::lifted_end(ctx, frag, &child, content_end)? == ceiling {
+                    content_end = ceiling;
+                }
+            }
         }
         self.block_end(frag, top, content_end, avoid);
         Ok(())

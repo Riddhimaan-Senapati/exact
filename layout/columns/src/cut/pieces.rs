@@ -296,10 +296,11 @@ impl Pieces<'_, '_> {
         let fresh = open.is_none()
             && self.row.last == Some(frag.node)
             && definite_container(self.ctx.tree.style(frag.node));
-        let end = if (fresh || divides || open.is_some_and(|b| b.end == BlockEnd::Deferred))
-            && self
-                .stop_at
-                .is_some_and(|at| at.owner == frag.node && at.ordinal == u32::MAX && !at.forced)
+        let own_division = self
+            .stop_at
+            .is_some_and(|at| at.owner == frag.node && at.ordinal == u32::MAX && !at.forced);
+        let end = if own_division
+            && (fresh || divides || open.is_some_and(|b| b.end == BlockEnd::Deferred))
         {
             self.stop.unwrap_or(piece.end)
         } else {
@@ -325,6 +326,16 @@ impl Pieces<'_, '_> {
                 held
             };
             return Ok((end + self.forced_margin).max(floor).max(piece.start));
+        }
+        // A margin can lift the deferred edge into a whole child's
+        // overflow. Its border box keeps its full height.
+        if own_division
+            && frag.border.bottom + frag.padding.bottom > Z
+            && self.ctx.tree.style(frag.node).size[1].is_auto()
+        {
+            if let Some(stop) = self.stop.filter(|&stop| self.end <= stop && stop < held) {
+                return Ok(stop);
+            }
         }
         Ok(end.max(held))
     }
