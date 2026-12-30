@@ -210,7 +210,10 @@ pub(crate) fn binding_inputs(
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
     let root = InputBody::new(plan, code);
-    let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
+    let separate_frame =
+        scope.flat && !scope.root_text && scope.uses_route_frames(plan) && !plan.facts.development;
+    let rows =
+        (scope.pending_derives.is_some() || separate_frame) && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
@@ -284,17 +287,13 @@ pub(crate) fn binding_inputs(
             inputs.insert(value);
         }
     }
-    // A direct reader outside a cached derive needs the whole frame.
+    // A reader without a separate argument compares the frame it captures.
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
     }
     Ok(BindingInputs {
         values: inputs.into_iter().collect(),
-        separate_frame: !lexical
-            && scope.flat
-            && !scope.root_text
-            && scope.uses_route_frames(plan)
-            && !plan.facts.development,
+        separate_frame: separate_frame && !lexical,
     })
 }
 

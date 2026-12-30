@@ -1323,11 +1323,11 @@ assert.deepEqual(buttons(root).map((n,i) => n._row === before[i]), [false,false,
 }
 
 #[test]
-fn a_forwarded_read_compares_the_value_and_a_direct_read_keeps_the_row() {
+fn direct_and_forwarded_reads_track_only_the_fields_they_use() {
     let compiled = contract::compile(
-        r#"type Sensor = { name: string, reading: number }
+        r#"type Sensor = { name: string, reading: number, stamp: number }
 component App:
-  state sensors = [Sensor(name="Roof", reading=1)]
+  state sensors = [Sensor(name="Roof", reading=1, stamp=0)]
   state unit = "kg"
   derive suffix = unit
   view:
@@ -1377,12 +1377,17 @@ const unit=()=>s1+(++units);
 const sample=items=>{{ if(!items) throw Error("missing frame"); return ++calls; }};
 const d0=()=>s1, d1=(_,items)=>items[0][0], k='sensor';
 const read=items=>[{}];
-for (const [row,want] of [[['Roof',1],'1,2,kg1'],[['Roof',2],'1,3,kg1'],[['Door',2],'4,5,kg1']]) {{
+for (const [row,want] of [
+  [['Roof',1,0],'1,2,kg1'],
+  [['Roof',1,1],'1,2,kg1'],
+  [['Roof',2,1],'1,3,kg1'],
+  [['Door',2,1],'4,5,kg1'],
+]) {{
   const got=read([row]).join();
   if (got!==want) throw Error(got+' expected '+want);
 }}
 s1="lb";
-if(read([['Door',2]]).join()!=="4,5,lb2") throw Error("stale unit");"#,
+if(read([['Door',2,1]]).join()!=="4,5,lb2") throw Error("stale unit");"#,
         cache_runtime(&plan, false, false, false, false),
         census.view_functions.take(),
         reads.join(",")
