@@ -65,9 +65,21 @@ fn digits_len(mut n: usize) -> usize {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CalleeMode {
+    Fixed(u32),
     AllRaw,
     AllFactored,
     Mixed,
+}
+
+fn parameters(modes: &[CalleeMode]) -> impl Iterator<Item = usize> + '_ {
+    (0..modes.len()).filter(|&i| !matches!(modes[i], CalleeMode::Fixed(_)))
+}
+
+#[derive(Clone, Copy)]
+struct Arguments<'a> {
+    label_prefix: Option<&'a str>,
+    modes: &'a [CalleeMode],
+    tabled: &'a BTreeSet<u32>,
 }
 
 /// Extract `(prefix_inside_quotes, numeric_suffix)` from a JSON-quoted label like `"@argument:foo#17"`.
@@ -88,6 +100,7 @@ fn split_numeric_label(quoted: &str) -> Option<(&str, &str)> {
 fn callee_param_len(idx: usize, mode: CalleeMode) -> usize {
     let d = digits_len(idx);
     match mode {
+        CalleeMode::Fixed(id) => 1 + digits_len(id as usize),
         CalleeMode::AllRaw => 2 + d,
         CalleeMode::AllFactored => 6 + d,
         CalleeMode::Mixed => 34 + 3 * d,
@@ -97,6 +110,9 @@ fn callee_param_len(idx: usize, mode: CalleeMode) -> usize {
 fn write_callee_param(out: &mut String, idx: usize, mode: CalleeMode) {
     use std::fmt::Write;
     match mode {
+        CalleeMode::Fixed(id) => {
+            let _ = write!(out, "d{id}");
+        }
         CalleeMode::AllRaw => {
             let _ = write!(out, "$c{idx}");
         }
@@ -378,7 +394,7 @@ impl StructuredDerive {
         if self.check_fn.is_some() {
             params_len += ",$lbl".len();
         }
-        for i in 0..self.callees.len() {
+        for i in parameters(callee_modes) {
             params_len += 3 + digits_len(i);
         }
         for i in 0..self.route_slots.len() {
@@ -475,7 +491,7 @@ impl StructuredDerive {
         if self.check_fn.is_some() {
             out.push_str(",$lbl");
         }
-        for i in 0..self.callees.len() {
+        for i in parameters(callee_modes) {
             let _ = write!(out, ",$c{i}");
         }
         for i in 0..self.route_slots.len() {
@@ -566,28 +582,41 @@ impl StructuredDerive {
         }
     }
 
-    #[inline]
-    fn callee_arg_len(c: u32, tabled_ids: &BTreeSet<u32>) -> usize {
-        1 + usize::from(!tabled_ids.contains(&c)) + digits_len(c as usize)
+    fn args_len(&self, args: Arguments<'_>) -> usize {
+        let mut len = 0;
+        if self.check_fn.is_some() {
+            len += 1 + self.label_arg(args.label_prefix).len();
+        }
+        for i in parameters(args.modes) {
+            let c = self.callees[i];
+            len += 1 + usize::from(!args.tabled.contains(&c)) + digits_len(c as usize);
+        }
+        for &s in self.route_slots.iter() {
+            len += 1 + digits_len(s);
+        }
+        len
     }
 
-    fn write_callee_arg(c: u32, tabled_ids: &BTreeSet<u32>, out: &mut String) {
+    fn write_args(&self, args: Arguments<'_>, out: &mut String) {
         use std::fmt::Write;
-        out.push(',');
-        if tabled_ids.contains(&c) {
+        if self.check_fn.is_some() {
+            out.push(',');
+            out.push_str(self.label_arg(args.label_prefix));
+        }
+        for i in parameters(args.modes) {
+            let c = self.callees[i];
+            out.push(',');
+            if !args.tabled.contains(&c) {
+                out.push('d');
+            }
             let _ = write!(out, "{c}");
-        } else {
-            let _ = write!(out, "d{c}");
+        }
+        for &s in self.route_slots.iter() {
+            let _ = write!(out, ",{s}");
         }
     }
 
-    fn wrapper_len(
-        &self,
-        id: u32,
-        tpl_idx: usize,
-        label_prefix: Option<&str>,
-        tabled_ids: &BTreeSet<u32>,
-    ) -> usize {
+    fn wrapper_len(&self, id: u32, tpl_idx: usize, args: Arguments<'_>) -> usize {
         let id_len = digits_len(id as usize);
         let tpl_name_len = 3 + digits_len(tpl_idx);
         let mut len = "function d".len() + id_len + "(k".len();
@@ -598,27 +627,12 @@ impl StructuredDerive {
         if !self.params.is_empty() {
             len += 1 + self.params.len();
         }
-        if self.check_fn.is_some() {
-            len += 1 + self.label_arg(label_prefix).len();
-        }
-        for &c in self.callees.iter() {
-            len += Self::callee_arg_len(c, tabled_ids);
-        }
-        for &s in self.route_slots.iter() {
-            len += 1 + digits_len(s);
-        }
+        len += self.args_len(args);
         len += ");}".len();
         len
     }
 
-    fn write_wrapper(
-        &self,
-        id: u32,
-        tpl_idx: usize,
-        label_prefix: Option<&str>,
-        tabled_ids: &BTreeSet<u32>,
-        out: &mut String,
-    ) {
+    fn write_wrapper(&self, id: u32, tpl_idx: usize, args: Arguments<'_>, out: &mut String) {
         use std::fmt::Write;
         let comma = if self.params.is_empty() { "" } else { "," };
         let _ = write!(
@@ -630,22 +644,8 @@ impl StructuredDerive {
             out.push(',');
             out.push_str(&self.params);
         }
-        if self.check_fn.is_some() {
-            out.push(',');
-            out.push_str(self.label_arg(label_prefix));
-        }
-        for &c in self.callees.iter() {
-            Self::write_callee_arg(c, tabled_ids, out);
-        }
-        for &s in self.route_slots.iter() {
-            let _ = write!(out, ",{s}");
-        }
+        self.write_args(args, out);
         out.push_str(");}");
-    }
-
-    /// Fixed-arity extra-arg count passed through `$dt` flat table (excluding `$id` and `k,<params>`).
-    fn extra_arg_count(&self) -> usize {
-        usize::from(self.check_fn.is_some()) + self.callees.len() + self.route_slots.len()
     }
 }
 
@@ -816,8 +816,7 @@ fn dt_table_len(
     tpl_idx: usize,
     param_arity: usize,
     extra_arity: usize,
-    label_prefix: Option<&str>,
-    tabled_ids: &BTreeSet<u32>,
+    args: Arguments<'_>,
 ) -> usize {
     let mut len = "var []=$dt_($df,[]);".len()
         + digits_len(param_arity)
@@ -832,44 +831,43 @@ fn dt_table_len(
         }
         len += 1 + digits_len(id as usize);
         len += digits_len(id as usize);
-        if t.check_fn.is_some() {
-            len += 1 + t.label_arg(label_prefix).len();
-        }
-        for &c in t.callees.iter() {
-            len += StructuredDerive::callee_arg_len(c, tabled_ids);
-        }
-        for &s in t.route_slots.iter() {
-            len += 1 + digits_len(s);
-        }
+        len += t.args_len(args);
     }
     len
 }
 
 fn compute_callee_modes(
     ids: &[u32],
-    callee_count: usize,
+    first: &StructuredDerive,
     entries: &BTreeMap<u32, DeriveEntry>,
     tabled_ids: &BTreeSet<u32>,
 ) -> Vec<CalleeMode> {
-    (0..callee_count)
+    (0..first.callees.len())
         .map(|slot| {
-            let mut any_tabled = false;
-            let mut any_raw = false;
-            for &id in ids {
-                let DeriveEntry::Structured(t) = &entries[&id] else {
+            let target = first.callees[slot];
+            let tabled = tabled_ids.contains(&target);
+            let mut mode = CalleeMode::Fixed(target);
+            for id in &ids[1..] {
+                let DeriveEntry::Structured(t) = &entries[id] else {
                     unreachable!()
                 };
-                if tabled_ids.contains(&t.callees[slot]) {
-                    any_tabled = true;
-                } else {
-                    any_raw = true;
+                let other = t.callees[slot];
+                if other == target {
+                    continue;
                 }
+                if tabled_ids.is_empty() {
+                    return CalleeMode::AllRaw;
+                }
+                if tabled_ids.contains(&other) != tabled {
+                    return CalleeMode::Mixed;
+                }
+                mode = if tabled {
+                    CalleeMode::AllFactored
+                } else {
+                    CalleeMode::AllRaw
+                };
             }
-            match (any_tabled, any_raw) {
-                (false, _) => CalleeMode::AllRaw,
-                (true, false) => CalleeMode::AllFactored,
-                (true, true) => CalleeMode::Mixed,
-            }
+            mode
         })
         .collect()
 }
@@ -914,6 +912,16 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         callee_modes: Vec<CalleeMode>,
     }
 
+    impl FactoredGroup<'_> {
+        fn args<'a>(&'a self, tabled: &'a BTreeSet<u32>) -> Arguments<'a> {
+            Arguments {
+                label_prefix: self.label_prefix,
+                modes: &self.callee_modes,
+                tabled,
+            }
+        }
+    }
+
     let empty_tabled = BTreeSet::new();
     let mut selected: Vec<FactoredGroup<'_>> = Vec::new();
     for ids in multi {
@@ -940,28 +948,27 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         } else {
             first.params.split(',').count()
         };
-        let extra_arity = first.extra_arg_count();
+        let raw_modes = compute_callee_modes(&ids, first, &entries, &empty_tabled);
+        let extra_arity = usize::from(first.check_fn.is_some())
+            + parameters(&raw_modes).count()
+            + first.route_slots.len();
+        let args = Arguments {
+            label_prefix,
+            modes: &raw_modes,
+            tabled: &empty_tabled,
+        };
         let can_table = param_arity <= 2 && extra_arity <= 6 && ids.len() >= 2;
         let ti = selected.len();
-        let raw_modes = vec![CalleeMode::AllRaw; first.callees.len()];
         let tpl_bytes = first.template_len(ti, label_prefix, &raw_modes);
         let wrap_bytes: usize = ids
             .iter()
             .map(|&id| match &entries[&id] {
-                DeriveEntry::Structured(t) => t.wrapper_len(id, ti, label_prefix, &empty_tabled),
+                DeriveEntry::Structured(t) => t.wrapper_len(id, ti, args),
                 DeriveEntry::Raw(_) => unreachable!(),
             })
             .sum();
         let dt_bytes = if can_table {
-            dt_table_len(
-                &ids,
-                &entries,
-                ti,
-                param_arity,
-                extra_arity,
-                label_prefix,
-                &empty_tabled,
-            )
+            dt_table_len(&ids, &entries, ti, param_arity, extra_arity, args)
         } else {
             usize::MAX
         };
@@ -998,15 +1005,14 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             let DeriveEntry::Structured(first) = &entries[&g.ids[0]] else {
                 unreachable!()
             };
-            g.callee_modes =
-                compute_callee_modes(&g.ids, first.callees.len(), &entries, &tabled_ids);
+            g.callee_modes = compute_callee_modes(&g.ids, first, &entries, &tabled_ids);
             if g.use_table {
                 let wrap_bytes: usize = g
                     .ids
                     .iter()
                     .map(|&id| match &entries[&id] {
                         DeriveEntry::Structured(t) => {
-                            t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids)
+                            t.wrapper_len(id, g.tpl_idx, g.args(&tabled_ids))
                         }
                         DeriveEntry::Raw(_) => unreachable!(),
                     })
@@ -1017,8 +1023,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                     g.tpl_idx,
                     g.param_arity,
                     g.extra_arity,
-                    g.label_prefix,
-                    &tabled_ids,
+                    g.args(&tabled_ids),
                 );
                 if dt_bytes >= wrap_bytes {
                     g.use_table = false;
@@ -1070,15 +1075,14 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                     g.tpl_idx,
                     g.param_arity,
                     g.extra_arity,
-                    g.label_prefix,
-                    &tabled_ids,
+                    g.args(&tabled_ids),
                 )
             } else {
                 g.ids
                     .iter()
                     .map(|&id| match &entries[&id] {
                         DeriveEntry::Structured(t) => {
-                            t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids)
+                            t.wrapper_len(id, g.tpl_idx, g.args(&tabled_ids))
                         }
                         DeriveEntry::Raw(_) => unreachable!(),
                     })
@@ -1129,14 +1133,13 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                         g.tpl_idx,
                         g.param_arity,
                         g.extra_arity,
-                        g.label_prefix,
-                        &tabled_ids,
+                        g.args(&tabled_ids),
                     );
                 } else {
-                    predicted_len += t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids);
+                    predicted_len += t.wrapper_len(id, g.tpl_idx, g.args(&tabled_ids));
                 }
             } else if !g.use_table {
-                predicted_len += t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids);
+                predicted_len += t.wrapper_len(id, g.tpl_idx, g.args(&tabled_ids));
             }
         } else {
             predicted_len += entry.raw_len(id);
@@ -1182,23 +1185,14 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                             unreachable!()
                         };
                         let _ = write!(out, "{mid}");
-                        if mt.check_fn.is_some() {
-                            out.push(',');
-                            out.push_str(mt.label_arg(g.label_prefix));
-                        }
-                        for &c in mt.callees.iter() {
-                            StructuredDerive::write_callee_arg(c, &tabled_ids, &mut out);
-                        }
-                        for &s in mt.route_slots.iter() {
-                            let _ = write!(out, ",{s}");
-                        }
+                        mt.write_args(g.args(&tabled_ids), &mut out);
                     }
                     out.push_str("]);");
                 } else {
-                    t.write_wrapper(id, g.tpl_idx, g.label_prefix, &tabled_ids, &mut out);
+                    t.write_wrapper(id, g.tpl_idx, g.args(&tabled_ids), &mut out);
                 }
             } else if !g.use_table {
-                t.write_wrapper(id, g.tpl_idx, g.label_prefix, &tabled_ids, &mut out);
+                t.write_wrapper(id, g.tpl_idx, g.args(&tabled_ids), &mut out);
             }
         } else {
             entry.write_raw(id, &mut out);
