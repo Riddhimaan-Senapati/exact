@@ -146,6 +146,9 @@ component App
     count = next
     count = next + 1
     nav = push(nav, path("item", `${next}`))
+  action divide
+    if `Value ${count}` == "Value 1"
+      count = count / count
   action branch
     let was = count
     let next = count + 1
@@ -162,6 +165,8 @@ component App
         text `${count}:${seen}`
       button press=sameSlot
         text "Same"
+      button press=divide
+        text "Divide"
       button press=branch
         text "Branch"
 "#;
@@ -171,7 +176,12 @@ component App
     scope.turns = true;
     let straight = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
     let same_slot = crate::expr::lower(&plan, plan.actions[1].body, &scope).unwrap();
-    let branch = crate::expr::lower(&plan, plan.actions[2].body, &scope).unwrap();
+    let divide = crate::expr::lower(&plan, plan.actions[2].body, &scope).unwrap();
+    let branch = crate::expr::lower(&plan, plan.actions[3].body, &scope).unwrap();
+    assert!(
+        divide.contains("finite(") && !divide.contains("$stores"),
+        "{divide}"
+    );
     assert!(
         !straight.contains("const $stores=[];") && !same_slot.contains("const $stores=[];"),
         "straight-line actions should emit deferred stores directly without $stores: {straight} / {same_slot}"
@@ -197,6 +207,9 @@ if (s0 !== 1 || s1 !== 1 || nav !== '/items/1')
 const expected = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 1, 1]];
 if (JSON.stringify(log) !== JSON.stringify(expected))
   throw Error('wrong straight-line order: ' + JSON.stringify(log));
+log.length = 0;
+{divide}
+if (JSON.stringify(log) !== JSON.stringify([['w', 0, 1]])) throw Error(JSON.stringify(log));
 s0 = 0; s1 = 0; nav = null; log.length = 0;
 {same_slot}
 if (s0 !== 2 || nav !== '/items/1')
