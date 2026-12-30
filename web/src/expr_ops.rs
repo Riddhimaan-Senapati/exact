@@ -247,30 +247,29 @@ pub(super) fn lower_ops(
                     let at = locals.len() - 2;
                     reject_if(!stack.is_empty(), "callback result")?;
                     let item = &locals[at];
-                    let style_type = if filter { item } else { &body }.style_type;
-                    let empty = item.empty || filter && body.value == Some(Value::Bool(false));
+                    let mut result = Entry {
+                        style_type: if filter { item } else { &body }.style_type,
+                        empty: item.empty || filter && body.value == Some(Value::Bool(false)),
+                        ..Entry::default()
+                    };
                     locals.truncate(at);
                     stack = caller;
-                    let result = if !scope.page
+                    if !scope.page
                         && statements.len() == start
                         && !(ordered && call.starts_with("$range("))
                     {
-                        format!("{call}(a{at},a{})=>{})", at + 1, body.js)
+                        result.js = format!("{call}(a{at},a{})=>{})", at + 1, body.js);
                     } else {
                         let effects = statements.split_off(start);
-                        let callback =
-                            format!("(a{at},a{})=>{{{effects}return {};}}", at + 1, body.js);
-                        let call = format!("{call}{callback})");
-                        // An effectful callback runs once even if its result is discarded.
-                        let result = format!("callback{}", i.pc);
-                        statements.push_str(&format!("var {result}={call};"));
-                        result
-                    };
-                    stack.push(Entry {
-                        style_type,
-                        empty,
-                        ..entry(result, false)
-                    });
+                        result.js = format!(
+                            "{call}(a{at},a{})=>{{{effects}return {};}})",
+                            at + 1,
+                            body.js
+                        );
+                        // Run the callback even when its result is discarded.
+                        checked(&mut result, &mut statements);
+                    }
+                    stack.push(result);
                 } else {
                     return Ok(());
                 }

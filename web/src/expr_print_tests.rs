@@ -250,11 +250,15 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
         r#"component App:
   state name = "item"
   state first = true
+  state words = ["a", "b"]
   action pick:
     name = first ? name + "!" : (name + "?").trim()
+  action tag:
+    words = first ? words.map(w => w + "!") : words.map(w => w + "?")
   view:
     button press=pick:
       text name
+      text words.join(",")
 "#,
     )
     .unwrap();
@@ -262,14 +266,19 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
     let mut scope = Scope::default();
     scope.turns = true;
     let pick = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    let tag = crate::expr::lower(&plan, plan.actions[1].body, &scope).unwrap();
+    assert!(tag.contains("?s2.map("), "{tag}");
     assert_eq!(pick.matches("var ").count(), 1, "{pick}");
     crate::tests::run_js(&format!(
         r#"for (const s1 of [true, false]) {{
-    const s0 = " item", trace = [];
+    const s0 = " item", s2 = ["a", "b"], trace = [];
     const $concat = (a,b) => {{ trace.push(b); return a+b; }};
     const write = (id, value) => trace.push(value);
     {pick}
     if (trace.join() !== (s1 ? "!, item!" : "?,item?")) throw Error(trace);
+    trace.length = 0;
+    {tag}
+    if (trace.join() !== (s1 ? "!,!,a!,b!" : "?,?,a?,b?")) throw Error(trace);
 }}"#
     ));
 }
