@@ -195,53 +195,6 @@ pub(crate) fn propagate_dimension_props(
     }
 }
 
-/// Require empty strings only for direct forwards of visible string props.
-pub(crate) fn propagate_empty_guards(
-    file: &contract_syntax::File,
-    keep: &BTreeSet<String>,
-    props: &mut BTreeMap<String, BTreeSet<String>>,
-) {
-    if props.is_empty() {
-        return;
-    }
-    loop {
-        let mut changed = false;
-        for c in file
-            .components
-            .iter()
-            .skip(1)
-            .filter(|c| keep.contains(&c.name))
-        {
-            let mut forwarded = Vec::new();
-            scoped_calls(c, |name, args, shadowed| {
-                let Some(required) = props.get(name) else {
-                    return;
-                };
-                for arg in args.iter().filter(|a| required.contains(&a.name)) {
-                    let mut cur = &arg.value;
-                    while let Expr::Typed(inner, ..) = cur {
-                        cur = inner;
-                    }
-                    if let Expr::Ident(prop, _) = cur {
-                        let ty = contract_syntax::inline::visible_prop(c, prop, shadowed)
-                            .and_then(|p| p.ty.as_ref());
-                        if matches!(ty,Some(contract_syntax::TypeExpr::Named(t, _)) if t == "string")
-                        {
-                            forwarded.push(prop.clone());
-                        }
-                    }
-                }
-            });
-            for prop in forwarded {
-                changed |= props.entry(c.name.clone()).or_default().insert(prop);
-            }
-        }
-        if !changed {
-            return;
-        }
-    }
-}
-
 #[derive(Debug, PartialEq)]
 pub(crate) enum SiteStep<'a> {
     Ready,
@@ -454,36 +407,6 @@ pub(crate) fn attrs_of(n: &Node) -> impl Iterator<Item = &Attr> {
         _ => &[],
     };
     attrs.iter()
-}
-
-/// Whether `c` names an `id` that it does not write itself in the same arm or in one around it.
-pub(crate) fn names_elsewhere(c: &Component) -> bool {
-    let mut arms = vec![(c.view.iter().collect::<Vec<_>>(), Vec::new())];
-    while let Some((mut nodes, mut ids)) = arms.pop() {
-        let (mut refs, mut inner) = (Vec::new(), Vec::new());
-        while let Some(n) = nodes.pop() {
-            for a in attrs_of(n) {
-                if a.name == "id" {
-                    ids.push(&a.value);
-                } else if ID_REFS.contains(&a.name.as_str()) {
-                    refs.push(&a.value);
-                }
-            }
-            match n {
-                Node::When { .. }
-                | Node::Match { .. }
-                | Node::MatchArms { .. }
-                | Node::Each { .. } => inner.extend(n.child_lists()),
-                _ => nodes.extend(n.child_lists().flatten()),
-            }
-        }
-        let known = |id: &Expr| ids.iter().any(|at| contract_syntax::same::same(at, id));
-        if !refs.into_iter().all(known) {
-            return true;
-        }
-        arms.extend((inner.into_iter()).map(|arm| (arm.iter().collect(), ids.clone())));
-    }
-    false
 }
 
 /// The components that `holds` accepts, and those that call one.

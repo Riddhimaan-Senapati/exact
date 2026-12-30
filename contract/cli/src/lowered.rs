@@ -563,11 +563,6 @@ fn compile_file_as_shared<'a>(
 ) -> Result<(LoweredPlan, Option<contract_lower::Sites>), Vec<CompileError>> {
     // Every arm of the whole program is checked, those for the web too.
     let web_target = web_target || cx.selected.is_some();
-    // Only explicit web builds (`host == Some("web")`) with manifest `web_mounted_references: true`
-    // may rely on browser mounted-reference resolution; native, portable, and whole-app compiles
-    // keep `web_mounted_references = false`.
-    let web_mounted_references =
-        host == Some("web") && manifest.is_some_and(|m| m["web_mounted_references"] == true);
     let mapped = capture.is_mapped();
     // Each pass runs on what the one before it accepted, and reports all of
     // its own refusals.
@@ -586,6 +581,8 @@ fn compile_file_as_shared<'a>(
         all
     };
     contract_analyze::check_routes_root(file, true).map_err(CompileError::from)?;
+    let web_mounted_references =
+        host == Some("web") && manifest.is_some_and(|m| m["web_mounted_references"] == true);
     let held = strings.clone();
     let verification = capture == CaptureSites::Verification;
     // Only ordinary plans can skip lowering. Other calls collect additional outputs
