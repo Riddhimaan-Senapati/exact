@@ -58,12 +58,15 @@ struct OpenBox {
     end: BlockEnd,
 }
 
-/// A zero-height continuation can hold in-flow content lifted by a
-/// negative margin, an end decoration or just a static position.
+/// A negative margin can leave a piece with no height even when it
+/// still has in-flow content. Remember what remains across the break.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BlockEnd {
+    /// The block can continue from its leading margin or through its content.
     InFlow = 0,
+    /// The end decoration travels with the trailing static position.
     Deferred = 1,
+    /// Only the static position remains. The previous piece kept the end.
     Placed = 2,
 }
 

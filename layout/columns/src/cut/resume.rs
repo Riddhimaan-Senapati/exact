@@ -172,3 +172,18 @@ impl Resume {
         })
     }
 }
+
+#[test]
+fn a_saved_break_preserves_each_open_blocks_end() {
+    for end in [BlockEnd::InFlow, BlockEnd::Deferred, BlockEnd::Placed] {
+        let saved = Resume {
+            open: vec![OpenBox {
+                node: NodeKey::default(),
+                index: 1,
+                end,
+            }],
+            ..Resume::default()
+        };
+        assert_eq!(Resume::from_bytes(&saved.to_bytes()), Some(saved));
+    }
+}
