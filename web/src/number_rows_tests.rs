@@ -275,3 +275,28 @@ fn an_app_answer_calls_the_function_only_where_it_repeats_records() {
         }
     }
 }
+
+#[test]
+fn shifted_replies_keep_unchanged_records() {
+    crate::tests::run_js(concat!(
+        include_str!("number-retain.js"),
+        r#"
+const row=i=>[["metric"],"t"+i,[i,0]];
+const before=Array.from({length:32},(_,i)=>row(i));
+for(const shift of [-8,-1,1,8]){
+  const next=before.map((_,i)=>row(i+shift));
+  next[16][2][1]=-0;
+  const after=$retain(before,next);
+  if(!Object.is(after[16][2][1],-0)||!Object.is(before[16+shift][2][1],0))throw Error("edit");
+  if(after.some((r,i)=>r[1]!=="t"+(i+shift)||(i!==16&&before[i+shift]&&r!==before[i+shift])))
+    throw Error("shift "+shift);
+}
+const repeated=before.map((_,i)=>[i===8?[0]:i%2,i]);
+const copy=structuredClone(repeated);
+copy[0][0]=1;
+copy[31][0]=0;
+const aligned=$retain(repeated,copy);
+if(aligned[8]!==repeated[8]||aligned[0][1]!==0)throw Error("duplicate");
+"#
+    ));
+}
