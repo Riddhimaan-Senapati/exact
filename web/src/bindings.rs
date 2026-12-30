@@ -529,12 +529,13 @@ enum Version<'a> {
     Full,
     Text,
     Membership(&'a [String]),
+    Visit { text: bool },
     Resource,
 }
 
 impl Version<'_> {
     fn is_view(self) -> bool {
-        matches!(self, Self::Full | Self::Text)
+        matches!(self, Self::Full | Self::Text | Self::Visit { .. })
     }
 }
 
@@ -617,6 +618,15 @@ fn row_choice(
     ))
 }
 
+// Equality and inequality against the same text change together.
+fn compared_text(
+    ops: &mut std::iter::Peekable<impl Iterator<Item = exact_plan::bytecode::Instruction>>,
+) -> Option<exact_plan::StrId> {
+    let text = ops.next_if(|i| i.op == Opcode::Str)?;
+    matches!(ops.peek()?.op, Opcode::Eq | Opcode::Ne)
+        .then_some(exact_plan::StrId(text.args[0] as u32))
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -636,7 +646,8 @@ fn version_inputs(
     let mut comparisons = BTreeMap::new();
     let mut choices = Vec::new();
     let mut pending = codes;
-    let mut derives = BTreeSet::new();
+    // A whole read (None) supersedes a single field test.
+    let mut derives = BTreeMap::new();
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
@@ -666,7 +677,7 @@ fn version_inputs(
                     record_count(crate::derive::call(plan, id, scope)?, presence);
                     continue;
                 }
-                if !derives.insert(id) {
+                if matches!(derives.get(&id), Some(None)) {
                     continue;
                 }
                 let body = plan.derives[id as usize].body;
@@ -681,8 +692,22 @@ fn version_inputs(
                         pending.push(body);
                     }
                 } else if kind != Version::Resource || effects.resource {
+                    // Keep resource calls intact for visit guards.
+                    if count.is_none()
+                        && !callback
+                        && (!effects.resource || matches!(kind, Version::Full | Version::Text))
+                    {
+                        let field = ops.next_if(|i| i.op == Opcode::Field);
+                        if let Some((field, text)) = field.zip(compared_text(&mut ops)) {
+                            let test = Some((field.args[0], text));
+                            if *derives.entry(id).or_insert(test) == test {
+                                continue;
+                            }
+                        }
+                    }
                     values.insert(crate::derive::call(plan, id, scope)?);
                 }
+                derives.insert(id, None);
                 continue;
             }
             if crate::active::uses_resource(i.op) {
@@ -723,18 +748,9 @@ fn version_inputs(
                         let slot = &plan.slots[id as usize];
                         let root = slot.owner.is_none();
                         let field = ops.next_if(|i| root && i.op == Opcode::Field);
-                        // Equality and inequality against the same text change
-                        // together. A second literal needs the original value.
-                        if let Some(text) = ops
-                            .next_if(|i| {
-                                root && !callback && count.is_none() && i.op == Opcode::Str
-                            })
-                            .filter(|_| {
-                                ops.peek()
-                                    .is_some_and(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
-                            })
+                        if let Some(test) =
+                            compared_text(&mut ops).filter(|_| root && !callback && count.is_none())
                         {
-                            let test = exact_plan::StrId(text.args[0] as u32);
                             let key = (index, field.map(|i| i.args[0]));
                             if *comparisons.entry(key).or_insert(test) == test {
                                 continue;
@@ -770,11 +786,11 @@ fn version_inputs(
             // leaf can share its parent's cache if the projections match.
             let project = match kind {
                 Version::Membership(view) => !view.contains(&slot),
-                Version::Text => scope
+                Version::Text | Version::Visit { text: true } => scope
                     .enclosing_kept
                     .as_deref()
                     .is_some_and(|parent| narrow.clone().all(|field| parent.contains(&field))),
-                Version::Full | Version::Resource => true,
+                Version::Full | Version::Resource | Version::Visit { text: false } => true,
             };
             if project {
                 values.extend(narrow);
@@ -783,11 +799,10 @@ fn version_inputs(
         }
         values.insert(slot);
     }
-    for ((index, field), test) in comparisons {
-        let slot = format!("s{index}");
+    let mut compare = |slot: String, field: Option<u64>, test| {
         let input = field.map_or_else(|| slot.clone(), |k| format!("{slot}?.[{k}]"));
         if values.contains(&slot) || values.contains(&input) {
-            continue;
+            return;
         }
         if matches!(kind, Version::Membership(view) if view.contains(&slot)) {
             values.insert(slot);
@@ -798,6 +813,14 @@ fn version_inputs(
                 "{input}==={}",
                 crate::resource::quote(plan.str(test))
             ));
+        }
+    };
+    for ((index, field), test) in comparisons {
+        compare(format!("s{index}"), field, test);
+    }
+    for (id, test) in derives {
+        if let Some((field, text)) = test {
+            compare(crate::derive::call(plan, id, scope)?, Some(field), text);
         }
     }
     // A whole-list read covers the count. Membership also reuses a whole
@@ -865,7 +888,11 @@ fn visit_inputs(
     };
     let item = scope.item(plan, depth).ok_or("Missing visit scope")?;
     let resources = version_inputs(plan, all.clone(), scope, Version::Resource, false)?.values;
-    let mut deps = version_inputs(plan, all, scope, version, false)?;
+    // Visit guards below must recognize every resource by its original call.
+    let view = Version::Visit {
+        text: version == Version::Text,
+    };
+    let mut deps = version_inputs(plan, all, scope, view, false)?;
     if resources.is_empty() {
         return Ok(deps);
     }

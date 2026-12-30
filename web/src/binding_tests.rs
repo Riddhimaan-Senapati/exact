@@ -183,6 +183,50 @@ component App:
 }
 
 #[test]
+fn a_checked_record_can_change_without_changing_a_label() {
+    let compiled = contract::compile(
+        r#"type Product = { status: string, revision: number }
+type Screen = { pointer: string }
+component App:
+  resource screen = exactViewport() as shape Screen
+  state n = 0
+  derive product = Product(status=screen.pointer, revision=n+1)
+  derive touch = product.status == "coarse"
+  derive mouse = product.status != "coarse"
+  derive fine = product.status == "fine"
+  derive revision = product.revision
+  action update:
+    n = n+1
+  view:
+    column:
+      button "Update" press=update
+      text `${touch} ${mouse} ${fine} ${revision}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope::default();
+    let read = |ids: &[usize], kind| {
+        let codes = ids.iter().map(|&i| plan.derives[i].body).collect();
+        let inputs = version_inputs(&plan, codes, &scope, kind, false).unwrap();
+        inputs.values
+    };
+    for kind in [Version::Full, Version::Text] {
+        assert_eq!(read(&[1, 2], kind), [r#"d0('')?.[0]==="coarse""#]);
+        for ids in [[1, 3], [3, 1], [1, 4], [4, 1]] {
+            assert_eq!(read(&ids, kind), ["d0('')"]);
+        }
+    }
+    for kind in [
+        Version::Resource,
+        Version::Visit { text: false },
+        Version::Visit { text: true },
+    ] {
+        assert_eq!(read(&[1], kind), ["d0('')"]);
+    }
+}
+
+#[test]
 fn a_list_keeps_its_state_field_as_the_only_input() {
     let raw = contract::compile(
         r#"type Catalog = { label: string, products: string[], updated: bool }
