@@ -208,7 +208,7 @@ fn a_fixed_button_holds_its_literal_caption_in_its_own_entry() {
 }
 
 #[test]
-fn a_choice_of_literals_keeps_only_the_derived_condition() {
+fn negation_and_literal_choices_keep_only_the_derived_condition() {
     let compiled = contract::compile(
         r##"fn badge(enabled: bool) -> string = enabled ? "On" : "Off"
 component App:
@@ -219,6 +219,7 @@ component App:
     column width=(available ? 96 : "100%") color=(available ? none : "#123456"):
       text (available ? "Open" : "Closed")
       text badge(available)
+      text "Reserve" aria-hidden=(!available)
       text (available ? label : "Closed")
 "##,
     )
@@ -233,9 +234,9 @@ component App:
             .map(|b| elide_value_binding(&plan, b.expr, scope, development).unwrap())
             .collect::<Vec<_>>()
     };
-    assert_eq!(elides(&scope, false), [false; 5]);
+    assert_eq!(elides(&scope, false), [false; 6]);
     plan.facts.derive_cache.set(true);
-    assert_eq!(elides(&Scope::default(), false), [false; 5]);
-    assert_eq!(elides(&scope, true), [false; 5]);
-    assert_eq!(elides(&scope, false), [true, true, true, true, false]);
+    assert_eq!(elides(&Scope::default(), false), [false; 6]);
+    assert_eq!(elides(&scope, true), [false; 6]);
+    assert_eq!(elides(&scope, false), [true, true, true, true, true, false]);
 }

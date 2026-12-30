@@ -53,8 +53,8 @@ pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
 fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
-    // A flat row already reads the cached condition. Neither literal adds
-    // another input, so the choice needs no cache entry of its own.
+    // Negation and a choice of literals depend only on the derived condition.
+    // Keep its cache entry and skip a second one for the binding.
     if cached_condition && ops[0].op == Opcode::LoadDerive {
         use Opcode as Op;
         let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
@@ -71,10 +71,11 @@ fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
             }
             _ => body,
         };
-        if matches!(choice, [branch, yes, jump, no]
-            if branch.op == Op::JumpIfFalse && jump.op == Op::Jump && end.op == Op::Return
-                && literal(yes.op) && literal(no.op))
-        {
+        let negated = matches!(choice, [op] if op.op == Op::Not);
+        let literals = matches!(choice, [branch, yes, jump, no]
+            if branch.op == Op::JumpIfFalse && jump.op == Op::Jump
+                && literal(yes.op) && literal(no.op));
+        if end.op == Op::Return && (negated || literals) {
             return Some(());
         }
     }
