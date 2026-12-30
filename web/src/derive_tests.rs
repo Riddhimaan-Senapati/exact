@@ -4,13 +4,7 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let definitions = emit_definitions(plan);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -281,6 +275,47 @@ if([0,1,2].some(id=>$work.derives[id]!==3))process.exit(1);
 }
 
 #[test]
+fn a_present_row_skips_changes_to_its_fallback_resource() {
+    let compiled = contract::compile(
+        r#"type Window = { width: number }
+component App:
+  resource viewport = exactViewport() as shape Window
+  derive current = viewport
+  state fixed: Window? = none
+  view:
+    column:
+      for item, index in [fixed] key=index:
+        let shown = item ?? current
+        text shown.width.toString()
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let scope = Scope::at_arm(&plan, plan.derives[1].owner);
+    let read = call(&plan, 1, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const $work={{derives:{{}}}}, resources=[{{}}], k='row';
+function check(item,width,want,count){{
+  const items=[item];
+  resources[0].value=[width];
+  if({read}[0]!==want||$work.derives[1]!==count)throw Error('width '+want+' count '+$work.derives[1]);
+}}
+check([30],10,30,1);
+check([30],11,30,1);
+check(null,11,11,2);
+check(null,12,12,3);
+check([12],12,12,4);
+check([13],14,13,5);"#,
+        prelude(&plan),
+        runtime(false, false, false),
+    ));
+}
+
+#[test]
 fn a_route_summary_tracks_only_the_first_visit_and_the_stack_length() {
     let compiled = contract::compile(
         r#"routes nav:
@@ -425,7 +460,7 @@ fn seeded_callback_read_is_lazy_and_local_to_one_evaluation() {
     plan.facts.derive_cache.set(true);
     let read = call(&plan, 1, &Scope::default()).unwrap();
     let functions = plan.facts.derive_functions.borrow();
-    let body = &functions[&1];
+    let body = functions[&1].render_raw(1);
     let check = r#"
 function verify(items, wanted, expected, n) {
     s0=items;
@@ -939,6 +974,12 @@ component App:
     let fields = inputs(&plan, body, &reader).unwrap();
     assert!(frame.contains(&"items[4]".into()));
     assert!(fields.contains(&"items[4]?.[1]?.[0]".into()));
+    // Both callers expand price without walking it first to classify its effects.
+    assert!(!plan
+        .facts
+        .effects
+        .borrow()
+        .contains_key(&plan.derives[0].body));
     // Both callers decode amount. They share the projections of price.
     assert_eq!(plan.facts.publication_work.input_body_decodes.get(), 3);
     let read = call(&plan, 1, &scope).unwrap();
@@ -1035,11 +1076,14 @@ fn a_published_constant_needs_no_cache_entry() {
             define(&plan, id).unwrap();
         }
         let functions = plan.facts.derive_functions.borrow();
-        let cached = [0, 1, 2].map(|id| functions[&id].contains("derived("));
+        let cached = [0, 1, 2].map(|id| functions[&id].render_raw(id).contains("derived("));
         assert_eq!(cached, [development, development, true], "{functions:?}");
         if !development {
-            assert_eq!(functions[&0], "function d0(k){return 5;}");
-            assert_eq!(functions[&1], r#"function d1(k){return "Total";}"#);
+            assert_eq!(functions[&0].render_raw(0), "function d0(k){return 5;}");
+            assert_eq!(
+                functions[&1].render_raw(1),
+                r#"function d1(k){return "Total";}"#
+            );
         }
     }
 }
@@ -1105,42 +1149,91 @@ check("A");
 }
 
 #[test]
-fn a_present_row_skips_changes_to_its_fallback_resource() {
+fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let mut entries = plan.facts.derive_functions.borrow_mut();
+    for id in 0..16 {
+        entries.insert(
+            id,
+            DeriveEntry::Structured(std::sync::Arc::new(StructuredDerive {
+                params: "items".into(),
+                joined_frames: true,
+                direct: false,
+                unsettled: false,
+                list_steps: false,
+                nested: false,
+                development: true,
+                check_fn: Some("check"),
+                label: format!("\"field#{id}\"").into(),
+                deps_template: "[v,\x010\x01]".into(),
+                body_template: "\x000\x00(k)+v+\x010\x01".into(),
+                callees: Box::new([id + 20]),
+                route_slots: Box::new([id as usize]),
+                route_slot_decls: Box::new([0]),
+            })),
+        );
+        entries.insert(
+            id + 20,
+            DeriveEntry::Raw(format!("function d{}(k){{return {id}}}", id + 20).into()),
+        );
+    }
+    let raw: String = entries
+        .iter()
+        .map(|(&id, entry)| entry.render_raw(id))
+        .collect();
+    drop(entries);
+    let roots: String = (0..16).map(|id| format!("verify({id},d{id});")).collect();
+    let js = emit_reachable_definitions(&plan, &[&roots]);
+    assert!(js.contains("$dt1_3") && js.len() < raw.len(), "{js}");
+    let script = format!(
+        r#"
+        const $work={{derives:{{}}}}, routeLocal=i=>({{value:i*10}});
+        function derived(id,k,deps,f){{return f()}}
+        function check(value,label){{return [value,label]}}
+        function verify(i,f){{
+            const [v,label]=f('',[3]);
+            if(v!==11*i+3||label!=='field#'+i||$work.derives[i]!==1)throw Error(i);
+        }}
+        {js}{roots}"#
+    );
+    assert!(execute(&script));
+    let one = emit_reachable_definitions(&plan, &["d1('',[3]);obj.d2();$d3();"]);
+    assert!(one.contains("function d21("));
+    assert_eq!(one.matches("function d").count(), 2);
+}
+
+#[test]
+fn row_labels_use_their_local_slots_without_storing_the_result() {
     let compiled = contract::compile(
-        r#"type Window = { width: number }
-component App:
-  resource viewport = exactViewport() as shape Window
-  derive current = viewport
-  state fixed: Window? = none
+        r#"component App:
   view:
     column:
-      for item, index in [fixed] key=index:
-        let shown = item ?? current
-        text shown.width.toString()
+      for n in [1, 2] key=n:
+        Card()
+component Card:
+  state selected = 0
+  state pending = 1
+  derive label = selected==0 || pending==0 ? "Open" : "Closed"
+  view:
+    text label
 "#,
     )
     .unwrap();
-    let mut plan = Plan::new(&compiled);
-    plan.facts.development = true;
-    plan.facts.derive_cache.set(true);
+    let plan = Plan::new(&compiled);
     plan.facts.joined.set(true).unwrap();
-    let scope = Scope::at_arm(&plan, plan.derives[1].owner);
-    let read = call(&plan, 1, &scope).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 0).unwrap();
     crate::tests::run_js(&format!(
         r#"{}{}
-const $work={{derives:{{}}}}, resources=[{{}}], k='row';
-function check(item,width,want,count){{
-  const items=[item];
-  resources[0].value=[width];
-  if({read}[0]!==want||$work.derives[1]!==count)throw Error('width '+want+' count '+$work.derives[1]);
-}}
-check([30],10,30,1);
-check([30],11,30,1);
-check(null,11,11,2);
-check(null,12,12,3);
-check([12],12,12,4);
-check([13],14,13,5);"#,
-        prelude(&plan),
+const values={{a:[0,1],b:[1,1]}},seen=[];
+function routeLocal(i,k){{seen.push(k+i);return {{value:values[k][i]}};}}
+if(d0("a")!=="Open"||d0("b")!=="Closed")throw Error("wrong row");
+values.b[1]=0;
+if(d0("b")!=="Open")throw Error("stale label");
+if(seen.join()!=="a0,a1,b0,b1,b0,b1")throw Error("lost local");
+if(deriveCache.size)throw Error("cached label");"#,
         runtime(false, false, false),
+        prelude(&plan),
     ));
 }
