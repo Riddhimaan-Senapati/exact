@@ -498,6 +498,44 @@ fn a_column_edit_that_clips_overflow_keeps_the_positioned_child() {
 }
 
 #[test]
+fn a_rolled_back_column_style_keeps_the_positioned_child() {
+    fn layout(job: &mut LayoutJob, root: NodeKey) {
+        let roots = [(root, space(300), Solver::Block)];
+        let steps = LayoutCheckpoints::default();
+        let mut task = job.txn_revalidate_roots(&roots, &steps);
+        steps
+            .run_to_completion(task.as_mut(), &mut Budget::new(u32::MAX))
+            .unwrap();
+    }
+
+    let (mut tree, root, container) =
+        columns_with_a_positioned_flex_child(300., ColumnFill::Auto, 0.);
+    let row = tree.children(container)[0];
+    let child = tree.children(row)[1];
+    let last = tree.insert(Some(container), common::sized(100., 8.));
+    let visible = tree.style(container).clone();
+    restyle(&mut tree, container, |s| s.overflow = [Overflow::Hidden; 2]);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    job.begin_txn();
+    layout(&mut job, root);
+    while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
+    assert!(job.accepted_fragment(child).is_some());
+
+    job.begin_txn();
+    job.txn_set_style(container, visible);
+    layout(&mut job, root);
+    while job.rollback_txn(&mut Budget::new(u32::MAX)).is_none() {}
+    assert!(job.accepted_fragment(child).is_some());
+
+    // A later edit can reuse the first column from the abandoned layout.
+    job.begin_txn();
+    job.txn_set_style(last, common::sized(100., 25.));
+    layout(&mut job, root);
+    while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
+    assert!(job.accepted_fragment(child).is_some());
+}
+
+#[test]
 fn a_column_edit_that_keeps_the_used_height_can_change_positioning() {
     edited_equals_fresh(
         || columns_with_a_positioned_flex_child(300., ColumnFill::Auto, 0.),

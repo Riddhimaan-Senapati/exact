@@ -430,10 +430,11 @@ pub enum ColumnPlacement {
     Standard,
 }
 
-/// Inputs to a column cut that an ancestor edit can change without
-/// changing the column container's own style.
+/// Inputs to a column cut that can change while the track size stays fixed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColumnCutContext {
+    /// Rollback can restore a style older than the last recorded cut.
+    pub style_epoch: Epoch,
     pub placement: ColumnPlacement,
     pub parent_display: Option<crate::Display>,
     /// A different limit can move a constrained block to another column

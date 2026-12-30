@@ -72,12 +72,7 @@ impl Retained {
             return None;
         }
         let old = ctx.arena.get(record.content);
-        // The container's overflow and authored height decide whether
-        // positioned descendants stay in the cut or are placed separately.
-        if old.node != ctx.node
-            || ctx.tree.style_epoch(ctx.node) > old.key.1
-            || record.columns.iter().any(|c| resume(&c.next).is_none())
-        {
+        if old.node != ctx.node || record.columns.iter().any(|c| resume(&c.next).is_none()) {
             return None;
         }
         let (new_len, old_len) = (new.children.len(), old.children.len());
