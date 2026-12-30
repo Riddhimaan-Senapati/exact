@@ -209,7 +209,7 @@ fn runtime(
             "{saved}{context}",
             "{restore}return regionOpening??=Promise.all(routes.map(regionModule)).then({views}=>{{",
             "const r={root},held=door.held,map=regionScript.previousElementSibling{before}",
-            "now=door.values(),{late}{opens}put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
+            "now=door.values?.()??[],{late}{opens}put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
             "if({present}(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
             "{change}}}}};",
             "r.removeEventListener('click',door,true);door.held=null;{press}",
@@ -382,22 +382,29 @@ fn capture(
         };
     }
     let named = media || cold.deferred || !setup.is_empty() || !fields.is_empty();
-    let values = if fields.is_empty() {
-        "[]".to_owned()
-    } else {
-        let selector = resource::comma(fields);
-        format!("[...r.querySelectorAll('{selector}')].map(n=>[n,n.value,n.checked])")
-    };
+    // Even without fields, media events can carry the end of the edit log.
+    let snapshot = optional(media || logged || !fields.is_empty(), || {
+        let values = if fields.is_empty() {
+            "[]".to_owned()
+        } else {
+            let selector = resource::comma(fields);
+            format!("[...r.querySelectorAll('{selector}')].map(n=>[n,n.value,n.checked])")
+        };
+        if logged {
+            format!("d.values=()=>Object.assign({values},{{end:r._log.length}});")
+        } else {
+            format!("d.values=()=>{values};")
+        }
+    });
     format!(
         concat!(
             "<script>{{{setup}let s=document.currentScript,{named}w,o,t,d=e=>{{",
             "if(e){{if({closed})return;",
-            "e.preventDefault();e.stopPropagation();{icon}{point}d.held.push([{pressed},d.values(){event}])}}",
+            "e.preventDefault();e.stopPropagation();{icon}{point}d.held.push([{pressed},{read}{event}])}}",
             "o||={open}.catch(e=>{{{refuse};console.error(e);if(s.isConnected)o=0,{retry}",
             "['online','keydown','pointerdown','input'].map(n=>addEventListener(n,go,{{once:1}}))}})}},",
             "go=e=>{{if(e)w=250;d()}};",
-            "d.values=()=>{snapshot}{values}{end};",
-            "{take}{defer}d.held=[];{root}.addEventListener('click',d,1);go(1)}}",
+            "{snapshot}{take}{defer}d.held=[];{root}.addEventListener('click',d,1);go(1)}}",
             "</script>"
         ),
         named = pick(named, "r=s.parentNode,"),
@@ -415,8 +422,8 @@ fn capture(
             "d.held=[]"
         },
         retry = RETRY,
-        snapshot = pick(logged, "Object.assign("),
-        end = pick(logged, ",{end:r._log.length})"),
+        read = choose(snapshot.is_empty(), "[]", "d.values()"),
+        snapshot = snapshot,
         // The activation finds its delivery on `r._boot`, which holds the media events too.
         defer = pick(cold.deferred, choose(media, "d.defer=true;", "d.defer=r._boot={};")),
         take = pick(media, "r._boot=send=>d.held?.[0]&&d.held.push([r,d.values(),send]);"),
@@ -433,7 +440,6 @@ fn capture(
         },
         setup = setup,
         open = open,
-        values = values,
     )
 }
 

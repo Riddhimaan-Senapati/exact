@@ -360,7 +360,8 @@ fn boot_samples_only_opening_field_types() {
             false,
         )
     };
-    assert!(!boot(b"<p>text</p>").contains("querySelectorAll"));
+    let text = boot(b"<p>text</p>");
+    assert!(!text.contains("querySelectorAll") && !text.contains("d.values"));
     assert!(boot(b"<input><input>").contains("querySelectorAll('input:not([type=file])')"));
     assert!(boot(b"<textarea></textarea><select>").contains("querySelectorAll('select,textarea')"));
 }
