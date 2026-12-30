@@ -6,6 +6,7 @@ use crate::{err_one, LowerError, Lowerer};
 use contract_syntax::{Expr, Sequence, Task, TaskKind};
 use contract_types::Scope;
 use exact_plan::{SequencesRow, Value};
+use std::collections::{HashMap, HashSet};
 
 /// Apply the same interval rule to literals and to delays resolved at build time.
 pub fn timer_interval(t: &Task, ms: f64) -> Result<u32, Vec<LowerError>> {
@@ -33,10 +34,13 @@ pub fn timer_interval(t: &Task, ms: f64) -> Result<u32, Vec<LowerError>> {
 impl Lowerer<'_> {
     /// Root tasks in declaration order, followed by one row per child use.
     pub(crate) fn timers(&mut self, scope: &Scope) -> Result<(), Vec<LowerError>> {
-        let (gate_scope, shared_gates) = self.share_common_timer_gate_conjuncts(scope);
-        let active_scope = gate_scope.as_ref().unwrap_or(scope);
+        let shared = self.share_common_timer_gate_conjuncts(scope);
+        let (scope, names) = match &shared {
+            Some((scope, names)) => (scope, Some(names)),
+            None => (scope, None),
+        };
         for t in &self.root.tasks {
-            self.task(t, active_scope, shared_gates.as_ref())?;
+            self.task(t, scope, names)?;
         }
         Ok(())
     }
@@ -105,68 +109,59 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    /// Factor repeated closed top-level `&&` conjuncts across root timer gates into lazy
-    /// `@gate:N` derives. Uses span-erased AST grouping first so each promoted conjunct is
-    /// lowered once (no duplicate probe lowering, no retained trial rows) and rewrites
-    /// matching AST conjuncts to `Expr::Ident("@gate:N")` for existing `expr_code` lowering.
+    /// Count distinct gates because the plan already interns identical bodies.
+    /// Keep candidates in source order so derive IDs are deterministic.
     fn share_common_timer_gate_conjuncts(
         &mut self,
         scope: &Scope,
-    ) -> (
-        Option<Scope>,
-        Option<std::collections::HashMap<String, String>>,
-    ) {
+    ) -> Option<(Scope, HashMap<String, String>)> {
         use contract_types::{Ref, Ty};
         use exact_plan::{asm::Asm, bytecode::instructions, Opcode, TypeKind};
-        use std::collections::HashMap;
 
-        // Measured `.plan` overhead per `@gate:N` derive: +36 B (`DerivesRow` + `@gate:N` UTF-8
-        // + 4 B Format-7 offset) + 5 B per `LoadDerive` call; emitted web HTML/JS is +0 B (timer
-        // gates do not emit unused `$derive` wrappers). Require strictly positive net `.plan` savings.
-        const MIN_CONJUNCT_BYTES: usize = 48;
-
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let mut candidates: Vec<(String, Expr)> = Vec::new();
-        for t in &self.root.tasks {
-            let Some(gate) = t.gate.as_ref() else {
+        let gates = self
+            .root
+            .tasks
+            .iter()
+            .filter_map(|t| t.gate.as_ref())
+            .filter(|e| matches!(e, Expr::Binary(contract_syntax::BinOp::And, ..)));
+        gates.clone().nth(1)?;
+        let mut seen = HashSet::new();
+        let mut counts = HashMap::new();
+        let mut candidates = Vec::new();
+        for (index, gate) in gates.enumerate() {
+            if !seen.insert(strip_spans_key(gate)) {
                 continue;
-            };
+            }
             let mut conjuncts = Vec::new();
             flatten_and_conjuncts(gate, &mut conjuncts);
-            if conjuncts.len() < 2 {
-                continue;
-            }
-            for c in conjuncts {
-                let key = strip_spans_key(c);
-                let entry = counts.entry(key.clone()).or_insert_with(|| {
-                    candidates.push((key, c.clone()));
-                    0
+            for expr in conjuncts {
+                let key = strip_spans_key(expr);
+                let (count, last_gate) = counts.entry(key.clone()).or_insert_with(|| {
+                    candidates.push((key, expr));
+                    (0usize, None)
                 });
-                *entry += 1;
+                if *last_gate != Some(index) {
+                    *last_gate = Some(index);
+                    *count += 1;
+                }
             }
-        }
-        if !candidates.iter().any(|(k, _)| counts[k] >= 2) {
-            return (None, None);
         }
         let mut shared = HashMap::new();
         let mut bindings = Vec::new();
         let mut bool_ty = None;
-        let mut next_id = 0usize;
         for (key, expr) in candidates {
-            let count = counts[&key];
+            let (count, _) = counts[&key];
             if count < 2 {
                 continue;
             }
             let mut asm = Asm::new();
-            let mut locals = 0u16;
-            // Preserve exact error ordering: abort factoring if any candidate fails lowering.
-            if crate::expr::compile(self, &mut asm, &expr, scope, &mut locals).is_err() {
-                return (None, None);
-            }
+            crate::expr::compile(self, &mut asm, expr, scope, &mut 0).ok()?;
             let Some(code) = self.b.code_if(asm, |bytes, plan| {
+                // Each copy loses its Return and becomes a five-byte LoadDerive.
+                // Reserve 48 bytes for the derive row and its indexed name.
                 let len = bytes.len();
-                len >= MIN_CONJUNCT_BYTES
-                    && count * len > len + 36 + 5 * count
+                len >= 48
+                    && count * (len - 6) > len + 48
                     && instructions(bytes).all(|ins| {
                         ins.is_ok_and(|i| match i.op {
                             Opcode::LoadParam
@@ -188,12 +183,10 @@ impl Lowerer<'_> {
             }) else {
                 continue;
             };
-            let name = format!("@gate:{next_id}");
-            next_id += 1;
+            let name = format!("@gate:{}", shared.len());
             let bool_ty = *bool_ty.get_or_insert_with(|| self.b.primitive(TypeKind::Bool));
             let row = self.b.derive(&name, bool_ty, code);
-            // Guarded timer-gate conjuncts must remain strictly lazy (evaluated only when
-            // reached past preceding short-circuit `&&` guards), never eagerly validated at boot.
+            // A preceding guard can protect a trapping read even at boot.
             self.b.set_derive_unsettled(row, None);
             let idx = self.derives.len() as u32;
             self.derives.push(row);
@@ -201,11 +194,11 @@ impl Lowerer<'_> {
             shared.insert(key, name);
         }
         if bindings.is_empty() {
-            return (None, None);
+            return None;
         }
         let mut gate_scope = scope.clone();
         gate_scope.push(bindings);
-        (Some(gate_scope), Some(shared))
+        Some((gate_scope, shared))
     }
 
     /// A framed def's own tasks, under its name tables: one row each, run once per
@@ -231,7 +224,7 @@ impl Lowerer<'_> {
         &mut self,
         t: &Task,
         scope: &Scope,
-        shared_gates: Option<&std::collections::HashMap<String, String>>,
+        shared_gates: Option<&HashMap<String, String>>,
     ) -> Result<(), Vec<LowerError>> {
         {
             let action = self.actions[self.action_names[t.timer.1.as_str()]];
@@ -316,12 +309,12 @@ impl Lowerer<'_> {
                     .transpose()
                     .map_err(|e| vec![e])
             };
-            let rewritten = match (t.gate.as_ref(), shared_gates) {
-                (Some(e), Some(shared)) => Some(rewrite_gate_and_expr(e, shared)),
-                (Some(e), None) => Some(e.clone()),
-                (None, _) => None,
+            let gate = match (&t.gate, shared_gates) {
+                (Some(e @ Expr::Binary(contract_syntax::BinOp::And, ..)), Some(names)) => {
+                    code(self, &Some(rewrite_gate_and_expr(e, names)))?
+                }
+                _ => code(self, &t.gate)?,
             };
-            let gate = code(self, &rewritten)?;
             // `key=` alone is `when true key=…` (D7). A mount task whose delay is computed is
             // `when true`, which arms once, so every computed delay is read at one place.
             let gate = gate.or_else(|| {
@@ -395,7 +388,7 @@ fn flatten_and_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     }
 }
 
-fn rewrite_gate_and_expr(e: &Expr, shared: &std::collections::HashMap<String, String>) -> Expr {
+fn rewrite_gate_and_expr(e: &Expr, shared: &HashMap<String, String>) -> Expr {
     if let Expr::Binary(contract_syntax::BinOp::And, lhs, rhs, span) = e {
         return Expr::Binary(
             contract_syntax::BinOp::And,

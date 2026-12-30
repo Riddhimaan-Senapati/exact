@@ -1352,3 +1352,13 @@ fn colliding_bodies_keep_distinct_ranges_and_reuse_each_one() {
     assert_eq!(builder.constant(&Value::Number(1.)), first);
     assert_eq!(builder.constant(&Value::Number(2.)), second);
 }
+
+#[test]
+fn rejected_code_leaves_the_pool_and_interner_empty() {
+    let mut builder = PlanBuilder::new(0, 0);
+    let mut asm = Asm::new();
+    asm.number(1.);
+    assert!(builder.code_if(asm, |_, _| false).is_none());
+    assert!(builder.bodies.is_empty());
+    assert_eq!(builder.constant(&Value::Number(2.)).offset, 0);
+}
