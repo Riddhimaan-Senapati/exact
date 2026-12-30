@@ -7,8 +7,7 @@ use crate::components::{
 };
 use crate::components_admit_sites::{
     attr_is_literal, attrs_of, holding, holding_slot_wrappers, places_scroller,
-    propagate_dimension_props, prune_elements, site_step, Selection, SiteFilter, SiteStep,
-    UseContexts, ID_REFS,
+    propagate_dimension_props, prune_elements, Selection, SiteFilter, UseContexts, ID_REFS,
 };
 use crate::components_empty;
 use crate::components_frames::{action_prop_params, is_scroller, Signatures, SVG_INNER_TAGS};
@@ -17,6 +16,10 @@ use crate::labelled_by::untyped;
 use contract_syntax::{is_scroll_document, Attr, Component, Expr, File, Node, Span};
 use contract_types::Checked;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+#[path = "components_sites.rs"]
+mod sites;
+use sites::{site_step, SiteStep};
 
 /// Keep uses inline when lowering depends on an ancestor or a label needs the title text.
 /// Note: `button` and `list` are checked per-element below (bare `button` with
