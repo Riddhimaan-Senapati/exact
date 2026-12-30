@@ -382,13 +382,31 @@ pub(crate) fn script(
     }
     let mut early_equality = js[initial..].contains("equal(");
     use std::fmt::Write;
-    for pre in ["const read=()=>[", "],restore=v=>{["] {
-        js.push_str(pre);
-        for s in 0..reached.len() {
-            let _ = write!(js, "{}s{s}", if s > 0 { "," } else { "" });
-        }
+    js.push_str("const read=()=>[");
+    let start = js.len();
+    for i in 0..reached.len() {
+        write!(js, "{}s{i}", if i > 0 { "," } else { "" }).unwrap();
     }
-    js.push_str("]=v}");
+    let names = start..js.len();
+    js.push_str("],restore=v=>{");
+    // A row edits its own copy of a default. A reply can still write
+    // the session slot of a mutation in a conditional component.
+    let session = reached.iter().enumerate().filter_map(|(i, &id)| {
+        (plan.slots[id as usize].owner.is_none() || plan.conditional_mutations().contains_key(&id))
+            .then_some(i)
+    });
+    if instances
+        && !cold
+        && plan.direct_local_defaults()
+        && session.clone().count() * 4 <= reached.len()
+    {
+        let fields = crate::resource::comma(session.map(|i| format!("{i}:s{i}")));
+        write!(js, "({{{fields}}}=v)}}").unwrap();
+    } else {
+        js.push('[');
+        js.extend_from_within(names);
+        js.push_str("]=v}");
+    }
     if !plan.mutations.is_empty() {
         js.push_str(",writes=[");
         for (i, id) in reached.iter().enumerate() {

@@ -77,16 +77,20 @@ fn empty_conditional_arms_leave_no_rows() {
 }
 
 fn publish_with_fields(count: usize, source: &str) -> String {
+    publish_in("App", count, source)
+}
+
+fn publish_in(component: &str, count: usize, source: &str) -> String {
     let mut fields = String::new();
     let mut labels = String::new();
     for i in 0..count {
         fields.push_str(&format!("  state value{i} = {i}\n"));
         labels.push_str(&format!("      text value{i}.toString()\n"));
     }
-    let source = source
-        .replace("component App:\n", &format!("component App:\n{fields}"))
-        .replacen("    column:\n", &format!("    column:\n{labels}"), 1);
-    crate::expr_tests::build(&source).unwrap()
+    let header = format!("component {component}:\n");
+    let (before, body) = source.split_once(&header).unwrap();
+    let body = body.replacen("    column:\n", &format!("    column:\n{labels}"), 1);
+    crate::expr_tests::build(&format!("{before}{header}{fields}{body}")).unwrap()
 }
 
 #[test]
@@ -128,11 +132,7 @@ fn a_wide_view_with_only_root_fields_needs_no_local_runtime() {
     assert!(!html.contains("function routeLocal("));
 }
 
-#[test]
-fn a_wide_view_with_only_a_conditional_mutation_needs_no_initializer() {
-    let html = publish_with_fields(
-        512,
-        r#"source keep(id: number) -> number:
+const EDITOR: &str = r#"source keep(id: number) -> number:
   method "POST"
   url "https://example.test/keep/{id}"
 component App:
@@ -152,7 +152,32 @@ component Editor:
     column:
       button "Send" press=save
       text `${pending(saved)}`
-"#,
-    );
+"#;
+
+#[test]
+fn a_wide_view_with_only_a_conditional_mutation_needs_no_initializer() {
+    let html = publish_with_fields(512, EDITOR);
     assert!(html.contains("function routeLocal(slot,key){"));
+}
+
+#[test]
+fn a_wide_restore_keeps_the_root_and_the_reply_among_row_defaults() {
+    let html = publish_in("Editor", 512, EDITOR);
+    let (_, readers) = html.split_once("const read=()=>[").unwrap();
+    let (names, rest) = readers.split_once("],restore=v=>{").unwrap();
+    let (restore, _) = rest.split_once(",writes=[").unwrap();
+    assert_eq!(names.split(',').count(), 514);
+    crate::tests::run_js(&format!(
+        "let {names};
+         const read=()=>[{names}],restore=v=>{{{restore};
+         s0=true;
+         s513=17;
+         const saved=read();
+         for(let i=1;i<513;i++)
+             Object.defineProperty(saved,i,{{get(){{throw Error('restoring a row default')}}}});
+         s0=false;
+         s513=null;
+         restore(saved);
+         if(!s0||s513!==17)throw Error('lost state on refusal');"
+    ));
 }
