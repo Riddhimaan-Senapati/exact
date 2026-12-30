@@ -399,6 +399,14 @@ impl Cutter<'_, '_> {
                 return cut;
             }
         }
+        if parent.node == ctx.node
+            && starts_here
+            && top > self.start
+            && edges::indivisible_contents(ctx, &previous)
+            && LiftedBlock::new(ctx, &child, top).is_some()
+        {
+            return SiblingCut::Cut { pos: top, fit };
+        }
         let style = ctx.tree.style(child.node);
         let moves_whole = style.size_containment().is_some() && top > self.start && end > self.end;
         let deferred = self

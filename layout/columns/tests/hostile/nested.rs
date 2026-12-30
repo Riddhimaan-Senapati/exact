@@ -934,3 +934,41 @@ fn a_trailing_absolute_needs_its_own_origin_across_a_negative_break_margin() {
         }
     }
 }
+
+#[test]
+fn a_soft_break_after_a_wrapped_whole_child_discards_the_lift() {
+    for (fill, height, lead, lift, start, end) in [
+        (ColumnFill::Auto, 10, 20., 12., 1, 3),
+        (ColumnFill::Balance, 16, 12., 4., 6, 2),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(height as f32), fill));
+        let wrapper = tree.insert(Some(root), block(None));
+        tree.insert(Some(wrapper), contained(lead));
+        let float = (fill == ColumnFill::Balance).then(|| {
+            let mut float = block(Some(3.));
+            float.size[0] = LengthValue::Px(20.);
+            float.float = FloatSide::Left;
+            tree.insert(Some(root), float)
+        });
+        let mut padded = block(None);
+        padded.margin[0] = LengthValue::Px(-lift);
+        padded.padding[0] = LengthValue::Px(start as f32);
+        padded.padding[2] = LengthValue::Px(end as f32);
+        let parent = tree.insert(Some(root), padded);
+        let first = tree.insert(Some(parent), contained(9.));
+        let last = tree.insert(Some(parent), contained(2.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        if let Some(node) = float {
+            assert_eq!(geometry(&job, id, node), [(0, 0, 12 * 64, 20 * 64, 3 * 64)]);
+        }
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, w, 0, w, height * 64), (1, 2 * w, 0, w, (end + 2) * 64)]
+        );
+        assert_eq!(geometry(&job, id, first), [(0, w, start * 64, w, 9 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 2 * 64)]);
+    }
+}
