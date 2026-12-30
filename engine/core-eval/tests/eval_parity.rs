@@ -277,6 +277,36 @@ fn growing_stacks_isolate_derives_and_callbacks() {
         scratch.run(&locals_steps, &plan, &mut scope).unwrap(),
         Value::Number(21.0)
     );
+
+    // Two aliases called at the depth limit must restore the caller's scope.
+    use exact_core_eval::{run_at_depth, MAX_CALL_DEPTH};
+    use exact_plan::DerivesId;
+    let mut alias = Asm::new();
+    alias.load_derive(DerivesId(0));
+    let body = lower(&alias.finish()).unwrap();
+    scope.derives[1] = body.clone().into();
+    scope.derives[2] = body.clone().into();
+    let mut pair = Asm::new();
+    pair.load_derive(DerivesId(2))
+        .load_derive(DerivesId(1))
+        .simple(Opcode::Add);
+    let steps = lower(&pair.finish()).unwrap();
+    let depth = MAX_CALL_DEPTH - 2;
+    assert_eq!(
+        run_at_depth(&steps, &plan, &mut scope, depth),
+        Ok(Value::Number(16.))
+    );
+    assert_eq!(
+        run_at_depth(&steps, &plan, &mut scope, depth + 1),
+        Err(Trap::CallDepth { pc: 0 })
+    );
+    for at in [0, 1] {
+        let mut custom = body.clone();
+        custom[at].run = |_, step| Err(Trap::Malformed { pc: step.pc });
+        scope.derives[2] = custom.into();
+        let pc = body[at].pc;
+        assert_eq!(run(&steps, &plan, &mut scope), Err(Trap::Malformed { pc }));
+    }
 }
 
 #[test]

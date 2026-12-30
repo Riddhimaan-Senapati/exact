@@ -1018,6 +1018,23 @@ pub mod op {
             f.fuel.deepest = f.fuel.deepest.max(f.depth + 1);
         }
         let body = f.scope.executable(derive).ok_or(Trap::Malformed { pc })?;
+        // An alias uses only the reader's depth and lexical scope. Keep both
+        // checks at every hop, without building a stack for an immediate return.
+        #[cfg(exact_shared_derives)]
+        if let [read, end] = &*body {
+            use core::ptr::fn_addr_eq;
+            if fn_addr_eq(read.run, load_shared_derive as Handler)
+                && fn_addr_eq(end.run, finish as Handler)
+            {
+                let id = f.index(read, f.plan.derives.len())?;
+                let caller = core::mem::replace(&mut f.cut, cut);
+                f.depth += 1;
+                let result = derive_value::<true>(f, id, read.pc);
+                f.depth -= 1;
+                f.cut = caller;
+                return result;
+            }
+        }
         // A derive starts above the caller's values and suspended callbacks.
         // Whoever began the evaluation clears the storage, after a trap too.
         let mut child = Frame {
