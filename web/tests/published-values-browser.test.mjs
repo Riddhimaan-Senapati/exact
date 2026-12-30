@@ -849,6 +849,39 @@ for (const [what, name, indented, before, after] of [
     expect(await drawn()).toBe(first);
   });
 
+published('renaming a symbol keeps its drawing and repairs changes to its paths', 'renamed-symbol', `type Window = { width: number }
+component App:
+  resource viewport = exactViewport() as shape Window
+  state on = false
+  action toggle:
+    on = !on
+  view:
+    column:
+      button "Rename" press=toggle
+      text \`\${viewport.width}\`
+      for item in ["One", "Two"] key=item:
+        image "symbol:chart" alt=(on ? "Graph" : "Chart") testId="drawing"
+`, '/', async page => {
+  const drawing = page.getByTestId('drawing').first();
+  const first = await drawing.innerHTML();
+  await press(page, 'Rename');
+  await drawing.evaluate(node => {
+    const {get, set} = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    node.path = node.querySelector('path');
+    node.reads = 0;
+    Object.defineProperty(node, 'innerHTML', {get() { this.reads++; return get.call(this); }, set});
+  });
+  await press(page, 'Rename');
+  expect(await drawing.getAttribute('aria-label')).toBe('Chart');
+  expect(await drawing.evaluate(node => [node.reads, node.contains(node.path)])).toEqual([0, true]);
+  await drawing.evaluate(node => { node.path.className.baseVal = 'changed'; });
+  await press(page, 'Rename');
+  expect(await drawing.innerHTML()).toBe(first);
+  await drawing.evaluate(node => node.querySelector('path').remove());
+  await press(page, 'Rename');
+  expect(await drawing.innerHTML()).toBe(first);
+});
+
 published('an image takes its symbol or picture from a record and from a state', 'symbol-from-data', `type Item = { id: string, icon: string }
 fn items() -> Item[] = [
   Item(id="a", icon="symbol:chart"), Item(id="b", icon="data:image/gif;base64,R0lGODlhAQABAAAAACw="),

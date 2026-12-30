@@ -610,6 +610,19 @@ pub(crate) fn insert_helpers(html: &mut String, helpers: &str) -> Result<(), Str
 }
 
 const ART: &str = "else if(row.attrs['data-symbol']){if(node.innerHTML!==row.attrs['data-symbol'])node.innerHTML=row.attrs['data-symbol'];}";
+// Use the declared drawing for both sides of the comparison. Keep its
+// reference in a template document so image elements fetch only on display.
+const REPEATED_ART: &str = concat!(
+    "else if(row.attrs['data-symbol']){",
+    "const art=row.attrs['data-symbol'];let shape=symbolShapes.get(art);",
+    "if(!shape){",
+    "const doc=document.createElement('template').content.ownerDocument;",
+    "const svg=doc.createElementNS(node.namespaceURI,'svg');svg.innerHTML=art;",
+    "symbolShapes.set(art,shape=Array.from(svg.childNodes));}",
+    "if(shape.length!==node.childNodes.length||",
+    "!shape.every((n,i)=>n.isEqualNode(node.childNodes[i])))",
+    "node.replaceChildren(...shape.map(n=>document.importNode(n,true)));}"
+);
 const CREATE_NS: &str = "row.ns?document.createElementNS(row.ns,row.tag):";
 
 // Reserve the branch before focus guards and ranges rewrite child traversal.
@@ -654,7 +667,12 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), 
         let (Some((at, _)), None) = (sites.next(), sites.next()) else {
             return Err(hook_error("symbol contents"));
         };
-        dom.insert_str(at, ART);
+        if crate::viewport_list::enabled(plan) {
+            dom.insert_str(at, REPEATED_ART);
+            dom.insert_str(0, "const symbolShapes=new Map();");
+        } else {
+            dom.insert_str(at, ART);
+        }
     }
     let svg = artwork
         || plan.view_nodes().any(|(_, n)| {
