@@ -22,6 +22,14 @@ fn publish(request: &crate::Build) -> String {
 }
 
 #[test]
+fn a_page_without_a_locale_slot_can_rule_out_language_writes_locally() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    assert!(!super::enabled(&plan));
+    assert!(plan.facts.commands.get().is_none());
+}
+
+#[test]
 fn unused_tables_leave_the_page_byte_identical() {
     let (_temp, mut request) =
         crate::regressions_tests::fixture("component App:\n  view:\n    text \"Hello\"\n");

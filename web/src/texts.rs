@@ -13,8 +13,9 @@ const DIR: &str = "exact-texts";
 // A language change updates formats and translations together.
 // A single format locale never needs a language change.
 pub(crate) fn writes(plan: &Plan) -> impl Iterator<Item = u32> {
-    let read = !plan.texts.is_empty() || crate::commands::selected(plan).lang;
-    let locale = plan.locale.filter(|_| read);
+    let locale = plan
+        .locale
+        .filter(|_| !plan.texts.is_empty() || crate::commands::selected(plan).lang);
     let format = plan
         .format
         .filter(|_| plan.locales.len() > 1 && !crate::formats::used(plan).is_empty());

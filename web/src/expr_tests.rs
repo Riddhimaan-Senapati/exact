@@ -310,6 +310,7 @@ component App
         ),
         "derive-backed modal id must prove IdText::Constant"
     );
+    assert!(plan.facts.transactional.get().is_none());
 }
 
 /// The row a case exercises.

@@ -220,8 +220,11 @@ fn mapped_style_choices_stay_with_their_node_in_both_profiles() {
         assert_eq!(choices.rows.len(), 2);
         assert!(choices.rows[&1].contains_key("opacity"));
         let mut page = crate::plan::Plan::new(&plan);
+        // Request ordered evaluation so these reads exercise the module's turn decision.
+        let mut scope = crate::expr::Scope::default();
+        scope.ordered = true;
         let lower = |choices: &mut Selections, id| {
-            selection_expression(&page, choices, id, &Default::default())
+            selection_expression(&page, choices, id, &scope)
                 .unwrap()
                 .unwrap()
         };
@@ -234,7 +237,7 @@ fn mapped_style_choices_stay_with_their_node_in_both_profiles() {
             &reached
         ));
         page.facts.app_module.asset_path = "app.mjs".into();
-        selection_expression(&page, &mut choices, 1, &Default::default()).unwrap();
+        selection_expression(&page, &mut choices, 1, &scope).unwrap();
         assert_eq!(choices.transactional.get(), Some(&true));
         assert!(choices
             .reached

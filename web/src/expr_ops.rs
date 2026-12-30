@@ -48,7 +48,7 @@ pub(super) fn lower_ops(
     let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
     // that calls this pure body.
-    let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
+    let transactional = || scope.turns || scope.fn_arity == 0 && transactional(plan);
     let pop = |s: &mut Slots| s.pop().ok_or("resource expression stack".to_string());
     let action = plan.is_action_body(code);
     let format_numbers = !scope.gesture
@@ -58,13 +58,13 @@ pub(super) fn lower_ops(
     let needs_order = || ops.iter().any(|i| printer::ordered_instruction(plan, i));
     let ordered = scope.inherits_steps
         || scope.page
-        || transactional && !scope.alternatives && (scope.ordered || action) && needs_order();
+        || !scope.alternatives && (scope.ordered || action) && transactional() && needs_order();
     let counted =
         scope.inherits_steps || scope.page || action && ops.iter().any(printer::joins_lists);
     let mut calls = if counted && !ordered { &[] } else { calls };
     let budget = counted.then_some(scope.page);
     let mut each = scope.page;
-    let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
+    let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional());
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
     let mut deferred_stores: Vec<String> = Vec::new();
     // Both arms can use the same function-scoped variables. At a join reserve
@@ -1021,7 +1021,7 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Refresh => {
                     let effect = match (
-                        transactional,
+                        transactional(),
                         scope.guarded_resource
                             || guarded(plan, None)
                             || crate::mutation::can_cycle_gates(plan),
@@ -1071,14 +1071,14 @@ pub(super) fn lower_ops(
                         Some(check) => format!("{check}({value},{})", quote(plan.str(slot.name))),
                         None => value,
                     };
-                    if !transactional && !statements.is_empty() {
+                    if !transactional() && !statements.is_empty() {
                         return Err("resource action has several writes".into());
                     }
                     let value = match slot.persist {
                         true => crate::web_persist::forget(plan, &ops[at + 1..], state()?, value),
                         false => value,
                     };
-                    let store = match transactional {
+                    let store = match transactional() {
                         _ if plan
                             .conditional_mutations()
                             .get(&id)
