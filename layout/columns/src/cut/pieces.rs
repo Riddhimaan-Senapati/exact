@@ -223,14 +223,13 @@ impl Pieces<'_, '_> {
         let unbroken = bottom(&before, origin);
         let mut end =
             automatic_max(self.ctx, &before)?.map_or(self.start, |m| self.start.min(origin + m));
-        // The decoration contributes only to the last piece. An earlier
-        // maximum or another cut already fixes where the sibling starts.
-        if piece.size.height > Z
-            && (self.stop.is_some() || unbroken >= self.start || end < self.start)
-        {
+        // A later break can still leave a sibling beside this piece.
+        // Count any decoration past the unbroken end unless an earlier
+        // maximum already fixed the sibling's position.
+        let shift = (end + piece.size.height - unbroken).max(Z);
+        if piece.size.height > Z && (end < self.start || shift == Z) {
             return Ok(None);
         }
-        let shift = (end + piece.size.height - unbroken).max(Z);
         let spent = self.open.iter().any(|b| b.remaining_max == Some(Z));
         // Only the final column height fixes which siblings belong to
         // the preceding column. A nested maximum can end there even

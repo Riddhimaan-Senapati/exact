@@ -794,6 +794,39 @@ fn a_piece_with_only_end_padding_can_require_a_taller_final_column() {
 }
 
 #[test]
+fn a_sibling_follows_the_padding_left_between_two_column_breaks() {
+    for (height, lifted, margin, next, row) in [(13, 1, 1, 11, 17), (23, 3, -2, 20, 26)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(9.));
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(4.);
+        let parent = tree.insert(Some(root), padded);
+        let mut first = block(Some(height as f32));
+        first.margin[2] = LengthValue::Px(-10.);
+        tree.insert(Some(parent), first);
+        tree.insert(Some(parent), contained(lifted as f32));
+        let mut sibling = contained(next as f32);
+        sibling.margin[0] = LengthValue::Px(margin as f32);
+        let sibling = tree.insert(Some(root), sibling);
+        let last = tree.insert(Some(root), contained(6.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 3 * w, row * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 9 * 64, w, (row - 9) * 64), (1, w, 0, w, 4 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, w, (4 + margin) * 64, w, next * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 6 * 64)]);
+    }
+}
+
+#[test]
 fn a_piece_with_only_end_padding_cannot_grow_the_row_past_an_available_break() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, None, ColumnFill::Balance));
