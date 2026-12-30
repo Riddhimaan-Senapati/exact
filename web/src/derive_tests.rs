@@ -104,11 +104,13 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 
 #[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
-    let plain = runtime(false, false, false);
+    let scoped = runtime(true, false, false);
     let bindings = crate::bindings::tests::plain_runtime();
     let equality = crate::bindings::EQUALITY;
     assert!(execute(&format!(
-        r#"{equality}{plain}{bindings}
+        r#"{equality}{scoped}{bindings}
+let uses=0;
+function scopeUse(){{uses++}}
 for(const cache of [derived,kept]){{
 let reads=0, calls=0;
 const read=list=>cache(0,'',[list],()=>{{calls++;return list}});
@@ -116,7 +118,19 @@ const first=read([1]), copy=[1];
 Object.defineProperty(copy,0,{{get(){{reads++;return 1;}}}});
 if(read(copy)!==first||read(copy)!==first||reads!==1||calls!==1)process.exit(1);
 if(read([2])[0]!==2||calls!==2)process.exit(2);
-}}"#
+}}
+let calls=0;
+const get=inputs=>derived(1,'',inputs,()=>++calls);
+const first=[NaN,[0],-0];
+if(get(first)!==1)process.exit(3);
+uses=0;
+if(get(first.slice())!==1||uses!==1||deriveCache.get('1|').inputs!==first)process.exit(8);
+if(get([NaN,[0],0])!==2||get([0,[0],0])!==3||get([0,[1],0])!==4)process.exit(4);
+if(get([])!==5||get([])!==5||get([8])!==6)process.exit(5);
+const tail=[0];
+Object.defineProperty(tail,0,{{get(){{throw Error("read a list despite a changed input")}}}});
+if(get([0,1,tail])!==7||get([0,2,[0]])!==8)process.exit(6);
+if(get([tail,1])!==9||get([[0],2])!==10)process.exit(7);"#
     )));
 }
 
