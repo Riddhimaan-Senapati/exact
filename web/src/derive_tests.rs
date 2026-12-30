@@ -783,10 +783,11 @@ if(deriveCache.size!=={expected}*6+3) process.exit(9);
 #[test]
 fn changing_a_group_keeps_its_equal_rows() {
     let compiled = contract::compile(
-        r#"type Group = { cards: number[], stamp: number }
+        r#"type Group = { id: number, cards: number[], stamp: number }
 component App:
   state stamp = 0
-  derive groups = range(2).map(g => Group(cards=[g, g * stamp], stamp=stamp))
+  state ids = [0, 1]
+  derive groups = ids.map(g => Group(id=g % 2, cards=[g, g * stamp], stamp=stamp))
   action tick:
     stamp = stamp + 1
   view:
@@ -801,12 +802,22 @@ component App:
     let check = |cache| {
         execute(&format!(
             r#"{prelude}{cache}
-let s0=0;
+let s0=0,s1=[0,1];
 const before={expr};
 s0++;
 const after={expr};
-if(before[0][1]!==0||after[0][1]!==1||before[0][0]!==after[0][0])process.exit(1);
-if(before[1][0][1]!==0||after[1][0][1]!==1)process.exit(2);"#
+if(before[0][2]!==0||after[0][2]!==1||before[0][1]!==after[0][1])process.exit(1);
+if(before[1][1][1]!==0||after[1][1][1]!==1)process.exit(2);
+s1=[1,0];
+const moved={expr};
+if(moved[0]!==after[1]||moved[1]!==after[0])process.exit(3);
+s1=[0,1];
+s0++;
+const changed={expr};
+if(changed[0][1]!==before[0][1]||changed[1][1][1]!==2)process.exit(4);
+s1=[1,3];
+const repeated={expr};
+if(repeated[0]!==changed[1]||repeated[1][1][0]!==3)process.exit(5);"#
         ))
     };
     assert!(check(for_page(&plan, false, false, false)));

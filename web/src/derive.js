@@ -1,11 +1,19 @@
 const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal*/;
 /*groups{*/function shareFields(a,b,groups){
   if(a===b)return b;
-  let same=a.length===b.length,out;
+  let same=a.length===b.length,out,rows;
   for(let i=0;i<Math.min(a.length,b.length);i++){
     const x=a[i],y=b[i];
     if(Object.is(x,y))continue;
-    const value=groups?shareFields(x,y,false):cacheEqual(x,y)?x:y;
+    let prior=x;
+    if(groups&&a.length>1&&a.length===b.length&&x[0]!==y[0]&&(typeof y[0]==='number'||typeof y[0]==='string')){
+      if(!rows){
+        rows=new Map();
+        for(const row of a)rows.set(row[0],row);
+      }
+      prior=rows.get(y[0])??x;
+    }
+    const value=groups?shareFields(prior,y,false):cacheEqual(x,y)?x:y;
     if(!Object.is(value,x))same=false;
     if(!Object.is(value,y))(out??=b.slice())[i]=value;
   }
