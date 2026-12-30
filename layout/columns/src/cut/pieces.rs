@@ -712,7 +712,7 @@ impl Pieces<'_, '_> {
             style.float != FloatSide::None
                 && bottom > top
                 && (index as usize) + 1 == i
-                && self.ctx.tree.style(self.ctx.node).column_style().fill == ColumnFill::Auto
+                && self.row.move_edge_float
                 && at.is_some_and(|at| {
                     !at.forced
                         && at.ordinal == u32::MAX

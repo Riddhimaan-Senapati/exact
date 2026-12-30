@@ -61,7 +61,9 @@ impl Cutter<'_, '_> {
         let gap = next.top - self.start;
         // Only the preserved margin can exhaust a column on its own.
         // The gap after a float can include clearance as well.
-        let margin = next.float_end.map_or(gap, |_| gap.min(following.full));
+        let margin = next
+            .preceding_float
+            .map_or(gap, |_| gap.min(following.full));
         if margin < limit {
             return None;
         }
@@ -74,10 +76,13 @@ impl Cutter<'_, '_> {
         }
         let height = child.size.height;
         let mut target = leading::fit(margin, height, limit);
-        if let Some(end) = next.float_end.filter(|&end| end > self.end && limit > Z) {
+        if let Some(float) = next
+            .preceding_float
+            .filter(|f| f.end > self.end && limit > Z)
+        {
             // Beside the block, the float's last slice can fit with
             // less growth. A cleared block follows the entire float.
-            let extent = end - self.start;
+            let extent = float.end - self.start;
             if gap > margin {
                 target = target.min(extent);
             } else if height > Z {
@@ -93,9 +98,9 @@ impl Cutter<'_, '_> {
         next: Sibling,
         avoid: bool,
     ) -> Result<(), LayoutRefusal> {
-        if next.top >= self.end || next.float_end.is_some() {
+        if next.top >= self.end || next.preceding_float.is_some() {
             let following = following_margin(self.ctx, parent, next.fragment)?;
-            if next.float_end.is_some()
+            if next.preceding_float.is_some()
                 && next.top > self.start + following.full.max(Z)
                 && !avoid
                 && edge_break(self.ctx, next.fragment, 0) != ColumnBreak::Avoid

@@ -744,6 +744,38 @@ fn a_forced_sibling_break_keeps_the_maximum_through_enclosing_blocks() {
 }
 
 #[test]
+fn a_float_on_a_column_boundary_before_a_spanner_starts_with_its_sibling() {
+    for fill in [ColumnFill::Auto, ColumnFill::Balance] {
+        let mut lifted = block(Some(17.));
+        lifted.margin[0] = LengthValue::Px(-2.);
+        for sibling in [contained(20.), block(Some(20.)), lifted] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, container(2, Some(60.), fill));
+            tree.insert(Some(root), contained(20.));
+            let float = trailing_float(&mut tree, root);
+            let divided = sibling.margin[0] == LengthValue::Px(-2.);
+            let next = tree.insert(Some(root), sibling);
+            let mut span = block(Some(3.));
+            span.column_style_mut().spans_all = true;
+            let span = tree.insert(Some(root), span);
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            let w = 300 * 64;
+            assert_eq!(geometry(&job, id, float), [(0, w, 0, 22 * 64, 4 * 64)]);
+            if divided {
+                assert_eq!(
+                    geometry(&job, id, next),
+                    [(0, 0, 18 * 64, w, 2 * 64), (1, w, 0, w, 15 * 64)]
+                );
+            } else {
+                assert_eq!(geometry(&job, id, next), [(0, w, 0, w, 20 * 64)]);
+            }
+            assert_eq!(geometry(&job, id, span), [(0, 0, 20 * 64, 2 * w, 3 * 64)]);
+        }
+    }
+}
+
+#[test]
 fn a_float_beside_a_forced_break_does_not_delay_a_sibling() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));

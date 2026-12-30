@@ -1358,7 +1358,7 @@ impl Cutter<'_, '_> {
             // It cannot move the break the float already crossed.
             let index = self
                 .adjoining_tail(fit)
-                .filter(|_| next.float_end.is_none());
+                .filter(|_| next.preceding_float.is_none());
             self.pending_tail = None;
             index
         };
@@ -1452,18 +1452,19 @@ impl Cutter<'_, '_> {
                 return Ok(leading);
             };
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
-            // A balanced row can still need an earlier cut inside the
+            // A final balanced row can still need an earlier cut inside the
             // preceding block if the sibling needs an entire column.
             let mut at = at;
             if !forced
                 && pos == self.end
                 && fit == pos
                 && next.top == pos
-                && next.float_starts_at(ctx, parent, pos)
-                && (ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Auto
+                && (self.row.move_edge_float
                     || leading::divisible(ctx, &child) && child.size.height < self.end - self.start)
             {
-                at.ordinal -= 1;
+                if let Some(float) = next.preceding_float.filter(|f| f.top == pos && f.end > pos) {
+                    at.ordinal = float.ordinal;
+                }
             }
             self.push(
                 Candidate {

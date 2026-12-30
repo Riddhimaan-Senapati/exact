@@ -319,6 +319,9 @@ pub const MAX_DEPTH: u32 = 64;
 #[derive(Clone, Copy, Default)]
 struct RowEnd {
     last: Option<NodeKey>,
+    /// At a spanner both fill modes end the same row. A float on
+    /// the column boundary moves with the adjoining sibling.
+    move_edge_float: bool,
     /// Earlier pieces count toward this block’s height, including
     /// the space left before a child that moved whole.
     split: bool,
@@ -338,31 +341,19 @@ impl RowEnd {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FloatEdge {
+    ordinal: u32,
+    top: U,
+    end: U,
+}
+
 struct Sibling {
     index: usize,
     fragment: FragmentId,
     top: U,
     limit: U,
-    float_end: Option<U>,
-}
-
-impl Sibling {
-    /// Only the float directly before this sibling can share its
-    /// break. A float that fits before the cut stays in that piece.
-    fn float_starts_at(&self, ctx: &StepContext<'_>, parent: &Fragment, pos: U) -> bool {
-        let Some(end) = self.float_end.filter(|&end| end > pos) else {
-            return false;
-        };
-        let Some(c) = self
-            .index
-            .checked_sub(1)
-            .and_then(|i| parent.children.get(i))
-        else {
-            return false;
-        };
-        let float = ctx.arena.borrow(c.fragment);
-        ctx.tree.style(float.node).float != FloatSide::None && end - float.size.height == pos
-    }
+    preceding_float: Option<FloatEdge>,
 }
 
 struct CappedEnd {
@@ -535,6 +526,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let last = ctx.arena.borrow(c.fragment);
                 RowEnd {
                     last: Some(last.node),
+                    move_edge_float: segment.end < content.children.len()
+                        || ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Auto,
                     split: resume.is_some_and(|r| r.divides_last(ctx, &last, end - start)),
                     shared_start: false,
                 }
@@ -904,7 +897,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let start = if self.started { 0 } else { reaching };
         let mut content_end = U::MIN;
         let mut previous: Option<(FragmentId, U, bool)> = None;
-        let mut float_end = None;
+        let mut preceding_float = None;
         let attached = attached.filter(|_| {
             frag.node == ctx.node || ctx.tree.style(frag.node).display == Display::Block
         });
@@ -961,9 +954,13 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 fragment: c.fragment,
                 top: child_top,
                 limit,
-                float_end,
+                preceding_float,
             };
-            float_end = float.then_some(child_bottom);
+            preceding_float = float.then_some(FloatEdge {
+                ordinal: index as u32,
+                top: child_top,
+                end: child_bottom,
+            });
             let mut leading = (child_top - self.run_start).min(Z);
             self.resume_tail |= resumes && self.after.is_some_and(|b| b.forced);
             if !float && std::mem::take(&mut self.resume_tail) {
