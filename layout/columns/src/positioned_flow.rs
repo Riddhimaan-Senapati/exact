@@ -69,9 +69,10 @@ pub(super) type FlowContainers = std::collections::HashMap<NodeKey, FlowContaine
 
 pub(super) struct FlowContainer {
     pub source: PlacedChild,
-    /// Only an automatic containing block can move the bottom inset
-    /// when a forced break leaves space in the preceding column.
+    /// Extra height below an automatic block with bottom-aligned children.
+    /// A zero overflow still needs the final piece for placement.
     pub bottom_overflow: Option<U>,
+    /// Column and block-end offset of the last continuation.
     pub last_end: Option<(u32, U)>,
 }
 
@@ -520,9 +521,9 @@ impl Columns {
         let style = ctx.tree.style(ctx.node);
         let direction = style.writing.direction;
         let tracks = self.tracks.as_ref().unwrap();
-        // A forced run can use several balanced tracks for positioned
-        // overflow even when in-flow content occupies only the first.
-        let balanced = if self.forced && style.column_style().fill == ColumnFill::Balance {
+        // Positioned overflow can occupy balanced tracks beyond the
+        // last one used by in-flow content.
+        let balanced = if style.column_style().fill == ColumnFill::Balance {
             tracks.count
         } else {
             0

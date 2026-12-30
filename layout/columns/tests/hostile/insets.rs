@@ -37,11 +37,45 @@ fn a_bottom_inset_uses_only_the_remaining_definite_height() {
 }
 
 #[test]
-fn a_negative_bottom_inset_can_extend_the_last_column() {
-    for (count, expected) in [(2, 22), (3, 15)] {
+fn positioned_overflow_can_use_empty_balanced_columns() {
+    for (count, before) in [(3, true), (3, false), (4, true), (4, false)] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(count, None, ColumnFill::Balance));
-        if count == 3 {
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let mut contained = block(Some(10.));
+        contained.size_containment_mut();
+        let positioned = from_bottom(15., -12.);
+        let child = if before {
+            let child = tree.insert(Some(parent), positioned);
+            tree.insert(Some(parent), contained);
+            child
+        } else {
+            tree.insert(Some(parent), contained);
+            tree.insert(Some(parent), positioned)
+        };
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let width = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), 10 * 64);
+        assert_eq!(
+            geometry(&job, id, child),
+            [
+                (0, 0, 7 * 64, 20 * 64, 3 * 64),
+                (1, width, 0, 20 * 64, 10 * 64),
+                (2, 2 * width, 0, 20 * 64, 2 * 64),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_negative_bottom_inset_can_extend_the_last_column() {
+    for (count, inset, expected) in [(2, -12., 22), (3, -12., 15), (4, -15., 15)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        if count > 2 {
             tree.insert(Some(root), block(Some(5.)));
         }
         let mut relative = block(None);
@@ -49,9 +83,9 @@ fn a_negative_bottom_inset_can_extend_the_last_column() {
         let parent = tree.insert(Some(root), relative);
         let child = if count == 2 {
             tree.insert(Some(parent), first_block());
-            tree.insert(Some(parent), from_bottom(15., -12.))
+            tree.insert(Some(parent), from_bottom(15., inset))
         } else {
-            let child = tree.insert(Some(parent), from_bottom(15., -12.));
+            let child = tree.insert(Some(parent), from_bottom(15., inset));
             tree.insert(Some(parent), first_block());
             child
         };
@@ -60,16 +94,22 @@ fn a_negative_bottom_inset_can_extend_the_last_column() {
         let id = run(&mut job, root).0.unwrap();
         assert_eq!(job.arena().get(id).size.height.raw(), expected * 64);
         let pieces = geometry(&job, id, child);
-        if count == 2 {
-            assert_eq!(pieces, [(0, 300 * 64, 7 * 64, 20 * 64, 15 * 64)]);
-        } else {
-            assert_eq!(
+        match count {
+            2 => assert_eq!(pieces, [(0, 300 * 64, 7 * 64, 20 * 64, 15 * 64)]),
+            3 => assert_eq!(
                 pieces,
                 [
                     (0, 200 * 64, 7 * 64, 20 * 64, 8 * 64),
                     (1, 400 * 64, 0, 20 * 64, 7 * 64)
                 ]
-            );
+            ),
+            _ => assert_eq!(
+                pieces,
+                [
+                    (0, 150 * 64, 10 * 64, 20 * 64, 5 * 64),
+                    (1, 300 * 64, 0, 20 * 64, 10 * 64)
+                ]
+            ),
         }
     }
 }
