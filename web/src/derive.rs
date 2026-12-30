@@ -370,6 +370,14 @@ pub(crate) fn count_field(presence: bool) -> &'static str {
     }
 }
 
+// A comparison with none observes only presence. Neither instruction reads a dependency.
+pub(crate) fn none_test(ops: &mut std::iter::Peekable<impl Iterator<Item = Instruction>>) -> bool {
+    ops.next_if(|i| i.op == Opcode::None).is_some()
+        && ops
+            .next_if(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
+            .is_some()
+}
+
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
 fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String {
@@ -383,6 +391,9 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String
     }
     if !collection {
         return value;
+    }
+    if none_test(&mut reads.clone()) {
+        return format!("null==={value}");
     }
     let stack = value == "nav" && reads.next_if(|i| calls(i, Stdlib::Stack)).is_some();
     let field = if let Some(presence) = count_input(&mut reads) {
@@ -646,6 +657,20 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && frames, "const v=items[0];");
+        // Testing a root slot costs less than caching the same boolean.
+        let presence = !plan.facts.development
+            && !plan.facts.test_hooks
+            && !thunk
+            && settled_root(plan, id as usize)
+            && {
+                let mut ops = instructions(plan.code(d.body))
+                    .map(Result::unwrap)
+                    .peekable();
+                ops.next().is_some_and(|i| {
+                    i.op == Opcode::LoadSlot && plan.slots[i.args[0] as usize].owner.is_none()
+                }) && none_test(&mut ops)
+                    && ops.map(|i| i.op).eq([Opcode::Return])
+            };
         // A row projection and its negation each depend on just one value.
         let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
         let direct = joined
@@ -660,7 +685,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
         let scalar = release_scalar && (field || direct || row_scalar(plan, d.body, &mut 64));
-        if literal || scalar {
+        if literal || scalar || presence {
             if scalar {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }

@@ -720,6 +720,14 @@ fn version_inputs(
                         // Avoid watching unrelated fields. For wide or complete
                         // projections a single record keeps the key compact.
                         let slot = &plan.slots[id as usize];
+                        if !callback
+                            && slot.owner.is_none()
+                            && plan.type_(slot.ty).kind == TypeKind::Option
+                            && crate::derive::none_test(&mut ops)
+                        {
+                            choices.push(("null".into(), format!("s{index}")));
+                            continue;
+                        }
                         let field = ops
                             .peek()
                             .filter(|i| i.op == Opcode::Field && slot.owner.is_none());
@@ -775,9 +783,11 @@ fn version_inputs(
             values.insert(format!("{value}{}", crate::derive::count_field(presence)));
         }
     }
-    // A direct read anywhere in the subtree already invalidates the row on every move.
+    // As with counts, a direct read covers a test of presence or selection.
     for (field, selection) in choices {
-        if !values.contains(&selection) {
+        if matches!(kind, Version::Membership(view) if view.contains(&selection)) {
+            values.insert(selection);
+        } else if !values.contains(&selection) {
             values.insert(format!("{field}==={selection}"));
         }
     }
