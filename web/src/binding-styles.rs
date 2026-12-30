@@ -176,6 +176,46 @@ pub(crate) struct Site<'a> {
     pub document_root: bool,
 }
 
+/// The numeric printer names the property in its declaration and diagnostic.
+/// Match both before comparing the domain check and the expression verbatim.
+fn pixel((id, binding): &(u16, super::ValueBinding)) -> Option<(&str, &str, &str, &str)> {
+    let name = crate::projection::styles::css_name(StyleId::from_bit((*id).into())?);
+    let px = binding
+        .js
+        .strip_prefix("('")?
+        .strip_prefix(name)?
+        .strip_prefix(":'+")?
+        .strip_suffix("+'px;')")?;
+    let (guard, value) = px.split_once("');return v})(")?;
+    Some((name, px, guard.strip_suffix(name)?, value))
+}
+
+/// Keep the initial markup's longhands and order, evaluating a repeated
+/// length once. The first declaration still reports an invalid value.
+fn share_pixels(styles: &mut Vec<(u16, super::ValueBinding)>) {
+    let mut i = 0;
+    while i + 1 < styles.len() {
+        let start = i;
+        i += 1;
+        let Some((name, px, guard, value)) = pixel(&styles[start]) else {
+            continue;
+        };
+        let mut body = String::new();
+        while let Some((other, _, check, next)) = styles.get(i).and_then(pixel) {
+            if (guard, value) != (check, next) {
+                break;
+            }
+            body.push_str(&format!("+'{other}:'+p"));
+            i += 1;
+        }
+        if !body.is_empty() {
+            styles[start].1.js = format!("((p)=>'{name}:'+p{body})({px}+'px;')");
+            styles.drain(start + 1..i);
+            i = start + 1;
+        }
+    }
+}
+
 impl Site<'_> {
     pub(crate) fn live(
         &self,
@@ -187,6 +227,7 @@ impl Site<'_> {
         // Adjacent declarations with the same inputs always change together.
         // Keep their order and the first cache key. Development counts each read.
         if !census.development {
+            share_pixels(&mut styles);
             styles.dedup_by(|(_, later), (_, prev)| {
                 let (Some((_, a)), Some((_, b))) = (&later.cache, &prev.cache) else {
                     return false;

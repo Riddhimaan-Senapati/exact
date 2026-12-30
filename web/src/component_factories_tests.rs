@@ -38,6 +38,9 @@ component Quote(points: number):
       text "Character width" padding-left=(points >= 16 ? "2ch" : "1ch")
       text "Calculated size" font-size=(points >= 16 ? "calc(1rem + 4px)" : "calc(1rem - 4px)")
       text "Pixel sizes" font-size=(points >= 16 ? "14px" : "12px")
+      text "Square" width=points height=points
+      text "Rectangle" width=points height=(points + 4)
+      text "Round" border-radius=(points / 2)
       text "Numeric" font-size=points
       text "Unitless" font-size=(points >= 16 ? "0" : "-0")
       text "Template" width=`${points}px`
@@ -59,7 +62,31 @@ component Quote(points: number):
         let before_text = js.split_once(&format!(r#"}},text:"{label}""#)).unwrap().0;
         before_text.rsplit_once("attrs:{style:").unwrap().1
     };
+    let corners = |r| {
+        format!(
+            "border-top-left-radius:{r}px;border-top-right-radius:{r}px;\
+                 border-bottom-right-radius:{r}px;border-bottom-left-radius:{r}px;"
+        )
+    };
+    let radii = [6, 8, 10].map(corners);
     let cases = [
+        (
+            "Square",
+            [
+                "width:12px;height:12px;",
+                "width:16px;height:16px;",
+                "width:20px;height:20px;",
+            ],
+        ),
+        (
+            "Rectangle",
+            [
+                "width:12px;height:16px;",
+                "width:16px;height:20px;",
+                "width:20px;height:24px;",
+            ],
+        ),
+        ("Round", radii.each_ref().map(String::as_str)),
         (
             "Headline",
             [
@@ -171,6 +198,9 @@ component Quote(points: number):
     assert_eq!(actual.len(), cases.len());
     for ((label, expected), actual) in cases.into_iter().zip(actual) {
         assert_eq!(actual, expected, "{label} at 12, 16 and 20 points");
+    }
+    for name in ["Square", "Round"] {
+        assert_eq!(style(name).matches("$p[0]").count(), 1, "{name}");
     }
     assert_eq!(
         style("Numeric"),
