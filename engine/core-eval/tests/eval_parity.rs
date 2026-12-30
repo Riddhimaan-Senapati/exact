@@ -685,3 +685,19 @@ fn reusing_a_row_preserves_which_limit_fails_first() {
         Err(Trap::ValueTooLarge { pc })
     );
 }
+
+#[test]
+fn shared_rows_and_empty_children_reach_the_node_limit_together() {
+    use exact_core_eval::ValueSize;
+    let row = Value::list(vec![Value::Unit; 4095]);
+    let measure = |extra: usize| {
+        // Two enclosing lists, 4095 rows of 4096 nodes and 4094 leaves fill the budget.
+        let mut entries = vec![row.clone(); 4095];
+        entries.extend(vec![Value::record(vec![]); 4094 + extra]);
+        let mut size = ValueSize::container();
+        size.add_value(&Value::list(entries), 17)?;
+        Ok(size.remaining().0)
+    };
+    assert_eq!(measure(0), Ok(0));
+    assert_eq!(measure(1), Err(Trap::ValueTooLarge { pc: 17 }));
+}

@@ -109,15 +109,30 @@ impl Sizes {
                 if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
                     return Err(Trap::ValueTooDeep { pc });
                 }
-                for item in xs.iter() {
-                    let child = match item {
+                out.depth = usize::from(!xs.is_empty());
+                // Count one node per child by position. A nested value consumes
+                // extra slots for its descendants. Check each prefix so a later
+                // depth failure cannot hide an earlier size failure.
+                let mut slots = MAX_VALUE_NODES - out.nodes;
+                for (index, item) in xs.iter().enumerate() {
+                    match item {
+                        Value::List(fields) | Value::Record(fields) if fields.is_empty() => {}
                         Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
-                            self.measure(item, level + 1, false, seen, pc)?
+                            let child = self.measure(item, level + 1, false, seen, pc)?;
+                            slots = slots.saturating_sub(child.nodes - 1);
+                            out.depth = out.depth.max(child.depth + 1);
+                            if out.depth > MAX_VALUE_DEPTH as usize {
+                                return Err(Trap::ValueTooDeep { pc });
+                            }
+                            out.bytes += child.bytes;
                         }
-                        v => scalar(v),
-                    };
-                    out.add(child, pc)?;
+                        v => out.bytes = out.bytes.saturating_add(v.text_len()),
+                    }
+                    if index as u64 >= slots || out.bytes > MAX_STRING {
+                        return Err(Trap::ValueTooLarge { pc });
+                    }
                 }
+                out.nodes = MAX_VALUE_NODES - slots + xs.len() as u64;
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
                 if out.nodes >= 64 && (through_option || Items::strong_count(xs) > 1) {
