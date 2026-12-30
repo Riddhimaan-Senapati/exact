@@ -209,7 +209,9 @@ export async function explicitLink(build, visit) {
     await page.goto(url.href);
     await page.getByRole('link').evaluate(node => node.onclick = e => { e.preventDefault(); node.textContent += '!'; });
     for (const key of ['Meta+k','/']) await page.keyboard.press(key);
-    expect(await page.getByRole('link').textContent()).toBe('Help!!');
+    await page.getByRole('link').evaluate(node => node.setAttribute('aria-keyshortcuts', 'Plus'));
+    await page.keyboard.press('+');
+    expect(await page.getByRole('link').textContent()).toBe('Help!!!');
   });
 }
 
