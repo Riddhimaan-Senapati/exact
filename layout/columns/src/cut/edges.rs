@@ -22,6 +22,25 @@ impl Cutter<'_, '_> {
     /// siblings that a negative margin lifts into the same column.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
         let end = bottom(frag, top);
+        // A forced break after a divisible child must wait for its last
+        // piece, even when it overflows a definite containing block.
+        let ctx = self.ctx;
+        if frag.size.height > Z
+            && ctx.tree.parent(frag.node) == Some(ctx.node)
+            && !ctx.tree.style(frag.node).size[1].is_auto()
+            && trailing_position(ctx, frag.node, true)
+        {
+            if let Some(last) = last_in_flow(ctx, frag) {
+                let child = ctx.arena.borrow(last.fragment);
+                let child_end = bottom(&child, top + last.offset.y);
+                if child_end > end
+                    && !monolithic(ctx.tree, child.node)
+                    && self.break_after_piece(last.fragment, end) == ColumnBreak::Force
+                {
+                    return child_end;
+                }
+            }
+        }
         if top == self.start
             && end > self.end
             && frag.padding.bottom == Z

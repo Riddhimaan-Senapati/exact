@@ -763,7 +763,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }
         if let Some((id, fit, holds_content)) = previous {
             let end = bottom(frag, top);
-            if edges::trailing_position(ctx, frag.node, fits_end && fit <= end)
+            let enclosed =
+                fit <= end || ctx.tree.parent(frag.node) == Some(ctx.node) && fit <= self.end;
+            if edges::trailing_position(ctx, frag.node, fits_end && enclosed)
                 && self.break_after_piece(id, end) == ColumnBreak::Force
             {
                 self.push(

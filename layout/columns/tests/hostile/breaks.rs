@@ -803,6 +803,51 @@ fn a_padded_ancestor_does_not_separate_adjoining_forced_breaks() {
 }
 
 #[test]
+fn a_forced_break_follows_the_overflowing_childs_last_piece() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), block(Some(5.)));
+    let mut relative = block(Some(5.));
+    relative.position = Position::Relative;
+    relative.padding[0] = LengthValue::Px(5.);
+    let parent = tree.insert(Some(root), relative);
+    let mut first = block(Some(10.));
+    first.margin[2] = LengthValue::Px(-5.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let first = tree.insert(Some(parent), first);
+    let mut absolute = block(Some(18.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(20.);
+    absolute.inset[3] = LengthValue::Px(0.);
+    let child = tree.insert(Some(parent), absolute);
+    let sibling = tree.insert(Some(root), block(Some(11.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 11 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 5 * 64, w, 6 * 64),
+            (1, w, 0, w, 4 * 64),
+            (2, 2 * w, 0, w, 0)
+        ]
+    );
+    assert_eq!(
+        geometry(&job, id, first),
+        [(0, 0, 10 * 64, w, 64), (1, w, 0, w, 9 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, 2 * w, 0, 20 * 64, 11 * 64),
+            (1, 3 * w, 0, 20 * 64, 7 * 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 0, w, 11 * 64)]);
+}
+
+#[test]
 fn a_break_inside_an_earlier_piece_cannot_move_a_later_static_position() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));
