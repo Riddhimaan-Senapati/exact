@@ -550,12 +550,23 @@ pub(super) fn lower_ops(
                     // A callback changes its arguments but keeps the enclosing
                     // row. Read lazily so an empty list or skipped branch cannot
                     // refuse. Development charges each read of a row's list steps.
-                    if scope.pending_derives.is_some()
-                        && !callbacks.is_empty()
-                        && (d.owner.is_none() || !plan.facts.development)
+                    let action_read = action
+                        && !plan.facts.development
+                        && !plan.facts.test_hooks
+                        && crate::derive::settled_root(plan, id as usize);
+                    if !callbacks.is_empty()
                         && !option
+                        && (action_read
+                            || scope.pending_derives.is_some()
+                                && (d.owner.is_none() || !plan.facts.development))
                     {
-                        let name = format!("$d{id}");
+                        // An action can write between two loops. Give each
+                        // outer callback its own local, even for the same read.
+                        let name = if action_read {
+                            format!("$d{id}_{}", callbacks[0].0)
+                        } else {
+                            format!("$d{id}")
+                        };
                         read = format!("({name}??={read})");
                         callback_reads.insert(name);
                     } else if let Some(reads) = &scope.range_reads {

@@ -317,3 +317,45 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn an_action_filter_reads_a_settled_root_on_first_use() {
+    let compiled = contract::compile(
+        r#"component App:
+  state values = [0, 1, 2, 3]
+  state offset = 0
+  state count = 0
+  derive minimum = offset + 1
+  action update:
+    let matching = values.filter(n => n > 0 && n >= minimum)
+    count = matching.filter(n => n <= minimum).length
+  view:
+    button count.toString() press=update
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let scope = Scope {
+        turns: true,
+        ..Scope::default()
+    };
+    let update = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}
+let s0, s1, result, reads;
+const d0=()=>{{reads++;return s1+1}}, write=(_,value)=>result=value;
+function check(values, offset, expected, count) {{
+    s0=values; s1=offset; reads=0;
+    {update}
+    if (result!==expected || reads!==count) throw Error([result,reads]);
+}}
+check([],0,0,0);
+check([0,0],0,0,0);
+check([0,1,2,3,2],1,2,2);
+check([0,1,2,3,2],2,1,2);
+check([1],2,0,1);
+"#,
+        include_str!("finite.js")
+    ));
+}
