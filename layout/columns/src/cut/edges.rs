@@ -1458,7 +1458,7 @@ impl Cutter<'_, '_> {
             {
                 SiblingCut::KeepTogether => return Ok(leading),
                 SiblingCut::ShareStart => {
-                    self.row.shared_start = true;
+                    self.row.separate_end = true;
                     return Ok(leading);
                 }
                 SiblingCut::Cut { pos, fit } => (pos, fit),

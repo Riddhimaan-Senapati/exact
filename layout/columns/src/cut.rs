@@ -315,14 +315,13 @@ struct RowEnd {
     /// Earlier pieces count toward this block’s height, including
     /// the space left before a child that moved whole.
     split: bool,
-    /// A negative margin lifted the final sibling to the same column
-    /// start as the preceding whole child. Only decoration can follow.
-    shared_start: bool,
+    /// A lifted block can leave only its end decoration for the next column.
+    separate_end: bool,
 }
 
 impl RowEnd {
     fn can_defer_edge(self, node: NodeKey) -> bool {
-        self.shared_start && self.last == Some(node)
+        self.separate_end && self.last == Some(node)
     }
 
     fn uses_remaining_height(self, node: NodeKey, kind: BlockEnd) -> bool {
@@ -515,7 +514,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             split: resume
                 .zip(last.as_ref())
                 .is_some_and(|(r, f)| r.divides_last(ctx, f, end - start)),
-            shared_start: false,
+            separate_end: false,
         };
         Self {
             depth: 0,
@@ -957,6 +956,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             if self.done {
                 return Ok(());
+            }
+            if !float && style.size_containment().is_some() && index == 0 {
+                self.first_whole_after_break(frag, top, child_top..child_bottom, avoid);
             }
             if !float && style.size_containment().is_some() && ends_block(ctx, frag, index) {
                 self.check_overlapping_end(frag, top, previous, child_top..child_bottom)?;

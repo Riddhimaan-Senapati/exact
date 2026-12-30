@@ -94,6 +94,51 @@ impl Cutter<'_, '_> {
                 .all(|c| !c.forced && c.at.owner == frag.node)
     }
 
+    // A preserved negative margin can leave some start padding visible
+    // in this column. A first child that crosses the end can move whole.
+    pub(super) fn first_whole_after_break(
+        &mut self,
+        parent: &Fragment,
+        top: U,
+        child: std::ops::Range<U>,
+        avoid: bool,
+    ) {
+        if self.row.last != Some(parent.node)
+            || !self.after.is_some_and(|b| b.owner == self.ctx.node)
+            || !self.candidates.is_empty()
+            || top > self.start
+            || !self.open.is_empty()
+            || LiftedBlock::new(self.ctx, parent, top).is_none()
+        {
+            return;
+        }
+        if child.start > self.start && child.start <= self.end && child.end > self.end {
+            self.push(
+                Candidate {
+                    whole_end: None,
+                    pos: child.start,
+                    fit: child.start,
+                    appeal: if avoid { VIOLATES_AVOID } else { PERFECT },
+                    forced: false,
+                    at: Break {
+                        owner: parent.node,
+                        ordinal: 0,
+                        forced: false,
+                    },
+                },
+                false,
+            );
+        } else if child.end > self.start
+            && child.end < self.end
+            && child.end + parent.padding.bottom + parent.border.bottom == bottom(parent, top)
+            && bottom(parent, top) > self.end
+            && ends_block(self.ctx, parent, 0)
+        {
+            self.row.separate_end = true;
+            self.push_division(parent.node, child.end, avoid);
+        }
+    }
+
     fn leading_growth(&self, next: &Sibling, following: FollowingMargin) -> Option<U> {
         let limit = self.end - self.start;
         let gap = next.top - self.start;

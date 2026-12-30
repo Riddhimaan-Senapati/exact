@@ -616,7 +616,12 @@ impl Pieces<'_, '_> {
             && self
                 .stop_at
                 .is_some_and(|at| !at.forced && at.ordinal == u32::MAX && at.owner != frag.node);
-        if inner_division || divides && !shared_static {
+        // A break before the first child used only the start edge.
+        // The next piece can still overflow with the whole child.
+        let before_first = self
+            .after
+            .is_some_and(|at| at.owner == frag.node && at.ordinal == 0 && !at.forced);
+        if inner_division || divides && !shared_static && !before_first {
             return Ok(end.min(piece.end));
         }
         let held = children

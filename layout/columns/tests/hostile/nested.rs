@@ -972,3 +972,59 @@ fn a_soft_break_after_a_wrapped_whole_child_discards_the_lift() {
         assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 2 * 64)]);
     }
 }
+
+#[test]
+fn a_forced_break_can_leave_the_start_padding_before_the_first_whole_child() {
+    for (limit, whole, lift, start, middle) in [(10, 9, 4, 6, 10), (12, 20, 9, 12, 20)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(limit as f32), ColumnFill::Balance));
+        let mut preceding = block(None);
+        preceding.column_style_mut().breaks[1] = ColumnBreak::Force;
+        let preceding = tree.insert(Some(root), preceding);
+        tree.insert(Some(preceding), contained(whole as f32));
+        let mut padded = block(None);
+        padded.margin[0] = LengthValue::Px(-lift as f32);
+        padded.padding[0] = LengthValue::Px(start as f32);
+        padded.padding[2] = LengthValue::Px(2.);
+        let parent = tree.insert(Some(root), padded);
+        let first = tree.insert(Some(parent), contained(whole as f32));
+        let last = tree.insert(Some(parent), contained(2.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, w, -lift * 64, w, (limit + lift) * 64),
+                (1, 2 * w, 0, w, middle * 64),
+                (2, 3 * w, 0, w, 4 * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, first), [(0, 2 * w, 0, w, whole * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, 3 * w, 0, w, 2 * 64)]);
+    }
+}
+
+#[test]
+fn a_whole_child_in_a_lifted_block_can_leave_only_the_end_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(10.), ColumnFill::Balance));
+    let mut preceding = block(None);
+    preceding.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let preceding = tree.insert(Some(root), preceding);
+    tree.insert(Some(preceding), contained(9.));
+    let mut padded = block(None);
+    padded.margin[0] = LengthValue::Px(-9.);
+    padded.padding[0] = LengthValue::Px(9.);
+    padded.padding[2] = LengthValue::Px(2.);
+    let parent = tree.insert(Some(root), padded);
+    let whole = tree.insert(Some(parent), contained(9.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, w, -9 * 64, w, 18 * 64), (1, 2 * w, 0, w, 2 * 64)]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 9 * 64)]);
+}
