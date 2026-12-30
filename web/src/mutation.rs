@@ -787,7 +787,17 @@ pub(crate) fn script(
     )?;
     if (f.binding_graph.get() || f.replies.atoms) && (!delivery || plan.resource_pages.is_empty()) {
         if flat && f.binding_graph.get() {
-            js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
+            let width = plan
+                .resources
+                .iter()
+                .map(|r| plan.type_(r.ty).fields.len)
+                .max()
+                .unwrap_or(0);
+            if !development && viewport_lists && width >= 128 {
+                js.push_str(&crate::bindings::wide_equality(width));
+            } else {
+                js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
+            }
         } else {
             js.push_str(crate::bindings::EQUALITY);
         }

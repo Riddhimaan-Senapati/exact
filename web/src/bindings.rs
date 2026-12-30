@@ -324,6 +324,12 @@ pub(crate) fn app_needs_instances(plan: &Plan) -> bool {
 pub(crate) const EQUALITY: &str = include_str!("cache-equal.js");
 pub(crate) const RUNTIME: &str = include_str!("bindings.js");
 
+// Repeated rows often read records that changed in the same field.
+// The hint only changes comparison order. It never holds a response.
+pub(crate) fn wide_equality(width: u32) -> String {
+    include_str!("cache-equal-wide.js").replace("/*width*/", &width.to_string())
+}
+
 // Evaluate a binding proved independent of page inputs. Some plans keep derives
 // in settled slots, so their pure bodies are pulled from the same VM on demand.
 pub(crate) fn constant_value(plan: &Plan, code: Code) -> Option<exact_plan::Value> {

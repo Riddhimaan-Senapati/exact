@@ -154,6 +154,33 @@ fn shared_environment_layout_keeps_keyed_lists_on_ordinary_rows() {
 }
 
 #[test]
+fn sibling_rows_probe_the_last_changed_field_and_compare_every_other_field() {
+    let bindings = form(crate::bindings::RUNTIME, &["shaped"]);
+    let check = r#"
+let reads=0;
+const fields=Array(192).fill(0);
+const before=new Proxy(fields,{get(v,k){if(k==='1')reads++;return v[k]}});
+const after=fields.slice();
+after[174]=-0;
+if(cacheEqual(before,after)||cacheEqual(before,after.slice()))throw Error('signed zero');
+if(reads!==1)throw Error('repeated prefix '+reads);
+after[174]=0;
+after[1]=1;
+if(cacheEqual(before,after))throw Error('new field');
+after[1]=0;
+if(!cacheEqual(before,after))throw Error('stale hint');
+fields[1]=Array(192).fill(0);
+after[1]=fields[1].slice();
+after[1][33]=1;
+if(cacheEqual(before,after))throw Error('nested field');
+after[1][33]=0;
+if(!cacheEqual(before,after)||cacheEqual(before,after.slice(1)))throw Error('shape');
+"#;
+    let equality = crate::bindings::wide_equality(192);
+    crate::tests::run_js(&format!("{bindings}{equality}{check}"));
+}
+
+#[test]
 fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
     for scoped in [false, true] {
         let scoped_form = if scoped { "scoped" } else { "" };
