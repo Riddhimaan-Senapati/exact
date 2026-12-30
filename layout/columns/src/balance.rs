@@ -105,6 +105,7 @@ impl RowOverflow {
                 let block = container.get_or_insert(positioned_flow::FlowContainer {
                     source,
                     bottom_overflow: None,
+                    last_end: None,
                 });
                 if style.size[1].is_auto() && positioned_flow::from_bottom(child_style) {
                     let extra = block.bottom_overflow.get_or_insert(ZERO);
@@ -282,6 +283,15 @@ impl Balancer {
                 let next = cut.next.clone();
                 if let Some(shortage) = cut.shortage {
                     *least = Some(least.map_or(shortage, |l| l.min(shortage)));
+                }
+                if next.is_none() && !containers.is_empty() {
+                    let remaining = unit((*count - *column).saturating_mul(i64::from(low.raw())));
+                    if let Some(shortage) =
+                        positioned_flow::bottom_shortage(ctx, containers, &cut.children, remaining)
+                    {
+                        *violated = true;
+                        *least = Some(least.map_or(shortage, |l| l.min(shortage)));
+                    }
                 }
                 *violated |= cut.violates;
                 cut.release(&ctx.arena);

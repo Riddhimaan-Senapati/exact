@@ -72,6 +72,29 @@ pub(super) struct FlowContainer {
     /// Only an automatic containing block can move the bottom inset
     /// when a forced break leaves space in the preceding column.
     pub bottom_overflow: Option<U>,
+    pub last_end: Option<(u32, U)>,
+}
+
+/// An earlier break can move a bottom-aligned child past the last
+/// available column. The remaining tracks can still take its overflow.
+pub(super) fn bottom_shortage(
+    ctx: &StepContext<'_>,
+    containers: &FlowContainers,
+    children: &[PlacedChild],
+    remaining: U,
+) -> Option<U> {
+    children
+        .iter()
+        .filter_map(|c| {
+            let piece = ctx.arena.borrow(c.fragment);
+            let overflow = containers.get(&piece.node)?.bottom_overflow?;
+            if piece.index == 0 || overflow == ZERO {
+                return None;
+            }
+            let end = c.offset.y + piece.size.height + overflow;
+            (end > remaining).then_some(end - remaining)
+        })
+        .max()
 }
 
 /// A forced break can reverse the order of offsets. Record the first
@@ -377,7 +400,8 @@ impl Columns {
             }
             return Ok(());
         }
-        let unbroken = self.flow_containers[&frag.node].source;
+        let container = &self.flow_containers[&frag.node];
+        let unbroken = container.source;
         let next = piece.next - frag.children.len();
         let source = if frag.index == 0 {
             ctx.arena
@@ -409,7 +433,8 @@ impl Columns {
         };
         drop(frag);
         let node = ctx.arena.borrow(child.fragment).node;
-        if !exact_layout_block::positioned(ctx.tree.style(node)) {
+        let style = ctx.tree.style(node);
+        if !exact_layout_block::positioned(style) {
             piece.next += 1;
             return Ok(());
         }
@@ -418,20 +443,21 @@ impl Columns {
         } else {
             let py = parent.offset.y - self.metrics.start.y - self.row;
             let slice = piece.slice.get_or_insert_with(|| {
-                let (anchor, offset) = match row
-                    .starts
-                    .get(&node)
-                    .filter(|_| automatic(ctx.tree.style(node)))
-                {
-                    Some(start) => {
+                let (anchor, offset) =
+                    if let Some(start) = row.starts.get(&node).filter(|_| automatic(style)) {
                         #[cfg(debug_assertions)]
                         if matches!(start, StaticStart::In(_)) {
                             _budget.layout_work.column_position_probes += 1;
                         }
                         start.resolve(&self.record, unbroken.offset.y + child.offset.y)
-                    }
-                    None => (original, py + child.offset.y),
-                };
+                    } else if let Some((column, end)) =
+                        container.last_end.filter(|_| from_bottom(style))
+                    {
+                        let height = ctx.arena.borrow(unbroken.fragment).size.height;
+                        (column, end + (child.offset.y - height))
+                    } else {
+                        (original, py + child.offset.y)
+                    };
                 let top = offset + row.shift;
                 Slice {
                     anchor,
