@@ -367,6 +367,16 @@ struct FloatEdge {
     end: U,
 }
 
+#[derive(Clone, Copy)]
+struct Previous {
+    id: FragmentId,
+    top: U,
+    /// The edge that must fit can differ from the border edge in
+    /// overflow or after a break inside this sibling.
+    fit: U,
+    holds_content: bool,
+}
+
 struct Sibling {
     index: usize,
     fragment: FragmentId,
@@ -442,22 +452,6 @@ pub(crate) fn monolithic(tree: &dyn LayoutTree, node: NodeKey) -> bool {
             Display::Block | Display::Flex | Display::Grid
         )
         || inner_flow(tree, node)
-}
-
-/// Whether a flex or grid container's items stand in rows one below the
-/// other, each starting at or below the previous one's end: its breaks are
-/// between rows and inside items, as in block flow. A container with items side by side
-/// moves whole, as the captured browser documents show.
-fn stacked(arena: &FragmentArena, frag: &Fragment) -> bool {
-    let mut previous: Option<(U, U)> = None;
-    frag.children.iter().all(|c| {
-        let child = arena.borrow(c.fragment);
-        let (top, end) = (c.offset.y, c.offset.y + child.size.height);
-        // An item at the top of an empty one before it stands beside it.
-        let below = previous.is_none_or(|(t, e)| top >= e && (top > t || e > t));
-        previous = Some((top, end));
-        below
-    })
 }
 
 fn bottom(frag: &Fragment, top: U) -> U {
@@ -918,7 +912,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let reaching = first_reaching(ctx, frag, top, self.start, boundary);
         let start = if self.started { 0 } else { reaching };
         let mut content_end = U::MIN;
-        let mut previous: Option<(FragmentId, U, bool)> = None;
+        let mut previous = None;
         let mut preceding_float = None;
         let attached = attached.filter(|_| {
             frag.node == ctx.node || ctx.tree.style(frag.node).display == Display::Block
@@ -998,7 +992,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 self.before_whole_child(frag, top, previous, index, child_top..child_bottom, limit);
             }
             content_end = content_end.max(child_bottom);
-            let parallel = style.display != Display::Block && !stacked(&ctx.arena, &child);
+            let parallel = style.display != Display::Block && !scope::stacked(&ctx.arena, &child);
             self.check_fragmentation(frag, &child, child_top, parallel, avoid)?;
             if self.done {
                 return Ok(());
@@ -1109,12 +1103,19 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 {
                     self.resume_tail = false;
                 }
-                previous = Some((c.fragment, self.fit_end(&child, child_top), self.started));
+                previous = Some(Previous {
+                    id: c.fragment,
+                    top: child_top,
+                    fit: self.fit_end(&child, child_top),
+                    holds_content: self.started,
+                });
             } else if let Some(p) = &mut previous {
                 // A forced break before the float is offered once; the next
                 // boundary is after the float.
-                if edge_break(ctx, p.0, 1) == ColumnBreak::Force {
-                    *p = (c.fragment, p.1, self.started);
+                if edge_break(ctx, p.id, 1) == ColumnBreak::Force {
+                    p.id = c.fragment;
+                    p.top = child_top;
+                    p.holds_content = self.started;
                 }
             }
         }
@@ -1131,9 +1132,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 && self.candidates.is_empty()
                 && ctx.tree.style(frag.node).size[1].is_auto()
                 && edges::starts_with_whole(ctx, frag)
-                && edge_break(ctx, previous.0, 1) != ColumnBreak::Force
+                && edge_break(ctx, previous.id, 1) != ColumnBreak::Force
             {
-                let child = ctx.arena.borrow(previous.0);
+                let child = ctx.arena.borrow(previous.id);
                 if margins::lifted_end(ctx, frag, &child, content_end)? == ceiling {
                     content_end = ceiling;
                 }

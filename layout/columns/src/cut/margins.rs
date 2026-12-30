@@ -176,7 +176,7 @@ impl Cutter<'_, '_> {
         &mut self,
         parent: &Fragment,
         top: U,
-        previous: Option<(FragmentId, U, bool)>,
+        previous: Option<Previous>,
         index: usize,
         child: std::ops::Range<U>,
         limit: U,
@@ -185,13 +185,13 @@ impl Cutter<'_, '_> {
         if child.end + edge <= self.end {
             return;
         }
-        let adjoining = previous.is_some_and(|(_, fit, _)| fit == child.start);
+        let adjoining = previous.is_some_and(|p| p.fit == child.start);
         let overlap = self.after.is_none()
             && self.row.kind.balances()
             && child.start >= top.max(self.start)
             && limit != U::MAX
             && limit > self.end.max(bottom(parent, top))
-            && previous.is_some_and(|(id, fit, _)| {
+            && previous.is_some_and(|Previous { id, fit, .. }| {
                 let leaf = self.ctx.arena.borrow(id);
                 let whole = self.row.last == Some(parent.node)
                     && self.ctx.tree.style(leaf.node).size_containment().is_some();
@@ -224,11 +224,17 @@ impl Cutter<'_, '_> {
     pub(super) fn lifted_decoration(
         &self,
         parent: NodeKey,
-        previous: Option<(FragmentId, U, bool)>,
+        previous: Option<Previous>,
         child: &PlacedChild,
         top: U,
     ) -> U {
-        let Some((id, fit, _)) = previous else {
+        let Some(Previous {
+            id,
+            fit,
+            top: previous_top,
+            ..
+        }) = previous
+        else {
             return Z;
         };
         let ctx = self.ctx;
@@ -236,7 +242,7 @@ impl Cutter<'_, '_> {
             return Z;
         }
         let preceding = ctx.arena.borrow(id);
-        if fit - preceding.size.height != self.start
+        if previous_top != self.start
             || !leading::divisible(ctx, &preceding)
             || edge_break(ctx, id, 1) == ColumnBreak::Force
             || edge_break(ctx, child.fragment, 0) == ColumnBreak::Force
@@ -309,22 +315,22 @@ impl Cutter<'_, '_> {
     pub(super) fn sibling_cut(
         &mut self,
         parent: &Fragment,
-        previous: FragmentId,
+        previous: Previous,
         next: &Sibling,
-        fit: U,
         at: Break,
     ) -> SiblingCut {
         let top = next.top;
+        let fit = previous.fit;
         if at.forced || top >= fit {
             return SiblingCut::Cut { pos: top, fit };
         }
         let ctx = self.ctx;
         let child = ctx.arena.borrow(next.fragment);
         let end = bottom(&child, top);
-        let previous = ctx.arena.borrow(previous);
+        let previous_top = previous.top;
+        let previous = ctx.arena.borrow(previous.id);
         let edge = parent.padding.bottom + parent.border.bottom;
         let whole = monolithic(ctx.tree, previous.node);
-        let previous_top = fit - previous.size.height;
         let starts_here = previous_top == self.start;
         // An oversized whole box can leave room for a sibling that
         // a negative margin lifts into this column.

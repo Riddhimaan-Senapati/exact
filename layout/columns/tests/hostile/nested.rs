@@ -837,3 +837,65 @@ fn a_short_sibling_can_leave_the_overlap_across_the_first_share() {
         }
     }
 }
+
+#[test]
+fn a_shortened_fit_edge_preserves_the_start_of_a_sibling_when_balancing() {
+    for wrapped in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(12.), ColumnFill::Balance));
+        let owner = if wrapped {
+            tree.insert(Some(root), block(None))
+        } else {
+            root
+        };
+        let previous = tree.insert(Some(owner), contained(20.));
+        let mut padded = block(None);
+        padded.margin[0] = LengthValue::Px(-10.);
+        padded.padding[0] = LengthValue::Px(1.);
+        padded.padding[2] = LengthValue::Px(3.);
+        let parent = tree.insert(Some(root), padded);
+        let first = tree.insert(Some(parent), contained(9.));
+        let last = tree.insert(Some(parent), contained(2.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(geometry(&job, id, previous), [(0, 0, 0, w, 20 * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, w, 0, w, 12 * 64), (1, 2 * w, 0, w, 5 * 64)]
+        );
+        assert_eq!(geometry(&job, id, first), [(0, w, 64, w, 9 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 2 * 64)]);
+    }
+}
+
+#[test]
+fn a_forced_break_before_a_float_reaches_the_bottom_of_the_whole_child() {
+    for (height, margin) in [(16, 8.), (20, 8.), (30, 0.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(3.);
+        let parent = tree.insert(Some(root), padded);
+        let wrapper = tree.insert(Some(parent), block(None));
+        let mut whole = contained(height as f32);
+        whole.margin[2] = LengthValue::Px(margin);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        let whole = tree.insert(Some(wrapper), whole);
+        let mut float = block(Some(4.));
+        float.size[0] = LengthValue::Px(22.);
+        float.float = FloatSide::Left;
+        let float = tree.insert(Some(parent), float);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, height * 64), (1, w, 0, w, 3 * 64)]
+        );
+        for node in [wrapper, whole] {
+            assert_eq!(geometry(&job, id, node), [(0, 0, 0, w, height * 64)]);
+        }
+        assert_eq!(geometry(&job, id, float), [(0, w, 0, 22 * 64, 4 * 64)]);
+    }
+}

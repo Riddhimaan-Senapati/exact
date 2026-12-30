@@ -1,16 +1,30 @@
 //! Cases where a column cut needs an independent layout offer.
 use super::*;
 
+/// A flex or grid container can break like a block when each item
+/// starts at or below the preceding item’s end.
+pub(super) fn stacked(arena: &FragmentArena, frag: &Fragment) -> bool {
+    let mut previous: Option<(U, U)> = None;
+    frag.children.iter().all(|c| {
+        let child = arena.borrow(c.fragment);
+        let (top, end) = (c.offset.y, c.offset.y + child.size.height);
+        // An item at the top of an empty one before it stands beside it.
+        let below = previous.is_none_or(|(t, e)| top >= e && (top > t || e > t));
+        previous = Some((top, end));
+        below
+    })
+}
+
 fn displaced_empty_scroller(
     ctx: &StepContext<'_>,
     parent: &Fragment,
-    previous: Option<(FragmentId, U, bool)>,
+    previous: Option<Previous>,
     child: &Fragment,
     top: U,
 ) -> bool {
     child.size.height == Z
         && child.children.is_empty()
-        && previous.is_some_and(|(id, end, _)| {
+        && previous.is_some_and(|Previous { id, fit: end, .. }| {
             let before = ctx.arena.get(id);
             let style = ctx.tree.style(before.node);
             before.size.height == Z
@@ -827,10 +841,12 @@ impl Cutter<'_, '_> {
         &self,
         parent: &Fragment,
         top: U,
-        previous: Option<(FragmentId, U, bool)>,
+        previous: Option<Previous>,
         child: std::ops::Range<U>,
     ) -> Result<(), LayoutRefusal> {
-        let (Some((share, available)), Some((id, fit, _))) = (self.balance_limits, previous) else {
+        let (Some((share, available)), Some(Previous { id, fit, .. })) =
+            (self.balance_limits, previous)
+        else {
             return Ok(());
         };
         let edge = parent.padding.bottom + parent.border.bottom;
@@ -926,7 +942,7 @@ impl Cutter<'_, '_> {
         frag: &Fragment,
         child: &Fragment,
         child_top: U,
-        previous: Option<(FragmentId, U, bool)>,
+        previous: Option<Previous>,
     ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         let style = ctx.tree.style(child.node);

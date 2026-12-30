@@ -1107,11 +1107,12 @@ impl Cutter<'_, '_> {
         &mut self,
         frag: &Fragment,
         top: U,
-        (id, fit, holds_content): (FragmentId, U, bool),
+        previous: Previous,
         fits_end: bool,
         limit: U,
     ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
+        let Previous { id, fit, .. } = previous;
         let end = bottom(frag, top);
         let style = ctx.tree.style(frag.node);
         let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
@@ -1207,7 +1208,7 @@ impl Cutter<'_, '_> {
             } else {
                 (fit, fit)
             };
-            self.break_before_tail(frag.node, pos, extent, holds_content);
+            self.break_before_tail(frag.node, pos, extent, previous.holds_content);
         }
         // Keep the end edge here if it fits. Otherwise resume before
         // the edge, even when the break is in a descendant.
@@ -1317,12 +1318,13 @@ impl Cutter<'_, '_> {
     pub(super) fn between_siblings(
         &mut self,
         parent: &Fragment,
-        (id, fit, holds_content): (FragmentId, U, bool),
+        previous: Previous,
         next: Sibling,
         avoid: bool,
         measuring: bool,
     ) -> Result<U, LayoutRefusal> {
         let ctx = self.ctx;
+        let Previous { id, fit, .. } = previous;
         let child = ctx.arena.borrow(next.fragment);
         let style = ctx.tree.style(child.node);
         let float = style.float != FloatSide::None;
@@ -1383,16 +1385,17 @@ impl Cutter<'_, '_> {
             // A descendant may already have forced this break before
             // end padding that will move with the float.
             if self.pending_tail.is_none() {
-                let previous = ctx.arena.borrow(id);
-                let top = fit - previous.size.height;
+                let top = previous.top;
+                let fragment = ctx.arena.borrow(id);
                 let remaining = self
                     .open
                     .iter()
-                    .find(|b| b.node == previous.node)
+                    .find(|b| b.node == fragment.node)
                     .and_then(|b| b.remaining_max)
                     .map(|r| self.start - top + r);
-                let extent = top + before_float(ctx, &previous, remaining);
-                self.break_before_tail(parent.node, fit, extent, holds_content);
+                let extent = top + before_float(ctx, &fragment, remaining);
+                let origin = bottom(&fragment, top);
+                self.break_before_tail(parent.node, origin, extent, previous.holds_content);
             }
             return Ok(leading);
         }
@@ -1431,7 +1434,7 @@ impl Cutter<'_, '_> {
                         forced,
                         at: Break { forced, ..at },
                     },
-                    holds_content,
+                    previous.holds_content,
                 );
             }
         }
@@ -1451,7 +1454,7 @@ impl Cutter<'_, '_> {
             return Ok(leading);
         }
         if !float && (!forced || leading > Z) {
-            let (pos, fit) = match self.sibling_cut(parent, id, &next, fit, Break { forced, ..at })
+            let (pos, fit) = match self.sibling_cut(parent, previous, &next, Break { forced, ..at })
             {
                 SiblingCut::KeepTogether => return Ok(leading),
                 SiblingCut::ShareStart => {
@@ -1489,7 +1492,7 @@ impl Cutter<'_, '_> {
                     forced: false,
                     at,
                 },
-                holds_content,
+                previous.holds_content,
             );
         }
         Ok(leading)
