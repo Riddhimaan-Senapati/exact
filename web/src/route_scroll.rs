@@ -206,7 +206,8 @@ function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
   /*scroll-sites{*/const walk=document.createTreeWalker(r,NodeFilter.SHOW_ELEMENT),found=[];
   for(let n;n=walk.nextNode();){
     const key=Element.prototype.getAttribute.call(n,'data-k');
-    if(!key||!scrollSites.has(parseInt(key.slice(1),10))||!Element.prototype.matches.call(n,scrollers))continue;
+    if(!key||!scrollSites.has(parseInt(key.slice(1),10)))continue;
+    if(!/^n(?:0|[1-9]\d*)(?:$|\[)/.test(key)&&!Element.prototype.matches.call(n,scrollers))continue;
     const cover=Element.prototype.closest.call(n,blocked);
     if(!cover||cover===r||!r.contains(cover))found.push(n);
   }
@@ -532,8 +533,8 @@ pub(crate) fn scroll_session(
                 let literal = !split && !retained;
                 let name = choose(literal, "routeScrollQuery", "scrollers");
                 let selector = scroll_selector(plan, kinds, literal);
-                // Reject unrelated sites before testing a long selector. The selector
-                // still decides which row, slot and markup keys actually match.
+                // Every site accepts its bare key and a row suffix. Only other
+                // keys, including slots and markup, need the full selector.
                 let walk = split && !svg && kinds.len() >= 64;
                 let sites = optional(walk, || format!("const scrollSites=new Set({kinds:?});"));
                 let script = select_template(SCROLL_RUNTIME, "scroll-sites", walk);
